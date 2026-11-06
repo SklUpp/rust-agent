@@ -667,6 +667,18 @@ mod tests {
 		dir
 	}
 
+	/// Fork re-keys storage identity (ids, parent links, timestamps) inside the
+	/// durable store; everything else must carry over verbatim.
+	fn stable_entry(entry: &SessionEntry) -> serde_json::Value {
+		let mut value = serde_json::to_value(entry).expect("serialize entry");
+		if let Some(object) = value.as_object_mut() {
+			for key in ["id", "parentId", "timestamp", "fromId"] {
+				object.remove(key);
+			}
+		}
+		value
+	}
+
 	fn options(dir: PathBuf, id: &str) -> SessionOptions {
 		SessionOptions {
 			enabled: true,
@@ -884,6 +896,8 @@ mod tests {
 		assert!(!joined.contains("contents"), "abandoned exploration leaked into context");
 
 		// Completed guard survives resume.
+		let branch_before: Vec<serde_json::Value> =
+			store.branch_entries().iter().copied().map(stable_entry).collect();
 		drop(store);
 		let reopened = SessionStore::open(&session_options);
 		assert!(reopened.enabled());
@@ -979,20 +993,28 @@ mod tests {
 			"abandoned exploration leaked into forked context"
 		);
 
-		let forked_entries: Vec<String> = forked
-			.entries()
-			.iter()
-			.map(|entry| serde_json::to_string(entry).expect("serialize forked entry"))
-			.collect();
-		for line in &before {
-			assert!(
-				forked_entries.contains(line),
-				"fork changed or dropped entry: {line}"
-			);
-		}
+		// The durable fork re-keys storage identity, so compare entry content:
+		// every active-branch entry must carry over verbatim, including the
+		// retained branch summary.
+		let forked_branch: Vec<serde_json::Value> =
+			forked.entries().iter().map(stable_entry).collect();
+		assert_eq!(
+			forked_branch, branch_before,
+			"fork changed or dropped an active-branch entry"
+		);
 		assert!(
-			forked.entries().iter().any(|entry| entry.id == "ex-result"),
-			"abandoned exploration must stay persisted in the fork"
+			forked
+				.entries()
+				.iter()
+				.any(|entry| entry.kind == "branch_summary"),
+			"fork must keep the retained branch summary"
+		);
+		assert!(
+			forked
+				.messages()
+				.iter()
+				.all(|message| !message.message.content.text().contains("contents")),
+			"fork is branch-scoped: abandoned exploration must not be copied"
 		);
 		assert!(forked.branch_messages().iter().all(|entry| entry.id != "ex-result"));
 
