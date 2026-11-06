@@ -675,6 +675,20 @@ async fn pair_skipped_tool_calls(
 	results
 }
 
+/// A provider request that produced no accepted turn. An interrupt carries the
+/// partial message so the caller can journal the aborted turn before it
+/// surfaces the interruption; every other failure stays opaque.
+enum NextAssistantError {
+	Interrupted(Message),
+	Failed(AgentError),
+}
+
+impl From<ProviderError> for NextAssistantError {
+	fn from(error: ProviderError) -> Self {
+		Self::Failed(AgentError::Provider(error))
+	}
+}
+
 /// C4-specific pre-dispatch gate for one assistant response.
 ///
 /// The advisor installs this so a quarantined turn never reaches `run_tools`.
@@ -1267,7 +1281,24 @@ impl AgentLoop {
 				.await
 			{
 				Ok(assistant) => assistant,
-				Err(error) => {
+				Err(NextAssistantError::Interrupted(mut partial)) => {
+					// The stream was interrupted after it may already have produced
+					// text. Journal the aborted turn before surfacing the
+					// interruption, so the session log keeps what the user saw.
+					// A partial turn carries no tool calls (they never resolved), so
+					// no synthetic result can be paired with it.
+					partial.stop_reason = Some(StopReason::Aborted);
+					partial.error_message = Some("Interrupted by user".to_string());
+					state.messages.push(partial);
+					self.persist_conversation(&state.messages).await?;
+					for parts in pending_injections {
+						announce_user_steer(&events, &parts).await;
+						state.messages.push(Message::user_with_parts(parts));
+					}
+					self.persist_conversation(&state.messages).await?;
+					return Err(AgentError::Interrupted);
+				},
+				Err(NextAssistantError::Failed(error)) => {
 					// The hub receipted these sends as `injected`; a turn that dies
 					// mid-request must still hand them to the caller's state instead
 					// of dropping them with this frame.
@@ -1916,9 +1947,9 @@ impl AgentLoop {
 		cancellation_token: &CancellationToken,
 		mut steering_rx: Option<&mut mpsc::Receiver<SteeringEvent>>,
 		injections: &mut Vec<Vec<ContentPart>>,
-	) -> Result<Message, AgentError> {
+	) -> Result<Message, NextAssistantError> {
 		if cancellation_token.is_cancelled() {
-			return Err(AgentError::Interrupted);
+			return Err(NextAssistantError::Interrupted(Message::assistant("")));
 		}
 		let Some(events) = events else {
 			let complete_fut = provider.complete(messages, schemas, tool_choice);
@@ -1927,18 +1958,18 @@ impl AgentLoop {
 				match steering_rx.as_deref_mut() {
 					Some(rx) => {
 						tokio::select! {
-							_ = cancellation_token.cancelled() => return Err(AgentError::Interrupted),
+							_ = cancellation_token.cancelled() => return Err(NextAssistantError::Interrupted(Message::assistant(""))),
 							event = rx.recv() => match event {
 								Some(SteeringEvent::Interrupt) => {
 									cancellation_token.cancel();
-									return Err(AgentError::Interrupted);
+									return Err(NextAssistantError::Interrupted(Message::assistant("")));
 								}
 								Some(SteeringEvent::InjectMessage(msg)) => {
 									injections.push(msg);
 								}
 								None => {
 									tokio::select! {
-										_ = cancellation_token.cancelled() => return Err(AgentError::Interrupted),
+										_ = cancellation_token.cancelled() => return Err(NextAssistantError::Interrupted(Message::assistant(""))),
 										res = &mut complete_fut => return Ok(Self::with_source(provider, res?)),
 									}
 								}
@@ -1948,7 +1979,7 @@ impl AgentLoop {
 					}
 					None => {
 						tokio::select! {
-							_ = cancellation_token.cancelled() => return Err(AgentError::Interrupted),
+							_ = cancellation_token.cancelled() => return Err(NextAssistantError::Interrupted(Message::assistant(""))),
 							res = &mut complete_fut => return Ok(Self::with_source(provider, res?)),
 						}
 					}
@@ -1966,11 +1997,11 @@ impl AgentLoop {
 							let partial = Message::assistant("");
 							let _ = events.send(AgentEvent::MessageEnd { message: partial.clone(), status: TurnStatus::Aborted }).await;
 							let _ = events.send(AgentEvent::TurnEnd {
-								message: partial,
+								message: partial.clone(),
 								tool_results: Vec::new(),
 								status: TurnStatus::Aborted,
 							}).await;
-							return Err(AgentError::Interrupted);
+							return Err(NextAssistantError::Interrupted(partial));
 						},
 						event = rx.recv() => match event {
 							Some(SteeringEvent::Interrupt) => {
@@ -1978,18 +2009,18 @@ impl AgentLoop {
 								let partial = Message::assistant("");
 								let _ = events.send(AgentEvent::MessageEnd { message: partial.clone(), status: TurnStatus::Aborted }).await;
 								let _ = events.send(AgentEvent::TurnEnd {
-									message: partial,
+									message: partial.clone(),
 									tool_results: Vec::new(),
 									status: TurnStatus::Aborted,
 								}).await;
-								return Err(AgentError::Interrupted);
+								return Err(NextAssistantError::Interrupted(partial));
 							}
 							Some(SteeringEvent::InjectMessage(msg)) => {
 								injections.push(msg);
 							}
 							None => {
 								tokio::select! {
-									_ = cancellation_token.cancelled() => return Err(AgentError::Interrupted),
+									_ = cancellation_token.cancelled() => return Err(NextAssistantError::Interrupted(Message::assistant(""))),
 									res = &mut stream_fut => break res?,
 								}
 							}
@@ -2003,11 +2034,11 @@ impl AgentLoop {
 							let partial = Message::assistant("");
 							let _ = events.send(AgentEvent::MessageEnd { message: partial.clone(), status: TurnStatus::Aborted }).await;
 							let _ = events.send(AgentEvent::TurnEnd {
-								message: partial,
+								message: partial.clone(),
 								tool_results: Vec::new(),
 								status: TurnStatus::Aborted,
 							}).await;
-							return Err(AgentError::Interrupted);
+							return Err(NextAssistantError::Interrupted(partial));
 						},
 						res = &mut stream_fut => break res?,
 					}
@@ -2027,11 +2058,11 @@ impl AgentLoop {
 							let partial = Self::with_source(provider, assembler.finish_partial());
 							let _ = events.send(AgentEvent::MessageEnd { message: partial.clone(), status: TurnStatus::Aborted }).await;
 							let _ = events.send(AgentEvent::TurnEnd {
-								message: partial,
+								message: partial.clone(),
 								tool_results: Vec::new(),
 								status: TurnStatus::Aborted,
 							}).await;
-							return Err(AgentError::Interrupted);
+							return Err(NextAssistantError::Interrupted(partial));
 						},
 						event = rx.recv() => match event {
 							Some(SteeringEvent::Interrupt) => {
@@ -2039,11 +2070,11 @@ impl AgentLoop {
 								let partial = Self::with_source(provider, assembler.finish_partial());
 								let _ = events.send(AgentEvent::MessageEnd { message: partial.clone(), status: TurnStatus::Aborted }).await;
 								let _ = events.send(AgentEvent::TurnEnd {
-									message: partial,
+									message: partial.clone(),
 									tool_results: Vec::new(),
 									status: TurnStatus::Aborted,
 								}).await;
-								return Err(AgentError::Interrupted);
+								return Err(NextAssistantError::Interrupted(partial));
 							}
 							Some(SteeringEvent::InjectMessage(msg)) => {
 								injections.push(msg);
@@ -2063,11 +2094,11 @@ impl AgentLoop {
 							let partial = Self::with_source(provider, assembler.finish_partial());
 							let _ = events.send(AgentEvent::MessageEnd { message: partial.clone(), status: TurnStatus::Aborted }).await;
 							let _ = events.send(AgentEvent::TurnEnd {
-								message: partial,
+								message: partial.clone(),
 								tool_results: Vec::new(),
 								status: TurnStatus::Aborted,
 							}).await;
-							return Err(AgentError::Interrupted);
+							return Err(NextAssistantError::Interrupted(partial));
 						},
 						chunk = stream.next() => chunk,
 					}

@@ -471,13 +471,13 @@ impl DurableSession {
 		let mut ids = Vec::with_capacity(messages.len());
 		let mut seen = 0usize;
 		for message in messages {
-			if self.to_session_message(message).is_none() {
+			if Self::project_message(message).is_none() {
 				ids.push(None);
 				continue;
 			}
 			let digest = self.incoming_digest(message);
 			match persisted.get(seen) {
-				Some(entry) if session_digest(&entry.message) == digest => {
+				Some(entry) if projected_digest(entry) == digest => {
 					ids.push(Some(entry.id.clone()));
 					seen += 1;
 				},
@@ -596,7 +596,7 @@ impl DurableSession {
 	}
 
 	fn incoming_digest(&self, message: &Message) -> u64 {
-		match self.to_session_message(message) {
+		match Self::project_message(message) {
 			Some(session) => session_digest(&session),
 			// System/developer context is runtime-only but still occupies an
 			// index in the compaction report; give it a stable revision too.
@@ -607,7 +607,7 @@ impl DurableSession {
 		}
 	}
 
-	fn to_session_message(&self, message: &Message) -> Option<SessionMessage> {
+	fn project_message(message: &Message) -> Option<SessionMessage> {
 		// Host-injected hidden guidance (goal continuation) is runtime-only and
 		// never a user turn in the durable journal.
 		if message.custom_type.is_some() {
@@ -623,10 +623,18 @@ impl DurableSession {
 		};
 		let now = SystemTime::now();
 		let timestamp_ms = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+		// Image parts are replay-visible content: the resume seed and the live
+		// history must project them identically, or a forked/imported session
+		// can never align its first write with the stored branch.
 		let mut parts: Vec<SessionPart> = message
 			.parts
 			.iter()
-			.filter_map(SessionPart::from_agent_part)
+			.filter_map(|part| match part {
+				pi_agent::state::ContentPart::Image { data, mime_type } => {
+					Some(SessionPart::image(data.clone(), mime_type.clone()))
+				},
+				part => SessionPart::from_agent_part(part),
+			})
 			.collect();
 		let preserve_plain_text = role == "toolResult";
 		if parts.is_empty() && !message.content.is_empty() && !preserve_plain_text {
@@ -687,7 +695,7 @@ impl DurableSession {
 	}
 
 	fn to_message_entry(&self, message: &Message, leaf: Option<String>) -> Option<MessageEntry> {
-		let session_message = self.to_session_message(message)?;
+		let session_message = Self::project_message(message)?;
 		let now = SystemTime::now();
 		Some(MessageEntry::new(
 			format!("msg-{}", output::session_id()),
@@ -743,7 +751,7 @@ impl DurableBoundary for DurableSession {
 				let mut seen = 0usize;
 				let mut boundary = seed.is_empty().then_some(0);
 				for (index, message) in messages.iter().enumerate() {
-					if self.to_session_message(message).is_none() {
+					if Self::project_message(message).is_none() {
 						continue;
 					}
 					let Some((revision, id)) = seed.get(seen) else {
@@ -1487,8 +1495,25 @@ fn seed_entries(
 		.filter(|entry| {
 			matches!(entry.message.role.as_str(), "user" | "assistant" | "toolResult")
 		})
-		.map(|entry| (session_digest(&entry.message), Some(entry.id.clone())))
+		.map(|entry| (projected_digest(entry), Some(entry.id.clone())))
 		.collect()
+}
+
+/// Revision of a stored row as the live loop will see it after replay.
+///
+/// Storage writers are not byte-compatible: TS/imported logs keep plain text
+/// as a string, while this writer projects text-only turns as one text part.
+/// The seed must therefore hash the provider-visible projection, not the raw
+/// stored payload, or the same turn can never align on the next write.
+fn projected_digest(entry: &MessageEntry) -> u64 {
+	let projected = crate::runtime::history_messages_from_entries(std::slice::from_ref(entry))
+		.ok()
+		.and_then(|mut messages| messages.pop())
+		.and_then(|message| DurableSession::project_message(&message));
+	projected.map_or_else(
+		|| session_digest(&entry.message),
+		|message| session_digest(&message),
+	)
 }
 
 fn root_branch_id(session_id: &str) -> String {
