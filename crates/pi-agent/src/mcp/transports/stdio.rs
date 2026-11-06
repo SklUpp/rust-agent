@@ -52,6 +52,26 @@ impl<'a> Drop for PendingGuard<'a> {
     }
 }
 
+/// Parent variables a stdio server needs to execute at all: command lookup,
+/// home, Termux prefix/tmp, locale, terminal. Everything else the host holds
+/// (provider keys, tokens, ambient credentials) is withheld. Explicit
+/// `config.env` entries are applied afterwards and always win.
+const INHERITED_ENV: &[&str] = &[
+    "PATH", "HOME", "PREFIX", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TERM",
+];
+
+fn apply_isolated_env(cmd: &mut Command, overrides: &HashMap<String, String>) {
+    cmd.env_clear();
+    for key in INHERITED_ENV {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    for (key, value) in overrides {
+        cmd.env(key, value);
+    }
+}
+
 pub struct StdioTransport {
     child: Arc<Mutex<Option<Child>>>,
     stdin_tx: mpsc::Sender<String>,
@@ -72,9 +92,7 @@ impl StdioTransport {
             cmd.current_dir(cwd);
         }
 
-        for (k, v) in &config.env {
-            cmd.env(k, v);
-        }
+        apply_isolated_env(&mut cmd, &config.env);
 
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
@@ -422,6 +440,49 @@ mod tests {
     use super::*;
     use crate::mcp::types::MCPStdioServerConfig;
     use std::collections::HashMap;
+
+    /// Ambient parent variables must not reach the child; explicit config env
+    /// must, and the documented platform baseline must survive. Mutates only
+    /// the `Command` under test, never the process environment.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_env_is_explicit_not_ambient() {
+        let mut overrides = HashMap::new();
+        overrides.insert("MCP_TEST_EXPLICIT".to_string(), "from-config".to_string());
+
+        let mut cmd = Command::new("env");
+        apply_isolated_env(&mut cmd, &overrides);
+
+        let out = cmd.output().await.expect("spawn env");
+        assert!(out.status.success(), "env failed: {}", String::from_utf8_lossy(&out.stderr));
+        let child: HashMap<String, String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+
+        assert_eq!(
+            child.get("MCP_TEST_EXPLICIT").map(String::as_str),
+            Some("from-config"),
+            "explicit config env must be passed"
+        );
+
+        // Anything outside the baseline (plus the explicit override) means the
+        // parent environment leaked through.
+        for key in child.keys() {
+            assert!(
+                INHERITED_ENV.contains(&key.as_str()) || key.as_str() == "MCP_TEST_EXPLICIT",
+                "ambient parent variable {key} leaked into the MCP child"
+            );
+        }
+
+        // Baseline values present in the parent are preserved verbatim.
+        for key in ["PATH", "HOME", "PREFIX", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TERM"] {
+            let parent = std::env::var(key).ok();
+            let got = child.get(key).cloned();
+            assert_eq!(got, parent, "baseline variable {key} must match the parent");
+        }
+    }
 
     /// Stub: after close(), child pid must leave /proc (reaped, not zombie).
     #[cfg(unix)]
