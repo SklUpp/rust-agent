@@ -18,8 +18,9 @@ use pi_agent::{
 	AgentConfig, AgentError, AgentEvent, AgentLoop, AgentState, AskTool, AstGrepTool, BashTool,
 	CheckpointTool, DelegationLimits, RewindTool,
 	ChildToolSettings, EditTool, GlobTool, GrepTool, ModelProvider,
-	OpenAiCompatibleProvider, PendingStore, ReadTool,
+	PendingStore, ReadTool,
 	SteeringEvent, Supervisor, TodoTool, Tool, ToolApprover, ToolRegistry, WriteTool,
+	provider::http::OpenAiCompatibleProvider,
 	provider_anthropic::{AnthropicConfig, AnthropicMessagesProvider, AnthropicThinkingConfig},
 	provider_ollama::OllamaProvider,
 	dap::{DapSessionManager, DapTool},
@@ -2135,6 +2136,7 @@ impl AgentRunner for PiAgentRunner {
 		if let Some(ack) = &request.turn_ack {
 			agent = agent.with_turn_ack(Arc::clone(ack));
 		}
+		agent = agent.with_durable(request.durable.clone());
 		// Captured before the match below consumes the handle: ledger drains happen
 		// at every event boundary, not only at shutdown, so a child that settled
 		// (or was cancelled) since the last boundary reaches goal accounting — and
@@ -7009,6 +7011,7 @@ mod tests {
 			history_messages: None,
 			checkpoint_controller: None,
 			turn_ack: None,
+			durable: None,
 			todo_phases: Vec::new(),
 			session_persisted: false,
 			session_file: None,

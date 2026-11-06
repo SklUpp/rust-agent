@@ -1,5 +1,8 @@
-//! Session persistence: TypeScript v3 JSONL logs, 256-byte title slots,
-//! encoded directory layouts, terminal breadcrumbs, and legacy v1 compatibility.
+//! Session persistence: the live authority is the SQLite session store
+//! ([`crate::durable_session`]); this module owns the session view, branch
+//! reconstruction, and compatibility readers for legacy TypeScript v3 JSONL
+//! logs. A legacy log is opened read-only and must be imported explicitly; no
+//! live turn writes a second journal.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -1411,6 +1414,11 @@ pub struct SessionStore {
 	/// Route stamp from [`SessionOptions`] — real configured values only.
 	model: Option<String>,
 	provider: Option<String>,
+	/// Live SQLite authority. `None` while disabled or for a read-only legacy
+	/// JSONL view.
+	durable: Option<std::sync::Arc<crate::durable_session::DurableSession>>,
+	/// A JSONL log opened for compatibility reads only; appends are errors.
+	legacy_read_only: bool,
 }
 
 impl SessionStore {
@@ -1447,88 +1455,56 @@ impl SessionStore {
 			return store;
 		}
 
-		let mut chosen_file: Option<PathBuf> = file_override;
+		if let Some(file) = file_override {
+			return store.open_legacy_read_only(file);
+		}
 
-		if chosen_file.is_none() && options.continue_latest {
-			match continue_recent(&options.cwd, Some(&dir)) {
-				Ok(Some(path)) => {
-					chosen_file = Some(path);
-				},
+		let db_path = crate::durable_session::database_path(&dir);
+		let continued = if options.continue_latest && options.id.is_none() {
+			match crate::durable_session::latest_session_id(&db_path) {
+				Ok(Some(id)) => Some(id),
 				Ok(None) => {
-					store.warn(format!("no previous session in {}; starting a new one", dir.display()));
-				},
-				Err(err) => store.warn(err),
-			}
-		}
-
-		if chosen_file.is_none() {
-			if let Some(req_id) = &options.id {
-				if !valid_session_id(req_id) {
 					store.warn(format!(
-						"invalid session id `{req_id}`: allowed characters are [A-Za-z0-9._-] and the id may \
-						 not be `.`/`..`; session persistence disabled"
+						"no previous durable session in {}; starting a new one",
+						dir.display()
 					));
-					return store;
-				}
-				// Look for matching file in dir
-				if let Ok(matched) = find_session_by_id_or_stem(&dir, req_id) {
-					chosen_file = matched;
-				}
+					None
+				},
+				Err(err) => {
+					store.warn(format!("cannot read the latest session: {err}"));
+					None
+				},
 			}
-		}
+		} else {
+			None
+		};
 
-		if let Some(file) = &chosen_file
-			&& file.is_file()
+		let id = match options.id.as_ref().or(continued.as_ref()) {
+			Some(id) if !valid_session_id(id) => {
+				store.warn(format!(
+					"invalid session id `{id}`: allowed characters are [A-Za-z0-9._-] and the id may \
+					 not be `.`/`..`; session persistence disabled"
+				));
+				return store;
+			},
+			Some(id) => id.clone(),
+			None => output::session_id(),
+		};
+		// Legacy JSONL stays readable and importable, never a second live
+		// journal. The SQLite row wins; only a session absent from the database
+		// falls back to its old log as a read-only view.
+		let durable_has_session =
+			crate::durable_session::session_exists(&db_path, &id).unwrap_or(false);
+		if !durable_has_session
+			&& let Ok(Some(legacy)) = find_session_by_id_or_stem(&dir, &id)
 		{
-			let content = match fs::read_to_string(file) {
-				Ok(c) => c,
-				Err(err) => {
-					let reason = format!("cannot read session log {}: {err}", file.display());
-					store.file = Some(file.clone());
-					store.corrupt_reason = Some(reason.clone());
-					store.warn(format!("{reason}; session persistence disabled"));
-					return store;
-				},
-			};
-
-			match parse_session_content(file, &content) {
-				Ok(ParsedSession { header, turns, messages, entries, is_v1, title_slot }) => {
-					store.id = header.id.clone();
-					store.header = Some(header);
-					store.history = turns;
-					store.messages = messages;
-					store.entries = entries;
-					store.file = Some(file.clone());
-					store.is_v1 = is_v1;
-					store.title_slot = title_slot;
-					store.enabled = true;
-					store.ensure_artifacts_directory();
-					return store;
-				},
-				Err(err) => {
-					store.file = Some(file.clone());
-					store.corrupt_reason = Some(err.clone());
-					store.warn(format!("{err}; session persistence disabled"));
-					return store;
-				},
-			}
-		}
-
-		// New session
-		let id = options.id.clone().unwrap_or_else(output::session_id);
-		if !valid_session_id(&id) {
-			store.warn(format!(
-				"invalid session id `{id}`: allowed characters are [A-Za-z0-9._-] and the id may \
-				 not be `.`/`..`; session persistence disabled"
-			));
-			return store;
+			return store.open_legacy_read_only(legacy);
 		}
 
 		let now_iso = output::iso8601(SystemTime::now());
-		let ts = file_safe_timestamp(&now_iso);
-		let file = dir.join(format!("{ts}_{id}.{LOG_EXTENSION}"));
-
-		let title_slot_str = serialize_title_slot("", Some("auto"), &now_iso);
+		// Stable path identity for artifacts/breadcrumbs. The content lives in
+		// SQLite; this file is never created as a journal.
+		let identity_file = dir.join(format!("{id}.{LOG_EXTENSION}"));
 		let header = SessionHeader {
 			kind: "session".to_string(),
 			version: CURRENT_SESSION_VERSION,
@@ -1545,50 +1521,172 @@ impl SessionStore {
 			provider_prompt_cache_key: None,
 		};
 
-		let header_line = match serde_json::to_string(&header) {
-			Ok(h) => format!("{h}\n"),
+		match crate::durable_session::DurableSession::open(db_path.clone(), &id, header.clone()) {
+			Ok((durable, loaded)) => {
+				let durable = std::sync::Arc::new(durable);
+				store.id = id;
+				store.file = Some(identity_file);
+				store.durable = Some(std::sync::Arc::clone(&durable));
+				store.is_v1 = false;
+				store.enabled = true;
+				if let Some(loaded) = loaded {
+					store.header = Some(loaded.header);
+					store.entries = loaded.entries;
+					store.messages = loaded.messages;
+					store.history = derive_turn_history(&store.messages)
+						.unwrap_or_else(|err| {
+							store.warn(format!("cannot rebuild session history: {err}"));
+							Vec::new()
+						});
+					store.title_slot = store
+						.header
+						.as_ref()
+						.and_then(|header| header.title.clone())
+						.map(|title| TitleSlot {
+							title,
+							source: store
+								.header
+								.as_ref()
+								.and_then(|header| header.title_source.clone()),
+							updated_at: store
+								.header
+								.as_ref()
+								.map(|header| header.timestamp.clone())
+								.unwrap_or_default(),
+						});
+					store.refresh_title_from_entries();
+					if store.title_slot.is_none() {
+						store.title_slot = Some(TitleSlot {
+							title: String::new(),
+							source: Some("auto".to_string()),
+							updated_at: store
+								.header
+								.as_ref()
+								.map(|header| header.timestamp.clone())
+								.unwrap_or_default(),
+						});
+					}
+				} else {
+					let updated_at = header.timestamp.clone();
+					store.header = Some(header);
+					store.title_slot = Some(TitleSlot {
+						title: String::new(),
+						source: Some("auto".to_string()),
+						updated_at,
+					});
+				}
+				let unresolved = store
+					.durable
+					.as_ref()
+					.map(|durable| durable.unresolved_intents());
+				match unresolved {
+					Some(Ok(intents)) if !intents.is_empty() => store.warn(format!(
+						"session has {} unresolved tool execution(s); the effect state is \
+						 unconfirmed and will not be replayed automatically",
+						intents.len()
+					)),
+					Some(Ok(_)) | None => {},
+					Some(Err(error)) => store.warn(format!(
+						"cannot read unresolved tool executions: {error}"
+					)),
+				}
+				store.ensure_artifacts_directory();
+				store
+			},
 			Err(err) => {
-				store.warn(format!("cannot serialize session header: {err}; session persistence disabled"));
-				return store;
+				store.warn(format!("cannot open durable session store {}: {err}", db_path.display()));
+				store
+			},
+		}
+	}
+
+	/// Open a legacy JSONL log for reads. Appends return an explicit error:
+	/// importing it into SQLite is a separate command, never an implicit dual
+	/// write from a live turn.
+	fn open_legacy_read_only(mut self, file: PathBuf) -> Self {
+		let content = match fs::read_to_string(&file) {
+			Ok(content) => content,
+			Err(err) => {
+				let reason = format!("cannot read session log {}: {err}", file.display());
+				self.file = Some(file);
+				self.corrupt_reason = Some(reason.clone());
+				self.warn(format!("{reason}; session persistence disabled"));
+				return self;
 			},
 		};
-
-		let mut init_bytes = Vec::with_capacity(SESSION_TITLE_SLOT_BYTES + header_line.len());
-		init_bytes.extend_from_slice(title_slot_str.as_bytes());
-		init_bytes.extend_from_slice(header_line.as_bytes());
-
-		let create_res = create_session_log_exclusive(&file, &init_bytes);
-
-		if let Err(err) = create_res {
-			let reason = if err.kind() == std::io::ErrorKind::AlreadyExists {
-				format!(
-					"session log {} already exists; refusing to overwrite existing file or symlink target",
-					file.display()
-				)
-			} else {
-				format!("cannot initialize session log {}: {err}", file.display())
-			};
-			store.file = Some(file.clone());
-			store.corrupt_reason = Some(reason.clone());
-			store.warn(format!("{reason}; session persistence disabled"));
-			return store;
+		match parse_session_content(&file, &content) {
+			Ok(ParsedSession { header, turns, messages, entries, is_v1, title_slot }) => {
+				self.id = header.id.clone();
+				self.header = Some(header);
+				self.history = turns;
+				self.messages = messages;
+				self.entries = entries;
+				self.file = Some(file);
+				self.is_v1 = is_v1;
+				self.title_slot = title_slot;
+				self.enabled = true;
+				self.legacy_read_only = true;
+				self.ensure_artifacts_directory();
+				self
+			},
+			Err(err) => {
+				self.file = Some(file);
+				self.corrupt_reason = Some(err.clone());
+				self.warn(format!("{err}; session persistence disabled"));
+				self
+			},
 		}
-
-		let _ = write_terminal_breadcrumb(&options.cwd, &file, true, None);
-
-		store.id = id;
-		store.header = Some(header);
-		store.file = Some(file);
-		store.title_slot = parse_title_slot(&title_slot_str);
-		store.is_v1 = false;
-		store.enabled = true;
-		store.ensure_artifacts_directory();
-		store
 	}
 
 	#[must_use]
 	pub fn enabled(&self) -> bool {
 		self.enabled
+	}
+
+	/// Live SQLite authority for this session, or `None` when persistence is
+	/// disabled. Attach it to the agent loop so message/intent/outcome writes
+	/// are ordered before the next model request or effect.
+	#[must_use]
+	pub fn durable_boundary(&self) -> Option<std::sync::Arc<dyn pi_agent::DurableBoundary>> {
+		self.durable.clone().map(|durable| {
+			let boundary: std::sync::Arc<dyn pi_agent::DurableBoundary> = durable;
+			boundary
+		})
+	}
+
+	/// `true` for a read-only legacy JSONL view: reads are supported, appends
+	/// fail explicitly until the log is imported into SQLite.
+	#[must_use]
+	pub fn legacy_read_only(&self) -> bool {
+		self.legacy_read_only
+	}
+
+	/// Rebuild the in-memory view from the SQLite authority after a concurrent
+	/// writer (the agent loop boundary) appended messages or branches.
+	pub fn reload_from_durable(&mut self) -> Result<(), String> {
+		let Some(durable) = self.durable.clone() else {
+			return Err("session persistence has no durable store".to_string());
+		};
+		let loaded = durable.load().map_err(|error| error.to_string())?;
+		self.header = Some(loaded.header);
+		self.entries = loaded.entries;
+		self.messages = loaded.messages;
+		self.history = derive_turn_history(&self.messages)?;
+		self.title_slot = self
+			.header
+			.as_ref()
+			.and_then(|header| header.title.clone())
+			.map(|title| TitleSlot {
+				title,
+				source: self.header.as_ref().and_then(|header| header.title_source.clone()),
+				updated_at: self
+					.header
+					.as_ref()
+					.map(|header| header.timestamp.clone())
+					.unwrap_or_default(),
+			});
+		self.refresh_title_from_entries();
+		Ok(())
 	}
 
 	#[must_use]
@@ -2341,9 +2439,8 @@ impl SessionStore {
 		self.corrupt_reason.as_deref()
 	}
 
-	/// Append one raw/custom entry (`custom`, `title_change`, ...) with
-	/// rollback: a failed write truncates back to the original size and the
-	/// in-memory state is untouched.
+	/// Append one raw/custom entry (`custom`, `title_change`, ...) to the SQLite
+	/// authority. A failed write leaves the in-memory view untouched.
 	pub fn append_entry(&mut self, entry: SessionEntry) -> Result<(), String> {
 		if let Some(reason) = &self.corrupt_reason {
 			return Err(format!("cannot append to corrupted session log: {reason}"));
@@ -2363,13 +2460,45 @@ impl SessionStore {
 			}
 		}
 		entry.validate()?;
-		let Some(file) = self.file.clone() else {
-			return Ok(());
+		if self.legacy_read_only {
+			return Err(
+				"legacy JSONL session is read-only; import it into the SQLite store before appending"
+					.to_string(),
+			);
+		}
+		let Some(durable) = self.durable.clone() else {
+			return Err("session persistence has no durable store".to_string());
 		};
-		let line = format!("{}\n", serde_json::to_string(&entry).map_err(|e| e.to_string())?);
-		self.append_lines_rolled_back(&file, &[line])?;
+		durable
+			.append_entry(entry.clone())
+			.map_err(|error| error.to_string())?;
 		self.entries.push(entry);
+		self.refresh_title_from_entries();
 		Ok(())
+	}
+
+	/// A user rename is a `title_change` entry, not a header rewrite. Derive the
+	/// display title from the newest one so resume and listing do not lose it.
+	fn refresh_title_from_entries(&mut self) {
+		for entry in self.entries.iter().rev() {
+			if entry.kind != "title_change" {
+				continue;
+			}
+			let Some(title) = entry.extra.get("title").and_then(serde_json::Value::as_str)
+			else {
+				continue;
+			};
+			if let Some(header) = &mut self.header {
+				header.title = Some(title.to_string());
+				header.title_source = Some("user".to_string());
+			}
+			self.title_slot = Some(TitleSlot {
+				title: title.to_string(),
+				source: Some("user".to_string()),
+				updated_at: entry.timestamp.clone(),
+			});
+			return;
+		}
 	}
 
 	/// Append one typed TS message entry. Validates required metadata first —
@@ -2378,8 +2507,8 @@ impl SessionStore {
 		self.append_messages(std::slice::from_ref(entry))
 	}
 
-	/// Append typed TS message entries as one atomic batch: a single rollback
-	/// window, and no in-memory/history mutation until the write succeeds.
+	/// Append typed TS message entries as one atomic SQLite batch: no
+	/// in-memory/history mutation until the write commits.
 	pub fn append_messages(&mut self, entries: &[MessageEntry]) -> Result<(), String> {
 		self.append_messages_inner(entries, true)
 	}
@@ -2426,14 +2555,6 @@ impl SessionStore {
 			derive_turn_history(&candidate_messages)?
 		};
 
-		let lines: Vec<String> = entries
-			.iter()
-			.map(|entry| {
-				serde_json::to_string(entry)
-					.map(|line| format!("{line}\n"))
-					.map_err(|err| format!("cannot serialize message entry: {err}"))
-			})
-			.collect::<Result<_, _>>()?;
 		// Automatic first-prompt title: one gate shared by the live
 		// `append_message` path and the compat `append_turn` path. Only a real
 		// user text message qualifies; tool/system/assistant batches never do.
@@ -2442,29 +2563,23 @@ impl SessionStore {
 		let title_slot = title_prompt
 			.as_ref()
 			.map(|prompt| serialize_title_slot(prompt, Some("auto"), &now_iso));
-		let orig_leading_bytes = title_slot
-			.as_ref()
-			.and_then(|_| self.file.as_deref())
-			.and_then(read_title_slot_bytes);
-		if let (Some(file), Some(slot)) = (self.file.as_deref(), title_slot.as_deref())
-			&& let Err(err) = overwrite_title_slot_rolled_back(file, slot)
-		{
-			return Err(err);
+		if self.legacy_read_only {
+			return Err(
+				"legacy JSONL session is read-only; import it into the SQLite store before appending"
+					.to_string(),
+			);
 		}
-		let Some(file) = self.file.clone() else {
-			self.apply_auto_title(title_prompt, title_slot);
-			self.history = candidate_history;
-			return Ok(());
+		let Some(durable) = self.durable.clone() else {
+			return Err("session persistence has no durable store".to_string());
 		};
-		if let Err(err) = self.append_lines_rolled_back(&file, &lines) {
-			if let Some(bytes) = &orig_leading_bytes {
-				restore_title_slot_bytes(&file, bytes);
-			}
-			return Err(err);
-		}
-		for (entry, line) in entries.iter().zip(&lines) {
+		durable
+			.append_message_entries(entries)
+			.map_err(|error| error.to_string())?;
+		for entry in entries {
 			self.messages.push(entry.clone());
-			if let Ok(raw) = serde_json::from_str::<SessionEntry>(line) {
+			if let Ok(value) = serde_json::to_value(entry)
+				&& let Ok(raw) = serde_json::from_value::<SessionEntry>(value)
+			{
 				self.entries.push(raw);
 			}
 		}

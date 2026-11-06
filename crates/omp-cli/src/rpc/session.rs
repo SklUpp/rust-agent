@@ -1518,7 +1518,9 @@ impl RpcSession {
 				extra: Value::Object(extra),
 			};
 			self.store.append_entry(entry).map_err(Error::new)?;
-			if let Some(file) = self.store.file().map(Path::to_path_buf) {
+			if self.store.durable_boundary().is_none()
+				&& let Some(file) = self.store.file().map(Path::to_path_buf)
+			{
 				let slot = session::serialize_title_slot(&title, Some("user"), &iso);
 				if let Ok(content) = std::fs::read_to_string(&file) {
 					let overlay = session::overlay_title_slot(&content, &slot);
@@ -2127,7 +2129,7 @@ impl RpcSession {
 		// written first would come back as history and the runner would append
 		// the same prompt (text and images) a second time.
 		let mut request = self.request(input.text.clone(), turn_parts, input.continuation)?;
-		if self.store.enabled() {
+		if self.store.enabled() && self.store.durable_boundary().is_none() {
 			if let Err(err) = entry.validate() {
 				eprintln!("warning: {err}");
 			} else if let Err(err) = self.store.append_message(&entry) {
@@ -2260,6 +2262,7 @@ impl RpcSession {
 			history_messages,
 			checkpoint_controller,
 			turn_ack: None,
+			durable: self.store.durable_boundary(),
 			todo_phases,
 			session_persisted,
 			session_file: session_persisted
@@ -2482,7 +2485,7 @@ impl RpcSession {
 			SessionMessage::user(content, timestamp_ms),
 		);
 		let message = runtime::user_message_from_parts(&joined, &images).ok();
-		if self.store.enabled() {
+		if self.store.enabled() && self.store.durable_boundary().is_none() {
 			if let Err(err) = entry.validate() {
 				eprintln!("warning: {err}");
 			} else if let Err(err) = self.store.append_message(&entry) {
@@ -2513,6 +2516,11 @@ impl RpcSession {
 	/// Re-derive the turn view from the log after an entry landed outside a
 	/// turn record (steering); the active branch decides which entries count.
 	fn refresh_history_from_store(&mut self) {
+		if self.store.durable_boundary().is_some()
+			&& let Err(err) = self.store.reload_from_durable()
+		{
+			eprintln!("warning: cannot reload durable session: {err}");
+		}
 		let rebuilt = if self.store.has_branch_context() {
 			self.store.branch_history()
 		} else {
@@ -2758,7 +2766,43 @@ impl RpcSession {
 		let mut rewound = false;
 		let mut rewind_cut: Option<pi_agent::InMemoryRewind> = None;
 		if self.store.enabled() {
-			let captured = if valid.is_empty() {
+			let durable_live = self.store.durable_boundary().is_some();
+			let captured = if durable_live {
+				// The loop boundary already wrote the assistant turn before the
+				// tool effects and each tool result with its outcome. Reload the
+				// durable view instead of appending a second journal row.
+				if let Err(err) = self.store.reload_from_durable() {
+					eprintln!("warning: cannot reload durable session: {err}");
+				}
+				if priority_downgraded
+					&& let Err(err) =
+						self.store.append_service_tier_change(&self.service_tiers)
+				{
+					eprintln!("warning: cannot record service tier change: {err}");
+				}
+				let call_ids: std::collections::HashSet<&str> =
+					tool_results.iter().map(|result| result.tool_call_id.as_str()).collect();
+				let persisted: Vec<MessageEntry> = self
+					.store
+					.messages()
+					.iter()
+					.filter(|entry| {
+						entry.message.role == "toolResult"
+							&& entry
+								.message
+								.tool_call_id
+								.as_deref()
+								.is_some_and(|id| call_ids.contains(id))
+					})
+					.cloned()
+					.collect();
+				let captured =
+					self.checkpoint_host.note_persisted_tool_results(&self.store, &persisted);
+				if let Err(err) = self.checkpoint_host.persist_active_reminder(&mut self.store) {
+					eprintln!("warning: {err}");
+				}
+				captured
+			} else if valid.is_empty() {
 				false
 			} else {
 				if let Err(err) = self.store.append_messages(&valid) {
