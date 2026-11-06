@@ -37,13 +37,13 @@ use crate::{
 	minimizer, process,
 };
 
-struct ShellSessionCore {
-	shell: BrushShell,
+pub(crate) struct ShellSessionCore {
+	pub(crate) shell: BrushShell,
 	/// Set while a run owns this session, before the command is dispatched.
 	/// Cleared on clean completion. If it survives — panic, hard abort, or a
 	/// dropped caller future — the next lock holder discards this generation
 	/// instead of reusing a shell that may be mid-pipeline.
-	in_flight: bool,
+	pub(crate) in_flight: bool,
 }
 
 impl Drop for ShellSessionCore {
@@ -233,9 +233,9 @@ pub type ShellExecuteResult = ShellRunResult;
 /// Separate `Shell` instances are fully independent: they never share the
 /// shell, the environment, or the working directory.
 pub struct Shell {
-	session:     Arc<TokioMutex<Option<ShellSessionCore>>>,
-	abort_state: ShellAbortState,
-	config:      ShellConfig,
+	pub(crate) session: Arc<TokioMutex<Option<ShellSessionCore>>>,
+	abort_state:        ShellAbortState,
+	config:             ShellConfig,
 }
 
 impl Shell {
