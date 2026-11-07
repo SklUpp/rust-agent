@@ -20,7 +20,8 @@ pub const DESCRIPTION: &str = "Single file string replacement; fuzzy whitespace 
 - `path` is required; `old_string` must be non-empty and uniquely identify the change.\n\
 - A non-unique `old_string` is refused unless `replace_all: true`.\n\
 - Naming a string across a file: `replace_all: true`.\n\
-- Do not use this tool to create files; use `write`.";
+- Do not use this tool to create files; use `write`.\n\
+- Edits are staged and applied via `write xd://resolve`.";
 
 const MAX_RECORDED_MATCHES: usize = 5;
 const OCCURRENCE_PREVIEW_CONTEXT: usize = 5;
@@ -42,7 +43,12 @@ pub fn schema() -> Value {
 	})
 }
 
-pub async fn execute(args: &Value, ctx: &AgentContext) -> Result<ToolResult, ToolError> {
+pub async fn execute(
+	args: &Value,
+	ctx: &AgentContext,
+	pending: Option<&crate::tools::pending::PendingStore>,
+	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+) -> Result<ToolResult, ToolError> {
 	let path = super::require_str(args, "path")?;
 	let old_string = super::require_str(args, "old_string")?;
 	let new_string = super::require_str(args, "new_string")?;
@@ -67,10 +73,33 @@ pub async fn execute(args: &Value, ctx: &AgentContext) -> Result<ToolResult, Too
 		)));
 	}
 	let final_text = text::denormalize_file(&bom, &replaced, ending);
-	fsops::commit_text(&absolute, &display, &raw, &final_text, &ctx.cancellation_token, None).await?;
+	let Some(pending_store) = pending else {
+		return Err(ToolError::ExecutionFailed("PendingStore is not mounted".to_string()));
+	};
+
+	let op = crate::tools::staged_ops::PreparedOp {
+		kind: crate::tools::staged_ops::OpKind::Update,
+		path: absolute,
+		display: display.clone(),
+		base: Some(raw.into_bytes()),
+		content: final_text.into_bytes(),
+		mode: None,
+		rename_to: None,
+		rename_to_display: None,
+	};
+	let action = crate::tools::staged_ops::FileOpsAction::new(
+		"edit",
+		format!("replace in {display}"),
+		vec![op],
+		snapshots,
+	);
+	let action_id = pending_store.register(std::sync::Arc::new(action));
+
 	let diff = text::unified_diff(&display, &text, &replaced);
 	let first = text::first_changed_line(&text, &replaced);
-	let mut body = format!("[{display}]\n{diff}");
+	let mut body = format!(
+		"[{display}]\n{diff}\nStaged 1 replacement. Workspace NOT modified yet.\nWrite to xd://resolve to apply or xd://reject to discard."
+	);
 	if !warnings.is_empty() {
 		body.push_str("\n\nWarnings:\n");
 		body.push_str(&warnings.join("\n"));
@@ -78,6 +107,8 @@ pub async fn execute(args: &Value, ctx: &AgentContext) -> Result<ToolResult, Too
 	Ok(super::result(
 		body,
 		serde_json::json!({
+			"staged": true,
+			"actionId": action_id,
 			"path": display,
 			"op": "update",
 			"diff": diff,

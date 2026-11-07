@@ -151,6 +151,7 @@ pub async fn execute_sections(
 	artifact_root: Option<&Path>,
 	input: &str,
 	ctx: &AgentContext,
+	pending: Option<&crate::tools::pending::PendingStore>,
 ) -> Result<ToolResult, ToolError> {
 	if sections.is_empty() {
 		return Ok(tool_result("No hashline sections found in input.".to_string(), true));
@@ -218,49 +219,124 @@ pub async fn execute_sections(
 	}
 
 	let total = prepared.len();
-	let mut rendered: Vec<String> = Vec::with_capacity(total);
-	let mut landed: Vec<String> = Vec::new();
-	for (index, entry) in prepared.into_iter().enumerate() {
-		let canonical = entry.canonical.clone();
-		match commit(entry, &ctx.cancellation_token, store, artifact_root).await {
-			Ok(outcome) => {
-				let mut session = registers
-					.lock()
-					.unwrap_or_else(|poison| poison.into_inner());
-				let stored_registers = clipboard::commit_batch(&states[index], &mut session);
-				drop(session);
-				reset_noop(noop_guard, &canonical);
-				let text = render(outcome);
-				landed.push(text.lines().next().unwrap_or_default().to_string());
-				rendered.push(text);
-				if let Err(message) = stored_registers {
-					return Ok(tool_result(
-						failure_report(
-							&format!(
-								"The file update landed, but named register state was not stored: {message}."
+	if artifact_root.is_some() && prepared.iter().all(|e| e.artifact.is_some()) {
+		let mut rendered: Vec<String> = Vec::with_capacity(total);
+		let mut landed: Vec<String> = Vec::new();
+		for (index, entry) in prepared.into_iter().enumerate() {
+			let canonical = entry.canonical.clone();
+			match commit(entry, &ctx.cancellation_token, store, artifact_root).await {
+				Ok(outcome) => {
+					let mut session = registers
+						.lock()
+						.unwrap_or_else(|poison| poison.into_inner());
+					let stored_registers = clipboard::commit_batch(&states[index], &mut session);
+					drop(session);
+					reset_noop(noop_guard, &canonical);
+					let text = render(outcome);
+					landed.push(text.lines().next().unwrap_or_default().to_string());
+					rendered.push(text);
+					if let Err(message) = stored_registers {
+						return Ok(tool_result(
+							failure_report(
+								&format!(
+									"The file update landed, but named register state was not stored: {message}."
+								),
+								&landed,
+								total - index - 1,
 							),
-							&landed,
-							total - index - 1,
-						),
+							true,
+						));
+					}
+				}
+				Err(CommitError::Failed(message)) => {
+					return Ok(tool_result(
+						failure_report(&message, &landed, total - index),
+						true,
+					));
+				}
+				Err(CommitError::Cancelled) => {
+					return Ok(tool_result(
+						failure_report("Edit cancelled", &landed, total - index),
 						true,
 					));
 				}
 			}
-			Err(CommitError::Failed(message)) => {
-				return Ok(tool_result(
-					failure_report(&message, &landed, total - index),
-					true,
-				));
-			}
-			Err(CommitError::Cancelled) => {
-				return Ok(tool_result(
-					failure_report("Edit cancelled", &landed, total - index),
-					true,
-				));
-			}
 		}
+		return Ok(tool_result(rendered.join("\n"), false));
 	}
-	Ok(tool_result(rendered.join("\n"), false))
+
+	let Some(pending_store) = pending else {
+		return Err(ToolError::ExecutionFailed("PendingStore is not mounted".to_string()));
+	};
+
+	let mut ops = Vec::with_capacity(total);
+	let mut rendered_previews = Vec::with_capacity(total);
+
+	for (index, entry) in prepared.into_iter().enumerate() {
+		let mut session = registers.lock().unwrap_or_else(|poison| poison.into_inner());
+		let _ = clipboard::commit_batch(&states[index], &mut session);
+		drop(session);
+		reset_noop(noop_guard, &entry.canonical);
+
+		let (kind, content, rename_to, rename_to_display) = match &entry.file_op {
+			Some(parser::FileOp::Rem) => {
+				(crate::tools::staged_ops::OpKind::Delete, Vec::new(), None, None)
+			}
+			Some(parser::FileOp::Move(dest)) => {
+				let serialized = hash::denormalize_file(&entry.bom, &entry.after, entry.line_ending);
+				(
+					crate::tools::staged_ops::OpKind::Move,
+					serialized.into_bytes(),
+					entry.move_dest.clone(),
+					Some(dest.clone()),
+				)
+			}
+			None => {
+				let serialized = hash::denormalize_file(&entry.bom, &entry.after, entry.line_ending);
+				(
+					crate::tools::staged_ops::OpKind::Update,
+					serialized.into_bytes(),
+					None,
+					None,
+				)
+			}
+		};
+
+		rendered_previews.push(format!("[{}] staged", entry.section.path));
+
+		ops.push(crate::tools::staged_ops::PreparedOp {
+			kind,
+			path: entry.section.file_path,
+			display: entry.section.path,
+			base: Some(entry.source_raw.to_vec()),
+			content,
+			mode: entry.source_mode,
+			rename_to,
+			rename_to_display,
+		});
+	}
+
+	let action = crate::tools::staged_ops::FileOpsAction::new(
+		"edit",
+		format!("edit {} file{}", ops.len(), if ops.len() == 1 { "" } else { "s" }),
+		ops,
+		Arc::new((*store).clone()),
+	);
+	let action_id = pending_store.register(Arc::new(action));
+
+	let message = format!(
+		"{}\nStaged {} edit operation{}. Workspace NOT modified yet.\nWrite to xd://resolve to apply or xd://reject to discard.",
+		rendered_previews.join("\n"),
+		total,
+		if total == 1 { "" } else { "s" }
+	);
+	let mut res = tool_result(message, false);
+	res.details = Some(serde_json::json!({
+		"staged": true,
+		"actionId": action_id,
+		"operations": total,
+	}));
+	Ok(res)
 }
 
 #[derive(Debug)]

@@ -331,21 +331,39 @@ impl Tool for AstEditTool {
 			computed.files_touched,
 			plural(computed.files_touched),
 		);
-		self.pending.register(Arc::new(AstEditPending {
+		let mut ops = Vec::new();
+		for file in &computed.prepared {
+			if let Some(output) = &file.output {
+				ops.push(crate::tools::staged_ops::PreparedOp {
+					kind: crate::tools::staged_ops::OpKind::Update,
+					path: file.absolute.clone(),
+					display: file.display.clone(),
+					base: Some(file.original.clone()),
+					content: output.clone(),
+					mode: None,
+					rename_to: None,
+					rename_to_display: None,
+				});
+			}
+		}
+		let extra = serde_json::json!({
+			"totalReplacements": computed.total_replacements,
+			"filesTouched": computed.files_touched,
+			"filesSearched": computed.files_searched,
+			"limitReached": computed.limit_reached,
+			"parseErrors": parse_errors.clone(),
+			"parseErrorsTotal": parse_errors_total,
+			"scopePath": scope_path,
+			"fileChanges": computed.file_changes,
+		});
+		let action = crate::tools::staged_ops::FileOpsAction::new(
+			"ast_edit",
 			label,
-			prepared: computed.prepared,
-			file_changes: computed.file_changes,
-			total_replacements: computed.total_replacements,
-			files_touched: computed.files_touched,
-			files_searched: computed.files_searched,
-			limit_reached: computed.limit_reached,
-			parse_errors: parse_errors.clone(),
-			parse_errors_total,
-			scope_path,
-			hash_lines: self.hash_lines(),
-			snapshots: Arc::clone(&self.snapshots),
-			attempts: Mutex::new(AttemptWrites::default()),
-		}));
+			ops,
+			Arc::clone(&self.snapshots),
+		)
+		.with_extra_details(extra);
+		self.pending.register(Arc::new(action));
 
 		let mut lines = vec![preview_pending_notice(), String::new()];
 		lines.extend(output);
@@ -870,6 +888,7 @@ fn parse_error_lines(errors: &[String], total: usize) -> Vec<String> {
 /// Files already rewritten by earlier attempts of this staged action. The
 /// byte gate cannot tell its own prior writes from external edits, so a stale
 /// retry reports the previous write set instead of claiming zero writes.
+#[allow(dead_code)]
 #[derive(Clone, Default)]
 struct AttemptWrites {
 	written:     Vec<String>,
@@ -877,7 +896,7 @@ struct AttemptWrites {
 }
 
 /// Staged apply action. The preview's exact bytes are the stale gate; the
-/// prepared outputs are never recomputed from live content.
+#[allow(dead_code)]
 struct AstEditPending {
 	label:              String,
 	prepared:           Vec<PreparedFile>,

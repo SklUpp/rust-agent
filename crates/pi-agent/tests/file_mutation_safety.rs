@@ -18,13 +18,29 @@ use std::{
 use pi_agent::{
 	AgentContext, Tool, ToolError,
 	tools::{
-		AstEditTool, PendingStore, WriteTool,
-		edit_variants::{EditMode, execute},
+		AstEditTool, EditTool, PendingStore, WriteTool,
+		edit_variants::EditMode,
 		hashline::SnapshotStore,
 	},
 };
 use serde_json::json;
 
+async fn execute(
+	mode: EditMode,
+	args: &serde_json::Value,
+	ctx: &AgentContext,
+) -> Result<pi_agent::state::ToolResult, ToolError> {
+	let pending = Arc::new(PendingStore::new());
+	let snapshots = Arc::new(SnapshotStore::new());
+	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), mode)
+		.with_pending(Arc::clone(&pending));
+	let result = tool.execute(args, ctx).await?;
+	if !result.is_error {
+		let applied = pending.resolve(ctx, "apply").await?;
+		return Ok(applied);
+	}
+	Ok(result)
+}
 struct TempDir {
 	path: PathBuf,
 }
@@ -620,23 +636,30 @@ async fn write_refuses_a_stale_snapshot_and_accepts_the_current_raw_version() {
 		.await
 		.expect("write executes");
 	assert!(!fresh.is_error, "{}", fresh.content);
+	assert_eq!(dir.read("notes.txt"), "v2\n", "workspace must not be modified before apply");
+	let applied = tool.pending().unwrap().resolve(&ctx(&dir), "apply").await.expect("apply");
+	assert!(!applied.is_error, "{}", applied.content);
 	assert_eq!(dir.read("notes.txt"), "v3\n");
 }
 
 #[tokio::test]
 async fn concurrent_new_file_writes_publish_exactly_one_winner() {
 	let dir = TempDir::new("write-new-race");
-	let left_tool = WriteTool::new();
-	let right_tool = WriteTool::new();
+	let left_pending = Arc::new(PendingStore::new());
+	let right_pending = Arc::new(PendingStore::new());
+	let left_tool = WriteTool::with_pending(Arc::clone(&left_pending));
+	let right_tool = WriteTool::with_pending(Arc::clone(&right_pending));
 	let left_ctx = ctx(&dir);
 	let right_ctx = ctx(&dir);
 	let left_args = json!({ "path": "race.txt", "content": "left\n" });
 	let right_args = json!({ "path": "race.txt", "content": "right\n" });
-	let left = left_tool.execute(&left_args, &left_ctx);
-	let right = right_tool.execute(&right_args, &right_ctx);
-	let (left, right) = tokio::join!(left, right);
-	let left = left.expect("write executes");
-	let right = right.expect("write executes");
+	left_tool.execute(&left_args, &left_ctx).await.expect("left stage");
+	right_tool.execute(&right_args, &right_ctx).await.expect("right stage");
+	let left_apply = left_pending.resolve(&left_ctx, "apply");
+	let right_apply = right_pending.resolve(&right_ctx, "apply");
+	let (left, right) = tokio::join!(left_apply, right_apply);
+	let left = left.expect("left resolve");
+	let right = right.expect("right resolve");
 	let winners = [&left, &right].iter().filter(|result| !result.is_error).count();
 	assert_eq!(
 		winners, 1,
@@ -645,4 +668,106 @@ async fn concurrent_new_file_writes_publish_exactly_one_winner() {
 	);
 	let content = dir.read("race.txt");
 	assert!(content == "left\n" || content == "right\n", "{content:?}");
+}
+
+#[tokio::test]
+async fn write_does_not_mutate_workspace_before_explicit_apply() {
+	let dir = TempDir::new("write-stage-only");
+	let pending = Arc::new(PendingStore::new());
+	let tool = WriteTool::with_pending(Arc::clone(&pending));
+	let ctx = ctx(&dir);
+
+	let res = tool
+		.execute(&json!({ "path": "hello.txt", "content": "world\n" }), &ctx)
+		.await
+		.expect("stage");
+	assert!(!res.is_error, "{}", res.content);
+	assert_eq!(pending.len(), 1);
+	assert!(!dir.path.join("hello.txt").exists(), "file must not exist on disk before apply");
+
+	let applied = pending.resolve(&ctx, "apply").await.expect("apply");
+	assert!(!applied.is_error, "{}", applied.content);
+	assert_eq!(dir.read("hello.txt"), "world\n");
+	assert!(pending.is_empty());
+}
+
+#[tokio::test]
+async fn edit_does_not_mutate_workspace_before_explicit_apply() {
+	let dir = TempDir::new("edit-stage-only");
+	dir.write("target.txt", "initial text\n");
+	let pending = Arc::new(PendingStore::new());
+	let snapshots = Arc::new(SnapshotStore::new());
+	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Replace)
+		.with_pending(Arc::clone(&pending));
+	let ctx = ctx(&dir);
+
+	let res = tool
+		.execute(&json!({ "path": "target.txt", "old_string": "initial", "new_string": "updated" }), &ctx)
+		.await
+		.expect("stage edit");
+	assert!(!res.is_error, "{}", res.content);
+	assert_eq!(pending.len(), 1);
+	assert_eq!(dir.read("target.txt"), "initial text\n", "file must remain unchanged before apply");
+
+	let applied = pending.resolve(&ctx, "apply").await.expect("apply");
+	assert!(!applied.is_error, "{}", applied.content);
+	assert_eq!(dir.read("target.txt"), "updated text\n");
+}
+
+#[tokio::test]
+async fn reject_discards_staged_operation_without_modifying_workspace() {
+	let dir = TempDir::new("stage-reject");
+	dir.write("foo.txt", "alpha\n");
+	let pending = Arc::new(PendingStore::new());
+	let snapshots = Arc::new(SnapshotStore::new());
+	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Replace)
+		.with_pending(Arc::clone(&pending));
+	let ctx = ctx(&dir);
+
+	tool.execute(&json!({ "path": "foo.txt", "old_string": "alpha", "new_string": "beta" }), &ctx)
+		.await
+		.expect("stage");
+	assert_eq!(pending.len(), 1);
+
+	let discarded = pending.reject(&ctx, "no longer needed").await.expect("reject");
+	assert!(!discarded.is_error);
+	assert_eq!(dir.read("foo.txt"), "alpha\n");
+	assert!(pending.is_empty());
+}
+
+#[tokio::test]
+async fn gate_1_stale_aborts_without_modifying_any_file() {
+	let dir = TempDir::new("gate1-stale");
+	let f1 = dir.write("file1.txt", "one\n");
+	let f2 = dir.write("file2.txt", "two\n");
+	let pending = Arc::new(PendingStore::new());
+	let snapshots = Arc::new(SnapshotStore::new());
+	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Patch)
+		.with_pending(Arc::clone(&pending));
+	let ctx = ctx(&dir);
+
+	let patch_input = json!({
+		"path": "file1.txt",
+		"edits": [
+			{
+				"path": "file1.txt",
+				"diff": "@@ -1,1 +1,1 @@\n-one\n+ONE\n"
+			},
+			{
+				"path": "file2.txt",
+				"diff": "@@ -1,1 +1,1 @@\n-two\n+TWO\n"
+			}
+		]
+	});
+
+	tool.execute(&patch_input, &ctx).await.expect("stage patch");
+	assert_eq!(pending.len(), 1);
+
+	// Modify file2 externally before apply
+	fs::write(&f2, "concurrent external change\n").expect("external write");
+
+	let stale = pending.resolve(&ctx, "apply").await.expect("resolve");
+	assert!(stale.is_error, "{}", stale.content);
+	assert_eq!(fs::read_to_string(&f1).expect("read"), "one\n", "zero files written on gate 1 failure");
+	assert_eq!(fs::read_to_string(&f2).expect("read"), "concurrent external change\n");
 }

@@ -476,7 +476,8 @@ async fn edit_replaces_an_anchored_line_and_deletes_a_bodyless_span() {
 
 	let store = Arc::new(pi_agent::tools::hashline::SnapshotStore::new());
 	let tag = record_edit_snapshot(&store, &path);
-	let result = EditTool::new(store)
+	let tool = EditTool::new(store);
+	let result = tool
 		.execute(
 			&json!({ "input": format!("[note.txt#{tag}]\nPUT 1.=1:\n+one thread two") }),
 			&ctx,
@@ -485,16 +486,20 @@ async fn edit_replaces_an_anchored_line_and_deletes_a_bodyless_span() {
 		.expect("edit");
 
 	assert!(!result.is_error, "{}", result.content);
+	tool.pending().unwrap().resolve(&ctx, "apply").await.expect("apply");
 	assert_eq!(std::fs::read_to_string(&path).expect("read"), "one thread two\n");
 
 	let store = Arc::new(pi_agent::tools::hashline::SnapshotStore::new());
 	let tag = record_edit_snapshot(&store, &path);
 	// Upstream hashline reads a body-less `PUT A.=B:` as a ranged delete.
-	let delete = EditTool::new(store)
+	let tool = EditTool::new(store);
+	// Upstream hashline reads a body-less `PUT A.=B:` as a ranged delete.
+	let delete = tool
 		.execute(&json!({ "input": format!("[note.txt#{tag}]\nPUT 1.=1:\n") }), &ctx)
 		.await
 		.expect("edit");
 	assert!(!delete.is_error, "{}", delete.content);
+	tool.pending().unwrap().resolve(&ctx, "apply").await.expect("apply");
 	assert_eq!(std::fs::read_to_string(&path).expect("read"), "");
 }
 
@@ -782,7 +787,8 @@ async fn write_follows_dangling_symlink_preserving_symlink() {
 	assert!(!target_file.exists());
 
 	let ctx = pi_agent::AgentContext::new(dir.path.clone());
-	let result = WriteTool::default()
+	let tool = WriteTool::default();
+	let result = tool
 		.execute(
 			&json!({
 				"path": "dangling_link.txt",
@@ -794,6 +800,7 @@ async fn write_follows_dangling_symlink_preserving_symlink() {
 		.expect("write");
 
 	assert!(!result.is_error);
+	tool.pending().unwrap().resolve(&ctx, "apply").await.expect("apply");
 	assert!(target_file.exists());
 	assert_eq!(
 		std::fs::read_to_string(&target_file).expect("read target"),
@@ -888,8 +895,9 @@ async fn write_preserves_restrictive_mode_on_existing_file() {
 	let ctx = pi_agent::AgentContext::new(dir.path.clone());
 	let store = Arc::new(pi_agent::tools::hashline::SnapshotStore::new());
 	record_edit_snapshot(&store, &target);
-	let result = WriteTool::default()
-		.with_snapshots(Some(store))
+	let tool = WriteTool::default()
+		.with_snapshots(Some(store));
+	let result = tool
 		.execute(
 			&json!({
 				"path": "secret.key",
@@ -901,6 +909,7 @@ async fn write_preserves_restrictive_mode_on_existing_file() {
 		.expect("write");
 
 	assert!(!result.is_error);
+	tool.pending().unwrap().resolve(&ctx, "apply").await.expect("apply");
 	assert_eq!(
 		std::fs::read_to_string(&target).expect("read secret"),
 		"new secret content\n"
