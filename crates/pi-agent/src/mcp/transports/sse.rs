@@ -81,6 +81,7 @@ pub struct LegacySseTransport {
 impl LegacySseTransport {
     pub fn new(config: &MCPSseServerConfig) -> Self {
         let client = reqwest::Client::builder()
+            .pool_max_idle_per_host(0)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_default();

@@ -1,13 +1,23 @@
 use std::{
 	collections::HashMap,
 	future::Future,
-	sync::atomic::{AtomicBool, Ordering},
+	sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	},
 	time::Duration,
 };
 
 use rmcp_http::header::{HeaderName, HeaderValue};
+use rmcp::{
+	model::ClientJsonRpcMessage,
+	transport::streamable_http_client::{
+		StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
+	},
+};
 use serde_json::{Value, json};
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 use crate::mcp::{
 	error::McpError,
@@ -118,6 +128,9 @@ impl RmcpService {
 		use rmcp::{ClientLifecycleMode, ClientServiceExt};
 
 		let timeout_ms = crate::mcp::timeout::resolve_mcp_timeout_ms(config.timeout);
+		let cancel_token = CancellationToken::new();
+		let mut handshake_guard = HandshakeDropGuard::new(cancel_token.clone());
+
 		let headers = http_headers(&config.headers)?;
 		let client = rmcp_http::Client::builder()
 			.pool_max_idle_per_host(0)
@@ -126,8 +139,12 @@ impl RmcpService {
 			.map_err(|error| {
 				McpError::Transport(format!("Failed to build MCP HTTP client: {error}"))
 			})?;
+		let guarded_client = CancellableHttpClient {
+			inner: client,
+			init_cancel_token: cancel_token,
+		};
 		let transport = StreamableHttpClientTransport::with_client(
-			client,
+			guarded_client,
 			StreamableHttpClientTransportConfig::with_uri(config.url.clone())
 				.custom_headers(headers)
 				.max_sse_event_size(16 * 1024 * 1024)
@@ -145,7 +162,9 @@ impl RmcpService {
 			.and_then(|path| root_uri(&path));
 		let handshake = Handler { config: client_config, root }
 			.serve_with_lifecycle(transport, ClientLifecycleMode::Initialize);
-		Self::from_handshake(handshake, timeout_ms).await
+		let service = Self::from_handshake(handshake, timeout_ms).await?;
+		handshake_guard.disarm();
+		Ok(service)
 	}
 
 	pub(crate) async fn initialized_result(
@@ -302,6 +321,207 @@ impl McpTransport for RmcpService {
 			Ok(Some(_)) => Ok(()),
 			Ok(None) => Err(McpError::Transport("RMCP shutdown timed out; cleanup incomplete".into())),
 			Err(_) => Err(McpError::Transport("RMCP shutdown transport failure".into())),
+		}
+	}
+}
+impl Drop for RmcpService {
+	fn drop(&mut self) {
+		self.closed.store(true, Ordering::Release);
+		if let Ok(mut guard) = self.service.try_lock() {
+			if let Some(mut service) = guard.take() {
+				tokio::spawn(async move {
+					let _ = service.close_with_timeout(Duration::from_secs(5)).await;
+				});
+			}
+		}
+	}
+}
+
+// ponytail: cancellations during handshake abort underlying stream and drop connection; upgrade to full duplex control queue when rmcp exposes nonblocking cancellation.
+struct CancellableSseStream<S> {
+	inner: S,
+	token: CancellationToken,
+}
+
+impl<S> CancellableSseStream<S> {
+	fn new(inner: S, token: CancellationToken) -> Self {
+		Self { inner, token }
+	}
+}
+
+impl<S: futures::Stream + Unpin> futures::Stream for CancellableSseStream<S> {
+	type Item = S::Item;
+
+	fn poll_next(
+		mut self: std::pin::Pin<&mut Self>,
+		cx: &mut std::task::Context<'_>,
+	) -> std::task::Poll<Option<Self::Item>> {
+		if self.token.is_cancelled() {
+			return std::task::Poll::Ready(None);
+		}
+		let poll_res = std::pin::Pin::new(&mut self.inner).poll_next(cx);
+		match poll_res {
+			std::task::Poll::Pending => {
+				let mut cancel_fut = std::pin::pin!(self.token.cancelled());
+				if cancel_fut.as_mut().poll(cx).is_ready() {
+					std::task::Poll::Ready(None)
+				} else {
+					std::task::Poll::Pending
+				}
+			}
+			other => other,
+		}
+	}
+}
+
+fn is_handshake_message(message: &ClientJsonRpcMessage) -> bool {
+	matches!(
+		message,
+		ClientJsonRpcMessage::Request(r)
+			if matches!(
+				&r.request,
+				rmcp::model::ClientRequest::InitializeRequest(_)
+					| rmcp::model::ClientRequest::DiscoverRequest(_)
+			)
+	) || matches!(
+		message,
+		ClientJsonRpcMessage::Notification(n)
+			if matches!(
+				&n.notification,
+				rmcp::model::ClientNotification::InitializedNotification(_)
+			)
+	)
+}
+
+#[derive(Clone)]
+struct CancellableHttpClient {
+	inner: reqwest::Client,
+	init_cancel_token: CancellationToken,
+}
+
+impl StreamableHttpClient for CancellableHttpClient {
+	type Error = reqwest::Error;
+
+	async fn post_message(
+		&self,
+		uri: Arc<str>,
+		message: ClientJsonRpcMessage,
+		session_id: Option<Arc<str>>,
+		auth_header: Option<String>,
+		custom_headers: HashMap<HeaderName, HeaderValue>,
+	) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+		self.post_message_with_max_sse_event_size(
+			uri,
+			message,
+			session_id,
+			auth_header,
+			custom_headers,
+			rmcp::transport::common::client_side_sse::DEFAULT_MAX_SSE_EVENT_SIZE,
+		)
+		.await
+	}
+
+	async fn post_message_with_max_sse_event_size(
+		&self,
+		uri: Arc<str>,
+		message: ClientJsonRpcMessage,
+		session_id: Option<Arc<str>>,
+		auth_header: Option<String>,
+		custom_headers: HashMap<HeaderName, HeaderValue>,
+		max_sse_event_size: usize,
+	) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+		let is_handshake = is_handshake_message(&message);
+		let send_fut = self.inner.post_message_with_max_sse_event_size(
+			uri,
+			message,
+			session_id,
+			auth_header,
+			custom_headers,
+			max_sse_event_size,
+		);
+		if is_handshake {
+			tokio::select! {
+				res = send_fut => {
+					match res {
+						Ok(StreamableHttpPostResponse::Sse(stream, session_id)) => {
+							let token = self.init_cancel_token.clone();
+							let cancellable = CancellableSseStream::new(stream, token);
+							Ok(StreamableHttpPostResponse::Sse(Box::pin(cancellable), session_id))
+						}
+						other => other,
+					}
+				}
+				_ = self.init_cancel_token.cancelled() => {
+					Err(StreamableHttpError::TransportChannelClosed)
+				}
+			}
+		} else {
+			send_fut.await
+		}
+	}
+
+	async fn delete_session(
+		&self,
+		uri: Arc<str>,
+		session_id: Arc<str>,
+		auth_header: Option<String>,
+		custom_headers: HashMap<HeaderName, HeaderValue>,
+	) -> Result<(), StreamableHttpError<Self::Error>> {
+		self.inner.delete_session(uri, session_id, auth_header, custom_headers).await
+	}
+
+	async fn get_stream(
+		&self,
+		uri: Arc<str>,
+		session_id: Option<Arc<str>>,
+		last_event_id: Option<String>,
+		auth_header: Option<String>,
+		custom_headers: HashMap<HeaderName, HeaderValue>,
+	) -> Result<rmcp::transport::common::client_side_sse::BoxedSseResponse, StreamableHttpError<Self::Error>> {
+		self.inner.get_stream(uri, session_id, last_event_id, auth_header, custom_headers).await
+	}
+
+	async fn get_stream_with_max_sse_event_size(
+		&self,
+		uri: Arc<str>,
+		session_id: Option<Arc<str>>,
+		last_event_id: Option<String>,
+		auth_header: Option<String>,
+		custom_headers: HashMap<HeaderName, HeaderValue>,
+		max_sse_event_size: usize,
+	) -> Result<rmcp::transport::common::client_side_sse::BoxedSseResponse, StreamableHttpError<Self::Error>> {
+		self.inner
+			.get_stream_with_max_sse_event_size(
+				uri,
+				session_id,
+				last_event_id,
+				auth_header,
+				custom_headers,
+				max_sse_event_size,
+			)
+			.await
+	}
+}
+
+struct HandshakeDropGuard {
+	token: CancellationToken,
+	armed: bool,
+}
+
+impl HandshakeDropGuard {
+	fn new(token: CancellationToken) -> Self {
+		Self { token, armed: true }
+	}
+
+	fn disarm(&mut self) {
+		self.armed = false;
+	}
+}
+
+impl Drop for HandshakeDropGuard {
+	fn drop(&mut self) {
+		if self.armed {
+			self.token.cancel();
 		}
 	}
 }

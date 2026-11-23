@@ -4,7 +4,7 @@
 - Story ID: `e01s02`
 - Title: SSE Handshake Cancellation Socket Guard (R0.2)
 - Epic: `e01-r0-mcp`
-- Status: failing
+- Status: passing
 - BCPs: 5
 - Risk: P0
 - Context: domain / networking / mcp-transport

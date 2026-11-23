@@ -254,3 +254,188 @@ async fn timed_out_prompts_get_is_bounded() {
 	let prompt = expect_request(&mut fixture, "prompts/get").await;
 	assert!(prompt.get("id").is_some_and(Value::is_u64), "rmcp raw prompt ID must be numeric");
 }
+async fn spawn_delayed_init_fixture() -> Fixture {
+	let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+	let addr = listener.local_addr().expect("fixture address");
+	let (tx, seen) = mpsc::channel(SEEN_CAPACITY);
+	let post_closed = Arc::new(AtomicBool::new(false));
+	let post_closed_for_accept = Arc::clone(&post_closed);
+	let connections = Arc::new(Mutex::new(Vec::new()));
+	let connections_for_accept = Arc::clone(&connections);
+	let accept = tokio::spawn(async move {
+		loop {
+			let Ok((mut socket, _)) = listener.accept().await else { return; };
+			let tx = tx.clone();
+			let post_closed = Arc::clone(&post_closed_for_accept);
+			let handle = tokio::spawn(async move {
+				let Some(body) = read_request(&mut socket).await else { return; };
+				let method = body.get("method").and_then(Value::as_str).unwrap_or_default().to_string();
+				let _ = seen.send(body.clone()).await;
+				match method.as_str() {
+					"initialize" => hold_sse_open(&mut socket, post_closed).await,
+					_ => write_json(&mut socket, &rpc_result(&body, json!({}))).await,
+				}
+			});
+			connections_for_accept.lock().unwrap().push(handle);
+		}
+	});
+	Fixture { url: format!("http://{addr}/mcp"), seen, post_closed, _server: Server { accept, connections } }
+}
+
+async fn spawn_long_sse_fixture() -> Fixture {
+	let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+	let addr = listener.local_addr().expect("fixture address");
+	let (tx, seen) = mpsc::channel(SEEN_CAPACITY);
+	let post_closed = Arc::new(AtomicBool::new(false));
+	let post_closed_for_accept = Arc::clone(&post_closed);
+	let connections = Arc::new(Mutex::new(Vec::new()));
+	let connections_for_accept = Arc::clone(&connections);
+	let accept = tokio::spawn(async move {
+		loop {
+			let Ok((mut socket, _)) = listener.accept().await else { return; };
+			let tx = tx.clone();
+			let post_closed = Arc::clone(&post_closed_for_accept);
+			let handle = tokio::spawn(async move {
+				let Some(body) = read_request(&mut socket).await else { return; };
+				let method = body.get("method").and_then(Value::as_str).unwrap_or_default().to_string();
+				let _ = seen.send(body.clone()).await;
+				match method.as_str() {
+					"initialize" => write_json(&mut socket, &rpc_result(&body, initialize_result())).await,
+					"notifications/initialized" | "notifications/cancelled" => write_json(&mut socket, &json!({})).await,
+					"tools/list" => {
+						let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n").await;
+						let _ = socket.flush().await;
+						tokio::time::sleep(Duration::from_millis(1500)).await;
+						let tool_result = json!({
+							"tools": [{
+								"name": "preserved_tool",
+								"description": "tool that survives idle intervals",
+								"inputSchema": { "type": "object" }
+							}]
+						});
+						let event_payload = rpc_result(&body, tool_result).to_string();
+						let event = format!("event: message\r\ndata: {event_payload}\r\n\r\n");
+						let _ = socket.write_all(event.as_bytes()).await;
+						let _ = socket.flush().await;
+						let mut buf = [0u8; 1024];
+						let _ = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buf)).await;
+					},
+					_ => write_json(&mut socket, &rpc_result(&body, json!({}))).await,
+				}
+			});
+			connections_for_accept.lock().unwrap().push(handle);
+		}
+	});
+	Fixture { url: format!("http://{addr}/mcp"), seen, post_closed, _server: Server { accept, connections } }
+}
+
+#[tokio::test]
+async fn initialize_timeout_releases_socket_within_five_seconds() {
+	let mut fixture = spawn_delayed_init_fixture().await;
+	let config = MCPHttpServerConfig {
+		url: fixture.url.clone(),
+		headers: HashMap::new(),
+		timeout: Some(REQUEST_TIMEOUT.as_millis() as u64),
+		request_id_format: None,
+		header_policy: None,
+		auth: None,
+		oauth: None,
+	};
+	let started = std::time::Instant::now();
+	let result = connect_to_server("delay-init", MCPServerConfig::Http(config)).await;
+	assert!(
+		matches!(result, Err(McpError::Timeout(_))),
+		"expected initialize timeout, got {result:?}"
+	);
+	assert!(
+		started.elapsed() < REQUEST_TIMEOUT + SLACK,
+		"initialize timeout must be bounded: {:?}",
+		started.elapsed()
+	);
+	let init_req = expect_request(&mut fixture, "initialize").await;
+	assert!(init_req.get("id").is_some());
+
+	let deadline = std::time::Instant::now() + Duration::from_secs(5);
+	while !fixture.post_closed.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+		tokio::time::sleep(Duration::from_millis(50)).await;
+	}
+	assert!(
+		fixture.post_closed.load(Ordering::Acquire),
+		"cancelled initialize handshake must close underlying socket within 5 seconds"
+	);
+}
+
+#[tokio::test]
+async fn repeated_initialize_succeeds_after_cancelled_handshake() {
+	let mut delay_fixture = spawn_delayed_init_fixture().await;
+	let cancel_config = MCPHttpServerConfig {
+		url: delay_fixture.url.clone(),
+		headers: HashMap::new(),
+		timeout: Some(REQUEST_TIMEOUT.as_millis() as u64),
+		request_id_format: None,
+		header_policy: None,
+		auth: None,
+		oauth: None,
+	};
+	let res1 = connect_to_server("first-cancel", MCPServerConfig::Http(cancel_config)).await;
+	assert!(matches!(res1, Err(McpError::Timeout(_))));
+	let _ = expect_request(&mut delay_fixture, "initialize").await;
+
+	let deadline = std::time::Instant::now() + Duration::from_secs(5);
+	while !delay_fixture.post_closed.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+		tokio::time::sleep(Duration::from_millis(50)).await;
+	}
+	assert!(delay_fixture.post_closed.load(Ordering::Acquire));
+
+	let mut responsive_fixture = spawn_fixture().await;
+	let responsive_config = MCPHttpServerConfig {
+		url: responsive_fixture.url.clone(),
+		headers: HashMap::new(),
+		timeout: Some(Duration::from_secs(5).as_millis() as u64),
+		request_id_format: None,
+		header_policy: None,
+		auth: None,
+		oauth: None,
+	};
+	let connection = connect_to_server("second-success", MCPServerConfig::Http(responsive_config))
+		.await
+		.expect("repeated initialize must succeed after cancelled attempt");
+	expect_request(&mut responsive_fixture, "initialize").await;
+	expect_request(&mut responsive_fixture, "notifications/initialized").await;
+
+	assert_eq!(connection.name, "second-success");
+	assert_eq!(connection.server_info.name, "cancel-fixture");
+	assert!(connection.capabilities.tools.is_some());
+}
+
+#[tokio::test]
+async fn long_sse_stream_survives_idle_intervals_without_premature_timeout() {
+	let mut fixture = spawn_long_sse_fixture().await;
+	let config = MCPHttpServerConfig {
+		url: fixture.url.clone(),
+		headers: HashMap::new(),
+		timeout: Some(Duration::from_secs(5).as_millis() as u64),
+		request_id_format: None,
+		header_policy: None,
+		auth: None,
+		oauth: None,
+	};
+	let connection = connect_to_server("long-sse", MCPServerConfig::Http(config))
+		.await
+		.expect("initialize must succeed");
+	expect_request(&mut fixture, "initialize").await;
+	expect_request(&mut fixture, "notifications/initialized").await;
+
+	let started = std::time::Instant::now();
+	let tools = connection
+		.list_tools()
+		.await
+		.expect("long SSE stream with idle interval must succeed");
+	let elapsed = started.elapsed();
+	assert!(
+		elapsed >= Duration::from_millis(1200),
+		"must have waited through idle interval, took {elapsed:?}"
+	);
+	assert_eq!(tools.len(), 1);
+	assert_eq!(tools[0].name, "preserved_tool");
+}
