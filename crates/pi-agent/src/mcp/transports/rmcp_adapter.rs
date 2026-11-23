@@ -5,7 +5,7 @@ use std::{
 	time::Duration,
 };
 
-use rmcp_http::header::{HeaderName, HeaderValue};
+use reqwest::header::{HeaderName, HeaderValue};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
@@ -119,9 +119,9 @@ impl RmcpService {
 
 		let timeout_ms = crate::mcp::timeout::resolve_mcp_timeout_ms(config.timeout);
 		let headers = http_headers(&config.headers)?;
-		let client = rmcp_http::Client::builder()
+		let client = crate::tls::http_client_builder()
 			.pool_max_idle_per_host(0)
-			.redirect(rmcp_http::redirect::Policy::none())
+			.redirect(reqwest::redirect::Policy::none())
 			.build()
 			.map_err(|error| {
 				McpError::Transport(format!("Failed to build MCP HTTP client: {error}"))
@@ -430,7 +430,7 @@ fn http_status(error: &rmcp::transport::DynamicTransportError) -> Option<u16> {
 			return Some(status.status);
 		}
 		if let Some(StreamableHttpError::HttpStatus(status)) =
-			err.downcast_ref::<StreamableHttpError<rmcp_http::Error>>()
+			err.downcast_ref::<StreamableHttpError<reqwest::Error>>()
 		{
 			return Some(status.status);
 		}
@@ -438,18 +438,18 @@ fn http_status(error: &rmcp::transport::DynamicTransportError) -> Option<u16> {
 		// status rmcp does not classify (for example a refused 302 redirect).
 		// Downcast rather than parse text: the message also carries a URL.
 		if let Some(StreamableHttpError::Client(error)) =
-			err.downcast_ref::<StreamableHttpError<rmcp_http::Error>>()
+			err.downcast_ref::<StreamableHttpError<reqwest::Error>>()
 			&& let Some(status) = error.status()
 		{
 			return Some(status.as_u16());
 		}
-		if let Some(error) = err.downcast_ref::<rmcp_http::Error>()
+		if let Some(error) = err.downcast_ref::<reqwest::Error>()
 			&& let Some(status) = error.status()
 		{
 			return Some(status.as_u16());
 		}
 		if let Some(StreamableHttpError::UnexpectedServerResponse(text)) =
-			err.downcast_ref::<StreamableHttpError<rmcp_http::Error>>()
+			err.downcast_ref::<StreamableHttpError<reqwest::Error>>()
 			&& let Some(status) = parse_http_status_prefix(text.as_ref())
 		{
 			return Some(status);
@@ -471,7 +471,7 @@ fn initialize_transport_detail(error: &rmcp::transport::DynamicTransportError) -
 	}
 	match error
 		.error
-		.downcast_ref::<StreamableHttpError<rmcp_http::Error>>()
+		.downcast_ref::<StreamableHttpError<reqwest::Error>>()
 	{
 		Some(StreamableHttpError::TransportChannelClosed) => "Transport channel closed".to_string(),
 		Some(StreamableHttpError::UnexpectedEndOfStream) => "unexpected end of stream".to_string(),
@@ -521,7 +521,7 @@ mod tests {
 	use rmcp::transport::DynamicTransportError;
 	use rmcp::transport::streamable_http_client::{HttpStatusError, StreamableHttpError};
 
-	fn transport_error(inner: StreamableHttpError<rmcp_http::Error>) -> DynamicTransportError {
+	fn transport_error(inner: StreamableHttpError<reqwest::Error>) -> DynamicTransportError {
 		DynamicTransportError::from_parts("test", std::any::TypeId::of::<()>(), Box::new(inner))
 	}
 

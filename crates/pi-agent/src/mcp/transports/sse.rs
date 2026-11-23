@@ -80,10 +80,10 @@ pub struct LegacySseTransport {
 
 impl LegacySseTransport {
     pub fn new(config: &MCPSseServerConfig) -> Self {
-        let client = reqwest::Client::builder()
+        let client = crate::tls::http_client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap_or_default();
+            .expect("failed to construct legacy SSE HTTP client with preconfigured TLS");
 
         let timeout_ms = resolve_mcp_timeout_ms(config.timeout);
 

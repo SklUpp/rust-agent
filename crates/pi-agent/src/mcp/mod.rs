@@ -16,3 +16,4 @@ pub use client::{
 	register_active_session, unregister_active_session, McpConnection,
 };
 pub use transports::McpTransport;
+pub use crate::tls::{ensure_crypto_provider, http_client_builder};

@@ -9,6 +9,7 @@ pub mod stdio;
 pub mod rmcp_adapter;
 pub mod sse;
 pub mod header_policy;
+pub(crate) use crate::tls::http_client_builder;
 #[async_trait]
 pub trait McpTransport: Send + Sync {
     async fn request(
