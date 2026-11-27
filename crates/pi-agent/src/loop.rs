@@ -5,7 +5,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-	compaction::{CompactionReport, Compactor},
+	compaction::{CompactionOptions, CompactionReport, Compactor},
 	delivery::BackgroundResultSink,
 	durable::{
 		DURABILITY_ADMISSION_FAILURE_CODE, DURABILITY_FAILURE_CODE, DURABILITY_UNKNOWN_OUTCOME_CODE,
@@ -866,6 +866,9 @@ pub struct AgentLoop {
 	/// after a prune, with the index mapping it applied. Owners journal there,
 	/// so a compaction can only drop turns that are already on disk.
 	turn_observer: Option<TurnObserver>,
+	/// Compaction policy for this run: recent-token floor, supersede/shake
+	/// passes, and the soft-cut fallback. Hosts replace it from settings.
+	compaction: CompactionOptions,
 	/// Boot nanos for stream-attempt identity (`{boot_nanos}-{counter}`).
 	/// Attempts stay unique across process restarts reusing a branch, so a
 	/// new stream can never alias a recovered fragment's attempt.
@@ -911,6 +914,7 @@ impl AgentLoop {
 			assistant_guard: None,
 			hooks: None,
 			turn_observer: None,
+			compaction: CompactionOptions::default(),
 			stream_boot_nanos: std::time::SystemTime::now()
 				.duration_since(std::time::UNIX_EPOCH)
 				.map(|d| d.as_nanos() as u64)
@@ -944,6 +948,7 @@ impl AgentLoop {
 			assistant_guard: None,
 			hooks: None,
 			turn_observer: None,
+			compaction: CompactionOptions::default(),
 			stream_boot_nanos: std::time::SystemTime::now()
 				.duration_since(std::time::UNIX_EPOCH)
 				.map(|d| d.as_nanos() as u64)
@@ -1055,6 +1060,14 @@ impl AgentLoop {
 	#[must_use]
 	pub fn with_turn_observer(mut self, observer: Option<TurnObserver>) -> Self {
 		self.turn_observer = observer;
+		self
+	}
+
+	/// Replace the compaction policy for this run (settings-derived thresholds
+	/// and passes). Defaults keep the donor's recent-token floor and shake step.
+	#[must_use]
+	pub fn with_compaction(mut self, compaction: CompactionOptions) -> Self {
+		self.compaction = compaction;
 		self
 	}
 
@@ -1509,11 +1522,15 @@ impl AgentLoop {
 				.is_none_or(|observer| observer(&state.messages, None));
 			if durable {
 				let model = self.provider.model().unwrap_or("");
-				let (compacted, report) = Compactor::compact_report_for_model(
+				let options = CompactionOptions {
+					min_recent_messages: MIN_RECENT_MESSAGES,
+					..self.compaction.clone()
+				};
+				let (compacted, report) = Compactor::compact_report_for_model_with_options(
 					model,
 					&state.messages,
 					context_limit,
-					MIN_RECENT_MESSAGES,
+					&options,
 				);
 				state.messages = compacted;
 				// The rewrite is destructive even though its input is durable: the

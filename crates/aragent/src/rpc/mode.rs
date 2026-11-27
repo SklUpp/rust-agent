@@ -1686,9 +1686,11 @@ impl RpcMode {
 
 /// Post-turn auto-compaction against persisted context usage.
 ///
-/// ponytail: 90% of the advertised window until the compaction-settings seam
-/// (threshold tokens/percent) lands; the summary itself is the real model path
-/// (`RpcSession::compact`), never a stub.
+/// Threshold resolution is the donor's (`compaction.ts` `shouldCompact` +
+/// `resolveThresholdTokens`): a fixed `thresholdTokens` wins, a positive
+/// `thresholdPercent` is next, and the legacy `-1`/absent sentinel falls back
+/// to the context window minus the effective reserve. The summary itself is the
+/// real model path (`RpcSession::compact`), never a stub.
 fn maybe_auto_compact(
 	session: &Arc<Mutex<RpcSession>>,
 	sink: &Arc<dyn FrameSink>,
@@ -1701,23 +1703,28 @@ fn maybe_auto_compact(
 	if auth.is_logging_in() {
 		return;
 	}
-	let (enabled, percent, busy) = {
+	let (enabled, busy, should_compact, action) = {
 		let guard = session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let compaction = &guard.config.compaction;
+		let should_compact = guard.context_usage().is_some_and(|usage| {
+			let tokens = usage["tokens"].as_u64().unwrap_or(0) as usize;
+			let window = usage["contextWindow"].as_u64().unwrap_or(0) as usize;
+			compaction.should_compact(tokens, window)
+		});
 		(
 			guard.auto_compaction,
-			guard
-				.context_usage()
-				.and_then(|usage| usage["percent"].as_f64()),
 			guard.is_compacting,
+			should_compact,
+			compaction.auto_action().to_string(),
 		)
 	};
-	if !enabled || busy || percent.map_or(true, |percent| percent < 90.0) {
+	if !enabled || busy || !should_compact {
 		return;
 	}
 	sink.send(json!({
 		"type": "auto_compaction_start",
 		"reason": "threshold",
-		"action": "context-full",
+		"action": action.as_str(),
 	}));
 	let result = {
 		let mut guard = session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1726,7 +1733,7 @@ fn maybe_auto_compact(
 	match result {
 		Ok(value) => sink.send(json!({
 			"type": "auto_compaction_end",
-			"action": "context-full",
+			"action": action.as_str(),
 			"result": value,
 			"aborted": false,
 			"willRetry": false,
@@ -1734,7 +1741,7 @@ fn maybe_auto_compact(
 		})),
 		Err(error) => sink.send(json!({
 			"type": "auto_compaction_end",
-			"action": "context-full",
+			"action": action.as_str(),
 			"result": null,
 			"aborted": false,
 			"willRetry": false,
