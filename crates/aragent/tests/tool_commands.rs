@@ -283,12 +283,7 @@ fn read_selects_ranges_and_reports_unsupported_and_missing_paths() {
 
 	let mut out = Vec::new();
 	let error = run_read("data.zip", &dir.0, &mut out).expect_err("corrupt archive");
-	// A `PK`-only file is not a ZIP: either the backend rejects it or the
-	// Python prerequisite is missing on this host.
-	assert!(
-		error.contains("Archive read") || error.contains("Cannot start the archive backend"),
-		"{error}"
-	);
+	assert!(error.contains("Not a valid ZIP archive"), "{error}");
 
 	let mut out = Vec::new();
 	let error = run_read("missing.txt", &dir.0, &mut out).expect_err("missing");
