@@ -52,31 +52,53 @@ fn is_env_var_name(value: &str) -> bool {
 			.all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
+/// POSIX identifier with no length cap: the braced `${NAME}` form.
+fn is_posix_env_name(value: &str) -> bool {
+	let mut bytes = value.bytes();
+	match bytes.next() {
+		Some(first) if first.is_ascii_alphabetic() || first == b'_' => {},
+		_ => return false,
+	}
+	bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// Env var reference: bare `OPENAI_API_KEY` or `${name}`.
+fn env_var_reference(value: &str) -> Option<&str> {
+	if !value.is_empty() && is_env_var_name(value) {
+		return Some(value);
+	}
+	value
+		.strip_prefix("${")
+		.and_then(|rest| rest.strip_suffix('}'))
+		.filter(|name| is_posix_env_name(name))
+}
+
 impl ProviderConfig {
-	/// Resolve `apiKey`: the stored value is an environment variable name when
-	/// that variable exists, otherwise the literal key.
+	/// Resolve `apiKey`: a bare or `${VAR}` environment variable reference, or
+	/// else a literal key.
 	///
 	/// The resolved value is a real credential and is registered for exact
 	/// redaction here: this is the one path a config-file key takes, and it
-	/// never passes through the credential store. An unresolved but env-shaped
-	/// value (`OPENAI_API_KEY` with the variable unset) is registered only when
-	/// it is not a plausible variable name — otherwise the name itself, which
-	/// appears in ordinary prose, would be masked for the process lifetime.
+	/// never passes through the credential store. An unset reference resolves
+	/// to `None` and is never registered or returned as a bearer token; the
+	/// placeholder text appears in ordinary prose and would otherwise be
+	/// masked for the process lifetime.
 	#[must_use]
 	pub fn resolve_api_key(&self) -> Option<String> {
-		let value = self.api_key.as_deref()?;
-		match env::var(value) {
-			Ok(resolved) => {
-				crate::auth::known_secrets::register(&resolved);
-				Some(resolved)
-			},
-			Err(_) => {
-				if !is_env_var_name(value) {
-					crate::auth::known_secrets::register(value);
-				}
-				Some(value.to_string())
-			},
+		let value = self.api_key.as_deref()?.trim();
+		if value.is_empty() {
+			return None;
 		}
+		if let Some(name) = env_var_reference(value) {
+			let resolved = env::var(name).ok()?;
+			if resolved.trim().is_empty() {
+				return None;
+			}
+			crate::auth::known_secrets::register(&resolved);
+			return Some(resolved);
+		}
+		crate::auth::known_secrets::register(value);
+		Some(value.to_string())
 	}
 
 	fn merge(&mut self, overlay: Self) {
@@ -352,8 +374,8 @@ pub struct LspConfig {
 }
 
 impl LspConfig {
-	/// Upstream `lsp.enabled` default.
-	pub const DEFAULT_ENABLED: bool = true;
+	/// `lsp.enabled` default: LSP is opt-in.
+	pub const DEFAULT_ENABLED: bool = false;
 	/// Upstream `lsp.shared` default.
 	pub const DEFAULT_SHARED: bool = true;
 
@@ -1470,10 +1492,11 @@ impl Config {
 			known_secrets::register(key);
 		}
 		for provider in self.providers.values() {
-			// An env-shaped value names the variable; only resolved literals are
-			// credentials. `resolve_api_key` registers the env value on use.
+			// An env reference names the variable (bare or `${VAR}`); only
+			// resolved literals are credentials. `resolve_api_key` registers
+			// the env value on use.
 			if let Some(key) = &provider.api_key
-				&& !is_env_var_name(key)
+				&& env_var_reference(key.trim()).is_none()
 			{
 				known_secrets::register(key);
 			}
@@ -4942,9 +4965,13 @@ mod tests {
 		assert_eq!(default.lsp.shared, None);
 		assert_eq!(default.debug.enabled, None);
 		assert_eq!(default.checkpoint.enabled, None);
-		assert!(default.lsp.enabled() && default.lsp.shared());
+		assert!(default.lsp.shared());
+		assert!(!default.lsp.enabled(), "lsp.enabled defaults to off");
 		assert!(default.debug.enabled());
 		assert!(!default.checkpoint.enabled());
+
+		let lsp_enabled = parse_config("lsp:\n  enabled: true\n").expect("lsp enabled");
+		assert!(lsp_enabled.lsp.enabled());
 
 		// Explicit `false` reaches the accessor and wins over a lower layer's
 		// `true`, one group at a time.
@@ -4998,7 +5025,7 @@ mod tests {
 		// consulted once the group key exists.
 		let shadow = parse_config("lsp: false\n").expect("group shadow");
 		assert_eq!(shadow.lsp.enabled, None);
-		assert!(shadow.lsp.enabled() && shadow.lsp.shared());
+		assert!(!shadow.lsp.enabled() && shadow.lsp.shared());
 		let shadow_dotted =
 			parse_config("lsp: false\n\"lsp.enabled\": false\n").expect("group shadow dotted");
 		assert_eq!(shadow_dotted.lsp.enabled, None);
@@ -5815,6 +5842,80 @@ mod tests {
 		assert_eq!(config.resolve_api_key("env").as_deref(), Some("resolved"));
 		assert_eq!(config.resolve_api_key("literal").as_deref(), Some("sk-literal"));
 		assert_eq!(config.resolve_api_key("missing"), None);
+	}
+
+	#[test]
+	fn api_key_env_references_never_become_literal_tokens() {
+		let _env = crate::TEST_ENV_LOCK.lock().expect("env lock");
+		let bare_set = "OMP_CLI_TEST_BARE_KEY_SET";
+		let bare_unset = "OMP_CLI_TEST_BARE_KEY_UNSET";
+		let brace_set = "OMP_CLI_TEST_BRACE_KEY_SET";
+		let brace_unset = "OMP_CLI_TEST_BRACE_KEY_UNSET";
+		let blank_name = "OMP_CLI_TEST_BLANK_KEY";
+		let register_skip = "OMP_CLI_TEST_REGISTER_SKIP";
+		// SAFETY: single-threaded unit test mutating its own process env.
+		unsafe {
+			env::set_var(bare_set, "bare-env-secret");
+			env::set_var(brace_set, "brace-env-secret");
+			env::set_var(blank_name, "   ");
+			env::remove_var(bare_unset);
+			env::remove_var(brace_unset);
+			env::remove_var("my_key");
+			env::remove_var(register_skip);
+		}
+		let config = parse_config(&format!(
+			"providers:\n  bare:\n    apiKey: {bare_set}\n  bare_missing:\n    apiKey: \
+			 {bare_unset}\n  braced:\n    apiKey: ${{{brace_set}}}\n  braced_missing:\n    apiKey: \
+			 ${{{brace_unset}}}\n  braced_lower_missing:\n    apiKey: ${{my_key}}\n  bare_blank:\n    \
+			 apiKey: {blank_name}\n  braced_blank:\n    apiKey: ${{{blank_name}}}\n  literal:\n    \
+			 apiKey: sk-literal-key\n"
+		))
+		.expect("config");
+
+		assert_eq!(config.resolve_api_key("bare").as_deref(), Some("bare-env-secret"));
+		assert_eq!(config.resolve_api_key("bare_missing"), None);
+		assert_eq!(config.resolve_api_key("braced").as_deref(), Some("brace-env-secret"));
+		assert_eq!(config.resolve_api_key("braced_missing"), None);
+		assert_eq!(config.resolve_api_key("braced_lower_missing"), None);
+		assert_eq!(config.resolve_api_key("bare_blank"), None);
+		assert_eq!(config.resolve_api_key("braced_blank"), None);
+		assert_eq!(config.resolve_api_key("literal").as_deref(), Some("sk-literal-key"));
+
+		for api_key in [Some(String::new()), Some("   ".to_string())] {
+			let provider = ProviderConfig { api_key, ..ProviderConfig::default() };
+			assert_eq!(provider.resolve_api_key(), None);
+		}
+
+		for unresolved in [format!("${{{brace_unset}}}"), "${my_key}".to_string()] {
+			assert_eq!(
+				crate::auth::known_secrets::redact(&unresolved),
+				unresolved.as_str(),
+				"an unresolved placeholder must not be registered"
+			);
+		}
+		let braced = format!("${{{brace_set}}}");
+		assert_eq!(
+			crate::auth::known_secrets::redact(&braced),
+			braced.as_str(),
+			"the placeholder text must not be registered, only its value"
+		);
+		assert_eq!(crate::auth::known_secrets::redact("v=brace-env-secret"), "v=[REDACTED]");
+
+		// `register_known_secrets` must skip `${VAR}` placeholders but still
+		// register literal keys.
+		let registration = parse_config(&format!(
+			"providers:\n  placeholder:\n    apiKey: ${{{register_skip}}}\n  literal:\n    apiKey: \
+			 sk-registered-literal\n"
+		))
+		.expect("registration config");
+		registration.register_known_secrets();
+		let skip = format!("${{{register_skip}}}");
+		assert_eq!(
+			crate::auth::known_secrets::redact(&skip),
+			skip.as_str(),
+			"register_known_secrets must skip env placeholders"
+		);
+		assert_eq!(crate::auth::known_secrets::redact("sk-registered-literal"), "[REDACTED]");
 	}
 
 	#[test]

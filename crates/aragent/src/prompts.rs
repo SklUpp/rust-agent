@@ -85,6 +85,9 @@ fn resolve_with_share_dirs(
 
 	let mut files = Vec::new();
 	for name in ["PERSONALITY.md", "RULES.md", "AGENTS.md"] {
+		push_context_file(&mut files, project.join(name));
+	}
+	for name in ["PERSONALITY.md", "RULES.md", "AGENTS.md"] {
 		// Project + current user always contribute; the legacy user file only
 		// fills the user slot when the current agent dir has no such file.
 		let current_user = agent.join(name);
@@ -93,15 +96,17 @@ fn resolve_with_share_dirs(
 		} else {
 			legacy_agent.as_ref().map_or(current_user, |dir| dir.join(name))
 		};
-		for path in [project.join(name), user] {
-			if let Ok(content) = fs::read_to_string(&path)
-				&& !content.trim().is_empty()
-			{
-				files.push(ContextFile { path, content });
-			}
-		}
+		push_context_file(&mut files, user);
 	}
 	Ok(Prompts { system, append, files })
+}
+
+fn push_context_file(files: &mut Vec<ContextFile>, path: PathBuf) {
+	if let Ok(content) = fs::read_to_string(&path)
+		&& !content.trim().is_empty()
+	{
+		files.push(ContextFile { path, content });
+	}
 }
 
 /// First readable non-empty file among `candidates`.
@@ -198,6 +203,41 @@ mod tests {
 				None => env::remove_var("PI_CONFIG_DIR"),
 			}
 		}
+	}
+
+	#[test]
+	fn user_context_files_stay_last_across_filenames() {
+		let _env = crate::TEST_ENV_LOCK.lock().expect("env lock");
+		let dir = temp_dir();
+		let _isolated = IsolatedEnv::new(&dir);
+		let project = dir.join("work/.omp");
+		let agent = dir.join("config/agent");
+		write(&project.join("PERSONALITY.md"), "project personality");
+		write(&project.join("RULES.md"), "project rules");
+		write(&project.join("AGENTS.md"), "project agents");
+		write(&agent.join("PERSONALITY.md"), "user personality");
+		write(&agent.join("RULES.md"), "user rules");
+		write(&agent.join("AGENTS.md"), "user agents");
+
+		let prompts = resolve_with_share_dirs(None, None, &dir.join("work"), &[]).expect("resolve");
+		let contents: Vec<&str> = prompts
+			.files
+			.iter()
+			.map(|file| file.content.as_str())
+			.collect();
+		assert_eq!(
+			contents,
+			[
+				"project personality",
+				"project rules",
+				"project agents",
+				"user personality",
+				"user rules",
+				"user agents"
+			]
+		);
+
+		fs::remove_dir_all(dir).ok();
 	}
 
 	/// Isolates the env-derived agent roots; restores them on drop.
