@@ -225,6 +225,37 @@ pub(crate) fn command_failed(
 	IsoError::other(format!("{what} (exit {code}): {}", stderr.trim()))
 }
 
+/// Git environment overrides that redirect operations away from `-C <cwd>`.
+///
+/// They leak in from hooks, CI wrappers, and IDE-spawned shells; a `git -C`
+/// child that inherits one silently reads or mutates a foreign repository.
+const GIT_REPO_ENV_OVERRIDES: [&str; 9] = [
+	"GIT_DIR",
+	"GIT_WORK_TREE",
+	"GIT_INDEX_FILE",
+	"GIT_OBJECT_DIRECTORY",
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	"GIT_COMMON_DIR",
+	"GIT_NAMESPACE",
+	"GIT_SUPER_PREFIX",
+	"GIT_PREFIX",
+];
+
+/// Build a `git` child process, or a stand-in program, with every inherited
+/// repository override removed. All git spawns in this crate go through here.
+pub(crate) fn git_command_for(program: impl AsRef<Path>) -> std::process::Command {
+	let mut command = std::process::Command::new(program);
+	for var in GIT_REPO_ENV_OVERRIDES {
+		command.env_remove(var);
+	}
+	command
+}
+
+/// [`git_command_for`] for the real `git` on `PATH`.
+pub(crate) fn git_command() -> std::process::Command {
+	git_command_for("git")
+}
+
 /// Whether `link` resolves outside `root`. Broken, looping, or otherwise
 /// unresolvable links count as escaping: containment cannot be proven.
 ///

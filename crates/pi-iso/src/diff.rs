@@ -178,7 +178,7 @@ async fn git_run_allow_exit1(cwd: &Path, args: &[&str]) -> IsoResult<Vec<u8>> {
 }
 
 async fn git_spawn(cwd: &Path, args: &[&str]) -> IsoResult<std::process::Output> {
-	let mut cmd = Command::new("git");
+	let mut cmd = Command::from(crate::git_command());
 	cmd.arg("-C").arg(cwd).args(args);
 	cmd.stdin(std::process::Stdio::null());
 	cmd.output().await.map_err(|err| {

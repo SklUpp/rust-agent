@@ -129,7 +129,7 @@ fn git_worktree_add(lower: &Path, merged: &Path) -> IsoResult<()> {
 }
 
 fn git_worktree_add_cli(lower: &Path, merged: &Path) -> IsoResult<()> {
-	let output = std::process::Command::new("git")
+	let output = crate::git_command()
 		.arg("-C")
 		.arg(lower)
 		.args(["worktree", "add", "--detach"])
@@ -173,7 +173,7 @@ fn git_worktree_remove(merged: &Path) -> IsoResult<()> {
 }
 
 fn git_worktree_remove_cli(merged: &Path) -> IsoResult<()> {
-	let output = std::process::Command::new("git")
+	let output = crate::git_command()
 		.arg("-C")
 		.arg(merged)
 		.args(["worktree", "remove", "--force"])
@@ -237,7 +237,7 @@ fn seed_dirty_state(lower: &Path, merged: &Path) -> IsoResult<()> {
 }
 
 fn git_capture(cwd: &Path, args: &[&str]) -> IsoResult<Vec<u8>> {
-	let output = std::process::Command::new("git")
+	let output = crate::git_command()
 		.arg("-C")
 		.arg(cwd)
 		.args(args)
@@ -293,7 +293,8 @@ fn git_apply_with_program(
 	extra: &[&str],
 ) -> IsoResult<()> {
 	use std::io::{Read as _, Write as _};
-	let mut child = std::process::Command::new(program)
+	let mut command = crate::git_command_for(program);
+	let mut child = command
 		.arg("-C")
 		.arg(cwd)
 		.args(["apply", "--binary", "--whitespace=nowarn"])
@@ -646,5 +647,115 @@ mod tests {
 			merged.join("escape-link").symlink_metadata().is_err(),
 			"escaping symlink must not be recreated"
 		);
+	}
+
+	/// `GIT_DIR` and `GIT_INDEX_FILE` are process-global, so the assertion
+	/// body runs in a child re-invocation of this test binary: mutating them
+	/// here (even with `unsafe`) would race every other test that shells out
+	/// to git. The parent hands the child the same test name, the override
+	/// values, and the lower repo path, then checks the foreign repo is
+	/// byte-identical afterwards.
+	#[test]
+	fn git_capture_ignores_inherited_git_dir_and_index() {
+		const CHILD: &str = "PI_ISO_RCOPY_GIT_ENV_CHILD";
+		const LOWER: &str = "PI_ISO_RCOPY_GIT_ENV_LOWER";
+		if std::env::var_os(CHILD).is_some() {
+			let lower = PathBuf::from(std::env::var_os(LOWER).expect("child lower repo path"));
+			let git_dir = git_capture(&lower, &["rev-parse", "--absolute-git-dir"])
+				.expect("rev-parse --absolute-git-dir");
+			let git_dir =
+				PathBuf::from(String::from_utf8(git_dir).expect("utf-8 git dir").trim());
+			assert_eq!(
+				fs::canonicalize(&git_dir).unwrap(),
+				fs::canonicalize(lower.join(".git")).unwrap(),
+				"git_capture resolved the foreign repository named by GIT_DIR"
+			);
+			let tracked = git_capture(&lower, &["ls-files", "-z"]).expect("ls-files");
+			assert_eq!(
+				tracked, b"lower.txt\0",
+				"git_capture read the foreign repository's index"
+			);
+			assert!(
+				git_diff_patch(&lower, false).expect("git diff").is_empty(),
+				"git diff must compare lower's worktree against lower's index"
+			);
+			return;
+		}
+
+		let root = TempDirGuard::new();
+		let lower = root.path().join("lower");
+		let foreign = root.path().join("foreign");
+		init_git_repo(&lower, "lower.txt");
+		init_git_repo(&foreign, "foreign.txt");
+		let foreign_git = foreign.join(".git");
+		let foreign_index = foreign_git.join("index");
+		let index_before = fs::read(&foreign_index).expect("read foreign index");
+		let entries_before = dir_names(&foreign_git);
+
+		let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+			.args([
+				"--exact",
+				"rcopy::tests::git_capture_ignores_inherited_git_dir_and_index",
+			])
+			.env(CHILD, "1")
+			.env(LOWER, &lower)
+			.env("GIT_DIR", &foreign_git)
+			.env("GIT_INDEX_FILE", &foreign_index)
+			.output()
+			.expect("spawn child test process");
+		let stdout = String::from_utf8_lossy(&output.stdout);
+		assert!(
+			output.status.success() && stdout.contains("1 passed"),
+			"child assertion failed:\n{stdout}\n{}",
+			String::from_utf8_lossy(&output.stderr)
+		);
+		assert_eq!(
+			fs::read(&foreign_index).expect("read foreign index"),
+			index_before,
+			"inherited GIT_INDEX_FILE was rewritten by a git child"
+		);
+		assert_eq!(
+			dir_names(&foreign_git),
+			entries_before,
+			"inherited GIT_DIR gained or lost entries"
+		);
+	}
+
+	fn init_git_repo(dir: &Path, tracked: &str) {
+		fs::create_dir_all(dir).expect("create repo dir");
+		for args in [
+			&["init", "-q"][..],
+			&["config", "user.name", "Test"],
+			&["config", "user.email", "test@example.com"],
+		] {
+			git_in(dir, args);
+		}
+		fs::write(dir.join(tracked), "base\n").expect("write tracked file");
+		git_in(dir, &["add", tracked]);
+		git_in(dir, &["commit", "-qm", "base"]);
+	}
+
+	fn git_in(dir: &Path, args: &[&str]) {
+		let output = crate::git_command()
+			.arg("-C")
+			.arg(dir)
+			.args(args)
+			.output()
+			.expect("spawn git");
+		assert!(
+			output.status.success(),
+			"git {args:?} in {}: {}",
+			dir.display(),
+			String::from_utf8_lossy(&output.stderr)
+		);
+	}
+
+	fn dir_names(dir: &Path) -> Vec<std::ffi::OsString> {
+		let mut names: Vec<_> = fs::read_dir(dir)
+			.expect("read dir")
+			.map(|entry| entry.expect("dir entry").file_name())
+			.collect();
+		names.sort();
+		names
 	}
 }
