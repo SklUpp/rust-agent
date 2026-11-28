@@ -1968,8 +1968,12 @@ fn drop_group_shadows(value: &Value) -> Value {
 }
 
 fn lookup<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
-	let mut current = root;
-	for segment in path.split('.') {
+	let mut segments = path.split('.');
+	let first = segments.next()?;
+	let Some(mut current) = root.get(first) else {
+		return if path.contains('.') { root.get(path) } else { None };
+	};
+	for segment in segments {
 		current = current.get(segment)?;
 	}
 	Some(current)
@@ -2283,11 +2287,7 @@ fn set(request: &Request, out: &mut impl Write) -> Result<()> {
 /// Source of a project/overlay layer that also defines `key`, if any. Used to
 /// explain why `config set` did not change the effective value.
 fn higher_priority_override(cwd: &Path, overlays: &[PathBuf], key: &str) -> Option<String> {
-	let project = project_layer(cwd, &Value::Map(Vec::new())).ok()?;
-	if lookup(&project, key).is_some() {
-		return Some(dirs::project_config_dir(cwd).display().to_string());
-	}
-	for path in env_config_files().iter().chain(overlays.iter()) {
+	for path in overlays.iter().rev().chain(env_config_files().iter().rev()) {
 		let resolved = config::resolve_layer_path(cwd, path);
 		if !resolved.is_file() {
 			continue;
@@ -2301,6 +2301,10 @@ fn higher_priority_override(cwd: &Path, overlays: &[PathBuf], key: &str) -> Opti
 			return Some(resolved.display().to_string());
 		}
 	}
+	let project = project_layer(cwd, &Value::Map(Vec::new())).ok()?;
+	if lookup(&project, key).is_some() {
+		return Some(dirs::project_config_dir(cwd).display().to_string());
+	}
 	None
 }
 
@@ -2309,10 +2313,19 @@ fn reset(request: &Request, out: &mut impl Write) -> Result<()> {
 		return Err(Error::new(format!("Usage: arag config reset <key>\n\n{LIST_HINT}")));
 	};
 	let def = find_def(key).ok_or_else(|| unknown_setting(key))?;
+	if unsupported_setting(&def.path) {
+		return Err(Error::new(format!(
+			"Setting `{}` is not supported by this runtime; the value would be ignored.",
+			def.path
+		)));
+	}
 	let segments: Vec<&str> = def.path.split('.').collect();
+	let effective_default = runtime_default(def);
 	// A setting without a default is reset by removing it: writing `undefined`
 	// is what upstream does, and its serializer drops the key.
-	let default = if def.default_absent {
+	let default = if let Some(value) = &effective_default {
+		Some(value.clone())
+	} else if def.default_absent {
 		None
 	} else {
 		Some(json_to_value(&def.default.clone().unwrap_or(Json::Null)))
@@ -2322,7 +2335,7 @@ fn reset(request: &Request, out: &mut impl Write) -> Result<()> {
 
 	// Upstream reports `getDefault(path)`, not the re-merged value, so a
 	// project-layer override cannot make `reset` claim something it did not write.
-	let value = def.default.as_ref().map(json_to_value);
+	let value = effective_default.or_else(|| def.default.as_ref().map(json_to_value));
 	if request.json {
 		let mut payload = Map::new();
 		payload.insert("key".to_string(), Json::String(def.path.clone()));
@@ -3157,12 +3170,14 @@ mod tests {
 		assert!(higher_priority_override(&project, &[], "theme.dark").is_none());
 
 		let overlay = base.join("overlay.yml");
-		fs::write(&overlay, "defaultThinkingLevel: max\n").expect("overlay");
+		fs::write(&overlay, "autoResume: false\ndefaultThinkingLevel: max\n").expect("overlay");
 		let source = higher_priority_override(&project, &[overlay.clone()], "defaultThinkingLevel")
 			.expect("overlay");
 		assert_eq!(PathBuf::from(source), overlay);
-
-		// SAFETY: guarded by TEST_ENV_LOCK.
+		// Overlay outranks project when both define the same key.
+		let source =
+			higher_priority_override(&project, &[overlay.clone()], "autoResume").expect("winner");
+		assert_eq!(PathBuf::from(source), overlay);
 		unsafe {
 			match saved_files {
 				Some(value) => std::env::set_var("PI_CONFIG_FILES", value),
@@ -3170,6 +3185,21 @@ mod tests {
 			}
 		}
 		let _ = fs::remove_dir_all(&base);
+	}
+
+	#[test]
+	fn lookup_falls_back_to_root_dotted_keys_only_when_group_is_absent() {
+		let dotted = yaml::parse("\"mcp.enableProjectConfig\": false\n").expect("dotted");
+		assert_eq!(lookup(&dotted, "mcp.enableProjectConfig"), Some(&Value::Bool(false)));
+
+		let shadowed =
+			yaml::parse("mcp: true\n\"mcp.enableProjectConfig\": false\n").expect("shadowed");
+		assert_eq!(lookup(&shadowed, "mcp.enableProjectConfig"), None);
+
+		let nested =
+			yaml::parse("mcp:\n  enableProjectConfig: true\n\"mcp.enableProjectConfig\": false\n")
+				.expect("nested");
+		assert_eq!(lookup(&nested, "mcp.enableProjectConfig"), Some(&Value::Bool(true)));
 	}
 
 	#[test]

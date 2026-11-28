@@ -7990,7 +7990,7 @@ mod tests {
 		catalog
 	}
 
-	fn unique_cwd(label: &str) -> PathBuf {
+	pub(super) fn unique_cwd(label: &str) -> PathBuf {
 		let path = std::env::temp_dir().join(format!(
 			"omp-runtime-{label}-{}-{}",
 			std::process::id(),
@@ -12624,7 +12624,7 @@ mod process_scope_tests {
 
 	#[test]
 	fn configured_server_names_skip_project_mcp_when_project_config_disabled() {
-		let root = unique_cwd("mcp-name-toggle");
+		let root = super::tests::unique_cwd("mcp-name-toggle");
 		let project = root.join("project");
 		let agent = root.join("agent");
 		std::fs::create_dir_all(project.join(".omp")).expect("project .omp");

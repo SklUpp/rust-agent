@@ -102,8 +102,8 @@ const CONFIG_ROOT_KEYS: &[&str] = &[
 	"shell",
 	"diagnostics",
 	"memory",
+	"mcp",
 	"lsp",
-	"skills",
 	"autolearn",
 	"commits",
 	"debug",
@@ -2627,6 +2627,7 @@ mod tests {
 		for key in ["temperature", "topP", "topK"] {
 			assert!(STALE_ROOT_KEYS.contains(&key), "{key}");
 		}
+		assert!(CONFIG_ROOT_KEYS.contains(&"mcp"));
 	}
 
 	#[test]

@@ -2009,6 +2009,16 @@ impl Config {
 		}
 	}
 
+	/// Repository-controlled layers may disable project MCP discovery but must
+	/// not re-enable it when the host explicitly disabled it.
+	fn drop_project_mcp_reenable(overlay: &mut Self, inherited: &Self) {
+		if overlay.mcp.enable_project_config == Some(true)
+			&& inherited.mcp.enable_project_config == Some(false)
+		{
+			overlay.mcp.enable_project_config = None;
+		}
+	}
+
 	/// Apply repository-controlled `.omp` layers. Project layers may tighten
 	/// policy but never grant it; workspace trust (`D20`) only preserves the
 	/// project `hooks` block, and only from a regular local file.
@@ -2079,6 +2089,7 @@ impl Config {
 			overlay.hooks = hooks;
 		}
 		Self::drop_project_diagnostics_reenable(&mut overlay, config);
+		Self::drop_project_mcp_reenable(&mut overlay, config);
 		config.merge(overlay);
 	}
 
@@ -6340,5 +6351,18 @@ mod tests {
 			"oauth": null,
 		});
 		assert!(parse_and_validate_mcp_server("remote", &null_auth).is_ok());
+	}
+
+	#[test]
+	fn project_layers_cannot_reenable_mcp_project_config() {
+		let temp = TempDir::new("mcp-project-reenable");
+		fs::create_dir_all(temp.0.join(".omp")).expect(".omp");
+		fs::write(temp.0.join(".omp/config.yml"), "mcp:\n  enableProjectConfig: true\n")
+			.expect("project config");
+
+		let mut config = Config::default();
+		config.mcp.enable_project_config = Some(false);
+		Config::apply_project_layers(&mut config, &temp.0, true).expect("apply");
+		assert_eq!(config.mcp.enable_project_config, Some(false));
 	}
 }

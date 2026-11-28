@@ -326,6 +326,18 @@ fn reset_returns_to_the_schema_default() {
 		sandbox.stdout_json(&["config", "get", "autoResume", "--json"])["value"],
 		serde_json::json!(false)
 	);
+
+	sandbox.stdout(&["config", "set", "lsp.enabled", "true", "--json"]);
+	let reset_lsp = sandbox.stdout_json(&["config", "reset", "lsp.enabled", "--json"]);
+	assert_eq!(reset_lsp["value"], serde_json::json!(false));
+	assert_eq!(
+		sandbox.stdout_json(&["config", "get", "lsp.enabled", "--json"])["value"],
+		serde_json::json!(false)
+	);
+
+	let unsupported = sandbox.run(&["config", "reset", "temperature"]);
+	assert!(!unsupported.status.success());
+	assert!(String::from_utf8_lossy(&unsupported.stderr).contains("not supported"));
 }
 
 #[test]
