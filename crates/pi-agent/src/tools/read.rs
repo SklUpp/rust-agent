@@ -16,7 +16,7 @@
 //! children per inner directory, and apply the same 50 KiB head cap; `:N-M`
 //! slices that listing. Internal URLs resolve through the mounted router;
 //! SQLite databases are handled by `read_sqlite.rs`; ZIP/tar/compressed streams
-//! and their members by `read_archive.rs` (Python 3 stdlib backend). Merge
+//! and their members by `read_archive.rs` (pure-Rust backend). Merge
 //! conflicts are ported in `conflict.rs`: a plain window registers the marker
 //! blocks it surfaced, `<path>:conflicts` indexes the whole file, and
 //! `conflict://<N>[/scope]` renders one registered block under the same display

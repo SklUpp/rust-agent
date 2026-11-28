@@ -6,3 +6,5 @@
 *.pem
 credentials.json
 .graphtrail/
+__pycache__/
+*.pyc
