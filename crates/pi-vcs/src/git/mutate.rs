@@ -1693,14 +1693,27 @@ fn move_stage_tree(
 			continue;
 		}
 		if file_type.is_symlink() {
-			let link_target = fs::read_link(&src)?;
-			dst_dir.symlink_at(&link_target, &name)?;
-			let id = dst_dir.stat_nofollow(&name)?;
-			owned_entries.push(OwnedWorktreeEntry::File {
-				parent: Arc::clone(dst_dir),
-				name,
-				id,
-			});
+			let src_id = pi_sys::EntryId::from_path_nofollow(&src)?;
+			match dst_dir.link_from_path(&src, &name) {
+				Ok(()) => owned_entries.push(OwnedWorktreeEntry::File {
+					parent: Arc::clone(dst_dir),
+					name,
+					id: src_id,
+				}),
+				Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+					return Err(Error::backend(
+						"git worktree add",
+						"destination collided during worktree checkout",
+					));
+				},
+				Err(_) => {
+					let link_target = fs::read_link(&src)?;
+					dst_dir.symlink_at(&link_target, &name)?;
+					// `symlinkat` returns no descriptor/inode and cross-filesystem links
+					// cannot be identified atomically before publishing, so leave this
+					// entry unowned rather than racing a post-create `fstatat`.
+				},
+			}
 			continue;
 		}
 		let src_id = pi_sys::EntryId::from_path_nofollow(&src)?;

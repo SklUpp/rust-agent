@@ -303,7 +303,9 @@ impl OwnedDir {
 		}
 	}
 
-	/// Unlink `name` only if its current `(dev, ino)` in this directory still matches `expected`.
+	/// Verify `(dev, ino)` via `fstatat` on this pinned directory handle immediately before calling
+	/// `unlinkat`. This shrinks the race window and guarantees the parent handle is pinned, though
+	/// POSIX `unlinkat` provides no kernel inode-CAS against an intervening same-directory swap.
 	pub fn unlink_file_if_id(&self, name: &OsStr, expected: EntryId) -> io::Result<()> {
 		#[cfg(unix)]
 		{
@@ -336,7 +338,8 @@ impl OwnedDir {
 		}
 	}
 
-	/// Remove empty child directory `name` only if its `(dev, ino)` still matches `expected`.
+	/// Verify `(dev, ino)` via `fstatat` on this pinned directory handle immediately before calling
+	/// `unlinkat(AT_REMOVEDIR)`. Same POSIX non-CAS caveat as [`Self::unlink_file_if_id`].
 	pub fn rmdir_if_id(&self, name: &OsStr, expected: EntryId) -> io::Result<()> {
 		#[cfg(unix)]
 		{
