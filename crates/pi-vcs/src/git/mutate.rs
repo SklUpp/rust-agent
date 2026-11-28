@@ -573,7 +573,7 @@ impl GitRepo {
 			let linked_repo = linked.gix()?;
 			checkout_tree(&linked, &linked_repo, id, true)?;
 		} else {
-			let stage = StageGuard(claim_worktree_stage_dir(path)?);
+			let stage = StageGuard(claim_worktree_stage_dir(&admin)?);
 			fs::write(stage.0.join(".git"), format!("gitdir: {}\n", admin.display()))?;
 			fs::write(
 				admin.join("gitdir"),
@@ -1591,28 +1591,10 @@ impl Drop for StageGuard {
 	}
 }
 
-fn claim_worktree_stage_dir(target: &Path) -> Result<PathBuf> {
-	let real = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
-	let parent = real
-		.parent()
-		.filter(|dir| !dir.as_os_str().is_empty())
-		.map(Path::to_path_buf)
-		.unwrap_or_else(std::env::temp_dir);
-	let base = real
-		.file_name()
-		.and_then(|s| s.to_str())
-		.filter(|s| !s.is_empty())
-		.unwrap_or("worktree");
-	let pid = std::process::id();
-	for n in 0u32..1024 {
-		let candidate = parent.join(format!(".{base}.wt-stage-{pid}-{n}"));
-		match fs::create_dir(&candidate) {
-			Ok(()) => return Ok(candidate),
-			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-			Err(err) => return Err(err.into()),
-		}
-	}
-	Err(Error::backend("git worktree add", "no free staging directory"))
+fn claim_worktree_stage_dir(admin: &Path) -> Result<PathBuf> {
+	let candidate = admin.join(".stage");
+	fs::create_dir(&candidate)?;
+	Ok(candidate)
 }
 
 fn move_stage_tree(
@@ -1621,12 +1603,22 @@ fn move_stage_tree(
 	rel_dir: &Path,
 	owned_paths: &mut Vec<PathBuf>,
 ) -> Result<()> {
-	let src_dir = if rel_dir.as_os_str().is_empty() {
-		src_root.to_path_buf()
+	let (src_dir, dst_dir) = if rel_dir.as_os_str().is_empty() {
+		(src_root.to_path_buf(), dst_root.to_path_buf())
 	} else {
-		src_root.join(rel_dir)
+		(src_root.join(rel_dir), dst_root.join(rel_dir))
 	};
 	for entry in fs::read_dir(&src_dir)? {
+		if !rel_dir.as_os_str().is_empty()
+			&& !fs::symlink_metadata(&dst_dir)
+				.map(|meta| meta.file_type().is_dir())
+				.unwrap_or(false)
+		{
+			return Err(Error::backend(
+				"git worktree add",
+				"destination directory replaced by non-directory during checkout",
+			));
+		}
 		let entry = entry?;
 		let name = entry.file_name();
 		let rel = if rel_dir.as_os_str().is_empty() {
@@ -1643,7 +1635,11 @@ fn move_stage_tree(
 		if file_type.is_dir() {
 			match fs::create_dir(&dst) {
 				Ok(()) => {},
-				Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && dst.is_dir() => {},
+				Err(err)
+					if err.kind() == std::io::ErrorKind::AlreadyExists
+						&& fs::symlink_metadata(&dst)
+							.map(|meta| meta.file_type().is_dir())
+							.unwrap_or(false) => {},
 				Err(err) => return Err(err.into()),
 			}
 			move_stage_tree(src_root, dst_root, &rel, owned_paths)?;
