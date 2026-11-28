@@ -488,14 +488,17 @@ impl GitRepo {
 			},
 			Err(err) => return Err(err.into()),
 		};
+		let owned_root = (!target_created)
+			.then(|| pi_sys::OwnedDir::open_root(path))
+			.transpose()?;
 		// Atomically claim `.git` with O_EXCL before claiming an admin directory
 		// so two concurrent adds targeting the same empty path cannot race and
 		// clobber each other.
-		let mut git_file = match fs::OpenOptions::new()
-			.write(true)
-			.create_new(true)
-			.open(path.join(".git"))
-		{
+		let git_claim = match &owned_root {
+			Some(root_dir) => root_dir.open_create_new(std::ffi::OsStr::new(".git")),
+			None => fs::OpenOptions::new().write(true).create_new(true).open(path.join(".git")),
+		};
+		let mut git_file = match git_claim {
 			Ok(file) => file,
 			Err(err) => {
 				if target_created {
@@ -514,7 +517,14 @@ impl GitRepo {
 			Ok(admin) => admin,
 			Err(err) => {
 				drop(git_file);
-				let _ = fs::remove_file(path.join(".git"));
+				match &owned_root {
+					Some(root_dir) => {
+						let _ = root_dir.unlink_file(std::ffi::OsStr::new(".git"));
+					},
+					None => {
+						let _ = fs::remove_file(path.join(".git"));
+					},
+				}
 				if target_created {
 					let _ = fs::remove_dir(path);
 				}
@@ -528,6 +538,7 @@ impl GitRepo {
 			path:           path.to_owned(),
 			admin:          admin.clone(),
 			target_created,
+			owned_root,
 			owned_paths:    vec![PathBuf::from(".git")],
 			armed:          true,
 		};
@@ -583,7 +594,11 @@ impl GitRepo {
 			let staged_repo = staged.gix()?;
 			checkout_tree(&staged, &staged_repo, id, true)?;
 			fs::write(admin.join("gitdir"), format!("{}\n", path.join(".git").display()))?;
-			move_stage_tree(&stage.0, path, Path::new(""), &mut claim.owned_paths)?;
+			let root_dir = claim
+				.owned_root
+				.as_ref()
+				.ok_or_else(|| Error::backend("git worktree add", "missing anchored worktree root"))?;
+			move_stage_tree(&stage.0, root_dir, Path::new(""), &mut claim.owned_paths)?;
 		}
 		claim.armed = false;
 		Ok(())
@@ -1552,6 +1567,7 @@ struct WorktreeAddClaim {
 	path:           PathBuf,
 	admin:          PathBuf,
 	target_created: bool,
+	owned_root:     Option<pi_sys::OwnedDir>,
 	owned_paths:    Vec<PathBuf>,
 	armed:          bool,
 }
@@ -1566,19 +1582,34 @@ impl Drop for WorktreeAddClaim {
 			let _ = fs::remove_dir_all(&self.path);
 			return;
 		}
-		for rel in &self.owned_paths {
-			let full = self.path.join(rel);
-			let _ = fs::remove_file(&full);
-			let mut cur = full.parent();
-			while let Some(dir) = cur {
-				if dir == self.path {
-					break;
-				}
-				if fs::remove_dir(dir).is_err() {
-					break;
-				}
-				cur = dir.parent();
-			}
+		let Some(root) = &self.owned_root else {
+			return;
+		};
+		for rel in self.owned_paths.iter().rev() {
+			unlink_owned_rel(root, rel);
+		}
+	}
+}
+
+fn unlink_owned_rel(root: &pi_sys::OwnedDir, rel: &Path) {
+	let comps: Vec<&std::ffi::OsStr> = rel.iter().collect();
+	let Some((&leaf, dir_comps)) = comps.split_last() else {
+		return;
+	};
+	let mut dirs: Vec<(pi_sys::OwnedDir, &std::ffi::OsStr)> = Vec::new();
+	for &comp in dir_comps {
+		let parent = dirs.last().map_or(root, |(dir, _)| dir);
+		let Ok(child) = parent.open_dir_nofollow(comp) else {
+			return;
+		};
+		dirs.push((child, comp));
+	}
+	let leaf_parent = dirs.last().map_or(root, |(dir, _)| dir);
+	let _ = leaf_parent.unlink_file(leaf);
+	while let Some((_child, comp)) = dirs.pop() {
+		let parent = dirs.last().map_or(root, |(dir, _)| dir);
+		if parent.rmdir(comp).is_err() {
+			break;
 		}
 	}
 }
@@ -1599,26 +1630,16 @@ fn claim_worktree_stage_dir(admin: &Path) -> Result<PathBuf> {
 
 fn move_stage_tree(
 	src_root: &Path,
-	dst_root: &Path,
+	dst_dir: &pi_sys::OwnedDir,
 	rel_dir: &Path,
 	owned_paths: &mut Vec<PathBuf>,
 ) -> Result<()> {
-	let (src_dir, dst_dir) = if rel_dir.as_os_str().is_empty() {
-		(src_root.to_path_buf(), dst_root.to_path_buf())
+	let src_dir = if rel_dir.as_os_str().is_empty() {
+		src_root.to_path_buf()
 	} else {
-		(src_root.join(rel_dir), dst_root.join(rel_dir))
+		src_root.join(rel_dir)
 	};
 	for entry in fs::read_dir(&src_dir)? {
-		if !rel_dir.as_os_str().is_empty()
-			&& !fs::symlink_metadata(&dst_dir)
-				.map(|meta| meta.file_type().is_dir())
-				.unwrap_or(false)
-		{
-			return Err(Error::backend(
-				"git worktree add",
-				"destination directory replaced by non-directory during checkout",
-			));
-		}
 		let entry = entry?;
 		let name = entry.file_name();
 		let rel = if rel_dir.as_os_str().is_empty() {
@@ -1630,37 +1651,19 @@ fn move_stage_tree(
 			continue;
 		}
 		let src = entry.path();
-		let dst = dst_root.join(&rel);
 		let file_type = entry.file_type()?;
 		if file_type.is_dir() {
-			match fs::create_dir(&dst) {
-				Ok(()) => {},
-				Err(err)
-					if err.kind() == std::io::ErrorKind::AlreadyExists
-						&& fs::symlink_metadata(&dst)
-							.map(|meta| meta.file_type().is_dir())
-							.unwrap_or(false) => {},
-				Err(err) => return Err(err.into()),
-			}
-			move_stage_tree(src_root, dst_root, &rel, owned_paths)?;
+			let child_dir = dst_dir.mkdir_and_open(&name)?;
+			move_stage_tree(src_root, &child_dir, &rel, owned_paths)?;
 			continue;
 		}
 		if file_type.is_symlink() {
 			let link_target = fs::read_link(&src)?;
-			#[cfg(unix)]
-			std::os::unix::fs::symlink(&link_target, &dst)?;
-			#[cfg(not(unix))]
-			{
-				let _ = link_target;
-				return Err(Error::backend(
-					"git worktree add",
-					"symlink staging unsupported on this platform",
-				));
-			}
+			dst_dir.symlink_at(&link_target, &name)?;
 			owned_paths.push(rel);
 			continue;
 		}
-		match fs::hard_link(&src, &dst) {
+		match dst_dir.link_from_path(&src, &name) {
 			Ok(()) => owned_paths.push(rel),
 			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
 				return Err(Error::backend(
@@ -1669,15 +1672,12 @@ fn move_stage_tree(
 				));
 			},
 			Err(_) => {
-				let mut out = fs::OpenOptions::new()
-					.write(true)
-					.create_new(true)
-					.open(&dst)?;
+				let mut out = dst_dir.open_create_new(&name)?;
 				owned_paths.push(rel);
 				let mut input = fs::File::open(&src)?;
 				std::io::copy(&mut input, &mut out)?;
 				let perms = fs::metadata(&src)?.permissions();
-				let _ = fs::set_permissions(&dst, perms);
+				let _ = out.set_permissions(perms);
 			},
 		}
 	}

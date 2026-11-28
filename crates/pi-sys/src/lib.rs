@@ -3,9 +3,11 @@
 //! Leaf crate by construction: no internal `pi-*` dependencies and no kernel
 //! sandboxing (that lives in `pi-iso`).
 
+pub mod dir;
 pub mod env;
 pub mod process;
 
+pub use dir::OwnedDir;
 pub use env::{AGENT_ENV_ALLOWLIST, EnvProfile, is_inherited_env, platform_env, utf8_env_vars};
 pub use process::{
 	KILL_SIGNAL, PipeDrain, TERM_SIGNAL, configure_new_process_group_std,
