@@ -134,24 +134,46 @@ impl OwnedDir {
 		}
 	}
 
+	#[cfg(unix)]
+	fn fstatat_raw(&self, name: &OsStr) -> io::Result<libc::stat> {
+		let c_name = os_cstr(name)?;
+		// SAFETY: `libc::stat` is plain old data.
+		let mut st: libc::stat = unsafe { std::mem::zeroed() };
+		// SAFETY: `self.fd` is an open directory fd, `c_name` is NUL-terminated, and `st` is writable.
+		let rc = unsafe {
+			libc::fstatat(
+				self.fd.as_raw_fd(),
+				c_name.as_ptr(),
+				&raw mut st,
+				libc::AT_SYMLINK_NOFOLLOW,
+			)
+		};
+		if rc < 0 {
+			return Err(io::Error::last_os_error());
+		}
+		Ok(st)
+	}
+
 	/// Read inode identity of a direct child `name` without following symlinks (`fstatat`).
 	pub fn stat_nofollow(&self, name: &OsStr) -> io::Result<EntryId> {
 		#[cfg(unix)]
 		{
-			let c_name = os_cstr(name)?;
-			// SAFETY: `libc::stat` is plain old data.
-			let mut st: libc::stat = unsafe { std::mem::zeroed() };
-			// SAFETY: `self.fd` is an open directory fd, `c_name` is NUL-terminated, and `st` is writable.
-			let rc = unsafe {
-				libc::fstatat(
-					self.fd.as_raw_fd(),
-					c_name.as_ptr(),
-					&raw mut st,
-					libc::AT_SYMLINK_NOFOLLOW,
-				)
-			};
-			if rc < 0 {
-				return Err(io::Error::last_os_error());
+			Ok(entry_id_from_stat(&self.fstatat_raw(name)?))
+		}
+		#[cfg(not(unix))]
+		{
+			let _ = name;
+			unsupported()
+		}
+	}
+
+	/// Read inode identity of a direct child symlink `name`, failing if it is not a symlink.
+	pub fn stat_nofollow_symlink(&self, name: &OsStr) -> io::Result<EntryId> {
+		#[cfg(unix)]
+		{
+			let st = self.fstatat_raw(name)?;
+			if (st.st_mode & libc::S_IFMT) != libc::S_IFLNK {
+				return Err(io::Error::other("expected symlink after creation"));
 			}
 			Ok(entry_id_from_stat(&st))
 		}

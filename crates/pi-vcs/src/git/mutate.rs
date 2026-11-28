@@ -1708,10 +1708,22 @@ fn move_stage_tree(
 				},
 				Err(_) => {
 					let link_target = fs::read_link(&src)?;
-					dst_dir.symlink_at(&link_target, &name)?;
-					// `symlinkat` returns no descriptor/inode and cross-filesystem links
-					// cannot be identified atomically before publishing, so leave this
-					// entry unowned rather than racing a post-create `fstatat`.
+					match dst_dir.symlink_at(&link_target, &name) {
+						Ok(()) => {},
+						Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+							return Err(Error::backend(
+								"git worktree add",
+								"destination collided during worktree checkout",
+							));
+						},
+						Err(err) => return Err(err.into()),
+					}
+					let id = dst_dir.stat_nofollow_symlink(&name)?;
+					owned_entries.push(OwnedWorktreeEntry::File {
+						parent: Arc::clone(dst_dir),
+						name,
+						id,
+					});
 				},
 			}
 			continue;
