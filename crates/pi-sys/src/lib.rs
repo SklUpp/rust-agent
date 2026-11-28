@@ -7,7 +7,7 @@ pub mod dir;
 pub mod env;
 pub mod process;
 
-pub use dir::OwnedDir;
+pub use dir::{EntryId, OwnedDir};
 pub use env::{AGENT_ENV_ALLOWLIST, EnvProfile, is_inherited_env, platform_env, utf8_env_vars};
 pub use process::{
 	KILL_SIGNAL, PipeDrain, TERM_SIGNAL, configure_new_process_group_std,
@@ -118,5 +118,44 @@ mod tests {
 
 		assert!(timed_out, "a silent child holding its pipes must not report EOF");
 		assert!(elapsed < Duration::from_secs(3), "drain did not return at its deadline: {elapsed:?}");
+	}
+
+	#[test]
+	fn owned_dir_retains_identity_when_directory_is_renamed_and_replaced() {
+		use std::{ffi::OsStr, fs};
+
+		use crate::dir::{EntryId, OwnedDir};
+
+		let base = std::env::temp_dir().join(format!("pi-sys-owned-dir-{}", std::process::id()));
+		let _ = fs::remove_dir_all(&base);
+		fs::create_dir_all(&base).expect("create test root");
+
+		let root = OwnedDir::open_root(&base).expect("open root");
+		let (sub, created) = root.mkdir_and_open(OsStr::new("sub")).expect("mkdir sub");
+		assert!(created);
+		let sub_id = sub.id().expect("sub id");
+		let file = sub.open_create_new(OsStr::new("a.txt")).expect("create a.txt");
+		let file_id = EntryId::from_file(&file).expect("file id");
+		drop(file);
+
+		let moved = base.join("sub_moved");
+		fs::rename(base.join("sub"), &moved).expect("rename owned dir");
+		fs::create_dir(base.join("sub")).expect("create replacement dir");
+		fs::write(base.join("sub/a.txt"), b"unrelated").expect("write replacement file");
+
+		sub.unlink_file_if_id(OsStr::new("a.txt"), file_id)
+			.expect("unlink via pinned handle");
+		assert!(!moved.join("a.txt").exists(), "original owned file must be unlinked");
+		assert!(
+			base.join("sub/a.txt").exists(),
+			"replacement directory's file must stay untouched"
+		);
+		let err = root
+			.rmdir_if_id(OsStr::new("sub"), sub_id)
+			.expect_err("replacement directory has different inode and must not be removed");
+		assert_ne!(err.kind(), std::io::ErrorKind::NotFound);
+		assert!(base.join("sub").is_dir(), "replacement directory must survive");
+
+		let _ = fs::remove_dir_all(&base);
 	}
 }

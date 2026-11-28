@@ -11,7 +11,53 @@ use std::{
 	ffi::CString,
 	os::fd::{AsRawFd, FromRawFd, OwnedFd},
 	os::unix::ffi::OsStrExt,
+	os::unix::fs::MetadataExt,
 };
+
+/// Stable inode identity (`st_dev`, `st_ino`) within a mounted filesystem.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EntryId {
+	pub dev: u64,
+	pub ino: u64,
+}
+
+impl EntryId {
+	/// Read inode identity directly from an already-open file descriptor (`fstat`).
+	pub fn from_file(file: &File) -> io::Result<Self> {
+		#[cfg(unix)]
+		{
+			let meta = file.metadata()?;
+			Ok(Self { dev: meta.dev(), ino: meta.ino() })
+		}
+		#[cfg(not(unix))]
+		{
+			let _ = file;
+			unsupported()
+		}
+	}
+
+	/// Read inode identity from a path without following a trailing symlink (`lstat`).
+	pub fn from_path_nofollow(path: &Path) -> io::Result<Self> {
+		#[cfg(unix)]
+		{
+			let meta = std::fs::symlink_metadata(path)?;
+			Ok(Self { dev: meta.dev(), ino: meta.ino() })
+		}
+		#[cfg(not(unix))]
+		{
+			let _ = path;
+			unsupported()
+		}
+	}
+}
+
+#[cfg(not(unix))]
+fn unsupported<T>() -> io::Result<T> {
+	Err(io::Error::new(
+		io::ErrorKind::Unsupported,
+		"anchored directory handles require Unix",
+	))
+}
 
 #[cfg(unix)]
 fn os_cstr(name: &OsStr) -> io::Result<CString> {
@@ -20,16 +66,26 @@ fn os_cstr(name: &OsStr) -> io::Result<CString> {
 	})
 }
 
+#[cfg(unix)]
+#[allow(
+	clippy::unnecessary_cast,
+	reason = "libc::dev_t and ino_t integer widths vary across Unix targets"
+)]
+const fn entry_id_from_stat(st: &libc::stat) -> EntryId {
+	EntryId { dev: st.st_dev as u64, ino: st.st_ino as u64 }
+}
+
 /// An open directory handle pinning one directory inode.
 ///
 /// Child operations use `*at` syscalls with `O_NOFOLLOW | O_DIRECTORY` on Unix
 /// so an ancestor or intermediate component cannot be swapped for a symlink
-/// between validation and use.
+/// between validation and use. Platforms without `*at` handle primitives fail
+/// closed with `io::ErrorKind::Unsupported`.
 pub struct OwnedDir {
 	#[cfg(unix)]
 	fd: OwnedFd,
 	#[cfg(not(unix))]
-	root: std::path::PathBuf,
+	_private: (),
 }
 
 impl OwnedDir {
@@ -54,10 +110,55 @@ impl OwnedDir {
 		}
 		#[cfg(not(unix))]
 		{
-			if !path.is_dir() {
-				return Err(io::Error::new(io::ErrorKind::NotFound, "not a directory"));
+			let _ = path;
+			unsupported()
+		}
+	}
+
+	/// Read this pinned directory handle's own inode identity (`fstat`).
+	pub fn id(&self) -> io::Result<EntryId> {
+		#[cfg(unix)]
+		{
+			// SAFETY: `libc::stat` is plain old data and `self.fd` is an open directory fd.
+			let mut st: libc::stat = unsafe { std::mem::zeroed() };
+			// SAFETY: `self.fd` is valid and `st` is writable.
+			let rc = unsafe { libc::fstat(self.fd.as_raw_fd(), &raw mut st) };
+			if rc < 0 {
+				return Err(io::Error::last_os_error());
 			}
-			Ok(Self { root: path.to_path_buf() })
+			Ok(entry_id_from_stat(&st))
+		}
+		#[cfg(not(unix))]
+		{
+			unsupported()
+		}
+	}
+
+	/// Read inode identity of a direct child `name` without following symlinks (`fstatat`).
+	pub fn stat_nofollow(&self, name: &OsStr) -> io::Result<EntryId> {
+		#[cfg(unix)]
+		{
+			let c_name = os_cstr(name)?;
+			// SAFETY: `libc::stat` is plain old data.
+			let mut st: libc::stat = unsafe { std::mem::zeroed() };
+			// SAFETY: `self.fd` is an open directory fd, `c_name` is NUL-terminated, and `st` is writable.
+			let rc = unsafe {
+				libc::fstatat(
+					self.fd.as_raw_fd(),
+					c_name.as_ptr(),
+					&raw mut st,
+					libc::AT_SYMLINK_NOFOLLOW,
+				)
+			};
+			if rc < 0 {
+				return Err(io::Error::last_os_error());
+			}
+			Ok(entry_id_from_stat(&st))
+		}
+		#[cfg(not(unix))]
+		{
+			let _ = name;
+			unsupported()
 		}
 	}
 
@@ -82,39 +183,35 @@ impl OwnedDir {
 		}
 		#[cfg(not(unix))]
 		{
-			let child = self.root.join(name);
-			let meta = std::fs::symlink_metadata(&child)?;
-			if !meta.file_type().is_dir() {
-				return Err(io::Error::new(io::ErrorKind::Other, "not a real directory"));
-			}
-			Ok(Self { root: child })
+			let _ = name;
+			unsupported()
 		}
 	}
 
 	/// Create child directory `name` if absent and open it without following symlinks.
-	pub fn mkdir_and_open(&self, name: &OsStr) -> io::Result<Self> {
+	/// Returns `(dir, created)` where `created` is `true` only when this call created it.
+	pub fn mkdir_and_open(&self, name: &OsStr) -> io::Result<(Self, bool)> {
 		#[cfg(unix)]
 		{
 			let c_name = os_cstr(name)?;
 			// SAFETY: `self.fd` is an open directory fd and `c_name` is NUL-terminated.
 			let rc = unsafe { libc::mkdirat(self.fd.as_raw_fd(), c_name.as_ptr(), 0o777) };
-			if rc < 0 {
+			let created = if rc < 0 {
 				let err = io::Error::last_os_error();
 				if err.kind() != io::ErrorKind::AlreadyExists {
 					return Err(err);
 				}
-			}
-			self.open_dir_nofollow(name)
+				false
+			} else {
+				true
+			};
+			let dir = self.open_dir_nofollow(name)?;
+			Ok((dir, created))
 		}
 		#[cfg(not(unix))]
 		{
-			let child = self.root.join(name);
-			match std::fs::create_dir(&child) {
-				Ok(()) => {},
-				Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {},
-				Err(err) => return Err(err),
-			}
-			self.open_dir_nofollow(name)
+			let _ = name;
+			unsupported()
 		}
 	}
 
@@ -141,10 +238,8 @@ impl OwnedDir {
 		}
 		#[cfg(not(unix))]
 		{
-			std::fs::OpenOptions::new()
-				.write(true)
-				.create_new(true)
-				.open(self.root.join(name))
+			let _ = name;
+			unsupported()
 		}
 	}
 
@@ -168,7 +263,8 @@ impl OwnedDir {
 		}
 		#[cfg(not(unix))]
 		{
-			std::fs::hard_link(src, self.root.join(name))
+			let _ = (src, name);
+			unsupported()
 		}
 	}
 
@@ -187,10 +283,7 @@ impl OwnedDir {
 		#[cfg(not(unix))]
 		{
 			let _ = (target, name);
-			Err(io::Error::new(
-				io::ErrorKind::Unsupported,
-				"symlink staging unsupported on this platform",
-			))
+			unsupported()
 		}
 	}
 
@@ -205,7 +298,24 @@ impl OwnedDir {
 		}
 		#[cfg(not(unix))]
 		{
-			std::fs::remove_file(self.root.join(name))
+			let _ = name;
+			unsupported()
+		}
+	}
+
+	/// Unlink `name` only if its current `(dev, ino)` in this directory still matches `expected`.
+	pub fn unlink_file_if_id(&self, name: &OsStr, expected: EntryId) -> io::Result<()> {
+		#[cfg(unix)]
+		{
+			if self.stat_nofollow(name)? != expected {
+				return Err(io::Error::other("directory entry identity changed before unlink"));
+			}
+			self.unlink_file(name)
+		}
+		#[cfg(not(unix))]
+		{
+			let _ = (name, expected);
+			unsupported()
 		}
 	}
 
@@ -221,7 +331,24 @@ impl OwnedDir {
 		}
 		#[cfg(not(unix))]
 		{
-			std::fs::remove_dir(self.root.join(name))
+			let _ = name;
+			unsupported()
+		}
+	}
+
+	/// Remove empty child directory `name` only if its `(dev, ino)` still matches `expected`.
+	pub fn rmdir_if_id(&self, name: &OsStr, expected: EntryId) -> io::Result<()> {
+		#[cfg(unix)]
+		{
+			if self.stat_nofollow(name)? != expected {
+				return Err(io::Error::other("directory identity changed before rmdir"));
+			}
+			self.rmdir(name)
+		}
+		#[cfg(not(unix))]
+		{
+			let _ = (name, expected);
+			unsupported()
 		}
 	}
 }
