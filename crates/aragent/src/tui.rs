@@ -45,6 +45,7 @@ mod imp {
 	use syntect::highlighting::{Style, Theme, ThemeSet};
 	use syntect::parsing::SyntaxSet;
 	use tokio_util::sync::CancellationToken;
+	use xutf::{grapheme_indices_str, graphemes_str, width_str};
 
 	use crate::{RetryDecision, Session};
 	use aragent::Result;
@@ -825,34 +826,40 @@ mod imp {
 		/// view instead of clipping the live tail off the right edge.
 		fn window(&self, width: usize) -> (String, usize) {
 			let width = width.max(1);
-			let before: usize = self.chars[..self.cursor].iter().map(|&ch| char_width(ch)).sum();
+			let text: String = self.chars.iter().collect();
+			let cursor_byte: usize = self.chars[..self.cursor].iter().map(|ch| ch.len_utf8()).sum();
+			let before: usize = graphemes_str(&text[..cursor_byte]).map(prompt_width).sum();
 			let mut start = 0;
 			if before > width {
 				let mut used = 0;
-				for (index, ch) in self.chars[..self.cursor].iter().enumerate().rev() {
-					let ch_width = char_width(*ch);
-					if used + ch_width > width {
-						start = index + 1;
+				for (offset, cluster) in grapheme_indices_str(&text[..cursor_byte]).rev() {
+					let cluster_width = prompt_width(cluster);
+					if used + cluster_width > width {
+						start = offset + cluster.len();
 						break;
 					}
-					used += ch_width;
-					start = index;
+					used += cluster_width;
+					start = offset;
 				}
 			}
-			let mut text = String::new();
+			let mut shown = String::new();
 			let mut used = 0;
-			for ch in self.chars[start..].iter().copied() {
-				let ch_width = char_width(ch);
-				if used + ch_width > width {
+			for cluster in graphemes_str(&text[start..]) {
+				let cluster_width = prompt_width(cluster);
+				if used + cluster_width > width {
 					break;
 				}
 				// The prompt editor is one physical row; pasted newlines and
 				// tabs are shown as spaces.
-				text.push(if ch == '\n' || ch == '\t' { ' ' } else { ch });
-				used += ch_width;
+				if cluster == "\n" || cluster == "\t" {
+					shown.push(' ');
+				} else {
+					shown.push_str(cluster);
+				}
+				used += cluster_width;
 			}
-			let prefix = self.chars[start..self.cursor].iter().map(|&ch| char_width(ch)).sum();
-			(text, prefix)
+			let prefix: usize = graphemes_str(&text[start..cursor_byte]).map(prompt_width).sum();
+			(shown, prefix)
 		}
 
 		fn set_text(&mut self, text: &str) {
@@ -888,40 +895,20 @@ mod imp {
 		}
 	}
 
-	// ── Width / wrapping (Unicode-approximate, terminal-safe) ──────────────
-
-	fn char_width(ch: char) -> usize {
-		let code = ch as u32;
-		if code == 0
-			|| (0x0300..=0x036f).contains(&code)
-			|| (0x1ab0..=0x1aff).contains(&code)
-			|| (0x1dc0..=0x1dff).contains(&code)
-			|| (0x20d0..=0x20ff).contains(&code)
-			|| (0xfe20..=0xfe2f).contains(&code)
-			|| (0xfe00..=0xfe0f).contains(&code)
-			|| (0x200b..=0x200f).contains(&code)
-			|| code == 0x200d
-		{
-			return 0;
-		}
-		if (0x1100..=0x115f).contains(&code)
-			|| (0x2e80..=0xa4cf).contains(&code)
-			|| (0xac00..=0xd7a3).contains(&code)
-			|| (0xf900..=0xfaff).contains(&code)
-			|| (0xfe30..=0xfe4f).contains(&code)
-			|| (0xff00..=0xff60).contains(&code)
-			|| (0xffe0..=0xffe6).contains(&code)
-			|| (0x1f300..=0x1f64f).contains(&code)
-			|| (0x1f900..=0x1f9ff).contains(&code)
-			|| (0x20000..=0x3fffd).contains(&code)
-		{
-			return 2;
-		}
-		1
-	}
+	// ── Width / wrapping (xutf grapheme clusters, terminal-safe) ───────────
 
 	fn display_width(text: &str) -> usize {
-		text.chars().map(char_width).sum()
+		width_str(text)
+	}
+
+	/// Width in the single-row prompt editor, where pasted newlines and tabs
+	/// are rendered as one-cell spaces.
+	fn prompt_width(cluster: &str) -> usize {
+		if cluster == "\n" || cluster == "\t" {
+			1
+		} else {
+			width_str(cluster)
+		}
 	}
 
 	/// Strip terminal control characters from model/tool output: a title or a
@@ -945,16 +932,16 @@ mod imp {
 	fn clip(text: &str, max: usize) -> String {
 		let mut out = String::new();
 		let mut width = 0;
-		for ch in text.chars() {
-			let ch_width = char_width(ch);
-			if width + ch_width > max {
+		for cluster in graphemes_str(text) {
+			let cluster_width = width_str(cluster);
+			if width + cluster_width > max {
 				if width + 1 <= max {
 					out.push('…');
 				}
 				break;
 			}
-			out.push(ch);
-			width += ch_width;
+			out.push_str(cluster);
+			width += cluster_width;
 		}
 		out
 	}
@@ -964,9 +951,9 @@ mod imp {
 		let mut out = Vec::new();
 		let mut current = String::new();
 		let mut current_width = 0;
-		for ch in line.chars() {
-			let ch_width = char_width(ch);
-			if current_width + ch_width > width && !current.is_empty() {
+		for cluster in graphemes_str(line) {
+			let cluster_width = width_str(cluster);
+			if current_width + cluster_width > width && !current.is_empty() {
 				if let Some(index) = current.rfind(' ') {
 					let head = current[..index].trim_end().to_string();
 					let tail = current[index + 1..].to_string();
@@ -978,11 +965,11 @@ mod imp {
 					current_width = 0;
 				}
 			}
-			if ch == ' ' && current.is_empty() {
+			if cluster == " " && current.is_empty() {
 				continue;
 			}
-			current.push(ch);
-			current_width += ch_width;
+			current.push_str(cluster);
+			current_width += cluster_width;
 		}
 		if !current.is_empty() || out.is_empty() {
 			out.push(current);
@@ -2464,13 +2451,17 @@ mod imp {
 			let prompt = if content_width >= 4 { "> " } else { "" };
 			let prompt_width = display_width(prompt);
 			let input_width = content_width.saturating_sub(prompt_width).max(1);
+			let (input_text, prefix_width) = if viewing || input_height == 0 {
+				(String::new(), 0)
+			} else {
+				self.input.window(input_width)
+			};
 			let input_line = if viewing {
 				let title = clip(&one_line(view_title.as_deref().unwrap_or_default()), content_width);
 				let banner = format!("[{title}] — Esc closes the view");
 				format!("\x1b[2m{}\x1b[0m", clip(&banner, content_width))
 			} else {
-				let (text, _) = self.input.window(input_width);
-				format!("\x1b[1m{prompt}\x1b[0m{text}")
+				format!("\x1b[1m{prompt}\x1b[0m{input_text}")
 			};
 			// `cursor_col` is a 1-based physical column. The input window
 			// width already leaves the last physical cell unused; a cursor at
@@ -2478,7 +2469,6 @@ mod imp {
 			let cursor_col = if viewing || input_height == 0 {
 				1
 			} else {
-				let (_, prefix_width) = self.input.window(input_width);
 				(1 + prompt_width + prefix_width).min(width)
 			};
 			if input_height > 0 {
@@ -3333,7 +3323,7 @@ mod imp {
 		}
 
 		fn visible_width(row: &str) -> usize {
-			visible_text(row).chars().map(char_width).sum()
+			display_width(&visible_text(row))
 		}
 
 		#[test]
@@ -3343,6 +3333,8 @@ mod imp {
 			// Combining mark adds no column.
 			assert_eq!(display_width("e\u{301}"), 1);
 			assert_eq!(clip("你好世界", 5), "你好…");
+			// A ZWJ emoji is one two-cell cluster and must not split.
+			assert_eq!(wrap_text("👩\u{200d}💻x", 2), vec!["👩\u{200d}💻".to_string(), "x".to_string()]);
 		}
 
 		#[test]
@@ -3505,10 +3497,17 @@ mod imp {
 		}
 
 		#[test]
-		fn variation_selectors_and_zwj_are_zero_width() {
-			assert_eq!(display_width("❤\u{fe0f}"), 1);
-			assert_eq!(display_width("👩\u{200d}💻"), 4);
-			assert_eq!(clip("❤\u{fe0f}", 1), "❤\u{fe0f}");
+		fn emoji_presentation_and_clusters_use_terminal_width() {
+			// VS16 promotes a text-presentation base to two cells.
+			assert_eq!(display_width("❤\u{fe0f}"), 2);
+			// The ZWJ sequence renders as one two-cell cluster.
+			assert_eq!(display_width("👩\u{200d}💻"), 2);
+			assert_eq!(display_width("👨\u{200d}👩\u{200d}👧"), 2);
+			// Skin-tone modifiers join their base instead of adding cells.
+			assert_eq!(display_width("👋🏽"), 2);
+			// Clipping keeps whole clusters; an oversized cluster becomes `…`.
+			assert_eq!(clip("👩\u{200d}💻", 2), "👩\u{200d}💻");
+			assert_eq!(clip("❤\u{fe0f}", 1), "…");
 		}
 
 		#[test]
@@ -3593,6 +3592,13 @@ mod imp {
 			let (text, prefix) = input.window(4);
 			assert_eq!(text, "世界");
 			assert_eq!(prefix, 4);
+
+			// A ZWJ emoji is two cells: the window keeps it intact instead of
+			// counting its three scalar values as separate columns.
+			input.set_text("ab👩\u{200d}💻");
+			let (text, prefix) = input.window(2);
+			assert_eq!(text, "👩\u{200d}💻");
+			assert_eq!(prefix, 2);
 		}
 
 		#[test]

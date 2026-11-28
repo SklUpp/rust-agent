@@ -1264,7 +1264,10 @@ pub enum Command {
 	#[command(alias = "q")]
 	Search {
 		/// Search query text (joined when multiple words).
-		#[arg(value_name = "QUERY", trailing_var_arg = true, allow_hyphen_values = true)]
+		///
+		/// Flags may appear before or after the query; use `--` before a
+		/// literal query that starts with `-`.
+		#[arg(value_name = "QUERY")]
 		query:   Vec<String>,
 		/// Restrict results by publication window: day, week, month, year.
 		#[arg(long, value_name = "WINDOW")]
@@ -2263,6 +2266,46 @@ mod tests {
 				session: None,
 				output:  None,
 				format:  ExportFormat::Html,
+			})
+		);
+	}
+
+	#[test]
+	fn search_flags_parse_before_and_after_query() {
+		// Flags before the query.
+		assert_eq!(
+			parse(&["arag", "search", "--limit", "3", "rust", "async"]).command,
+			Some(Command::Search {
+				query:   vec!["rust".to_string(), "async".to_string()],
+				recency: None,
+				limit:   Some(3),
+			})
+		);
+		// Flags after the query: `--limit` must not be swallowed into `query`.
+		assert_eq!(
+			parse(&["arag", "search", "rust", "async", "--limit", "3"]).command,
+			Some(Command::Search {
+				query:   vec!["rust".to_string(), "async".to_string()],
+				recency: None,
+				limit:   Some(3),
+			})
+		);
+		// Short flag after the query.
+		assert_eq!(
+			parse(&["arag", "q", "rust", "-l", "2"]).command,
+			Some(Command::Search {
+				query:   vec!["rust".to_string()],
+				recency: None,
+				limit:   Some(2),
+			})
+		);
+		// `--` keeps hyphen-leading words literal, including after flags.
+		assert_eq!(
+			parse(&["arag", "search", "--limit", "4", "--", "-rust", "--not-a-flag"]).command,
+			Some(Command::Search {
+				query:   vec!["-rust".to_string(), "--not-a-flag".to_string()],
+				recency: None,
+				limit:   Some(4),
 			})
 		);
 	}

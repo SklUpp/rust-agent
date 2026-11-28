@@ -48,6 +48,8 @@ syntect.workspace = true
 rusqlite = { version = "0.33.0", features = ["bundled"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "fs", "io-util", "sync", "macros"] }
 tokio-util.workspace = true
+# Grapheme-aware terminal cell widths (UAX #11 + emoji presentation).
+xutf.workspace = true
 # Same crate and version the native lock names its abstract socket with.
 xxhash-rust.workspace = true
 

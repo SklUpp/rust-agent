@@ -48,9 +48,12 @@ impl ValueSource {
 struct FlagSpec {
 	name: String,
 	short: Option<char>,
+	aliases: Vec<String>,
 	description: String,
 	value: ValueSource,
 	repeatable: bool,
+	/// `num_args(0..=1)`: only a value-like next token is consumed.
+	optional_value: bool,
 }
 
 #[derive(Debug)]
@@ -174,9 +177,17 @@ fn collect(command: &clap::Command, subcommand: Option<&str>) -> (Vec<FlagSpec>,
 		flags.push(FlagSpec {
 			name: long.to_string(),
 			short: arg.get_short(),
+			aliases: arg
+				.get_all_aliases()
+				.into_iter()
+				.flatten()
+				.map(ToString::to_string)
+				.collect(),
 			description,
 			value: flag_value(long, arg),
 			repeatable: matches!(arg.get_action(), ArgAction::Append),
+			optional_value: matches!(arg.get_action(), ArgAction::Set)
+				&& arg.get_num_args().is_some_and(|range| range.min_values() == 0),
 		});
 	}
 	(flags, args)
@@ -448,6 +459,51 @@ fn bash_flag_words(flags: &[FlagSpec]) -> String {
 	words.join(" ")
 }
 
+/// Every spelling of a flag as one `case` alternation: `--model|-m|--alias`.
+fn bash_flag_alternation(flag: &FlagSpec) -> String {
+	let mut labels = vec![format!("--{}", flag.name)];
+	if let Some(short) = flag.short {
+		labels.push(format!("-{short}"));
+	}
+	labels.extend(flag.aliases.iter().map(|alias| format!("--{alias}")));
+	labels.join("|")
+}
+
+/// `case` arms that skip the value of every value-taking root flag, so
+/// `arag --model gpt search` resolves `search`, not `gpt`, as the subcommand.
+///
+/// Optional values (`num_args(0..=1)`) only consume a value-like token, matching
+/// `args::flag_consumes_value`.
+fn bash_subcommand_scan(flags: &[FlagSpec]) -> String {
+	let mut required = Vec::new();
+	let mut optional = Vec::new();
+	for flag in flags {
+		if !flag.value.takes_value() {
+			continue;
+		}
+		let labels = bash_flag_alternation(flag);
+		if flag.optional_value {
+			optional.push(labels);
+		} else {
+			required.push(labels);
+		}
+	}
+	let mut arms = String::new();
+	if !required.is_empty() {
+		arms.push_str(&format!(
+			"\t\t\t{})\n\t\t\t\tskip=1\n\t\t\t\t;;\n",
+			required.join("|")
+		));
+	}
+	if !optional.is_empty() {
+		arms.push_str(&format!(
+			"\t\t\t{})\n\t\t\t\tif [[ \"${{COMP_WORDS[i+1]}}\" != -* ]]; then\n\t\t\t\t\tskip=1\n\t\t\t\tfi\n\t\t\t\t;;\n",
+			optional.join("|")
+		));
+	}
+	arms
+}
+
 fn generate_bash(spec: &Spec) -> String {
 	let bin = &spec.bin;
 	let mut parts: Vec<String> = Vec::new();
@@ -528,15 +584,22 @@ fn generate_bash(spec: &Spec) -> String {
 			bash_fn(&command.name)
 		));
 	}
+	let root_scan = bash_subcommand_scan(&spec.root_flags);
 	parts.push(format!(
 		r#"_arag() {{
-	local cur prev cmd i
+	local cur prev cmd i skip
 	cur="${{COMP_WORDS[COMP_CWORD]}}"
 	prev="${{COMP_WORDS[COMP_CWORD-1]}}"
 	cmd=""
+	skip=0
 	for (( i=1; i < COMP_CWORD; i++ )); do
+		if (( skip )); then
+			skip=0
+			continue
+		fi
 		case "${{COMP_WORDS[i]}}" in
-			-*) ;;
+			--) ;;
+{root_scan}			-*) ;;
 			*) cmd="${{COMP_WORDS[i]}}"; break ;;
 		esac
 	done
@@ -833,5 +896,45 @@ mod tests {
 				assert!(!script.contains("{-v,--version}"), "zsh must not invent `-v`");
 			}
 		}
+	}
+
+	#[test]
+	fn bash_subcommand_scan_skips_root_flag_values() {
+		let script = generate("bash");
+		let scan = script
+			.split_once("_arag() {")
+			.expect("bash script defines the `_arag` dispatcher")
+			.1;
+
+		// Derive the expected skip labels from clap itself so a new root flag
+		// that takes a value cannot silently fall back to the old scan.
+		let mut labels = Vec::new();
+		for arg in Cli::command().get_arguments() {
+			if arg.is_hide_set() || arg.is_positional() || !arg.get_action().takes_values() {
+				continue;
+			}
+			let Some(long) = arg.get_long() else {
+				continue;
+			};
+			labels.push(format!("--{long}"));
+			if let Some(short) = arg.get_short() {
+				labels.push(format!("-{short}"));
+			}
+			labels.extend(
+				arg.get_all_aliases()
+					.into_iter()
+					.flatten()
+					.map(|alias| format!("--{alias}")),
+			);
+		}
+		assert!(labels.iter().any(|label| label == "--model"));
+		assert!(labels.iter().any(|label| label == "--config"));
+		for label in labels {
+			// Match a whole `case` alternative, not a substring of a longer flag.
+			let arm = scan.contains(&format!("{label}|")) || scan.contains(&format!("{label})"));
+			assert!(arm, "bash subcommand scan must skip the value of `{label}`");
+		}
+		// `--resume [<selector>]` consumes only a value-like next token.
+		assert!(scan.contains("COMP_WORDS[i+1]"), "optional values need a lookahead guard");
 	}
 }

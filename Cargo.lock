@@ -167,6 +167,7 @@ dependencies = [
  "syntect",
  "tokio",
  "tokio-util",
+ "xutf",
  "xxhash-rust",
 ]
 
