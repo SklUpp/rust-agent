@@ -37,6 +37,21 @@ fn normalize_display_text(text: &str) -> String {
 }
 
 fn html_to_markdown(html: &str) -> String {
+	match html_to_markdown_rs::convert(html, None::<html_to_markdown_rs::ConversionOptions>) {
+		Ok(converted)
+			if !converted
+				.warnings
+				.iter()
+				.any(|warning| warning.kind == html_to_markdown_rs::WarningKind::DepthLimitExceeded) =>
+		{
+			converted.content.unwrap_or_default().trim().to_string()
+		},
+		Ok(_) | Err(_) => fallback_html_to_markdown(html),
+	}
+}
+
+/// Best-effort conversion when the crate errors or hits its depth limit.
+fn fallback_html_to_markdown(html: &str) -> String {
 	static SCRIPT: LazyLock<Regex> =
 		LazyLock::new(|| Regex::new(r"(?is)<(?:script|style)[^>]*>.*?</(?:script|style)>").expect("script regex"));
 	static LINK: LazyLock<Regex> =
@@ -338,6 +353,25 @@ mod tests {
 		let EvalDisplayOutput::Status(event) = &rendered.outputs[0] else { panic!("status") };
 		assert_eq!(event.op, "read");
 		assert_eq!(event.fields.get("path").and_then(Value::as_str), Some("a.txt"));
+	}
+
+	#[test]
+	fn html_display_converts_markdown_and_drops_scripts() {
+		let mut bundle = Map::new();
+		bundle.insert(
+			"text/html".to_string(),
+			json!("<h1>Title</h1><p>Hello <strong>world</strong></p><script>alert(1)</script>"),
+		);
+		let rendered = render_display_bundle(&bundle);
+		assert!(rendered.text.contains("# Title"), "{}", rendered.text);
+		assert!(rendered.text.contains("**world**"), "{}", rendered.text);
+		assert!(!rendered.text.contains("alert"), "{}", rendered.text);
+	}
+
+	#[test]
+	fn html_fallback_strips_markup() {
+		let text = fallback_html_to_markdown("<p>a &amp; b</p><script>x()</script>");
+		assert_eq!(text, "a & b");
 	}
 
 	#[test]

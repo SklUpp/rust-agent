@@ -21,6 +21,7 @@ pub mod pending;
 pub mod process;
 pub mod read;
 mod read_archive;
+mod read_doc;
 mod read_sqlite;
 mod repo_map;
 pub mod registry;

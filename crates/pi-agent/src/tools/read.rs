@@ -22,7 +22,9 @@
 //! `conflict://<N>[/scope]` renders one registered block under the same display
 //! rules.
 //!
-//! Remaining read slices: markit documents and image/`:img` rendering.
+//! Remaining read slices: image/`:img` rendering. Converted documents
+//! (`.pdf`, `.docx`, `.pptx`, `.xlsx`, `.epub`) are rendered to Markdown by
+//! `read_doc.rs` and paged through the immutable memory text pipeline.
 //!
 //! Display mode is resolved per call from [`FileDisplayInputs`] plus the
 //! per-read `raw` / `immutable` flags (`resolve_file_display_mode`), exactly as
@@ -228,6 +230,93 @@ impl ReadTool {
 				hash_lines:   !raw && !immutable && self.sink.is_some(),
 				line_numbers: !raw,
 			},
+		}
+	}
+
+	/// Convert a document to Markdown and render it through the memory text
+	/// pipeline. Converted output is immutable: hashline anchors are suppressed
+	/// and no snapshot is recorded, because the file behind the path is not the
+	/// text being displayed.
+	async fn read_converted_document(
+		&self,
+		target: &Path,
+		extension: &str,
+		source_file_size: u64,
+		parsed: &Sel,
+		suffix_resolution: Option<&(String, String)>,
+		ctx: &AgentContext,
+	) -> ToolResult {
+		let failure = |message: String| {
+			let mut result = tool_result(message, true);
+			result.content = prepend_suffix_notice(result.content, suffix_resolution);
+			result.details = Some(json!({}));
+			attach_suffix_details(&mut result.details, suffix_resolution);
+			result
+		};
+		if matches!(parsed, Sel::Conflicts) {
+			return failure(format!(
+				"Conflict scans are not available for converted documents: '{}'.",
+				target.display()
+			));
+		}
+		let markdown = match super::read_doc::convert_document(
+			target,
+			extension,
+			&ctx.cancellation_token,
+		)
+		.await
+		{
+			Ok(markdown) => markdown,
+			Err(super::read_doc::DocConvertError::Cancelled) => {
+				return failure(format!("Read {} cancelled", target.display()));
+			},
+			Err(super::read_doc::DocConvertError::Failed(message)) => {
+				return failure(format!("[Cannot read {extension} file: {message}]"));
+			},
+		};
+		if markdown.trim().is_empty() {
+			return failure(format!(
+				"[Cannot read {extension} file: conversion produced no output]"
+			));
+		}
+		let display = target.display().to_string();
+		let source = TextSource::Memory {
+			url:         &display,
+			bytes:       markdown.as_bytes(),
+			path:        None,
+			source_path: Some(target),
+			source_size: Some(source_file_size),
+			writable:    false,
+		};
+		let raw_selector = is_raw(parsed);
+		let display_mode = self.display_mode(raw_selector, true);
+		let outcome = match parsed {
+			Sel::Lines { ranges, raw } if ranges.len() > 1 => {
+				read_multi_range(&source, ranges, *raw, None, display_mode, ctx).await
+			},
+			Sel::Lines { ranges, raw } => {
+				read_single_range(&source, ranges[0], *raw, None, display_mode, ctx).await
+			},
+			Sel::Raw | Sel::None => {
+				read_single_range(
+					&source,
+					LineRange { start_line: 1, end_line: None },
+					raw_selector,
+					None,
+					display_mode,
+					ctx,
+				)
+				.await
+			},
+			Sel::Conflicts | Sel::Image => unreachable!("excluded before conversion"),
+		};
+		match outcome {
+			Ok(mut result) => {
+				result.content = prepend_suffix_notice(result.content, suffix_resolution);
+				attach_suffix_details(&mut result.details, suffix_resolution);
+				result
+			},
+			Err(message) => failure(message),
 		}
 	}
 
@@ -534,10 +623,12 @@ impl Tool for ReadTool {
 				Err(message) => return Ok(tool_result(message, true)),
 			};
 			let source = TextSource::Memory {
-				url:   base,
-				bytes: resource.content.as_bytes(),
-				path:  resource.source_path.as_deref(),
-				writable: resource.writable,
+				url:         base,
+				bytes:       resource.content.as_bytes(),
+				path:        resource.source_path.as_deref(),
+				source_path: None,
+				source_size: None,
+				writable:    resource.writable,
 			};
 			let raw_selector = is_raw(&parsed);
 			let display_mode = self.display_mode(raw_selector, is_immutable_source(base));
@@ -721,10 +812,12 @@ impl Tool for ReadTool {
 			};
 			if let Some(source_bytes) = remote {
 				let source = TextSource::Memory {
-					url:   &agent_path,
-					bytes: source_bytes.as_bytes(),
-					path:  None,
-					writable: false,
+					url:         &agent_path,
+					bytes:       source_bytes.as_bytes(),
+					path:        None,
+					source_path: None,
+					source_size: None,
+					writable:    false,
 				};
 				let raw_selector = is_raw(&parsed);
 				let display_mode = self.display_mode(raw_selector, false);
@@ -799,17 +892,24 @@ impl Tool for ReadTool {
 			return Ok(tool_result(format!("{} is not a regular file", target.display()), true));
 		}
 
-		if let Some(kind) = unsupported_extension(&target) {
-			return Ok(unsupported(
-				format!("{kind} reads are not supported in this build: '{}'.", target.display()),
-				&target,
-			));
-		}
 		if matches!(parsed, Sel::Image) {
 			return Ok(unsupported(
 				format!("Image/SVG rendering is not supported in this build: '{}'.", target.display()),
 				&target,
 			));
+		}
+		if let Some(extension) = convertible_extension(&target) {
+			return Ok(
+				self.read_converted_document(
+					&target,
+					extension,
+					meta.len(),
+					&parsed,
+					suffix_resolution.as_ref(),
+					ctx,
+				)
+				.await,
+			);
 		}
 		if matches!(parsed, Sel::Conflicts) {
 			let (blocks, scan_truncated) = match super::conflict::scan_file_for_conflicts(
@@ -1461,6 +1561,13 @@ pub(super) enum TextSource<'a> {
 		/// Real artifact path behind a `local://` read, when the handler
 		/// resolved one: snapshots key on it so `edit` can address the file.
 		path:  Option<&'a Path>,
+		/// On-disk file whose rendered text backs this memory source (for
+		/// converted documents): `meta.source` and `resolvedPath` stay a real
+		/// path even though the bytes are generated Markdown.
+		source_path: Option<&'a Path>,
+		/// Size of that on-disk source, reported as `fileSize`. This is not
+		/// the byte length of `bytes`, which drives scanning and caps.
+		source_size: Option<u64>,
 		/// The handler's own write capability, never inferred from `path`.
 		writable: bool,
 	},
@@ -1471,6 +1578,16 @@ impl<'a> TextSource<'a> {
 		match self {
 			Self::File { size, .. } | Self::Artifact { size, .. } => *size,
 			Self::Memory { bytes, .. } => bytes.len() as u64,
+		}
+	}
+
+	/// On-disk size shown in `details.fileSize`.
+	fn reported_file_size(&self) -> u64 {
+		match self {
+			Self::File { size, .. } | Self::Artifact { size, .. } => *size,
+			Self::Memory { bytes, source_size, .. } => {
+				(*source_size).unwrap_or(bytes.len() as u64)
+			},
 		}
 	}
 
@@ -1508,19 +1625,20 @@ impl<'a> TextSource<'a> {
 		}
 	}
 
-	/// Label shown as `resolvedPath` / in errors.
 	/// Authored URL of an internal resource, when this source came from one.
 	fn memory_url(&self) -> Option<&str> {
 		match self {
 			Self::Artifact { url, .. } => Some(url),
-			Self::Memory { url, .. } => Some(url),
-			Self::File { .. } => None,
+			Self::Memory { url, source_path: None, .. } => Some(url),
+			Self::Memory { source_path: Some(_), .. } | Self::File { .. } => None,
 		}
 	}
 
+	/// Label shown as `resolvedPath` / in errors.
 	fn label(&self) -> String {
 		match self {
 			Self::File { path, .. } | Self::Artifact { path, .. } => path.display().to_string(),
+			Self::Memory { source_path: Some(path), .. } => path.display().to_string(),
 			Self::Memory { url, .. } => (*url).to_string(),
 		}
 	}
@@ -1532,6 +1650,9 @@ impl<'a> TextSource<'a> {
 				json!({ "type": "path", "value": path.display().to_string() })
 			},
 			Self::Artifact { url, .. } => json!({ "type": "internal", "value": url }),
+			Self::Memory { source_path: Some(path), .. } => {
+				json!({ "type": "path", "value": path.display().to_string() })
+			},
 			Self::Memory { url, .. } => json!({ "type": "internal", "value": url }),
 		}
 	}
@@ -1656,11 +1777,12 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 	extensions.iter().any(|extension| lower.ends_with(extension))
 }
 
-fn unsupported_extension(path: &Path) -> Option<&'static str> {
-	if has_extension(path, CONVERTIBLE_EXTENSIONS) {
-		return Some("Document");
-	}
-	None
+fn convertible_extension(path: &Path) -> Option<&'static str> {
+	let lower = lower_path(path);
+	CONVERTIBLE_EXTENSIONS
+		.iter()
+		.copied()
+		.find(|extension| lower.ends_with(extension))
 }
 
 fn looks_binary(head: &[u8]) -> bool {
@@ -1875,8 +1997,8 @@ async fn scan_window(
 /// Stream one range from an already-open handle. Artifact reads pass the leaf
 /// descriptor verified by the resolver, so no pathname is ever reopened.
 #[allow(clippy::too_many_arguments)]
-async fn scan_reader(
-	mut file: tokio::fs::File,
+async fn scan_reader<R>(
+	mut file: R,
 	origin: &str,
 	file_size: u64,
 	start_line: u64,
@@ -1885,7 +2007,10 @@ async fn scan_reader(
 	selected_limit: u64,
 	raw: bool,
 	cancel: &CancellationToken,
-) -> Result<Window, String> {
+) -> Result<Window, String>
+where
+	R: tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin,
+{
 	let mut state = ScanState::new(start_line, max_lines, max_bytes, selected_limit);
 	let stop_after_collect = file_size > SNAPSHOT_MAX_BYTES as u64;
 	let mut chunk = [0u8; READ_CHUNK_SIZE];
@@ -2000,7 +2125,9 @@ pub(super) async fn read_single_range(
 		TextSource::Artifact { file, size, .. } if *size <= SNAPSHOT_MAX_BYTES as u64 => {
 			read_bounded_artifact(file, SNAPSHOT_MAX_BYTES as u64).await
 		},
-		TextSource::Memory { bytes, .. } => Some(bytes.to_vec()),
+		TextSource::Memory { bytes, .. } if bytes.len() as u64 <= SNAPSHOT_MAX_BYTES as u64 => {
+			Some(bytes.to_vec())
+		},
 		_ => None,
 	}
 	.map(Arc::<[u8]>::from);
@@ -2049,12 +2176,21 @@ pub(super) async fn read_single_range(
 				.await?,
 				None,
 			),
-			TextSource::Memory { .. } => {
-				return Err(format!(
-					"Internal resource is too large to read ({}); use a line selector.",
-					format_bytes(file_size)
-				));
-			},
+			TextSource::Memory { bytes, .. } => (
+				scan_reader(
+					io::Cursor::new(*bytes),
+					"document",
+					file_size,
+					start_line,
+					max_lines_to_collect,
+					max_bytes,
+					selected_line_limit,
+					raw,
+					&ctx.cancellation_token,
+				)
+				.await?,
+				None,
+			),
 		},
 	};
 
@@ -2070,7 +2206,7 @@ pub(super) async fn read_single_range(
 		};
 		let details = json!({
 			"resolvedPath": source.label(),
-			"fileSize": file_size,
+			"fileSize": source.reported_file_size(),
 			"meta": { "source": source.meta_source() }
 		});
 		return Ok(result_with_details(
@@ -2263,7 +2399,7 @@ pub(super) async fn read_single_range(
 
 	let mut details = serde_json::Map::new();
 	details.insert("resolvedPath".into(), json!(source.label()));
-	details.insert("fileSize".into(), json!(file_size));
+	details.insert("fileSize".into(), json!(source.reported_file_size()));
 	if window.reached_eof {
 		details.insert("totalLines".into(), json!(window.total_lines));
 	}
@@ -2316,7 +2452,9 @@ pub(super) async fn read_multi_range(
 		TextSource::Artifact { file, size, .. } if *size <= SNAPSHOT_MAX_BYTES as u64 => {
 			read_bounded_artifact(file, SNAPSHOT_MAX_BYTES as u64).await
 		},
-		TextSource::Memory { bytes, .. } => Some(bytes.to_vec()),
+		TextSource::Memory { bytes, .. } if bytes.len() as u64 <= SNAPSHOT_MAX_BYTES as u64 => {
+			Some(bytes.to_vec())
+		},
 		_ => None,
 	}
 	.map(Arc::<[u8]>::from);
@@ -2367,11 +2505,19 @@ pub(super) async fn read_multi_range(
 					)
 					.await?
 				},
-				TextSource::Memory { .. } => {
-					return Err(format!(
-						"Internal resource is too large to read ({}); use a line selector.",
-						format_bytes(file_size)
-					));
+				TextSource::Memory { bytes, .. } => {
+					scan_reader(
+						io::Cursor::new(*bytes),
+						"document",
+						file_size,
+						range.start_line - 1,
+						max_lines,
+						max_bytes,
+						max_lines,
+						raw,
+						&ctx.cancellation_token,
+					)
+					.await?
 				},
 			},
 		};
@@ -2481,7 +2627,7 @@ pub(super) async fn read_multi_range(
 
 	let mut details = serde_json::Map::new();
 	details.insert("resolvedPath".into(), json!(source.label()));
-	details.insert("fileSize".into(), json!(file_size));
+	details.insert("fileSize".into(), json!(source.reported_file_size()));
 	if let Some(total) = total_lines {
 		details.insert("totalLines".into(), json!(total));
 	}
@@ -3429,6 +3575,96 @@ mod display_tests {
 	}
 
 	#[tokio::test]
+	async fn document_reads_convert_to_immutable_markdown() {
+		use std::io::Write as _;
+
+		let dir = TempDir::new("docx");
+		let path = dir.path().join("notes.docx");
+		let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Hello world</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+		let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+		writer
+			.start_file("word/document.xml", zip::write::SimpleFileOptions::default())
+			.expect("start docx member");
+		writer.write_all(xml.as_bytes()).expect("write docx member");
+		let bytes = writer.finish().expect("finish docx").into_inner();
+		fs::write(&path, bytes).expect("seed docx");
+
+		let (tool, sink) = configured(EditMode::Hashline, true, false);
+		let result = read_with(&tool, &dir, "notes.docx").await;
+		assert!(!result.is_error, "{}", result.content);
+		assert!(result.content.contains("# Title"), "{}", result.content);
+		assert!(result.content.contains("Hello world"), "{}", result.content);
+		let details = result.details.expect("converted read details");
+		let resolved = details["resolvedPath"]
+			.as_str()
+			.expect("resolvedPath")
+			.to_string();
+		assert!(resolved.ends_with("notes.docx"), "{resolved}");
+		assert_eq!(details["meta"]["source"]["type"], "path");
+		assert_eq!(
+			details["meta"]["source"]["value"].as_str(),
+			Some(resolved.as_str())
+		);
+		assert_eq!(
+			details["fileSize"].as_u64(),
+			Some(fs::metadata(&path).expect("docx metadata").len())
+		);
+		assert!(
+			sink.files.lock().expect("files").is_empty(),
+			"converted reads must not record hashline snapshots"
+		);
+
+		let conflict = read_with(&tool, &dir, "notes.docx:conflicts").await;
+		assert!(conflict.is_error);
+		assert!(
+			conflict.content.contains("Conflict scans are not available"),
+			"{}",
+			conflict.content
+		);
+	}
+
+	#[tokio::test]
+	async fn large_converted_memory_streams_instead_of_rejecting() {
+		let dir = TempDir::new("large-memory");
+		let mut content = String::with_capacity(SNAPSHOT_MAX_BYTES + 4096);
+		while content.len() <= SNAPSHOT_MAX_BYTES {
+			content.push_str(&"x".repeat(100));
+			content.push('\n');
+		}
+		let label = "notes.docx".to_string();
+		let source = TextSource::Memory {
+			url:         &label,
+			bytes:       content.as_bytes(),
+			path:        None,
+			source_path: Some(Path::new("notes.docx")),
+			source_size: Some(content.len() as u64),
+			writable:    false,
+		};
+		let result = read_single_range(
+			&source,
+			LineRange { start_line: 1, end_line: None },
+			false,
+			None,
+			FileDisplayMode::plain(),
+			&AgentContext::new(dir.0.clone()),
+		)
+		.await
+		.expect("large converted read executes");
+		assert!(!result.is_error, "{}", result.content);
+		assert!(
+			result.content.contains("More lines in file"),
+			"{}",
+			result.content
+		);
+	}
+
+	#[tokio::test]
 	async fn raw_selector_suppresses_header_and_numbers() {
 		let dir = TempDir::new("raw");
 		let (tool, sink) = configured(EditMode::Hashline, true, true);
@@ -4057,19 +4293,26 @@ mod convertible_extension_tests {
 	use super::*;
 
 	#[test]
-	fn only_convertible_extensions_report_a_document() {
-		for convertible in ["a.pdf", "a.docx", "a.pptx", "a.xlsx", "a.epub", "A.PDF"] {
+	fn only_convertible_extensions_route_to_the_converter() {
+		for (convertible, expected) in [
+			("a.pdf", ".pdf"),
+			("a.docx", ".docx"),
+			("a.pptx", ".pptx"),
+			("a.xlsx", ".xlsx"),
+			("a.epub", ".epub"),
+			("A.PDF", ".pdf"),
+		] {
 			assert_eq!(
-				unsupported_extension(Path::new(convertible)),
-				Some("Document"),
+				convertible_extension(Path::new(convertible)),
+				Some(expected),
 				"{convertible} has a converter"
 			);
 		}
 		for plain in ["a.doc", "a.ppt", "a.xls", "a.rtf", "a.txt"] {
 			assert_eq!(
-				unsupported_extension(Path::new(plain)),
+				convertible_extension(Path::new(plain)),
 				None,
-				"{plain} has no converter and must not be reported as a convertible document"
+				"{plain} has no converter and must stay on the text path"
 			);
 		}
 	}

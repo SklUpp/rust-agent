@@ -480,10 +480,12 @@ async fn read_archive_file(
 	}
 
 	let source = TextSource::Memory {
-		url: archive,
+		url:         archive,
 		bytes,
-		path: None,
-		writable: false,
+		path:        None,
+		source_path: None,
+		source_size: None,
+		writable:    false,
 	};
 	let raw = is_raw(parsed);
 	let display_mode = tool.display_mode(raw, true);
