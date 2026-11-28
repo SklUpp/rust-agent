@@ -818,7 +818,7 @@ async fn refused_duplicate_start_cannot_kill_running_process() {
 		Ok(_) => panic!("refused duplicate unexpectedly started"),
 		Err(err) => err,
 	};
-	assert!(err.contains("already registered"), "unexpected error: {err}");
+	assert!(err.to_string().contains("already registered"), "unexpected error: {err}");
 	assert!(process_alive(pid), "refused duplicate must not signal the running owner");
 
 	let list = client.list(None).await.expect("list");

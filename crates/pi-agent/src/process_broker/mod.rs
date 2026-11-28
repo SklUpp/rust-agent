@@ -14,5 +14,7 @@ pub mod private_fs;
 pub mod protocol;
 
 pub use broker::{Broker, BrokerBackend, ManagerBackend, start};
-pub use client::{BrokerClient, BrokerProcessBackend, DescribeResult, StartResult, WaitResult};
+pub use client::{
+	BrokerClient, BrokerProcessBackend, DescribeResult, RequestError, StartResult, WaitResult,
+};
 pub use protocol::{Operation, PublicSpec, WireSpec, WORKER_ARG};

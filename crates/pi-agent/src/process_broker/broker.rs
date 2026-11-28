@@ -92,6 +92,32 @@ pub trait BrokerBackend: Send + Sync {
 	fn shutdown(&self);
 }
 
+/// A broker-side failure. `ambiguous` marks mutations that already reached the
+/// child (spawned, signalled, stopped) even though the durable commit failed;
+/// clients must report an unknown outcome instead of inviting a blind retry.
+struct DispatchError {
+	message: String,
+	ambiguous: bool,
+}
+
+impl DispatchError {
+	fn ambiguous(message: impl Into<String>) -> Self {
+		Self { message: message.into(), ambiguous: true }
+	}
+}
+
+impl From<String> for DispatchError {
+	fn from(message: String) -> Self {
+		Self { message, ambiguous: false }
+	}
+}
+
+impl std::fmt::Display for DispatchError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str(&self.message)
+	}
+}
+
 /// Concrete adapter over the one broker-owned [`ProcessManager`].
 pub struct ManagerBackend {
 	manager: Arc<ProcessManager>,
@@ -366,14 +392,14 @@ impl Broker {
 		}
 	}
 
-	async fn dispatch(&self, operation: &Operation, cancel: &CancellationToken) -> Result<Value, String> {
+	async fn dispatch(&self, operation: &Operation, cancel: &CancellationToken) -> Result<Value, DispatchError> {
 		use protocol::{
 			DescribeReply, ListReply, LogsReply, PingReply, ShutdownReply, SnapshotReply, StartReply,
 			TimeoutReply, WaitReply,
 		};
 
 		if self.shutting_down.load(Ordering::SeqCst) && !matches!(operation, Operation::Ping | Operation::Shutdown) {
-			return Err("daemon broker is shutting down".to_string());
+			return Err("daemon broker is shutting down".to_string().into());
 		}
 
 		match operation {
@@ -381,6 +407,7 @@ impl Broker {
 				let project_dir = self.project_dir.to_string_lossy().into_owned();
 				serde_json::to_value(PingReply { op: "ping", project_dir: &project_dir })
 					.map_err(|err| err.to_string())
+					.map_err(DispatchError::from)
 			},
 			Operation::Start { spec, owner } => {
 				let spec = spec.clone().normalized();
@@ -388,16 +415,18 @@ impl Broker {
 				{
 					let mut starting = self.starting.lock().await;
 					if !starting.insert(spec.name.clone()) {
-						return Err(format!("Daemon {} is already starting", spec.name));
+						return Err(format!("Daemon {} is already starting", spec.name).into());
 					}
 				}
 				if cancel.is_cancelled() {
 					self.starting.lock().await.remove(&spec.name);
-					return Err("start abandoned: the client disconnected before the request was dispatched".to_string());
+					return Err("start abandoned: the client disconnected before the request was dispatched"
+						.to_string()
+						.into());
 				}
 				if let Err(err) = self.preflight_start(&spec) {
 					self.starting.lock().await.remove(&spec.name);
-					return Err(err);
+					return Err(err.into());
 				}
 				let result = tokio::select! {
 					result = self.backend.start(spec.into_process_spec(), owner.clone()) => Some(result),
@@ -405,7 +434,7 @@ impl Broker {
 				};
 				self.starting.lock().await.remove(&spec.name);
 				let Some(result) = result else {
-					return Err("start abandoned: the client disconnected before the reply".to_string());
+					return Err("start abandoned: the client disconnected before the reply".to_string().into());
 				};
 				let outcome = match result {
 					Ok(outcome) => {
@@ -414,10 +443,10 @@ impl Broker {
 						// durable intent so recovery can resolve the partial
 						// start, and report honestly instead of claiming success.
 						if let Err(err) = self.persist_name(&spec.name).await {
-							return Err(format!(
+							return Err(DispatchError::ambiguous(format!(
 								"daemon {} started but its metadata commit failed: {err}",
 								spec.name
-							));
+							)));
 						}
 						self.clear_intent(&spec.name);
 						outcome
@@ -433,6 +462,7 @@ impl Broker {
 					ready_timed_out: outcome.ready_timed_out,
 				})
 				.map_err(|err| err.to_string())
+				.map_err(DispatchError::from)
 			},
 			Operation::List { owner } => {
 				let daemons = self
@@ -441,7 +471,9 @@ impl Broker {
 					.list(owner.clone())
 					.await
 					.map_err(process_error)?;
-				serde_json::to_value(ListReply { op: "list", daemons: &daemons }).map_err(|err| err.to_string())
+				serde_json::to_value(ListReply { op: "list", daemons: &daemons })
+					.map_err(|err| err.to_string())
+					.map_err(DispatchError::from)
 			},
 			Operation::Logs { name, lines, head, grep, follow, cursor, timeout_ms, owner } => {
 				let outcome = self
@@ -469,6 +501,7 @@ impl Broker {
 					state: outcome.state,
 				})
 				.map_err(|err| err.to_string())
+				.map_err(DispatchError::from)
 			},
 			Operation::Wait { name, target, pattern, timeout_ms, owner } => {
 				let outcome = self
@@ -492,6 +525,7 @@ impl Broker {
 					timed_out: outcome.timed_out,
 				})
 				.map_err(|err| err.to_string())
+				.map_err(DispatchError::from)
 			},
 			Operation::Send { name, data, signal, owner } => {
 				let snapshot = self
@@ -499,9 +533,15 @@ impl Broker {
 					.send(name.clone(), data.clone(), *signal, owner.clone())
 					.await
 					.map_err(process_error)?;
-				self.persist_name(name).await?;
+				self
+					.persist_name(name)
+					.await
+					.map_err(|err| DispatchError::ambiguous(format!(
+						"daemon {name} received input but its metadata commit failed: {err}"
+					)))?;
 				serde_json::to_value(SnapshotReply { op: "send", daemon: &snapshot })
 					.map_err(|err| err.to_string())
+					.map_err(DispatchError::from)
 			},
 			Operation::Stop { name, timeout_ms, owner } => {
 				let snapshot = self
@@ -509,9 +549,15 @@ impl Broker {
 					.stop(name.clone(), *timeout_ms, owner.clone())
 					.await
 					.map_err(process_error)?;
-				self.persist_name(name).await?;
+				self
+					.persist_name(name)
+					.await
+					.map_err(|err| DispatchError::ambiguous(format!(
+						"daemon {name} was stopped but its metadata commit failed: {err}"
+					)))?;
 				serde_json::to_value(SnapshotReply { op: "stop", daemon: &snapshot })
 					.map_err(|err| err.to_string())
+					.map_err(DispatchError::from)
 			},
 			Operation::Restart { name, owner } => {
 				let snapshot = self
@@ -519,15 +565,23 @@ impl Broker {
 					.restart(name.clone(), owner.clone())
 					.await
 					.map_err(process_error)?;
-				self.persist_name(name).await?;
+				self
+					.persist_name(name)
+					.await
+					.map_err(|err| DispatchError::ambiguous(format!(
+						"daemon {name} was restarted but its metadata commit failed: {err}"
+					)))?;
 				serde_json::to_value(SnapshotReply { op: "restart", daemon: &snapshot })
 					.map_err(|err| err.to_string())
+					.map_err(DispatchError::from)
 			},
 			Operation::Timeout { name, timeout_ms, owner } => {
 				self.backend
 					.clone()
 					.arm_timeout(name.clone(), owner.clone(), *timeout_ms);
-				serde_json::to_value(TimeoutReply { op: "timeout" }).map_err(|err| err.to_string())
+				serde_json::to_value(TimeoutReply { op: "timeout" })
+					.map_err(|err| err.to_string())
+					.map_err(DispatchError::from)
 			},
 			Operation::Describe { name, owner } => {
 				let (snapshot, spec) = self
@@ -539,9 +593,12 @@ impl Broker {
 				let public = protocol::PublicSpec::from(&spec);
 				serde_json::to_value(DescribeReply { op: "describe", daemon: &snapshot, spec: &public })
 					.map_err(|err| err.to_string())
+					.map_err(DispatchError::from)
 			},
 			Operation::Shutdown => {
-				serde_json::to_value(ShutdownReply { op: "shutdown" }).map_err(|err| err.to_string())
+				serde_json::to_value(ShutdownReply { op: "shutdown" })
+					.map_err(|err| err.to_string())
+					.map_err(DispatchError::from)
 			},
 		}
 	}
@@ -726,8 +783,11 @@ impl Broker {
 	}
 }
 
-fn process_error(error: ProcessError) -> String {
-	error.to_string()
+fn process_error(error: ProcessError) -> DispatchError {
+	match error {
+		ProcessError::UnknownOutcome(message) => DispatchError::ambiguous(message),
+		other => DispatchError::from(other.to_string()),
+	}
 }
 
 /// Android/Linux `SO_PEERCRED` check: only this effective uid may talk to the
@@ -842,7 +902,8 @@ async fn handle_connection(broker: Arc<Broker>, stream: UnixStream) {
 			tokio::spawn(async move {
 				let line = match task_broker.dispatch(&operation, &task_cancel).await {
 					Ok(result) => protocol::encode_ok(&id, &result),
-					Err(error) => protocol::encode_error(&id, &error),
+					Err(error) if error.ambiguous => protocol::encode_ambiguous_error(&id, &error.message),
+					Err(error) => protocol::encode_error(&id, &error.message),
 				};
 				let _ = write_line(&task_writer, &line).await;
 				if shutdown_after {

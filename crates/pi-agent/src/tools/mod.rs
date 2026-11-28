@@ -556,6 +556,7 @@ fn process_tool_error(error: ProcessError) -> ToolError {
 	match error {
 		ProcessError::Invalid(message) => ToolError::InvalidArguments(message),
 		ProcessError::Failed(message) => ToolError::ExecutionFailed(message),
+		error @ ProcessError::UnknownOutcome(_) => ToolError::ExecutionFailed(error.to_string()),
 	}
 }
 

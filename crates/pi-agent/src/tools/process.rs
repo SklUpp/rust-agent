@@ -308,16 +308,22 @@ pub struct ProcessSnapshot {
 	pub detached: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcessError {
 	Invalid(String),
 	Failed(String),
+	/// The request may have taken effect even though no authoritative result
+	/// arrived; retrying blindly can duplicate a start/stop.
+	UnknownOutcome(String),
 }
 
 impl std::fmt::Display for ProcessError {
 	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		match self {
 			Self::Invalid(message) | Self::Failed(message) => formatter.write_str(message),
+			Self::UnknownOutcome(message) => {
+				write!(formatter, "process outcome unknown (do not blind-retry): {message}")
+			},
 		}
 	}
 }
@@ -1279,7 +1285,7 @@ impl ProcessManager {
 					}
 					let mut abandoned = AbandonLaunch::arm(&record);
 					record.notify_change();
-					self.launch(&record).await;
+					let _ = self.launch(&record).await;
 					abandoned.bind_launched();
 					drop(gate);
 					break (record, abandoned);
@@ -1329,7 +1335,7 @@ impl ProcessManager {
 					};
 					let mut abandoned = AbandonLaunch::arm(&record);
 					let gate = record.lifecycle.lock().await;
-					self.launch(&record).await;
+					let _ = self.launch(&record).await;
 					abandoned.bind_launched();
 					drop(gate);
 					break (record, abandoned);
@@ -1357,8 +1363,10 @@ impl ProcessManager {
 		})
 	}
 
-	/// One launch generation: spawn, store handles, and stream output.
-	async fn launch(self: &Arc<Self>, record: &Arc<Record>) {
+	/// One launch generation: spawn, store handles, and stream output. Returns
+	/// the spawn error (already recorded on the record) so a restart can report
+	/// the unknown outcome that follows a stopped child.
+	async fn launch(self: &Arc<Self>, record: &Arc<Record>) -> Result<(), String> {
 		let handle = tokio::runtime::Handle::current();
 		let (spec, generation) = {
 			let mut state = lock(&record.state);
@@ -1371,7 +1379,7 @@ impl ProcessManager {
 				state.pending_exit_reason = None;
 				drop(state);
 				record.notify_change();
-				return;
+				return Ok(());
 			}
 			state.generation = state.generation.wrapping_add(1);
 			let generation = state.generation;
@@ -1442,7 +1450,7 @@ impl ProcessManager {
 						tokio::spawn(async move {
 							let _ = child.wait().await;
 						});
-						return;
+						return Ok(());
 					}
 					launched = true;
 					let mut child = spawned.child;
@@ -1451,7 +1459,10 @@ impl ProcessManager {
 					});
 					self.monitor_detached(record, generation);
 				},
-				Err(message) => self.fail_launch(record, generation, message, &handle),
+				Err(message) => {
+					self.fail_launch(record, generation, message.clone(), &handle);
+					return Err(message);
+				},
 			}
 		} else if spec.pty {
 			match spawn_pty(&spec) {
@@ -1494,7 +1505,7 @@ impl ProcessManager {
 							let mut child = child;
 							let _ = child.wait();
 						});
-						return;
+						return Ok(());
 					}
 					launched = true;
 					let manager = Arc::downgrade(self);
@@ -1538,7 +1549,10 @@ impl ProcessManager {
 						}
 					});
 				},
-				Err(message) => self.fail_launch(record, generation, message, &handle),
+				Err(message) => {
+					self.fail_launch(record, generation, message.clone(), &handle);
+					return Err(message);
+				},
 			}
 		} else {
 			match spawn_pipe(&spec) {
@@ -1577,7 +1591,7 @@ impl ProcessManager {
 						tokio::spawn(async move {
 							let _ = child.wait().await;
 						});
-						return;
+						return Ok(());
 					}
 					launched = true;
 					let manager = Arc::downgrade(self);
@@ -1601,7 +1615,10 @@ impl ProcessManager {
 						}
 					});
 				},
-				Err(message) => self.fail_launch(record, generation, message, &handle),
+				Err(message) => {
+					self.fail_launch(record, generation, message.clone(), &handle);
+					return Err(message);
+				},
 			}
 		}
 
@@ -1616,6 +1633,7 @@ impl ProcessManager {
 				poll_port(&poll_manager, &poll_record, generation, &ready).await;
 			});
 		}
+		Ok(())
 	}
 
 	fn fail_launch(
@@ -1956,7 +1974,7 @@ impl ProcessManager {
 					}
 					state.restart_task = None;
 				}
-				manager.launch(&name_record).await;
+				let _ = manager.launch(&name_record).await;
 				drop(gate);
 			});
 			state.restart_task = Some(task);
@@ -2188,6 +2206,7 @@ impl ProcessManager {
 			}
 			state.input.clone()
 		};
+		let mut wrote_input = false;
 		if let Some(data) = data {
 			let Some(input) = input else {
 				return Err(ProcessError::Failed(format!("Process {name} stdin is unavailable")));
@@ -2197,34 +2216,51 @@ impl ProcessManager {
 				Input::Pipe(stdin) => {
 					AsyncWriteExt::write_all(stdin, data.as_bytes())
 						.await
-						.map_err(|err| ProcessError::Failed(format!("stdin write failed: {err}")))?;
+						.map_err(|err| ProcessError::UnknownOutcome(format!(
+							"stdin write failed: {err}"
+						)))?;
 					AsyncWriteExt::flush(stdin)
 						.await
-						.map_err(|err| ProcessError::Failed(format!("stdin flush failed: {err}")))?;
+						.map_err(|err| ProcessError::UnknownOutcome(format!(
+							"stdin flush failed: {err}"
+						)))?;
 				},
 				Input::Blocking(writer) => {
 					writer
 						.write_all(data.as_bytes())
-						.map_err(|err| ProcessError::Failed(format!("stdin write failed: {err}")))?;
+						.map_err(|err| ProcessError::UnknownOutcome(format!(
+							"stdin write failed: {err}"
+						)))?;
 					writer
 						.flush()
-						.map_err(|err| ProcessError::Failed(format!("stdin flush failed: {err}")))?;
+						.map_err(|err| ProcessError::UnknownOutcome(format!(
+							"stdin flush failed: {err}"
+						)))?;
 				},
 			}
+			wrote_input = !data.is_empty();
 		}
 		if let Some(signal) = signal {
 			// Re-read the pinned handle after the stdin await: the reused pid is
 			// only trusted through its start-token identity.
 			let pinned = lock(&record.state).pinned.clone();
 			let Some(process) = pinned else {
-				return Err(ProcessError::Failed(format!(
-					"Process {name} process is unavailable"
-				)));
+				return Err(if wrote_input {
+					ProcessError::UnknownOutcome(format!(
+						"Process {name} stdin was written but its process is unavailable"
+					))
+				} else {
+					ProcessError::Failed(format!("Process {name} process is unavailable"))
+				});
 			};
 			if process.kill_tree(Some(signal.number())) == 0 {
-				return Err(ProcessError::Failed(format!(
-					"Process {name} process is unavailable"
-				)));
+				return Err(if wrote_input {
+					ProcessError::UnknownOutcome(format!(
+						"Process {name} stdin was written but its process is unavailable"
+					))
+				} else {
+					ProcessError::Failed(format!("Process {name} process is unavailable"))
+				});
 			}
 		}
 		Ok(lock(&record.state).snapshot.clone())
@@ -2269,8 +2305,16 @@ impl ProcessManager {
 		record
 			.log
 			.rotate()
-			.map_err(|err| ProcessError::Failed(format!("cannot rotate process log: {err}")))?;
-		self.launch(&record).await;
+			.map_err(|err| {
+				ProcessError::UnknownOutcome(format!(
+					"process {name} was stopped but its log rotation failed: {err}"
+				))
+			})?;
+		self.launch(&record).await.map_err(|err| {
+			ProcessError::UnknownOutcome(format!(
+				"process {name} was stopped but its respawn failed: {err}"
+			))
+		})?;
 		Ok(lock(&record.state).snapshot.clone())
 	}
 
@@ -2884,6 +2928,22 @@ mod tests {
 		assert!(validate_spec(&bad_ready, false).is_err());
 	}
 
+	#[test]
+	fn unknown_outcome_display_carries_non_retry_guidance() {
+		let error = ProcessError::UnknownOutcome("daemon broker request timed out".to_string());
+		assert_eq!(
+			error.to_string(),
+			"process outcome unknown (do not blind-retry): daemon broker request timed out"
+		);
+		assert_eq!(
+			error,
+			ProcessError::UnknownOutcome("daemon broker request timed out".to_string())
+		);
+		assert_ne!(error, ProcessError::Failed("daemon broker request timed out".to_string()));
+		// `Invalid`/`Failed` keep their bare message (no guidance prefix).
+		assert_eq!(ProcessError::Failed("boom".to_string()).to_string(), "boom");
+	}
+
 	#[tokio::test]
 	async fn broker_mode_persist_survives_shutdown() {
 		let root = TempRoot::new("broker");
@@ -3094,6 +3154,27 @@ mod tests {
 		assert_ne!(restarted.pid, Some(first_pid));
 		assert!(!is_terminal_state(restarted.state));
 		ProcessManager::stop(&manager, "sleeper", None, 1_000).await.expect("stop");
+	}
+
+	#[tokio::test]
+	async fn restart_reports_unknown_outcome_when_respawn_fails() {
+		let root = TempRoot::new("restart-respawn");
+		let manager = Arc::new(ProcessManager::new(root.0.clone()));
+		let mut broken = spec("broken", "exit 0");
+		// A missing executable: the initial launch fails (reported through the
+		// snapshot), and the restart's failed respawn happens only after the old
+		// child was stopped, so it must not look retryable.
+		broken.application = root.0.join("missing-binary").to_string_lossy().into_owned();
+		ProcessManager::start(&manager, broken, None)
+			.await
+			.expect("start records the failed launch");
+		let error = ProcessManager::restart(&manager, "broken", None)
+			.await
+			.expect_err("a failed respawn after the stop is an unknown outcome");
+		assert!(
+			matches!(error, ProcessError::UnknownOutcome(_)),
+			"expected UnknownOutcome, got {error:?}"
+		);
 	}
 
 	#[tokio::test]

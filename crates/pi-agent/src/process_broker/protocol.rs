@@ -943,6 +943,10 @@ pub struct Reply {
 	pub result: Option<Value>,
 	#[serde(default)]
 	pub error: Option<String>,
+	/// The broker applied a mutation but could not confirm it durably, so the
+	/// client must report an unknown outcome instead of a safe retry.
+	#[serde(default)]
+	pub ambiguous: bool,
 }
 
 #[derive(Serialize)]
@@ -957,6 +961,12 @@ struct ErrorEnvelope<'a> {
 	id: &'a str,
 	ok: bool,
 	error: &'a str,
+	#[serde(skip_serializing_if = "is_false")]
+	ambiguous: bool,
+}
+
+const fn is_false(value: &bool) -> bool {
+	!*value
 }
 
 /// Parse one newline-stripped request line.
@@ -995,7 +1005,18 @@ pub fn encode_ok(id: &str, result: &impl Serialize) -> String {
 /// Serialize a failed reply envelope (newline included). Never include env values.
 #[must_use]
 pub fn encode_error(id: &str, message: &str) -> String {
-	let envelope = ErrorEnvelope { id, ok: false, error: message };
+	encode_error_envelope(id, message, false)
+}
+
+/// Serialize a failed reply that marks a possibly-applied mutation (newline
+/// included). The client turns it into an unknown outcome, never a safe retry.
+#[must_use]
+pub fn encode_ambiguous_error(id: &str, message: &str) -> String {
+	encode_error_envelope(id, message, true)
+}
+
+fn encode_error_envelope(id: &str, message: &str, ambiguous: bool) -> String {
+	let envelope = ErrorEnvelope { id, ok: false, error: message, ambiguous };
 	let mut line = serde_json::to_string(&envelope)
 		.unwrap_or_else(|_| r#"{"id":"unknown","ok":false,"error":"reply encoding failed"}"#.to_string());
 	line.push('\n');

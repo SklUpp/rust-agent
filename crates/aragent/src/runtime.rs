@@ -23,7 +23,7 @@ use pi_agent::{
 	provider::{http::OpenAiCompatibleProvider, timeout::TimeoutProvider},
 	dap::{DapSessionManager, DapTool},
 	process_broker::BrokerProcessBackend,
-	tools::process::{ProcessBackend, ProcessManager},
+	tools::process::{ProcessBackend, ProcessError, ProcessManager},
 	lsp::{LspSession, LspTool},
 	mcp::{
 		MCPContent, MCPServerConfig, MCPStdioServerConfig, McpConnection, McpError,
@@ -7408,6 +7408,98 @@ pub fn latest_todo_phases_from_turns(
 	Vec::new()
 }
 
+/// Which backends the lazy resolver currently owns.
+///
+/// `Hybrid` exists because a broker can appear after the local fallback already
+/// owns live children: upgrading must keep that manager alive instead of
+/// dropping it (dropping would kill its processes and delete their logs).
+enum SelectedBackend {
+	Broker(Arc<dyn ProcessBackend>),
+	Local(Arc<ProcessManager>),
+	Hybrid { local: Arc<ProcessManager>, broker: Arc<dyn ProcessBackend> },
+}
+
+impl SelectedBackend {
+	fn local(&self) -> Option<&Arc<ProcessManager>> {
+		match self {
+			Self::Local(local) | Self::Hybrid { local, .. } => Some(local),
+			Self::Broker(_) => None,
+		}
+	}
+
+	fn broker(&self) -> Option<&Arc<dyn ProcessBackend>> {
+		match self {
+			Self::Broker(broker) | Self::Hybrid { broker, .. } => Some(broker),
+			Self::Local(_) => None,
+		}
+	}
+}
+
+/// Cloned routing view of one selection, taken out of the slot lock.
+struct Selection {
+	local: Option<Arc<ProcessManager>>,
+	broker: Option<Arc<dyn ProcessBackend>>,
+}
+
+impl Selection {
+	/// Resolve a caller-supplied name to a backend plus the real process name.
+	/// `broker:`/`local:` force one table, which keeps a broker record visible
+	/// in `list` addressable when it collides with a local name; plain names
+	/// keep the local-owner-wins routing.
+	async fn route_named(
+		&self,
+		name: String,
+		owner: Option<String>,
+	) -> Result<(Arc<dyn ProcessBackend>, String), ProcessError> {
+		if let Some(raw) = name.strip_prefix("broker:") {
+			let Some(broker) = self.broker.as_ref() else {
+				return Err(ProcessError::Invalid(format!(
+					"no daemon broker active for '{name}'"
+				)));
+			};
+			return Ok((Arc::clone(broker), raw.to_string()));
+		}
+		if let Some(raw) = name.strip_prefix("local:") {
+			let Some(local) = self.local.as_ref() else {
+				return Err(ProcessError::Invalid(format!(
+					"no local process backend active for '{name}'"
+				)));
+			};
+			let backend: Arc<dyn ProcessBackend> = Arc::clone(local);
+			return Ok((backend, raw.to_string()));
+		}
+		if let Some(broker) = self.broker.as_ref() {
+			if let Some(local) = self.local.as_ref() {
+				let owned = Arc::clone(local)
+					.list(owner)
+					.await
+					.map(|snapshots| snapshots.iter().any(|snapshot| snapshot.name == name))
+					.unwrap_or(false);
+				if owned {
+					let backend: Arc<dyn ProcessBackend> = Arc::clone(local);
+					return Ok((backend, name));
+				}
+			}
+			return Ok((Arc::clone(broker), name));
+		}
+		let backend: Arc<dyn ProcessBackend> =
+			Arc::clone(self.local.as_ref().expect("selection has a backend"));
+		Ok((backend, name))
+	}
+}
+
+/// True only for a backend's authoritative "no such process" answer. Transport
+/// loss, timeout, ownership refusal and shutdown errors must never be read as a
+/// free name; `Hybrid` start propagates those instead of spawning.
+fn is_missing_process(error: &ProcessError) -> bool {
+	let message = match error {
+		ProcessError::Invalid(message)
+		| ProcessError::Failed(message)
+		| ProcessError::UnknownOutcome(message) => message,
+	};
+	message.starts_with("Unknown process ")
+}
+
 /// Process backend that connects to the daemon broker on first use.
 ///
 /// Broker startup can take seconds (or fail entirely under a unit-test
@@ -7417,10 +7509,16 @@ pub fn latest_todo_phases_from_turns(
 struct LazyProcessBackend {
 	project: PathBuf,
 	fallback_log_root: PathBuf,
-	backend: tokio::sync::OnceCell<Arc<dyn ProcessBackend>>,
+	backend: tokio::sync::Mutex<Option<SelectedBackend>>,
+	/// Per-name start locks: same-name starts serialize (collision probe plus
+	/// spawn), while different names start concurrently. Entries are `Weak` so
+	/// the map prunes itself once the last holder drops the gate.
+	name_gates: std::sync::Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
 	async_enabled: AtomicBool,
 	#[cfg(test)]
 	test_broker_unavailable: bool,
+	#[cfg(test)]
+	test_broker: Option<Arc<dyn ProcessBackend>>,
 }
 
 impl LazyProcessBackend {
@@ -7428,10 +7526,13 @@ impl LazyProcessBackend {
 		Self {
 			project,
 			fallback_log_root,
-			backend: tokio::sync::OnceCell::new(),
+			backend: tokio::sync::Mutex::new(None),
+			name_gates: Mutex::new(HashMap::new()),
 			async_enabled: AtomicBool::new(true),
 			#[cfg(test)]
 			test_broker_unavailable: false,
+			#[cfg(test)]
+			test_broker: None,
 		}
 	}
 
@@ -7443,40 +7544,139 @@ impl LazyProcessBackend {
 		}
 	}
 
-	async fn resolved(&self) -> std::result::Result<Arc<dyn ProcessBackend>, pi_agent::tools::process::ProcessError> {
-		// One async initializer for the whole cell: concurrent first process ops
-		// must not each connect/fall back, because the losers' managers would
-		// share the fallback log root and delete the winner's logs on drop.
-		let backend = self
-			.backend
-			.get_or_init(|| async {
-				#[cfg(test)]
-				if self.test_broker_unavailable {
-					eprintln!(
-						"arag: process broker unavailable (test); using the in-process supervisor for {}",
-						self.project.display()
-					);
-					return Arc::new(ProcessManager::new(self.fallback_log_root.clone()))
-						as Arc<dyn ProcessBackend>;
-				}
-				let backend: Arc<dyn ProcessBackend> =
-					match BrokerProcessBackend::connect(&self.project).await {
-						Ok(backend) => backend,
-						Err(error) => {
-							eprintln!(
-								"arag: process broker unavailable ({error}); using the in-process supervisor for {}",
-								self.project.display()
-							);
-							Arc::new(ProcessManager::new(self.fallback_log_root.clone()))
-						},
-					};
-				backend
-			})
-			.await;
-		// A concurrent `set_async_enabled` may have changed the flag while the
-		// connection was in flight; mirror the latest value once.
-		backend.set_async_enabled(self.async_enabled.load(Ordering::SeqCst));
-		Ok(Arc::clone(backend))
+	#[cfg(test)]
+	fn for_test_broker(fallback_log_root: PathBuf, broker: Arc<dyn ProcessBackend>) -> Self {
+		Self {
+			test_broker: Some(broker),
+			..Self::new(PathBuf::from("/nonexistent-project"), fallback_log_root)
+		}
+	}
+
+	async fn connect_broker(&self) -> std::result::Result<Arc<dyn ProcessBackend>, String> {
+		#[cfg(test)]
+		if let Some(broker) = &self.test_broker {
+			return Ok(Arc::clone(broker));
+		}
+		match BrokerProcessBackend::connect(&self.project).await {
+			Ok(broker) => {
+				let backend: Arc<dyn ProcessBackend> = Arc::clone(&broker);
+				Ok(backend)
+			},
+			Err(error) => Err(error),
+		}
+	}
+
+	fn fallback_manager(&self) -> SelectedBackend {
+		SelectedBackend::Local(Arc::new(ProcessManager::new(self.fallback_log_root.clone())))
+	}
+
+	/// Lock the start gate for one name. The std lock is dropped before the
+	/// async wait; only `Weak` handles are retained, so finished names leave no
+	/// residue and unrelated names never contend.
+	async fn acquire_name_gate(&self, name: &str) -> tokio::sync::OwnedMutexGuard<()> {
+		let gate = {
+			let mut gates = self.name_gates.lock().expect("process name gate map poisoned");
+			gates.retain(|_, gate| gate.strong_count() > 0);
+			match gates.get(name).and_then(|gate| gate.upgrade()) {
+				Some(gate) => gate,
+				None => {
+					let gate = Arc::new(tokio::sync::Mutex::new(()));
+					gates.insert(name.to_string(), Arc::downgrade(&gate));
+					gate
+				},
+			}
+		};
+		gate.lock_owned().await
+	}
+
+	/// Resolve for ordinary operations, caching whichever backend answers.
+	///
+	/// Single-flight: the slot lock spans the connect so concurrent first ops
+	/// share one manager; the losers never construct a second fallback root
+	/// (whose drop would delete the winner's logs).
+	async fn resolve_selection(&self) -> Selection {
+		let mut slot = self.backend.lock().await;
+		if slot.is_none() {
+			*slot = Some(self.select_for_ordinary().await);
+		}
+		let selected = slot.as_ref().expect("backend selected above");
+		let selection =
+			Selection { local: selected.local().cloned(), broker: selected.broker().cloned() };
+		drop(slot);
+		self.mirror_async(selection)
+	}
+
+	/// A `set_async_enabled` that ran before resolution only stored the flag;
+	/// push the latest value into whichever backends now exist.
+	fn mirror_async(&self, selection: Selection) -> Selection {
+		let enabled = self.async_enabled.load(Ordering::SeqCst);
+		if let Some(local) = &selection.local {
+			local.set_async_enabled(enabled);
+		}
+		if let Some(broker) = &selection.broker {
+			broker.set_async_enabled(enabled);
+		}
+		selection
+	}
+
+	async fn select_for_ordinary(&self) -> SelectedBackend {
+		#[cfg(test)]
+		if self.test_broker_unavailable {
+			eprintln!(
+				"arag: process broker unavailable (test); using the in-process supervisor for {}",
+				self.project.display()
+			);
+			return self.fallback_manager();
+		}
+		match self.connect_broker().await {
+			Ok(broker) => SelectedBackend::Broker(broker),
+			Err(error) => {
+				eprintln!(
+					"arag: process broker unavailable ({error}); using the in-process supervisor for {}",
+					self.project.display()
+				);
+				self.fallback_manager()
+			},
+		}
+	}
+
+	/// Resolve the broker for a cross-exit start (`persist`/`detached`).
+	///
+	/// A local manager cannot honor cross-exit supervision, so this never falls
+	/// back: a failed connect is reported and nothing is cached, letting a later
+	/// attempt reach a broker that came up. An already cached local fallback is
+	/// upgraded to `Hybrid` on success instead of being dropped.
+	async fn resolve_broker_selection(&self) -> std::result::Result<Selection, ProcessError> {
+		let mut slot = self.backend.lock().await;
+		let has_broker = matches!(
+			slot.as_ref(),
+			Some(SelectedBackend::Broker(_) | SelectedBackend::Hybrid { .. })
+		);
+		if !has_broker {
+			#[cfg(test)]
+			if self.test_broker_unavailable {
+				return Err(ProcessError::Failed(format!(
+					"daemon broker unavailable (test); persist/detached start requires the broker for {}",
+					self.project.display()
+				)));
+			}
+			let broker = self.connect_broker().await.map_err(|error| {
+				ProcessError::Failed(format!(
+					"daemon broker unavailable ({error}); persist/detached start requires the broker for {}",
+					self.project.display()
+				))
+			})?;
+			let previous = slot.take();
+			*slot = Some(match previous {
+				Some(SelectedBackend::Local(local)) => SelectedBackend::Hybrid { local, broker },
+				_ => SelectedBackend::Broker(broker),
+			});
+		}
+		let selected = slot.as_ref().expect("backend selected above");
+		let selection =
+			Selection { local: selected.local().cloned(), broker: selected.broker().cloned() };
+		drop(slot);
+		Ok(self.mirror_async(selection))
 	}
 }
 
@@ -7486,15 +7686,98 @@ impl ProcessBackend for LazyProcessBackend {
 		self: Arc<Self>,
 		spec: pi_agent::tools::process::ProcessSpec,
 		owner: Option<String>,
-	) -> std::result::Result<pi_agent::tools::process::StartOutcome, pi_agent::tools::process::ProcessError> {
-		self.resolved().await?.start(spec, owner).await
+	) -> std::result::Result<pi_agent::tools::process::StartOutcome, ProcessError> {
+		// Routing prefixes must stay unambiguous: a real process may not shadow
+		// one, otherwise `broker:`/`local:` names could never be addressed again.
+		if spec.name.starts_with("broker:") || spec.name.starts_with("local:") {
+			return Err(ProcessError::Invalid(format!(
+				"process name '{}' must not start with the routing prefix 'broker:' or 'local:'",
+				spec.name
+			)));
+		}
+		// Same-name starts serialize across the collision probe and the spawn; a
+		// different name starts concurrently (its own gate).
+		let _name_gate = self.acquire_name_gate(&spec.name).await;
+		let cross_exit = spec.persist || spec.detached;
+		let selection = if cross_exit {
+			self.resolve_broker_selection().await?
+		} else {
+			self.resolve_selection().await
+		};
+		let Selection { local, broker } = selection;
+		// A `Hybrid` selection owns two independent tables. Refuse a name that
+		// the other table already supervises instead of creating a duplicate
+		// process (or shadowing a live local child in `list`/`describe`). Only
+		// an authoritative "unknown process" answer means the name is free; a
+		// transport, timeout or shutdown error fails closed.
+		// ponytail: external broker clients cannot see this in-process fallback
+		// manager, so a collision started on that side is missed here; `list`
+		// exposes the broker copy as `broker:<name>` instead of hiding it.
+		// Closing the probe gap needs broker-visible local ownership; not worth
+		// it while the fallback is a single-runner degradation path.
+		if let (Some(local), Some(broker)) = (local.as_ref(), broker.as_ref()) {
+			if cross_exit {
+				match ProcessManager::describe(local, &spec.name, None) {
+					Ok(_) => {
+						return Err(ProcessError::Invalid(format!(
+							"process '{}' is already registered locally",
+							spec.name
+						)));
+					},
+					Err(err) if is_missing_process(&err) => {},
+					Err(err) => return Err(err),
+				}
+			} else {
+				match Arc::clone(broker).describe(spec.name.clone(), None).await {
+					Ok(_) => {
+						return Err(ProcessError::Invalid(format!(
+							"process '{}' is already registered in the daemon broker",
+							spec.name
+						)));
+					},
+					Err(err) if is_missing_process(&err) => {},
+					Err(err) => return Err(err),
+				}
+			}
+		}
+		// Ordinary jobs stay with an existing local manager (its ownership and
+		// log cursors); cross-exit jobs always go to the broker.
+		let backend: Arc<dyn ProcessBackend> = if cross_exit {
+			broker.expect("cross-exit selection always includes the broker")
+		} else if let Some(local) = local {
+			let backend: Arc<dyn ProcessBackend> = local;
+			backend
+		} else {
+			broker.expect("resolved selection has a backend")
+		};
+		backend.start(spec, owner).await
 	}
 
 	async fn list(
 		self: Arc<Self>,
 		owner: Option<String>,
-	) -> std::result::Result<Vec<pi_agent::tools::process::ProcessSnapshot>, pi_agent::tools::process::ProcessError> {
-		self.resolved().await?.list(owner).await
+	) -> std::result::Result<Vec<pi_agent::tools::process::ProcessSnapshot>, ProcessError> {
+		let selection = self.resolve_selection().await;
+		let mut snapshots = Vec::new();
+		let mut local_names = HashSet::new();
+		if let Some(local) = selection.local {
+			let local_snapshots = local.list(owner.clone()).await?;
+			local_names.extend(local_snapshots.iter().map(|snapshot| snapshot.name.clone()));
+			snapshots.extend(local_snapshots);
+		}
+		if let Some(broker) = selection.broker {
+			// ponytail: an external broker client can start a name the in-process
+			// fallback already holds. Keep both visible by prefixing the broker
+			// copy (`broker:<name>` routes straight back to it) instead of
+			// hiding the live broker record behind local-wins routing.
+			for mut snapshot in broker.list(owner).await? {
+				if local_names.contains(&snapshot.name) {
+					snapshot.name = format!("broker:{}", snapshot.name);
+				}
+				snapshots.push(snapshot);
+			}
+		}
+		Ok(snapshots)
 	}
 
 	async fn logs(
@@ -7502,8 +7785,9 @@ impl ProcessBackend for LazyProcessBackend {
 		name: String,
 		options: pi_agent::tools::process::LogOptions,
 		owner: Option<String>,
-	) -> std::result::Result<pi_agent::tools::process::LogsOutcome, pi_agent::tools::process::ProcessError> {
-		self.resolved().await?.logs(name, options, owner).await
+	) -> std::result::Result<pi_agent::tools::process::LogsOutcome, ProcessError> {
+		let (backend, name) = self.resolve_selection().await.route_named(name, owner.clone()).await?;
+		backend.logs(name, options, owner).await
 	}
 
 	async fn wait(
@@ -7512,8 +7796,9 @@ impl ProcessBackend for LazyProcessBackend {
 		request: pi_agent::tools::process::WaitRequest,
 		timeout_ms: u64,
 		owner: Option<String>,
-	) -> std::result::Result<pi_agent::tools::process::WaitOutcome, pi_agent::tools::process::ProcessError> {
-		self.resolved().await?.wait(name, request, timeout_ms, owner).await
+	) -> std::result::Result<pi_agent::tools::process::WaitOutcome, ProcessError> {
+		let (backend, name) = self.resolve_selection().await.route_named(name, owner.clone()).await?;
+		backend.wait(name, request, timeout_ms, owner).await
 	}
 
 	async fn send(
@@ -7522,8 +7807,9 @@ impl ProcessBackend for LazyProcessBackend {
 		data: Option<String>,
 		signal: Option<pi_agent::tools::process::Signal>,
 		owner: Option<String>,
-	) -> std::result::Result<pi_agent::tools::process::ProcessSnapshot, pi_agent::tools::process::ProcessError> {
-		self.resolved().await?.send(name, data, signal, owner).await
+	) -> std::result::Result<pi_agent::tools::process::ProcessSnapshot, ProcessError> {
+		let (backend, name) = self.resolve_selection().await.route_named(name, owner.clone()).await?;
+		backend.send(name, data, signal, owner).await
 	}
 
 	async fn stop(
@@ -7531,24 +7817,27 @@ impl ProcessBackend for LazyProcessBackend {
 		name: String,
 		timeout_ms: u64,
 		owner: Option<String>,
-	) -> std::result::Result<pi_agent::tools::process::ProcessSnapshot, pi_agent::tools::process::ProcessError> {
-		self.resolved().await?.stop(name, timeout_ms, owner).await
+	) -> std::result::Result<pi_agent::tools::process::ProcessSnapshot, ProcessError> {
+		let (backend, name) = self.resolve_selection().await.route_named(name, owner.clone()).await?;
+		backend.stop(name, timeout_ms, owner).await
 	}
 
 	async fn restart(
 		self: Arc<Self>,
 		name: String,
 		owner: Option<String>,
-	) -> std::result::Result<pi_agent::tools::process::ProcessSnapshot, pi_agent::tools::process::ProcessError> {
-		self.resolved().await?.restart(name, owner).await
+	) -> std::result::Result<pi_agent::tools::process::ProcessSnapshot, ProcessError> {
+		let (backend, name) = self.resolve_selection().await.route_named(name, owner.clone()).await?;
+		backend.restart(name, owner).await
 	}
 
 	async fn describe(
 		self: Arc<Self>,
 		name: String,
 		owner: Option<String>,
-	) -> std::result::Result<(pi_agent::tools::process::ProcessSnapshot, pi_agent::tools::process::ProcessSpec), pi_agent::tools::process::ProcessError> {
-		self.resolved().await?.describe(name, owner).await
+	) -> std::result::Result<(pi_agent::tools::process::ProcessSnapshot, pi_agent::tools::process::ProcessSpec), ProcessError> {
+		let (backend, name) = self.resolve_selection().await.route_named(name, owner.clone()).await?;
+		backend.describe(name, owner).await
 	}
 
 	fn async_enabled(&self) -> bool {
@@ -7557,8 +7846,17 @@ impl ProcessBackend for LazyProcessBackend {
 
 	fn set_async_enabled(&self, enabled: bool) {
 		self.async_enabled.store(enabled, Ordering::SeqCst);
-		if let Some(backend) = self.backend.get() {
-			backend.set_async_enabled(enabled);
+		// Best effort: a contended lock means resolution is in flight, and
+		// `resolve_selection` mirrors this flag once it finishes.
+		if let Ok(slot) = self.backend.try_lock()
+			&& let Some(selected) = slot.as_ref()
+		{
+			if let Some(local) = selected.local() {
+				local.set_async_enabled(enabled);
+			}
+			if let Some(broker) = selected.broker() {
+				broker.set_async_enabled(enabled);
+			}
 		}
 	}
 
@@ -7575,8 +7873,9 @@ impl ProcessBackend for LazyProcessBackend {
 
 	fn arm_timeout(self: Arc<Self>, name: String, owner: Option<String>, timeout_ms: u64) {
 		tokio::spawn(async move {
-			if let Ok(backend) = self.resolved().await {
-				backend.arm_timeout(name, owner, timeout_ms);
+			match self.resolve_selection().await.route_named(name, owner.clone()).await {
+				Ok((backend, name)) => backend.arm_timeout(name, owner, timeout_ms),
+				Err(error) => eprintln!("arag: cannot arm process timeout: {error}"),
 			}
 		});
 	}
@@ -11218,6 +11517,282 @@ mod process_scope_tests {
 		// A losing initializer would have dropped its own fallback manager,
 		// deleting this shared root and the marker with it.
 		assert!(root.join("marker").exists(), "fallback root was deleted by a losing initializer");
+		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	fn lazy_process_spec(
+		cwd: &std::path::Path,
+		name: &str,
+		persist: bool,
+		detached: bool,
+	) -> pi_agent::tools::process::ProcessSpec {
+		lazy_process_spec_cmd(cwd, name, "exit 0", persist, detached)
+	}
+
+	fn lazy_process_spec_cmd(
+		cwd: &std::path::Path,
+		name: &str,
+		command: &str,
+		persist: bool,
+		detached: bool,
+	) -> pi_agent::tools::process::ProcessSpec {
+		pi_agent::tools::process::ProcessSpec {
+			name: name.to_string(),
+			application: "sh".to_string(),
+			args: vec!["-c".to_string(), command.to_string()],
+			env: std::iter::once((
+				"PATH".to_string(),
+				std::env::var("PATH").unwrap_or_default(),
+			))
+			.collect(),
+			cwd: cwd.to_string_lossy().into_owned(),
+			pty: false,
+			ready: None,
+			restart: pi_agent::tools::process::RestartPolicy::No,
+			persist,
+			detached,
+		}
+	}
+
+	/// Cross-exit starts cannot be served by the local fallback, so an
+	/// unavailable broker fails closed without caching that fallback; ordinary
+	/// non-persist work keeps degrading locally exactly as before.
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn cross_exit_start_fails_closed_and_keeps_the_fallback_usable() {
+		let root = std::env::temp_dir().join(format!(
+			"omp-lazy-cross-exit-{}-{}",
+			std::process::id(),
+			crate::output::session_id()
+		));
+		std::fs::create_dir_all(&root).unwrap();
+		let lazy = Arc::new(LazyProcessBackend::for_test_unavailable_broker(root.clone()));
+		for (persist, detached) in [(true, false), (false, true)] {
+			let error = lazy
+				.clone()
+				.start(lazy_process_spec(&root, "cross-exit", persist, detached), None)
+				.await
+				.expect_err("cross-exit start must fail closed without a broker");
+			assert!(
+				matches!(error, pi_agent::tools::process::ProcessError::Failed(_)),
+				"expected Failed, got {error:?}"
+			);
+			assert!(error.to_string().contains("persist/detached"), "unexpected error: {error}");
+			// The failed attempt cached nothing: ordinary work still resolves.
+			assert!(lazy.clone().list(None).await.is_ok(), "fallback was poisoned");
+		}
+		let outcome = lazy
+			.clone()
+			.start(lazy_process_spec(&root, "plain", false, false), None)
+			.await
+			.expect("non-persist start keeps the local fallback");
+		assert_eq!(outcome.snapshot.name, "plain");
+		let _ = lazy.clone().stop("plain".to_string(), 1_000, None).await;
+		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	/// When a broker appears after the local fallback already has children, the
+	/// upgrade must keep the local manager alive (`Hybrid`), route names back to
+	/// their owner, and merge both tables in `list`.
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn hybrid_upgrade_keeps_local_children_alive() {
+		let root = std::env::temp_dir().join(format!(
+			"omp-lazy-hybrid-{}-{}",
+			std::process::id(),
+			crate::output::session_id()
+		));
+		std::fs::create_dir_all(&root).unwrap();
+		let local = Arc::new(ProcessManager::new(root.join("local")));
+		let local_weak = Arc::downgrade(&local);
+		let broker: Arc<dyn ProcessBackend> = Arc::new(ProcessManager::new_keepalive(root.join("broker")));
+		let lazy =
+			Arc::new(LazyProcessBackend::for_test_broker(root.join("fallback"), Arc::clone(&broker)));
+		*lazy.backend.lock().await = Some(SelectedBackend::Local(Arc::clone(&local)));
+
+		let kept = lazy
+			.clone()
+			.start(lazy_process_spec_cmd(&root, "keep", "sleep 60", false, false), None)
+			.await
+			.expect("local child start");
+		let kept_pid = kept.snapshot.pid.expect("local child pid");
+		// Drop the test's own reference: only the lazy slot may keep the manager
+		// (and therefore its child) alive across the upgrade below.
+		drop(local);
+
+		// A cross-exit start upgrades Local -> Hybrid via the broker, but must
+		// not reuse a name the local table already supervises.
+		let collision = lazy
+			.clone()
+			.start(lazy_process_spec_cmd(&root, "keep", "sleep 60", true, false), None)
+			.await
+			.expect_err("a live local name must not be reused through the broker");
+		assert!(
+			collision.to_string().contains("already registered locally"),
+			"unexpected collision error: {collision}"
+		);
+		assert!(
+			matches!(&collision, ProcessError::Invalid(_)),
+			"expected Invalid for a cross-backend name collision, got {collision:?}"
+		);
+		assert!(
+			matches!(
+				lazy.backend.lock().await.as_ref(),
+				Some(SelectedBackend::Hybrid { .. })
+			),
+			"the upgrade must retain the local manager in a hybrid selection"
+		);
+		assert!(local_weak.upgrade().is_some(), "the local manager was dropped by the upgrade");
+
+		// The upgrade did not drop the local manager: the hybrid still owns the
+		// child and answers for it with the same pid.
+		let (still, _) = lazy
+			.clone()
+			.describe("keep".to_string(), None)
+			.await
+			.expect("local child record survived");
+		assert_eq!(still.pid, Some(kept_pid), "local child was killed by the upgrade");
+
+		let persisted = lazy
+			.clone()
+			.start(lazy_process_spec_cmd(&root, "persist", "sleep 60", true, false), None)
+			.await
+			.expect("persist start goes through the broker");
+		assert!(persisted.snapshot.pid.is_some());
+
+		// An external broker client starts a colliding name. `list` must expose it
+		// under the routing prefix, and `broker:` must address exactly that record.
+		let external = Arc::clone(&broker)
+			.start(lazy_process_spec_cmd(&root, "keep", "sleep 60", false, false), None)
+			.await
+			.expect("external broker client starts a colliding name");
+		let external_pid = external.snapshot.pid.expect("broker keep pid");
+
+		// Hybrid `list` merges both tables; a collision is prefixed, not hidden.
+		let merged = lazy.clone().list(None).await.expect("merged list");
+		assert!(merged.iter().any(|snapshot| snapshot.name == "keep"));
+		assert!(merged.iter().any(|snapshot| snapshot.name == "persist"));
+		assert!(
+			merged.iter().any(|snapshot| snapshot.name == "broker:keep"),
+			"colliding broker record must stay addressable: {merged:?}"
+		);
+
+		let (broker_keep, _) = lazy
+			.clone()
+			.describe("broker:keep".to_string(), None)
+			.await
+			.expect("broker-prefixed describe reaches the broker record");
+		assert_eq!(broker_keep.pid, Some(external_pid));
+		let (local_keep, _) = lazy
+			.clone()
+			.describe("keep".to_string(), None)
+			.await
+			.expect("unprefixed describe stays local");
+		assert_eq!(local_keep.pid, Some(kept_pid));
+
+		lazy.clone()
+			.stop("broker:keep".to_string(), 2_000, None)
+			.await
+			.expect("broker-prefixed stop reaches the broker record");
+		let (still_local, _) = lazy
+			.clone()
+			.describe("keep".to_string(), None)
+			.await
+			.expect("local child survives the broker-prefixed stop");
+		assert_eq!(still_local.pid, Some(kept_pid), "prefixed stop hit the local child");
+
+		// Named ops route to the owning table.
+		lazy.clone()
+			.stop("keep".to_string(), 2_000, None)
+			.await
+			.expect("local child stops through the local manager");
+		lazy.clone()
+			.stop("persist".to_string(), 2_000, None)
+			.await
+			.expect("persist child stops through the broker");
+		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	/// Same-name starts share one gate, but unrelated names must not serialize
+	/// behind another start's readiness wait. `waiting` only becomes ready after
+	/// the concurrently started `trigger` job runs.
+	#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+	async fn concurrent_distinct_starts_do_not_block_each_other() {
+		let root = std::env::temp_dir().join(format!(
+			"omp-lazy-name-gates-{}-{}",
+			std::process::id(),
+			crate::output::session_id()
+		));
+		std::fs::create_dir_all(&root).unwrap();
+		let lazy = Arc::new(LazyProcessBackend::for_test_unavailable_broker(root.join("fallback")));
+		let local = Arc::new(ProcessManager::new(root.join("local")));
+		*lazy.backend.lock().await = Some(SelectedBackend::Local(local));
+
+		let mut waiting = lazy_process_spec_cmd(
+			&root,
+			"waiting",
+			"while [ ! -f trigger ]; do sleep 0.05; done; echo READY",
+			false,
+			false,
+		);
+		waiting.ready = Some(pi_agent::tools::process::ReadySpec {
+			log: Some("READY".to_string()),
+			port: None,
+			host: None,
+			timeout_ms: 2_000,
+		});
+		let waiter = tokio::spawn({
+			let lazy = Arc::clone(&lazy);
+			async move { lazy.start(waiting, None).await }
+		});
+		// Wait until the first start is blocked in its readiness wait (its record
+		// exists), then start a different name: it must not queue behind it.
+		for _ in 0..50 {
+			let listed = lazy.clone().list(None).await.unwrap_or_default();
+			if listed.iter().any(|snapshot| snapshot.name == "waiting") {
+				break;
+			}
+			tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+		}
+		lazy.clone()
+			.start(
+				lazy_process_spec_cmd(&root, "trigger", "touch trigger", false, false),
+				None,
+			)
+			.await
+			.expect("a distinct-name start must not wait for another name's readiness");
+		let waited = waiter.await.expect("waiter task").expect("waiting start");
+		assert!(
+			!waited.ready_timed_out,
+			"a distinct-name start blocked the readiness wait"
+		);
+		let _ = lazy.clone().stop("waiting".to_string(), 1_000, None).await;
+		let _ = lazy.clone().stop("trigger".to_string(), 1_000, None).await;
+		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	#[tokio::test]
+	async fn start_rejects_routing_prefixes() {
+		let root = std::env::temp_dir().join(format!(
+			"omp-lazy-prefix-{}-{}",
+			std::process::id(),
+			crate::output::session_id()
+		));
+		std::fs::create_dir_all(&root).unwrap();
+		let lazy = Arc::new(LazyProcessBackend::for_test_unavailable_broker(root.join("fallback")));
+		for name in ["broker:shadow", "local:shadow"] {
+			let error = lazy
+				.clone()
+				.start(lazy_process_spec(&root, name, false, false), None)
+				.await
+				.expect_err("routing prefixes must be reserved");
+			assert!(
+				error.to_string().contains("routing prefix"),
+				"unexpected error for {name}: {error}"
+			);
+			assert!(
+				matches!(&error, ProcessError::Invalid(_)),
+				"expected Invalid for {name}, got {error:?}"
+			);
+		}
 		let _ = std::fs::remove_dir_all(&root);
 	}
 

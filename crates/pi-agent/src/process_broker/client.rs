@@ -37,6 +37,40 @@ const CONNECT_PROBE_MS: u64 = 250;
 const CONNECT_BUDGET_MS: u64 = 10_000;
 const CONNECT_RETRY_MS: u64 = 50;
 
+/// Why one broker exchange failed, relative to whether the broker could have
+/// acted on the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestError {
+	/// Failed before the request frame was fully written: the broker saw
+	/// nothing, so the operation is safe to retry. Also carries authoritative
+	/// broker rejections (`ok: false`), where the outcome is known to be
+	/// "not applied".
+	NotSent(String),
+	/// The request may have been dispatched and the reply was lost (flush/read
+	/// failure, EOF, timeout, malformed reply); retrying blindly can duplicate
+	/// the operation.
+	Ambiguous(String),
+}
+
+impl std::fmt::Display for RequestError {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			Self::NotSent(message) => formatter.write_str(message),
+			Self::Ambiguous(message) => {
+				write!(formatter, "process outcome unknown (do not blind-retry): {message}")
+			},
+		}
+	}
+}
+
+impl std::error::Error for RequestError {}
+
+impl From<RequestError> for String {
+	fn from(error: RequestError) -> Self {
+		error.to_string()
+	}
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartResult {
@@ -160,75 +194,109 @@ impl BrokerClient {
 	/// killed unless persist/detached). Callers MUST NOT multiplex operations
 	/// on one socket: each operation opens a dedicated stream so connection
 	/// lifetime acts as the cancellation channel.
-	async fn request(&self, operation: Operation) -> Result<Value, String> {
+	async fn request(&self, operation: Operation) -> Result<Value, RequestError> {
 		let timeout = operation.timeout();
 		let id = format!("{}-{}", std::process::id(), self.next_id.fetch_add(1, Ordering::Relaxed));
-		let line = protocol::encode_request(&id, &self.token, operation)?;
+		let line =
+			protocol::encode_request(&id, &self.token, operation).map_err(RequestError::NotSent)?;
 		if line.len() > protocol::MAX_REQUEST_BYTES {
-			return Err(format!(
+			return Err(RequestError::NotSent(format!(
 				"daemon broker request exceeds the {} byte limit",
 				protocol::MAX_REQUEST_BYTES
-			));
+			)));
 		}
 		let deadline = Instant::now() + timeout;
+		// Set once the whole newline-terminated frame reached the kernel: from
+		// then on the broker may dispatch it, so a lost reply is ambiguous. A
+		// write that times out before completing leaves no newline, so the
+		// broker never sees a full frame and "not sent" stays accurate.
+		let mut dispatched = false;
 		let exchange = async {
-			let stream = self.connect_stream(deadline).await?;
+			let stream = self.connect_stream(deadline).await.map_err(RequestError::NotSent)?;
 			let (read_half, mut write_half) = stream.into_split();
 			write_half
 				.write_all(line.as_bytes())
 				.await
-				.map_err(|err| format!("daemon broker write failed: {err}"))?;
+				.map_err(|err| RequestError::NotSent(format!("daemon broker write failed: {err}")))?;
+			dispatched = true;
 			write_half
 				.flush()
 				.await
-				.map_err(|err| format!("daemon broker write failed: {err}"))?;
+				.map_err(|err| RequestError::Ambiguous(format!("daemon broker flush failed: {err}")))?;
 			let mut reader = BufReader::new(read_half);
-			let reply = read_bounded_line(&mut reader).await?;
-			let text =
-				std::str::from_utf8(&reply).map_err(|_| "daemon broker reply is not UTF-8".to_string())?;
-			protocol::parse_reply(text.trim_end())
+			let reply = read_bounded_line(&mut reader).await.map_err(RequestError::Ambiguous)?;
+			let text = std::str::from_utf8(&reply).map_err(|_| {
+				RequestError::Ambiguous("daemon broker reply is not UTF-8".to_string())
+			})?;
+			protocol::parse_reply(text.trim_end()).map_err(RequestError::Ambiguous)
 		};
-		let reply = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), exchange)
-			.await
-			.map_err(|_| format!("daemon broker request timed out after {}ms", timeout.as_millis()))??;
+		let exchange_result =
+			tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), exchange).await;
+		let reply = match exchange_result {
+			Ok(result) => result?,
+			Err(_) => {
+				let message =
+					format!("daemon broker request timed out after {}ms", timeout.as_millis());
+				return Err(if dispatched {
+					RequestError::Ambiguous(message)
+				} else {
+					RequestError::NotSent(message)
+				});
+			},
+		};
 		if reply.id != id {
-			return Err("daemon broker reply id mismatch".to_string());
+			return Err(RequestError::Ambiguous("daemon broker reply id mismatch".to_string()));
 		}
 		if reply.ok {
 			Ok(reply.result.unwrap_or(Value::Null))
 		} else {
-			Err(reply.error.unwrap_or_else(|| "daemon broker request failed".to_string()))
+			let message = reply.error.unwrap_or_else(|| "daemon broker request failed".to_string());
+			if reply.ambiguous {
+				// The broker applied the mutation but could not confirm it
+				// durably; retrying blindly could duplicate it.
+				Err(RequestError::Ambiguous(message))
+			} else {
+				// The broker answered authoritatively: nothing was applied.
+				Err(RequestError::NotSent(message))
+			}
 		}
 	}
 
-	pub async fn ping(&self) -> Result<String, String> {
+	pub async fn ping(&self) -> Result<String, RequestError> {
 		#[derive(Deserialize)]
 		#[serde(rename_all = "camelCase")]
 		struct Ping {
 			project_dir: String,
 		}
-		decode::<Ping>(self.request(Operation::Ping).await?).map(|reply| reply.project_dir)
+		decode::<Ping>(self.request(Operation::Ping).await?)
+			.map_err(RequestError::Ambiguous)
+			.map(|reply| reply.project_dir)
 	}
 
-	pub async fn start(&self, spec: WireSpec, owner: Option<&str>) -> Result<StartResult, String> {
+	pub async fn start(&self, spec: WireSpec, owner: Option<&str>) -> Result<StartResult, RequestError> {
 		let result = self
 			.request(Operation::Start { spec, owner: owner.map(str::to_string) })
 			.await?;
-		decode(result)
+		decode(result).map_err(RequestError::Ambiguous)
 	}
 
 	/// Start from the hub's [`ProcessSpec`] (complete environment travels
 	/// privately and is used verbatim by the broker).
-	pub async fn start_spec(&self, spec: &ProcessSpec, owner: Option<&str>) -> Result<StartResult, String> {
+	pub async fn start_spec(
+		&self,
+		spec: &ProcessSpec,
+		owner: Option<&str>,
+	) -> Result<StartResult, RequestError> {
 		self.start(WireSpec::from_process_spec(spec), owner).await
 	}
 
-	pub async fn list(&self, owner: Option<&str>) -> Result<Vec<ProcessSnapshot>, String> {
+	pub async fn list(&self, owner: Option<&str>) -> Result<Vec<ProcessSnapshot>, RequestError> {
 		#[derive(Deserialize)]
 		struct List {
 			daemons: Vec<ProcessSnapshot>,
 		}
 		decode::<List>(self.request(Operation::List { owner: owner.map(str::to_string) }).await?)
+			.map_err(RequestError::Ambiguous)
 			.map(|reply| reply.daemons)
 	}
 
@@ -237,7 +305,7 @@ impl BrokerClient {
 		name: &str,
 		options: LogOptions,
 		owner: Option<&str>,
-	) -> Result<LogsOutcome, String> {
+	) -> Result<LogsOutcome, RequestError> {
 		let result = self
 			.request(Operation::Logs {
 				name: name.to_string(),
@@ -250,7 +318,7 @@ impl BrokerClient {
 				owner: owner.map(str::to_string),
 			})
 			.await?;
-		decode(result)
+		decode(result).map_err(RequestError::Ambiguous)
 	}
 
 	pub async fn wait(
@@ -260,7 +328,7 @@ impl BrokerClient {
 		pattern: Option<&str>,
 		timeout_ms: u64,
 		owner: Option<&str>,
-	) -> Result<WaitResult, String> {
+	) -> Result<WaitResult, RequestError> {
 		let result = self
 			.request(Operation::Wait {
 				name: name.to_string(),
@@ -270,7 +338,7 @@ impl BrokerClient {
 				owner: owner.map(str::to_string),
 			})
 			.await?;
-		decode(result)
+		decode(result).map_err(RequestError::Ambiguous)
 	}
 
 	pub async fn send(
@@ -279,7 +347,7 @@ impl BrokerClient {
 		data: Option<&str>,
 		signal: Option<Signal>,
 		owner: Option<&str>,
-	) -> Result<ProcessSnapshot, String> {
+	) -> Result<ProcessSnapshot, RequestError> {
 		let result = self
 			.request(Operation::Send {
 				name: name.to_string(),
@@ -288,7 +356,7 @@ impl BrokerClient {
 				owner: owner.map(str::to_string),
 			})
 			.await?;
-		snapshot(result)
+		snapshot(result).map_err(RequestError::Ambiguous)
 	}
 
 	pub async fn stop(
@@ -296,7 +364,7 @@ impl BrokerClient {
 		name: &str,
 		timeout_ms: u64,
 		owner: Option<&str>,
-	) -> Result<ProcessSnapshot, String> {
+	) -> Result<ProcessSnapshot, RequestError> {
 		let result = self
 			.request(Operation::Stop {
 				name: name.to_string(),
@@ -304,14 +372,14 @@ impl BrokerClient {
 				owner: owner.map(str::to_string),
 			})
 			.await?;
-		snapshot(result)
+		snapshot(result).map_err(RequestError::Ambiguous)
 	}
 
-	pub async fn restart(&self, name: &str, owner: Option<&str>) -> Result<ProcessSnapshot, String> {
+	pub async fn restart(&self, name: &str, owner: Option<&str>) -> Result<ProcessSnapshot, RequestError> {
 		let result = self
 			.request(Operation::Restart { name: name.to_string(), owner: owner.map(str::to_string) })
 			.await?;
-		snapshot(result)
+		snapshot(result).map_err(RequestError::Ambiguous)
 	}
 
 	/// Arm the broker-side background deadline for a daemon.
@@ -320,7 +388,7 @@ impl BrokerClient {
 		name: &str,
 		timeout_ms: u64,
 		owner: Option<&str>,
-	) -> Result<(), String> {
+	) -> Result<(), RequestError> {
 		self
 			.request(Operation::Timeout {
 				name: name.to_string(),
@@ -331,17 +399,21 @@ impl BrokerClient {
 			.map(|_| ())
 	}
 
-	pub async fn describe(&self, name: &str, owner: Option<&str>) -> Result<DescribeResult, String> {
+	pub async fn describe(
+		&self,
+		name: &str,
+		owner: Option<&str>,
+	) -> Result<DescribeResult, RequestError> {
 		let result = self
 			.request(Operation::Describe { name: name.to_string(), owner: owner.map(str::to_string) })
 			.await?;
-		decode(result)
+		decode(result).map_err(RequestError::Ambiguous)
 	}
 
 	/// Explicitly stop the broker. Broker-owned `persist`/`detached` children
 	/// keep running; the next broker generation adopts `detached` and retires
 	/// non-detached orphans only after their pinned identity matches.
-	pub async fn shutdown(&self) -> Result<(), String> {
+	pub async fn shutdown(&self) -> Result<(), RequestError> {
 		self.request(Operation::Shutdown).await.map(|_| ())
 	}
 }
@@ -384,8 +456,19 @@ impl BrokerProcessBackend {
 	}
 }
 
-fn failed(error: String) -> ProcessError {
-	ProcessError::Failed(error)
+fn failed(error: RequestError) -> ProcessError {
+	match error {
+		RequestError::NotSent(message) | RequestError::Ambiguous(message) => ProcessError::Failed(message),
+	}
+}
+
+/// A mutation whose reply was lost may already have taken effect; report an
+/// unknown outcome instead of a retryable-looking failure.
+fn mutation_failed(error: RequestError) -> ProcessError {
+	match error {
+		RequestError::NotSent(message) => ProcessError::Failed(message),
+		RequestError::Ambiguous(message) => ProcessError::UnknownOutcome(message),
+	}
 }
 
 #[async_trait]
@@ -396,7 +479,7 @@ impl ProcessBackend for BrokerProcessBackend {
 			.start(WireSpec::from_process_spec(&spec), owner.as_deref())
 			.await
 			.map(|reply| StartOutcome { snapshot: reply.daemon, ready_timed_out: reply.ready_timed_out })
-			.map_err(failed)
+			.map_err(mutation_failed)
 	}
 
 	async fn list(self: Arc<Self>, owner: Option<String>) -> Result<Vec<ProcessSnapshot>, ProcessError> {
@@ -435,7 +518,7 @@ impl ProcessBackend for BrokerProcessBackend {
 		signal: Option<Signal>,
 		owner: Option<String>,
 	) -> Result<ProcessSnapshot, ProcessError> {
-		self.client.send(&name, data.as_deref(), signal, owner.as_deref()).await.map_err(failed)
+		self.client.send(&name, data.as_deref(), signal, owner.as_deref()).await.map_err(mutation_failed)
 	}
 
 	async fn stop(
@@ -444,11 +527,11 @@ impl ProcessBackend for BrokerProcessBackend {
 		timeout_ms: u64,
 		owner: Option<String>,
 	) -> Result<ProcessSnapshot, ProcessError> {
-		self.client.stop(&name, timeout_ms, owner.as_deref()).await.map_err(failed)
+		self.client.stop(&name, timeout_ms, owner.as_deref()).await.map_err(mutation_failed)
 	}
 
 	async fn restart(self: Arc<Self>, name: String, owner: Option<String>) -> Result<ProcessSnapshot, ProcessError> {
-		self.client.restart(&name, owner.as_deref()).await.map_err(failed)
+		self.client.restart(&name, owner.as_deref()).await.map_err(mutation_failed)
 	}
 
 	async fn describe(
@@ -704,6 +787,112 @@ mod tests {
 		let first = backend.next_background_name();
 		let second = backend.next_background_name();
 		assert_ne!(first, second);
+	}
+
+	/// Bind a fake broker socket and return `(root, project, runtime, listener)`.
+	fn fake_broker(name: &str) -> (PathBuf, PathBuf, PathBuf, tokio::net::UnixListener) {
+		use std::os::unix::fs::PermissionsExt;
+
+		let root = std::env::temp_dir().join(format!(
+			"{name}-{}",
+			protocol::random_hex(8).expect("temp name")
+		));
+		let project = root.join("project");
+		let runtime = root.join("runtime");
+		std::fs::create_dir_all(&project).expect("project dir");
+		protocol::ensure_private_dir(&runtime).expect("runtime dir");
+		let endpoint = protocol::endpoint(&runtime).expect("endpoint");
+		let listener = tokio::net::UnixListener::bind(&endpoint).expect("bind fake broker");
+		std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600))
+			.expect("socket mode");
+		(root, project, runtime, listener)
+	}
+
+	/// Accept the client's connect probe, then read one request frame and either
+	/// send `reply(request_id)` or drop the connection (`None`).
+	async fn serve_fake_exchange(
+		listener: tokio::net::UnixListener,
+		reply: Option<fn(&str) -> String>,
+	) {
+		use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+		for attempt in 0..2 {
+			let Ok((mut stream, _)) = listener.accept().await else {
+				return;
+			};
+			let mut line = Vec::new();
+			let mut byte = [0u8; 1];
+			while stream.read(&mut byte).await.unwrap_or(0) == 1 {
+				line.push(byte[0]);
+				if byte[0] == b'\n' {
+					break;
+				}
+			}
+			if attempt == 0 {
+				continue;
+			}
+			let Some(reply) = reply else {
+				return;
+			};
+			let Ok(request) = protocol::parse_request(String::from_utf8_lossy(&line).trim_end())
+			else {
+				return;
+			};
+			let response = reply(&request.id);
+			let _ = stream.write_all(response.as_bytes()).await;
+			let _ = stream.flush().await;
+		}
+	}
+
+	/// A mutation whose request was fully written but whose reply never arrives
+	/// (connection dropped) must surface as `UnknownOutcome`, never as a plain
+	/// failure that invites a blind retry.
+	#[tokio::test]
+	async fn lost_reply_after_dispatch_is_unknown_outcome() {
+		let (root, project, runtime, listener) = fake_broker("omp-broker-lost-reply");
+		let server = tokio::spawn(serve_fake_exchange(listener, None));
+
+		let client = BrokerClient::connect_existing(&project, &runtime).await.expect("client");
+		let backend = Arc::new(BrokerProcessBackend::new(client));
+		let error = backend
+			.clone()
+			.stop("job".to_string(), 1_000, None)
+			.await
+			.expect_err("a lost reply must not look like success");
+		assert!(
+			matches!(error, ProcessError::UnknownOutcome(_)),
+			"expected UnknownOutcome, got {error:?}"
+		);
+		server.await.expect("fake broker task");
+		let _ = std::fs::remove_dir_all(root);
+	}
+
+	/// A broker that applied the mutation but failed its durable commit marks the
+	/// reply `ambiguous`; the client must report `UnknownOutcome`, not a failure
+	/// that invites a blind retry.
+	#[tokio::test]
+	async fn ambiguous_error_reply_is_unknown_outcome() {
+		let (root, project, runtime, listener) = fake_broker("omp-broker-ambiguous");
+		let server = tokio::spawn(serve_fake_exchange(
+			listener,
+			Some(|id| {
+				protocol::encode_ambiguous_error(id, "daemon job started but its metadata commit failed")
+			}),
+		));
+
+		let client = BrokerClient::connect_existing(&project, &runtime).await.expect("client");
+		let backend = Arc::new(BrokerProcessBackend::new(client));
+		let error = backend
+			.clone()
+			.stop("job".to_string(), 1_000, None)
+			.await
+			.expect_err("an ambiguous rejection must not look like a plain failure");
+		assert!(
+			matches!(error, ProcessError::UnknownOutcome(_)),
+			"expected UnknownOutcome, got {error:?}"
+		);
+		server.await.expect("fake broker task");
+		let _ = std::fs::remove_dir_all(root);
 	}
 
 	/// Name generation never touches the client, so tests can stub it.
