@@ -5,12 +5,11 @@ git:
   branch: feat/standalone-runtime
   head: ee44097
 handoff:
-  last_step_completed: "3.1-3.4 + sevenz-rust2 + CI fixes verified green in CI 46177410539 (ee44097); Android artifact verified on Termux via standalone-smoke.py, e2e-runtime-smoke.py, check --help, and doctor --json."
+  last_step_completed: "CI 46177410539 (ee44097) green; Android artifact verified on Termux: offline E2E (standalone-smoke, e2e-runtime-smoke, check, doctor), pure-Rust read (.7z, .tar.bz2, .docx), and live 9Router + external stdio MCP server-filesystem (trust grant, read_file, --continue, inspect --json, clean exit); arag search hit DuckDuckGo lite empty response."
   open_decisions:
     - "R0.4: live Termux filesystem MCP smoke written (cf1e673) behind ARAGENT_LIVE_FILESYSTEM_SMOKE; skipped in CI."
     - "Live device proof of arag artifact on Termux/Android arm64 pending before final 0.2.0 tag (e10/e11 gate)."
     - "fastproot/Linux env, deferred R3 kernel sandbox, macOS/Windows CI matrix, and 9Router supervisor integration excluded/deferred."
 next_skill: execute-plan
 next_work:
-  - "Live device smoke on Termux/Android arm64 (R0.4 ARAGENT_LIVE_FILESYSTEM_SMOKE, R1-R3, web_search fallback)."
-  - "Tag v0.2.0 release once live device proof passes."
+  - "Optional R0.4 kill -9 reconnect live verification, then tag v0.2.0 release."
