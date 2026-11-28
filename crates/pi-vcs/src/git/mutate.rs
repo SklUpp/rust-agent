@@ -568,10 +568,23 @@ impl GitRepo {
 			format!("ref: {full}")
 		};
 		fs::write(admin.join("HEAD"), format!("{head}\n"))?;
-		let linked = Self::require(path)?;
-		let linked_repo = linked.gix()?;
-		let tracked = (!target_created).then_some(&mut claim.owned_paths);
-		checkout_tree_tracked(&linked, &linked_repo, id, true, tracked)?;
+		if target_created {
+			let linked = Self::require(path)?;
+			let linked_repo = linked.gix()?;
+			checkout_tree(&linked, &linked_repo, id, true)?;
+		} else {
+			let stage = StageGuard(claim_worktree_stage_dir(path)?);
+			fs::write(stage.0.join(".git"), format!("gitdir: {}\n", admin.display()))?;
+			fs::write(
+				admin.join("gitdir"),
+				format!("{}\n", stage.0.join(".git").display()),
+			)?;
+			let staged = Self::require(&stage.0)?;
+			let staged_repo = staged.gix()?;
+			checkout_tree(&staged, &staged_repo, id, true)?;
+			fs::write(admin.join("gitdir"), format!("{}\n", path.join(".git").display()))?;
+			move_stage_tree(&stage.0, path, Path::new(""), &mut claim.owned_paths)?;
+		}
 		claim.armed = false;
 		Ok(())
 	}
@@ -1164,16 +1177,6 @@ fn checkout_tree(
 	commit: gix::hash::ObjectId,
 	overwrite: bool,
 ) -> Result<()> {
-	checkout_tree_tracked(owner, repo, commit, overwrite, None)
-}
-
-fn checkout_tree_tracked(
-	owner: &GitRepo,
-	repo: &gix::Repository,
-	commit: gix::hash::ObjectId,
-	overwrite: bool,
-	created: Option<&mut Vec<PathBuf>>,
-) -> Result<()> {
 	let tree = commit_tree(repo, &commit)?;
 	let mut target = repo
 		.index_from_tree(&tree)
@@ -1218,7 +1221,7 @@ fn checkout_tree_tracked(
 	opts.overwrite_existing = true;
 	let progress = gix::progress::Discard;
 	let interrupt = std::sync::atomic::AtomicBool::new(false);
-	let res = gix::worktree::state::checkout(
+	gix::worktree::state::checkout(
 		&mut target,
 		owner.root(),
 		repo
@@ -1231,18 +1234,10 @@ fn checkout_tree_tracked(
 		&interrupt,
 		opts,
 	)
-	.map_err(|e| Error::backend("git checkout", e))
-	.and_then(|_| target.write(INDEX_WRITE).map_err(|e| Error::backend("git checkout", e)));
-	if res.is_err()
-		&& let Some(out) = created
-	{
-		for rel in &target_paths {
-			if fs::symlink_metadata(owner.root().join(rel)).is_ok() {
-				out.push(PathBuf::from(rel));
-			}
-		}
-	}
-	res
+	.map_err(|e| Error::backend("git checkout", e))?;
+	target
+		.write(INDEX_WRITE)
+		.map_err(|e| Error::backend("git checkout", e))
 }
 
 fn checkout_conflicts(
@@ -1588,6 +1583,110 @@ impl Drop for WorktreeAddClaim {
 	}
 }
 
+struct StageGuard(PathBuf);
+
+impl Drop for StageGuard {
+	fn drop(&mut self) {
+		let _ = fs::remove_dir_all(&self.0);
+	}
+}
+
+fn claim_worktree_stage_dir(target: &Path) -> Result<PathBuf> {
+	let real = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+	let parent = real
+		.parent()
+		.filter(|dir| !dir.as_os_str().is_empty())
+		.map(Path::to_path_buf)
+		.unwrap_or_else(std::env::temp_dir);
+	let base = real
+		.file_name()
+		.and_then(|s| s.to_str())
+		.filter(|s| !s.is_empty())
+		.unwrap_or("worktree");
+	let pid = std::process::id();
+	for n in 0u32..1024 {
+		let candidate = parent.join(format!(".{base}.wt-stage-{pid}-{n}"));
+		match fs::create_dir(&candidate) {
+			Ok(()) => return Ok(candidate),
+			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+			Err(err) => return Err(err.into()),
+		}
+	}
+	Err(Error::backend("git worktree add", "no free staging directory"))
+}
+
+fn move_stage_tree(
+	src_root: &Path,
+	dst_root: &Path,
+	rel_dir: &Path,
+	owned_paths: &mut Vec<PathBuf>,
+) -> Result<()> {
+	let src_dir = if rel_dir.as_os_str().is_empty() {
+		src_root.to_path_buf()
+	} else {
+		src_root.join(rel_dir)
+	};
+	for entry in fs::read_dir(&src_dir)? {
+		let entry = entry?;
+		let name = entry.file_name();
+		let rel = if rel_dir.as_os_str().is_empty() {
+			PathBuf::from(&name)
+		} else {
+			rel_dir.join(&name)
+		};
+		if rel == Path::new(".git") {
+			continue;
+		}
+		let src = entry.path();
+		let dst = dst_root.join(&rel);
+		let file_type = entry.file_type()?;
+		if file_type.is_dir() {
+			match fs::create_dir(&dst) {
+				Ok(()) => {},
+				Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && dst.is_dir() => {},
+				Err(err) => return Err(err.into()),
+			}
+			move_stage_tree(src_root, dst_root, &rel, owned_paths)?;
+			continue;
+		}
+		if file_type.is_symlink() {
+			let link_target = fs::read_link(&src)?;
+			#[cfg(unix)]
+			std::os::unix::fs::symlink(&link_target, &dst)?;
+			#[cfg(not(unix))]
+			{
+				let _ = link_target;
+				return Err(Error::backend(
+					"git worktree add",
+					"symlink staging unsupported on this platform",
+				));
+			}
+			owned_paths.push(rel);
+			continue;
+		}
+		match fs::hard_link(&src, &dst) {
+			Ok(()) => owned_paths.push(rel),
+			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+				return Err(Error::backend(
+					"git worktree add",
+					"destination collided during worktree checkout",
+				));
+			},
+			Err(_) => {
+				let mut out = fs::OpenOptions::new()
+					.write(true)
+					.create_new(true)
+					.open(&dst)?;
+				owned_paths.push(rel);
+				let mut input = fs::File::open(&src)?;
+				std::io::copy(&mut input, &mut out)?;
+				let perms = fs::metadata(&src)?.permissions();
+				let _ = fs::set_permissions(&dst, perms);
+			},
+		}
+	}
+	Ok(())
+}
 /// Atomically claim a fresh admin directory for a linked worktree.
 ///
 /// Probing `exists()` before `create_dir_all` races: two concurrent adds that
