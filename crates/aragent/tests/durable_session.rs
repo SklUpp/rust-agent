@@ -743,22 +743,56 @@ async fn durable_session_task_fails_closed_on_supervisor_factory_mismatch() {
 		.expect("task tool result");
 	assert!(tool_result.is_error, "{}", tool_result.content);
 	assert!(
-		tool_result.content.contains("targets session `s-b`, expected `s-a`"),
+		tool_result.content.contains("targets scope `s-b:"),
+		"{}",
+		tool_result.content
+	);
+	assert!(
+		tool_result.content.contains("expected `s-a:"),
 		"{}",
 		tool_result.content
 	);
 	assert!(supervisor_other.children().is_empty());
 
 	drop(agent);
-	drop(supervisor_none);
 	drop(supervisor_other);
+
+	// Case 3: distinct storage DBs sharing the exact same session_id must also fail closed.
+	let db_same = dir.join("session-same-id.db");
+	let (session_same_id, _) =
+		DurableSession::open(db_same, "s-a", header("s-a", &dir)).expect("open same id");
+	let session_same_id = Arc::new(session_same_id);
+	let supervisor_same_id = Supervisor::new(
+		ToolRegistry::new(),
+		provider.clone(),
+		None,
+		DelegationLimits { max_depth: 2, max_concurrency: 4 },
+	);
+	supervisor_same_id.set_child_durability_factory(Some(session_same_id.durable_child_factory()));
+	let agent = task_root_loop(Arc::clone(&session_a), provider, &supervisor_same_id);
+	let mut state = AgentState { messages: Vec::new(), total_turns: 0 };
+	agent.run_dialog("go", &mut state, None).await.expect("dialog same id different db");
+	let tool_result = state
+		.messages
+		.iter()
+		.find(|m| m.role == Role::Tool && m.tool_call_id.as_deref() == Some("call-task"))
+		.expect("task tool result");
+	assert!(tool_result.is_error, "{}", tool_result.content);
+	assert!(tool_result.content.contains("targets scope `s-a:"), "{}", tool_result.content);
+	assert!(supervisor_same_id.children().is_empty());
+
+	drop(agent);
+	drop(supervisor_none);
+	drop(supervisor_same_id);
 	drop(session_a);
 	drop(session_b);
+	drop(session_same_id);
 	std::fs::remove_dir_all(dir).ok();
 }
 
 #[tokio::test]
 async fn intent_failure_prevents_the_effect() {
+	let dir = temp_dir("intent-failure");
 	let session = Arc::new(
 		DurableSession::create(dir.join("sessions.db"), header("s1", &dir)).expect("create"),
 	);

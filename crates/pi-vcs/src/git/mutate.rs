@@ -528,6 +528,7 @@ impl GitRepo {
 			path:           path.to_owned(),
 			admin:          admin.clone(),
 			target_created,
+			owned_paths:    vec![PathBuf::from(".git")],
 			armed:          true,
 		};
 		use std::io::Write as _;
@@ -567,6 +568,19 @@ impl GitRepo {
 			format!("ref: {full}")
 		};
 		fs::write(admin.join("HEAD"), format!("{head}\n"))?;
+		if !target_created {
+			let tree = commit_tree(&repo, &id)?;
+			let target = repo
+				.index_from_tree(&tree)
+				.map_err(|e| Error::backend("git worktree add", e))?;
+			for entry in target.entries() {
+				let rel = entry.path(&target).to_str_lossy();
+				let candidate = Path::new(rel.as_ref());
+				if fs::symlink_metadata(path.join(candidate)).is_err() {
+					claim.owned_paths.push(candidate.to_path_buf());
+				}
+			}
+		}
 		let linked = Self::require(path)?;
 		let linked_repo = linked.gix()?;
 		checkout_tree(&linked, &linked_repo, id, true)?;
@@ -1537,6 +1551,7 @@ struct WorktreeAddClaim {
 	path:           PathBuf,
 	admin:          PathBuf,
 	target_created: bool,
+	owned_paths:    Vec<PathBuf>,
 	armed:          bool,
 }
 
@@ -1548,17 +1563,20 @@ impl Drop for WorktreeAddClaim {
 		let _ = fs::remove_dir_all(&self.admin);
 		if self.target_created {
 			let _ = fs::remove_dir_all(&self.path);
-		} else if let Ok(entries) = fs::read_dir(&self.path) {
-			for entry in entries.flatten() {
-				let entry_path = entry.path();
-				let is_dir = entry
-					.file_type()
-					.is_ok_and(|kind| kind.is_dir());
-				if is_dir {
-					let _ = fs::remove_dir_all(&entry_path);
-				} else {
-					let _ = fs::remove_file(&entry_path);
+			return;
+		}
+		for rel in &self.owned_paths {
+			let full = self.path.join(rel);
+			let _ = fs::remove_file(&full);
+			let mut cur = full.parent();
+			while let Some(dir) = cur {
+				if dir == self.path {
+					break;
 				}
+				if fs::remove_dir(dir).is_err() {
+					break;
+				}
+				cur = dir.parent();
 			}
 		}
 	}

@@ -347,10 +347,10 @@ impl ChildDurability {
 
 /// Host factory for child scopes. Every method defaults to "unsupported".
 pub trait ChildDurabilityFactory: Send + Sync + std::fmt::Debug {
-	/// Parent session identity owning this factory, when applicable.
-	/// Allows the tool scheduler and `Supervisor` to verify they target
-	/// the same root session before spawning a durable child.
-	fn owner_session_id(&self) -> Option<&str> {
+	/// Unique root-session + storage owner key for this factory, when known.
+	/// Allows the tool scheduler and `Supervisor` to fail closed if they do
+	/// not target the exact same open root session store.
+	fn owner_scope_key(&self) -> Option<String> {
 		None
 	}
 

@@ -4192,13 +4192,19 @@ impl TaskTool {
 						.to_string(),
 				));
 			};
-			if let (Some(expected), Some(actual)) =
-				(expected_owner.as_deref(), factory.owner_session_id())
-				&& expected != actual
-			{
+			let (Some(expected), Some(actual)) =
+				(expected_owner.as_deref(), factory.owner_scope_key())
+			else {
+				return Err(ToolError::ExecutionFailed(
+					"Cannot spawn durable `task`: boundary or supervisor child durability factory \
+					 lacks an owner identity."
+						.to_string(),
+				));
+			};
+			if expected != actual {
 				return Err(ToolError::ExecutionFailed(format!(
 					"Cannot spawn durable `task`: supervisor child durability factory targets \
-					 session `{actual}`, expected `{expected}`."
+					 scope `{actual}`, expected `{expected}`."
 				)));
 			}
 		}

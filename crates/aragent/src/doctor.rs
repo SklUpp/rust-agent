@@ -106,6 +106,7 @@ const CONFIG_ROOT_KEYS: &[&str] = &[
 	"lsp",
 	"skills",
 	"autolearn",
+	"commits",
 	"debug",
 	"advisor",
 	"sandbox",
@@ -2629,6 +2630,7 @@ mod tests {
 		}
 		assert!(CONFIG_ROOT_KEYS.contains(&"mcp"));
 		assert!(CONFIG_ROOT_KEYS.contains(&"skills"));
+		assert!(CONFIG_ROOT_KEYS.contains(&"commits"));
 	}
 
 	#[test]

@@ -374,7 +374,7 @@ impl ToolScheduler {
 			self.durable
 				.as_ref()
 				.and_then(|boundary| boundary.child_durability_factory())
-				.map(|factory| factory.owner_session_id().map(str::to_owned))
+				.map(|factory| factory.owner_scope_key())
 		} else {
 			None
 		};

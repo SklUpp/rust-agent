@@ -527,6 +527,7 @@ fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
 	let dir = dirs::project_config_dir(cwd);
 	let mut layer = Value::Map(Vec::new());
 	let mut floor = approval_mode_from_view(inherited);
+	let mut mcp_disabled = lookup(inherited, "mcp.enableProjectConfig") == Some(&Value::Bool(false));
 
 	// Runtime order: `.omp/settings.json`, then `.omp/config.yml`. Clamp each
 	// before merging so a later grant cannot overwrite an accepted restriction.
@@ -538,6 +539,7 @@ fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
 			set_tools_approval(&mut settings, pinned);
 			floor = pinned;
 		}
+		clamp_project_mcp_layer(&mut settings, &mut mcp_disabled);
 		merge(&mut layer, settings);
 	}
 	let project_config = dir.join(dirs::MAIN_CONFIG_FILENAMES[0]);
@@ -552,6 +554,7 @@ fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
 			set_tools_approval(&mut native, pinned);
 			floor = pinned;
 		}
+		clamp_project_mcp_layer(&mut native, &mut mcp_disabled);
 		Some(native)
 	} else {
 		None
@@ -569,6 +572,7 @@ fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
 			merge(layer, value);
 		}
 	};
+	merge_other(&mut layer, &cwd.join(".claude").join("settings.json"), false);
 	merge_other(&mut layer, &cwd.join(".gemini").join("settings.json"), false);
 	for name in ["opencode.json", "opencode.jsonc"] {
 		merge_other(&mut layer, &cwd.join(name), true);
@@ -584,10 +588,7 @@ fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
 	filter_project_model_roles(&mut layer);
 	migrate_settings(&mut layer);
 	normalize_dotted_schema_keys(&mut layer);
-	// Host `mcp.enableProjectConfig: false` cannot be re-enabled by `.omp/*`.
-	if lookup(inherited, "mcp.enableProjectConfig") == Some(&Value::Bool(false))
-		&& lookup(&layer, "mcp.enableProjectConfig") == Some(&Value::Bool(true))
-	{
+	if mcp_disabled && lookup(&layer, "mcp.enableProjectConfig") == Some(&Value::Bool(true)) {
 		delete_at(&mut layer, &["mcp", "enableProjectConfig"]);
 	}
 	// The web-search endpoint and its credentials are host settings; the runtime
@@ -597,6 +598,16 @@ fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
 		entries.retain(|(key, _)| key != "searxng");
 	}
 	Ok(layer)
+}
+
+fn clamp_project_mcp_layer(layer: &mut Value, mcp_disabled: &mut bool) {
+	if *mcp_disabled {
+		if lookup(layer, "mcp.enableProjectConfig") == Some(&Value::Bool(true)) {
+			delete_at(layer, &["mcp", "enableProjectConfig"]);
+		}
+	} else if lookup(layer, "mcp.enableProjectConfig") == Some(&Value::Bool(false)) {
+		*mcp_disabled = true;
+	}
 }
 
 /// Read a project JSON/JSONC settings layer. Invalid JSON warns and contributes
@@ -3267,6 +3278,13 @@ mod tests {
 		let inherited = yaml::parse("mcp:\n  enableProjectConfig: false\n").expect("inherited");
 		let proj = project_layer(&dir, &inherited).expect("project layer");
 		assert!(lookup(&proj, "mcp.enableProjectConfig").is_none());
+
+		// `.omp/settings.json` disabling MCP discovery cannot be undone by `.omp/config.yml`.
+		fs::write(dir.join(".omp/settings.json"), r#"{"mcp":{"enableProjectConfig":false}}"#)
+			.expect("project settings");
+		let proj_clamped =
+			project_layer(&dir, &Value::Map(Vec::new())).expect("per-layer clamped");
+		assert_eq!(lookup(&proj_clamped, "mcp.enableProjectConfig"), Some(&Value::Bool(false)));
 		let _ = fs::remove_dir_all(&dir);
 	}
 

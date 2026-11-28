@@ -2574,10 +2574,9 @@ fn replay_loaded_session(loaded: &LoadedSession) -> StoreResult<Vec<Message>> {
 	Ok(restored)
 }
 impl ChildDurabilityFactory for StoreChildDurabilityFactory {
-	fn owner_session_id(&self) -> Option<&str> {
-		Some(&self.session_id)
+	fn owner_scope_key(&self) -> Option<String> {
+		Some(format!("{}:{:#x}", self.session_id, Arc::as_ptr(&self.writer) as usize))
 	}
-
 	fn open_child(&self, worker_id: &str) -> Result<ChildDurability, DurableError> {
 		let gate = self.gate(worker_id);
 		let _guard = lock(&gate);
