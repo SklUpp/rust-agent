@@ -215,8 +215,11 @@ base64 = "0.22"
 brush-core = { path = "crates/vendor/brush-core" }
 brush-parser = "0.3"
 bytes = "1"
+bzip2-rs = "0.1"
 clap = { version = "4", features = ["derive"] }
 dashmap = "6.1"
+encoding_rs = "0.8"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 flume = "0.11"
 fastembed = { version = "7.8", default-features = false, features = [
    "onnx",
@@ -226,6 +229,9 @@ fastembed = { version = "7.8", default-features = false, features = [
 ] }
 futures = "0.3"
 globset = "0.4"
+html-to-markdown-rs = { version = "3.19", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+lzma-rs = "0.3"
 grep-matcher = "0.1"
 grep-pcre2 = "0.1"
 grep-regex = "0.1"
@@ -253,6 +259,7 @@ ignore = "0.4"
 libc = "0.2"
 os_pipe = "1"
 parking_lot = "0.12.5"
+pdf-inspector = { version = "1", default-features = false }
 phf = { version = "0.13", features = ["macros"] }
 pi-ast = { path = "crates/pi-ast" }
 pi-builtins = { path = "crates/pi-builtins" }
@@ -269,11 +276,15 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "str
 # local bionic builds). `rustls-no-provider` + ring here keeps exactly one
 # provider compiled; rustls auto-installs it, main.rs pins it explicitly.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+roxmltree = "0.21"
 ruzstd = "0.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
+sevenz-rust = { version = "0.6", default-features = false, features = ["aes256"] }
 similar = "3.1.0"
 smallvec = { version = "1.15.1", features = ["serde", "write", "union", "const_new"] }
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "yaml-load"] }
+tar = { version = "0.4", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["full"] }
@@ -341,3 +352,5 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media_A
 winreg = "0.56"
 xutf = "1.4"
 xxhash-rust = { version = "0.8", features = ["xxh64", "xxh32", "xxh3"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "aes-crypto", "lzma", "xz", "ppmd"] }
+zune-jpeg = { version = "0.5", default-features = false, features = ["log"] }

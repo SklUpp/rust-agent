@@ -8189,8 +8189,12 @@ mod tests {
 	fn lsp_and_debug_follow_their_enable_flags() {
 		let mut request = request(yolo());
 		let tools = allowed_tools(&request, false).expect("defaults");
-		assert!(tools.contains(&"lsp"), "lsp.enabled defaults to true");
+		assert!(!tools.contains(&"lsp"), "lsp.enabled defaults to false");
 		assert!(tools.contains(&"debug"), "debug.enabled defaults to true");
+
+		request.config.lsp.enabled = Some(true);
+		let tools = allowed_tools(&request, false).expect("enabled");
+		assert!(tools.contains(&"lsp"));
 
 		request.config.lsp.enabled = Some(false);
 		request.config.debug.enabled = Some(false);

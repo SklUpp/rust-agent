@@ -35,9 +35,20 @@ portable-pty = { workspace = true }
 xxhash-rust = { workspace = true }
 webpki-roots = { workspace = true }
 similar = { workspace = true }
+bzip2-rs.workspace = true
+encoding_rs.workspace = true
+flate2.workspace = true
+html-to-markdown-rs.workspace = true
+image.workspace = true
+lzma-rs.workspace = true
+pdf-inspector.workspace = true
+roxmltree.workspace = true
+sevenz-rust.workspace = true
+tar.workspace = true
+zip.workspace = true
+zune-jpeg.workspace = true
 # Same package/version as `aragent`; `hooks` enables the read-only authorizer.
 rusqlite = { version = "0.33.0", features = ["bundled", "hooks"] }
-
 [features]
 default = []
 test-support = ["rmcp/test-support"]
