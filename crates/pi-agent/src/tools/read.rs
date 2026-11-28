@@ -1683,7 +1683,7 @@ fn split_internal_selector(raw: &str) -> (&str, Option<&str>) {
 	if scheme == "ssh" && !raw[scheme_end..].contains('/') {
 		return (raw, None);
 	}
-	let mut end = raw.len();
+	let end = raw.len();
 	let mut start = end;
 	let mut chunks = 0;
 	let mut path = raw;

@@ -815,7 +815,7 @@ fn check_path_bytes(value: &str, field: &str) -> Result<(), HelperError> {
 
 fn normalize_lookup(raw: &str) -> Option<String> {
 	let mut parts = Vec::new();
-	for part in raw.replace('\\', "/").split('/') {
+	for part in raw.split(['/', '\\']) {
 		if part.is_empty() || part == "." {
 			continue;
 		}
