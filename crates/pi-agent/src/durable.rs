@@ -347,10 +347,16 @@ impl ChildDurability {
 
 /// Host factory for child scopes. Every method defaults to "unsupported".
 pub trait ChildDurabilityFactory: Send + Sync + std::fmt::Debug {
+	/// Parent session identity owning this factory, when applicable.
+	/// Allows the tool scheduler and `Supervisor` to verify they target
+	/// the same root session before spawning a durable child.
+	fn owner_session_id(&self) -> Option<&str> {
+		None
+	}
+
 	fn open_child(&self, _worker_id: &str) -> Result<ChildDurability, DurableError> {
 		Err(DurableError::new("durable child scope is not implemented"))
 	}
-
 	/// Record that a child is about to be created. Must be durable before the
 	/// host starts any effect; a failure aborts the spawn. The default keeps
 	/// stores that predate task admissions working.

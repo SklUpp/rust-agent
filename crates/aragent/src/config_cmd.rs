@@ -309,14 +309,18 @@ fn merged_layers(cwd: &Path, overlays: &[PathBuf]) -> Result<Value> {
 				Path::new(base_cwd),
 			)));
 		}
+		normalize_dotted_schema_keys(&mut global);
 		migrate_settings(&mut global);
+		normalize_dotted_schema_keys(&mut global);
 		sanitize_implicit_grants(&mut global, &base, true, &roots);
 		normalize_legacy_approval(&mut global);
 		merge(&mut merged, global);
 	} else if let Some((path, mut legacy)) = legacy_global_settings() {
 		// Reached only when init could not seed (e.g. an unwritable config dir).
 		// Legacy settings.json does not map a root `approvalMode` at runtime.
+		normalize_dotted_schema_keys(&mut legacy);
 		migrate_settings(&mut legacy);
+		normalize_dotted_schema_keys(&mut legacy);
 		sanitize_implicit_grants(&mut legacy, &path, false, &roots);
 		merge(&mut merged, legacy);
 	}
@@ -328,11 +332,12 @@ fn merged_layers(cwd: &Path, overlays: &[PathBuf]) -> Result<Value> {
 			return Err(Error::new(format!("config file not found: {}", resolved.display())));
 		}
 		let mut overlay = read_target(&resolved)?;
+		normalize_dotted_schema_keys(&mut overlay);
 		migrate_settings(&mut overlay);
+		normalize_dotted_schema_keys(&mut overlay);
 		normalize_legacy_approval(&mut overlay);
 		merge(&mut merged, overlay);
 	}
-	// The headless runtime defaults to `always-ask`; the schema snapshot's
 	// `yolo` default is not the effective runtime value.
 	if lookup(&merged, "tools.approvalMode").is_none() {
 		set_tools_approval(&mut merged, ApprovalMode::default());
@@ -525,7 +530,8 @@ fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
 
 	// Runtime order: `.omp/settings.json`, then `.omp/config.yml`. Clamp each
 	// before merging so a later grant cannot overwrite an accepted restriction.
-	if let Some(json) = read_project_json(&dir.join("settings.json"), false) {
+	if let Some(mut json) = read_project_json(&dir.join("settings.json"), false) {
+		normalize_dotted_schema_keys(&mut json);
 		let mut settings = drop_group_shadows(&json);
 		// `settings.json` does not map a legacy root `approvalMode` in the run path.
 		if let Some(pinned) = clamp_project_approval(&mut settings, floor, false) {
@@ -538,7 +544,9 @@ fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
 	let native_project = if project_config.is_file() {
 		// Capability-provided project settings drop a scalar written where the
 		// schema expects a group, in `.omp/config.yml` just like `settings.json`.
-		let mut native = drop_group_shadows(&read_target(&project_config)?);
+		let mut raw_native = read_target(&project_config)?;
+		normalize_dotted_schema_keys(&mut raw_native);
+		let mut native = drop_group_shadows(&raw_native);
 		// The runtime `config.yml` reader accepts the legacy root key.
 		if let Some(pinned) = clamp_project_approval(&mut native, floor, true) {
 			set_tools_approval(&mut native, pinned);
@@ -552,7 +560,8 @@ fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
 		merge(&mut layer, native.clone());
 	}
 	let merge_other = |layer: &mut Value, path: &Path, jsonc: bool| {
-		if let Some(json) = read_project_json(path, jsonc) {
+		if let Some(mut json) = read_project_json(path, jsonc) {
+			normalize_dotted_schema_keys(&mut json);
 			let mut value = drop_group_shadows(&json);
 			// The headless runtime does not consume these providers, so their
 			// approval keys must not appear as effective settings.
@@ -560,7 +569,6 @@ fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
 			merge(layer, value);
 		}
 	};
-	merge_other(&mut layer, &cwd.join(".claude").join("settings.json"), false);
 	merge_other(&mut layer, &cwd.join(".gemini").join("settings.json"), false);
 	for name in ["opencode.json", "opencode.jsonc"] {
 		merge_other(&mut layer, &cwd.join(name), true);
@@ -575,6 +583,13 @@ fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
 	}
 	filter_project_model_roles(&mut layer);
 	migrate_settings(&mut layer);
+	normalize_dotted_schema_keys(&mut layer);
+	// Host `mcp.enableProjectConfig: false` cannot be re-enabled by `.omp/*`.
+	if lookup(inherited, "mcp.enableProjectConfig") == Some(&Value::Bool(false))
+		&& lookup(&layer, "mcp.enableProjectConfig") == Some(&Value::Bool(true))
+	{
+		delete_at(&mut layer, &["mcp", "enableProjectConfig"]);
+	}
 	// The web-search endpoint and its credentials are host settings; the runtime
 	// ignores project `searxng.*` (see `Config::apply_project_layers`), so the
 	// effective view must not report a repository-controlled endpoint either.
@@ -2295,7 +2310,9 @@ fn higher_priority_override(cwd: &Path, overlays: &[PathBuf], key: &str) -> Opti
 		let Ok(mut overlay) = read_target(&resolved) else {
 			continue;
 		};
+		normalize_dotted_schema_keys(&mut overlay);
 		migrate_settings(&mut overlay);
+		normalize_dotted_schema_keys(&mut overlay);
 		normalize_legacy_approval(&mut overlay);
 		if lookup(&overlay, key).is_some() {
 			return Some(resolved.display().to_string());
@@ -2673,6 +2690,33 @@ fn fold_dotted_group(root: &mut Value, group: &str) {
 	pairs.retain(|(key, _)| !key.starts_with(&prefix));
 }
 
+/// Fold per-layer dotted schema paths (`"mcp.enableProjectConfig"`) into nested
+/// groups before merging layers, while dropping dotted siblings shadowed by an
+/// existing group entry on the same layer (matching `settings_leaf`).
+fn normalize_dotted_schema_keys(layer: &mut Value) {
+	let groups: Vec<String> = {
+		let Value::Map(pairs) = layer else { return };
+		let mut seen = HashSet::new();
+		let mut out = Vec::new();
+		for (key, _) in pairs {
+			if let Some((group, _)) = key.split_once('.')
+				&& group_prefixes().contains(group)
+				&& find_def(key).is_some()
+				&& seen.insert(group.to_string())
+			{
+				out.push(group.to_string());
+			}
+		}
+		out
+	};
+	for group in groups {
+		fold_dotted_group(layer, &group);
+		if let Value::Map(pairs) = layer {
+			let prefix = format!("{group}.");
+			pairs.retain(|(key, _)| !(key.starts_with(&prefix) && find_def(key).is_some()));
+		}
+	}
+}
 fn set_at(root: &mut Value, segments: &[&str], value: Value) {
 	let Some((head, tail)) = segments.split_first() else {
 		*root = value;
@@ -3200,6 +3244,30 @@ mod tests {
 			yaml::parse("mcp:\n  enableProjectConfig: true\n\"mcp.enableProjectConfig\": false\n")
 				.expect("nested");
 		assert_eq!(lookup(&nested, "mcp.enableProjectConfig"), Some(&Value::Bool(true)));
+	}
+
+	#[test]
+	fn dotted_overlay_overrides_nested_global_and_respects_mcp_ceiling() {
+		let mut global = yaml::parse("mcp:\n  enableProjectConfig: false\n").expect("global");
+		normalize_dotted_schema_keys(&mut global);
+		let mut overlay = yaml::parse("\"mcp.enableProjectConfig\": true\n").expect("overlay");
+		normalize_dotted_schema_keys(&mut overlay);
+		let mut merged_val = Value::Map(Vec::new());
+		merge(&mut merged_val, global);
+		merge(&mut merged_val, overlay);
+		assert_eq!(lookup(&merged_val, "mcp.enableProjectConfig"), Some(&Value::Bool(true)));
+
+		let stamp = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.map_or(0, |elapsed| elapsed.as_nanos());
+		let dir = std::env::temp_dir().join(format!("aragent-mcp-ceiling-{}-{stamp}", std::process::id()));
+		fs::create_dir_all(dir.join(".omp")).expect(".omp");
+		fs::write(dir.join(".omp/config.yml"), "mcp:\n  enableProjectConfig: true\n")
+			.expect("project");
+		let inherited = yaml::parse("mcp:\n  enableProjectConfig: false\n").expect("inherited");
+		let proj = project_layer(&dir, &inherited).expect("project layer");
+		assert!(lookup(&proj, "mcp.enableProjectConfig").is_none());
+		let _ = fs::remove_dir_all(&dir);
 	}
 
 	#[test]

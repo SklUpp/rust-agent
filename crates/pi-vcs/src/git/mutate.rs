@@ -472,33 +472,67 @@ impl GitRepo {
 	pub fn worktree_add(&self, path: &Path, ref_name: &str, detach: bool) -> Result<()> {
 		let repo = self.gix()?;
 		let id = resolve_commit(&repo, ref_name)?;
-		if path.exists() && fs::read_dir(path)?.next().is_some() {
-			return Err(Error::backend(
-				"git worktree add",
-				"destination already exists and is not empty",
-			));
+		if let Some(parent) = path.parent() {
+			fs::create_dir_all(parent)?;
 		}
-		let target_existed = path.exists();
-		fs::create_dir_all(path)?;
+		let target_created = match fs::create_dir(path) {
+			Ok(()) => true,
+			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+				if !path.is_dir() || fs::read_dir(path)?.next().is_some() {
+					return Err(Error::backend(
+						"git worktree add",
+						"destination already exists and is not empty",
+					));
+				}
+				false
+			},
+			Err(err) => return Err(err.into()),
+		};
+		// Atomically claim `.git` with O_EXCL before claiming an admin directory
+		// so two concurrent adds targeting the same empty path cannot race and
+		// clobber each other.
+		let mut git_file = match fs::OpenOptions::new()
+			.write(true)
+			.create_new(true)
+			.open(path.join(".git"))
+		{
+			Ok(file) => file,
+			Err(err) => {
+				if target_created {
+					let _ = fs::remove_dir(path);
+				}
+				if err.kind() == std::io::ErrorKind::AlreadyExists {
+					return Err(Error::backend(
+						"git worktree add",
+						"destination already exists and is not empty",
+					));
+				}
+				return Err(err.into());
+			},
+		};
 		let admin = match claim_worktree_admin_dir(&self.info().common_dir, path) {
 			Ok(admin) => admin,
 			Err(err) => {
-				if !target_existed {
-					let _ = fs::remove_dir_all(path);
+				drop(git_file);
+				let _ = fs::remove_file(path.join(".git"));
+				if target_created {
+					let _ = fs::remove_dir(path);
 				}
 				return Err(err);
 			},
 		};
 		// From here on every failure must unwind both halves of the claim:
-		// the admin directory we atomically created and the target directory
-		// (restored to its prior empty state when it already existed).
+		// the admin directory we atomically created and the entries created
+		// inside `path` (removing `path` itself only when we created it).
 		let mut claim = WorktreeAddClaim {
 			path:           path.to_owned(),
 			admin:          admin.clone(),
-			target_existed,
+			target_created,
 			armed:          true,
 		};
-		fs::write(path.join(".git"), format!("gitdir: {}\n", admin.display()))?;
+		use std::io::Write as _;
+		writeln!(git_file, "gitdir: {}", admin.display())?;
+		drop(git_file);
 		fs::write(admin.join("gitdir"), format!("{}\n", path.join(".git").display()))?;
 		fs::write(admin.join("commondir"), "../..\n")?;
 		let head = if detach {
@@ -1502,7 +1536,7 @@ fn set_config_file(path: &Path, key: &str, value: &str) -> Result<()> {
 struct WorktreeAddClaim {
 	path:           PathBuf,
 	admin:          PathBuf,
-	target_existed: bool,
+	target_created: bool,
 	armed:          bool,
 }
 
@@ -1512,9 +1546,20 @@ impl Drop for WorktreeAddClaim {
 			return;
 		}
 		let _ = fs::remove_dir_all(&self.admin);
-		let _ = fs::remove_dir_all(&self.path);
-		if self.target_existed {
-			let _ = fs::create_dir(&self.path);
+		if self.target_created {
+			let _ = fs::remove_dir_all(&self.path);
+		} else if let Ok(entries) = fs::read_dir(&self.path) {
+			for entry in entries.flatten() {
+				let entry_path = entry.path();
+				let is_dir = entry
+					.file_type()
+					.is_ok_and(|kind| kind.is_dir());
+				if is_dir {
+					let _ = fs::remove_dir_all(&entry_path);
+				} else {
+					let _ = fs::remove_file(&entry_path);
+				}
+			}
 		}
 	}
 }
@@ -2028,6 +2073,57 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn concurrent_worktree_add_targeting_same_empty_dir_preserves_winner() {
+		let temp = tempfile::tempdir().unwrap();
+		let repo_root = temp.path().join("repo");
+		fs::create_dir_all(&repo_root).unwrap();
+		let repo = init_fixture(&repo_root);
+		let shared = temp.path().join("shared-linked");
+		fs::create_dir_all(&shared).unwrap();
+
+		let (a, b) = std::thread::scope(|scope| {
+			let a = scope.spawn(|| repo.worktree_add(&shared, "main", true));
+			let b = scope.spawn(|| repo.worktree_add(&shared, "main", true));
+			(a.join().unwrap(), b.join().unwrap())
+		});
+		let ok_count = usize::from(a.is_ok()) + usize::from(b.is_ok());
+		assert_eq!(ok_count, 1, "exactly one add may win: a={a:?}, b={b:?}");
+		let head = git(repo.root(), &["rev-parse", "HEAD"]);
+		assert_eq!(git(&shared, &["rev-parse", "HEAD"]), head);
+		let admins: Vec<_> = fs::read_dir(repo.info().common_dir.join("worktrees"))
+			.unwrap()
+			.collect();
+		assert_eq!(admins.len(), 1, "loser must not leave an orphan admin dir");
+	}
+
+	#[test]
+	fn failed_worktree_add_preserves_existing_empty_dir_metadata() {
+		let temp = tempfile::tempdir().unwrap();
+		let repo_root = temp.path().join("repo");
+		fs::create_dir_all(&repo_root).unwrap();
+		let repo = init_fixture(&repo_root);
+		let existing = temp.path().join("existing-empty");
+		fs::create_dir_all(&existing).unwrap();
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt as _;
+			fs::set_permissions(&existing, fs::Permissions::from_mode(0o750)).unwrap();
+		}
+
+		let err = repo
+			.worktree_add(&existing, "main", false)
+			.expect_err("main is already checked out");
+		assert!(err.to_string().contains("already checked out"), "{err}");
+		assert!(existing.is_dir(), "existing directory must survive failed add");
+		assert!(fs::read_dir(&existing).unwrap().next().is_none(), "must stay empty");
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt as _;
+			let mode = fs::metadata(&existing).unwrap().permissions().mode() & 0o777;
+			assert_eq!(mode, 0o750, "directory permissions must be preserved");
+		}
+	}
 	#[test]
 	fn mutate_worktree_and_detach() {
 		let (temp, repo, linked) = fixture_with_linked();

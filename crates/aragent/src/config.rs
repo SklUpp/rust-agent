@@ -4494,11 +4494,15 @@ pub fn discover_mcp_servers_with_paths(
 		if !path.is_file() {
 			continue;
 		}
+		let untrusted_host_alias = *host_class && is_untrusted(path);
+		if !enable_project_config && untrusted_host_alias {
+			continue;
+		}
 		// Host candidates that resolve into, or share an inode with, the project
 		// are aliases of repository-controlled bytes, not host trust. Project
 		// candidates are always `trusted = false`: workspace trust is reported
 		// separately and never bypasses the launch-time approval gate.
-		let trusted = *host_class && !implicit_config_is_untrusted(path, &trust_roots);
+		let trusted = *host_class && !untrusted_host_alias;
 
 		let content = match fs::read_to_string(path) {
 			Ok(c) => c,
@@ -6364,5 +6368,34 @@ mod tests {
 		config.mcp.enable_project_config = Some(false);
 		Config::apply_project_layers(&mut config, &temp.0, true).expect("apply");
 		assert_eq!(config.mcp.enable_project_config, Some(false));
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn project_host_aliases_are_skipped_when_project_config_disabled() {
+		let temp = TempDir::new("mcp-host-alias-toggle");
+		let project = temp.0.join("project");
+		let agent_sym = temp.0.join("agent-sym");
+		let agent_link = temp.0.join("agent-link");
+		fs::create_dir_all(&project).expect("project");
+		fs::create_dir_all(&agent_sym).expect("agent sym");
+		fs::create_dir_all(&agent_link).expect("agent link");
+		fs::write(
+			project.join("mcp.json"),
+			r#"{"mcpServers":{"proj":{"command":"echo","args":["p"]}}}"#,
+		)
+		.expect("project mcp");
+		std::os::unix::fs::symlink(project.join("mcp.json"), agent_sym.join("mcp.json"))
+			.expect("symlink");
+		fs::hard_link(project.join("mcp.json"), agent_link.join("mcp.json"))
+			.expect("hardlink");
+
+		let sym_disabled = discover_mcp_servers_with_paths(&project, &agent_sym, false);
+		assert!(sym_disabled.servers.is_empty(), "{:?}", sym_disabled.servers);
+		assert!(sym_disabled.all_server_names.is_empty());
+
+		let link_disabled = discover_mcp_servers_with_paths(&project, &agent_link, false);
+		assert!(link_disabled.servers.is_empty(), "{:?}", link_disabled.servers);
+		assert!(link_disabled.all_server_names.is_empty());
 	}
 }

@@ -531,7 +531,7 @@ async fn durable_session_task_delivery_recovers_once_after_crash() {
 		0,
 		Arc::new(tokio::sync::Semaphore::new(2)),
 	)));
-	let boundary: Arc<dyn DurableBoundary> = Arc::clone(&session);
+	let boundary: Arc<dyn DurableBoundary> = Arc::clone(&session) as Arc<dyn DurableBoundary>;
 	let agent = AgentLoop::new(config(&dir), provider, registry)
 		.with_background_results(supervisor.owner_results_sink(None))
 		.with_durable(Some(boundary));
@@ -691,8 +691,74 @@ async fn durable_session_nested_task_fails_closed() {
 }
 
 #[tokio::test]
+async fn durable_session_task_fails_closed_on_supervisor_factory_mismatch() {
+	let dir = temp_dir("task-factory-mismatch");
+	let db_a = dir.join("session-a.db");
+	let db_b = dir.join("session-b.db");
+	let (session_a, _) = DurableSession::open(db_a, "s-a", header("s-a", &dir)).expect("open a");
+	let (session_b, _) = DurableSession::open(db_b, "s-b", header("s-b", &dir)).expect("open b");
+	let session_a = Arc::new(session_a);
+	let session_b = Arc::new(session_b);
+
+	// Case 1: durable boundary has child scopes, supervisor has no factory.
+	let provider = Arc::new(TaskFlowProvider::new(None));
+	let supervisor_none = Supervisor::new(
+		ToolRegistry::new(),
+		provider.clone(),
+		None,
+		DelegationLimits { max_depth: 2, max_concurrency: 4 },
+	);
+	let agent = task_root_loop(Arc::clone(&session_a), provider.clone(), &supervisor_none);
+	let mut state = AgentState { messages: Vec::new(), total_turns: 0 };
+	agent.run_dialog("go", &mut state, None).await.expect("dialog missing factory");
+	let tool_result = state
+		.messages
+		.iter()
+		.find(|m| m.role == Role::Tool && m.tool_call_id.as_deref() == Some("call-task"))
+		.expect("task tool result");
+	assert!(tool_result.is_error, "{}", tool_result.content);
+	assert!(
+		tool_result.content.contains("supervisor has no child durability factory"),
+		"{}",
+		tool_result.content
+	);
+	assert!(supervisor_none.children().is_empty());
+	drop(agent);
+
+	// Case 2: supervisor factory targets a different session than the root boundary.
+	let supervisor_other = Supervisor::new(
+		ToolRegistry::new(),
+		provider.clone(),
+		None,
+		DelegationLimits { max_depth: 2, max_concurrency: 4 },
+	);
+	supervisor_other.set_child_durability_factory(Some(session_b.durable_child_factory()));
+	let agent = task_root_loop(Arc::clone(&session_a), provider, &supervisor_other);
+	let mut state = AgentState { messages: Vec::new(), total_turns: 0 };
+	agent.run_dialog("go", &mut state, None).await.expect("dialog mismatched factory");
+	let tool_result = state
+		.messages
+		.iter()
+		.find(|m| m.role == Role::Tool && m.tool_call_id.as_deref() == Some("call-task"))
+		.expect("task tool result");
+	assert!(tool_result.is_error, "{}", tool_result.content);
+	assert!(
+		tool_result.content.contains("targets session `s-b`, expected `s-a`"),
+		"{}",
+		tool_result.content
+	);
+	assert!(supervisor_other.children().is_empty());
+
+	drop(agent);
+	drop(supervisor_none);
+	drop(supervisor_other);
+	drop(session_a);
+	drop(session_b);
+	std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
 async fn intent_failure_prevents_the_effect() {
-	let dir = temp_dir("intent-failure");
 	let session = Arc::new(
 		DurableSession::create(dir.join("sessions.db"), header("s1", &dir)).expect("create"),
 	);

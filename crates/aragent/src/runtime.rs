@@ -6152,18 +6152,28 @@ fn collect_all_configured_server_names(
 	}
 	let default_agent_dir = crate::dirs::agent_dir();
 	let ad = agent_dir.unwrap_or(&default_agent_dir);
+	let project_root = std::fs::canonicalize(cwd)
+		.or_else(|_| std::path::absolute(cwd))
+		.unwrap_or_else(|_| cwd.to_path_buf());
+	let trust_roots = [project_root];
 	let mut candidate_paths = Vec::with_capacity(6);
 	if enable_project_config {
-		candidate_paths.push(cwd.join(".omp").join("mcp.json"));
-		candidate_paths.push(cwd.join(".omp").join(".mcp.json"));
+		candidate_paths.push((cwd.join(".omp").join("mcp.json"), false));
+		candidate_paths.push((cwd.join(".omp").join(".mcp.json"), false));
 	}
-	candidate_paths.push(ad.join("mcp.json"));
-	candidate_paths.push(ad.join(".mcp.json"));
+	candidate_paths.push((ad.join("mcp.json"), true));
+	candidate_paths.push((ad.join(".mcp.json"), true));
 	if enable_project_config {
-		candidate_paths.push(cwd.join("mcp.json"));
-		candidate_paths.push(cwd.join(".mcp.json"));
+		candidate_paths.push((cwd.join("mcp.json"), false));
+		candidate_paths.push((cwd.join(".mcp.json"), false));
 	}
-	for path in &candidate_paths {
+	for (path, host_class) in &candidate_paths {
+		if !enable_project_config
+			&& *host_class
+			&& crate::config::implicit_config_is_untrusted(path, &trust_roots)
+		{
+			continue;
+		}
 		if let Ok(content) = std::fs::read_to_string(path) {
 			if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
 				if let Some(obj) = val.get("mcpServers").and_then(|v| v.as_object()) {

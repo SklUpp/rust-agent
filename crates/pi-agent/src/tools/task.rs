@@ -4184,6 +4184,24 @@ impl TaskTool {
 		args: &Value,
 		ctx: &AgentContext,
 	) -> Result<ToolResult, ToolError> {
+		if let Ok(expected_owner) = super::scheduler::EXPECTED_DURABLE_OWNER.try_with(Clone::clone) {
+			let Some(factory) = self.supervisor.child_durability_factory() else {
+				return Err(ToolError::ExecutionFailed(
+					"Cannot spawn durable `task`: supervisor has no child durability factory \
+					 configured."
+						.to_string(),
+				));
+			};
+			if let (Some(expected), Some(actual)) =
+				(expected_owner.as_deref(), factory.owner_session_id())
+				&& expected != actual
+			{
+				return Err(ToolError::ExecutionFailed(format!(
+					"Cannot spawn durable `task`: supervisor child durability factory targets \
+					 session `{actual}`, expected `{expected}`."
+				)));
+			}
+		}
 		if self.depth > 0 && self.supervisor.child_durability_factory().is_some() {
 			return Err(ToolError::ExecutionFailed(
 				"Nested `task` spawns from inside a durable child session are not supported yet: \

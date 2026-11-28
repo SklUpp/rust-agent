@@ -11,9 +11,14 @@ use crate::hooks::HookEngine;
 use crate::tool::ToolError;
 use crate::state::{AgentContext, ApprovalHint, ToolApprover, ToolCall, ToolResult};
 
+tokio::task_local! {
+	/// Expected root session owner when `ToolScheduler` runs `task` under a
+	/// durable boundary exposing child scopes (`None` = factory lacks id).
+	pub(crate) static EXPECTED_DURABLE_OWNER: Option<String>;
+}
+
 /// Upper bound on tool executions in flight inside one concurrent group.
 pub const DEFAULT_MAX_CONCURRENT_TOOLS: usize = 8;
-
 /// Scheduler partitions a tool batch into concurrent non-exclusive runs and
 /// sequential exclusive ones, preserving call order in the results.
 pub struct ToolScheduler {
@@ -365,7 +370,26 @@ impl ToolScheduler {
 				.await;
 		}
 
-		let result = match tool.execute_with_call_id(&effective_call.id, &effective_call.arguments, ctx).await {
+		let expected_durable_owner = if call.name == "task" {
+			self.durable
+				.as_ref()
+				.and_then(|boundary| boundary.child_durability_factory())
+				.map(|factory| factory.owner_session_id().map(str::to_owned))
+		} else {
+			None
+		};
+		let result = match expected_durable_owner {
+			Some(expected) => {
+				EXPECTED_DURABLE_OWNER
+					.scope(
+						expected,
+						tool.execute_with_call_id(&effective_call.id, &effective_call.arguments, ctx),
+					)
+					.await
+			},
+			None => tool.execute_with_call_id(&effective_call.id, &effective_call.arguments, ctx).await,
+		};
+		let result = match result {
 			Ok(result) => result,
 			Err(err) => tool_error_result(&effective_call.id, err),
 		};
