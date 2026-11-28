@@ -1,6 +1,6 @@
 # Состояние проекта и задачи
 
-Обновлено 2026-11-28. На ветке `feat/standalone-runtime` (CI `46113855695` на `0b5fafc` полностью зелёный) закрыты **R0.1–R0.3** (R0.4 smoke написан), **R1–R8**, **R9–R11** (офлайн E2E в CI), **SEC-TUI**, backlog (`memory_store` bounded recall, `oneshot_retry`, `arag security`, `OpenAiCompat`, D27 redaction, 29 парсеров `arag check`, `D502` compaction), а также **3.1** (`pi-sys` + hooks/git env), **3.2** (`LazyProcessBackend` `Hybrid` + `UnknownOutcome`), **3.3** (`LspConfig::DEFAULT_ENABLED = false`, `resolve_api_key` -> `None` на пустой env, D48 порядок контекста), **3.4C** (`inspect_image` + `tui.rs` `syntect`, `87f1034`), **3.4B** (`read_doc.rs` + `read.rs` + `eval/output.rs`, `736ecdb`) и **3.4A** (`read_archive.rs` pure-Rust без `python3`, `0e14764`, `fc07dac`). Следующий шаг — пуш в GitHub Actions CI и живой smoke на устройстве Termux/Android (`fastproot`/LKL, kernel sandbox R3, `provider_anthropic.rs`/`provider_ollama.rs` и 9Router вынесены отдельно).
+Обновлено 2026-11-29. На ветке `feat/standalone-runtime` (CI `46177410539` на `ee44097` полностью зелёный: `test-host` `23m6s`, `build-android` `16m33s`, `license-notices` `1m58s`) закрыты **R0.1–R0.3** (R0.4 smoke написан), **R1–R8**, **R9–R11** (офлайн E2E в CI и на Termux), **SEC-TUI**, backlog (`memory_store` bounded recall, `oneshot_retry`, `arag security`, `OpenAiCompat`, D27 redaction, 29 парсеров `arag check`, `D502` compaction), а также **3.1** (`pi-sys` + hooks/git env), **3.2** (`LazyProcessBackend` `Hybrid` + `UnknownOutcome`), **3.3** (`LspConfig::DEFAULT_ENABLED = false`, `resolve_api_key` -> `None` на пустой env, D48 порядок контекста), **3.4C** (`inspect_image` + `tui.rs` `syntect`, `87f1034`), **3.4B** (`read_doc.rs` + `read.rs` + `eval/output.rs`, `736ecdb`) и **3.4A** (`read_archive.rs` pure-Rust на `sevenz-rust2` без `python3`, `0e14764`, `fc07dac`, `c045849`). Артефакт `arag-aarch64-linux-android` из `46177410539` проверен на Termux (`standalone-smoke.py`, `e2e-runtime-smoke.py`, `check --help`, `doctor --json`); следующий шаг — живой smoke (`R0.4` `ARAGENT_LIVE_FILESYSTEM_SMOKE`, `R1–R3`, `web_search` fallback) и тег `v0.2.0` (`fastproot`/LKL, kernel sandbox R3, `provider_anthropic.rs`/`provider_ollama.rs` и 9Router вынесены отдельно).
 
 ## Проект
 
@@ -60,4 +60,4 @@
 
 ## Рабочее дерево
 
-Ветка `feat/standalone-runtime` (`fc07dac`: R12 `0.2.0-dev.1`, `0b5fafc` CI `46113855695`, срезы 3.1–3.4 полностью интегрированы). Перед пушем сверять `git status`.
+Ветка `feat/standalone-runtime` (`ee44097`: R12 `0.2.0-dev.1`, CI `46177410539` зелёный, срезы 3.1–3.4 и Android-артефакт проверены). Перед пушем сверять `git status`.
