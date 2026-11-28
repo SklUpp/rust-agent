@@ -5,43 +5,53 @@
 //! vision model (`completeSimple`) and returns only that model's text. Rust
 //! `pi-agent` has no model registry, settings or API-key store, and
 //! [`AgentContext`] carries no provider, so the completion half has no seam in
-//! this crate. This tool performs the upstream half exactly — attachment
-//! reference detection, path resolution, the 20 MiB gate, content sniffing and
-//! the unsupported-format rejection — and returns the image as a
-//! `details.images` content block. `loop_module::tool_image_parts_of` attaches
-//! that block to the tool result message, so a vision-capable model receives
-//! the same bytes TS would have uploaded.
+//! this crate. This tool performs the upstream half — attachment reference
+//! detection, path resolution, the 20 MiB gate, content validation and the
+//! unsupported-format rejection — and returns the image as a `details.images`
+//! content block. `loop_module::tool_image_parts_of` attaches that block to the
+//! tool result message, so a vision-capable model receives the attached bytes.
 //!
 //! Build boundaries, reported instead of faked:
 //! - `:img` on `.svg`/`.svgz` needs `resvg` rasterization; `resvg` lives only in
 //!   `pi-natives` (a `cdylib`), so the call fails with the build-boundary text
 //!   `read` uses.
-//! - Resize / WebP re-encode needs a decoder; original bytes pass through.
 //! - `Image #N` / `attachment://N` index per-turn attachments, which
 //!   [`AgentContext`] does not carry, so they fail with the TS message for an
 //!   empty attachment list.
 //! - `details.model` / `details.usage` are `null`: no completion is issued.
 //!
-//! Sniffing mirrors `packages/utils/src/mime.ts` (`parseImageMetadata`).
-//! `crates/aragent/src/file_mentions.rs::detect_image_mime` is the other Rust
-//! sniffer but is unreachable from here: `aragent` depends on `pi-agent`.
+//! Decoding uses `image` with bounded `Limits`. A dimension over 2048 px
+//! triggers a Triangle-filter resize; an encoding over 4 MiB triggers
+//! re-encoding. For PNG/JPEG/GIF/WEBP the original bytes stay when re-encoding
+//! fails or is not smaller. BMP/ICO always re-encode to PNG because the
+//! provider layer accepts only PNG/JPEG/GIF/WEBP MIME types, and an encode
+//! failure is an error.
 
+use std::io::Cursor;
 use std::path::Path;
 use std::sync::LazyLock;
 
 use async_trait::async_trait;
+use image::imageops::FilterType;
+use image::{ColorType, DynamicImage, ImageFormat};
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::tool::{Tool, ToolError};
 use crate::state::{AgentContext, ContentPart, ToolResult};
+use crate::tool::{Tool, ToolError};
 
 /// TS `MAX_IMAGE_INPUT_BYTES` (`utils/image-loading.ts`).
 const MAX_IMAGE_INPUT_BYTES: usize = 20 * 1024 * 1024;
-/// TS `DEFAULT_IMAGE_METADATA_HEADER_BYTES` (`packages/utils/src/mime.ts`).
-const SNIFF_BYTES: usize = 256 * 1024;
+/// Largest attached side after downscaling.
+const MAX_DIMENSION: u32 = 2048;
+/// Encoded attachments above this are candidates for re-encoding.
+const MAX_ENCODED_BYTES: usize = 4 * 1024 * 1024;
+/// Hard source-dimension gate before pixel decode.
+const MAX_DECODE_DIMENSION: u32 = 16_384;
+/// Hard decoded-pixel allocation gate.
+const MAX_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
 const UNSUPPORTED_FORMAT: &str =
-	"inspect_image only supports PNG, JPEG, GIF, and WEBP files detected by file content.";
+	"inspect_image only supports PNG, JPEG, GIF, WEBP, BMP, and ICO files detected by file content.";
 
 /// TS `IMAGE_ATTACHMENT_REFERENCE_REGEX` (`tools/inspect-image.ts`).
 static IMAGE_ATTACHMENT_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
@@ -49,20 +59,14 @@ static IMAGE_ATTACHMENT_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
 		.expect("attachment reference pattern is valid")
 });
 
-/// Header-derived image facts (TS `ImageMetadata`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ImageMetadata {
+/// Decoded attachment bytes plus the facts derived from them.
+struct PreparedImage {
+	bytes: Vec<u8>,
 	mime: &'static str,
-	width: Option<u32>,
-	height: Option<u32>,
-	channels: Option<u8>,
-	has_alpha: Option<bool>,
-}
-
-impl ImageMetadata {
-	fn bare(mime: &'static str) -> Self {
-		Self { mime, width: None, height: None, channels: None, has_alpha: None }
-	}
+	width: u32,
+	height: u32,
+	channels: u8,
+	has_alpha: bool,
 }
 
 /// Local `inspect_image` tool.
@@ -88,7 +92,7 @@ impl Tool for InspectImageTool {
 	}
 
 	fn description(&self) -> &str {
-		"Attach a local PNG/JPEG/GIF/WEBP image file as image content for analysis; rejects unsupported formats and files over 20 MiB."
+		"Attach a local PNG/JPEG/GIF/WEBP/BMP/ICO image file as image content for analysis; downscales oversized images and rejects unsupported formats and files over 20 MiB."
 	}
 
 	fn schema(&self) -> Value {
@@ -171,32 +175,39 @@ impl Tool for InspectImageTool {
 			return Err(too_large(size));
 		}
 
-		let metadata = sniff_image_metadata(&bytes[..bytes.len().min(SNIFF_BYTES)])
+		let format = image::guess_format(&bytes)
+			.ok()
+			.filter(|format| supported_format(*format))
 			.ok_or_else(|| ToolError::Rejected(UNSUPPORTED_FORMAT.to_string()))?;
-		let mime = metadata.mime;
-		let image = ContentPart::image(crate::eval::util::base64_encode(&bytes), mime)
-			.map_err(|err| ToolError::ExecutionFailed(format!("image payload rejected: {err}")))?;
+		let path_display = target.display().to_string();
+		let prepared = tokio::task::spawn_blocking(move || prepare_image(bytes, format))
+			.await
+			.map_err(|err| ToolError::ExecutionFailed(format!("image decode task failed: {err}")))?
+			.map_err(|err| {
+				ToolError::Rejected(format!("Failed to decode image {path_display}: {err}"))
+			})?;
+
+		let mime = prepared.mime;
+		let image = ContentPart::image(
+			crate::eval::util::base64_encode(&prepared.bytes),
+			prepared.mime,
+		)
+		.map_err(|err| ToolError::ExecutionFailed(format!("image payload rejected: {err}")))?;
 		let images = serde_json::to_value(vec![image])
 			.map_err(|err| ToolError::ExecutionFailed(err.to_string()))?;
 
-		let mut details = json!({
+		let details = json!({
 			"model": null,
 			"imagePath": target.display().to_string(),
 			"mimeType": mime,
 			"usage": null,
-			"bytes": size,
+			"bytes": prepared.bytes.len(),
 			"images": images,
+			"width": prepared.width,
+			"height": prepared.height,
+			"channels": prepared.channels,
+			"hasAlpha": prepared.has_alpha,
 		});
-		if let (Some(width), Some(height)) = (metadata.width, metadata.height) {
-			details["width"] = json!(width);
-			details["height"] = json!(height);
-		}
-		if let Some(channels) = metadata.channels {
-			details["channels"] = json!(channels);
-		}
-		if let Some(has_alpha) = metadata.has_alpha {
-			details["hasAlpha"] = json!(has_alpha);
-		}
 
 		Ok(ToolResult {
 			tool_call_id: String::new(),
@@ -249,162 +260,79 @@ fn too_large(bytes: u64) -> ToolError {
 	))
 }
 
-/// TS `parseImageMetadata`: first matching format wins.
-fn sniff_image_metadata(header: &[u8]) -> Option<ImageMetadata> {
-	parse_png(header)
-		.or_else(|| parse_jpeg(header))
-		.or_else(|| parse_gif(header))
-		.or_else(|| parse_webp(header))
+fn supported_format(format: ImageFormat) -> bool {
+	matches!(
+		format,
+		ImageFormat::Png
+			| ImageFormat::Jpeg
+			| ImageFormat::Gif
+			| ImageFormat::WebP
+			| ImageFormat::Bmp
+			| ImageFormat::Ico
+	)
 }
 
-fn parse_png(header: &[u8]) -> Option<ImageMetadata> {
-	const MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-	if !header.starts_with(&MAGIC) {
-		return None;
+/// Decode with bounded resources. A side over `MAX_DIMENSION` triggers a
+/// Triangle-filter resize; an encoding over `MAX_ENCODED_BYTES` triggers
+/// re-encoding. For PNG/JPEG/GIF/WEBP the original bytes stay when re-encoding
+/// fails or is not smaller. BMP/ICO always become PNG because the provider
+/// rejects their MIME types, and an encode failure is an error.
+fn prepare_image(bytes: Vec<u8>, format: ImageFormat) -> Result<PreparedImage, String> {
+	let mut limits = image::Limits::default();
+	limits.max_alloc = Some(MAX_DECODE_ALLOC);
+	limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+	limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+	let mut reader = image::ImageReader::with_format(Cursor::new(bytes.as_slice()), format);
+	reader.limits(limits);
+	let img = reader.decode().map_err(|err| err.to_string())?;
+
+	let oversized = img.width() > MAX_DIMENSION
+		|| img.height() > MAX_DIMENSION
+		|| bytes.len() > MAX_ENCODED_BYTES;
+	let must_transcode = !crate::state::is_valid_image_mime(format.to_mime_type());
+	if !oversized && !must_transcode {
+		return Ok(prepared(bytes, format, &img));
 	}
-	if header.len() < 16 || &header[12..16] != b"IHDR" || header.len() < 26 {
-		return Some(ImageMetadata::bare("image/png"));
-	}
-	let width = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
-	let height = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
-	let (channels, has_alpha) = match header[25] {
-		0 => (Some(1), Some(false)),
-		2 => (Some(3), Some(false)),
-		3 => (Some(3), None),
-		4 => (Some(2), Some(true)),
-		6 => (Some(4), Some(true)),
-		_ => (None, None),
+
+	let scaled = oversized.then(|| img.resize(MAX_DIMENSION, MAX_DIMENSION, FilterType::Triangle));
+	let target = scaled.as_ref().unwrap_or(&img);
+	let output_format = match format {
+		ImageFormat::Jpeg => ImageFormat::Jpeg,
+		ImageFormat::Gif => ImageFormat::Gif,
+		ImageFormat::WebP => ImageFormat::WebP,
+		_ => ImageFormat::Png,
 	};
-	Some(ImageMetadata {
-		mime: "image/png",
-		width: Some(width),
-		height: Some(height),
-		channels,
-		has_alpha,
-	})
+	match encode_to_vec(target, output_format) {
+		Ok(encoded) if must_transcode || encoded.len() < bytes.len() => {
+			Ok(prepared(encoded, output_format, target))
+		},
+		Ok(_) => Ok(prepared(bytes, format, &img)),
+		Err(err) if must_transcode => Err(format!("failed to re-encode image: {err}")),
+		Err(_) => Ok(prepared(bytes, format, &img)),
+	}
 }
 
-fn parse_jpeg(header: &[u8]) -> Option<ImageMetadata> {
-	const MAGIC: [u8; 3] = [0xff, 0xd8, 0xff];
-	if !header.starts_with(&MAGIC) {
-		return None;
+fn prepared(bytes: Vec<u8>, format: ImageFormat, img: &DynamicImage) -> PreparedImage {
+	let color = img.color();
+	PreparedImage {
+		bytes,
+		mime: format.to_mime_type(),
+		width: img.width(),
+		height: img.height(),
+		channels: channel_count(color),
+		has_alpha: color.has_alpha(),
 	}
-	if header.len() < 4 {
-		return Some(ImageMetadata::bare("image/jpeg"));
-	}
-	let mut offset = 2usize;
-	while offset + 9 < header.len() {
-		if header[offset] != 0xff {
-			offset += 1;
-			continue;
-		}
-		let mut marker_offset = offset + 1;
-		while marker_offset < header.len() && header[marker_offset] == 0xff {
-			marker_offset += 1;
-		}
-		if marker_offset >= header.len() {
-			break;
-		}
-		let marker = header[marker_offset];
-		let segment_offset = marker_offset + 1;
-		if marker == 0xd8 || marker == 0xd9 || marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
-			offset = segment_offset;
-			continue;
-		}
-		if segment_offset + 1 >= header.len() {
-			break;
-		}
-		let segment_length =
-			u16::from_be_bytes([header[segment_offset], header[segment_offset + 1]]) as usize;
-		if segment_length < 2 {
-			break;
-		}
-		let is_start_of_frame =
-			(0xc0..=0xcf).contains(&marker) && marker != 0xc4 && marker != 0xc8 && marker != 0xcc;
-		if is_start_of_frame {
-			if segment_offset + 7 >= header.len() {
-				break;
-			}
-			let height =
-				u16::from_be_bytes([header[segment_offset + 3], header[segment_offset + 4]]) as u32;
-			let width =
-				u16::from_be_bytes([header[segment_offset + 5], header[segment_offset + 6]]) as u32;
-			return Some(ImageMetadata {
-				mime: "image/jpeg",
-				width: Some(width),
-				height: Some(height),
-				channels: Some(header[segment_offset + 7]),
-				has_alpha: Some(false),
-			});
-		}
-		offset = segment_offset + segment_length;
-	}
-	Some(ImageMetadata::bare("image/jpeg"))
 }
 
-fn parse_gif(header: &[u8]) -> Option<ImageMetadata> {
-	if !header.starts_with(b"GIF87a") && !header.starts_with(b"GIF89a") {
-		return None;
-	}
-	if header.len() < 10 {
-		return Some(ImageMetadata::bare("image/gif"));
-	}
-	Some(ImageMetadata {
-		mime: "image/gif",
-		width: Some(u32::from(u16::from_le_bytes([header[6], header[7]]))),
-		height: Some(u32::from(u16::from_le_bytes([header[8], header[9]]))),
-		channels: Some(3),
-		has_alpha: None,
-	})
+fn channel_count(color: ColorType) -> u8 {
+	let base = if color.has_color() { 3 } else { 1 };
+	base + u8::from(color.has_alpha())
 }
 
-fn parse_webp(header: &[u8]) -> Option<ImageMetadata> {
-	if header.len() < 12 || &header[0..4] != b"RIFF" || &header[8..12] != b"WEBP" {
-		return None;
-	}
-	if header.len() < 30 {
-		return Some(ImageMetadata::bare("image/webp"));
-	}
-	if &header[12..16] == b"VP8X" {
-		let has_alpha = (header[20] & 0x10) != 0;
-		let width =
-			(u32::from(header[24]) | (u32::from(header[25]) << 8) | (u32::from(header[26]) << 16))
-				+ 1;
-		let height =
-			(u32::from(header[27]) | (u32::from(header[28]) << 8) | (u32::from(header[29]) << 16))
-				+ 1;
-		return Some(ImageMetadata {
-			mime: "image/webp",
-			width: Some(width),
-			height: Some(height),
-			channels: Some(if has_alpha { 4 } else { 3 }),
-			has_alpha: Some(has_alpha),
-		});
-	}
-	if &header[12..16] == b"VP8L" {
-		if header.len() < 25 {
-			return Some(ImageMetadata::bare("image/webp"));
-		}
-		let bits = u32::from_le_bytes([header[21], header[22], header[23], header[24]]);
-		let has_alpha = (bits >> 28) & 1 == 1;
-		return Some(ImageMetadata {
-			mime: "image/webp",
-			width: Some((bits & 0x3fff) + 1),
-			height: Some(((bits >> 14) & 0x3fff) + 1),
-			channels: Some(if has_alpha { 4 } else { 3 }),
-			has_alpha: Some(has_alpha),
-		});
-	}
-	if &header[12..16] == b"VP8 " {
-		return Some(ImageMetadata {
-			mime: "image/webp",
-			width: Some(u32::from(u16::from_le_bytes([header[26], header[27]]) & 0x3fff)),
-			height: Some(u32::from(u16::from_le_bytes([header[28], header[29]]) & 0x3fff)),
-			channels: Some(3),
-			has_alpha: Some(false),
-		});
-	}
-	Some(ImageMetadata::bare("image/webp"))
+fn encode_to_vec(img: &DynamicImage, format: ImageFormat) -> image::ImageResult<Vec<u8>> {
+	let mut cursor = Cursor::new(Vec::new());
+	img.write_to(&mut cursor, format)?;
+	Ok(cursor.into_inner())
 }
 
 #[cfg(test)]
@@ -424,21 +352,37 @@ mod tests {
 		dir
 	}
 
-	/// PNG magic + IHDR (1x1, RGBA) — enough for content sniffing, no decoder.
-	fn png_header_with_ihdr() -> Vec<u8> {
-		let mut png = Vec::new();
-		png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
-		png.extend_from_slice(&[0, 0, 0, 13]);
-		png.extend_from_slice(b"IHDR");
-		png.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
-		png
+	fn encode_fixture(img: &DynamicImage, format: ImageFormat) -> Vec<u8> {
+		let mut out = std::io::Cursor::new(Vec::new());
+		img.write_to(&mut out, format).expect("encode fixture");
+		out.into_inner()
+	}
+
+	#[test]
+	fn decodes_bmp_pixels_and_reencodes_to_accepted_mime() {
+		let bmp = encode_fixture(&DynamicImage::new_rgb8(2, 3), ImageFormat::Bmp);
+		let prepared = prepare_image(bmp, ImageFormat::Bmp).expect("decode bmp");
+		assert_eq!(prepared.mime, "image/png");
+		assert_eq!((prepared.width, prepared.height), (2, 3));
+		assert_eq!(prepared.channels, 3);
+		assert!(!prepared.has_alpha);
+	}
+
+	#[test]
+	fn downscales_oversized_images() {
+		let bmp = encode_fixture(&DynamicImage::new_rgb8(3000, 2), ImageFormat::Bmp);
+		let original_len = bmp.len();
+		let prepared = prepare_image(bmp, ImageFormat::Bmp).expect("decode bmp");
+		assert_eq!((prepared.width, prepared.height), (2048, 1));
+		assert_eq!(prepared.channels, 3);
+		assert!(prepared.bytes.len() < original_len);
 	}
 
 	#[tokio::test]
 	async fn returns_image_content_block_with_ts_metadata() {
 		let dir = temp_dir("ok");
 		let path = dir.join("pixel.png");
-		let png = png_header_with_ihdr();
+		let png = encode_fixture(&DynamicImage::new_rgba8(1, 1), ImageFormat::Png);
 		std::fs::write(&path, &png).expect("write png");
 		let ctx = AgentContext::new(dir.clone());
 
@@ -497,7 +441,7 @@ mod tests {
 		assert!(matches!(
 			unsupported,
 			Err(ToolError::Rejected(message))
-				if message.contains("only supports PNG, JPEG, GIF, and WEBP")
+				if message.contains("only supports PNG, JPEG, GIF, WEBP, BMP, and ICO")
 		));
 
 		let img_selector = tool

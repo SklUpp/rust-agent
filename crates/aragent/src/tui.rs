@@ -28,8 +28,8 @@ mod imp {
 	use std::collections::{BTreeMap, BTreeSet, VecDeque};
 	use std::io::{self, Write};
 	use std::panic::{AssertUnwindSafe, catch_unwind};
-	use std::sync::Arc;
 	use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicUsize, Ordering};
+	use std::sync::{Arc, LazyLock};
 	use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 	use std::time::{Duration, Instant};
 
@@ -41,6 +41,9 @@ mod imp {
 	use pi_agent::ContentPart;
 	use pi_agent::supervisor::{SubagentEvent, SubagentLifecycleStatus, SubagentObserver};
 	use pi_agent::tools::ask::{AskAnswer, AskChannel, AskOutcome, AskQuestion};
+	use syntect::easy::HighlightLines;
+	use syntect::highlighting::{Style, Theme, ThemeSet};
+	use syntect::parsing::SyntaxSet;
 	use tokio_util::sync::CancellationToken;
 
 	use crate::{RetryDecision, Session};
@@ -991,6 +994,78 @@ mod imp {
 		let mut out = Vec::new();
 		for line in text.split('\n') {
 			out.extend(wrap_line(line, width));
+		}
+		out
+	}
+
+	/// `NO_COLOR` (https://no-color.org): any non-empty value disables the
+	/// syntax escapes; unset or empty keeps them.
+	fn colors_enabled() -> bool {
+		match std::env::var_os("NO_COLOR") {
+			Some(value) => value.is_empty(),
+			None => true,
+		}
+	}
+
+	static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+	static THEME: LazyLock<Theme> = LazyLock::new(|| {
+		let mut themes = ThemeSet::load_defaults().themes;
+		themes
+			.remove("base16-ocean.dark")
+			.expect("embedded default syntect theme")
+	});
+
+	/// Wrap already `sanitize`d text and add truecolor spans to fenced code.
+	/// Fences toggle on logical lines, so a wrapped continuation that happens
+	/// to start with backticks cannot close (or open) a block. Each visual
+	/// sub-line is clipped to `width` before highlighting, keeping the
+	/// invariant that wrapping/clamping precedes ANSI injection.
+	fn highlight_fences(text: &str, width: usize) -> Vec<String> {
+		let mut out = Vec::new();
+		let mut fence: Option<HighlightLines<'static>> = None;
+		for line in text.split('\n') {
+			if line.trim_start().starts_with("```") {
+				if fence.is_some() {
+					fence = None;
+				} else {
+					let lang = line.trim_start().trim_start_matches('`').trim();
+					let syntax = SYNTAXES
+						.find_syntax_by_token(lang)
+						.unwrap_or_else(|| SYNTAXES.find_syntax_plain_text());
+					fence = Some(HighlightLines::new(syntax, &*THEME));
+				}
+				out.extend(wrap_line(line, width));
+				continue;
+			}
+			let Some(highlighter) = fence.as_mut() else {
+				out.extend(wrap_line(line, width));
+				continue;
+			};
+			for mut subline in wrap_line(line, width) {
+				if display_width(&subline) > width {
+					subline = clip(&subline, width);
+				}
+				let mut source = String::with_capacity(subline.len() + 1);
+				source.push_str(&subline);
+				source.push('\n');
+				match highlighter.highlight_line(&source, &SYNTAXES) {
+					Ok(ranges) => out.push(spans_to_ansi(&ranges)),
+					Err(_) => out.push(subline),
+				}
+			}
+		}
+		out
+	}
+
+	fn spans_to_ansi(ranges: &[(Style, &str)]) -> String {
+		let mut out = String::new();
+		for (style, text) in ranges {
+			let text = text.strip_suffix('\n').unwrap_or(text);
+			if text.is_empty() {
+				continue;
+			}
+			let color = style.foreground;
+			out.push_str(&format!("\x1b[38;2;{};{};{}m{text}\x1b[0m", color.r, color.g, color.b));
 		}
 		out
 	}
@@ -1973,7 +2048,12 @@ mod imp {
 					View::Chat => {
 						let mut lines = Vec::new();
 						for entry in &self.entries {
-							let wrapped = wrap_text(&sanitize(&entry.text), width);
+							let clean = sanitize(&entry.text);
+							let wrapped = if entry.kind == Kind::Assistant && colors_enabled() {
+								highlight_fences(&clean, width)
+							} else {
+								wrap_text(&clean, width)
+							};
 							if wrapped.is_empty() {
 								lines.push((entry.kind, String::new()));
 							}
@@ -2361,6 +2441,12 @@ mod imp {
 				rows.push(format!("\x1b[2m{}\x1b[0m", clip(&session, content_width)));
 			}
 			for (kind, line) in &body {
+				// Only `highlight_fences` injects ESC, and only after wrapping;
+				// `clip` measures raw chars and would miscount those escapes.
+				if line.contains('\x1b') {
+					rows.push(format!("{}{}\x1b[0m", kind.style(), line));
+					continue;
+				}
 				let text = clip(line, content_width);
 				if text.is_empty() {
 					rows.push(String::new());
@@ -3257,6 +3343,55 @@ mod imp {
 			// Combining mark adds no column.
 			assert_eq!(display_width("e\u{301}"), 1);
 			assert_eq!(clip("你好世界", 5), "你好…");
+		}
+
+		#[test]
+		fn fenced_code_blocks_are_highlighted() {
+			let lines = highlight_fences("before\n```rust\nlet value = 1;\n```\nafter", 80);
+			assert_eq!(lines[0], "before");
+			assert_eq!(lines[3], "```");
+			assert_eq!(lines[4], "after");
+			assert_eq!(visible_text(&lines[2]), "let value = 1;");
+			assert!(lines[2].contains("\x1b[38;2;"));
+			assert!(lines[2].contains("\x1b[0m"));
+		}
+
+		#[test]
+		fn fence_highlighting_preserves_wrapped_text_and_bounds() {
+			let source = "```rust\nlet message = \"a long value that wraps\";\n```\nafter";
+			let clean = sanitize(source);
+			let wrapped = highlight_fences(&clean, 12);
+			let plain = wrap_text(&clean, 12);
+			assert_eq!(wrapped.len(), plain.len());
+			for (plain, styled) in plain.iter().zip(&wrapped) {
+				assert_eq!(&visible_text(styled), plain);
+				assert!(visible_width(styled) <= 12);
+			}
+			assert!(wrapped.iter().any(|line| line.contains('\x1b')));
+			assert!(!wrapped.last().expect("lines").contains('\x1b'));
+		}
+
+		#[test]
+		fn wrapped_continuation_does_not_toggle_fence() {
+			let source = "```rust\nabcdef```y\nlet x = 1;\n```\nafter";
+			let wrapped = highlight_fences(source, 6);
+			let plain = wrap_text(source, 6);
+			assert_eq!(wrapped.len(), plain.len());
+			for (plain, styled) in plain.iter().zip(&wrapped) {
+				assert_eq!(&visible_text(styled), plain);
+				assert!(visible_width(styled) <= 6);
+			}
+			let code: Vec<&String> = wrapped
+				.iter()
+				.filter(|line| {
+					let text = visible_text(line);
+					text == "let x" || text == "= 1;"
+				})
+				.collect();
+			assert_eq!(code.len(), 2);
+			assert!(code.iter().all(|line| line.contains("\x1b[")));
+			assert_eq!(visible_text(wrapped.last().expect("lines")), "after");
+			assert!(!wrapped.last().expect("lines").contains("\x1b["));
 		}
 
 		#[test]
