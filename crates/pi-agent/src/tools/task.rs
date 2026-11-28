@@ -4184,6 +4184,13 @@ impl TaskTool {
 		args: &Value,
 		ctx: &AgentContext,
 	) -> Result<ToolResult, ToolError> {
+		if self.depth > 0 && self.supervisor.child_durability_factory().is_some() {
+			return Err(ToolError::ExecutionFailed(
+				"Nested `task` spawns from inside a durable child session are not supported yet: \
+				 child durability is currently scoped to the root session."
+					.to_string(),
+			));
+		}
 		let limits = self.supervisor.limits();
 		let catalog = self.catalog();
 		let max_depth = catalog

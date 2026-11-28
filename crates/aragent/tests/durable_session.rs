@@ -652,6 +652,45 @@ async fn durable_session_task_stays_denied_without_child_scopes() {
 }
 
 #[tokio::test]
+async fn durable_session_nested_task_fails_closed() {
+	let dir = temp_dir("task-nested-denied");
+	let db = dir.join("session.db");
+	let sid = "s-task-nested";
+	let (session, _) = DurableSession::open(db, sid, header(sid, &dir)).expect("open");
+	let session = Arc::new(session);
+	let provider = Arc::new(TaskFlowProvider::new(None));
+	let supervisor = Supervisor::new(
+		ToolRegistry::new(),
+		provider.clone(),
+		None,
+		DelegationLimits { max_depth: 3, max_concurrency: 4 },
+	);
+	supervisor.set_child_durability_factory(Some(session.durable_child_factory()));
+
+	let nested_task = TaskTool::with_semaphore(
+		Arc::clone(&supervisor),
+		1,
+		Arc::new(tokio::sync::Semaphore::new(2)),
+	);
+	let err = nested_task
+		.execute(
+			&json!({ "task": "grandchild work", "name": "grand" }),
+			&pi_agent::state::AgentContext::new(dir.clone()),
+		)
+		.await
+		.expect_err("nested durable task must fail closed");
+	assert!(
+		err.to_string().contains("scoped to the root session"),
+		"{err}"
+	);
+	assert!(supervisor.children().is_empty(), "no grandchild may be reserved or spawned");
+
+	drop(supervisor);
+	drop(session);
+	std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
 async fn intent_failure_prevents_the_effect() {
 	let dir = temp_dir("intent-failure");
 	let session = Arc::new(

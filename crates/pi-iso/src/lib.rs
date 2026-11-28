@@ -244,7 +244,7 @@ const GIT_REPO_ENV_OVERRIDES: [&str; 9] = [
 /// Build a `git` child process, or a stand-in program, with every inherited
 /// repository override removed. All git spawns in this crate go through here.
 pub(crate) fn git_command_for(program: impl AsRef<Path>) -> std::process::Command {
-	let mut command = std::process::Command::new(program);
+	let mut command = std::process::Command::new(program.as_ref());
 	for var in GIT_REPO_ENV_OVERRIDES {
 		command.env_remove(var);
 	}
