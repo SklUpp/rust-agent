@@ -489,91 +489,72 @@ impl GitRepo {
 			},
 			Err(err) => return Err(err.into()),
 		};
-		let owned_root = (!target_created)
-			.then(|| pi_sys::OwnedDir::open_root(path).map(Arc::new))
-			.transpose()?;
-		// Atomically claim `.git` with O_EXCL before claiming an admin directory
-		// so two concurrent adds targeting the same empty path cannot race and
-		// clobber each other.
-		let (mut git_file, git_id) = match &owned_root {
-			Some(root_dir) => {
-				let file = match root_dir.open_create_new(OsStr::new(".git")) {
-					Ok(file) => file,
-					Err(err) => {
-						if err.kind() == std::io::ErrorKind::AlreadyExists {
-							return Err(Error::backend(
-								"git worktree add",
-								"destination already exists and is not empty",
-							));
-						}
-						return Err(err.into());
-					},
-				};
-				let id = match pi_sys::EntryId::from_file(&file) {
-					Ok(id) => Some(id),
-					Err(err) => {
-						drop(file);
-						let _ = root_dir.unlink_file(OsStr::new(".git"));
-						return Err(err.into());
-					},
-				};
-				(file, id)
+		let owned_root = match pi_sys::OwnedDir::open_root(path) {
+			Ok(dir) => Arc::new(dir),
+			Err(err) => {
+				if target_created {
+					let _ = fs::remove_dir(path);
+				}
+				if err.kind() == std::io::ErrorKind::Unsupported {
+					return Err(Error::Unsupported {
+						operation: "anchored worktree checkout on this platform".into(),
+					});
+				}
+				return Err(err.into());
 			},
-			None => {
-				let file = match fs::OpenOptions::new()
-					.write(true)
-					.create_new(true)
-					.open(path.join(".git"))
-				{
-					Ok(file) => file,
-					Err(err) => {
-						let _ = fs::remove_dir(path);
-						if err.kind() == std::io::ErrorKind::AlreadyExists {
-							return Err(Error::backend(
-								"git worktree add",
-								"destination already exists and is not empty",
-							));
-						}
-						return Err(err.into());
-					},
-				};
-				(file, None)
+		};
+		// Atomically claim `.git` with O_EXCL before claiming an admin directory
+		// so two concurrent adds targeting the same path cannot race and clobber
+		// each other.
+		let mut git_file = match owned_root.open_create_new(OsStr::new(".git")) {
+			Ok(file) => file,
+			Err(err) => {
+				if target_created {
+					let _ = fs::remove_dir(path);
+				}
+				if err.kind() == std::io::ErrorKind::AlreadyExists {
+					return Err(Error::backend(
+						"git worktree add",
+						"destination already exists and is not empty",
+					));
+				}
+				return Err(err.into());
+			},
+		};
+		let git_id = match pi_sys::EntryId::from_file(&git_file) {
+			Ok(id) => id,
+			Err(err) => {
+				drop(git_file);
+				let _ = owned_root.unlink_file(OsStr::new(".git"));
+				if target_created {
+					let _ = fs::remove_dir(path);
+				}
+				return Err(err.into());
 			},
 		};
 		let admin = match claim_worktree_admin_dir(&self.info().common_dir, path) {
 			Ok(admin) => admin,
 			Err(err) => {
 				drop(git_file);
-				match (&owned_root, git_id) {
-					(Some(root_dir), Some(id)) => {
-						let _ = root_dir.unlink_file_if_id(OsStr::new(".git"), id);
-					},
-					_ => {
-						let _ = fs::remove_file(path.join(".git"));
-					},
-				}
+				let _ = owned_root.unlink_file_if_id(OsStr::new(".git"), git_id);
 				if target_created {
 					let _ = fs::remove_dir(path);
 				}
 				return Err(err);
 			},
 		};
-		let owned_entries = match (&owned_root, git_id) {
-			(Some(root_dir), Some(id)) => vec![OwnedWorktreeEntry::File {
-				parent: Arc::clone(root_dir),
-				name:   OsString::from(".git"),
-				id,
-			}],
-			_ => Vec::new(),
-		};
 		// From here on every failure must unwind both halves of the claim:
-		// the admin directory we atomically created and the entries created
-		// inside `path` (removing `path` itself only when we created it).
+		// the admin directory we atomically created and the exact owned entries
+		// created inside `path` (removing `path` itself only if empty and we created it).
 		let mut claim = WorktreeAddClaim {
 			path: path.to_owned(),
 			admin: admin.clone(),
 			target_created,
-			owned_entries,
+			owned_entries: vec![OwnedWorktreeEntry::File {
+				parent: Arc::clone(&owned_root),
+				name:   OsString::from(".git"),
+				id:     git_id,
+			}],
 			armed: true,
 		};
 		use std::io::Write as _;
@@ -613,26 +594,17 @@ impl GitRepo {
 			format!("ref: {full}")
 		};
 		fs::write(admin.join("HEAD"), format!("{head}\n"))?;
-		if target_created {
-			let linked = Self::require(path)?;
-			let linked_repo = linked.gix()?;
-			checkout_tree(&linked, &linked_repo, id, true)?;
-		} else {
-			let stage = StageGuard(claim_worktree_stage_dir(&admin)?);
-			fs::write(stage.0.join(".git"), format!("gitdir: {}\n", admin.display()))?;
-			fs::write(
-				admin.join("gitdir"),
-				format!("{}\n", stage.0.join(".git").display()),
-			)?;
-			let staged = Self::require(&stage.0)?;
-			let staged_repo = staged.gix()?;
-			checkout_tree(&staged, &staged_repo, id, true)?;
-			fs::write(admin.join("gitdir"), format!("{}\n", path.join(".git").display()))?;
-			let root_dir = owned_root
-				.as_ref()
-				.ok_or_else(|| Error::backend("git worktree add", "missing anchored worktree root"))?;
-			move_stage_tree(&stage.0, root_dir, Path::new(""), &mut claim.owned_entries)?;
-		}
+		let stage = StageGuard(claim_worktree_stage_dir(&admin)?);
+		fs::write(stage.0.join(".git"), format!("gitdir: {}\n", admin.display()))?;
+		fs::write(
+			admin.join("gitdir"),
+			format!("{}\n", stage.0.join(".git").display()),
+		)?;
+		let staged = Self::require(&stage.0)?;
+		let staged_repo = staged.gix()?;
+		checkout_tree(&staged, &staged_repo, id, true)?;
+		fs::write(admin.join("gitdir"), format!("{}\n", path.join(".git").display()))?;
+		move_stage_tree(&stage.0, &owned_root, Path::new(""), &mut claim.owned_entries)?;
 		claim.armed = false;
 		Ok(())
 	}
@@ -1623,10 +1595,6 @@ impl Drop for WorktreeAddClaim {
 			return;
 		}
 		let _ = fs::remove_dir_all(&self.admin);
-		if self.target_created {
-			let _ = fs::remove_dir_all(&self.path);
-			return;
-		}
 		for entry in self.owned_entries.iter().rev() {
 			match entry {
 				OwnedWorktreeEntry::File { parent, name, id } => {
@@ -1636,6 +1604,9 @@ impl Drop for WorktreeAddClaim {
 					let _ = parent.rmdir_if_id(name, *id);
 				},
 			}
+		}
+		if self.target_created {
+			let _ = fs::remove_dir(&self.path);
 		}
 	}
 }
@@ -1707,22 +1678,8 @@ fn move_stage_tree(
 					));
 				},
 				Err(_) => {
-					let link_target = fs::read_link(&src)?;
-					match dst_dir.symlink_at(&link_target, &name) {
-						Ok(()) => {},
-						Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-							return Err(Error::backend(
-								"git worktree add",
-								"destination collided during worktree checkout",
-							));
-						},
-						Err(err) => return Err(err.into()),
-					}
-					let id = dst_dir.stat_nofollow_symlink(&name)?;
-					owned_entries.push(OwnedWorktreeEntry::File {
-						parent: Arc::clone(dst_dir),
-						name,
-						id,
+					return Err(Error::Unsupported {
+						operation: "cross-filesystem symlink in worktree checkout".into(),
 					});
 				},
 			}

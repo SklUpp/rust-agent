@@ -134,46 +134,24 @@ impl OwnedDir {
 		}
 	}
 
-	#[cfg(unix)]
-	fn fstatat_raw(&self, name: &OsStr) -> io::Result<libc::stat> {
-		let c_name = os_cstr(name)?;
-		// SAFETY: `libc::stat` is plain old data.
-		let mut st: libc::stat = unsafe { std::mem::zeroed() };
-		// SAFETY: `self.fd` is an open directory fd, `c_name` is NUL-terminated, and `st` is writable.
-		let rc = unsafe {
-			libc::fstatat(
-				self.fd.as_raw_fd(),
-				c_name.as_ptr(),
-				&raw mut st,
-				libc::AT_SYMLINK_NOFOLLOW,
-			)
-		};
-		if rc < 0 {
-			return Err(io::Error::last_os_error());
-		}
-		Ok(st)
-	}
-
 	/// Read inode identity of a direct child `name` without following symlinks (`fstatat`).
 	pub fn stat_nofollow(&self, name: &OsStr) -> io::Result<EntryId> {
 		#[cfg(unix)]
 		{
-			Ok(entry_id_from_stat(&self.fstatat_raw(name)?))
-		}
-		#[cfg(not(unix))]
-		{
-			let _ = name;
-			unsupported()
-		}
-	}
-
-	/// Read inode identity of a direct child symlink `name`, failing if it is not a symlink.
-	pub fn stat_nofollow_symlink(&self, name: &OsStr) -> io::Result<EntryId> {
-		#[cfg(unix)]
-		{
-			let st = self.fstatat_raw(name)?;
-			if (st.st_mode & libc::S_IFMT) != libc::S_IFLNK {
-				return Err(io::Error::other("expected symlink after creation"));
+			let c_name = os_cstr(name)?;
+			// SAFETY: `libc::stat` is plain old data.
+			let mut st: libc::stat = unsafe { std::mem::zeroed() };
+			// SAFETY: `self.fd` is an open directory fd, `c_name` is NUL-terminated, and `st` is writable.
+			let rc = unsafe {
+				libc::fstatat(
+					self.fd.as_raw_fd(),
+					c_name.as_ptr(),
+					&raw mut st,
+					libc::AT_SYMLINK_NOFOLLOW,
+				)
+			};
+			if rc < 0 {
+				return Err(io::Error::last_os_error());
 			}
 			Ok(entry_id_from_stat(&st))
 		}
@@ -286,25 +264,6 @@ impl OwnedDir {
 		#[cfg(not(unix))]
 		{
 			let _ = (src, name);
-			unsupported()
-		}
-	}
-
-	/// Create a symlink `name -> target` anchored in this directory.
-	pub fn symlink_at(&self, target: &Path, name: &OsStr) -> io::Result<()> {
-		#[cfg(unix)]
-		{
-			let c_target = os_cstr(target.as_os_str())?;
-			let c_name = os_cstr(name)?;
-			// SAFETY: `c_target` and `c_name` are NUL-terminated; `self.fd` is an open directory fd.
-			let rc = unsafe {
-				libc::symlinkat(c_target.as_ptr(), self.fd.as_raw_fd(), c_name.as_ptr())
-			};
-			if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
-		}
-		#[cfg(not(unix))]
-		{
-			let _ = (target, name);
 			unsupported()
 		}
 	}
