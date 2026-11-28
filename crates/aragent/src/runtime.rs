@@ -7465,7 +7465,7 @@ impl Selection {
 					"no local process backend active for '{name}'"
 				)));
 			};
-			let backend: Arc<dyn ProcessBackend> = Arc::clone(local);
+			let backend: Arc<ProcessManager> = Arc::clone(local);
 			return Ok((backend, raw.to_string()));
 		}
 		if let Some(broker) = self.broker.as_ref() {
@@ -7476,13 +7476,13 @@ impl Selection {
 					.map(|snapshots| snapshots.iter().any(|snapshot| snapshot.name == name))
 					.unwrap_or(false);
 				if owned {
-					let backend: Arc<dyn ProcessBackend> = Arc::clone(local);
+					let backend: Arc<ProcessManager> = Arc::clone(local);
 					return Ok((backend, name));
 				}
 			}
 			return Ok((Arc::clone(broker), name));
 		}
-		let backend: Arc<dyn ProcessBackend> =
+		let backend: Arc<ProcessManager> =
 			Arc::clone(self.local.as_ref().expect("selection has a backend"));
 		Ok((backend, name))
 	}
@@ -7559,7 +7559,7 @@ impl LazyProcessBackend {
 		}
 		match BrokerProcessBackend::connect(&self.project).await {
 			Ok(broker) => {
-				let backend: Arc<dyn ProcessBackend> = Arc::clone(&broker);
+				let backend: Arc<dyn ProcessBackend> = broker;
 				Ok(backend)
 			},
 			Err(error) => Err(error),
