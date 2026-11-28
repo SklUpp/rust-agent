@@ -25,6 +25,10 @@ pub struct ToolScheduler {
 	/// Host durability boundary: admission writes an intent before the effect
 	/// and an outcome after it. `None` means the host has no durable session.
 	durable: Option<Arc<dyn DurableBoundary>>,
+	/// True when the boundary can open durable child scopes. `task` is allowed
+	/// only then: a spawn without a child boundary would run child turns outside
+	/// the parent's persistence boundary.
+	durable_child_scopes: bool,
 	/// Trusted subprocess hooks for `PreToolUse`/`PostToolUse`.
 	hooks: Option<Arc<HookEngine>>,
 	/// Cap on non-exclusive tools executing at the same time in one batch.
@@ -38,6 +42,7 @@ impl ToolScheduler {
 			approver: None,
 			hidden: std::sync::Mutex::new(Vec::new()),
 			durable: None,
+			durable_child_scopes: false,
 			hooks: None,
 			max_concurrent: DEFAULT_MAX_CONCURRENT_TOOLS,
 		}
@@ -49,6 +54,7 @@ impl ToolScheduler {
 			approver: Some(approver),
 			hidden: std::sync::Mutex::new(Vec::new()),
 			durable: None,
+			durable_child_scopes: false,
 			hooks: None,
 			max_concurrent: DEFAULT_MAX_CONCURRENT_TOOLS,
 		}
@@ -76,6 +82,9 @@ impl ToolScheduler {
 	/// Install or clear the host durability boundary. The loop attaches this
 	/// when the session owner supplies a store.
 	pub fn set_durable(&mut self, durable: Option<Arc<dyn DurableBoundary>>) {
+		self.durable_child_scopes = durable
+			.as_ref()
+			.is_some_and(|boundary| boundary.child_durability_factory().is_some());
 		self.durable = durable;
 	}
 
@@ -278,14 +287,15 @@ impl ToolScheduler {
 			};
 		}
 
-		// Worker extension is S4: child agent turns are not yet covered by the
-		// durable boundary, so the spawn tool is explicitly gated rather than
-		// running unpersisted effects.
-		if self.durable.is_some() && call.name == "task" {
+		// Worker extension: child agent turns are durable only when the boundary
+		// can open a child scope. Allow `task` then; otherwise keep the spawn
+		// tool gated rather than running unpersisted child effects.
+		if self.durable.is_some() && !self.durable_child_scopes && call.name == "task" {
 			return ToolResult {
 				tool_call_id: call.id.clone(),
-				content: "The task tool is unavailable while durable session persistence is \
-					active: child agent turns are not yet part of the persistence boundary."
+				content: "The task tool is unavailable while this durable boundary cannot \
+					open persistent child scopes: child agent turns would run outside the \
+					persistence boundary."
 					.to_string(),
 				is_error: true,
 				terminate: false,

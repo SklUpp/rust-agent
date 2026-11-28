@@ -15,9 +15,10 @@ use std::{
 
 use async_trait::async_trait;
 use pi_agent::{
-	AgentConfig, AgentError, AgentLoop, AgentState, ChildDurabilityFactory, ChunkStream,
-	ContentPart, DurableBoundary, DurableError, Message, ModelProvider, ProviderError, Role,
-	SteeringEvent, StopReason, Tool, ToolCall, ToolChoice, ToolRegistry, ToolResult,
+	AgentConfig, AgentError, AgentLoop, AgentState, ChildDurabilityFactory, ChildStatus,
+	ChunkStream, ContentPart, DelegationLimits, DurableBoundary, DurableError, Message,
+	ModelProvider, ProviderError, Role, SteeringEvent, StopReason, Supervisor, TaskTool, Tool,
+	ToolCall, ToolChoice, ToolRegistry, ToolResult,
 };
 use serde_json::{Value, json};
 
@@ -299,6 +300,355 @@ async fn run_loop(
 	let mut state = AgentState { messages: Vec::new(), total_turns: 0 };
 	let result = agent.run_dialog("go", &mut state, None).await;
 	(result, provider)
+}
+
+/// Root and child share this provider. The child request is identified by its
+/// task text; the root's post-tool request carries the tool result.
+struct TaskFlowProvider {
+	child_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+impl TaskFlowProvider {
+	fn new(child_gate: Option<tokio::sync::oneshot::Receiver<()>>) -> Self {
+		Self { child_gate: Mutex::new(child_gate) }
+	}
+}
+
+#[async_trait]
+impl ModelProvider for TaskFlowProvider {
+	async fn complete(
+		&self,
+		messages: &[Message],
+		_tools: &[serde_json::Value],
+		_tool_choice: &ToolChoice,
+	) -> Result<Message, ProviderError> {
+		let child_request = messages
+			.iter()
+			.rev()
+			.find(|message| message.role == Role::User)
+			.is_some_and(|message| message.content.contains("probe child work"));
+		if child_request {
+			let gate = self.child_gate.lock().unwrap().take();
+			if let Some(gate) = gate {
+				let _ = gate.await;
+			}
+			return Ok(Message::assistant("child done"));
+		}
+		if messages
+			.iter()
+			.any(|message| message.role == Role::Tool || !message.tool_calls.is_empty())
+		{
+			return Ok(Message::assistant("root done"));
+		}
+		Ok(Message::assistant_with_tools("", vec![ToolCall {
+			id:          "call-task".to_string(),
+			name:        "task".to_string(),
+			arguments:   json!({ "task": "probe child work", "name": "probe" }),
+		}]))
+	}
+
+	async fn stream(
+		&self,
+		_messages: &[Message],
+		_tools: &[serde_json::Value],
+		_tool_choice: &ToolChoice,
+	) -> Result<ChunkStream, ProviderError> {
+		Err(ProviderError::Protocol("task flow provider has no stream".to_string()))
+	}
+}
+
+/// A durable boundary that cannot open child scopes. `task` must stay denied.
+#[derive(Debug)]
+struct NoChildScopes(Arc<DurableSession>);
+
+#[async_trait]
+impl DurableBoundary for NoChildScopes {
+	async fn persist_messages(&self, messages: &[Message]) -> Result<(), DurableError> {
+		self.0.persist_messages(messages).await
+	}
+
+	async fn begin_execution(&self, call: &ToolCall) -> Result<String, DurableError> {
+		self.0.begin_execution(call).await
+	}
+
+	async fn compacted(
+		&self,
+		messages: &[Message],
+		report: &pi_agent::CompactionReport,
+	) -> Result<(), DurableError> {
+		self.0.compacted(messages, report).await
+	}
+
+	async fn resync_messages(&self, messages: &[Message]) -> Result<(), DurableError> {
+		self.0.resync_messages(messages).await
+	}
+
+	async fn finish_execution(
+		&self,
+		execution_id: &str,
+		call: &ToolCall,
+		result: &ToolResult,
+	) -> Result<(), DurableError> {
+		self.0.finish_execution(execution_id, call, result).await
+	}
+
+	async fn finish_turn(
+		&self,
+		stop_reason: &str,
+		error_message: Option<&str>,
+	) -> Result<(), DurableError> {
+		self.0.finish_turn(stop_reason, error_message).await
+	}
+}
+
+fn task_root_loop(
+	session: Arc<DurableSession>,
+	provider: Arc<TaskFlowProvider>,
+	supervisor: &Arc<Supervisor>,
+) -> AgentLoop {
+	let mut registry = ToolRegistry::new();
+	registry.register(Arc::new(TaskTool::with_semaphore(
+		Arc::clone(supervisor),
+		0,
+		Arc::new(tokio::sync::Semaphore::new(2)),
+	)));
+	let boundary: Arc<dyn DurableBoundary> = session;
+	AgentLoop::new(config(&std::env::temp_dir()), provider, registry)
+		.with_durable(Some(boundary))
+}
+
+async fn wait_supervisor_unshared(supervisor: &Arc<Supervisor>) {
+	for _ in 0..500 {
+		if Arc::strong_count(supervisor) == 1 {
+			return;
+		}
+		tokio::time::sleep(Duration::from_millis(10)).await;
+	}
+	panic!("background child kept the supervisor alive");
+}
+
+async fn wait_child_settled(supervisor: &Arc<Supervisor>, id: &str) {
+	for _ in 0..500 {
+		if supervisor.children().into_iter().any(|record| {
+			record.id == id
+				&& matches!(
+					record.status,
+					ChildStatus::Completed | ChildStatus::Failed | ChildStatus::Aborted
+				)
+		}) {
+			return;
+		}
+		tokio::time::sleep(Duration::from_millis(10)).await;
+	}
+	panic!("child {id} did not settle");
+}
+
+#[tokio::test]
+async fn durable_session_task_spawns_a_persisted_child() {
+	let dir = temp_dir("task-child");
+	let db = dir.join("session.db");
+	let sid = "s-task-child";
+	let (session, _) = DurableSession::open(db, sid, header(sid, &dir)).expect("open");
+	let session = Arc::new(session);
+	let provider = Arc::new(TaskFlowProvider::new(None));
+	let supervisor = Supervisor::new(
+		ToolRegistry::new(),
+		provider.clone(),
+		None,
+		DelegationLimits { max_depth: 2, max_concurrency: 4 },
+	);
+	supervisor.set_child_durability_factory(Some(session.durable_child_factory()));
+
+	let agent = task_root_loop(Arc::clone(&session), provider, &supervisor);
+	let mut state = AgentState { messages: Vec::new(), total_turns: 0 };
+	agent
+		.run_dialog("go", &mut state, None)
+		.await
+		.expect("durable task dialog");
+
+	let tool_result = state
+		.messages
+		.iter()
+		.find(|message| {
+			message.role == Role::Tool && message.tool_call_id.as_deref() == Some("call-task")
+		})
+		.expect("task tool result");
+	assert!(
+		!tool_result.is_error,
+		"task must run when child scopes are durable: {}",
+		tool_result.content
+	);
+	assert!(tool_result.content.contains("child done"), "{}", tool_result.content);
+
+	let record = supervisor
+		.children()
+		.into_iter()
+		.find(|record| record.name == "probe")
+		.expect("child record");
+	assert_eq!(record.status, ChildStatus::Completed);
+	let child_messages = session
+		.durable_child_factory()
+		.load_child_messages(&record.result_key)
+		.expect("load child history")
+		.expect("child session exists");
+	assert!(
+		child_messages.iter().any(|message| message.content.contains("child done")),
+		"child conversation must be durably persisted"
+	);
+	assert!(
+		state
+			.messages
+			.iter()
+			.any(|message| message.role == Role::Assistant && message.content.contains("root done"))
+	);
+
+	drop(agent);
+	drop(supervisor);
+	drop(session);
+	std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn durable_session_task_delivery_recovers_once_after_crash() {
+	let dir = temp_dir("task-delivery");
+	let db = dir.join("session.db");
+	let sid = "s-task-delivery";
+	let (session, _) = DurableSession::open(db.clone(), sid, header(sid, &dir)).expect("open");
+	let session = Arc::new(session);
+	let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
+	let provider = Arc::new(TaskFlowProvider::new(Some(gate_rx)));
+	let supervisor = Supervisor::new(
+		ToolRegistry::new(),
+		provider.clone(),
+		None,
+		DelegationLimits { max_depth: 2, max_concurrency: 4 },
+	);
+	supervisor.set_child_durability_factory(Some(session.durable_child_factory()));
+
+	let mut registry = ToolRegistry::new();
+	registry.register(Arc::new(TaskTool::with_semaphore(
+		Arc::clone(&supervisor),
+		0,
+		Arc::new(tokio::sync::Semaphore::new(2)),
+	)));
+	let boundary: Arc<dyn DurableBoundary> = Arc::clone(&session);
+	let agent = AgentLoop::new(config(&dir), provider, registry)
+		.with_background_results(supervisor.owner_results_sink(None))
+		.with_durable(Some(boundary));
+	let mut state = AgentState { messages: Vec::new(), total_turns: 0 };
+	agent
+		.run_dialog("go", &mut state, None)
+		.await
+		.expect("durable background task dialog");
+	assert!(
+		state.messages.iter().all(|message| !message.content.contains("child done")),
+		"the child must not complete before the simulated crash"
+	);
+	drop(agent);
+
+	// Let the detached child finish, then drop the root session without ever
+	// accepting the delivery: this is a process crash between completion and the
+	// parent turn boundary.
+	gate_tx.send(()).expect("release child");
+	let record = supervisor
+		.children()
+		.into_iter()
+		.find(|record| record.name == "probe")
+		.expect("child record");
+	wait_child_settled(&supervisor, &record.id).await;
+	// The detached child must return its own supervisor handle before the root
+	// writer lease can be released and the session reopened.
+	wait_supervisor_unshared(&supervisor).await;
+	let result_key = record.result_key;
+	drop(supervisor);
+	drop(session);
+
+	let (reopened, loaded) =
+		DurableSession::open(db, sid, header(sid, &dir)).expect("reopen after crash");
+	let loaded = loaded.expect("loaded root session");
+	assert!(
+		loaded.branch_messages.iter().all(|entry| !entry.message.content.text().contains("child done")),
+		"no delivery may be injected before the recovery turn"
+	);
+	let recovered = reopened
+		.accept_pending_worker_deliveries()
+		.await
+		.expect("accept pending worker delivery");
+	assert_eq!(recovered.len(), 1, "exactly one delivery row");
+	assert_eq!(recovered[0].delivery_id, result_key);
+	assert!(recovered[0].text.contains("child done"));
+	assert!(
+		reopened
+			.accept_pending_worker_deliveries()
+			.await
+			.expect("repeat accept")
+			.is_empty(),
+		"recovery must deliver the completion only once"
+	);
+	let loaded = reopened.load().expect("load after recovery");
+	assert_eq!(
+		loaded
+			.branch_messages
+			.iter()
+			.filter(|entry| entry.message.content.text().contains("child done"))
+			.count(),
+		1,
+		"exactly one persisted completion message"
+	);
+
+	drop(reopened);
+	std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn durable_session_task_stays_denied_without_child_scopes() {
+	let dir = temp_dir("task-denied");
+	let db = dir.join("session.db");
+	let sid = "s-task-denied";
+	let (session, _) = DurableSession::open(db, sid, header(sid, &dir)).expect("open");
+	let session = Arc::new(session);
+	let provider = Arc::new(TaskFlowProvider::new(None));
+	let supervisor = Supervisor::new(
+		ToolRegistry::new(),
+		provider.clone(),
+		None,
+		DelegationLimits { max_depth: 2, max_concurrency: 4 },
+	);
+	supervisor.set_child_durability_factory(Some(session.durable_child_factory()));
+
+	let mut registry = ToolRegistry::new();
+	registry.register(Arc::new(TaskTool::with_semaphore(
+		Arc::clone(&supervisor),
+		0,
+		Arc::new(tokio::sync::Semaphore::new(2)),
+	)));
+	let boundary: Arc<dyn DurableBoundary> = Arc::new(NoChildScopes(Arc::clone(&session)));
+	let agent = AgentLoop::new(config(&dir), provider, registry).with_durable(Some(boundary));
+	let mut state = AgentState { messages: Vec::new(), total_turns: 0 };
+	agent
+		.run_dialog("go", &mut state, None)
+		.await
+		.expect("denied task dialog");
+
+	let tool_result = state
+		.messages
+		.iter()
+		.find(|message| {
+			message.role == Role::Tool && message.tool_call_id.as_deref() == Some("call-task")
+		})
+		.expect("task tool result");
+	assert!(tool_result.is_error, "{}", tool_result.content);
+	assert!(
+		tool_result.content.contains("cannot open persistent child scopes"),
+		"{}",
+		tool_result.content
+	);
+	assert!(supervisor.children().is_empty(), "no child may be reserved or spawned");
+
+	drop(agent);
+	drop(supervisor);
+	drop(session);
+	std::fs::remove_dir_all(dir).ok();
 }
 
 #[tokio::test]
