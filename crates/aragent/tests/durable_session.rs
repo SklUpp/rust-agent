@@ -17,8 +17,8 @@ use async_trait::async_trait;
 use pi_agent::{
 	AgentConfig, AgentError, AgentLoop, AgentState, ChildDurabilityFactory, ChildStatus,
 	ChunkStream, ContentPart, DelegationLimits, DurableBoundary, DurableError, Message,
-	ModelProvider, ProviderError, Role, SteeringEvent, StopReason, Supervisor, TaskTool, Tool,
-	ToolCall, ToolChoice, ToolRegistry, ToolResult,
+	ModelProvider, ProviderError, Role, SteeringEvent, StopReason, StreamChunk, Supervisor,
+	TaskTool, Tool, ToolCall, ToolCallDelta, ToolChoice, ToolRegistry, ToolResult,
 };
 use serde_json::{Value, json};
 
@@ -349,11 +349,54 @@ impl ModelProvider for TaskFlowProvider {
 
 	async fn stream(
 		&self,
-		_messages: &[Message],
-		_tools: &[serde_json::Value],
-		_tool_choice: &ToolChoice,
+		messages: &[Message],
+		tools: &[serde_json::Value],
+		tool_choice: &ToolChoice,
 	) -> Result<ChunkStream, ProviderError> {
-		Err(ProviderError::Protocol("task flow provider has no stream".to_string()))
+		let reply = self.complete(messages, tools, tool_choice).await?;
+		let deltas = reply
+			.tool_calls
+			.into_iter()
+			.enumerate()
+			.map(|(index, call)| ToolCallDelta {
+				index,
+				id: Some(call.id),
+				name: Some(call.name),
+				arguments_delta: Some(call.arguments.to_string()),
+				content_index: None,
+			})
+			.collect::<Vec<_>>();
+		let items: Vec<Result<StreamChunk, ProviderError>> = vec![
+			Ok(StreamChunk {
+				content: (!reply.content.is_empty()).then_some(reply.content),
+				reasoning: None,
+				refusal: None,
+				tool_call_deltas: deltas,
+				usage: None,
+				is_done: false,
+				content_index: None,
+				signature: None,
+				redacted: None,
+				stop_reason: None,
+				error_message: None,
+				disabled_features: None,
+			}),
+			Ok(StreamChunk {
+				content: None,
+				reasoning: None,
+				refusal: None,
+				tool_call_deltas: Vec::new(),
+				usage: None,
+				is_done: true,
+				content_index: None,
+				signature: None,
+				redacted: None,
+				stop_reason: None,
+				error_message: None,
+				disabled_features: None,
+			}),
+		];
+		Ok(Box::pin(futures::stream::iter(items)))
 	}
 }
 
@@ -693,11 +736,17 @@ async fn durable_session_nested_task_fails_closed() {
 #[tokio::test]
 async fn durable_session_task_fails_closed_on_supervisor_factory_mismatch() {
 	let dir = temp_dir("task-factory-mismatch");
-	let db_a = dir.join("session-a.db");
+	let db_a1 = dir.join("session-a1.db");
+	let db_a2 = dir.join("session-a2.db");
+	let db_a3 = dir.join("session-a3.db");
 	let db_b = dir.join("session-b.db");
-	let (session_a, _) = DurableSession::open(db_a, "s-a", header("s-a", &dir)).expect("open a");
+	let (session_a1, _) = DurableSession::open(db_a1, "s-a1", header("s-a1", &dir)).expect("open a1");
+	let (session_a2, _) = DurableSession::open(db_a2, "s-a2", header("s-a2", &dir)).expect("open a2");
+	let (session_a3, _) = DurableSession::open(db_a3, "s-a", header("s-a", &dir)).expect("open a3");
 	let (session_b, _) = DurableSession::open(db_b, "s-b", header("s-b", &dir)).expect("open b");
-	let session_a = Arc::new(session_a);
+	let session_a1 = Arc::new(session_a1);
+	let session_a2 = Arc::new(session_a2);
+	let session_a3 = Arc::new(session_a3);
 	let session_b = Arc::new(session_b);
 
 	// Case 1: durable boundary has child scopes, supervisor has no factory.
@@ -708,7 +757,7 @@ async fn durable_session_task_fails_closed_on_supervisor_factory_mismatch() {
 		None,
 		DelegationLimits { max_depth: 2, max_concurrency: 4 },
 	);
-	let agent = task_root_loop(Arc::clone(&session_a), provider.clone(), &supervisor_none);
+	let agent = task_root_loop(Arc::clone(&session_a1), provider.clone(), &supervisor_none);
 	let mut state = AgentState { messages: Vec::new(), total_turns: 0 };
 	agent.run_dialog("go", &mut state, None).await.expect("dialog missing factory");
 	let tool_result = state
@@ -733,7 +782,7 @@ async fn durable_session_task_fails_closed_on_supervisor_factory_mismatch() {
 		DelegationLimits { max_depth: 2, max_concurrency: 4 },
 	);
 	supervisor_other.set_child_durability_factory(Some(session_b.durable_child_factory()));
-	let agent = task_root_loop(Arc::clone(&session_a), provider.clone(), &supervisor_other);
+	let agent = task_root_loop(Arc::clone(&session_a2), provider.clone(), &supervisor_other);
 	let mut state = AgentState { messages: Vec::new(), total_turns: 0 };
 	agent.run_dialog("go", &mut state, None).await.expect("dialog mismatched factory");
 	let tool_result = state
@@ -748,7 +797,7 @@ async fn durable_session_task_fails_closed_on_supervisor_factory_mismatch() {
 		tool_result.content
 	);
 	assert!(
-		tool_result.content.contains("expected `s-a:"),
+		tool_result.content.contains("expected `s-a2:"),
 		"{}",
 		tool_result.content
 	);
@@ -769,7 +818,7 @@ async fn durable_session_task_fails_closed_on_supervisor_factory_mismatch() {
 		DelegationLimits { max_depth: 2, max_concurrency: 4 },
 	);
 	supervisor_same_id.set_child_durability_factory(Some(session_same_id.durable_child_factory()));
-	let agent = task_root_loop(Arc::clone(&session_a), provider, &supervisor_same_id);
+	let agent = task_root_loop(Arc::clone(&session_a3), provider, &supervisor_same_id);
 	let mut state = AgentState { messages: Vec::new(), total_turns: 0 };
 	agent.run_dialog("go", &mut state, None).await.expect("dialog same id different db");
 	let tool_result = state
@@ -779,12 +828,15 @@ async fn durable_session_task_fails_closed_on_supervisor_factory_mismatch() {
 		.expect("task tool result");
 	assert!(tool_result.is_error, "{}", tool_result.content);
 	assert!(tool_result.content.contains("targets scope `s-a:"), "{}", tool_result.content);
+	assert!(tool_result.content.contains("expected `s-a:"), "{}", tool_result.content);
 	assert!(supervisor_same_id.children().is_empty());
 
 	drop(agent);
 	drop(supervisor_none);
 	drop(supervisor_same_id);
-	drop(session_a);
+	drop(session_a1);
+	drop(session_a2);
+	drop(session_a3);
 	drop(session_b);
 	drop(session_same_id);
 	std::fs::remove_dir_all(dir).ok();
