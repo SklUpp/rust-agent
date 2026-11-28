@@ -1117,6 +1117,19 @@ fn describe_directory(
 // ZIP
 // ---------------------------------------------------------------------------
 
+fn le_u64(bytes: &[u8], offset: usize) -> u64 {
+	u64::from_le_bytes([
+		bytes[offset],
+		bytes[offset + 1],
+		bytes[offset + 2],
+		bytes[offset + 3],
+		bytes[offset + 4],
+		bytes[offset + 5],
+		bytes[offset + 6],
+		bytes[offset + 7],
+	])
+}
+
 /// Rejects a classic ZIP end record whose central directory is huge or lies
 /// outside the file before `zip` can allocate the index. ZIP64 sentinels are
 /// checked again after the crate resolves the central directory start.
@@ -1162,6 +1175,37 @@ fn zip_precheck(file: &mut File, length: u64) -> Result<(), HelperError> {
 		tail[position + 19],
 	]);
 	if entries == u16::MAX || directory_size == u32::MAX || directory_offset == u32::MAX {
+		// ZIP64 stores the real counts and directory bounds in a record found
+		// through the 20-byte locator immediately before the classic end record.
+		if position >= 20 {
+			let locator = &tail[position - 20..position];
+			if locator[..4] == *b"PK\x06\x07" {
+				let eocd64_offset = le_u64(locator, 8);
+				if file.seek(SeekFrom::Start(eocd64_offset)).is_ok() {
+					let mut record = [0_u8; 56];
+					if file.read_exact(&mut record).is_ok()
+						&& record[..4] == *b"PK\x06\x06"
+					{
+						let total_entries = le_u64(&record, 32);
+						let cd_size = le_u64(&record, 40);
+						let cd_offset = le_u64(&record, 48);
+						if total_entries > MAX_ENTRIES as u64 {
+							return Err(too_many_entries());
+						}
+						if cd_size > MAX_INDEX_BYTES {
+							return Err(HelperError::Message(format!(
+								"Archive central directory is too large ({cd_size} > {MAX_INDEX_BYTES} limit)"
+							)));
+						}
+						if cd_offset.saturating_add(cd_size) > length {
+							return Err(HelperError::Message(
+								"Invalid ZIP archive: central directory is out of range".to_owned(),
+							));
+						}
+					}
+				}
+			}
+		}
 		return Ok(());
 	}
 	if u64::from(directory_size) > MAX_INDEX_BYTES {
@@ -1588,6 +1632,9 @@ fn resolve_hardlinks(
 // ---------------------------------------------------------------------------
 
 fn sevenz_precheck(path: &Path) -> Result<(), HelperError> {
+	// ponytail: sevenz-rust 0.6 allocates num_files and encoded-header
+	// `unpack_size` inside `SevenZReader::open`; replace the crate if untrusted
+	// remote `.7z` archives are added.
 	const MAGIC: [u8; 6] = [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C];
 	let mut file = File::open(path).map_err(|error| open_error(path, error))?;
 	let length = file
@@ -1604,16 +1651,14 @@ fn sevenz_precheck(path: &Path) -> Result<(), HelperError> {
 	if header[..6] != MAGIC {
 		return Ok(());
 	}
-	let next_offset = u64::from_le_bytes(
-		header[12..20]
-			.try_into()
-			.expect("7z start header offset field"),
-	);
-	let next_size = u64::from_le_bytes(
-		header[20..28]
-			.try_into()
-			.expect("7z start header size field"),
-	);
+	let next_offset = u64::from_le_bytes([
+		header[12], header[13], header[14], header[15], header[16], header[17], header[18],
+		header[19],
+	]);
+	let next_size = u64::from_le_bytes([
+		header[20], header[21], header[22], header[23], header[24], header[25], header[26],
+		header[27],
+	]);
 	if next_size > MAX_INDEX_BYTES {
 		return Err(HelperError::Message(format!(
 			"Invalid 7z archive: next header size {next_size} > {MAX_INDEX_BYTES} limit"
@@ -1835,7 +1880,17 @@ fn xz_header_error() -> HelperError {
 }
 
 fn decompress_xz(path: &Path, token: &CancellationToken) -> Result<Vec<u8>, HelperError> {
+	// ponytail: lzma-rs 0.3 buffers one block in tmpbuf and ignores LZMA2
+	// dictionary limits across blocks; switch to streaming/liblzma if untrusted
+	// remote `.xz` streams are added.
 	let mut file = File::open(path).map_err(|error| open_error(path, error))?;
+	let length = file
+		.metadata()
+		.map_err(|error| open_error(path, error))?
+		.len();
+	if length > MAX_MEMORY_BYTES as u64 {
+		return Err(memory_limit_error(None, MAX_MEMORY_BYTES));
+	}
 	xz_check_header(&mut file)?;
 	file.seek(SeekFrom::Start(0))
 		.map_err(|error| HelperError::Message(format!("Archive could not be read: {error}")))?;
@@ -2558,6 +2613,27 @@ mod tests {
 		let path = dir.write("truncated.zip", &bytes);
 		let mut file = std::fs::File::open(&path).expect("open truncated zip");
 		assert!(zip_precheck(&mut file, 30).is_ok());
+	}
+
+	#[test]
+	fn zip64_precheck_rejects_oversized_central_directory() {
+		let dir = TempDir::new();
+		let mut bytes = vec![0_u8; 98];
+		bytes[..4].copy_from_slice(b"PK\x06\x06");
+		bytes[32..40].copy_from_slice(&1_u64.to_le_bytes());
+		bytes[40..48].copy_from_slice(&(MAX_INDEX_BYTES + 1).to_le_bytes());
+		bytes[56..60].copy_from_slice(b"PK\x06\x07");
+		bytes[64..72].copy_from_slice(&0_u64.to_le_bytes());
+		bytes[76..80].copy_from_slice(b"PK\x05\x06");
+		bytes[86..88].copy_from_slice(&u16::MAX.to_le_bytes());
+		bytes[88..92].copy_from_slice(&u32::MAX.to_le_bytes());
+		bytes[92..96].copy_from_slice(&u32::MAX.to_le_bytes());
+		let path = dir.write("zip64.zip", &bytes);
+		let mut file = std::fs::File::open(&path).expect("open zip64 fixture");
+		expect_error(
+			zip_precheck(&mut file, bytes.len() as u64),
+			"central directory is too large",
+		);
 	}
 
 	#[test]
