@@ -733,7 +733,7 @@ async fn durable_session_task_fails_closed_on_supervisor_factory_mismatch() {
 		DelegationLimits { max_depth: 2, max_concurrency: 4 },
 	);
 	supervisor_other.set_child_durability_factory(Some(session_b.durable_child_factory()));
-	let agent = task_root_loop(Arc::clone(&session_a), provider, &supervisor_other);
+	let agent = task_root_loop(Arc::clone(&session_a), provider.clone(), &supervisor_other);
 	let mut state = AgentState { messages: Vec::new(), total_turns: 0 };
 	agent.run_dialog("go", &mut state, None).await.expect("dialog mismatched factory");
 	let tool_result = state

@@ -568,22 +568,10 @@ impl GitRepo {
 			format!("ref: {full}")
 		};
 		fs::write(admin.join("HEAD"), format!("{head}\n"))?;
-		if !target_created {
-			let tree = commit_tree(&repo, &id)?;
-			let target = repo
-				.index_from_tree(&tree)
-				.map_err(|e| Error::backend("git worktree add", e))?;
-			for entry in target.entries() {
-				let rel = entry.path(&target).to_str_lossy();
-				let candidate = Path::new(rel.as_ref());
-				if fs::symlink_metadata(path.join(candidate)).is_err() {
-					claim.owned_paths.push(candidate.to_path_buf());
-				}
-			}
-		}
 		let linked = Self::require(path)?;
 		let linked_repo = linked.gix()?;
-		checkout_tree(&linked, &linked_repo, id, true)?;
+		let tracked = (!target_created).then_some(&mut claim.owned_paths);
+		checkout_tree_tracked(&linked, &linked_repo, id, true, tracked)?;
 		claim.armed = false;
 		Ok(())
 	}
@@ -1176,6 +1164,16 @@ fn checkout_tree(
 	commit: gix::hash::ObjectId,
 	overwrite: bool,
 ) -> Result<()> {
+	checkout_tree_tracked(owner, repo, commit, overwrite, None)
+}
+
+fn checkout_tree_tracked(
+	owner: &GitRepo,
+	repo: &gix::Repository,
+	commit: gix::hash::ObjectId,
+	overwrite: bool,
+	created: Option<&mut Vec<PathBuf>>,
+) -> Result<()> {
 	let tree = commit_tree(repo, &commit)?;
 	let mut target = repo
 		.index_from_tree(&tree)
@@ -1220,7 +1218,7 @@ fn checkout_tree(
 	opts.overwrite_existing = true;
 	let progress = gix::progress::Discard;
 	let interrupt = std::sync::atomic::AtomicBool::new(false);
-	gix::worktree::state::checkout(
+	let res = gix::worktree::state::checkout(
 		&mut target,
 		owner.root(),
 		repo
@@ -1233,10 +1231,18 @@ fn checkout_tree(
 		&interrupt,
 		opts,
 	)
-	.map_err(|e| Error::backend("git checkout", e))?;
-	target
-		.write(INDEX_WRITE)
-		.map_err(|e| Error::backend("git checkout", e))
+	.map_err(|e| Error::backend("git checkout", e))
+	.and_then(|_| target.write(INDEX_WRITE).map_err(|e| Error::backend("git checkout", e)));
+	if res.is_err()
+		&& let Some(out) = created
+	{
+		for rel in &target_paths {
+			if fs::symlink_metadata(owner.root().join(rel)).is_ok() {
+				out.push(PathBuf::from(rel));
+			}
+		}
+	}
+	res
 }
 
 fn checkout_conflicts(
