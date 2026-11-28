@@ -1632,9 +1632,8 @@ fn resolve_hardlinks(
 // ---------------------------------------------------------------------------
 
 fn sevenz_precheck(path: &Path) -> Result<(), HelperError> {
-	// ponytail: sevenz-rust 0.6 allocates num_files and encoded-header
-	// `unpack_size` inside `SevenZReader::open`; replace the crate if untrusted
-	// remote `.7z` archives are added.
+	// Keep precheck as a fast guard before `sevenz_rust2::ArchiveReader`
+	// seeks and allocates header buffers up to `memory_limit_kb`.
 	const MAGIC: [u8; 6] = [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C];
 	let mut file = File::open(path).map_err(|error| open_error(path, error))?;
 	let length = file
@@ -1684,8 +1683,14 @@ fn read_sevenz_archive(
 	token: &CancellationToken,
 ) -> Result<ArchiveReply, HelperError> {
 	sevenz_precheck(path)?;
-	let mut reader = sevenz_rust::SevenZReader::open(path, sevenz_rust::Password::empty())
-		.map_err(|error| HelperError::Message(format!("Not a valid 7z archive: {error}")))?;
+	let file = File::open(path).map_err(|error| open_error(path, error))?;
+	let memory_limit_kb = usize::try_from(MAX_MEMORY_BYTES / 1024).unwrap_or(usize::MAX);
+	let mut reader = sevenz_rust2::ArchiveReader::new_with_memory_limit(
+		file,
+		sevenz_rust2::Password::empty(),
+		memory_limit_kb,
+	)
+	.map_err(|error| HelperError::Message(format!("Not a valid 7z archive: {error}")))?;
 	if reader.archive().files.len() > MAX_ENTRIES {
 		return Err(too_many_entries());
 	}
@@ -1733,7 +1738,7 @@ fn read_sevenz_archive(
 }
 
 fn read_sevenz_source(
-	reader: &mut sevenz_rust::SevenZReader<File>,
+	reader: &mut sevenz_rust2::ArchiveReader<File>,
 	name: &str,
 	label: &str,
 	size: u64,
@@ -1746,10 +1751,10 @@ fn read_sevenz_source(
 		}
 		let bytes = read_member_limited(input, label, MAX_MEMBER_BYTES as usize, token).map_err(
 			|error| {
-				sevenz_rust::Error::other(match error {
+				sevenz_rust2::Error::Other(std::borrow::Cow::Owned(match error {
 					HelperError::Cancelled => "cancelled".to_string(),
 					HelperError::Message(message) => message,
-				})
+				}))
 			},
 		)?;
 		data = Some(bytes);

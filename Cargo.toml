@@ -280,7 +280,7 @@ roxmltree = "0.21"
 ruzstd = "0.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
-sevenz-rust = { version = "0.6", default-features = false, features = ["aes256"] }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["aes256", "deflate", "ppmd"] }
 similar = "3.1.0"
 smallvec = { version = "1.15.1", features = ["serde", "write", "union", "const_new"] }
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "yaml-load"] }

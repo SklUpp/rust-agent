@@ -14,6 +14,11 @@ ignore = [
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained transitive macro-only dependency; no runtime surface" },
     # Bundled SQLite < 3.54.0 -wal page-size bug requires major rusqlite 0.33 -> 0.41 upgrade.
     { id = "RUSTSEC-2026-0459", reason = "aragent opens only local 0700/0600 SQLite DBs; major rusqlite 0.41 upgrade tracked separately" },
+    # Transitive unmaintained crates with no safe upstream replacement in Cargo.lock.
+    { id = "RUSTSEC-2026-0444", reason = "astral-tl is pulled transitively by html-to-markdown-rs 3.19; no safe upgrade yet" },
+    { id = "RUSTSEC-2025-0141", reason = "bincode 1.3.3 is pulled transitively by syntect 5.3 for precompiled syntax dumps" },
+    { id = "RUSTSEC-2024-0320", reason = "yaml-rust 0.4.5 is pulled transitively by syntect 5.3 for sublime-syntax parsing" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser 0.25.1 is pulled transitively by pdf-inspector 1.27; no safe upgrade yet" },
 ]
 
 [licenses]

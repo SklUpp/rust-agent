@@ -233,20 +233,18 @@ fn drain_stream(
 	truncated: &mut bool,
 	cap: usize,
 ) -> std::io::Result<bool> {
-	use std::io::Read as _;
-
 	let Some(stream) = stream else {
 		return Ok(true);
 	};
 	let mut buf = [0u8; 8192];
 	// Bound reads per poll so a hook flooding a pipe cannot keep the caller
 	// inside this function past its deadline checks.
-	let mut budget = 256 * 1024;
+	let mut budget: usize = 256 * 1024;
 	loop {
 		if budget == 0 {
 			return Ok(false);
 		}
-		match stream.read(&mut buf) {
+		match std::io::Read::read(stream, &mut buf) {
 			Ok(0) => return Ok(true),
 			Ok(n) => {
 				budget = budget.saturating_sub(n);
