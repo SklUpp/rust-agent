@@ -325,14 +325,6 @@ mod platform {
 		Some(Arc::new(unsafe { OwnedFd::from_raw_fd(fd as RawFd) }))
 	}
 
-	/// Send `signal` to the process group `pgid`.
-	/// Returns true when the signal is delivered successfully.
-	pub fn kill_process_group(pgid: i32, signal: i32) -> bool {
-		// SAFETY: `kill` takes integer identifiers by value and does not access
-		// caller-owned memory. A negative PID is the POSIX process-group form.
-		unsafe { libc::kill(-pgid, signal) == 0 }
-	}
-
 	/// Find processes whose `/proc/{pid}/exe` symlink resolves to exactly
 	/// `target`.
 	pub fn find_by_path(target: &str) -> Vec<Process> {
@@ -526,14 +518,6 @@ mod platform {
 				None
 			}
 		}
-	}
-
-	/// Send `signal` to the process group `pgid`.
-	/// Returns true when the signal is delivered successfully.
-	pub fn kill_process_group(pgid: i32, signal: i32) -> bool {
-		// SAFETY: `kill` takes integer identifiers by value and does not access
-		// caller-owned memory. A negative PID is the POSIX process-group form.
-		unsafe { libc::kill(-pgid, signal) == 0 }
 	}
 
 	const KERN_PROCARGS2: libc::c_int = 49;
@@ -1269,12 +1253,6 @@ mod platform {
 		tree
 	}
 
-	/// Process groups are not exposed on Windows.
-	/// Always returns `false`.
-	pub const fn kill_process_group(_pgid: i32, _signal: i32) -> bool {
-		false
-	}
-
 	/// Find processes whose `QueryFullProcessImageNameW` result equals `target`.
 	pub fn find_by_path(target: &str) -> Vec<Process> {
 		use std::{ffi::OsString, os::windows::ffi::OsStringExt};
@@ -1652,40 +1630,30 @@ async fn wait_for_exit(
 	Ok(false)
 }
 
+pub use pi_sys::process::{KILL_SIGNAL, TERM_SIGNAL};
+
 /// Send `signal` to the process group `pgid`.
-/// Returns false when process groups are unsupported on the platform.
-#[allow(clippy::missing_const_for_fn, reason = "Dispatches to platform-specific implementation")]
+///
+/// Delegates to [`pi_sys::process::kill_process_group`], which refuses
+/// non-positive pgids and the harness's own group; returns `false` on
+/// platforms without process groups.
 #[must_use]
 pub fn kill_process_group(pgid: i32, signal: i32) -> bool {
-	// Defense in depth: refuse to deliver a signal to the harness's own
-	// process group. Doing so terminates the harness along with the targets.
-	// `SpawnRegistry` only ever records pgids brush created for this run (never
-	// the harness pgid); this catches any future caller that bypasses it.
 	if pgid <= 0 || is_self_process_group(pgid) {
 		return false;
 	}
-	platform::kill_process_group(pgid, signal)
+	pi_sys::process::kill_process_group(pgid, signal)
 }
 
 #[cfg(unix)]
 fn is_self_process_group(pgid: i32) -> bool {
-	// SAFETY: `getpgid(0)` queries the calling process's pgid and does not access
-	// caller-owned memory. A return value <= 0 is treated as "unknown", which
-	// fails open so the actual signal call decides.
-	let self_pgid = unsafe { libc::getpgid(0) };
-	self_pgid > 0 && self_pgid == pgid
+	pi_sys::process::is_self_process_group(pgid)
 }
 
 #[cfg(not(unix))]
 const fn is_self_process_group(_pgid: i32) -> bool {
 	false
 }
-
-/// POSIX `SIGTERM` / Windows polite termination sentinel.
-pub const TERM_SIGNAL: i32 = 15;
-
-/// POSIX `SIGKILL` / Windows hard-termination sentinel.
-pub const KILL_SIGNAL: i32 = 9;
 
 /// A collection of process groups and process trees scheduled for
 /// termination together.

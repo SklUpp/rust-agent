@@ -10,7 +10,11 @@ use std::{
 
 use gix::bstr::{BString, ByteSlice};
 
-use super::{GitRepo, normalize_path};
+use super::{
+	GitRepo,
+	cli::{COMMAND_TIMEOUT, OUTPUT_LIMIT_BYTES, TRUNCATION_MARKER, terminate_sync},
+	normalize_path,
+};
 use crate::{
 	error::{Error, Result},
 	types::{CleanOptions, CommitOptions, DetachGitDirResult, ResetMode, RestoreOptions},
@@ -20,6 +24,13 @@ const INDEX_WRITE: gix::index::write::Options = gix::index::write::Options {
 	extensions: gix::index::write::Extensions::None,
 	skip_hash:  false,
 };
+
+/// How long an exited hook's pipes get to reach EOF before the group is reaped
+/// and the commit reports a timeout. A descendant that escaped the process
+/// group can hold a pipe open indefinitely; the drain runs in this thread, so
+/// abandoning it leaks no thread and no FD.
+const HOOK_EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Apply a ref update, synthesizing a committer for the reflog entry when no
 /// identity is configured. Reflog lines require a signature, but git never
 /// fails branch/reset/stash ref updates over missing identity — only
@@ -628,28 +639,103 @@ fn run_commit_hook(
 	if !hook_is_executable(&hook)? {
 		return Ok(());
 	}
-	let output = Command::new(&hook)
+	let mut command = Command::new(&hook);
+	command
 		.args(args)
 		.current_dir(repository.root())
 		.env("GIT_DIR", &repository.info().git_dir)
 		.env("GIT_WORK_TREE", repository.root())
 		.env("GIT_TERMINAL_PROMPT", "0")
 		.stdin(Stdio::null())
-		.output()
-		.map_err(|err| Error::Cli {
-			command:   format!("git commit ({name} hook)"),
-			exit_code: 1,
-			stdout:    String::new(),
-			stderr:    err.to_string(),
-		})?;
-	if output.status.success() {
+		.stdout(Stdio::piped())
+		.stderr(Stdio::piped());
+	// Own process group: a hook that outlives the deadline (and anything it
+	// spawned) is signalled as a group, never the harness.
+	pi_sys::process::configure_new_process_group_std(&mut command);
+	let mut child = command.spawn().map_err(|err| Error::Cli {
+		command:   format!("git commit ({name} hook)"),
+		exit_code: 1,
+		stdout:    String::new(),
+		stderr:    err.to_string(),
+	})?;
+	// Drain both pipes from this thread while polling the hook: a hook that
+	// fills a pipe buffer before exiting must not deadlock, and a descendant
+	// that escaped the process group cannot pin a reader thread or FD — the
+	// drain owns both handles and drops them on every exit path.
+	let stdout = child
+		.stdout
+		.take()
+		.ok_or_else(|| Error::backend("git commit hook", "stdout pipe missing"))?;
+	let stderr = child
+		.stderr
+		.take()
+		.ok_or_else(|| Error::backend("git commit hook", "stderr pipe missing"))?;
+	let mut drain = match pi_sys::process::PipeDrain::new(stdout, stderr, OUTPUT_LIMIT_BYTES) {
+		Ok(drain) => drain,
+		Err(err) => {
+			terminate_sync(&mut child);
+			let _ = child.wait();
+			return Err(Error::Io(err));
+		},
+	};
+	let deadline = std::time::Instant::now() + COMMAND_TIMEOUT;
+	let mut status = None;
+	let mut exit_deadline = deadline;
+	loop {
+		if status.is_none() {
+			match child.try_wait() {
+				Ok(Some(done)) => {
+					exit_deadline = std::time::Instant::now() + HOOK_EXIT_GRACE;
+					status = Some(done);
+				},
+				Ok(None) => {},
+				Err(err) => {
+					terminate_sync(&mut child);
+					return Err(Error::Io(err));
+				},
+			}
+		}
+		let eof = match drain.poll(std::time::Duration::from_millis(10)) {
+			Ok(eof) => eof,
+			Err(err) => {
+				terminate_sync(&mut child);
+				let _ = child.wait();
+				return Err(Error::Io(err));
+			},
+		};
+		if status.is_some() && eof {
+			break;
+		}
+		let now = std::time::Instant::now();
+		if now >= deadline || (status.is_some() && now >= exit_deadline) {
+			terminate_sync(&mut child);
+			let _ = child.wait();
+			return Err(Error::CliTimeout { command: format!("git commit ({name} hook)") });
+		}
+		if eof {
+			// Pipes closed but the hook is still running: wait for its exit
+			// without burning a core.
+			std::thread::sleep(std::time::Duration::from_millis(10));
+		}
+	}
+	let status = status.expect("hook exit breaks the drain loop with a status");
+	let (stdout, stderr, stdout_truncated, stderr_truncated) = drain.into_buffers();
+	let mut stdout = String::from_utf8_lossy(&stdout).into_owned();
+	if stdout_truncated {
+		stdout.push_str(TRUNCATION_MARKER);
+	}
+	let mut stderr = String::from_utf8_lossy(&stderr).into_owned();
+	if stderr_truncated {
+		stderr.push_str(TRUNCATION_MARKER);
+	}
+	if status.success() {
 		return Ok(());
 	}
 	Err(Error::Cli {
 		command:   format!("git commit ({name} hook)"),
-		exit_code: output.status.code().unwrap_or(1),
-		stdout:    String::from_utf8_lossy(&output.stdout).into_owned(),
-		stderr:    String::from_utf8_lossy(&output.stderr).into_owned(),
+		exit_code: status.code().unwrap_or(1),
+		stdout,
+		stderr,
 	})
 }
 

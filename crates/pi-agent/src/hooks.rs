@@ -647,9 +647,8 @@ impl HookEngine {
 		};
 		// Hooks inherit only the platform allowlist: provider keys, `PI_*`
 		// knobs, and agent sockets must not leak into arbitrary hook scripts.
+		pi_sys::EnvProfile::StrictAllowlist.apply_tokio(&mut command);
 		command
-			.env_clear()
-			.envs(crate::state::platform_env(crate::state::utf8_env_vars()))
 			.current_dir(&self.cwd)
 			.stdin(Stdio::piped())
 			.stdout(Stdio::piped())
@@ -1241,5 +1240,45 @@ mod tests {
 		let runs = std::fs::read_to_string(&count).unwrap_or_default();
 		let _ = std::fs::remove_file(&count);
 		assert_eq!(runs, "x", "SessionStart ran more than once");
+	}
+
+	#[tokio::test]
+	async fn hook_env_is_the_strict_allowlist() {
+		let nanos = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.expect("clock")
+			.as_nanos();
+		let env_file = std::env::temp_dir().join(format!(
+			"omp-hook-env-{}-{nanos}",
+			std::process::id()
+		));
+		let script = format!(
+			"env > '{}'; if [ -z \"${{PATH+x}}\" ]; then printf 'missing-path'; elif [ -n \"${{OPENAI_API_KEY+x}}\" ] || [ -n \"${{SSH_AUTH_SOCK+x}}\" ]; then printf 'leaked'; else printf 'clean'; fi",
+			env_file.display()
+		);
+		let summary = engine(shell(HookEvent::SessionStart, &script)).session_start().await;
+		let env = std::fs::read_to_string(&env_file).expect("hook env dump");
+		let _ = std::fs::remove_file(&env_file);
+
+		assert_eq!(summary.additional_context, ["clean"], "{env}");
+		assert!(env.lines().any(|line| line.starts_with("PATH=")), "{env}");
+		for name in ["OPENAI_API_KEY", "SSH_AUTH_SOCK"] {
+			assert!(
+				!env.lines().any(|line| line.starts_with(&format!("{name}="))),
+				"{name} leaked into the hook: {env}"
+			);
+		}
+
+		// Any ambient variable outside the allowlist is gone, not just the two
+		// credential names above. Shell-managed names are the shell's own.
+		if let Some((name, _)) = crate::state::utf8_env_vars().into_iter().find(|(name, _)| {
+			!pi_sys::env::is_inherited_env(name)
+				&& !["PWD", "OLDPWD", "SHLVL", "PPID", "_"].contains(&name.as_str())
+		}) {
+			assert!(
+				!env.lines().any(|line| line.starts_with(&format!("{name}="))),
+				"ambient {name} leaked into the hook: {env}"
+			);
+		}
 	}
 }

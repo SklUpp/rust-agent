@@ -1,6 +1,5 @@
 use std::{
 	collections::HashMap,
-	ffi::OsStr,
 	path::{Component, Path, PathBuf},
 	sync::{Arc, OnceLock},
 };
@@ -1619,76 +1618,10 @@ pub trait ToolApprover: Send + Sync {
 	}
 }
 
-/// Environment variables an agent context inherits from the host.
-///
-/// This is an allowlist, not a blocklist: provider credentials and every other
-/// ambient variable stay out unless a caller sets them explicitly on
-/// [`AgentContext::env`] (for example a per-call tool override). `PREFIX` and
-/// the `TMP*` names cover Termux; `LC_*` is matched by prefix below; every
-/// other entry is an exact key — never an `XDG_*`/`PI_*` wildcard.
-///
-/// Loader and runtime startup keys (`LD_PRELOAD`, `LD_LIBRARY_PATH`,
-/// `NODE_OPTIONS`) are executable configuration, not a safe sandbox: they are
-/// inherited because Termux toolchains need them to start, and a caller that
-/// trusts a different environment can still set `ctx.env` explicitly.
-///
-/// `SSH_AUTH_SOCK` is deliberately absent: it is a credential capability, not
-/// platform or toolchain state. A host that wants agent access must pass it
-/// explicitly on the context.
-const AGENT_ENV_ALLOWLIST: &[&str] = &[
-	// Platform and terminal basics.
-	"PATH", "HOME", "PREFIX", "TMPDIR", "TMP", "TEMP", "LANG", "TERM", "SHELL", "TZ", "USER",
-	"LOGNAME",
-	// Language/toolchain roots and package-manager state.
-	"VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV", "PYTHONPATH", "JAVA_HOME", "CARGO_HOME",
-	"RUSTUP_HOME", "GOPATH", "GEM_HOME", "GEM_PATH", "BUNDLE_PATH", "BUN_INSTALL",
-	// Named XDG directories only; no XDG_* prefix matching.
-	"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
-	// Explicit agent/tool configuration.
-	"PI_MAX_AST_FILES",
-	// Executable startup configuration (see the safety note above).
-	"LD_PRELOAD", "LD_LIBRARY_PATH", "NODE_OPTIONS",
-];
-
-/// Whether a host environment variable is safe for an agent subprocess.
-#[must_use]
-fn is_inherited_env(name: &str) -> bool {
-	name.starts_with("LC_") || AGENT_ENV_ALLOWLIST.contains(&name)
-}
-
-/// UTF-8 view of the process environment. Non-UTF-8 names/values are dropped
-/// instead of panicking like [`std::env::vars`], so Termux/exotic locale
-/// environments cannot abort a spawn.
-#[must_use]
-pub fn utf8_env_vars() -> Vec<(String, String)> {
-	std::env::vars_os()
-		.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-		.collect()
-}
-
-/// Filter host variables down to the platform allowlist.
-///
-/// Pure over its iterator so callers and tests never mutate the process-global
-/// environment. Non-UTF-8 names or values are dropped: tools receive a
-/// `HashMap<String, String>` and an unrepresentable variable is not silently
-/// reinterpreted.
-pub(crate) fn platform_env<I, K, V>(vars: I) -> HashMap<String, String>
-where
-	I: IntoIterator<Item = (K, V)>,
-	K: AsRef<OsStr>,
-	V: AsRef<OsStr>,
-{
-	vars
-		.into_iter()
-		.filter_map(|(name, value)| {
-			let name = name.as_ref().to_str()?;
-			if !is_inherited_env(name) {
-				return None;
-			}
-			Some((name.to_string(), value.as_ref().to_str()?.to_string()))
-		})
-		.collect()
-}
+/// Host environment policy lives in [`pi_sys::env`]: provider credentials and
+/// host sockets stay out unless a caller passes them explicitly.
+pub use pi_sys::env::utf8_env_vars;
+pub(crate) use pi_sys::env::platform_env;
 
 /// Owner of one agent's persistent shell session.
 ///

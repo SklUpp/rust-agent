@@ -35,7 +35,10 @@ pub const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 pub const OUTPUT_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 
 const TERMINATE_GRACE: Duration = Duration::from_secs(5);
-const TRUNCATION_MARKER: &str = "\n[git subprocess output truncated after 8 MiB]\n";
+/// Render paths must stay responsive; a stalled sync git gets a much shorter
+/// polite window before the group is hard-killed.
+const SYNC_TERMINATE_GRACE: Duration = Duration::from_millis(250);
+pub(super) const TRUNCATION_MARKER: &str = "\n[git subprocess output truncated after 8 MiB]\n";
 
 /// Captured result of a completed git invocation.
 #[derive(Debug, Clone)]
@@ -148,6 +151,7 @@ pub(crate) async fn run(cwd: &Path, args: &[String], options: &RunOptions) -> Re
 		.stdout(Stdio::piped())
 		.stderr(Stdio::piped())
 		.kill_on_drop(true);
+	pi_sys::process::configure_new_process_group_tokio(&mut cmd);
 	apply_env(&mut cmd);
 	let mut child = cmd.spawn().map_err(|err| spawn_error(cwd, err))?;
 
@@ -214,6 +218,7 @@ pub(crate) fn run_sync(cwd: &Path, args: &[String]) -> Result<CliOutput> {
 		.stdin(Stdio::null())
 		.stdout(Stdio::piped())
 		.stderr(Stdio::piped());
+	pi_sys::process::configure_new_process_group_std(&mut cmd);
 	// The sync and async builders expose the same env API surface; reuse the
 	// async configurator through a tokio wrapper would allocate a runtime, so
 	// mirror the pins directly.
@@ -247,13 +252,13 @@ pub(crate) fn run_sync(cwd: &Path, args: &[String]) -> Result<CliOutput> {
 		match child.try_wait() {
 			Ok(Some(status)) => break Ok(status),
 			Ok(None) if std::time::Instant::now() >= deadline => {
-				let _ = child.kill();
+				terminate_sync(&mut child);
 				let _ = child.wait();
 				break Err(Error::CliTimeout { command: format!("git {}", argv.join(" ")) });
 			},
 			Ok(None) => std::thread::sleep(Duration::from_millis(10)),
 			Err(err) => {
-				let _ = child.kill();
+				terminate_sync(&mut child);
 				let _ = child.wait();
 				break Err(Error::Io(err));
 			},
@@ -350,23 +355,40 @@ async fn read_capped(mut stream: impl tokio::io::AsyncRead + Unpin) -> Result<St
 	Ok(text)
 }
 
-/// SIGTERM, grace period, then SIGKILL.
+/// SIGTERM the group, grace period, then SIGKILL; the direct child is killed
+/// last so a group-less platform (Windows) still terminates it.
 async fn terminate(child: &mut tokio::process::Child) {
-	#[cfg(unix)]
-	if let Some(pid) = child.id() {
-		// SAFETY: plain kill(2) on a pid we own; no memory is touched.
-		unsafe {
-			libc::kill(pid as i32, libc::SIGTERM);
-		}
-		if tokio::time::timeout(TERMINATE_GRACE, child.wait())
-			.await
-			.is_ok()
-		{
-			return;
-		}
+	if let Some(pgid) = child.id().and_then(|pid| i32::try_from(pid).ok())
+		&& pi_sys::process::kill_process_group(pgid, pi_sys::process::TERM_SIGNAL)
+	{
+		// The root may exit while descendants in its group survive; the KILL
+		// wave still runs so nothing is left behind.
+		let _ = tokio::time::timeout(TERMINATE_GRACE, child.wait()).await;
+		let _ = pi_sys::process::kill_process_group(pgid, pi_sys::process::KILL_SIGNAL);
 	}
 	let _ = child.kill().await;
 	let _ = tokio::time::timeout(TERMINATE_GRACE, child.wait()).await;
+}
+
+/// Blocking counterpart of [`terminate`] for render-path sync invocations:
+/// group SIGTERM, a short grace poll, group SIGKILL, then the direct child.
+pub(super) fn terminate_sync(child: &mut std::process::Child) {
+	let Ok(pgid) = i32::try_from(child.id()) else {
+		let _ = child.kill();
+		return;
+	};
+	if pi_sys::process::kill_process_group(pgid, pi_sys::process::TERM_SIGNAL) {
+		let deadline = std::time::Instant::now() + SYNC_TERMINATE_GRACE;
+		while std::time::Instant::now() < deadline {
+			match child.try_wait() {
+				Ok(Some(_)) | Err(_) => break,
+				Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+			}
+		}
+		// Group members may outlive the root; escalate regardless.
+		let _ = pi_sys::process::kill_process_group(pgid, pi_sys::process::KILL_SIGNAL);
+	}
+	let _ = child.kill();
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -490,4 +512,68 @@ pub async fn clone(
 		}
 	}
 	Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+	use std::{process::Stdio, time::Duration};
+
+	use tokio::io::AsyncReadExt;
+
+	use super::*;
+
+	/// The timeout/cancel path must kill the whole process group: a descendant
+	/// that ignores SIGTERM survives the polite wave and must fall to SIGKILL.
+	/// EOF on the inherited stdout pipe proves the descendant actually died on
+	/// both Linux and macOS (no `/proc` dependency).
+	#[tokio::test]
+	async fn terminate_kills_descendant_that_ignores_sigterm() {
+		let nanos = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.expect("clock")
+			.as_nanos();
+		let marker =
+			std::env::temp_dir().join(format!("omp-git-terminate-{}-{nanos}", std::process::id()));
+		let script =
+			format!("trap '' TERM; sleep 30 & echo $! > '{}'; exit 0", marker.display());
+		let mut cmd = tokio::process::Command::new("sh");
+		cmd.arg("-c")
+			.arg(&script)
+			.stdin(Stdio::null())
+			.stdout(Stdio::piped())
+			.stderr(Stdio::null());
+		pi_sys::process::configure_new_process_group_tokio(&mut cmd);
+		let mut child = cmd.spawn().expect("spawn stand-in");
+		let mut stdout = child.stdout.take().expect("stdout piped");
+		let pgid = i32::try_from(child.id().expect("pid")).expect("pid fits i32");
+
+		// Wait for the descendant to exist before terminating, so the group is
+		// non-empty when the signal waves run. The root ignores SIGTERM and
+		// exits immediately after publishing the pid.
+		let mut started = false;
+		for _ in 0..200 {
+			if let Ok(text) = std::fs::read_to_string(&marker)
+				&& text.trim().parse::<i32>().is_ok()
+			{
+				started = true;
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(10)).await;
+		}
+		let _ = std::fs::remove_file(&marker);
+		assert!(started, "descendant never started");
+
+		terminate(&mut child).await;
+
+		// The descendant inherits the write end; EOF before the timeout proves
+		// every writer in the group is gone.
+		let mut discarded = Vec::new();
+		let eof =
+			tokio::time::timeout(Duration::from_secs(2), stdout.read_to_end(&mut discarded)).await;
+		assert!(
+			matches!(eof, Ok(Ok(_))),
+			"descendant survived process-group {pgid} termination (stdout still open)"
+		);
+		assert!(child.try_wait().expect("try_wait").is_some());
+	}
 }

@@ -7,6 +7,7 @@ members = [
    "crates/pi-grep-pattern",
    "crates/pi-iso",
    "crates/pi-shell",
+   "crates/pi-sys",
    "crates/pi-vcs",
    "crates/pi-walker",
    "crates/vendor/brush-core",
@@ -258,6 +259,7 @@ pi-builtins = { path = "crates/pi-builtins" }
 pi-iso = { path = "crates/pi-iso" }
 pi-vcs = { path = "crates/pi-vcs" }
 pi-shell = { path = "crates/pi-shell" }
+pi-sys = { path = "crates/pi-sys" }
 pi-walker = { path = "crates/pi-walker" }
 portable-pty = "0.9"
 rayon = "1.12"
