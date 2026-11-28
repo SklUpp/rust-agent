@@ -3,7 +3,7 @@ story: e01s03
 story_id: e01s03
 title: "Strip Sensitive rmcp Text from McpError Display (R0.3)"
 spec: e01s03-mcperror-display.md
-status: failing
+status: done
 historical_status: completed
 provenance: "docs/agent-preliminary-implementation-plan.md:38"
 bcps: 2
@@ -13,7 +13,7 @@ tasks:
     description: "Verify map_initialize_error preserves rmcp step and category without URL query or body preview in existing unit test"
     verify: "cargo test --locked -p pi-agent --lib initialize_transport_error_does_not_echo_the_transport_text"
     risk: P1
-    status: failing
+    status: done
     allure:
       severity: high
       categories:
@@ -23,7 +23,7 @@ tasks:
     description: "Add loopback integration test rmcp_initialize_transport_error_does_not_leak_query_or_body asserting connect_to_server excludes query and response body secrets from McpError Display"
     verify: "cargo test --locked -p pi-agent --test mcp rmcp_initialize_transport_error_does_not_leak_query_or_body"
     risk: P1
-    status: failing
+    status: done
     allure:
       severity: high
       categories:

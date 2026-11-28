@@ -3,7 +3,7 @@ story: e01s01
 story_id: e01s01
 title: "Transport Redaction Completion (R0.1)"
 spec: e01s01-transport-redaction.md
-status: failing
+status: done
 historical_status: completed
 provenance: "docs/agent-preliminary-implementation-plan.md:38 (implemented in commit 3d4adf1)"
 bcps: 3
@@ -13,7 +13,7 @@ tasks:
     description: "Apply redact_json_strings to executions.intent_json and outcome_json"
     verify: "cargo test --locked -p aragent"
     risk: P1
-    status: failing
+    status: done
     allure:
       severity: high
       categories:
@@ -23,7 +23,7 @@ tasks:
     description: "Apply redact_json_strings to deliveries.payload_json and worker_completions"
     verify: "cargo test --locked -p aragent"
     risk: P1
-    status: failing
+    status: done
     allure:
       severity: high
       categories:
@@ -33,7 +33,7 @@ tasks:
     description: "Apply redact_json_strings to sessions.payload_json auto-title and artifact metadata"
     verify: "cargo test --locked -p aragent"
     risk: P1
-    status: failing
+    status: done
     allure:
       severity: high
       categories:

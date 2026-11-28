@@ -3,15 +3,15 @@ active_epic_id: e14
 active_story_id: null
 git:
   branch: feat/standalone-runtime
-  head: 297a9cc
+  head: fc07dac
 handoff:
-  last_step_completed: "R4-R11 + SEC-TUI + web_search duckduckgo-free fallback (297a9cc) + CI E0596/D27 fixes and R12 0.2.0-dev.1 release prep."
+  last_step_completed: "R4-R11 + SEC-TUI + backlog slices (0b5fafc, CI 46113855695) + 3.1 (pi-sys), 3.2 (UnknownOutcome/Hybrid), 3.3 (LspConfig/env/D48), 3.4A/3.4B/3.4C pure-Rust archive/docs/images/TUI (fc07dac)."
   open_decisions:
     - "R0.4: live Termux filesystem MCP smoke written (cf1e673) behind ARAGENT_LIVE_FILESYSTEM_SMOKE; skipped in CI."
     - "Live device proof of arag artifact on Termux/Android arm64 pending before final 0.2.0 tag (e10/e11 gate)."
     - "fastproot/Linux env, deferred R3 kernel sandbox, macOS/Windows CI matrix, and 9Router supervisor integration excluded/deferred."
 next_skill: execute-plan
 next_work:
-  - "Commit and push current R12 prep + dap/eval/D27 fixes to verify green CI."
+  - "Push feat/standalone-runtime to origin and verify green GitHub Actions CI."
   - "Live device smoke on Termux/Android arm64 (R0.4, R1-R3, R9-R11, web_search fallback)."
   - "Tag v0.2.0-dev.1 / v0.2.0 release once CI + live device proof pass."
