@@ -3579,7 +3579,7 @@ mod display_tests {
 		use std::io::Write as _;
 
 		let dir = TempDir::new("docx");
-		let path = dir.path().join("notes.docx");
+		let path = dir.0.join("notes.docx");
 		let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>

@@ -47,6 +47,7 @@ const RELATIONSHIPS_NS: &str =
 
 /// Conversion failure, split so the read tool can report cancellation the
 /// same way it does for every other source.
+#[derive(Debug)]
 pub(super) enum DocConvertError {
 	Cancelled,
 	Failed(String),
