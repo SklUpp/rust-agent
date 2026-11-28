@@ -399,7 +399,7 @@ fn legacy_aliases_do_not_launder_grants_through_migration() {
 		})
 		.to_string(),
 	);
-	let report = discover_mcp_servers_with_paths(&project, &agent);
+	let report = discover_mcp_servers_with_paths(&project, &agent, true);
 	assert_eq!(report.servers.len(), 1);
 	assert!(!report.servers[0].trusted, "project MCP must be untrusted");
 	let approvals = Approvals::new(

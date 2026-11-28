@@ -311,13 +311,13 @@ fn project_mcp_keeps_host_provenance_while_reporting_trust() {
 			.trusted
 	};
 
-	let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent);
+	let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent, true);
 	assert!(!report.workspace_trusted, "workspace is untrusted by default");
 	assert!(!project_server_trusted(&report), "project MCP is never host-trusted");
 
 	let mut store = TrustStore::load_from_agent_dir(&agent);
 	store.grant(&project).expect("grant");
-	let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent);
+	let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent, true);
 	assert!(report.workspace_trusted, "granted workspace reports trust");
 	assert!(
 		!project_server_trusted(&report),
@@ -325,7 +325,7 @@ fn project_mcp_keeps_host_provenance_while_reporting_trust() {
 	);
 
 	store.revoke(&project).expect("revoke");
-	let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent);
+	let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent, true);
 	assert!(!report.workspace_trusted, "revoke returns to untrusted");
 	assert!(!project_server_trusted(&report));
 
@@ -343,7 +343,7 @@ fn project_mcp_keeps_host_provenance_while_reporting_trust() {
 		store.grant(&project).expect("re-grant");
 		fs::remove_file(&mcp_path).expect("remove mcp");
 		symlink(&outside, &mcp_path).expect("symlink mcp");
-		let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent);
+		let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent, true);
 		assert!(!report.workspace_trusted, "symlinked MCP disables workspace trust");
 		assert!(!project_server_trusted(&report), "symlinked MCP stays untrusted");
 		assert!(
@@ -354,7 +354,7 @@ fn project_mcp_keeps_host_provenance_while_reporting_trust() {
 
 		fs::remove_file(&mcp_path).expect("remove symlink");
 		fs::hard_link(&outside, &mcp_path).expect("hardlink mcp");
-		let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent);
+		let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent, true);
 		assert!(!report.workspace_trusted, "hardlinked MCP disables workspace trust");
 		assert!(!project_server_trusted(&report), "hardlinked MCP stays untrusted");
 	}

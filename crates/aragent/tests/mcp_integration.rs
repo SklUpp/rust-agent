@@ -252,7 +252,7 @@ fn test_discovery_priority_and_shadowing() {
 	)
 	.expect("write cwd/.mcp.json");
 
-	let report = discover_mcp_servers_with_paths(&cwd, &agent_dir);
+	let report = discover_mcp_servers_with_paths(&cwd, &agent_dir, true);
 	assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
 
 	let names: Vec<&str> = report.servers.iter().map(|s| s.name.as_str()).collect();
@@ -358,7 +358,7 @@ fn test_disabled_servers_shadowing_and_denylist() {
 	)
 	.expect("write cwd/.mcp.json");
 
-	let report = discover_mcp_servers_with_paths(&cwd, &agent_dir);
+	let report = discover_mcp_servers_with_paths(&cwd, &agent_dir, true);
 	let names: Vec<&str> = report.servers.iter().map(|s| s.name.as_str()).collect();
 
 	// shadow_disabled was shadowed by .omp's disabled entry -> must NOT be in
@@ -413,7 +413,7 @@ fn test_enabled_normalization_string_values_and_env_expansion() {
 	)
 	.expect("write mcp.json");
 
-	let report = discover_mcp_servers_with_paths(&cwd, &agent_dir);
+	let report = discover_mcp_servers_with_paths(&cwd, &agent_dir, true);
 	let names: Vec<&str> = report.servers.iter().map(|s| s.name.as_str()).collect();
 
 	// Disabled servers must NOT be spawned
@@ -474,7 +474,7 @@ fn test_schema_error_shadow_then_drop_and_malformed_json() {
 	// agent_dir has malformed json
 	fs::write(agent_dir.join("mcp.json"), "{ broken json").expect("write broken");
 
-	let report = discover_mcp_servers_with_paths(&cwd, &agent_dir);
+	let report = discover_mcp_servers_with_paths(&cwd, &agent_dir, true);
 	let names: Vec<&str> = report.servers.iter().map(|s| s.name.as_str()).collect();
 
 	// invalid_high was claimed by .omp, failed validation, so dropped with warning

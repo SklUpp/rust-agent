@@ -6144,6 +6144,7 @@ fn collect_all_configured_server_names(
 	cwd: &Path,
 	agent_dir: Option<&Path>,
 	discovered: &[crate::config::DiscoveredMcpServer],
+	enable_project_config: bool,
 ) -> Vec<String> {
 	let mut names = std::collections::HashSet::new();
 	for s in discovered {
@@ -6151,14 +6152,17 @@ fn collect_all_configured_server_names(
 	}
 	let default_agent_dir = crate::dirs::agent_dir();
 	let ad = agent_dir.unwrap_or(&default_agent_dir);
-	let candidate_paths = [
-		cwd.join(".omp").join("mcp.json"),
-		cwd.join(".omp").join(".mcp.json"),
-		ad.join("mcp.json"),
-		ad.join(".mcp.json"),
-		cwd.join("mcp.json"),
-		cwd.join(".mcp.json"),
-	];
+	let mut candidate_paths = Vec::with_capacity(6);
+	if enable_project_config {
+		candidate_paths.push(cwd.join(".omp").join("mcp.json"));
+		candidate_paths.push(cwd.join(".omp").join(".mcp.json"));
+	}
+	candidate_paths.push(ad.join("mcp.json"));
+	candidate_paths.push(ad.join(".mcp.json"));
+	if enable_project_config {
+		candidate_paths.push(cwd.join("mcp.json"));
+		candidate_paths.push(cwd.join(".mcp.json"));
+	}
 	for path in &candidate_paths {
 		if let Ok(content) = std::fs::read_to_string(path) {
 			if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
@@ -6508,7 +6512,12 @@ pub async fn filter_and_spawn_mcp_servers_with_paths_detailed(
 	// the caller on success and closed on every abort path below.
 	let mut connections: Vec<Arc<McpConnection>> = Vec::new();
 	let mut server_errors: Vec<(String, String)> = Vec::new();
-	let all_server_names = collect_all_configured_server_names(cwd, Some(agent_dir), &discovered);
+	let all_server_names = collect_all_configured_server_names(
+		cwd,
+		Some(agent_dir),
+		&discovered,
+		config.mcp.enable_project_config(),
+	);
 	if let Some(requested_tools) = &config.tools {
 		// Boundary and typo validation must happen before any ambiguity check or
 		// MCP server launch: a selected excluded tool is a platform decision, not
@@ -6872,7 +6881,11 @@ pub async fn load_and_filter_mcp_tools_with_extra_detailed(
 	cancel_token: &pi_agent::CancellationToken,
 ) -> Result<McpSpawnResult> {
 	let agent_dir = crate::dirs::agent_dir();
-	let report = crate::config::discover_mcp_servers_with_paths(cwd, &agent_dir);
+	let report = crate::config::discover_mcp_servers_with_paths(
+		cwd,
+		&agent_dir,
+		config.mcp.enable_project_config(),
+	);
 	for warning in &report.warnings {
 		eprintln!("{warning}");
 	}
@@ -6904,7 +6917,11 @@ pub async fn load_and_filter_mcp_tools_with_paths_detailed(
 	approvals: &crate::approve::Approvals,
 	cancel_token: &pi_agent::CancellationToken,
 ) -> Result<McpSpawnResult> {
-	let report = crate::config::discover_mcp_servers_with_paths(cwd, agent_dir);
+	let report = crate::config::discover_mcp_servers_with_paths(
+		cwd,
+		agent_dir,
+		config.mcp.enable_project_config(),
+	);
 	for warning in &report.warnings {
 		eprintln!("{warning}");
 	}
@@ -12603,5 +12620,24 @@ mod process_scope_tests {
 			"fallback compat remaps the kimi-k3 effort: {body}"
 		);
 		assert!(body.get("store").is_none(), "moonshot-native host: {body}");
+	}
+
+	#[test]
+	fn configured_server_names_skip_project_mcp_when_project_config_disabled() {
+		let root = unique_cwd("mcp-name-toggle");
+		let project = root.join("project");
+		let agent = root.join("agent");
+		std::fs::create_dir_all(project.join(".omp")).expect("project .omp");
+		std::fs::create_dir_all(&agent).expect("agent");
+		std::fs::write(project.join(".omp/mcp.json"), r#"{"mcpServers":{"proj":{}}}"#)
+			.expect("project mcp");
+		std::fs::write(agent.join("mcp.json"), r#"{"mcpServers":{"user":{}}}"#).expect("user mcp");
+
+		let names = collect_all_configured_server_names(&project, Some(&agent), &[], false);
+		assert_eq!(names, ["user"]);
+		let names = collect_all_configured_server_names(&project, Some(&agent), &[], true);
+		assert_eq!(names, ["proj", "user"]);
+
+		let _ = std::fs::remove_dir_all(&root);
 	}
 }

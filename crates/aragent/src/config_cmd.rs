@@ -44,6 +44,15 @@ use crate::{Error, Result};
 /// Printed instead of a credential value in human output only.
 const REDACTED: &str = "********";
 
+/// Settings the TS schema accepts but this runtime never reads. `config`
+/// output marks them as unsupported; `doctor` reports root-level copies as
+/// stale.
+const UNSUPPORTED_SETTINGS: [&str; 3] = ["temperature", "topP", "topK"];
+
+fn unsupported_setting(path: &str) -> bool {
+	UNSUPPORTED_SETTINGS.contains(&path)
+}
+
 /// Bound for chained symlinks on the write path.
 const SYMLINK_HOPS: usize = 32;
 
@@ -1966,10 +1975,23 @@ fn lookup<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
 	Some(current)
 }
 
+/// Schema-snapshot defaults that differ from the runtime effective default.
+/// The snapshot mirrors the TS app, but `config get` must report what this
+/// binary actually does (LSP is opt-in here).
+fn runtime_default(def: &SettingDef) -> Option<Value> {
+	match def.path.as_str() {
+		"lsp.enabled" => Some(Value::Bool(config::LspConfig::DEFAULT_ENABLED)),
+		_ => None,
+	}
+}
+
 fn effective_value(merged: &Value, def: &SettingDef, cwd: &Path) -> Option<Value> {
 	let raw = match lookup(merged, &def.path) {
 		Some(value) => value.clone(),
-		None => json_to_value(def.default.as_ref()?),
+		None => match runtime_default(def) {
+			Some(value) => value,
+			None => json_to_value(def.default.as_ref()?),
+		},
 	};
 	Some(resolve_path_scoped(def, raw, cwd))
 }
@@ -2109,8 +2131,13 @@ fn type_display(def: &SettingDef) -> String {
 	}
 }
 
-fn description(def: &SettingDef) -> &str {
-	def.ui.as_ref().map_or("", |ui| ui.description.as_str())
+fn description(def: &SettingDef) -> String {
+	let base = def.ui.as_ref().map_or("", |ui| ui.description.as_str());
+	if unsupported_setting(&def.path) {
+		format!("{base} (unsupported by this runtime; ignored)")
+	} else {
+		base.to_string()
+	}
 }
 
 fn tab(def: &SettingDef) -> &str {
@@ -2134,7 +2161,7 @@ fn list(request: &Request, out: &mut impl Write) -> Result<()> {
 				entry.insert("value".to_string(), value_to_json(value));
 			}
 			entry.insert("type".to_string(), Json::String(def.kind.clone()));
-			entry.insert("description".to_string(), Json::String(description(def).to_string()));
+			entry.insert("description".to_string(), Json::String(description(def)));
 			result.insert(def.path.clone(), Json::Object(entry));
 		}
 		writeln!(out, "{}", serde_json::to_string_pretty(&result)?)?;
@@ -2164,7 +2191,12 @@ fn list(request: &Request, out: &mut impl Write) -> Result<()> {
 			} else {
 				format_value(value.as_ref())
 			};
-			writeln!(out, "  {} = {} {}", def.path, rendered, type_display(def))?;
+			let suffix = if unsupported_setting(&def.path) {
+				" (unsupported)"
+			} else {
+				""
+			};
+			writeln!(out, "  {} = {} {}{suffix}", def.path, rendered, type_display(def))?;
 		}
 		writeln!(out)?;
 	}
@@ -2185,10 +2217,15 @@ fn get(request: &Request, out: &mut impl Write) -> Result<()> {
 			payload.insert("value".to_string(), value_to_json(value));
 		}
 		payload.insert("type".to_string(), Json::String(def.kind.clone()));
-		payload.insert("description".to_string(), Json::String(description(def).to_string()));
+		payload.insert("description".to_string(), Json::String(description(def)));
 		writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
 	} else {
-		writeln!(out, "{}", format_value(value.as_ref()))?;
+		let rendered = format_value(value.as_ref());
+		if unsupported_setting(&def.path) {
+			writeln!(out, "{rendered} (unsupported by this runtime; ignored)")?;
+		} else {
+			writeln!(out, "{rendered}")?;
+		}
 	}
 	Ok(())
 }
@@ -2201,7 +2238,14 @@ fn set(request: &Request, out: &mut impl Write) -> Result<()> {
 	let Some(raw) = request.value.as_deref() else {
 		return Err(Error::new(format!("Usage: arag config set <key> <value>\n\n{LIST_HINT}")));
 	};
+	if unsupported_setting(&def.path) {
+		return Err(Error::new(format!(
+			"Setting `{}` is not supported by this runtime; the value would be ignored.",
+			def.path
+		)));
+	}
 	let parsed = parse_value(def, raw)?;
+	let written = parsed.clone();
 	let segments: Vec<&str> = def.path.split('.').collect();
 	// Upstream initializes settings (and fails on a broken layer) before writing.
 	merged(request)?;
@@ -2209,6 +2253,20 @@ fn set(request: &Request, out: &mut impl Write) -> Result<()> {
 
 	let merged = merged(request)?;
 	let value = effective_value(&merged, def, &request.cwd);
+	if value.as_ref() != Some(&written)
+		&& let Some(source) = higher_priority_override(&request.cwd, &request.overlays, &def.path)
+	{
+		let effective = if def.credential && is_truthy(value.as_ref()) {
+			REDACTED.to_string()
+		} else {
+			format_value(value.as_ref())
+		};
+		eprintln!(
+			"warning: {} is overridden by a higher-priority layer ({source}); effective value is \
+			 {effective}",
+			def.path
+		);
+	}
 	if request.json {
 		let mut payload = Map::new();
 		payload.insert("key".to_string(), Json::String(def.path.clone()));
@@ -2220,6 +2278,30 @@ fn set(request: &Request, out: &mut impl Write) -> Result<()> {
 		writeln!(out, "Set {} = {}", def.path, format_value(value.as_ref()))?;
 	}
 	Ok(())
+}
+
+/// Source of a project/overlay layer that also defines `key`, if any. Used to
+/// explain why `config set` did not change the effective value.
+fn higher_priority_override(cwd: &Path, overlays: &[PathBuf], key: &str) -> Option<String> {
+	let project = project_layer(cwd, &Value::Map(Vec::new())).ok()?;
+	if lookup(&project, key).is_some() {
+		return Some(dirs::project_config_dir(cwd).display().to_string());
+	}
+	for path in env_config_files().iter().chain(overlays.iter()) {
+		let resolved = config::resolve_layer_path(cwd, path);
+		if !resolved.is_file() {
+			continue;
+		}
+		let Ok(mut overlay) = read_target(&resolved) else {
+			continue;
+		};
+		migrate_settings(&mut overlay);
+		normalize_legacy_approval(&mut overlay);
+		if lookup(&overlay, key).is_some() {
+			return Some(resolved.display().to_string());
+		}
+	}
+	None
 }
 
 fn reset(request: &Request, out: &mut impl Write) -> Result<()> {
@@ -2525,12 +2607,57 @@ fn persist_global(cwd: &Path, segments: &[&str], value: Option<Value>) -> Result
 	// applied after this point and remain authoritative.
 	sanitize_implicit_grants(&mut root, &source, true, &roots);
 	match value {
-		Some(value) => set_at(&mut root, segments, value),
+		Some(value) => {
+			// `settings_leaf` reads `group.leaf` dotted keys only while the group
+			// is absent. Writing one leaf creates the group, so fold the existing
+			// dotted siblings first or the runtime would start ignoring them.
+			if let Some(group) = segments.first()
+				&& segments.len() > 1
+			{
+				fold_dotted_group(&mut root, group);
+			}
+			set_at(&mut root, segments, value);
+		},
 		None => {
 			delete_at(&mut root, segments);
 		},
 	}
 	write_atomic(&path, &yaml::to_string(&root))
+}
+
+/// Fold root-level `group.<key...>` dotted keys into a nested `group` map.
+///
+/// No-op when the group already exists: a group entry (map or scalar) shadows
+/// every dotted leaf for the runtime, so those keys were already ignored and
+/// lifting them would change what the CLI reports (see
+/// [`lift_dotted_compaction_leaves`]).
+fn fold_dotted_group(root: &mut Value, group: &str) {
+	let Value::Map(pairs) = root else { return };
+	if pairs.iter().any(|(key, _)| key == group) {
+		return;
+	}
+	let prefix = format!("{group}.");
+	let dotted: Vec<(String, Value)> = pairs
+		.iter()
+		.filter_map(|(key, value)| {
+			key.strip_prefix(&prefix)
+				.map(|rest| (rest.to_string(), value.clone()))
+		})
+		.collect();
+	if dotted.is_empty() {
+		return;
+	}
+	let nested = ensure_map(pairs, group);
+	let mut group_value = Value::Map(std::mem::take(nested));
+	for (rest, value) in dotted {
+		let segments: Vec<&str> = rest.split('.').collect();
+		set_at(&mut group_value, &segments, value);
+	}
+	let Value::Map(restored) = group_value else {
+		unreachable!("fold_dotted_group builds a map");
+	};
+	*nested = restored;
+	pairs.retain(|(key, _)| !key.starts_with(&prefix));
 }
 
 fn set_at(root: &mut Value, segments: &[&str], value: Value) {
@@ -2588,6 +2715,11 @@ fn delete_at(root: &mut Value, segments: &[&str]) {
 		}
 	}
 	if let Value::Map(pairs) = root {
+		// An absent group exposes its root-level `group.leaf` dotted key; reset
+		// must remove that representation too. A stale dotted key next to an
+		// existing group is already shadowed, so dropping it is safe cleanup.
+		let dotted = segments.join(".");
+		pairs.retain(|(key, _)| key != &dotted);
 		walk(pairs, segments);
 	}
 }
@@ -2909,6 +3041,135 @@ mod tests {
 	fn effective_setting_rejects_unknown_keys() {
 		let error = effective_setting(Path::new("/tmp"), &[], "not.a.setting").expect_err("unknown");
 		assert!(error.to_string().contains("Unknown setting: not.a.setting"), "{error}");
+	}
+
+	#[test]
+	fn effective_lsp_default_matches_runtime_opt_in() {
+		let setting = def("lsp.enabled");
+		assert_eq!(setting.default, Some(Json::Bool(true)), "snapshot drift guard");
+		let value = effective_value(&Value::Map(Vec::new()), setting, Path::new("/tmp"));
+		assert_eq!(value, Some(Value::Bool(config::Config::default().lsp.enabled())));
+		assert!(!config::Config::default().lsp.enabled());
+	}
+
+	#[test]
+	fn unsupported_sampling_settings_are_marked_and_cannot_be_set() {
+		for key in ["temperature", "topP", "topK"] {
+			let setting = def(key);
+			assert!(unsupported_setting(setting.path.as_str()), "{key}");
+			assert!(
+				description(setting).contains("unsupported by this runtime"),
+				"{key}: {}",
+				description(setting)
+			);
+		}
+		let request = Request {
+			action:   Action::Set,
+			key:      Some("temperature".to_string()),
+			value:    Some("0.2".to_string()),
+			json:     false,
+			cwd:      PathBuf::from("/tmp"),
+			overlays: Vec::new(),
+		};
+		let error = set(&request, &mut Vec::new()).expect_err("unsupported set");
+		assert!(error.to_string().contains("not supported by this runtime"), "{error}");
+		assert!(!unsupported_setting("lsp.enabled"));
+	}
+
+	#[test]
+	fn dotted_group_leaves_fold_before_a_nested_write() {
+		let mut root = yaml::parse(
+			"compaction.thresholdTokens: 50000\ncompaction.methodOrder:\n  - soft\nautoResume: false\n",
+		)
+		.expect("parse");
+		fold_dotted_group(&mut root, "compaction");
+		let folded = yaml::to_string(&root);
+		assert!(!folded.contains("compaction."), "{folded}");
+
+		set_at(&mut root, &["compaction", "thresholdTokens"], Value::Int(75));
+		let compaction = root.get("compaction").and_then(Value::as_map).expect("group");
+		let leaf = |key: &str| {
+			compaction
+				.iter()
+				.find(|(name, _)| name == key)
+				.map(|(_, value)| value)
+		};
+		assert!(matches!(leaf("thresholdTokens"), Some(Value::Int(75))));
+		assert!(matches!(leaf("methodOrder"), Some(Value::List(items)) if items.len() == 1));
+		assert_eq!(root.get("autoResume").and_then(Value::as_bool), Some(false));
+	}
+
+	#[test]
+	fn dotted_group_fold_keeps_existing_groups_and_deep_leaves() {
+		// A group entry shadows every dotted leaf for the runtime, so those keys
+		// were already ignored and must stay untouched.
+		let mut grouped =
+			yaml::parse("compaction:\n  enabled: false\ncompaction.thresholdTokens: 50000\n")
+				.expect("parse");
+		fold_dotted_group(&mut grouped, "compaction");
+		assert!(yaml::to_string(&grouped).contains("compaction.thresholdTokens: 50000"));
+		assert_eq!(
+			grouped.get("compaction").and_then(|group| group.get("enabled")).and_then(Value::as_bool),
+			Some(false)
+		);
+
+		let mut deep = yaml::parse("eval.autoBackground.enabled: true\n").expect("deep parse");
+		fold_dotted_group(&mut deep, "eval");
+		assert_eq!(
+			deep.get("eval")
+				.and_then(|eval| eval.get("autoBackground"))
+				.and_then(|auto| auto.get("enabled"))
+				.and_then(Value::as_bool),
+			Some(true)
+		);
+		assert!(!yaml::to_string(&deep).contains("eval.autoBackground"));
+	}
+
+	#[test]
+	fn resetting_a_leaf_removes_its_dotted_fallback() {
+		let mut root = yaml::parse("compaction.thresholdTokens: 50000\nautoResume: true\n")
+			.expect("parse");
+		delete_at(&mut root, &["compaction", "thresholdTokens"]);
+		assert!(root.get("compaction.thresholdTokens").is_none());
+		assert_eq!(root.get("autoResume").and_then(Value::as_bool), Some(true));
+	}
+
+	#[test]
+	fn higher_priority_override_names_project_and_overlay_layers() {
+		let _env = crate::TEST_ENV_LOCK.lock().expect("env lock");
+		let saved_files = std::env::var_os("PI_CONFIG_FILES");
+		// SAFETY: guarded by TEST_ENV_LOCK.
+		unsafe { std::env::remove_var("PI_CONFIG_FILES") };
+
+		let stamp = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.map_or(0, |elapsed| elapsed.as_nanos());
+		let base = std::env::temp_dir().join(format!(
+			"aragent-config-shadow-{}-{stamp}",
+			std::process::id()
+		));
+		let project = base.join("project");
+		fs::create_dir_all(project.join(".omp")).expect("project .omp");
+		fs::write(project.join(".omp/config.yml"), "autoResume: true\n").expect("project config");
+
+		let source = higher_priority_override(&project, &[], "autoResume").expect("project");
+		assert!(source.contains(".omp"), "{source}");
+		assert!(higher_priority_override(&project, &[], "theme.dark").is_none());
+
+		let overlay = base.join("overlay.yml");
+		fs::write(&overlay, "defaultThinkingLevel: max\n").expect("overlay");
+		let source = higher_priority_override(&project, &[overlay.clone()], "defaultThinkingLevel")
+			.expect("overlay");
+		assert_eq!(PathBuf::from(source), overlay);
+
+		// SAFETY: guarded by TEST_ENV_LOCK.
+		unsafe {
+			match saved_files {
+				Some(value) => std::env::set_var("PI_CONFIG_FILES", value),
+				None => std::env::remove_var("PI_CONFIG_FILES"),
+			}
+		}
+		let _ = fs::remove_dir_all(&base);
 	}
 
 	#[test]

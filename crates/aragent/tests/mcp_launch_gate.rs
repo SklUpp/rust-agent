@@ -476,7 +476,7 @@ fn test_project_http_mcp_gated_before_env_expansion() {
 	)
 	.unwrap();
 
-	let report = discover_mcp_servers_with_paths(&project, &agent);
+	let report = discover_mcp_servers_with_paths(&project, &agent, true);
 	assert_eq!(report.servers.len(), 1);
 	let server = &report.servers[0];
 	assert!(!server.trusted, "project HTTP MCP source must be untrusted");
@@ -587,7 +587,7 @@ fn test_host_mcp_symlink_to_project_is_untrusted() {
 	.unwrap();
 	std::os::unix::fs::symlink(project.join("mcp.json"), agent.join("mcp.json")).unwrap();
 
-	let report = discover_mcp_servers_with_paths(&project, &agent);
+	let report = discover_mcp_servers_with_paths(&project, &agent, true);
 	assert_eq!(report.servers.len(), 1);
 	assert_eq!(report.servers[0].name, "mock");
 	assert_eq!(report.servers[0].source_path, agent.join("mcp.json"));
@@ -646,7 +646,7 @@ fn test_host_mcp_hardlink_to_project_is_untrusted() {
 	.unwrap();
 	fs::hard_link(project.join("mcp.json"), agent.join("mcp.json")).unwrap();
 
-	let report = discover_mcp_servers_with_paths(&project, &agent);
+	let report = discover_mcp_servers_with_paths(&project, &agent, true);
 	assert_eq!(report.servers.len(), 1);
 	assert!(
 		!report.servers[0].trusted,

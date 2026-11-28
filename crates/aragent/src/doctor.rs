@@ -146,6 +146,7 @@ const STALE_ROOT_KEYS: &[&str] = &[
 	"maxRecursionDepth",
 	"thinking",
 	"topP",
+	"topK",
 ];
 
 /// Options for one doctor pass.
@@ -2619,6 +2620,13 @@ mod tests {
 		assert!(Level::Warn.is_finding());
 		assert!(Level::Error.is_finding());
 		assert_eq!(Level::Info.tag(), "info");
+	}
+
+	#[test]
+	fn sampling_keys_are_reported_stale() {
+		for key in ["temperature", "topP", "topK"] {
+			assert!(STALE_ROOT_KEYS.contains(&key), "{key}");
+		}
 	}
 
 	#[test]

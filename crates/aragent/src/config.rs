@@ -1111,6 +1111,30 @@ impl SkillsConfig {
 	}
 }
 
+/// `mcp.*`: MCP client settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpConfig {
+	/// `mcp.enableProjectConfig`; absent means [`Self::DEFAULT_ENABLE_PROJECT_CONFIG`].
+	pub enable_project_config: Option<bool>,
+}
+
+impl McpConfig {
+	pub const DEFAULT_ENABLE_PROJECT_CONFIG: bool = true;
+
+	#[must_use]
+	pub fn enable_project_config(&self) -> bool {
+		self
+			.enable_project_config
+			.unwrap_or(Self::DEFAULT_ENABLE_PROJECT_CONFIG)
+	}
+
+	fn merge(&mut self, overlay: Self) {
+		if overlay.enable_project_config.is_some() {
+			self.enable_project_config = overlay.enable_project_config;
+		}
+	}
+}
+
 /// `advisor.*`, `tier.advisor`, and `task.agentAdvisor`.
 ///
 /// The advisor is a second model that passively reviews each primary turn.
@@ -1370,6 +1394,8 @@ pub struct Config {
 	pub autolearn: AutolearnConfig,
 	/// `skills.*`: discovery toggles and filters.
 	pub skills: SkillsConfig,
+	/// `mcp.*`: MCP client settings.
+	pub mcp: McpConfig,
 	/// `prewalk.*`: one-way model switch for fresh sessions.
 	pub prewalk: PrewalkConfig,
 	/// `security.enabled` (flat leaf; nested group for a typed home).
@@ -1706,6 +1732,7 @@ impl Config {
 		self.plan.merge(overlay.plan);
 		self.autolearn.merge(overlay.autolearn);
 		self.skills.merge(overlay.skills);
+		self.mcp.merge(overlay.mcp);
 		if overlay.memory_backend.is_some() {
 			self.memory_backend = overlay.memory_backend;
 		}
@@ -2598,6 +2625,10 @@ fn apply_nested_settings(config: &mut Config, value: &Value, path: &Path) -> Res
 			"includeSkills" => config.skills.include_skills = parsed,
 			_ => {},
 		}
+	}
+	if let Some(item) = settings_leaf(value, "mcp", "enableProjectConfig", "mcp.enableProjectConfig")
+	{
+		config.mcp.enable_project_config = expect_bool(item, "mcp.enableProjectConfig", path)?;
 	}
 	if let Some(task) = value.get("task").and_then(Value::as_map) {
 		for (key, item) in task {
@@ -4031,6 +4062,22 @@ fn validate_mcp_server_value(
 		},
 	};
 
+	// MCP OAuth is not implemented in this runtime; accepting `auth`/`oauth`
+	// would silently drop the credentials at connect time.
+	let credential_hint = if transport_type == "stdio" {
+		"env"
+	} else {
+		"headers"
+	};
+	for field in ["auth", "oauth"] {
+		if obj.get(field).is_some_and(|value| !value.is_null()) {
+			return Err(format!(
+				"Server \"{name}\": unsupported `{field}` configuration; this runtime has no MCP \
+				 {field} flow. Configure credentials with explicit `{credential_hint}` instead"
+			));
+		}
+	}
+
 	let timeout = match obj.get("timeout") {
 		Some(serde_json::Value::Number(num)) => {
 			if let Some(n) = num.as_u64() {
@@ -4155,8 +4202,8 @@ fn validate_mcp_server_value(
 				Some(_) => return Err(format!("Server \"{name}\": headers must be a string map")),
 			};
 
-			let auth = obj.get("auth").cloned();
-			let oauth = obj.get("oauth").cloned();
+			let auth = obj.get("auth").filter(|value| !value.is_null()).cloned();
+			let oauth = obj.get("oauth").filter(|value| !value.is_null()).cloned();
 
 			if transport_type == "http" {
 				MCPServerConfig::Http(MCPHttpServerConfig {
@@ -4341,16 +4388,27 @@ fn project_surface_is_local(path: &Path, project_root: &Path) -> bool {
 /// 4. <agent_dir>/.mcp.json
 /// 5. <cwd>/mcp.json
 /// 6. <cwd>/.mcp.json
+///
+/// `enable_project_config` is `mcp.enableProjectConfig`; when false the
+/// project-level entries (1, 2, 5, 6) are ignored while the user-level
+/// `agent_dir` files stay active.
 #[must_use]
-pub fn discover_mcp_servers_with_paths(cwd: &Path, agent_dir: &Path) -> McpDiscoveryReport {
-	let candidate_paths = [
-		(cwd.join(".omp").join("mcp.json"), false),
-		(cwd.join(".omp").join(".mcp.json"), false),
-		(agent_dir.join("mcp.json"), true),
-		(agent_dir.join(".mcp.json"), true),
-		(cwd.join("mcp.json"), false),
-		(cwd.join(".mcp.json"), false),
-	];
+pub fn discover_mcp_servers_with_paths(
+	cwd: &Path,
+	agent_dir: &Path,
+	enable_project_config: bool,
+) -> McpDiscoveryReport {
+	let mut candidate_paths = Vec::with_capacity(6);
+	if enable_project_config {
+		candidate_paths.push((cwd.join(".omp").join("mcp.json"), false));
+		candidate_paths.push((cwd.join(".omp").join(".mcp.json"), false));
+	}
+	candidate_paths.push((agent_dir.join("mcp.json"), true));
+	candidate_paths.push((agent_dir.join(".mcp.json"), true));
+	if enable_project_config {
+		candidate_paths.push((cwd.join("mcp.json"), false));
+		candidate_paths.push((cwd.join(".mcp.json"), false));
+	}
 
 	let mut report = McpDiscoveryReport::default();
 	let mut seen_paths = HashSet::new();
@@ -4516,14 +4574,6 @@ pub fn discover_mcp_servers_with_paths(cwd: &Path, agent_dir: &Path) -> McpDisco
 	report
 }
 
-pub fn discover_mcp_servers(cwd: &Path) -> Result<Vec<DiscoveredMcpServer>> {
-	let agent_dir = dirs::agent_dir();
-	let report = discover_mcp_servers_with_paths(cwd, &agent_dir);
-	for warning in &report.warnings {
-		eprintln!("{warning}");
-	}
-	Ok(report.servers)
-}
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -6200,5 +6250,95 @@ mod tests {
 		for plain in ["PATH", "NODE_ENV", "KEYBOARD_LAYOUT", "PATROL_MODE", "AUTHOR"] {
 			assert!(!is_secret_env_name(plain), "{plain} must stay visible");
 		}
+	}
+
+	#[test]
+	fn mcp_enable_project_config_defaults_true_and_parses_false() {
+		let default = parse_config("").expect("default");
+		assert!(default.mcp.enable_project_config());
+
+		let off = parse_config("mcp:\n  enableProjectConfig: false\n").expect("nested");
+		assert!(!off.mcp.enable_project_config());
+
+		let dotted = parse_config("\"mcp.enableProjectConfig\": false\n").expect("dotted");
+		assert!(!dotted.mcp.enable_project_config());
+
+		let mut layered = default;
+		layered.merge(off);
+		assert!(!layered.mcp.enable_project_config());
+	}
+
+	#[test]
+	fn project_mcp_files_are_skipped_when_project_config_disabled() {
+		let temp = TempDir::new("mcp-project-toggle");
+		let project = temp.0.join("project");
+		let agent = temp.0.join("agent");
+		fs::create_dir_all(project.join(".omp")).expect("project .omp");
+		fs::create_dir_all(&agent).expect("agent");
+		fs::write(
+			agent.join("mcp.json"),
+			r#"{"mcpServers":{"user":{"command":"echo","args":["u"]}}}"#,
+		)
+		.expect("user mcp");
+		for (path, name) in [
+			(project.join(".omp/mcp.json"), "p1"),
+			(project.join(".omp/.mcp.json"), "p2"),
+			(project.join("mcp.json"), "p3"),
+			(project.join(".mcp.json"), "p4"),
+		] {
+			fs::write(
+				path,
+				format!(r#"{{"mcpServers":{{"{name}":{{"command":"echo"}}}}}}"#),
+			)
+			.expect("project mcp");
+		}
+
+		let disabled = discover_mcp_servers_with_paths(&project, &agent, false);
+		assert_eq!(
+			disabled.servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+			["user"],
+			"project files must be ignored"
+		);
+		assert_eq!(disabled.all_server_names, ["user"]);
+		assert!(disabled.servers[0].source_path.starts_with(&agent));
+		assert!(disabled.warnings.is_empty(), "warnings: {:?}", disabled.warnings);
+
+		let enabled = discover_mcp_servers_with_paths(&project, &agent, true);
+		let mut names: Vec<&str> = enabled.servers.iter().map(|s| s.name.as_str()).collect();
+		names.sort_unstable();
+		assert_eq!(names, ["p1", "p2", "p3", "p4", "user"]);
+
+		// A broken project file is not read (and cannot warn) while disabled.
+		fs::write(project.join(".mcp.json"), "{ broken").expect("broken mcp");
+		let disabled = discover_mcp_servers_with_paths(&project, &agent, false);
+		assert!(disabled.warnings.is_empty(), "warnings: {:?}", disabled.warnings);
+		assert_eq!(disabled.all_server_names, ["user"]);
+	}
+
+	#[test]
+	fn mcp_auth_fields_are_rejected_instead_of_ignored() {
+		for (value, field) in [
+			(
+				serde_json::json!({"url": "https://mcp.example/mcp", "auth": {"type": "bearer"}}),
+				"auth",
+			),
+			(serde_json::json!({"command": "server", "auth": {"type": "bearer"}}), "auth"),
+			(
+				serde_json::json!({"url": "https://mcp.example/mcp", "oauth": {"clientId": "x"}}),
+				"oauth",
+			),
+		] {
+			let error = parse_and_validate_mcp_server("remote", &value).expect_err(field);
+			assert!(error.contains(&format!("unsupported `{field}`")), "{error}");
+			assert!(error.contains("Server \"remote\""), "{error}");
+		}
+
+		// An explicit null is absence, not a configuration attempt.
+		let null_auth = serde_json::json!({
+			"url": "https://mcp.example/mcp",
+			"auth": null,
+			"oauth": null,
+		});
+		assert!(parse_and_validate_mcp_server("remote", &null_auth).is_ok());
 	}
 }
