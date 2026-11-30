@@ -510,6 +510,21 @@ fn release_held(
 	}
 }
 
+/// Fold any leftover `pending_injections` into the shared FIFO, then release
+/// according to [`SteeringMode`].
+///
+/// Mid-stream `InjectMessage` events enqueue on `held_steering` and leave
+/// `pending_injections` empty; every terminal path MUST call this so
+/// `SteeringMode::All` still appends/persists those injections before return.
+fn drain_turn_steering(
+	held: &Mutex<VecDeque<SteeringInjection>>,
+	pending: Vec<SteeringInjection>,
+	mode: SteeringMode,
+) -> Vec<SteeringInjection> {
+	enqueue_held(held, pending);
+	release_held(held, mode)
+}
+
 /// Outcome of one tool batch.
 struct BatchOutcome {
 	results: Vec<ToolResult>,
@@ -1861,7 +1876,12 @@ impl AgentLoop {
 					// so no synthetic result can pair.
 					state.messages.push(partial.clone());
 					self.persist_conversation(&state.messages).await?;
-					for injection in &pending_injections {
+					let turn_injections = drain_turn_steering(
+						&self.held_steering,
+						pending_injections,
+						self.steering_mode,
+					);
+					for injection in &turn_injections {
 						let message = Message::user_with_parts(injection.parts.clone());
 						if let (Some(delivery_id), Some(durable)) =
 							(injection.delivery_id.as_deref(), &self.durable)
@@ -1882,7 +1902,7 @@ impl AgentLoop {
 							})
 							.await;
 					}
-					for injection in &pending_injections {
+					for injection in &turn_injections {
 						announce_user_steer(&events, &injection.parts).await;
 					}
 					if let Some(sink) = events.as_ref() {
@@ -1900,7 +1920,12 @@ impl AgentLoop {
 					// The hub receipted these sends as `injected`; a turn that dies
 					// mid-request must still journal them before it surfaces, or a
 					// host reload loses accepted steering.
-					for injection in &pending_injections {
+					let turn_injections = drain_turn_steering(
+						&self.held_steering,
+						pending_injections,
+						self.steering_mode,
+					);
+					for injection in &turn_injections {
 						let message = Message::user_with_parts(injection.parts.clone());
 						if let (Some(delivery_id), Some(durable)) =
 							(injection.delivery_id.as_deref(), &self.durable)
@@ -1922,7 +1947,7 @@ impl AgentLoop {
 								})
 								.await;
 						}
-						for injection in &pending_injections {
+						for injection in &turn_injections {
 							announce_user_steer(&events, &injection.parts).await;
 						}
 						if let Some(sink) = events.as_ref() {
@@ -1935,7 +1960,7 @@ impl AgentLoop {
 								.await;
 						}
 					} else {
-						for injection in &pending_injections {
+						for injection in &turn_injections {
 							announce_user_steer(&events, &injection.parts).await;
 						}
 					}
@@ -2000,8 +2025,13 @@ impl AgentLoop {
 				// Synthetic results answer the assistant's calls; persist them so a
 				// reopen does not reconstruct the turn as a dangling call.
 				self.persist_conversation(&state.messages).await?;
+				let turn_injections = drain_turn_steering(
+					&self.held_steering,
+					pending_injections,
+					self.steering_mode,
+				);
 				let ack_rx =
-					self.begin_turn_ack(turn_start, state.messages.len() + pending_injections.len());
+					self.begin_turn_ack(turn_start, state.messages.len() + turn_injections.len());
 				if let Some(events_sink) = events.as_ref() {
 					let _ = events_sink
 						.send(AgentEvent::TurnEnd {
@@ -2011,7 +2041,7 @@ impl AgentLoop {
 						})
 						.await;
 				}
-				for injection in pending_injections {
+				for injection in turn_injections {
 					announce_user_steer(&events, &injection.parts).await;
 					self.accept_injection(state, injection).await?;
 				}
@@ -2063,7 +2093,12 @@ impl AgentLoop {
 						)
 						.await;
 						self.persist_conversation(&state.messages).await?;
-						for injection in pending_injections {
+						let turn_injections = drain_turn_steering(
+							&self.held_steering,
+							pending_injections,
+							self.steering_mode,
+						);
+						for injection in turn_injections {
 							announce_user_steer(&events, &injection.parts).await;
 							self.accept_injection(state, injection).await?;
 						}
@@ -2120,8 +2155,13 @@ impl AgentLoop {
 					// takes it while handling that event and the loop would wait
 					// forever on a registration that came later. The boundary already
 					// counts the injections journaled below, in this same block.
+					let turn_injections = drain_turn_steering(
+						&self.held_steering,
+						pending_injections,
+						self.steering_mode,
+					);
 					let ack_rx =
-						self.begin_turn_ack(turn_start, state.messages.len() + pending_injections.len());
+						self.begin_turn_ack(turn_start, state.messages.len() + turn_injections.len());
 					if let Some(events_sink) = events.as_ref() {
 						let _ = events_sink
 							.send(AgentEvent::TurnEnd {
@@ -2135,7 +2175,7 @@ impl AgentLoop {
 					// assistant/tool tail is journaled first, the injected user chains
 					// behind it.
 					self.persist_conversation(&state.messages).await?;
-					for injection in pending_injections {
+					for injection in turn_injections {
 						announce_user_steer(&events, &injection.parts).await;
 						self.accept_injection(state, injection).await?;
 					}
@@ -2189,8 +2229,13 @@ impl AgentLoop {
 				// Synthetic results answer the assistant's calls; persist them so a
 				// reopen does not reconstruct the turn as a dangling call.
 				self.persist_conversation(&state.messages).await?;
+				let turn_injections = drain_turn_steering(
+					&self.held_steering,
+					pending_injections,
+					self.steering_mode,
+				);
 				let ack_rx =
-					self.begin_turn_ack(turn_start, state.messages.len() + pending_injections.len());
+					self.begin_turn_ack(turn_start, state.messages.len() + turn_injections.len());
 				if let Some(events_sink) = events.as_ref() {
 					let _ = events_sink
 						.send(AgentEvent::TurnEnd {
@@ -2200,7 +2245,7 @@ impl AgentLoop {
 						})
 						.await;
 				}
-				for injection in pending_injections {
+				for injection in turn_injections {
 					announce_user_steer(&events, &injection.parts).await;
 					self.accept_injection(state, injection).await?;
 				}
@@ -2255,8 +2300,13 @@ impl AgentLoop {
 				// Register the ack before publishing `TurnEnd` (the consumer takes
 				// it there), and count the injections this block journals next so
 				// the boundary is final when the host sees it.
+				let turn_injections = drain_turn_steering(
+					&self.held_steering,
+					pending_injections,
+					self.steering_mode,
+				);
 				let ack_rx =
-					self.begin_turn_ack(turn_start, state.messages.len() + pending_injections.len());
+					self.begin_turn_ack(turn_start, state.messages.len() + turn_injections.len());
 				// The assistant entry reaches the journal through `TurnEnd`, so it
 				// is emitted before the injected users: an accepted steering message
 				// must chain after the message it interrupted, not before it.
@@ -2269,7 +2319,7 @@ impl AgentLoop {
 						})
 						.await;
 				}
-				for injection in pending_injections {
+				for injection in turn_injections {
 					announce_user_steer(&events, &injection.parts).await;
 					self.accept_injection(state, injection).await?;
 				}
@@ -3348,6 +3398,35 @@ mod steering_parts_tests {
 	/// A reason that arrives through `absorb` is the source of the aborted
 	/// turn's label and the surfaced error; a later interrupt must not replace
 	/// the first terminal cause.
+	#[test]
+	fn all_mode_drains_mid_stream_injection_on_text_only_exit() {
+		// Mid-stream InjectMessage only enqueues on held_steering. The text-only
+		// (no-tool) terminal path must drain via drain_turn_steering(All) so the
+		// injection is processed and held_steering ends empty — matching pre-change
+		// pending_injections behavior under the default SteeringMode::All.
+		let held: Mutex<VecDeque<SteeringInjection>> = Mutex::new(VecDeque::new());
+		enqueue_held(
+			&held,
+			[SteeringInjection {
+				parts: vec![ContentPart::text("steer mid-stream")],
+				delivery_id: None,
+			}],
+		);
+		assert_eq!(held.lock().expect("lock").len(), 1);
+
+		// Empty pending_injections (as next_assistant now leaves it) + All mode.
+		let released = drain_turn_steering(&held, Vec::new(), SteeringMode::All);
+		assert_eq!(released.len(), 1);
+		match &released[0].parts[0] {
+			ContentPart::Text { text } => assert_eq!(text, "steer mid-stream"),
+			other => panic!("expected text part, got {other:?}"),
+		}
+		assert!(
+			held.lock().expect("lock").is_empty(),
+			"All mode must leave held_steering empty after text-only exit"
+		);
+	}
+
 	#[test]
 	fn one_at_a_time_fifo_preserves_stream_then_tool_order() {
 		let held: Mutex<VecDeque<SteeringInjection>> = Mutex::new(VecDeque::new());
