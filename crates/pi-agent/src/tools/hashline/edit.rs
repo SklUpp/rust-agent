@@ -108,9 +108,9 @@ struct Prepared {
 }
 
 enum Outcome {
-	Updated { path: String, tag: String, first_changed: Option<u32>, warnings: Vec<String> },
+	Updated { path: String, first_changed: Option<u32>, warnings: Vec<String> },
 	Deleted { path: String, warnings: Vec<String> },
-	Moved { from: String, to: String, tag: String, first_changed: Option<u32>, warnings: Vec<String> },
+	Moved { from: String, to: String, first_changed: Option<u32>, warnings: Vec<String> },
 	Noop { path: String, warnings: Vec<String> },
 }
 
@@ -343,8 +343,21 @@ pub async fn execute_sections_with_router(
 	let mut rendered: Vec<String> = Vec::with_capacity(total);
 	let mut landed: Vec<String> = Vec::new();
 	for (index, entry) in prepared.into_iter().enumerate() {
-		if entry.artifact.is_none() && entry.internal_url.is_none() {
-			if let Err(err) = crate::tools::auto_generated_guard::assert_editable_file(
+		if entry.artifact.is_none() {
+			if entry.internal_url.is_some() {
+				if let Err(err) =
+					crate::tools::auto_generated_guard::assert_editable_content(
+						&entry.normalized,
+						&entry.section.path,
+						crate::tools::auto_generated_guard::GuardSettings::default(),
+					)
+				{
+					return Ok(tool_result(
+						failure_report(&err.to_string(), &landed, total - index),
+						true,
+					));
+				}
+			} else if let Err(err) = crate::tools::auto_generated_guard::assert_editable_file(
 				&entry.section.file_path,
 				Some(&entry.section.path),
 				crate::tools::auto_generated_guard::GuardSettings::default(),
@@ -353,8 +366,7 @@ pub async fn execute_sections_with_router(
 					failure_report(&err.to_string(), &landed, total - index),
 					true,
 				));
-			}
-			if let Some(dest) = &entry.move_dest
+			} else if let Some(dest) = &entry.move_dest
 				&& let Err(err) = crate::tools::auto_generated_guard::assert_editable_file(
 					dest,
 					None,
@@ -1060,10 +1072,8 @@ async fn commit(
 		crate::tools::edit_variants::paths::write_internal_url(url, &persisted, cwd, token, router, scope)
 			.await
 			.map_err(|err| CommitError::Failed(err.to_string()))?;
-		let tag = hash::compute_file_hash(&prepared.after);
 		return Ok(Outcome::Updated {
 			path: prepared.section.path,
-			tag,
 			first_changed: prepared.first_changed_line,
 			warnings: prepared.warnings,
 		});
@@ -1194,18 +1204,15 @@ async fn commit(
 			.clone()
 			.unwrap_or_else(|| snapshot::canonical_key(&dest_path));
 		store.relocate(&prepared.canonical, &dest_canonical);
-		let tag = store
-			.record_shared_raw(
-				&dest_canonical,
-				Arc::from(persisted),
-				&prepared.after,
-				None,
-			)
-			.unwrap_or_else(|| hash::compute_file_hash(&prepared.after));
+		let _ = store.record_shared_raw(
+			&dest_canonical,
+			Arc::from(persisted),
+			&prepared.after,
+			None,
+		);
 		return Ok(Outcome::Moved {
 			from: prepared.section.path,
 			to: dest.clone(),
-			tag,
 			first_changed: prepared.first_changed_line,
 			warnings: prepared.warnings,
 		});
@@ -1263,17 +1270,14 @@ async fn commit(
 		)
 		.map_err(|err| map_guarded_write(&prepared.section.path, err))?;
 	}
-	let tag = store
-		.record_shared_raw(
-			&prepared.canonical,
-			Arc::from(persisted),
-			&prepared.after,
-			None,
-		)
-		.unwrap_or_else(|| hash::compute_file_hash(&prepared.after));
+	let _ = store.record_shared_raw(
+		&prepared.canonical,
+		Arc::from(persisted),
+		&prepared.after,
+		None,
+	);
 	Ok(Outcome::Updated {
 		path: prepared.section.path,
-		tag,
 		first_changed: prepared.first_changed_line,
 		warnings: prepared.warnings,
 	})
@@ -1311,10 +1315,8 @@ async fn write_file_mode(
 
 fn render(outcome: Outcome) -> String {
 	match outcome {
-		Outcome::Updated { path, tag, first_changed, warnings } => {
+		Outcome::Updated { path, first_changed, warnings } => {
 			let mut text = format!("Updated {path}{}", first_suffix(first_changed));
-			text.push('\n');
-			text.push_str(&snapshot::format_header(&path, &tag));
 			append_warnings(&mut text, &warnings);
 			text
 		}
@@ -1323,10 +1325,8 @@ fn render(outcome: Outcome) -> String {
 			append_warnings(&mut text, &warnings);
 			text
 		}
-		Outcome::Moved { from, to, tag, first_changed, warnings } => {
+		Outcome::Moved { from, to, first_changed, warnings } => {
 			let mut text = format!("Moved {from} -> {to}{}", first_suffix(first_changed));
-			text.push('\n');
-			text.push_str(&snapshot::format_header(&to, &tag));
 			append_warnings(&mut text, &warnings);
 			text
 		}

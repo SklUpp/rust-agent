@@ -305,8 +305,8 @@ fn extract_leading_cd_target(command: &str) -> Option<(String, String)> {
 	Some((path, command[i..].to_string()))
 }
 
-/// True when a top-level `||`, `;`, pipe, or background `&` appears in
-/// `script` outside quotes and parentheses.
+/// True when a top-level `||`, `;`, pipe, background `&`, or unquoted newline
+/// appears in `script` outside quotes and parentheses.
 fn has_top_level_control_flow(script: &str) -> bool {
 	let mut chars = script.chars().peekable();
 	let mut parens = 0usize;
@@ -334,6 +334,7 @@ fn has_top_level_control_flow(script: &str) -> bool {
 			'(' => parens += 1,
 			')' => parens = parens.saturating_sub(1),
 			';' | '|' if parens == 0 => return true,
+			'\n' | '\r' if parens == 0 => return true,
 			'&' if parens == 0 => {
 				if chars.peek() == Some(&'&') {
 					chars.next();
@@ -465,7 +466,8 @@ fn bash_timeout_ms(
 		}
 		return Ok(None);
 	}
-	let clamped = seconds.clamp(MIN_BASH_TIMEOUT_SECS, upper);
+	let lower = MIN_BASH_TIMEOUT_SECS.min(upper);
+	let clamped = seconds.clamp(lower, upper);
 	Ok(Some((clamped * 1000.0).round() as u32))
 }
 
@@ -503,6 +505,12 @@ enum BashEngine {
 	LegacyOneShot,
 }
 
+
+/// POSIX single-quote `value` so it can be inserted into shell text without
+/// word splitting, globbing, command substitution, or metacharacter injection.
+fn shell_quote_path(value: &str) -> String {
+	format!("'{}'", value.replace('\'', "'\\''"))
+}
 
 async fn expand_bash_path_url(
 	raw: &str,
@@ -549,7 +557,7 @@ async fn expand_bash_internal_urls(
 		if let Ok(expanded) = expand_bash_path_url(&token, router, scope, ctx).await
 			&& expanded != token
 		{
-			out = out.replacen(&token, &expanded, 1);
+			out = out.replacen(&token, &shell_quote_path(&expanded), 1);
 		}
 	}
 	Ok(out)
@@ -3954,12 +3962,28 @@ impl Tool for GlobTool {
 				}
 			};
 
-			let outcome = match request.collect_ranked_with_heartbeat(
-				pi_walker::WalkRank::MtimeDescPathAsc,
-				limit,
+			let mut target_entries: Vec<(String, Option<f64>)> = Vec::new();
+			let outcome = request.for_each_entry_with_heartbeat(
 				heartbeat,
-			) {
-				Ok(outcome) => outcome,
+				|entry| {
+					let is_dir = entry.file_type == pi_walker::FileType::Dir;
+					let rel_path =
+						format_path_relative_to_cwd(&*entry.absolute_path, &ctx.cwd, is_dir);
+					target_entries.push((rel_path, entry.mtime));
+					Ok::<pi_walker::WalkDecision, String>(if target_entries.len() >= limit {
+						pi_walker::WalkDecision::Stop
+					} else {
+						pi_walker::WalkDecision::Include
+					})
+				},
+				|_err| Ok::<pi_walker::WalkDecision, String>(pi_walker::WalkDecision::Include),
+			);
+			// Keep whatever the walker delivered before the deadline or
+			// cancellation interrupted it: entries discovered before the
+			// timeout are partial results, not garbage.
+			all_collected.append(&mut target_entries);
+			match outcome {
+				Ok(_) => {},
 				Err(err) => {
 					if deadline.is_some_and(|d| std::time::Instant::now() >= d)
 						|| err.to_string().contains("timed out")
@@ -3974,14 +3998,6 @@ impl Tool for GlobTool {
 					}
 					return Ok(tool_result(format!("Glob scan error: {err}"), true));
 				},
-			};
-
-			for entry in outcome.entries {
-				let abs_path = entry.absolute_path(&search_path);
-				let is_dir = entry.file_type == pi_walker::FileType::Dir;
-				let rel_path = format_path_relative_to_cwd(&abs_path, &ctx.cwd, is_dir);
-				let mtime = entry.mtime;
-				all_collected.push((rel_path, mtime));
 			}
 			if last_progress.elapsed() >= std::time::Duration::from_millis(200) {
 				last_progress = std::time::Instant::now();
@@ -5729,5 +5745,63 @@ mod workspace_write_commit_tests {
 		);
 		assert!(no_staged_files(&dir), "staged temp must be removed");
 		let _ = std::fs::remove_dir_all(&dir);
+	}
+}
+
+#[cfg(test)]
+mod bash_helper_tests {
+	use serde_json::json;
+
+	use super::*;
+
+	#[test]
+	fn newline_is_top_level_control_flow() {
+		assert_eq!(
+			extract_leading_cd_target("cd missing && echo skipped\necho fallback"),
+			None,
+			"a newline after `cd missing && ...` must not be hoisted past the failure"
+		);
+		assert_eq!(
+			extract_leading_cd_target("cd missing && echo skipped\r\necho fallback"),
+			None
+		);
+	}
+
+	#[test]
+	fn subsecond_max_timeout_clamps_without_panicking() {
+		let ms = bash_timeout_ms(Some(&json!(0.5)), Some(0.5)).expect("timeout parses");
+		assert_eq!(ms, Some(500));
+	}
+
+	struct PathHandler;
+
+	#[async_trait]
+	impl internal_urls::ProtocolHandler for PathHandler {
+		fn scheme(&self) -> &str {
+			"testpath"
+		}
+
+		async fn resolve(
+			&self,
+			_url: &internal_urls::InternalUrl,
+			_context: &internal_urls::ResolveContext,
+		) -> Result<internal_urls::InternalResource, String> {
+			let mut resource =
+				internal_urls::InternalResource::text("testpath://x", String::new());
+			resource.source_path = Some(PathBuf::from("/tmp/a b;$(echo pwn)'q.txt"));
+			Ok(resource)
+		}
+	}
+
+	#[tokio::test]
+	async fn expanded_path_is_shell_quoted() {
+		let router = InternalUrlRouter::new();
+		router.register(Arc::new(PathHandler)).expect("register");
+		let ctx = AgentContext::new(std::env::temp_dir());
+		let scope = UrlScope::default();
+		let command = expand_bash_internal_urls("cat testpath://x", &router, &scope, &ctx)
+			.await
+			.expect("expand");
+		assert_eq!(command, "cat '/tmp/a b;$(echo pwn)'\\''q.txt'");
 	}
 }

@@ -334,13 +334,10 @@ impl Shell {
 			if cwd.is_none() {
 				cwd = Some(snap.cwd);
 			}
-			if session_env.is_none() {
-				session_env = Some(snap.env);
-			} else if let Some(base) = session_env.as_mut() {
-				for (key, value) in snap.env {
-					base.entry(key).or_insert(value);
-				}
-			}
+			// Session exports are the live state: apply them over the initial
+			// `session_env` defaults so a persistent `export FOO=...` wins.
+			let base = session_env.get_or_insert_with(HashMap::new);
+			base.extend(snap.env);
 		}
 		let execute = ShellExecuteOptions {
 			command: options.command,
