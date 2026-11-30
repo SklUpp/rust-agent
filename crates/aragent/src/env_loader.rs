@@ -126,9 +126,9 @@ fn parse_env_file(path: &Path) -> Vec<(String, String)> {
 ///
 /// Later files may redefine a key; duplicates keep the first occurrence (agent
 /// layer wins). Does **not** read or mutate process environment.
-#[must_use]
-pub fn collect_dotenv_entries(cwd: &Path, agent_dir: &Path) -> Vec<(String, String)> {
-	let mut entries = Vec::new();
+/// Values stay private — public API only returns key names via
+/// [`load_dotenv_layers`].
+fn collect_dotenv_entries(cwd: &Path, agent_dir: &Path) -> Vec<(String, String)> {
 	let mut seen = std::collections::HashSet::new();
 	for path in [agent_dir.join(".env"), cwd.join(".env")] {
 		for (key, value) in parse_env_file(&path) {
