@@ -11403,7 +11403,7 @@ mod tests {
 		// may change, but this test pins synchronous delegation and yield
 		// extraction, so the child must carry its own model and tool allowlist.
 		let project = std::env::temp_dir().join(format!("aragent-task-hub-{}", std::process::id()));
-		let agents_dir = project.join(".omp/agents");
+		let agents_dir = project.join(".aragent/agents");
 		std::fs::create_dir_all(&agents_dir).expect("project agents dir");
 		std::fs::write(
 			agents_dir.join("cli-child.md"),

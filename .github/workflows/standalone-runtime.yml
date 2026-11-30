@@ -83,7 +83,7 @@ jobs:
           cargo update --ignore-rust-version -p url -p form_urlencoded
       - name: Test agent core, CLI, and in-process git backend
         run: |
-          cargo nextest run --locked -p pi-agent -p aragent -p pi-vcs
+          cargo nextest run --no-fail-fast --locked -p pi-agent -p aragent -p pi-vcs
           cargo test --locked --doc -p pi-agent -p aragent -p pi-vcs
       - name: Test persistent shell session, env allowlist, policy, and tree kill
         run: cargo test --locked -p pi-shell --lib policy --test persistent_session --test session_env_allowlist --test process_tree_kill
@@ -118,7 +118,7 @@ jobs:
           - name: direct-providers
             install_nextest: true
             cmd: |
-              cargo nextest run --locked -p pi-agent -p aragent --features direct-providers
+              cargo nextest run --no-fail-fast --locked -p pi-agent -p aragent --features direct-providers
               cargo test --locked --doc -p pi-agent -p aragent --features direct-providers
           - name: local-embeddings
             install_nextest: false

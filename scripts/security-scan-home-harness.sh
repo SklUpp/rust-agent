@@ -469,8 +469,8 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}) + "\n")
     sys.stdout.flush()
 PY
-mkdir -p "$PROJECT/.omp/agents"
-cat >"$PROJECT/.omp/agents/advised.md" <<'MD'
+mkdir -p "$PROJECT/.aragent/agents"
+cat >"$PROJECT/.aragent/agents/advised.md" <<'MD'
 ---
 name: advised
 description: "Advisor opt-in child"

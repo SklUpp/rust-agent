@@ -510,9 +510,15 @@ fn discover_rules(cwd: &Path, agent_dir: &Path) -> Vec<Rule> {
 	let mut rules: Vec<(u8, Rule)> = Vec::new(); // (priority, rule)
 	let mut push = |priority: u8, rule: Rule| rules.push((priority, rule));
 
-	// Native Aragent: <cwd>/.omp/rules + <agent>/rules (priority 100).
-	for path in read_dir_files(&cwd.join(".omp").join("rules"), &["md", "mdc"]) {
+	// Native Aragent (`<cwd>/.aragent/rules`, priority 101) takes precedence over
+	// discovered `<cwd>/.omp/rules` (priority 100) and user rules.
+	for path in read_dir_files(&crate::dirs::project_aragent_dir(cwd).join("rules"), &["md", "mdc"]) {
 		if let Some(rule) = load_rule_file(&path, "native", None, None) {
+			push(101, rule);
+		}
+	}
+	for path in read_dir_files(&cwd.join(".omp").join("rules"), &["md", "mdc"]) {
+		if let Some(rule) = load_rule_file(&path, "omp", None, None) {
 			push(100, rule);
 		}
 	}
@@ -5057,7 +5063,7 @@ fn global_gc_layer(agent_dir: &Path) -> Option<ConfigLayer> {
 }
 
 fn project_gc_layers(cwd: &Path) -> Vec<ConfigLayer> {
-	let root = cwd.join(".omp");
+	let root = crate::dirs::project_aragent_dir(cwd);
 	[
 		root.join("config.yml"),
 		root.join("config.yaml"),

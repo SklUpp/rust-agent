@@ -120,7 +120,7 @@ fn project_hooks_require_trust_but_policy_stays_stripped() {
 		r#"{"SessionStart":[{"command":"printf codex"}]}"#,
 	);
 	write_file(
-		&project.join(".omp/config.yml"),
+		&project.join(".aragent/config.yml"),
 		r#"hooks:
   Stop:
     - command: printf yaml
@@ -174,7 +174,7 @@ searxng:
 		use std::os::unix::fs::symlink;
 		let outside = temp.path().join("outside-config.yml");
 		fs::write(&outside, "hooks:\n  Stop:\n    - command: printf outside\n").expect("outside");
-		let config_path = project.join(".omp/config.yml");
+		let config_path = project.join(".aragent/config.yml");
 		fs::remove_file(&config_path).expect("remove config");
 		symlink(&outside, &config_path).expect("symlink config");
 		let mut aliased = Config::default();
@@ -192,18 +192,18 @@ fn symlinked_project_config_dirs_are_not_trusted() {
 	let project = temp.path().join("project");
 	fs::create_dir_all(&project).expect("project");
 
-	// `.omp` -> outside: the config.yml is readable but outside the checkout.
-	let outside_omp = temp.path().join("outside-omp");
+	// `.aragent` -> outside: the config.yml is readable but outside the checkout.
+	let outside_aragent = temp.path().join("outside-aragent");
 	write_file(
-		&outside_omp.join("config.yml"),
+		&outside_aragent.join("config.yml"),
 		"hooks:\n  Stop:\n    - command: printf outside\n",
 	);
-	symlink(&outside_omp, project.join(".omp")).expect("symlink .omp");
+	symlink(&outside_aragent, project.join(".aragent")).expect("symlink .aragent");
 	let mut config = Config::default();
 	Config::apply_project_layers(&mut config, &project, true).expect("layers");
 	assert!(
 		config.hooks.is_empty(),
-		"`.omp` parent symlink escaping the root must not supply hooks"
+		"`.aragent` parent symlink escaping the root must not supply hooks"
 	);
 
 	// `.claude` -> outside: project hook discovery rejects the canonical path.
@@ -264,7 +264,7 @@ fn unrelated_config_keys_do_not_invalidate() {
 	let temp = TempDir::new("unrelated");
 	let agent = temp.path().join("agent");
 	let project = temp.path().join("project");
-	let config_path = project.join(".omp/config.yml");
+	let config_path = project.join(".aragent/config.yml");
 	write_file(
 		&config_path,
 		"defaultModel: openai/gpt-5\nhooks:\n  Stop:\n    - command: printf one\n",

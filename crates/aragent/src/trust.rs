@@ -115,7 +115,7 @@ const TRACKED_SURFACES: [&str; 70] = [
 
 /// Project files whose `hooks` block is fingerprinted on its own; unrelated
 /// keys (for example `defaultModel`) must not invalidate a grant.
-const HOOK_BLOCK_FILES: [&str; 2] = [".omp/settings.json", ".omp/config.yml"];
+const HOOK_BLOCK_FILES: [&str; 2] = [".aragent/settings.json", ".aragent/config.yml"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TrustRecord {

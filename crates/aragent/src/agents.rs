@@ -1,6 +1,6 @@
 //! Agent discovery, frontmatter parsing, and `arag agents unpack`.
 //!
-//! Sources use the Aragent-native directories only: project `.omp/agents`, user
+//! Sources use the Aragent-native directories only: project `.aragent/agents`, user
 //! `<agent-dir>/agents`, configured extension roots (`<root>/agents`), then the
 //! seven bundled prompts embedded from the repository prompt assets. Precedence
 //! is first-wins by agent name. There is no plugin marketplace loader in this
@@ -109,11 +109,11 @@ pub fn discover_agents(
 	Ok(AgentDiscovery { agents, project_agents_dir })
 }
 
-/// Walk up from `cwd` and return the nearest `.omp/agents` directory.
+/// Walk up from `cwd` and return the nearest `.aragent/agents` directory.
 fn nearest_project_agents_dir(cwd: &Path) -> Option<PathBuf> {
 	let mut dir = Some(cwd);
 	while let Some(current) = dir {
-		let candidate = dirs::project_config_dir(current).join("agents");
+		let candidate = dirs::project_aragent_dir(current).join("agents");
 		if candidate.is_dir() {
 			return Some(candidate);
 		}
@@ -458,7 +458,7 @@ pub fn unpack(project_dir: &Path, options: &UnpackOptions) -> Result<UnpackSumma
 	} else if options.user {
 		dirs::agent_dir().join("agents")
 	} else if options.project {
-		dirs::project_config_dir(project_dir).join("agents")
+		dirs::project_aragent_dir(project_dir).join("agents")
 	} else {
 		dirs::agent_dir().join("agents")
 	};
@@ -709,7 +709,7 @@ pub fn print_help() -> Result<()> {
 	println!(
 		"Usage: arag agents <action> [options]\n\n\
 		 Actions:\n  unpack   Write the seven bundled agents to disk\n\n\
-		 Options:\n  --dir <path>   Unpack into <project>/<path>\n  --user         Unpack into the user agent directory\n  --project      Unpack into <project>/.omp/agents\n  -f, --force    Overwrite existing files\n  --json         Print machine-readable JSON"
+		 Options:\n  --dir <path>   Unpack into <project>/<path>\n  --user         Unpack into the user agent directory\n  --project      Unpack into <project>/.aragent/agents\n  -f, --force    Overwrite existing files\n  --json         Print machine-readable JSON"
 	);
 	Ok(())
 }
@@ -786,7 +786,7 @@ mod tests {
 		let temp = TempDir::new("precedence");
 		let project = temp.0.join("project");
 		let extension = temp.0.join("extension");
-		let project_agents = project.join(".omp/agents");
+		let project_agents = project.join(".aragent/agents");
 		fs::create_dir_all(&project_agents).expect("project agents");
 		fs::create_dir_all(extension.join("agents")).expect("extension agents");
 		fs::write(
@@ -838,7 +838,7 @@ mod tests {
 		assert_eq!(first.skipped.len(), 0);
 		for name in ["scout", "designer", "reviewer", "security-reviewer", "librarian", "task", "sonic"]
 		{
-			let path = project.join(".omp/agents").join(format!("{name}.md"));
+			let path = project.join(".aragent/agents").join(format!("{name}.md"));
 			let content = fs::read_to_string(&path).expect("written agent");
 			assert!(content.starts_with("---\n"));
 			assert!(content.ends_with('\n'));
@@ -846,14 +846,14 @@ mod tests {
 		let second = unpack(&project, &options).expect("unpack again");
 		assert_eq!(second.written.len(), 0);
 		assert_eq!(second.skipped.len(), 7);
-		fs::write(project.join(".omp/agents/scout.md"), "old").expect("mutate");
+		fs::write(project.join(".aragent/agents/scout.md"), "old").expect("mutate");
 		let forced = unpack(
 			&project,
 			&UnpackOptions { project: true, force: true, ..UnpackOptions::default() },
 		)
 		.expect("force unpack");
 		assert_eq!(forced.written.len(), 7);
-		let scout = fs::read_to_string(project.join(".omp/agents/scout.md")).expect("scout");
+		let scout = fs::read_to_string(project.join(".aragent/agents/scout.md")).expect("scout");
 		// The source wording is not the contract; the rewritten agent must parse
 		// with real frontmatter and a real prompt.
 		let parsed = parse_agent("scout.md", &scout, AgentSource::Project).expect("parsed force output");
@@ -963,7 +963,7 @@ mod tests {
 	fn invalid_frontmatter_is_skipped_but_valid_siblings_load() {
 		let temp = TempDir::new("invalid");
 		let project = temp.0.join("project");
-		let agents_dir = project.join(".omp/agents");
+		let agents_dir = project.join(".aragent/agents");
 		fs::create_dir_all(&agents_dir).expect("agents dir");
 		fs::write(agents_dir.join("broken.md"), "no frontmatter here").expect("broken");
 		fs::write(

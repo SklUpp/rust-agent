@@ -1125,7 +1125,7 @@ pub enum Command {
 		/// Unpack into the user agent directory.
 		#[arg(long)]
 		user: bool,
-		/// Unpack into `<project>/.omp/agents`.
+		/// Unpack into `<project>/.aragent/agents`.
 		#[arg(long)]
 		project: bool,
 		/// Overwrite existing files.

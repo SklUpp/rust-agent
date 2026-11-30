@@ -619,7 +619,15 @@ fn provider_scans(
 
 	if options.enable_pi_project {
 		for dir in &project_ancestors {
-			scans.push(scan(dirs::project_config_dir(dir).join("skills"), "native", "project", true));
+			scans.push(scan(
+				dirs::project_aragent_dir(dir).join("skills"),
+				"native",
+				"project",
+				true,
+			));
+		}
+		for dir in &project_ancestors {
+			scans.push(scan(dirs::project_config_dir(dir).join("skills"), "omp", "project", true));
 		}
 	}
 	if options.enable_pi_user {

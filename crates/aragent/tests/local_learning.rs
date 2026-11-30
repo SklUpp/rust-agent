@@ -493,9 +493,9 @@ fn autoload_skills_reach_the_child_conversation_once() {
 		fs::create_dir_all(dir).expect("fixture dir");
 	}
 	setup_agent_dir(&agent_dir, server.port);
-	fs::create_dir_all(cwd.join(".omp/agents")).expect("agents dir");
+	fs::create_dir_all(cwd.join(".aragent/agents")).expect("agents dir");
 	fs::write(
-		cwd.join(".omp/agents/child.md"),
+		cwd.join(".aragent/agents/child.md"),
 		"---\nname: child\ndescription: Child agent for autoload tests\nautoloadSkills: [captured]\n---\nChild marker instructions.\n",
 	)
 	.expect("agent md");

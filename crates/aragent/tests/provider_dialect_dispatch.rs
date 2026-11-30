@@ -524,7 +524,7 @@ fn child_spawn_inherits_the_priority_fast_mode() {
 
 	// The child agent pins the delegated model; the root turn stays on Ollama.
 	let project = std::env::temp_dir().join(format!("omp-dialect-child-{}", std::process::id()));
-	let agents_dir = project.join(".omp/agents");
+	let agents_dir = project.join(".aragent/agents");
 	std::fs::create_dir_all(&agents_dir).expect("project agents dir");
 	std::fs::write(
 		agents_dir.join("cli-child.md"),

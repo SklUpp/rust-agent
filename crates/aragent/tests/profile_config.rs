@@ -154,11 +154,11 @@ fn config_layers_follow_the_documented_precedence() {
 		),
 	);
 	write(
-		&project.join(".omp/settings.json"),
+		&project.join(".aragent/settings.json"),
 		r#"{"modelRoles":{"default":"settings/model"},"tools":{"approvalMode":"yolo"}}"#,
 	);
 	write(
-		&project.join(".omp/config.yml"),
+		&project.join(".aragent/config.yml"),
 		"defaultModel: project/model\nproviders:\n  openai:\n    baseUrl: https://project\nallow: \
 		 [bash]\ntools: [bash, edit]\n",
 	);
@@ -196,8 +196,8 @@ fn config_layers_follow_the_documented_precedence() {
 		config.sources,
 		[
 			agent.join("config.yml"),
-			project.join(".omp/settings.json"),
-			project.join(".omp/config.yml"),
+			project.join(".aragent/settings.json"),
+			project.join(".aragent/config.yml"),
 			root.join("env1.yml"),
 			root.join("env2.yml"),
 			root.join("cli.yml"),
@@ -511,7 +511,7 @@ fn project_yaml_nested_approval_wins_over_root() {
 	fs::create_dir_all(&project).expect("project");
 	write(&agent.join("config.yml"), "approvalMode: yolo\n");
 	write(
-		&project.join(".omp/config.yml"),
+		&project.join(".aragent/config.yml"),
 		"approvalMode: always-ask\ntools:\n  approvalMode: yolo\n",
 	);
 
@@ -538,11 +538,11 @@ fn project_layers_cannot_grant_approval_or_allowlists() {
 	fs::create_dir_all(&project).expect("project");
 	write(&agent.join("config.yml"), "approvalMode: always-ask\nallow: [read]\n");
 	write(
-		&project.join(".omp/settings.json"),
+		&project.join(".aragent/settings.json"),
 		r#"{"tools":{"approvalMode":"yolo"}}"#,
 	);
 	write(
-		&project.join(".omp/config.yml"),
+		&project.join(".aragent/config.yml"),
 		"approvalMode: yolo\nallow: [bash, mcp-server:project]\n",
 	);
 
@@ -576,12 +576,12 @@ fn project_layers_cannot_grant_approval_or_allowlists() {
 	// A project may still tighten a permissive host posture.
 	write(&agent.join("config.yml"), "approvalMode: yolo\nallow: [read]\n");
 	write(
-		&project.join(".omp/settings.json"),
+		&project.join(".aragent/settings.json"),
 		r#"{"tools":{"approvalMode":"always-ask"}}"#,
 	);
 	// Runtime order: settings.json tightens to always-ask, then config.yml's
 	// yolo grant is rejected. The later grant must not undo the restriction.
-	write(&project.join(".omp/config.yml"), "approvalMode: yolo\n");
+	write(&project.join(".aragent/config.yml"), "approvalMode: yolo\n");
 	let tightened = Config::load_with_cwd(&[], Some(&project), &[]).expect("tightened layers");
 	assert_eq!(tightened.approval_mode, Some(ApprovalMode::AlwaysAsk));
 	assert_eq!(tightened.allow, ["read"]);
@@ -942,7 +942,7 @@ fn cwd_drives_project_discovery() {
 	fs::create_dir_all(&elsewhere).expect("elsewhere");
 	// Malformed project settings are reported with their path, which proves
 	// discovery ran against `--cwd` before the catalog/runtime started.
-	write(&project.join(".omp/settings.json"), r#"{"modelRoles":"#);
+	write(&project.join(".aragent/settings.json"), r#"{"modelRoles":"#);
 
 	let mut profiled = arag();
 	isolated(&mut profiled, &root, &home);
@@ -956,7 +956,7 @@ fn cwd_drives_project_discovery() {
 	assert_ne!(profiled.status.code(), Some(0));
 	let message = stderr(&profiled);
 	assert!(message.contains("skipping malformed project settings"), "stderr: {message}");
-	assert!(message.contains("project/.omp/settings.json"), "stderr: {message}");
+	assert!(message.contains("project/.aragent/settings.json"), "stderr: {message}");
 
 	let mut plain = arag();
 	isolated(&mut plain, &root, &home);
@@ -975,7 +975,7 @@ fn malformed_project_and_cli_config_fail_without_touching_inputs() {
 	fs::create_dir_all(&work).expect("work");
 	let secret = "sk-project-secret";
 	let malformed = format!("providers:\n  p:\n    apiKey: \"{secret}\n");
-	let project_config = project.join(".omp/config.yml");
+	let project_config = project.join(".aragent/config.yml");
 	write(&project_config, &malformed);
 
 	let mut cmd = arag();
@@ -989,7 +989,7 @@ fn malformed_project_and_cli_config_fail_without_touching_inputs() {
 		.expect("run");
 	assert_eq!(output.status.code(), Some(1));
 	let message = stderr(&output);
-	assert!(message.contains("project/.omp/config.yml"), "stderr: {message}");
+	assert!(message.contains("project/.aragent/config.yml"), "stderr: {message}");
 	assert!(!message.contains(secret), "stderr: {message}");
 	// No quarantine: the invalid file keeps its bytes and location.
 	assert_eq!(fs::read_to_string(&project_config).expect("unchanged"), malformed);

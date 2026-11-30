@@ -1616,12 +1616,23 @@ fn grievances_missing_table_is_empty_but_corrupt_or_busy_fails() {
 #[test]
 fn ttsr_discovers_configured_extension_rules() {
 	let dir = TempDir::new("ttsr-extension-rules");
-	dir.write(".omp/config.yml", "extensions:\n  - ext\n");
+	// General settings in `.omp/config.yml` are not imported by arag;
+	// `.aragent/config.yml` supplies project `extensions`.
+	dir.write(".omp/config.yml", "extensions:\n  - ignored_omp_ext\n");
+	dir.write(
+		"ignored_omp_ext/rules/ignored-rule.md",
+		"---\ncondition: 'ignored trigger'\n---\nIgnored body\n",
+	);
+	dir.write(".aragent/config.yml", "extensions:\n  - ext\n");
 	dir.write(
 		"ext/rules/extension-rule.md",
 		"---\ncondition: 'extension trigger'\n---\nExtension body\n",
 	);
 	let rules = discover_rules(dir.path(), &dir.path().join("agent"));
+	assert!(
+		!rules.iter().any(|rule| rule.name == "ignored-rule"),
+		".omp/config.yml extensions must not be imported"
+	);
 	let rule = rules
 		.iter()
 		.find(|rule| rule.name == "extension-rule")

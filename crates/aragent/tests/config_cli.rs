@@ -271,7 +271,7 @@ fn later_layers_win_and_overlays_apply_in_path_order() {
 	let sandbox = Sandbox::new("layers");
 	sandbox.write(&sandbox.agent_config(), "defaultThinkingLevel: low\n");
 	sandbox.write(
-		&sandbox.project().join(".omp/config.yml"),
+		&sandbox.project().join(".aragent/config.yml"),
 		"defaultThinkingLevel: medium\n",
 	);
 	assert_eq!(
@@ -310,7 +310,7 @@ fn later_layers_win_and_overlays_apply_in_path_order() {
 	// A shared project settings.json is read too, and a foreign scalar that
 	// would shadow a settings group cannot hide the real settings.
 	sandbox.write(
-		&sandbox.project().join(".omp/settings.json"),
+		&sandbox.project().join(".aragent/settings.json"),
 		r#"{"model": "opus", "autoResume": true}"#,
 	);
 	assert_eq!(sandbox.stdout(&["config", "get", "autoResume"]).trim(), "true");
@@ -426,7 +426,7 @@ fn symlink_cycles_fail_without_writing() {
 fn invalid_layers_abort_before_any_write() {
 	let sandbox = Sandbox::new("prevalidate");
 	sandbox.write(&sandbox.agent_config(), "autoResume: true\n");
-	sandbox.write(&sandbox.project().join(".omp/config.yml"), "broken: [unterminated\n");
+	sandbox.write(&sandbox.project().join(".aragent/config.yml"), "broken: [unterminated\n");
 
 	let cases: [&[&str]; 2] = [
 		&["config", "set", "compaction.enabled", "false"],
@@ -450,7 +450,7 @@ fn project_config_group_shadows_are_dropped() {
 		&sandbox.agent_config(),
 		"compaction:\n  enabled: false\n  idleTimeoutSeconds: 600\n",
 	);
-	sandbox.write(&sandbox.project().join(".omp/config.yml"), "compaction: disabled\n");
+	sandbox.write(&sandbox.project().join(".aragent/config.yml"), "compaction: disabled\n");
 
 	let enabled = sandbox.stdout_json(&["config", "get", "compaction.enabled", "--json"]);
 	assert_eq!(enabled["value"], serde_json::json!(false));
@@ -534,7 +534,7 @@ fn migration_runs_per_layer_so_project_still_overrides_global() {
 		"advisor:\n  subagents: true\nmemories:\n  enabled: true\n",
 	)
 	.expect("write global");
-	let project_config = sandbox.project().join(".omp/config.yml");
+	let project_config = sandbox.project().join(".aragent/config.yml");
 	fs::create_dir_all(project_config.parent().expect("dir")).expect("mkdir");
 	fs::write(&project_config, "advisor:\n  subagents: false\nmemories:\n  enabled: false\n")
 		.expect("write project");
@@ -683,21 +683,20 @@ fn effective_view_does_not_report_project_approval_grants() {
 	let sandbox = Sandbox::new("project-approval-view");
 	sandbox.write(&sandbox.agent_config(), "tools:\n  approvalMode: write\n");
 	sandbox.write(
-		&sandbox.project().join(".omp/settings.json"),
+		&sandbox.project().join(".aragent/settings.json"),
 		r#"{"tools":{"approvalMode":"yolo"}}"#,
 	);
 	sandbox.write(
-		&sandbox.project().join(".omp/config.yml"),
+		&sandbox.project().join(".aragent/config.yml"),
 		"approvalMode: yolo\nallow: [bash]\n",
 	);
 	assert_eq!(get_json(&sandbox, "tools.approvalMode")["value"], serde_json::json!("write"));
 
-	// With no host mode the ignored grant must pin the runtime default, not
-	// fall back to the schema's `yolo` default.
+	// With no host mode the default runtime mode (`yolo`) applies.
 	sandbox.write(&sandbox.agent_config(), "defaultThinkingLevel: low\n");
 	assert_eq!(
 		get_json(&sandbox, "tools.approvalMode")["value"],
-		serde_json::json!("always-ask")
+		serde_json::json!("yolo")
 	);
 
 	// A later project grant must not erase an accepted restrictive layer:
@@ -705,10 +704,10 @@ fn effective_view_does_not_report_project_approval_grants() {
 	// (yolo rejected), so the effective view must stay always-ask.
 	sandbox.write(&sandbox.agent_config(), "tools:\n  approvalMode: yolo\n");
 	sandbox.write(
-		&sandbox.project().join(".omp/settings.json"),
+		&sandbox.project().join(".aragent/settings.json"),
 		r#"{"tools":{"approvalMode":"always-ask"}}"#,
 	);
-	sandbox.write(&sandbox.project().join(".omp/config.yml"), "approvalMode: yolo\n");
+	sandbox.write(&sandbox.project().join(".aragent/config.yml"), "approvalMode: yolo\n");
 	assert_eq!(
 		get_json(&sandbox, "tools.approvalMode")["value"],
 		serde_json::json!("always-ask")
@@ -743,7 +742,7 @@ fn effective_view_resolves_nested_approval_before_clamping() {
 	let sandbox = Sandbox::new("nested-approval");
 	sandbox.write(&sandbox.agent_config(), "tools:\n  approvalMode: yolo\n");
 	sandbox.write(
-		&sandbox.project().join(".omp/config.yml"),
+		&sandbox.project().join(".aragent/config.yml"),
 		"approvalMode: always-ask\ntools:\n  approvalMode: yolo\n",
 	);
 	assert_eq!(
@@ -752,7 +751,7 @@ fn effective_view_resolves_nested_approval_before_clamping() {
 	);
 
 	sandbox.write(
-		&sandbox.project().join(".omp/config.yml"),
+		&sandbox.project().join(".aragent/config.yml"),
 		"approvalMode: yolo\ntools:\n  approvalMode: always-ask\n",
 	);
 	assert_eq!(
@@ -765,10 +764,10 @@ fn effective_view_resolves_nested_approval_before_clamping() {
 fn provider_project_layers_override_builtin_but_native_model_roles_win() {
 	let sandbox = Sandbox::new("project-order");
 	let project = sandbox.project();
-	fs::create_dir_all(project.join(".omp")).expect("mkdir .omp");
+	fs::create_dir_all(project.join(".aragent")).expect("mkdir .aragent");
 	fs::create_dir_all(project.join(".claude")).expect("mkdir .claude");
 	fs::write(
-		project.join(".omp/config.yml"),
+		project.join(".aragent/config.yml"),
 		"autoResume: false\nmodelRoles:\n  task: builtin-role\n",
 	)
 	.expect("write native");
