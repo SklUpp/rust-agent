@@ -98,9 +98,9 @@ impl Tool for GithubTool {
 						{ "type": "string" },
 						{ "type": "array", "items": { "type": "string" } }
 					],
-					"description": "pr number, url, or branch"
+					"description": "PR number, URL, or owner/repo#N"
 				},
-				"issue": { "type": "string", "description": "issue number or url" },
+				"issue": { "type": "string", "description": "issue number, URL, or owner/repo#N" },
 				"force": { "type": "boolean", "description": "reset existing local branch" },
 				"forceWithLease": { "type": "boolean", "description": "force-with-lease push" },
 				"title": { "type": "string", "description": "pr title" },
@@ -455,12 +455,9 @@ async fn execute_issue_pr_view(
 	scheme: &str,
 ) -> Result<ToolResult, ToolError> {
 	reject_unknown(obj, &["op", "repo", "issue", "pr", "number"])?;
-	let number = first_identifier(obj, scheme)?;
+	let raw = first_identifier(obj, scheme)?;
 	let repo = optional_string(obj, "repo")?;
-	let href = match &repo {
-		Some(repo) => format!("{scheme}://{repo}/{number}"),
-		None => format!("{scheme}://{number}"),
-	};
+	let href = issue_pr_href(&raw, scheme, repo.as_deref(), None)?;
 	resolve_protocol(scheme, &href, ctx).await
 }
 
@@ -501,10 +498,10 @@ async fn execute_issue_pr_list(
 	};
 	href.push_str(&format!("?state={state}&limit={limit}"));
 	if let Some(author) = author {
-		href.push_str(&format!("&author={author}"));
+		href.push_str(&format!("&author={}", encode_query_value(&author)));
 	}
 	if let Some(label) = label {
-		href.push_str(&format!("&label={label}"));
+		href.push_str(&format!("&label={}", encode_query_value(&label)));
 	}
 	resolve_protocol(scheme, &href, ctx).await
 }
@@ -514,15 +511,10 @@ async fn execute_pr_diff(
 	ctx: &AgentContext,
 ) -> Result<ToolResult, ToolError> {
 	reject_unknown(obj, &["op", "repo", "pr", "number", "diff"])?;
-	let number = first_identifier(obj, "pr")?;
+	let raw = first_identifier(obj, "pr")?;
 	let repo = optional_string(obj, "repo")?;
 	let mode = optional_string(obj, "diff")?.unwrap_or_else(|| "all".into());
-	let href = match (&repo, mode.as_str()) {
-		(Some(repo), "list") => format!("pr://{repo}/{number}/diff"),
-		(None, "list") => format!("pr://{number}/diff"),
-		(Some(repo), _) => format!("pr://{repo}/{number}/diff/{mode}"),
-		(None, _) => format!("pr://{number}/diff/{mode}"),
-	};
+	let href = issue_pr_href(&raw, "pr", repo.as_deref(), Some(&mode))?;
 	resolve_protocol("pr", &href, ctx).await
 }
 
@@ -579,6 +571,125 @@ fn first_identifier(obj: &Map<String, Value>, scheme: &str) -> Result<String, To
 			"'{key}' or 'number' is required"
 		))),
 	}
+}
+
+/// Normalize a user-supplied issue/PR reference into the internal
+/// `scheme://...` form understood by the `issue`/`pr` protocol parsers.
+///
+/// Accepts bare numbers, `owner/repo#N`, GitHub issue/PR URLs (any host),
+/// and existing internal `issue://`/`pr://` URLs. Non-numeric branch names
+/// are not supported; the schema advertises numbers/URLs only.
+fn issue_pr_href(
+	raw: &str,
+	scheme: &str,
+	repo: Option<&str>,
+	diff: Option<&str>,
+) -> Result<String, ToolError> {
+	let raw = raw.trim();
+	if raw.is_empty() {
+		return Err(ToolError::InvalidArguments(format!(
+			"'{scheme}' reference must not be empty"
+		)));
+	}
+	let mut href = if raw.starts_with("issue://") || raw.starts_with("pr://") {
+		raw.to_string()
+	} else if raw.contains("://") {
+		let Some((slug, number)) = parse_github_issue_pr_url(raw, scheme)? else {
+			return Err(ToolError::InvalidArguments(format!(
+				"Unsupported {scheme} URL '{raw}': expected \
+				 https://<host>/<owner>/<repo>/{}/<number>",
+				if scheme == "issue" { "issues" } else { "pull" }
+			)));
+		};
+		format!("{scheme}://{slug}/{number}")
+	} else if let Some((slug, number)) = split_repo_hash(raw, scheme)? {
+		format!("{scheme}://{slug}/{number}")
+	} else if let Some((slug, number)) = parse_github_issue_pr_url(raw, scheme)? {
+		format!("{scheme}://{slug}/{number}")
+	} else {
+		match repo {
+			Some(repo) => format!("{scheme}://{repo}/{raw}"),
+			None => format!("{scheme}://{raw}"),
+		}
+	};
+	if let Some(mode) = diff {
+		if !href.contains("/diff") {
+			if mode == "list" {
+				href.push_str("/diff");
+			} else {
+				href.push_str(&format!("/diff/{mode}"));
+			}
+		}
+	}
+	Ok(href)
+}
+
+/// `owner/repo#N` (or `<host>/owner/repo#N`) -> `(slug, number)`.
+fn split_repo_hash(raw: &str, scheme: &str) -> Result<Option<(String, String)>, ToolError> {
+	let Some((slug, number)) = raw.split_once('#') else {
+		return Ok(None);
+	};
+	let slug = slug.trim_end_matches('/');
+	let number = number.trim();
+	if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+		return Err(ToolError::InvalidArguments(format!(
+			"Invalid {scheme} reference '{raw}': expected <owner>/<repo>#<number>"
+		)));
+	}
+	let segments: Vec<&str> = slug.split('/').filter(|segment| !segment.is_empty()).collect();
+	let valid = segments.len() == 2
+		|| (segments.len() == 3 && segments[0].contains('.'));
+	if !valid {
+		return Err(ToolError::InvalidArguments(format!(
+			"Invalid {scheme} reference '{raw}': expected <owner>/<repo>#<number>"
+		)));
+	}
+	Ok(Some((segments.join("/"), number.to_string())))
+}
+
+/// `https://<host>/<owner>/<repo>/{issues|pull}/<n>` -> `(slug, number)`.
+fn parse_github_issue_pr_url(
+	raw: &str,
+	scheme: &str,
+) -> Result<Option<(String, String)>, ToolError> {
+	let stripped = raw
+		.strip_prefix("https://")
+		.or_else(|| raw.strip_prefix("http://"));
+	let path = stripped.unwrap_or(raw);
+	let path = path.split_once('#').map_or(path, |(before, _)| before);
+	let path = path.split_once('?').map_or(path, |(before, _)| before);
+	let expected = if scheme == "issue" { "issues" } else { "pull" };
+	let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
+	let number = segments
+		.get(4)
+		.copied()
+		.filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
+	if segments.len() >= 5 && segments[3] == expected && number.is_some() {
+		let slug = format!("{}/{}/{}", segments[0], segments[1], segments[2]);
+		return Ok(Some((slug, number.unwrap().to_string())));
+	}
+	if stripped.is_some() || raw.starts_with("github.com/") {
+		return Err(ToolError::InvalidArguments(format!(
+			"Unsupported {scheme} URL '{raw}': expected \
+			 https://<host>/<owner>/<repo>/{expected}/<number>"
+		)));
+	}
+	Ok(None)
+}
+
+/// Percent-encode one query value so `&`, `#`, `=`, `+`, `%`, spaces, and
+/// non-ASCII bytes reach the protocol parser's `query_param` intact.
+fn encode_query_value(value: &str) -> String {
+	let mut out = String::with_capacity(value.len());
+	for byte in value.bytes() {
+		match byte {
+			b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+				out.push(char::from(byte));
+			},
+			_ => out.push_str(&format!("%{byte:02X}")),
+		}
+	}
+	out
 }
 
 async fn resolve_repo(
@@ -935,5 +1046,69 @@ mod base64_lite {
 			}
 		}
 		Ok(out)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::tools::internal_urls_github::query_param;
+
+	#[test]
+	fn normalizes_github_urls_and_hash_refs() {
+		assert_eq!(
+			issue_pr_href("https://github.com/octo/repo/issues/12", "issue", None, None)
+				.expect("issue url"),
+			"issue://github.com/octo/repo/12"
+		);
+		assert_eq!(
+			issue_pr_href("http://github.com/octo/repo/pull/7/files", "pr", None, None)
+				.expect("pr url"),
+			"pr://github.com/octo/repo/7"
+		);
+		assert_eq!(
+			issue_pr_href(
+				"https://github.com/octo/repo/pull/7#issuecomment-99",
+				"pr",
+				None,
+				None
+			)
+			.expect("pr url fragment"),
+			"pr://github.com/octo/repo/7"
+		);
+		assert_eq!(
+			issue_pr_href("owner/repo#42", "issue", None, None).expect("hash ref"),
+			"issue://owner/repo/42"
+		);
+		assert_eq!(
+			issue_pr_href("owner/repo#42", "pr", Some("other/x"), Some("list"))
+				.expect("diff hash ref"),
+			"pr://owner/repo/42/diff"
+		);
+		assert_eq!(
+			issue_pr_href("42", "issue", Some("owner/repo"), None).expect("bare number"),
+			"issue://owner/repo/42"
+		);
+		assert!(
+			issue_pr_href("https://github.com/octo/repo/pull/not-a-number", "pr", None, None)
+				.is_err()
+		);
+		assert!(issue_pr_href("owner/repo#main", "pr", None, None).is_err());
+	}
+
+	#[test]
+	fn encodes_author_and_label_query_values() {
+		assert_eq!(encode_query_value("bug & feature"), "bug%20%26%20feature");
+		assert_eq!(encode_query_value("a+b#c=d%e"), "a%2Bb%23c%3Dd%25e");
+		assert_eq!(encode_query_value("naïve"), "na%C3%AFve");
+
+		let query = format!(
+			"state=open&author={}&label={}",
+			encode_query_value("a b&c+d"),
+			encode_query_value("bug fix #1 = 100%")
+		);
+		assert_eq!(query_param(&query, "author").as_deref(), Some("a b&c+d"));
+		assert_eq!(query_param(&query, "label").as_deref(), Some("bug fix #1 = 100%"));
+		assert_eq!(query_param("label=a+b", "label").as_deref(), Some("a b"));
 	}
 }
