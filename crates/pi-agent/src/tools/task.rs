@@ -5701,6 +5701,7 @@ mod tests {
 			catalog: None,
 			model_factory: None,
 			isolation: TaskIsolationSettings::default(),
+			base_system_prompt: None,
 		};
 		let mut scout = named_agent("scout", None);
 		scout.tools = Some(vec![
