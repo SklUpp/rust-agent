@@ -2368,6 +2368,12 @@ impl Supervisor {
 		} else if let Some(token) = reservation {
 			token.cancel();
 		}
+		{
+			let mut state = self.state.lock().unwrap();
+			if let Some(record) = state.records.get_mut(id) {
+				record.abort_reason = Some("cancelled by hub".to_string());
+			}
+		}
 
 		CancelAttempt::Cancelled
 	}

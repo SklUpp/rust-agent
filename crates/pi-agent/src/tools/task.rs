@@ -210,6 +210,7 @@ impl ChildContext {
 				nested.spawns = agent.spawns.clone();
 				nested.parent_tools = effective.clone();
 				nested.model_factory = self.model_factory.clone();
+				nested.base_system_prompt = self.base_system_prompt.clone();
 				registry.register(Arc::new(nested));
 			}
 		}
@@ -252,6 +253,7 @@ impl TaskTool {
 			parent_tools: None,
 			autoload,
 			model_factory: None,
+			base_system_prompt: None,
 			output_prefix,
 		}
 	}
@@ -269,6 +271,7 @@ impl TaskTool {
 			parent_tools: None,
 			autoload,
 			model_factory: None,
+			base_system_prompt: None,
 			output_prefix: None,
 		}
 	}
@@ -276,6 +279,12 @@ impl TaskTool {
 	#[must_use]
 	pub fn with_catalog(mut self, catalog: Arc<AgentCatalog>) -> Self {
 		self.catalog = Some(catalog);
+		self
+	}
+
+	#[must_use]
+	pub fn with_base_system_prompt(mut self, prompt: Option<String>) -> Self {
+		self.base_system_prompt = prompt;
 		self
 	}
 
@@ -643,8 +652,8 @@ impl TaskTool {
 				self.supervisor.unregister_active_child(&child_id);
 				return SingleResult {
 					index,
-					id: child_id,
-					output_id: None,
+					id: external_id.clone(),
+					output_id: Some(external_id.clone()),
 					name: child_name,
 					agent: agent_name.clone(),
 					agent_source: agent_source.clone(),
@@ -684,8 +693,8 @@ impl TaskTool {
 			self.supervisor.unregister_active_child(&child_id);
 			return SingleResult {
 				index,
-				id: child_id,
-				output_id: None,
+				id: external_id.clone(),
+				output_id: Some(external_id.clone()),
 				name: child_name,
 				agent: agent_name.clone(),
 				agent_source: agent_source.clone(),
@@ -867,6 +876,7 @@ impl TaskTool {
 			system_prompt: child_system_prompt(
 				&item.agent,
 				prompt_schema.as_ref(),
+				self.base_system_prompt.as_deref(),
 				None,
 				None,
 			),
@@ -1111,8 +1121,8 @@ impl TaskTool {
 			}
 			return SingleResult {
 				index,
-				id: child_id,
-				output_id: None,
+				id: external_id.clone(),
+				output_id: Some(external_id.clone()),
 				name: child_name,
 				agent: agent_name.clone(),
 				agent_source: agent_source.clone(),
@@ -1458,7 +1468,10 @@ impl TaskTool {
 				published.as_deref(),
 				expected,
 			);
-			result.output_id = published;
+			result.output_id = published.clone();
+			if let Some(id) = published {
+				result.id = id;
+			}
 			if let Err(error) = persisted {
 				metadata_confirmed = false;
 				let message = format!("saved output metadata unavailable: {error}");
@@ -1654,6 +1667,7 @@ impl TaskTool {
 		// cannot deadlock when every parent permit is occupied.
 		let semaphore = self.semaphore.clone();
 		let plan = ctx.plan.clone();
+		let base_system_prompt = self.base_system_prompt.clone();
 		let cwd = ctx.cwd.clone();
 		let conflicts = Arc::clone(&ctx.conflicts);
 		let task_id = child_id.clone();
@@ -1713,6 +1727,7 @@ impl TaskTool {
 				Arc::clone(&background_salvage),
 				child_durable,
 				conflicts,
+				base_system_prompt,
 			)
 			.await;
 			supervisor.unregister_active_child(&task_id);
@@ -2224,6 +2239,7 @@ async fn run_background_child(
 	salvage: Arc<Mutex<ChildSalvage>>,
 	child_durable: Option<ChildDurability>,
 	conflicts: Arc<crate::tools::conflict::ConflictHistory>,
+	base_system_prompt: Option<String>,
 ) -> Result<BackgroundOutcome, AgentError> {
 	let child_model = child_ctx
 		.resolve_model(&item.agent, item.effort.as_deref())
@@ -2286,6 +2302,7 @@ async fn run_background_child(
 		system_prompt: child_system_prompt(
 			&item.agent,
 			prompt_schema.as_ref(),
+			base_system_prompt.as_deref(),
 			None,
 			None,
 		),
@@ -4281,55 +4298,92 @@ impl Tool for TaskTool {
 	}
 
 	fn schema(&self) -> Value {
+		let isolation_enabled = !matches!(
+			self.supervisor.task_isolation().mode,
+			crate::tools::task_isolation::IsolationMode::None
+		);
+		let mut properties = serde_json::Map::new();
+		properties.insert(
+			"task".to_string(),
+			json!({ "type": "string", "description": "The task instructions for a single agent." }),
+		);
+		properties.insert(
+			"name".to_string(),
+			json!({ "type": "string", "description": "Stable agent name (readable fallback when omitted)." }),
+		);
+		properties.insert(
+			"agent".to_string(),
+			json!({ "type": "string", "description": "Agent type to spawn." }),
+		);
+		properties.insert(
+			"context".to_string(),
+			json!({ "type": "string", "description": "Shared background context for batch tasks." }),
+		);
+		properties.insert(
+			"outputSchema".to_string(),
+			json!({
+				"description": "JSON-Schema/JTD object, JSON string, or true. Child result.data is validated against it; unsupported keywords are rejected."
+			}),
+		);
+		properties.insert(
+			"schemaMode".to_string(),
+			json!({
+				"type": "string",
+				"enum": ["permissive", "strict"],
+				"description": "strict fails the child on a schema violation; permissive keeps the result with a warning."
+			}),
+		);
+		properties.insert(
+			"effort".to_string(),
+			json!({
+				"type": "string",
+				"description": "Reasoning effort override: auto, off, minimal, low, medium, high, xhigh, max (unique prefixes from 2 chars)."
+			}),
+		);
+		let mut item_props = serde_json::Map::new();
+		item_props.insert("name".to_string(), json!({ "type": "string" }));
+		item_props.insert("agent".to_string(), json!({ "type": "string" }));
+		item_props.insert("task".to_string(), json!({ "type": "string" }));
+		item_props.insert(
+			"outputSchema".to_string(),
+			json!({ "description": "Per-item override of outputSchema." }),
+		);
+		item_props.insert(
+			"schemaMode".to_string(),
+			json!({ "type": "string", "enum": ["permissive", "strict"] }),
+		);
+		item_props.insert("effort".to_string(), json!({ "type": "string" }));
+		if isolation_enabled {
+			properties.insert(
+				"isolated".to_string(),
+				json!({
+					"type": "boolean",
+					"description": "Run this child in an owned git isolation sandbox (task.isolation.mode must not be \"none\"). Successful changes are captured and merged per task.isolation.apply/merge. Unavailable in plan mode."
+				}),
+			);
+			item_props.insert(
+				"isolated".to_string(),
+				json!({
+					"type": "boolean",
+					"description": "Per-item override of the top-level isolated flag. Unavailable in plan mode."
+				}),
+			);
+		}
+		properties.insert(
+			"tasks".to_string(),
+			json!({
+				"type": "array",
+				"description": "Batch of subagent tasks.",
+				"items": {
+					"type": "object",
+					"properties": item_props,
+					"required": ["task"]
+				}
+			}),
+		);
 		json!({
 			"type": "object",
-			"properties": {
-				"task": { "type": "string", "description": "The task instructions for a single agent." },
-				"name": { "type": "string", "description": "Stable agent name." },
-				"agent": { "type": "string", "description": "Agent type to spawn." },
-				"context": { "type": "string", "description": "Shared background context for batch tasks." },
-				"outputSchema": {
-					"description": "JSON-Schema/JTD object, JSON string, or true. Child result.data is validated against it; unsupported keywords are rejected."
-				},
-				"schemaMode": {
-					"type": "string",
-					"enum": ["permissive", "strict"],
-					"description": "strict fails the child on a schema violation; permissive keeps the result with a warning."
-				},
-				"effort": {
-					"type": "string",
-					"description": "Reasoning effort override: auto, off, minimal, low, medium, high, xhigh, max (unique prefixes from 2 chars)."
-				},
-				"isolated": {
-					"type": "boolean",
-					"description": "Run this child in an owned git isolation sandbox (task.isolation.mode must not be \"none\"). Successful changes are captured and merged per task.isolation.apply/merge."
-				},
-				"tasks": {
-					"type": "array",
-					"description": "Batch of subagent tasks.",
-					"items": {
-						"type": "object",
-						"properties": {
-							"name": { "type": "string" },
-							"agent": { "type": "string" },
-							"task": { "type": "string" },
-							"outputSchema": {
-								"description": "Per-item override of outputSchema."
-							},
-							"schemaMode": {
-								"type": "string",
-								"enum": ["permissive", "strict"]
-							},
-							"effort": { "type": "string" },
-							"isolated": {
-								"type": "boolean",
-								"description": "Per-item override of the top-level isolated flag."
-							}
-						},
-						"required": ["task"]
-					}
-				}
-			}
+			"properties": properties
 		})
 	}
 
@@ -4781,7 +4835,7 @@ mod tests {
 			read_only: None,
 			cwd: std::path::PathBuf::from("."),
 			depth: 1,
-			max_turns: 20,
+			max_turns: usize::MAX,
 			context_limit: 128_000,
 			display_name: Some("Saved".to_string()),
 			parent_id: None,
@@ -4909,8 +4963,8 @@ mod tests {
 			read_only: None,
 			cwd: root.clone(),
 			depth: 1,
-			max_turns: 20,
-			context_limit: 100_000,
+			max_turns: usize::MAX,
+			context_limit: 128_000,
 			display_name: Some("Saved".to_string()),
 			parent_id: None,
 			output_id: None,
@@ -5558,16 +5612,17 @@ mod tests {
 		supervisor.set_agent_catalog(Arc::clone(&catalog));
 		let root = TaskTool::new(supervisor, 0).with_catalog(catalog);
 
-		let self_spawn = root
+		// Same-type spawn is allowed when `spawns` permits the name (OMP parity).
+		let same_type = root
 			.clone()
 			.with_agent_context(
 				"scout".to_string(),
-				Some(Spawns::Only(vec!["task".to_string()])),
+				Some(Spawns::Only(vec!["scout".to_string(), "task".to_string()])),
 				None,
 			)
 			.resolve_agent(Some("scout"))
-			.expect_err("self spawn");
-		assert!(self_spawn.to_string().contains("recursion prevention"));
+			.expect("same-type spawn when spawns permits");
+		assert_eq!(same_type.name, "scout");
 
 		let forbidden = root
 			.clone()
@@ -6108,6 +6163,7 @@ mod tests {
 				Arc::new(Mutex::new(ChildSalvage::default())),
 				None,
 				Arc::new(crate::tools::conflict::ConflictHistory::new()),
+			None,
 			),
 		)
 		.await
@@ -6195,6 +6251,7 @@ mod tests {
 			Arc::new(Mutex::new(ChildSalvage::default())),
 			None,
 			Arc::new(crate::tools::conflict::ConflictHistory::new()),
+			None,
 		));
 		tokio::select! {
 			() = started.notified() => {}
@@ -6267,6 +6324,7 @@ mod tests {
 			Arc::new(Mutex::new(ChildSalvage::default())),
 			None,
 			Arc::new(crate::tools::conflict::ConflictHistory::new()),
+			None,
 		)
 		.await;
 
@@ -6345,6 +6403,7 @@ mod tests {
 			Arc::new(Mutex::new(ChildSalvage::default())),
 			None,
 			Arc::new(crate::tools::conflict::ConflictHistory::new()),
+			None,
 		)
 		.await;
 		match result {

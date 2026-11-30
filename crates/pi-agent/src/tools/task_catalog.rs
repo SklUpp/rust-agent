@@ -317,10 +317,14 @@ impl AgentCatalog {
 				.into_iter()
 				.filter(|candidate| !self.disabled.contains(*candidate))
 				.collect::<Vec<_>>();
-			format!(
-				"Unknown agent \"{name}\". Available: {}",
-				if available.is_empty() { "none".to_string() } else { available.join(", ") }
-			)
+			if available.is_empty() {
+				format!("Unknown agent '{name}'. No agents are available.")
+			} else {
+				format!(
+					"Unknown agent '{name}'. Available: {}",
+					available.join(", ")
+				)
+			}
 		})
 	}
 
