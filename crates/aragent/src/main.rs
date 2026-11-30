@@ -1388,6 +1388,7 @@ fn run() -> std::result::Result<(), CliError> {
 		skill_snapshot,
 		skill_options,
 		internal_urls,
+		memory_session_slot,
 		catalog,
 		approvals,
 		model: None,
@@ -1767,13 +1768,15 @@ fn run() -> std::result::Result<(), CliError> {
 	let memory_session_id = session.store.enabled().then(|| session.store.id().to_owned());
 	let memory_backend = session.config.memory_backend();
 	let memory_embedding = session.config.embedding_provider();
+	let memory_handler = MemoryUrlHandler::new(memory_agent_dir, memory_backend)
+		.with_session_id(memory_session_id)
+		.with_embedding_provider(memory_embedding);
+	// Keep the session slot so `/resume` can rebind `memory://` without
+	// re-registering the scheme.
+	let memory_session_slot = memory_handler.session_slot();
 	let _ = session
 		.internal_urls
-		.register(Arc::new(
-			MemoryUrlHandler::new(memory_agent_dir, memory_backend)
-				.with_session_id(memory_session_id)
-				.with_embedding_provider(memory_embedding),
-		))
+		.register(Arc::new(memory_handler))
 		.map_err(Error::new)?;
 	// One authoritative live selection, resolved once at launch with the TS
 	// precedence (explicit flag, then the recorded entry including a reset,
@@ -1838,12 +1841,16 @@ fn run() -> std::result::Result<(), CliError> {
 		return result;
 	}
 
+	// `read_piped_stdin()` returns `None` for *empty* piped input too; the
+	// interactive decision must use the terminal property, not content, so
+	// `printf '' | arag "query"` stays a one-shot run.
+	let stdin_is_piped = !io::stdin().is_terminal();
 	let piped_stdin = read_piped_stdin()?;
 
 	// `args.rs::is_interactive`: a bare prompt stays interactive (`arag "query"`
 	// opens the TUI/REPL with that turn queued), while `-p`, piped stdin, and
 	// non-text modes stay one-shot. `arag repl` was already handled above.
-	let interactive = cli.is_interactive(piped_stdin.is_some());
+	let interactive = cli.is_interactive(stdin_is_piped);
 	if interactive {
 		// Interactive front-ends release queued steering one message at a time.
 		session.steering_mode = pi_agent::SteeringMode::OneAtATime;
@@ -1867,10 +1874,12 @@ fn run() -> std::result::Result<(), CliError> {
 			format!("{context_prefix}{initial_prompt}")
 		};
 		let mut initial_prompts = Vec::new();
-		if !combined.trim().is_empty() {
-			initial_prompts.push(combined);
+		// Image-only launches still queue a first turn; never fall through to
+		// an empty idle prompt when `--file image.png` was the only input.
+		if !combined.trim().is_empty() || !processed_cli_files.images.is_empty() {
+			initial_prompts.push((combined, processed_cli_files.images.clone()));
 		}
-		initial_prompts.extend(remaining_prompts);
+		initial_prompts.extend(remaining_prompts.into_iter().map(|prompt| (prompt, Vec::new())));
 		// Default interactive entry: a full-screen TUI when the terminal can
 		// host one. `arag repl`, piped stdin, `--print` and non-text modes keep
 		// their line/NDJSON behavior unchanged.
@@ -2068,7 +2077,7 @@ fn run_repl<W: Write, E: Write>(
 	session: &mut Session<'_>,
 	mode: OutputMode,
 	reporter: &mut Reporter<W, E>,
-	initial_prompts: Vec<String>,
+	initial_prompts: Vec<(String, Vec<ContentPart>)>,
 ) -> Result<()> {
 	// The turn needs stdin for approvals and `ask`; the REPL locks only while
 	// reading its own prompt line.
@@ -2081,7 +2090,7 @@ fn run_repl<W: Write, E: Write>(
 	}
 	// A positional prompt on an interactive launch is queued as the first turn
 	// (same expansion and error surface as a typed line).
-	for text in initial_prompts {
+	for (text, parts) in initial_prompts {
 		let text = match session.expand_skill_command(&text) {
 			Ok(text) => text,
 			Err(error) => {
@@ -2089,7 +2098,7 @@ fn run_repl<W: Write, E: Write>(
 				text
 			},
 		};
-		if let Err(error) = run_repl_turn(session, mode, reporter, text, Vec::new()) {
+		if let Err(error) = run_repl_turn(session, mode, reporter, text, parts) {
 			eprintln!("{error}");
 			if let Some(warning) = session.interruption_warning.as_deref() {
 				eprintln!("warning: {warning}");
@@ -2188,6 +2197,10 @@ fn run_repl<W: Write, E: Write>(
 				Err(error) => eprintln!("warning: {error}"),
 			},
 			repl::ReplCommand::Fork(name) => match session.fork_current(name) {
+				Ok(message) => eprintln!("{message}"),
+				Err(error) => eprintln!("warning: {error}"),
+			},
+			repl::ReplCommand::Resume(id) => match session.resume_session(id.as_deref()) {
 				Ok(message) => eprintln!("{message}"),
 				Err(error) => eprintln!("warning: {error}"),
 			},
@@ -2353,6 +2366,9 @@ struct Session<'a> {
 	skill_options: LoadOptions,
 	/// Session internal URL router with `skill://` already mounted.
 	internal_urls: Arc<pi_agent::tools::internal_urls::InternalUrlRouter>,
+	/// Live slot for the `memory://` handler's bound session id, so a session
+	/// switch rebinds memory without replacing the protocol handler.
+	memory_session_slot: Arc<std::sync::RwLock<Option<String>>>,
 	catalog: Arc<Catalog>,
 	approvals: Approvals,
 	model: Option<String>,
@@ -2629,6 +2645,14 @@ impl Session<'_> {
 	/// `/clear`: append a durable reset boundary. The model context restarts
 	/// empty while every earlier message/branch stays on disk for `/history`.
 	fn clear_context(&mut self) -> Result<String, String> {
+		if !self.store.enabled() {
+			// Ephemeral run: no durable boundary to append, but the live model
+			// context and in-memory mirror still reset.
+			self.history.clear();
+			self.in_memory_messages = None;
+			self.checkpoint_host = CheckpointHost::new();
+			return Ok("context cleared (ephemeral session)".to_string());
+		}
 		let id = self.store.reset_context()?;
 		self.refresh_branch_view()?;
 		Ok(id)
@@ -2638,6 +2662,39 @@ impl Session<'_> {
 	/// branch context. A soft cut is persisted as a compaction projection so it
 	/// survives restart; rewrite-only passes persist their rewrite map.
 	fn compact_context(&mut self, focus: Option<String>) -> Result<String, String> {
+		if !self.store.enabled() {
+			// Ephemeral run: compact the live wire mirror directly. Session
+			// history stays untouched for `/history`.
+			let messages = self.in_memory_messages.clone().unwrap_or_default();
+			if messages.is_empty() {
+				return Ok("nothing to compact: the session has no messages".to_string());
+			}
+			let budget = self.model_context_window();
+			let options = pi_agent::compaction::CompactionOptions::manual(focus.clone());
+			let (compacted, outcome) =
+				pi_agent::compaction::Compactor::compact_outcome_with_options(
+					&messages,
+					budget,
+					&options,
+				);
+			let kept_from = outcome.report.as_ref().map_or(0, |report| report.kept_from);
+			let focus_note = focus
+				.as_deref()
+				.filter(|focus| !focus.trim().is_empty())
+				.map(|focus| format!("; focus: {focus}"))
+				.unwrap_or_default();
+			if outcome.report.is_none() && outcome.rewritten_indices.is_empty() {
+				return Ok(format!(
+					"nothing to compact: context fits in the {budget}-token window"
+				));
+			}
+			let notice = format!(
+				"compacted {} earlier message(s) into the active context{focus_note}",
+				kept_from
+			);
+			self.in_memory_messages = Some(compacted);
+			return Ok(notice);
+		}
 		let entries: Vec<MessageEntry> =
 			self.store.branch_messages().into_iter().cloned().collect();
 		if entries.is_empty() {
@@ -2874,6 +2931,62 @@ impl Session<'_> {
 		}
 		self.store = store;
 		self.refresh_branch_view()?;
+		// Reinitialize every session-scoped field from the new store so no
+		// interrupted draft, retry pair, goal, cache identity, or memory scope
+		// from the previous session leaks into this one.
+		self.interrupted_fragment = self
+			.store
+			.recovered_partial_text()
+			.map_err(|error| format!("cannot read recovered stream draft: {error}"))?;
+		let intents = self
+			.store
+			.unresolved_intents()
+			.map_err(|error| format!("cannot read unresolved tool executions: {error}"))?;
+		let unresolved = !intents.is_empty();
+		let recovered = self.interrupted_fragment.is_some();
+		self.interruption_warning = unresolved
+			.then(|| session::interruption_warning(&intents, false, false));
+		self.last_turn_interrupted = self
+			.history
+			.last()
+			.is_some_and(|turn| session::turn_was_interrupted(turn, unresolved, recovered));
+		self.last_turn_durable_unknown = false;
+		self.retry_prompt = None;
+		self.retry_parts.clear();
+		self.provider_session_id = None;
+		self.prompt_cache_key = self
+			.store
+			.header()
+			.and_then(|header| header.provider_prompt_cache_key.clone());
+		self.prompt_cache_key_source = self
+			.prompt_cache_key
+			.as_ref()
+			.map(|_| PromptCacheKeySource::Inherited);
+		let base_service_tiers = if self.store.has_service_tier_entry() {
+			self.store.service_tier_by_family()
+		} else {
+			self.config.configured_service_tiers()
+		};
+		self.service_tier_by_family = aragent::service_tier::overlay_openai(
+			if self.service_tier_explicit {
+				self.config.service_tier.as_deref()
+			} else {
+				None
+			},
+			&base_service_tiers,
+		);
+		self.service_tier_recorded = true;
+		self.goal.set_restored_state(None);
+		self.goal.clear_accounting();
+		self.reconcile_goal_mode();
+		self.plan_yolo = None;
+		self.plan_yolo_tools = None;
+		self.prewalk = prewalk::PrewalkState::new(None);
+		self.turn_tool_calls = 0;
+		self.turn_started_in_goal = false;
+		if let Ok(mut slot) = self.memory_session_slot.write() {
+			*slot = self.store.enabled().then(|| self.store.id().to_owned());
+		}
 		if let Some(restored) = self.restore_persisted_model(true) {
 			eprintln!("Restored session model: {restored}");
 		}

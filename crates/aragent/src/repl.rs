@@ -1,7 +1,8 @@
 //! `arag repl` line grammar.
 //!
 //! A line is a turn unless it starts with `/`: `/exit`, `/quit`, `/model`,
-//! `/cwd`, `/memory`, `/clear`, `/compact`, `/tree`, `/branch`, `/fork`.
+//! `/cwd`, `/memory`, `/clear`, `/compact`, `/tree`, `/branch`, `/fork`,
+//! `/resume`.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplCommand {
@@ -25,6 +26,8 @@ pub enum ReplCommand {
 	Branch(Option<String>),
 	/// `/fork [name]`: copy this session into a new session.
 	Fork(Option<String>),
+	/// `/resume [id]`: switch to another persisted session.
+	Resume(Option<String>),
 	Prompt(String),
 }
 
@@ -52,6 +55,7 @@ pub fn parse(line: &str) -> Option<ReplCommand> {
 		"/tree" if argument.is_none() => Some(ReplCommand::Tree),
 		"/branch" => Some(ReplCommand::Branch(argument)),
 		"/fork" => Some(ReplCommand::Fork(argument)),
+		"/resume" => Some(ReplCommand::Resume(argument)),
 		"/memory" => Some(ReplCommand::Memory(
 			argument
 				.map(|argument| argument.split_whitespace().map(str::to_string).collect())
@@ -97,6 +101,11 @@ mod tests {
 		assert_eq!(parse("/branch entry-1"), Some(ReplCommand::Branch(Some("entry-1".into()))));
 		assert_eq!(parse("/fork"), Some(ReplCommand::Fork(None)));
 		assert_eq!(parse("/fork feature-x"), Some(ReplCommand::Fork(Some("feature-x".into()))));
+		assert_eq!(parse("/resume"), Some(ReplCommand::Resume(None)));
+		assert_eq!(
+			parse("/resume session-1"),
+			Some(ReplCommand::Resume(Some("session-1".into())))
+		);
 		assert_eq!(
 			parse("/retry --confirm"),
 			Some(ReplCommand::Prompt("/retry --confirm".into()))

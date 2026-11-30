@@ -19,7 +19,7 @@ pub(crate) use imp::run;
 pub(crate) fn run(
 	_session: &mut crate::Session<'_>,
 	_runner: &std::sync::Arc<aragent::runtime::PiAgentRunner>,
-	_initial_prompts: Vec<String>,
+	_initial_prompts: Vec<(String, Vec<crate::session::ContentPart>)>,
 ) -> aragent::Result<()> {
 	Err(aragent::Error::new("interactive TUI requires a POSIX terminal; use `arag repl`"))
 }
@@ -2816,6 +2816,15 @@ mod imp {
 					app.invalidate_wrap();
 					app.wrap_cache = None;
 					app.push_system(message);
+					if let Some(fragment) = session.interrupted_fragment.as_deref() {
+						let preview: String = fragment.chars().take(240).collect();
+						app.push_system(format!(
+							"recovered interrupted assistant fragment (display only): {preview}"
+						));
+					}
+					if let Some(warning) = session.interruption_warning.as_deref() {
+						app.push_system(format!("warning: {warning}"));
+					}
 				},
 				Err(error) => app.push_system(format!("warning: {error}")),
 			},
@@ -3192,10 +3201,11 @@ mod imp {
 	pub(crate) fn run(
 		session: &mut Session<'_>,
 		runner: &Arc<PiAgentRunner>,
-		initial_prompts: Vec<String>,
+		initial_prompts: Vec<(String, Vec<crate::session::ContentPart>)>,
 	) -> Result<()> {
 		let mut terminal = Terminal::enter()?;
-		let mut pending_prompts: VecDeque<String> = initial_prompts.into();
+		let mut pending_prompts: VecDeque<(String, Vec<crate::session::ContentPart>)> =
+			initial_prompts.into();
 		let (tx, receiver) = mpsc::channel::<UiMsg>();
 		install_surfaces(session, &tx);
 		let cancel = session.cancel_slot();
@@ -3221,8 +3231,10 @@ mod imp {
 			loop {
 				// A positional prompt on an interactive launch is already
 				// queued as the first submit; afterwards the event loop owns
-				// input.
-				let action = if let Some(prompt) = pending_prompts.pop_front() {
+				// input. Attached images travel as their exact parts.
+				let mut retry_parts = Vec::new();
+				let action = if let Some((prompt, parts)) = pending_prompts.pop_front() {
+					retry_parts = parts;
 					Action::Submit(prompt)
 				} else {
 					let mut idle = LoopContext {
@@ -3240,7 +3252,6 @@ mod imp {
 				};
 				// `/retry` and `Alt+R` are resolved here, before a turn is
 				// built, so unknown tool outcomes can force confirmation.
-				let mut retry_parts = Vec::new();
 				let action = match action {
 					Action::Retry | Action::Command(UiCommand::Retry) => {
 						match session.retry_decision(false) {
