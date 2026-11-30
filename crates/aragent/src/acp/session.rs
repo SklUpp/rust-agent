@@ -49,7 +49,7 @@ use crate::{
 		auth::CredentialResolver,
 		host_tools::HostToolBridge,
 		host_uris::HostUriBridge,
-		session::{FrameSink, RpcLaunch, RpcSession, TurnInput, TurnOutcome, mcp_origin_registered_name},
+		session::{FrameSink, RpcLaunch, RpcSession, TurnInput, TurnOutcome},
 		subagents::SubagentRegistry,
 		types::RpcImage,
 	},
@@ -375,33 +375,12 @@ impl AcpRuntime {
 		let registry = Arc::new(SubagentRegistry::new());
 		let observer = registry.observer(Arc::clone(&sink));
 		let mut approvals =
-			Approvals::new(
-				self.recipe.approval_mode,
-				self.recipe
-					.allow
-					.iter()
-					.chain(self.recipe.config.tools_allow.iter())
-					.flat_map(|entry| {
-						std::iter::once(entry.clone()).chain(mcp_origin_registered_name(entry))
-					}),
-			)
-			.with_tool_policies(
-				self.recipe
-					.deny
-					.iter()
-					.chain(self.recipe.config.tools_deny.iter())
-					.flat_map(|entry| {
-						std::iter::once(entry.clone()).chain(mcp_origin_registered_name(entry))
-					}),
-				self.recipe
-					.prompt_tools
-					.iter()
-					.chain(self.recipe.config.tools_prompt.iter())
-					.flat_map(|entry| {
-						std::iter::once(entry.clone()).chain(mcp_origin_registered_name(entry))
-					}),
-			)
-			.with_bash_policy(launch.config.bash_policy());
+			Approvals::new(self.recipe.approval_mode, self.recipe.allow.iter().cloned())
+				.with_tool_policies(
+					self.recipe.deny.iter().cloned(),
+					self.recipe.prompt_tools.iter().cloned(),
+				)
+				.with_bash_policy(launch.config.bash_policy());
 		let permission = Arc::new(AcpPermissionBroker {
 			session_id: Arc::clone(&session_id_slot),
 			reverse: self.reverse.clone(),

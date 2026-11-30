@@ -1695,7 +1695,7 @@ impl AgentRunner for PiAgentRunner {
 		}
 		let mut approvals = request.approvals.clone();
 		for tool in &mcp_spawn.tools {
-			approvals.allow_mcp_tool_origin(tool.server_name(), tool.tool_name(), tool.name());
+			approvals.apply_mcp_tool_origin(tool.server_name(), tool.tool_name(), tool.name());
 		}
 
 

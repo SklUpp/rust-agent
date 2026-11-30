@@ -10,7 +10,7 @@
 //! success for work that did not happen, and no token usage is invented.
 
 use std::{
-	collections::{BTreeSet, VecDeque},
+	collections::VecDeque,
 	path::{Path, PathBuf},
 	sync::{Arc, Mutex, MutexGuard},
 	time::{Duration, Instant, SystemTime},
@@ -370,31 +370,6 @@ pub struct RpcSession {
 	pub(crate) advisor_wake: Option<std::sync::mpsc::Sender<()>>,
 }
 
-/// Map a config/recipe `mcp:<server>:<tool>` origin entry to the registered
-/// tool name the approval matrix sees. Mirrors `runtime`'s
-/// `allow_mcp_tool_origin`/`create_mcp_tool_name` mapping; `None` for entries
-/// that are not exact tool origins (bare names, server-level `mcp:<server>`).
-pub(crate) fn mcp_origin_registered_name(entry: &str) -> Option<String> {
-	let rest = entry.strip_prefix("mcp:")?;
-	let (server, tool) = rest.split_once(':')?;
-	if server.is_empty() || tool.is_empty() || tool.contains(':') {
-		return None;
-	}
-	Some(pi_agent::tools::naming::create_mcp_tool_name(server, tool))
-}
-
-/// Insert every policy entry plus its registered MCP name (when it is an
-/// `mcp:<server>:<tool>` origin), keeping the origin entry for server-level
-/// launch/allow checks.
-fn extend_tool_policy(set: &mut BTreeSet<String>, entries: &[String]) {
-	for entry in entries {
-		set.insert(entry.clone());
-		if let Some(registered) = mcp_origin_registered_name(entry) {
-			set.insert(registered);
-		}
-	}
-}
-
 impl RpcSession {
 	/// Open the session described by the launch inputs.
 	pub fn open(
@@ -492,11 +467,12 @@ impl RpcSession {
 		// Explicit user `tools.deny`/`tools.prompt`/`tools.allow` apply to the
 		// whole session, including an alternate ACP approver (deny/prompt run
 		// before it, allow resolves to Auto before it). `mcp:<server>:<tool>`
-		// entries are also mapped to their registered `mcp__...` tool name so
-		// deny/prompt/allow match the name the matrix actually sees. Deny wins.
-		extend_tool_policy(&mut approvals.deny, &config.tools_deny);
-		extend_tool_policy(&mut approvals.prompt, &config.tools_prompt);
-		extend_tool_policy(&mut approvals.allow, &config.tools_allow);
+		// entries stay raw here; they are matched against the exact discovered
+		// `(server_name, tool_name)` origin by the runtime, never against a
+		// speculatively sanitized registered name. Deny wins over allow.
+		approvals.deny.extend(config.tools_deny.iter().cloned());
+		approvals.prompt.extend(config.tools_prompt.iter().cloned());
+		approvals.allow.extend(config.tools_allow.iter().cloned());
 		// The engine must report the persisted/resumed store id, not the
 		// provisional id a transport chose before the store opened.
 		approvals.set_hooks(config.hook_engine(store.id().to_string(), &cwd));
@@ -4055,23 +4031,58 @@ mod tests {
 	}
 
 	#[test]
-	fn mcp_origin_deny_beats_allow_after_registered_mapping() {
-		let mut config = Config::default();
-		config.checkpoint.enabled = Some(true);
-		config.tools_allow.push("mcp:my_server:my_tool".to_string());
-		config.tools_deny.push("mcp:my_server:my_tool".to_string());
-		let session = no_session_with_config(config);
-		let registered = pi_agent::tools::naming::create_mcp_tool_name("my_server", "my_tool");
-		// The origin entry is preserved and the registered name is derived.
-		assert!(session.approvals.allow.contains("mcp:my_server:my_tool"));
-		assert!(session.approvals.deny.contains("mcp:my_server:my_tool"));
-		assert!(session.approvals.allow.contains(&registered));
-		assert!(session.approvals.deny.contains(&registered));
-		// Deny is checked before allow, so the matrix asks (sentinel) not auto.
+	fn mcp_origin_policy_matches_only_exact_discovered_origin() {
+		// A raw origin must never be speculatively mapped: `mcp:a-b:c` is not
+		// the origin `(a, b_c)` even though both sanitize to `mcp__a_b_c`.
+		let mut approvals = Approvals::new(ApprovalMode::AlwaysAsk, ["mcp:a-b:c".to_string()]);
+		approvals.apply_mcp_tool_origin("a", "b_c", "mcp__a_b_c");
+		assert!(!approvals.allow.contains("mcp__a_b_c"));
 		assert_eq!(
-			session.approvals.decide_tier(&registered, crate::approve::ToolTier::Exec),
+			approvals.decide_tier("mcp__a_b_c", crate::approve::ToolTier::Exec),
 			crate::approve::Decision::Ask,
 		);
+
+		// Exact discovered origin authorizes only its own registered name.
+		approvals.allow.insert("mcp:a:b_c".to_string());
+		approvals.apply_mcp_tool_origin("a", "b_c", "mcp__a_b_c");
+		assert!(approvals.allow.contains("mcp__a_b_c"));
+		assert_eq!(
+			approvals.decide_tier("mcp__a_b_c", crate::approve::ToolTier::Exec),
+			crate::approve::Decision::Auto,
+		);
+	}
+
+	#[test]
+	fn mcp_origin_keeps_colons_in_tool_names_for_deny_and_prompt() {
+		let mut approvals = Approvals::new(ApprovalMode::Yolo, Vec::new());
+		approvals.deny.insert("mcp:server:foo:bar".to_string());
+		approvals.prompt.insert("mcp:server:baz:qux".to_string());
+		approvals.allow.insert("mcp:server:allow:me".to_string());
+
+		approvals.apply_mcp_tool_origin("server", "foo:bar", "mcp__server_foo_bar");
+		approvals.apply_mcp_tool_origin("server", "baz:qux", "mcp__server_baz_qux");
+		approvals.apply_mcp_tool_origin("server", "allow:me", "mcp__server_allow_me");
+
+		assert!(approvals.deny.contains("mcp__server_foo_bar"));
+		assert!(approvals.prompt.contains("mcp__server_baz_qux"));
+		assert!(approvals.allow.contains("mcp__server_allow_me"));
+		assert_eq!(
+			approvals.decide_tier("mcp__server_foo_bar", crate::approve::ToolTier::Exec),
+			crate::approve::Decision::Ask,
+		);
+	}
+
+	#[test]
+	fn session_keeps_raw_mcp_policy_origins_untranslated() {
+		let mut config = Config::default();
+		config.checkpoint.enabled = Some(true);
+		config.tools_allow.push("mcp:a-b:c".to_string());
+		config.tools_deny.push("mcp:server:foo:bar".to_string());
+		let session = no_session_with_config(config);
+		assert!(session.approvals.allow.contains("mcp:a-b:c"));
+		assert!(session.approvals.deny.contains("mcp:server:foo:bar"));
+		assert!(!session.approvals.allow.contains("mcp__a_b_c"));
+		assert!(!session.approvals.deny.contains("mcp__server_foo_bar"));
 	}
 
 	#[test]

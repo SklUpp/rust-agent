@@ -438,6 +438,22 @@ impl Approvals {
 		}
 	}
 
+	/// Apply user `tools.deny` / `tools.prompt` / `tools.allow` origin policy
+	/// to one **discovered** MCP tool. Matching is on the exact
+	/// `(server_name, original_tool_name)` pair (tool names may contain `:`);
+	/// only the matched registered name enters the policy sets, so colliding
+	/// sanitized names can never cross-authorize.
+	pub fn apply_mcp_tool_origin(&mut self, server_name: &str, tool_name: &str, registered_name: &str) {
+		let origin = format!("mcp:{server_name}:{tool_name}");
+		if self.deny.contains(&origin) {
+			self.deny.insert(registered_name.to_string());
+		}
+		if self.prompt.contains(&origin) {
+			self.prompt.insert(registered_name.to_string());
+		}
+		self.allow_mcp_tool_origin(server_name, tool_name, registered_name);
+	}
+
 	/// Resolve approval decision given explicit tool tier.
 	///
 	/// Both non-yolo modes auto-approve the `read` tier, matching
