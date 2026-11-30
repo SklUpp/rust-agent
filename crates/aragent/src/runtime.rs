@@ -5,7 +5,7 @@
 //! converts the loop's turn results back into the CLI [`Event`] stream.
 
 use std::{
-	collections::{HashMap, HashSet},
+	collections::{HashMap, HashSet, VecDeque},
 	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex, Weak,
@@ -293,6 +293,9 @@ struct RunnerSession {
 	internal_urls:   Mutex<Option<Arc<pi_agent::tools::internal_urls::InternalUrlRouter>>>,
 	/// Immutable URL scope (session file + `local://` root) for this run.
 	url_scope:       Mutex<Arc<pi_agent::tools::internal_urls::UrlScope>>,
+	/// Steering parked by a finished dialog (one-at-a-time release). Drained
+	/// into the next dialog's channel instead of being lost with the old loop.
+	held_steering:   Mutex<VecDeque<SteeringEvent>>,
 	/// ACP reverse-call bridge for this run (set by the ACP transport); the
 	/// rebuilt root registry and the supervisor's children mount it.
 	acp_bridge:      Mutex<Option<Arc<dyn pi_agent::AcpClientBridge>>>,
@@ -349,6 +352,7 @@ impl RunnerSession {
 			debug_timeout: Mutex::new(None),
 			internal_urls: Mutex::new(None),
 			url_scope: Mutex::new(Arc::new(pi_agent::tools::internal_urls::UrlScope::default())),
+			held_steering: Mutex::new(VecDeque::new()),
 			acp_bridge: Mutex::new(None),
 			mcp: Mutex::new(Vec::new()),
 			workspace_lease: Mutex::new(None),
@@ -565,6 +569,28 @@ impl RunnerSession {
 			.unwrap_or_else(|poison| poison.into_inner())
 			.as_deref()
 			.and_then(crate::session::artifacts_directory_for)
+	}
+
+	/// Take steering parked by a finished dialog for delivery to the next one.
+	fn take_held_steering(&self) -> Vec<SteeringEvent> {
+		self
+			.held_steering
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.drain(..)
+			.collect()
+	}
+
+	/// Park steering for the next dialog on this session scope.
+	fn store_held_steering(&self, events: Vec<SteeringEvent>) {
+		if events.is_empty() {
+			return;
+		}
+		self
+			.held_steering
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.extend(events);
 	}
 
 	fn internal_urls(&self) -> Option<Arc<pi_agent::tools::internal_urls::InternalUrlRouter>> {
@@ -2037,20 +2063,13 @@ impl AgentRunner for PiAgentRunner {
 			// turns in the durable journal.
 			user_message.custom_type = Some("goal-continuation".to_string());
 		}
-		// Volatile date/cwd rides the user turn; the system prompt stays a
-		// byte-stable prefix so provider prompt caching survives every turn.
-		let date = crate::output::iso8601(std::time::SystemTime::now());
+		// Volatile date/cwd rides only the dialog copy; the durable user message
+		// and the stable system prefix stay clean for persistence and caching.
 		let cwd_display = request.cwd.to_string_lossy().into_owned();
 		let reminder = crate::date_cwd_reminder::render_date_cwd_reminder(
-			date.get(..10).unwrap_or(&date),
+			&local_calendar_date(),
 			&cwd_display,
 		);
-		user_message = pi_agent::inject_stable_prefix_reminder(
-			std::slice::from_ref(&user_message),
-			&reminder,
-		)
-		.pop()
-		.unwrap_or(user_message);
 
 		if !request.continuation
 			&& !plan.supports_images
@@ -2138,7 +2157,7 @@ impl AgentRunner for PiAgentRunner {
 				Arc::new(caller),
 			)));
 		}
-		if request.config.memory_backend() != crate::autolearn::MemoryBackend::Off {
+		if request.config.memory_backend() == crate::autolearn::MemoryBackend::Local {
 			let backend: Arc<dyn MemoryToolBackend> = Arc::new(
 				crate::local_memory::LocalMemoryToolBackend::new(crate::dirs::agent_dir())
 					.with_session_id(request.session_id.clone()),
@@ -2390,8 +2409,12 @@ impl AgentRunner for PiAgentRunner {
 		{
 			registry.remove("task");
 			registry.register(Arc::new(
-				TaskTool::with_parent(Arc::clone(supervisor), 0, None)
-					.with_base_system_prompt(base_system_prompt.clone()),
+				TaskTool::with_semaphore(
+					Arc::clone(supervisor),
+					0,
+					supervisor.root_permits(),
+				)
+				.with_base_system_prompt(base_system_prompt.clone()),
 			));
 		}
 		if plan.tools.contains(&"ask") {
@@ -2502,6 +2525,11 @@ impl AgentRunner for PiAgentRunner {
 		let (event_tx, event_rx) = tokio::sync::mpsc::channel::<Result<Event>>(64);
 		let (pi_events_tx, mut pi_events_rx) = tokio::sync::mpsc::channel::<AgentEvent>(64);
 		let (steering_tx, steering_rx) = tokio::sync::mpsc::channel::<SteeringEvent>(8);
+		// Steering parked by the previous dialog on this session rides the new
+		// channel before any fresh injection.
+		for event in session.take_held_steering() {
+			let _ = steering_tx.try_send(event);
+		}
 		// Advisor delivery sinks: cards go to the host-owned sink exactly once
 		// (it persists/forwards them), while `steer` injects into this run's
 		// steering channel. An aside announced at the previous turn end rides
@@ -2579,7 +2607,12 @@ impl AgentRunner for PiAgentRunner {
 		let signal_reg = self.dispatcher.register_dialog(steering_tx.clone());
 
 		let end_user_message = user_message.clone();
-		let dialog_message = user_message;
+		let dialog_message = pi_agent::inject_stable_prefix_reminder(
+			std::slice::from_ref(&user_message),
+			&reminder,
+		)
+		.pop()
+		.unwrap_or(user_message);
 		let dialog_handle = self.runtime.spawn(async move {
 			// Turn-scoped Android wake lock: dropped when the dialog future
 			// completes, is aborted, or the stream/runner drops it.
@@ -2611,6 +2644,7 @@ impl AgentRunner for PiAgentRunner {
 		let event_tx_clone = event_tx.clone();
 		let cancel_on_err = cancellation_token.clone();
 		let steering_tx_err = steering_tx.clone();
+		let session_for_steering = Arc::clone(&session);
 		// The event task outlives this scope; the stream handle keeps its own
 		// reference for the drop classification.
 		let timed_out_events = Arc::clone(&timed_out);
@@ -2903,12 +2937,9 @@ impl AgentRunner for PiAgentRunner {
 
 			let dialog_result = match dialog_handle.await {
 				Ok((result, agent)) => {
-					// Steering parked by one-at-a-time release must not strand with
-					// the loop: re-queue it on this run's channel. A closed receiver
-					// simply means the dialog already returned.
-					for event in agent.take_held_steering() {
-						let _ = steering_tx_err.try_send(event);
-					}
+					// Steering parked by one-at-a-time release must survive the loop:
+					// the same session hands it to the next dialog's fresh channel.
+					session_for_steering.store_held_steering(agent.take_held_steering());
 					result
 				},
 				Err(join_err) => {
@@ -3825,37 +3856,43 @@ impl VisionModelCaller for CliVisionCaller {
 }
 
 /// Session artifact-dir sink for spilled bash transcripts (`artifact://<id>`).
+///
+/// Ids are shared with every other producer in the directory (eval, subagent
+/// logs): the sink scans all `<digits>.*` names on each save and only claims an
+/// id no suffix uses yet, so two producers can never publish the same number.
 struct SessionArtifactSink {
 	directory: PathBuf,
-	next:      Mutex<Option<u64>>,
 }
 
 impl SessionArtifactSink {
-	fn next_artifact_id(&self) -> Option<u64> {
-		let mut next = self
-			.next
-			.lock()
-			.unwrap_or_else(|poison| poison.into_inner());
-		if let Some(id) = *next {
-			*next = Some(id + 1);
-			return Some(id);
-		}
+	/// Highest artifact id currently present across every suffix, plus one.
+	async fn next_artifact_id(&self) -> Option<u64> {
 		let mut max = 0u64;
-		if let Ok(entries) = std::fs::read_dir(&self.directory) {
-			for entry in entries.flatten() {
-				let name = entry.file_name();
-				let name = name.to_string_lossy();
-				if let Some((digits, _)) = name.split_once('.')
-					&& !digits.is_empty()
-					&& digits.bytes().all(|byte| byte.is_ascii_digit())
-					&& let Ok(id) = digits.parse::<u64>()
-				{
-					max = max.max(id + 1);
-				}
+		let mut entries = tokio::fs::read_dir(&self.directory).await.ok()?;
+		while let Some(entry) = entries.next_entry().await.ok()? {
+			let name = entry.file_name();
+			let name = name.to_string_lossy();
+			if let Some((digits, _)) = name.split_once('.')
+				&& !digits.is_empty()
+				&& digits.bytes().all(|byte| byte.is_ascii_digit())
+				&& let Ok(id) = digits.parse::<u64>()
+			{
+				max = max.max(id + 1);
 			}
 		}
-		*next = Some(max + 1);
 		Some(max)
+	}
+
+	/// Whether any producer already owns `{id}.*`.
+	async fn id_in_use(&self, id: u64) -> Option<bool> {
+		let prefix = format!("{id}.");
+		let mut entries = tokio::fs::read_dir(&self.directory).await.ok()?;
+		while let Some(entry) = entries.next_entry().await.ok()? {
+			if entry.file_name().to_string_lossy().starts_with(&prefix) {
+				return Some(true);
+			}
+		}
+		Some(false)
 	}
 }
 
@@ -3863,8 +3900,12 @@ impl SessionArtifactSink {
 impl BashArtifactSink for SessionArtifactSink {
 	async fn save_bash_output(&self, full: &str) -> Option<String> {
 		tokio::fs::create_dir_all(&self.directory).await.ok()?;
+		let mut id = self.next_artifact_id().await?;
 		loop {
-			let id = self.next_artifact_id()?;
+			if self.id_in_use(id).await? {
+				id += 1;
+				continue;
+			}
 			let path = self.directory.join(format!("{id}.bash.log"));
 			let mut file = match tokio::fs::OpenOptions::new()
 				.write(true)
@@ -3873,7 +3914,10 @@ impl BashArtifactSink for SessionArtifactSink {
 				.await
 			{
 				Ok(file) => file,
-				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+					id += 1;
+					continue;
+				},
 				Err(_) => return None,
 			};
 			use tokio::io::AsyncWriteExt;
@@ -3900,10 +3944,7 @@ fn configure_bash_tool(
 	let sink: Option<Arc<dyn BashArtifactSink>> = session
 		.artifacts_directory()
 		.map(|directory| {
-			Arc::new(SessionArtifactSink {
-				directory,
-				next: Mutex::new(None),
-			}) as Arc<dyn BashArtifactSink>
+			Arc::new(SessionArtifactSink { directory }) as Arc<dyn BashArtifactSink>
 		});
 	let tool = tool
 		.with_artifact_sink(sink)
@@ -3913,6 +3954,39 @@ fn configure_bash_tool(
 		Some(router) => tool.with_internal_urls(Some((router, (*session.url_scope()).clone()))),
 		None => tool,
 	}
+}
+
+/// Current local calendar date (`YYYY-MM-DD`) for the date/cwd reminder.
+#[cfg(unix)]
+fn local_calendar_date() -> String {
+	let mut now: libc::time_t = 0;
+	// SAFETY: `time` writes a valid `time_t` through the pointer on success.
+	if unsafe { libc::time(&mut now) } == -1 {
+		return utc_calendar_date();
+	}
+	// SAFETY: `localtime_r` fills the caller-owned `tm`; the pointer stays live
+	// for the whole call and a null return is handled as failure.
+	let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+	if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
+		return utc_calendar_date();
+	}
+	format!(
+		"{:04}-{:02}-{:02}",
+		tm.tm_year + 1900,
+		tm.tm_mon + 1,
+		tm.tm_mday
+	)
+}
+
+#[cfg(not(unix))]
+fn local_calendar_date() -> String {
+	utc_calendar_date()
+}
+
+/// `output::iso8601` prefix fallback when the host clock has no localtime.
+fn utc_calendar_date() -> String {
+	let stamp = crate::output::iso8601(std::time::SystemTime::now());
+	stamp.get(..10).unwrap_or(&stamp).to_string()
 }
 
 /// Parse the catalog `cost` block into the TS `ModelCost` record: the four
@@ -5585,6 +5659,7 @@ fn allowed_tools(request: &RunRequest, _has_mcp_tools: bool) -> Result<Vec<&'sta
 	let ask_available = request.config.ask.enabled() && request.approvals.ask_channel().is_some();
 	let lsp_enabled = request.config.lsp.enabled();
 	let debug_enabled = request.config.debug.enabled();
+	let memory_local = request.config.memory_backend() == crate::autolearn::MemoryBackend::Local;
 	let mut tools: Vec<&'static str> = BUILTIN_TOOLS
 		.iter()
 		.map(|(name, _)| *name)
@@ -5609,6 +5684,18 @@ fn allowed_tools(request: &RunRequest, _has_mcp_tools: bool) -> Result<Vec<&'sta
 		if let Some(reason) = autolearn_selection_error(&request.config, allowed) {
 			return Err(Error::new(reason));
 		}
+		// A selected memory tool needs the local backend; another backend (or
+		// `off`) is a configuration conflict, never a silently missing tool.
+		if !memory_local
+			&& let Some(name) = allowed.iter().find(|name| {
+				matches!(name.as_str(), "retain" | "recall" | "reflect" | "memory_edit")
+			})
+		{
+			return Err(Error::new(format!(
+				"tool `{name}` requires `memory.backend: local` (configured: {:?}); enable local memory or drop it from --tools",
+				request.config.memory_backend()
+			)));
+		}
 		// A setting that turns a selected tool off is a configuration conflict,
 		// not a silent empty selection.
 		if allowed.iter().any(|tool| tool == "lsp") && !lsp_enabled {
@@ -5630,6 +5717,11 @@ fn allowed_tools(request: &RunRequest, _has_mcp_tools: bool) -> Result<Vec<&'sta
 	}
 	if !ask_available {
 		tools.retain(|name| *name != "ask");
+	}
+	// Without the local backend the memory tools are not mounted at all; a
+	// default selection omits them quietly, an explicit one already errored.
+	if !memory_local {
+		tools.retain(|name| !matches!(*name, "retain" | "recall" | "reflect" | "memory_edit"));
 	}
 	if request.tools_enabled
 		&& request.config.security.enabled()
