@@ -2019,10 +2019,6 @@ fn rpc_plan_yolo_guards_proposes_switches_and_journals_fallback() {
 			text: String::new(),
 			tool: Some(("write", json!({ "path": "probe.txt", "content": "done" }))),
 		},
-		ToolScript {
-			text: String::new(),
-			tool: Some(("write", json!({ "path": "xd://resolve", "content": "apply" }))),
-		},
 		ToolScript { text: "implemented".to_string(), tool: None },
 	]);
 	let mut launch = launch(port, "local/mock-model", "local");
@@ -2059,7 +2055,7 @@ fn rpc_plan_yolo_guards_proposes_switches_and_journals_fallback() {
 		.lock()
 		.unwrap_or_else(std::sync::PoisonError::into_inner)
 		.clone();
-	assert_eq!(bodies.len(), 6, "plan-yolo request sequence: {bodies:#?}");
+	assert_eq!(bodies.len(), 5, "plan-yolo request sequence: {bodies:#?}");
 	assert!(
 		!worktree.join("blocked.txt").exists(),
 		"the guard must deny working-tree writes before approval"

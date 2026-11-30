@@ -325,30 +325,20 @@ fn test_allow_permits_write() {
 	let target_file = temp.path.join("allowed.txt");
 	assert!(!target_file.exists());
 
-	let (addr, handle) = spawn_mock_model_server_sequence(vec![
-		(
-			"write",
-			json!({
-				"path": target_file.to_str().unwrap(),
-				"content": "hello allowed world"
-			}),
-		),
-		(
-			"write",
-			json!({
-				"path": "xd://resolve",
-				"content": "apply"
-			}),
-		),
-	]);
+	let (addr, handle) = spawn_mock_model_server_sequence(vec![(
+		"write",
+		json!({
+			"path": target_file.to_str().unwrap(),
+			"content": "hello allowed world"
+		}),
+	)]);
 
-	// always-ask with --allow write
-	let mut req = make_run_request(
+	// always-ask with --allow write: the write applies immediately.
+	let req = make_run_request(
 		addr,
 		&temp.path,
 		Approvals::new(ApprovalMode::AlwaysAsk, vec!["write".to_string()]),
 	);
-	req.max_turns = 3;
 
 	let runner = PiAgentRunner::new().expect("runner");
 	let stream = runner.run(&req).expect("run");
@@ -361,13 +351,15 @@ fn test_allow_permits_write() {
 	}
 	handle.join().unwrap();
 
-	assert_eq!(tool_results.len(), 2);
+	assert_eq!(tool_results.len(), 1);
 	assert_eq!(tool_results[0].1, "write");
-	assert!(tool_results[0].3.is_none(), "expected staging success with --allow write");
-	assert_eq!(tool_results[1].1, "write");
-	assert!(tool_results[1].3.is_none(), "expected resolve success");
+	assert!(
+		tool_results[0].3.is_none(),
+		"expected immediate write success with --allow write: {:?}",
+		tool_results[0].3
+	);
 
-	// File MUST exist with exact content
+	// The gate let the mutation land immediately with exact content.
 	assert!(target_file.exists());
 	let content = fs::read_to_string(&target_file).expect("read file");
 	assert_eq!(content, "hello allowed world");
@@ -379,21 +371,12 @@ fn test_allow_edit_authorizes_apply_patch_wire_name() {
 	let created = temp.path.join("allowed.txt");
 	assert!(!created.exists());
 
-	let (addr, handle) = spawn_mock_model_server_sequence(vec![
-		(
-			"apply_patch",
-			json!({
-				"input": "*** Begin Patch\n*** Add File: allowed.txt\n+hello\n*** End Patch"
-			}),
-		),
-		(
-			"write",
-			json!({
-				"path": "xd://resolve",
-				"content": "apply"
-			}),
-		),
-	]);
+	let (addr, handle) = spawn_mock_model_server_sequence(vec![(
+		"apply_patch",
+		json!({
+			"input": "*** Begin Patch\n*** Add File: allowed.txt\n+hello\n*** End Patch"
+		}),
+	)]);
 
 	// `--allow edit` must authorize the advertised `apply_patch` wire name;
 	// stdin is closed, so any prompt would deny and no file would appear.
@@ -402,7 +385,6 @@ fn test_allow_edit_authorizes_apply_patch_wire_name() {
 		&temp.path,
 		closed_approvals(ApprovalMode::AlwaysAsk, vec!["edit".to_string()]),
 	);
-	req.max_turns = 3;
 	req.config.edit.mode = Some(EditMode::ApplyPatch);
 
 	let runner = PiAgentRunner::new().expect("runner");
@@ -415,16 +397,14 @@ fn test_allow_edit_authorizes_apply_patch_wire_name() {
 	}
 	handle.join().unwrap();
 
-	assert_eq!(tool_results.len(), 2);
+	assert_eq!(tool_results.len(), 1);
 	assert_eq!(tool_results[0].1, "apply_patch");
 	assert!(
 		tool_results[0].3.is_none(),
-		"--allow edit must authorize apply_patch: {} {:?}",
+		"--allow edit must authorize and apply apply_patch: {} {:?}",
 		tool_results[0].2,
 		tool_results[0].3
 	);
-	assert_eq!(tool_results[1].1, "write");
-	assert!(tool_results[1].3.is_none(), "resolve must succeed");
 	assert_eq!(fs::read_to_string(&created).expect("mutation landed"), "hello\n");
 
 	// The alias must not widen the allowlist: `write` is still denied.

@@ -744,6 +744,32 @@ fn setup_same_provider_two_endpoints(
 	(agent_dir, cwd, sessions)
 }
 
+fn setup_distinct_endpoint_credentials(
+	base: &Path,
+	a_port: u16,
+	b_port: u16,
+) -> (PathBuf, PathBuf, PathBuf) {
+	let agent_dir = base.join("agent");
+	let cwd = base.join("work");
+	let sessions = base.join("sessions");
+	fs::create_dir_all(&agent_dir).expect("agent dir");
+	fs::create_dir_all(&cwd).expect("cwd");
+	fs::create_dir_all(&sessions).expect("sessions dir");
+	fs::write(
+		agent_dir.join("config.yml"),
+		"defaultModel: root/model-a\nproviders:\n  root:\n    api: openai-completions\n    apiKey: root-secret\n  target:\n    api: openai-completions\n    apiKey: target-key\n",
+	)
+	.expect("config.yml");
+	fs::write(
+		agent_dir.join("models.yml"),
+		format!(
+			"providers:\n  root:\n    api: openai-completions\n    apiKey: root-secret\n    models:\n      - id: model-a\n        contextWindow: 128000\n        baseUrl: \"http://127.0.0.1:{a_port}/v1\"\n  target:\n    api: openai-completions\n    apiKey: target-key\n    models:\n      - id: model-b\n        contextWindow: 128000\n        baseUrl: \"http://127.0.0.1:{b_port}/v1\"\n        reasoning: true\n        thinking:\n          efforts: [\"low\", \"high\"]\n          defaultLevel: max\n"
+		),
+	)
+	.expect("models.yml");
+	(agent_dir, cwd, sessions)
+}
+
 fn selectable_extra() -> &'static str {
 	"modelRoles:\n  smol: mockB/model-b\nprewalk:\n  enabled: true\n"
 }
@@ -764,14 +790,7 @@ fn prewalk_switches_to_smol_after_todo_and_first_write_then_resumes_on_default()
 		)]),
 		text_sse("resumed follow-up"),
 	]);
-	let b = MockWireServer::start(vec![
-		tool_sse(&[(
-			"call-apply",
-			"write",
-			serde_json::json!({"path": "xd://resolve", "content": "apply"}),
-		)]),
-		text_sse("switched response"),
-	]);
+	let b = MockWireServer::start(vec![text_sse("switched response")]);
 	let base = temp_dir("prewalk-switch");
 	let (agent_dir, cwd, sessions) = setup_two_providers(&base, a.port, b.port, selectable_extra());
 
@@ -792,7 +811,7 @@ fn prewalk_switches_to_smol_after_todo_and_first_write_then_resumes_on_default()
 		String::from_utf8_lossy(&first.stderr)
 	);
 	assert_eq!(a.request_count(), 3, "three primary turns before the switch");
-	assert_eq!(b.request_count(), 2, "the switched request reaches the fast endpoint");
+	assert_eq!(b.request_count(), 1, "the switched request reaches the fast endpoint");
 	// The plan nudge is injected after the first text-only turn and reaches the
 	// primary model, never the fast one.
 	assert!(
@@ -850,7 +869,7 @@ fn prewalk_switches_to_smol_after_todo_and_first_write_then_resumes_on_default()
 		String::from_utf8_lossy(&resumed.stderr)
 	);
 	assert_eq!(a.request_count(), 4, "resume stays on the default provider");
-	assert_eq!(b.request_count(), 2, "an ephemeral switch must not survive resume");
+	assert_eq!(b.request_count(), 1, "an ephemeral switch must not survive resume");
 	let replay = a.request(3);
 	assert_eq!(occurrences(&replay, "RESUME-TOKEN"), 1);
 	assert!(
@@ -892,11 +911,6 @@ fn plan_yolo_guards_then_switches_and_resumes_on_default() {
 			"write",
 			serde_json::json!({"path": "probe.txt", "content": "done"}),
 		)]),
-		tool_sse(&[(
-			"call-apply",
-			"write",
-			serde_json::json!({"path": "xd://resolve", "content": "apply"}),
-		)]),
 		text_sse("implemented"),
 	]);
 	let base = temp_dir("plan-yolo-switch");
@@ -920,7 +934,7 @@ fn plan_yolo_guards_then_switches_and_resumes_on_default() {
 		String::from_utf8_lossy(&first.stderr)
 	);
 	assert_eq!(a.request_count(), 3, "guard, plan write, then proposal");
-	assert_eq!(b.request_count(), 3, "switch happens before implementation");
+	assert_eq!(b.request_count(), 2, "switch happens before implementation");
 	assert!(!cwd.join("blocked.txt").exists(), "guard must block working-tree writes");
 	let plan = b.request(0);
 	assert_eq!(plan["model"], "model-b");
@@ -964,7 +978,7 @@ fn plan_yolo_guards_then_switches_and_resumes_on_default() {
 		String::from_utf8_lossy(&resumed.stderr)
 	);
 	assert_eq!(a.request_count(), 4, "resume restores the default provider");
-	assert_eq!(b.request_count(), 3, "the ephemeral plan target must not survive");
+	assert_eq!(b.request_count(), 2, "the ephemeral plan target must not survive");
 	assert_eq!(a.request(3)["model"], "model-a");
 	assert!(
 		!entries(&log)
@@ -1140,11 +1154,6 @@ fn prewalk_config_setting_is_ignored_on_resume() {
 			"write",
 			serde_json::json!({"path": "probe.txt", "content": "x"}),
 		)]),
-		tool_sse(&[(
-			"call-apply",
-			"write",
-			serde_json::json!({"path": "xd://resolve", "content": "apply"}),
-		)]),
 		text_sse("resumed without prewalk"),
 	]);
 	let b = MockWireServer::start(vec![text_sse("must stay unused")]);
@@ -1193,14 +1202,7 @@ fn prewalk_explicit_into_switches_on_first_write_when_todo_is_not_offered() {
 		"write",
 		serde_json::json!({"path": "probe.txt", "content": "x"}),
 	)])]);
-	let b = MockWireServer::start(vec![
-		tool_sse(&[(
-			"call-apply",
-			"write",
-			serde_json::json!({"path": "xd://resolve", "content": "apply"}),
-		)]),
-		text_sse("switched immediately"),
-	]);
+	let b = MockWireServer::start(vec![text_sse("switched immediately")]);
 	let base = temp_dir("prewalk-explicit");
 	let (agent_dir, cwd, sessions) = setup_two_providers(&base, a.port, b.port, "");
 	let run_out = run(
@@ -1222,7 +1224,7 @@ fn prewalk_explicit_into_switches_on_first_write_when_todo_is_not_offered() {
 		String::from_utf8_lossy(&run_out.stderr)
 	);
 	assert_eq!(a.request_count(), 1, "no todo gate when todo is not offered");
-	assert_eq!(b.request_count(), 2);
+	assert_eq!(b.request_count(), 1);
 	let fast = b.request(0);
 	assert_eq!(fast["model"], "model-b");
 	assert_eq!(occurrences(&fast, "Before task complete, verify:"), 1);
@@ -1241,10 +1243,10 @@ fn prewalk_explicit_into_switches_on_first_write_when_todo_is_not_offered() {
 	fs::remove_dir_all(base).ok();
 }
 
-/// Same provider id, different effective endpoints: each route resolves the
-/// provider's configured credential.
+/// The prewalk switch to an alternate endpoint must resolve that endpoint's
+/// own credential; the root secret must never leak across the switch.
 #[test]
-fn prewalk_reaches_the_alternate_endpoint_with_its_configured_key() {
+fn prewalk_does_not_carry_the_root_secret_to_an_alternate_endpoint() {
 	let a = MockWireServer::start(vec![tool_sse(&[(
 		"call-write",
 		"write",
@@ -1253,14 +1255,14 @@ fn prewalk_reaches_the_alternate_endpoint_with_its_configured_key() {
 	let b = MockWireServer::start(vec![text_sse("alternate endpoint")]);
 	let base = temp_dir("prewalk-alternate-endpoint");
 	let (agent_dir, cwd, sessions) =
-		setup_same_provider_two_endpoints(&base, a.port, b.port);
+		setup_distinct_endpoint_credentials(&base, a.port, b.port);
 	let run_out = run(
 		arag(&agent_dir, &cwd, &sessions).args([
 			"--yolo",
 			"--tools",
 			"write,read",
 			"--prewalk-into",
-			"mockA/model-b",
+			"target/model-b",
 			"--session-id",
 			"prewalk-alternate-endpoint",
 			"-p",
@@ -1276,13 +1278,17 @@ fn prewalk_reaches_the_alternate_endpoint_with_its_configured_key() {
 	assert_eq!(b.request_count(), 1, "the switch must reach the alternate endpoint");
 	let root_auth = a.authorization(0).expect("root authorization header");
 	assert!(
-		root_auth.contains("target-key"),
-		"root endpoint must resolve its configured key: {root_auth}"
+		root_auth.contains("root-secret"),
+		"root endpoint keeps its own credential: {root_auth}"
 	);
 	let target_auth = b.authorization(0).expect("target authorization header");
 	assert!(
 		target_auth.contains("target-key"),
-		"target endpoint must resolve its configured key: {target_auth}"
+		"target endpoint must resolve its own configured key: {target_auth}"
+	);
+	assert!(
+		!target_auth.contains("root-secret"),
+		"root secret leaked to the alternate endpoint: {target_auth}"
 	);
 	assert_eq!(
 		b.request(0)["reasoning_effort"], "high",
@@ -1345,14 +1351,7 @@ fn prewalk_default_auto_matches_explicit_auto() {
 			"write",
 			serde_json::json!({"path": "probe.txt", "content": "x"}),
 		)])]);
-		let b = MockWireServer::start(vec![
-			tool_sse(&[(
-				"call-apply",
-				"write",
-				serde_json::json!({"path": "xd://resolve", "content": "apply"}),
-			)]),
-			text_sse("auto endpoint"),
-		]);
+		let b = MockWireServer::start(vec![text_sse("auto endpoint")]);
 		let base = temp_dir("prewalk-auto");
 		let (agent_dir, cwd, sessions) =
 			setup_same_provider_two_endpoints(&base, a.port, b.port);
@@ -1374,7 +1373,7 @@ fn prewalk_default_auto_matches_explicit_auto() {
 			"auto run failed for {target}: {}",
 			String::from_utf8_lossy(&run_out.stderr)
 		);
-		assert_eq!(b.request_count(), 2, "target request for {target}");
+		assert_eq!(b.request_count(), 1, "target request for {target}");
 		let body = b.request(0);
 		let stderr = String::from_utf8_lossy(&run_out.stderr).to_string();
 		let root = base.to_string_lossy().to_string();

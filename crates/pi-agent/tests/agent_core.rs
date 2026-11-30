@@ -3312,7 +3312,7 @@ async fn plan_required_choice_executes_any_tool_then_clears_after_real_write() {
 	let (server_url, mut requests) = spawn_scripted_chat_server(vec![
 		// Text-only turn: the generic gate escalates the next request.
 		json!({ "role": "assistant", "content": "thinking" }),
-		// Any tool satisfies plan progress; this write must stage.
+		// Any tool satisfies plan progress; this write lands immediately.
 		json!({
 			"role": "assistant",
 			"content": "",
@@ -3322,25 +3322,14 @@ async fn plan_required_choice_executes_any_tool_then_clears_after_real_write() {
 				"function": { "name": "write", "arguments": "{\"path\":\"pending.txt\",\"content\":\"ok\"}" }
 			}]
 		}),
-		// Model resolves staged write to land changes in the workspace.
-		json!({
-			"role": "assistant",
-			"content": "",
-			"tool_calls": [{
-				"id": "plan_resolve",
-				"type": "function",
-				"function": { "name": "write", "arguments": "{\"path\":\"xd://resolve\",\"content\":\"apply\"}" }
-			}]
-		}),
 		json!({ "role": "assistant", "content": "done" }),
 	])
 	.await;
 	let provider = OpenAiCompatibleProvider::new(server_url, "fake-key", "gpt-4o")
 		.expect("provider build");
 	let mut registry = ToolRegistry::new();
-	let pending_store = Arc::new(pi_agent::tools::PendingStore::new());
 	registry.register(Arc::new(pi_agent::AskTool::new()));
-	registry.register(Arc::new(WriteTool::with_pending(Arc::clone(&pending_store))));
+	registry.register(Arc::new(WriteTool::new()));
 	registry.set_policy(Arc::new(StatPlanPolicy { pending: pending.clone() }));
 
 	let agent = AgentLoop::new(config(&dir.path, 8), Arc::new(provider), registry);
@@ -3350,12 +3339,10 @@ async fn plan_required_choice_executes_any_tool_then_clears_after_real_write() {
 	let first = requests.recv().await.expect("first request");
 	let second = requests.recv().await.expect("escalated request");
 	let third = requests.recv().await.expect("third request");
-	let fourth = requests.recv().await.expect("fourth request");
-	assert!(requests.try_recv().is_err(), "dialog must terminate without a fifth request");
+	assert!(requests.try_recv().is_err(), "dialog must terminate without a fourth request");
 	assert!(first.get("tool_choice").is_none(), "reminder request stays auto: {first}");
 	assert_eq!(second["tool_choice"], json!("required"), "escalation must require any tool");
 	assert!(third.get("tool_choice").is_none(), "the force must not stick: {third}");
-	assert!(fourth.get("tool_choice").is_none(), "the force must not stick: {fourth}");
 	assert_eq!(std::fs::read_to_string(&pending).expect("write executed"), "ok");
 	assert!(
 		tool_messages(&state).iter().any(|message| !message.is_error),
