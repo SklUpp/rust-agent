@@ -1298,6 +1298,10 @@ impl HubTool {
 			));
 		}
 		let mut cancelled = Vec::with_capacity(ids.len());
+		// Lifecycle ids actually targeted. The caller's raw string is ambiguous:
+		// an advertised id can equal another job's lifecycle key, so only the
+		// resolution is safe to match records against.
+		let mut targeted: Vec<String> = Vec::with_capacity(ids.len());
 		for id in ids {
 			let id = id.as_str().ok_or_else(|| {
 				ToolError::InvalidArguments("`ids` must be an array of strings".to_string())
@@ -1306,8 +1310,7 @@ impl HubTool {
 				.supervisor
 				.resolve_child_id(id)
 				.unwrap_or_else(|| id.to_string());
-			if self.owner.as_deref() == Some(resolved.as_str()) || self.owner.as_deref() == Some(id)
-			{
+			if self.owner.as_deref() == Some(resolved.as_str()) {
 				cancelled.push(HubCancelOutcome {
 					id: id.to_string(),
 					status: "not_found".to_string(),
@@ -1315,11 +1318,7 @@ impl HubTool {
 				});
 				continue;
 			}
-			let owned = self.owned_jobs().iter().any(|record| {
-				record.id == resolved
-					|| record.output_id.as_deref() == Some(id)
-					|| record.output_id.as_deref() == Some(resolved.as_str())
-			});
+			let owned = self.owned_jobs().iter().any(|record| record.id == resolved);
 			if !owned {
 				let known = self.supervisor.is_known_agent(id);
 				let message = if known {
@@ -1339,19 +1338,12 @@ impl HubTool {
 				.cancel_child(&resolved, self.owner.as_deref())
 				.await;
 			cancelled.push(cancelled_outcome(id, attempt));
+			targeted.push(resolved);
 		}
-		let cancelled_ids: HashSet<&str> =
-			cancelled.iter().map(|outcome| outcome.id.as_str()).collect();
 		let records: Vec<ChildRecord> = self
 			.owned_jobs()
 			.into_iter()
-			.filter(|record| {
-				cancelled_ids.contains(record.id.as_str())
-					|| record
-						.output_id
-						.as_deref()
-						.is_some_and(|id| cancelled_ids.contains(id))
-			})
+			.filter(|record| targeted.contains(&record.id))
 			.collect();
 		let jobs = self.snapshot_and_consume(records);
 		let details = HubToolDetails {
@@ -2249,5 +2241,66 @@ mod backend_snapshot_tests {
 		let delivered = snapshot(&background, true);
 		assert_eq!(delivered.usage, None, "a consumed job never repeats usage");
 		assert_eq!(delivered.result_key, None);
+	}
+
+	/// An advertised id that collides with another job's lifecycle key must hit
+	/// only the job it resolves to. Falling back to the raw string would consume
+	/// the unrelated job's snapshot, and comparing the raw string to the owner
+	/// would refuse a legitimate cancel as self-cancellation.
+	#[tokio::test]
+	async fn cancel_matches_only_the_resolved_lifecycle_id() {
+		let supervisor = Supervisor::with_selection(
+			ToolRegistry::with_builtins(),
+			Arc::new(QuietProvider),
+			None,
+			DelegationLimits::default(),
+			true,
+			true,
+		);
+		let session = std::path::Path::new("/nonexistent/omp-hub-cancel-test");
+		// Job A advertises `task-9`; job B's lifecycle key is literally `task-9`.
+		assert!(supervisor.restore_child_record(
+			"task-2",
+			"job-a",
+			Some("task"),
+			None,
+			session,
+			Some("task-9"),
+		));
+		assert!(supervisor.restore_child_record(
+			"task-9",
+			"job-b",
+			Some("task"),
+			None,
+			session,
+			None,
+		));
+
+		let hub = HubTool::root(Arc::clone(&supervisor));
+		let result = hub
+			.execute_cancel(json!({ "ids": ["task-9"] }).as_object().expect("object"))
+			.await
+			.expect("cancel");
+		let details: HubToolDetails =
+			serde_json::from_value(result.details.expect("details")).expect("details shape");
+		assert_eq!(
+			details.jobs.len(),
+			1,
+			"the raw id must not also select the job whose lifecycle key is task-9"
+		);
+		assert_eq!(details.jobs[0].output_id.as_deref(), Some("task-9"));
+
+		let owner = HubTool::with_owner(Arc::clone(&supervisor), Some("task-9".to_string()));
+		let result = owner
+			.execute_cancel(json!({ "ids": ["task-9"] }).as_object().expect("object"))
+			.await
+			.expect("cancel");
+		let details: HubToolDetails =
+			serde_json::from_value(result.details.expect("details")).expect("details shape");
+		let outcome = &details.cancelled.expect("cancelled")[0];
+		assert_ne!(
+			outcome.message, "Cannot cancel yourself.",
+			"self-cancel compares the resolved lifecycle id, not the raw string"
+		);
 	}
 }
