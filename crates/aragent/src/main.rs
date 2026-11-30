@@ -1379,6 +1379,13 @@ fn run() -> std::result::Result<(), CliError> {
 		}
 	}
 
+	// The `memory://` handler must exist before the `Session` literal owns its
+	// session slot; the store id is written into the slot after the store opens.
+	let memory_backend = config.memory_backend();
+	let memory_embedding = config.embedding_provider();
+	let memory_handler =
+		MemoryUrlHandler::new(memory_agent_dir, memory_backend).with_embedding_provider(memory_embedding);
+	let memory_session_slot = memory_handler.session_slot();
 	let (advisor_cards_tx, advisor_cards_rx) = std::sync::mpsc::channel();
 	let mut session = Session {
 		runner,
@@ -1766,14 +1773,9 @@ fn run() -> std::result::Result<(), CliError> {
 	// `memory://` is mounted after the store opens so the handler can bind this
 	// conversation's id; session-scoped rows stay invisible to other sessions.
 	let memory_session_id = session.store.enabled().then(|| session.store.id().to_owned());
-	let memory_backend = session.config.memory_backend();
-	let memory_embedding = session.config.embedding_provider();
-	let memory_handler = MemoryUrlHandler::new(memory_agent_dir, memory_backend)
-		.with_session_id(memory_session_id)
-		.with_embedding_provider(memory_embedding);
-	// Keep the session slot so `/resume` can rebind `memory://` without
-	// re-registering the scheme.
-	let memory_session_slot = memory_handler.session_slot();
+	if let Ok(mut slot) = session.memory_session_slot.write() {
+		*slot = memory_session_id;
+	}
 	let _ = session
 		.internal_urls
 		.register(Arc::new(memory_handler))
@@ -2201,7 +2203,20 @@ fn run_repl<W: Write, E: Write>(
 				Err(error) => eprintln!("warning: {error}"),
 			},
 			repl::ReplCommand::Resume(id) => match session.resume_session(id.as_deref()) {
-				Ok(message) => eprintln!("{message}"),
+				Ok(message) => {
+					eprintln!("{message}");
+					if let Some(fragment) = session.interrupted_fragment.as_deref() {
+						let preview: String = fragment.chars().take(240).collect();
+						let ellipsis =
+							if fragment.chars().count() > 240 { "…" } else { "" };
+						eprintln!(
+							"note: recovered an interrupted assistant fragment (not journaled; display only, not sent to the model): {preview}{ellipsis}"
+						);
+					}
+					if let Some(warning) = session.interruption_warning.as_deref() {
+						eprintln!("warning: {warning}");
+					}
+				},
 				Err(error) => eprintln!("warning: {error}"),
 			},
 			repl::ReplCommand::Retry => {
@@ -2929,23 +2944,54 @@ impl Session<'_> {
 					.to_string(),
 			);
 		}
-		self.store = store;
-		self.refresh_branch_view()?;
-		// Reinitialize every session-scoped field from the new store so no
-		// interrupted draft, retry pair, goal, cache identity, or memory scope
-		// from the previous session leaks into this one.
-		self.interrupted_fragment = self
-			.store
+		// Read and validate everything from the new store before mutating any
+		// session field: a failed read must leave the previous session intact.
+		let new_history = if store.has_branch_context() {
+			store.branch_history()?
+		} else {
+			store.history().to_vec()
+		};
+		let new_fragment = store
 			.recovered_partial_text()
 			.map_err(|error| format!("cannot read recovered stream draft: {error}"))?;
-		let intents = self
-			.store
+		let new_intents = store
 			.unresolved_intents()
 			.map_err(|error| format!("cannot read unresolved tool executions: {error}"))?;
-		let unresolved = !intents.is_empty();
+		let new_prompt_cache_key = store
+			.header()
+			.and_then(|header| header.provider_prompt_cache_key.clone());
+		let new_base_service_tiers = if store.has_service_tier_entry() {
+			store.service_tier_by_family()
+		} else {
+			self.config.configured_service_tiers()
+		};
+		let new_service_tiers = aragent::service_tier::overlay_openai(
+			if self.service_tier_explicit {
+				self.config.service_tier.as_deref()
+			} else {
+				None
+			},
+			&new_base_service_tiers,
+		);
+		let new_memory_session_id = store.enabled().then(|| store.id().to_owned());
+		let mut new_checkpoint_host = CheckpointHost::new();
+		new_checkpoint_host.rehydrate(&store);
+		// Touch the todo projection now so its read failures surface before
+		// the switch (the method itself is infallible).
+		let _ = store.branch_todo_phases();
+
+		// All reads succeeded: switch the store and reset every session-scoped
+		// field so no interrupted draft, retry pair, goal, cache identity, or
+		// memory scope from the previous session leaks into this one.
+		self.store = store;
+		self.history = new_history;
+		self.checkpoint_host = new_checkpoint_host;
+		self.in_memory_messages = None;
+		self.interrupted_fragment = new_fragment;
+		let unresolved = !new_intents.is_empty();
 		let recovered = self.interrupted_fragment.is_some();
-		self.interruption_warning = unresolved
-			.then(|| session::interruption_warning(&intents, false, false));
+		self.interruption_warning =
+			unresolved.then(|| session::interruption_warning(&new_intents, false, false));
 		self.last_turn_interrupted = self
 			.history
 			.last()
@@ -2954,27 +3000,12 @@ impl Session<'_> {
 		self.retry_prompt = None;
 		self.retry_parts.clear();
 		self.provider_session_id = None;
-		self.prompt_cache_key = self
-			.store
-			.header()
-			.and_then(|header| header.provider_prompt_cache_key.clone());
+		self.prompt_cache_key = new_prompt_cache_key;
 		self.prompt_cache_key_source = self
 			.prompt_cache_key
 			.as_ref()
 			.map(|_| PromptCacheKeySource::Inherited);
-		let base_service_tiers = if self.store.has_service_tier_entry() {
-			self.store.service_tier_by_family()
-		} else {
-			self.config.configured_service_tiers()
-		};
-		self.service_tier_by_family = aragent::service_tier::overlay_openai(
-			if self.service_tier_explicit {
-				self.config.service_tier.as_deref()
-			} else {
-				None
-			},
-			&base_service_tiers,
-		);
+		self.service_tier_by_family = new_service_tiers;
 		self.service_tier_recorded = true;
 		self.goal.set_restored_state(None);
 		self.goal.clear_accounting();
@@ -2990,7 +3021,7 @@ impl Session<'_> {
 		self.turn_tool_calls = 0;
 		self.turn_started_in_goal = false;
 		if let Ok(mut slot) = self.memory_session_slot.write() {
-			*slot = self.store.enabled().then(|| self.store.id().to_owned());
+			*slot = new_memory_session_id;
 		}
 		if let Some(restored) = self.restore_persisted_model(true) {
 			eprintln!("Restored session model: {restored}");
