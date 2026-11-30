@@ -375,12 +375,27 @@ impl AcpRuntime {
 		let registry = Arc::new(SubagentRegistry::new());
 		let observer = registry.observer(Arc::clone(&sink));
 		let mut approvals =
-			Approvals::new(self.recipe.approval_mode, self.recipe.allow.iter().cloned())
-				.with_tool_policies(
-					self.recipe.deny.iter().cloned(),
-					self.recipe.prompt_tools.iter().cloned(),
-				)
-				.with_bash_policy(launch.config.bash_policy());
+			Approvals::new(
+				self.recipe.approval_mode,
+				self.recipe
+					.allow
+					.iter()
+					.chain(self.recipe.config.tools_allow.iter())
+					.cloned(),
+			)
+			.with_tool_policies(
+				self.recipe
+					.deny
+					.iter()
+					.chain(self.recipe.config.tools_deny.iter())
+					.cloned(),
+				self.recipe
+					.prompt_tools
+					.iter()
+					.chain(self.recipe.config.tools_prompt.iter())
+					.cloned(),
+			)
+			.with_bash_policy(launch.config.bash_policy());
 		let permission = Arc::new(AcpPermissionBroker {
 			session_id: Arc::clone(&session_id_slot),
 			reverse: self.reverse.clone(),
@@ -1217,20 +1232,23 @@ impl AcpSession {
 		// Client visibility for a recovered interrupted stream: metadata only
 		// (length + short preview), never executable content. Mirrors the RPC
 		// `turn_start.recoveredFragment` frame so ACP resume surfaces the same
-		// one-shot recovery. The full text reached the model as explicitly
-		// interrupted context; the host already owns the session database, so
-		// no new secret crosses the wire. Emitted only when a fragment was
-		// actually delivered with this turn's request.
-		if let Some(fragment) = request.interrupted_context.as_deref().filter(|text| !text.trim().is_empty()) {
+		// fragment. It is surfaced for visibility only and is NOT delivered to
+		// the model; the host already owns the session database, so no new
+		// secret crosses the wire.
+		if let Some(fragment) = session
+			.interrupted_fragment
+			.as_deref()
+			.filter(|text| !text.trim().is_empty())
+		{
 			let preview: String = fragment.chars().take(240).collect();
 			self.emit_update(json!({
 				"sessionUpdate": "agent_message_chunk",
-				"content": { "type": "text", "text": format!("note: recovered an interrupted assistant fragment (not journaled; sent to the model once as interrupted context, no tool calls): {preview}") },
+				"content": { "type": "text", "text": format!("note: recovered an interrupted assistant fragment (not journaled; visibility only, not sent to the model, no tool calls): {preview}") },
 				"_meta": {
 					"recoveredFragment": {
 						"chars": fragment.chars().count(),
 						"preview": preview,
-						"note": "interrupted assistant fragment recovered from the durable draft; delivered to the model as interrupted context, not replayed, no tool calls",
+						"note": "interrupted assistant fragment recovered from the durable draft; surfaced for visibility only, not delivered to the model, not replayed, no tool calls",
 					},
 				},
 			}));

@@ -277,8 +277,8 @@ pub struct RpcSession {
 	pub(crate) store:    SessionStore,
 	pub(crate) store_options: SessionOptions,
 	pub(crate) history:  Vec<TurnRecord>,
-	/// Recovered interrupted stream text, display-only. Passed one-shot as
-	/// explicitly-interrupted model context, never journaled or replayed.
+	/// Recovered interrupted stream text, display-only. Surfaced to host frames
+	/// for visibility only; never delivered to the model, journaled, or replayed.
 	pub(crate) interrupted_fragment: Option<String>,
 	/// Exact provider-ready context override (after compaction or rewind).
 	pub(crate) history_messages: Option<Vec<Message>>,
@@ -301,6 +301,9 @@ pub struct RpcSession {
 	pub(crate) prewalk: crate::prewalk::PrewalkState,
 	pub(crate) provider_session_id: Option<String>,
 	pub(crate) max_time: Option<Duration>,
+	/// Wall-clock start of the whole session; `max_time` budgets the whole RPC
+	/// session instead of resetting per turn.
+	pub(crate) session_started: Instant,
 	pub(crate) max_turns: usize,
 	pub(crate) tools_enabled: bool,
 	pub(crate) checkpoint_host: CheckpointHost,
@@ -461,6 +464,12 @@ impl RpcSession {
 				"cannot open session store: {reason}"
 			)));
 		}
+		// Explicit user `tools.deny`/`tools.prompt`/`tools.allow` apply to the
+		// whole session, including an alternate ACP approver (deny/prompt run
+		// before it, allow resolves to Auto before it). Deny wins over allow.
+		approvals.deny.extend(config.tools_deny.iter().cloned());
+		approvals.prompt.extend(config.tools_prompt.iter().cloned());
+		approvals.allow.extend(config.tools_allow.iter().cloned());
 		// The engine must report the persisted/resumed store id, not the
 		// provisional id a transport chose before the store opened.
 		approvals.set_hooks(config.hook_engine(store.id().to_string(), &cwd));
@@ -551,6 +560,7 @@ impl RpcSession {
 			prewalk: crate::prewalk::PrewalkState::new(prewalk),
 			provider_session_id,
 			max_time,
+			session_started: Instant::now(),
 			max_turns: max_turns.max(1),
 			tools_enabled,
 			checkpoint_host,
@@ -2144,13 +2154,6 @@ impl RpcSession {
 		)
 	}
 
-	/// Recovered draft for the next provider request. Clones (not takes): an
-	/// immediate runner failure before any persist must not lose the
-	/// fragment. The post-turn refresh clears the in-memory copy once the
-	/// terminal assistant message has cleared the store draft.
-	fn interrupted_context(&self) -> Option<String> {
-		self.interrupted_fragment.clone()
-	}
 	/// Build the provider request for a prompt, recording the user entry.
 	pub fn prepare_turn(
 		&mut self,
@@ -2204,7 +2207,7 @@ impl RpcSession {
 			request.cancellation_token = Some(token.clone());
 			let turn_ack = TurnAck::new();
 			request.turn_ack = Some(Arc::clone(&turn_ack));
-			let started = Instant::now();
+			let started = self.session_started;
 			request.turn_started = started;
 			let prepared = PreparedTurn {
 				token,
@@ -2281,7 +2284,7 @@ impl RpcSession {
 		let turn_ack = TurnAck::new();
 		request.turn_ack = Some(Arc::clone(&turn_ack));
 
-		let started = Instant::now();
+		let started = self.session_started;
 		request.turn_started = started;
 		let prepared = PreparedTurn {
 			token,
@@ -2399,8 +2402,12 @@ impl RpcSession {
 			catalog: Arc::clone(&self.catalog),
 			approvals: self.approvals.clone(),
 			max_time: self.max_time,
-			turn_started: std::time::Instant::now(),
+			turn_started: self.session_started,
 			max_turns: self.max_turns,
+			steering_mode: match self.steering_mode {
+				QueueMode::All => pi_agent::SteeringMode::All,
+				QueueMode::OneAtATime => pi_agent::SteeringMode::OneAtATime,
+			},
 			tools_enabled: self.tools_enabled,
 			cancellation_token: None,
 			// Goal tool first, then the live host tool set; both mount after every
@@ -2422,9 +2429,9 @@ impl RpcSession {
 			))),
 			continuation,
 			plan_context: self.plan_context(),
-			// RPC resume surfaces the recovered draft the same one-shot way:
-			// explicitly-interrupted context, never a fake assistant turn.
-			interrupted_context: self.interrupted_context(),
+			// The recovered draft is display-only (host frames): partial
+			// interrupted assistant text is NOT fed back into model context.
+			interrupted_context: None,
 			interruption_warning: None,
 			advisor_card_sink: Some(crate::agent::AdvisorCardHandle(advisor_card_sink)),
 			service_tier_by_family: self.service_tiers.clone(),
@@ -3488,7 +3495,8 @@ impl PreparedTurn {
 			TurnBuilder::new_with_parts(input.text.clone(), parts.to_vec())
 		};
 		self.tool_names.clear();
-		self.started = Instant::now();
+		// `started` stays the session start: `max_time` budgets the whole
+		// session, so a retry must not reset the deadline.
 		self.aborted = false;
 	}
 }

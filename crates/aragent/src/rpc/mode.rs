@@ -164,17 +164,17 @@ impl EventFrames {
 				if !self.turn_open {
 					// Client visibility for a recovered interrupted stream:
 					// metadata only (length + short preview), never executable
-					// content. The full text reached the model as explicitly
-					// interrupted context; the host already owns the session
-					// database, so no new secret crosses the wire. Absent
-					// stays omitted so older hosts keep parsing.
+					// content. The fragment is surfaced for visibility only and
+					// is NOT delivered to the model; the host already owns the
+					// session database, so no new secret crosses the wire.
+					// Absent stays omitted so older hosts keep parsing.
 					let mut frame = json!({ "type": "turn_start" });
 					if let Some(fragment) = session.interrupted_fragment.as_deref() {
 						let preview: String = fragment.chars().take(240).collect();
 						frame["recoveredFragment"] = json!({
 							"chars": fragment.chars().count(),
 							"preview": preview,
-							"note": "interrupted assistant fragment recovered from the durable draft; delivered to the model as interrupted context, not replayed, no tool calls",
+							"note": "interrupted assistant fragment recovered from the durable draft; surfaced for visibility only, not delivered to the model, not replayed, no tool calls",
 						});
 					}
 					sink.send(frame);
