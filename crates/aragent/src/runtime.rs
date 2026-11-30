@@ -3948,6 +3948,28 @@ fn parse_claim_id(name: &str) -> Option<u64> {
 	name.strip_prefix('.')?.strip_suffix(".claim")?.parse().ok()
 }
 
+/// Deletes a file on drop unless disarmed; used so cancellation or an early
+/// error cannot leave claim or staging files behind.
+struct FileCleanupGuard(Option<PathBuf>);
+
+impl FileCleanupGuard {
+	fn new(path: PathBuf) -> Self {
+		Self(Some(path))
+	}
+
+	fn disarm(&mut self) {
+		self.0 = None;
+	}
+}
+
+impl Drop for FileCleanupGuard {
+	fn drop(&mut self) {
+		if let Some(path) = self.0.take() {
+			let _ = std::fs::remove_file(path);
+		}
+	}
+}
+
 #[async_trait]
 impl BashArtifactSink for SessionArtifactSink {
 	async fn save_bash_output(&self, full: &str) -> Option<String> {
@@ -3973,44 +3995,54 @@ impl BashArtifactSink for SessionArtifactSink {
 				},
 				Err(_) => return None,
 			};
-			// Close the handle; the file itself reserves the id.
+			// Close the handle; the file itself reserves the id. Arm cleanup
+			// immediately so any later await/error/cancel deletes the claim.
 			drop(claim);
+			let claim_guard = FileCleanupGuard::new(claim_path);
 			// A non-cooperating writer may have published the id after the scan.
 			if self.id_in_use(id).await? {
-				let _ = tokio::fs::remove_file(&claim_path).await;
 				id += 1;
 				continue;
 			}
-			let path = self.directory.join(format!("{id}.bash.log"));
+			let staging_path = self.directory.join(format!(".{id}.bash.staging"));
 			let mut file = match tokio::fs::OpenOptions::new()
 				.write(true)
 				.create_new(true)
-				.open(&path)
+				.open(&staging_path)
 				.await
 			{
 				Ok(file) => file,
 				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-					let _ = tokio::fs::remove_file(&claim_path).await;
 					id += 1;
 					continue;
 				},
-				Err(_) => {
-					let _ = tokio::fs::remove_file(&claim_path).await;
-					return None;
-				},
+				Err(_) => return None,
 			};
+			// Arm just after creation: cancellation during write/flush removes it.
+			let mut staging_guard = FileCleanupGuard::new(staging_path.clone());
 			use tokio::io::AsyncWriteExt;
 			if file.write_all(full.as_bytes()).await.is_err() {
-				let _ = tokio::fs::remove_file(&path).await;
-				let _ = tokio::fs::remove_file(&claim_path).await;
 				return None;
 			}
 			if file.flush().await.is_err() {
-				let _ = tokio::fs::remove_file(&path).await;
-				let _ = tokio::fs::remove_file(&claim_path).await;
 				return None;
 			}
-			let _ = tokio::fs::remove_file(&claim_path).await;
+			drop(file);
+			// Publish only a complete file. `hard_link` refuses to replace an
+			// existing `{id}.bash.log`, so a racing writer cannot be clobbered.
+			let path = self.directory.join(format!("{id}.bash.log"));
+			match tokio::fs::hard_link(&staging_path, &path).await {
+				Ok(()) => {},
+				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+					id += 1;
+					continue;
+				},
+				Err(_) => return None,
+			}
+			if tokio::fs::remove_file(&staging_path).await.is_ok() {
+				staging_guard.disarm();
+			}
+			drop(claim_guard);
 			return Some(id.to_string());
 		}
 	}
@@ -4729,6 +4761,7 @@ impl ReminderProvider {
 	}
 }
 
+#[async_trait]
 impl ModelProvider for ReminderProvider {
 	async fn complete(
 		&self,
