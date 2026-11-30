@@ -46,4 +46,28 @@ impl Shell {
 			.collect();
 		Some(ShellStateSnapshot { cwd, env })
 	}
+
+	/// Non-blocking variant of [`Shell::snapshot_state`].
+	///
+	/// Returns `None` when the session mutex is held, the core is missing, or a
+	/// command owns it (`in_flight`). Callers that must not queue on a busy
+	/// session (parallel bash fallback) use this instead of waiting.
+	pub fn try_snapshot_state(&self) -> Option<ShellStateSnapshot> {
+		let guard = self.session.try_lock().ok()?;
+		let core = guard.as_ref()?;
+		if core.in_flight {
+			return None;
+		}
+		let cwd = core.shell.working_dir().to_string_lossy().into_owned();
+		let env: HashMap<String, String> = core
+			.shell
+			.env()
+			.iter_exported()
+			.filter_map(|(name, variable)| match variable.value() {
+				ShellValue::String(value) => Some((name.clone(), value.clone())),
+				_ => None,
+			})
+			.collect();
+		Some(ShellStateSnapshot { cwd, env })
+	}
 }

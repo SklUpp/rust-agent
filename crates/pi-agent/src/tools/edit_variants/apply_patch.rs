@@ -56,7 +56,7 @@ pub async fn execute(
 		}
 	}
 	let changes = super::patch::apply_inputs(&hunks, &ctx.cwd, &ctx.cancellation_token, pending, snapshots).await?;
-	Ok(super::patch::render_changes(changes, "Staged patch operations. Workspace NOT modified yet.\nWrite to xd://resolve to apply or xd://reject to discard.\nFiles to update:"))
+	Ok(super::patch::render_changes(changes, "Success. Updated the following files:"))
 }
 
 /// Parse a complete envelope; `*** Begin/End Patch` are required.

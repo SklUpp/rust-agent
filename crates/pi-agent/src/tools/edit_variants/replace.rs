@@ -21,7 +21,8 @@ pub const DESCRIPTION: &str = "Single file string replacement; fuzzy whitespace 
 - A non-unique `old_string` is refused unless `replace_all: true`.\n\
 - Naming a string across a file: `replace_all: true`.\n\
 - Do not use this tool to create files; use `write`.\n\
-- Edits are staged and applied via `write xd://resolve`.";
+- Edits apply immediately to disk.";
+
 
 const MAX_RECORDED_MATCHES: usize = 5;
 const OCCURRENCE_PREVIEW_CONTEXT: usize = 5;
@@ -46,8 +47,8 @@ pub fn schema() -> Value {
 pub async fn execute(
 	args: &Value,
 	ctx: &AgentContext,
-	pending: Option<&crate::tools::pending::PendingStore>,
-	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+	_pending: Option<&crate::tools::pending::PendingStore>,
+	_snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
 ) -> Result<ToolResult, ToolError> {
 	let path = super::require_str(args, "path")?;
 	let old_string = super::require_str(args, "old_string")?;
@@ -61,6 +62,11 @@ pub async fn execute(
 		Ok(real) => real,
 		Err(_) => authored_absolute,
 	};
+	crate::tools::auto_generated_guard::assert_editable_file(
+		&absolute,
+		Some(&display),
+		crate::tools::auto_generated_guard::GuardSettings::default(),
+	)?;
 	let raw = fsops::read_text(&absolute, &display).await?;
 	let (bom, text, ending) = text::normalize_file(&raw);
 	let normalized_old = text::to_lf(&old_string);
@@ -77,40 +83,31 @@ pub async fn execute(
 		)));
 	}
 	let final_text = text::denormalize_file(&bom, &replaced, ending);
-	let Some(pending_store) = pending else {
-		return Err(ToolError::ExecutionFailed("PendingStore is not mounted".to_string()));
-	};
-	let source_meta = std::fs::symlink_metadata(&absolute).ok();
-	let source_dev_ino = source_meta.as_ref().map(|m| crate::tools::staged_ops::dev_ino(m));
 	#[cfg(unix)]
 	let mode = {
 		use std::os::unix::fs::MetadataExt;
-		source_meta.as_ref().map(|m| m.mode() & 0o7777)
+		std::fs::symlink_metadata(&absolute).ok().map(|m| m.mode() & 0o7777)
 	};
 	#[cfg(not(unix))]
 	let mode = None;
-
-	let op = crate::tools::staged_ops::PreparedOp::new_update(
-		absolute,
-		display.clone(),
-		raw.into_bytes(),
-		source_dev_ino,
-		final_text.into_bytes(),
+	crate::tools::write_atomic_with_mode(
+		&absolute,
+		final_text.as_bytes(),
+		&ctx.cancellation_token,
 		mode,
-	);
-	let action = crate::tools::staged_ops::FileOpsAction::new(
-		"edit",
-		format!("replace in {display}"),
-		vec![op],
-		snapshots,
-	);
-	let action_id = pending_store.register(std::sync::Arc::new(action));
+	)
+	.await
+	.map_err(|err| {
+		if err.kind() == std::io::ErrorKind::Interrupted || ctx.cancellation_token.is_cancelled() {
+			ToolError::Aborted("edit cancelled".to_string())
+		} else {
+			ToolError::ExecutionFailed(format!("Failed to write {display}: {err}"))
+		}
+	})?;
 
 	let diff = text::unified_diff(&display, &text, &replaced);
 	let first = text::first_changed_line(&text, &replaced);
-	let mut body = format!(
-		"[{display}]\n{diff}\nStaged 1 replacement. Workspace NOT modified yet.\nWrite to xd://resolve to apply or xd://reject to discard."
-	);
+	let mut body = format!("[{display}]\n{diff}\nUpdated {display}");
 	if !warnings.is_empty() {
 		body.push_str("\n\nWarnings:\n");
 		body.push_str(&warnings.join("\n"));
@@ -118,8 +115,7 @@ pub async fn execute(
 	Ok(super::result(
 		body,
 		serde_json::json!({
-			"staged": true,
-			"actionId": action_id,
+			"staged": false,
 			"path": display,
 			"op": "update",
 			"diff": diff,

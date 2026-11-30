@@ -3,6 +3,11 @@
 //! Tool implementations live under [`crate::tools`]; this module holds only the
 //! execution interface and its error/result helpers so the loop, the scheduler
 //! and host adapters do not depend on the builtin tool tree.
+//!
+//! Streaming progress uses [`crate::state::AgentContext::progress`] /
+//! [`crate::state::AgentContext::report_progress`] (default `None`); there is no
+//! separate `ToolContext` type — Wave 2 hosts mount the channel via
+//! `AgentContext::with_progress`.
 
 use async_trait::async_trait;
 use serde_json::{Map, Value};

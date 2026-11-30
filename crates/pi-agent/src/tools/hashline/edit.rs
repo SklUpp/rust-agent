@@ -219,147 +219,74 @@ pub async fn execute_sections(
 	}
 
 	let total = prepared.len();
-	if artifact_root.is_some() && prepared.iter().all(|e| e.artifact.is_some()) {
-		let mut rendered: Vec<String> = Vec::with_capacity(total);
-		let mut landed: Vec<String> = Vec::new();
-		for (index, entry) in prepared.into_iter().enumerate() {
-			let canonical = entry.canonical.clone();
-			match commit(entry, &ctx.cancellation_token, store, artifact_root).await {
-				Ok(outcome) => {
-					let mut session = registers
-						.lock()
-						.unwrap_or_else(|poison| poison.into_inner());
-					let stored_registers = clipboard::commit_batch(&states[index], &mut session);
-					drop(session);
-					reset_noop(noop_guard, &canonical);
-					let text = render(outcome);
-					landed.push(text.lines().next().unwrap_or_default().to_string());
-					rendered.push(text);
-					if let Err(message) = stored_registers {
-						return Ok(tool_result(
-							failure_report(
-								&format!(
-									"The file update landed, but named register state was not stored: {message}."
-								),
-								&landed,
-								total - index - 1,
-							),
-							true,
-						));
-					}
-				}
-				Err(CommitError::Failed(message)) => {
-					return Ok(tool_result(
-						failure_report(&message, &landed, total - index),
-						true,
-					));
-				}
-				Err(CommitError::Cancelled) => {
-					return Ok(tool_result(
-						failure_report("Edit cancelled", &landed, total - index),
-						true,
-					));
-				}
+	let _ = pending; // API compat; ordinary edits apply immediately.
+	let mut rendered: Vec<String> = Vec::with_capacity(total);
+	let mut landed: Vec<String> = Vec::new();
+	for (index, entry) in prepared.into_iter().enumerate() {
+		if entry.artifact.is_none() {
+			if let Err(err) = crate::tools::auto_generated_guard::assert_editable_file(
+				&entry.section.file_path,
+				Some(&entry.section.path),
+				crate::tools::auto_generated_guard::GuardSettings::default(),
+			) {
+				return Ok(tool_result(
+					failure_report(&err.to_string(), &landed, total - index),
+					true,
+				));
+			}
+			if let Some(dest) = &entry.move_dest
+				&& let Err(err) = crate::tools::auto_generated_guard::assert_editable_file(
+					dest,
+					None,
+					crate::tools::auto_generated_guard::GuardSettings::default(),
+				)
+			{
+				return Ok(tool_result(
+					failure_report(&err.to_string(), &landed, total - index),
+					true,
+				));
 			}
 		}
-		return Ok(tool_result(rendered.join("\n"), false));
+		let canonical = entry.canonical.clone();
+		match commit(entry, &ctx.cancellation_token, store, artifact_root).await {
+			Ok(outcome) => {
+				let mut session = registers
+					.lock()
+					.unwrap_or_else(|poison| poison.into_inner());
+				let stored_registers = clipboard::commit_batch(&states[index], &mut session);
+				drop(session);
+				reset_noop(noop_guard, &canonical);
+				let text = render(outcome);
+				landed.push(text.lines().next().unwrap_or_default().to_string());
+				rendered.push(text);
+				if let Err(message) = stored_registers {
+					return Ok(tool_result(
+						failure_report(
+							&format!(
+								"The file update landed, but named register state was not stored: {message}."
+							),
+							&landed,
+							total - index - 1,
+						),
+						true,
+					));
+				}
+			}
+			Err(CommitError::Failed(message)) => {
+				return Ok(tool_result(
+					failure_report(&message, &landed, total - index),
+					true,
+				));
+			}
+			Err(CommitError::Cancelled) => {
+				return Ok(tool_result(
+					failure_report("Edit cancelled", &landed, total - index),
+					true,
+				));
+			}
+		}
 	}
-
-	let Some(pending_store) = pending else {
-		return Err(ToolError::ExecutionFailed("PendingStore is not mounted".to_string()));
-	};
-
-	let mut ops = Vec::with_capacity(total);
-	let mut rendered_previews = Vec::with_capacity(total);
-
-	for (index, entry) in prepared.into_iter().enumerate() {
-		let mut session = registers.lock().unwrap_or_else(|poison| poison.into_inner());
-		let _ = clipboard::commit_batch(&states[index], &mut session);
-		drop(session);
-		reset_noop(noop_guard, &entry.canonical);
-
-		let source_dev_ino = std::fs::symlink_metadata(&entry.section.file_path)
-			.ok()
-			.map(|m| crate::tools::staged_ops::dev_ino(&m));
-
-		let op = match &entry.file_op {
-			Some(parser::FileOp::Rem) => {
-				let mut desc = format!("Deleted {}", entry.section.path);
-				append_warnings(&mut desc, &entry.warnings);
-				crate::tools::staged_ops::PreparedOp::new_delete(
-					entry.section.file_path,
-					entry.section.path.clone(),
-					Some(entry.source_raw.to_vec()),
-					source_dev_ino,
-				).with_description(desc)
-			}
-			Some(parser::FileOp::Move(dest)) => {
-				let serialized = format!("{}{}", entry.bom, hash::restore_line_endings(&entry.after, entry.line_ending));
-				let dest_path = entry.move_dest.clone().unwrap_or_else(|| PathBuf::from(dest));
-				let mut desc = format!("Moved {} -> {dest}{}", entry.section.path, first_suffix(entry.first_changed_line));
-				append_warnings(&mut desc, &entry.warnings);
-				crate::tools::staged_ops::PreparedOp::new_move(
-					entry.section.file_path,
-					entry.section.path.clone(),
-					dest_path,
-					dest.clone(),
-					entry.source_raw.to_vec(),
-					source_dev_ino,
-					serialized.into_bytes(),
-					entry.source_mode,
-				).with_description(desc)
-			}
-			None => {
-				let serialized = format!("{}{}", entry.bom, hash::restore_line_endings(&entry.after, entry.line_ending));
-				let mut desc = format!("Updated {}{}", entry.section.path, first_suffix(entry.first_changed_line));
-				append_warnings(&mut desc, &entry.warnings);
-				crate::tools::staged_ops::PreparedOp::new_update(
-					entry.section.file_path,
-					entry.section.path.clone(),
-					entry.source_raw.to_vec(),
-					source_dev_ino,
-					serialized.into_bytes(),
-					entry.source_mode,
-				).with_description(desc)
-			}
-		};
-		let mut diff = match &entry.file_op {
-			Some(parser::FileOp::Rem) => crate::tools::edit_variants::text::unified_diff(&entry.section.path, &entry.normalized, ""),
-			Some(parser::FileOp::Move(dest)) => {
-				format!(
-					"Rename: {} -> {dest}\n{}",
-					entry.section.path,
-					crate::tools::edit_variants::text::unified_diff(&entry.section.path, &entry.normalized, &entry.after)
-				)
-			}
-			None => crate::tools::edit_variants::text::unified_diff(&entry.section.path, &entry.normalized, &entry.after),
-		};
-		append_warnings(&mut diff, &entry.warnings);
-		rendered_previews.push(format!("[{}]\n{diff}", entry.section.path));
-		ops.push(op);
-	}
-
-	let action = crate::tools::staged_ops::FileOpsAction::new(
-		"edit",
-		format!("edit {} file{}", ops.len(), if ops.len() == 1 { "" } else { "s" }),
-		ops,
-		Arc::clone(store),
-	);
-	let action_id = pending_store.register(Arc::new(action));
-
-	let message = format!(
-		"{}\nStaged {} edit operation{}. Workspace NOT modified yet.\nWrite to xd://resolve to apply or xd://reject to discard.",
-		rendered_previews.join("\n"),
-		total,
-		if total == 1 { "" } else { "s" }
-	);
-	let mut res = tool_result(message, false);
-	res.details = Some(serde_json::json!({
-		"staged": true,
-		"actionId": action_id,
-		"operations": total,
-	}));
-	Ok(res)
+	Ok(tool_result(rendered.join("\n"), false))
 }
 
 #[derive(Debug)]

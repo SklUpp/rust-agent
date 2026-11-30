@@ -288,6 +288,67 @@ impl Shell {
 		.await
 	}
 
+	/// Prefer the persistent session when free; otherwise oneshot with a
+	/// snapshot of exported cwd/env so concurrent calls never queue on the lock.
+	pub async fn try_run(
+		&self,
+		options: ShellRunOptions,
+		on_chunk: Option<Sender<String>>,
+		cancel_token: CancelToken,
+	) -> Result<ShellRunResult> {
+		let snapshot = match self.session.try_lock() {
+			Ok(guard) => {
+				let busy = guard.as_ref().is_some_and(|core| core.in_flight);
+				if !busy {
+					drop(guard);
+					return self.run(options, on_chunk, cancel_token).await;
+				}
+				// Best-effort: read exported cwd/env even while in_flight so the
+				// parallel oneshot inherits the session's last known state.
+				guard.as_ref().map(|core| {
+					let cwd = core.shell.working_dir().to_string_lossy().into_owned();
+					let env: HashMap<String, String> = core
+						.shell
+						.env()
+						.iter_exported()
+						.filter_map(|(name, variable)| match variable.value() {
+							ShellValue::String(value) => Some((name.clone(), value.clone())),
+							_ => None,
+						})
+						.collect();
+					crate::ShellStateSnapshot { cwd, env }
+				})
+			},
+			Err(_) => self.try_snapshot_state(),
+		};
+		let mut cwd = options.cwd;
+		let mut session_env = self.config.session_env.clone();
+		if let Some(snap) = snapshot {
+			if cwd.is_none() {
+				cwd = Some(snap.cwd);
+			}
+			if session_env.is_none() {
+				session_env = Some(snap.env);
+			} else if let Some(base) = session_env.as_mut() {
+				for (key, value) in snap.env {
+					base.entry(key).or_insert(value);
+				}
+			}
+		}
+		let execute = ShellExecuteOptions {
+			command: options.command,
+			cwd,
+			env: options.env,
+			session_env,
+			timeout_ms: options.timeout_ms,
+			snapshot_path: self.config.snapshot_path.clone(),
+			// Resolved MinimizerConfig cannot reverse-map to MinimizerOptions;
+			// oneshot busy-fallback skips minimization rather than invent fields.
+			minimizer: None,
+		};
+		execute_shell(execute, on_chunk, cancel_token).await
+	}
+
 	pub async fn abort(&self) {
 		self.abort_state.abort().await;
 	}
@@ -1879,6 +1940,8 @@ fn should_skip_env_var(key: &str) -> bool {
 			| "EUID"
 			| "HOSTNAME"
 			| "HOSTTYPE"
+			| "NO_COLOR"
+			| "CI"
 	)
 }
 

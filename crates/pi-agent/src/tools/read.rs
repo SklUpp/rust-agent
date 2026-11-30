@@ -22,7 +22,9 @@
 //! `conflict://<N>[/scope]` renders one registered block under the same display
 //! rules.
 //!
-//! Remaining read slices: image/`:img` rendering. Converted documents
+//! Image/`IMAGE_EXTENSIONS` and `:img` raster reads attach prepared bytes via
+//! `details.images` (shared `inspect_image::prepare_image` / 20 MiB gate). SVG
+//! `:img` still reports the resvg build-boundary error. Converted documents
 //! (`.pdf`, `.docx`, `.pptx`, `.xlsx`, `.epub`) are rendered to Markdown by
 //! `read_doc.rs` and paged through the immutable memory text pipeline.
 //!
@@ -62,7 +64,7 @@ use super::{
 	internal_urls_artifact,
 };
 use crate::tool::{Tool, ToolError, tool_result};
-use crate::state::{AcpClientBridge, AcpClientError, AgentContext, ToolResult};
+use crate::state::{AcpClientBridge, AcpClientError, AgentContext, ContentPart, ToolResult};
 
 /// Shared read caps (`packages/coding-agent/src/session/streaming-output.ts`).
 pub(super) const DEFAULT_MAX_LINES: u64 = 3000;
@@ -229,6 +231,82 @@ impl ReadTool {
 			None => FileDisplayMode {
 				hash_lines:   !raw && !immutable && self.sink.is_some(),
 				line_numbers: !raw,
+			},
+		}
+	}
+
+
+	/// Attach a prepared raster image as `details.images` for the loop's
+	/// `tool_image_parts_of` consumer. Shares decode/resize with `inspect_image`.
+	async fn read_image_file(
+		&self,
+		target: &Path,
+		file_size: u64,
+		suffix_resolution: Option<&(String, String)>,
+	) -> ToolResult {
+		let lower = lower_path(target);
+		if lower.ends_with(".svg") || lower.ends_with(".svgz") {
+			return unsupported(
+				format!("Image/SVG rendering is not supported in this build: '{}'.", target.display()),
+				target,
+			);
+		}
+		match super::inspect_image::load_prepared_image(target).await {
+			Ok(prepared) => {
+				let mime = prepared.mime;
+				let image = match ContentPart::image(
+					crate::eval::util::base64_encode(&prepared.bytes),
+					mime,
+				) {
+					Ok(image) => image,
+					Err(err) => {
+						return unsupported(
+							format!("Failed to encode image {}: {err}", target.display()),
+							target,
+						);
+					},
+				};
+				let images = match serde_json::to_value(vec![image]) {
+					Ok(images) => images,
+					Err(err) => {
+						return unsupported(
+							format!("Failed to serialize image {}: {err}", target.display()),
+							target,
+						);
+					},
+				};
+				let mut result = result_with_details(
+					prepend_suffix_notice(
+						format!("Read image file [{mime}]"),
+						suffix_resolution,
+					),
+					json!({
+						"resolvedPath": target.display().to_string(),
+						"fileSize": file_size,
+						"mimeType": mime,
+						"bytes": prepared.bytes.len(),
+						"width": prepared.width,
+						"height": prepared.height,
+						"channels": prepared.channels,
+						"hasAlpha": prepared.has_alpha,
+						"images": images,
+						"meta": { "source": { "type": "path", "value": target.display().to_string() } },
+					}),
+					false,
+				);
+				attach_suffix_details(&mut result.details, suffix_resolution);
+				result
+			},
+			Err(err) => {
+				let message = match err {
+					ToolError::Rejected(message)
+					| ToolError::ExecutionFailed(message)
+					| ToolError::InvalidArguments(message)
+					| ToolError::Aborted(message) => message,
+				};
+				let mut result = unsupported(message, target);
+				attach_suffix_details(&mut result.details, suffix_resolution);
+				result
 			},
 		}
 	}
@@ -893,10 +971,15 @@ impl Tool for ReadTool {
 		}
 
 		if matches!(parsed, Sel::Image) {
-			return Ok(unsupported(
-				format!("Image/SVG rendering is not supported in this build: '{}'.", target.display()),
-				&target,
-			));
+			let lower = lower_path(&target);
+			if lower.ends_with(".svg") || lower.ends_with(".svgz") {
+				return Ok(unsupported(
+					format!("Image/SVG rendering is not supported in this build: '{}'.", target.display()),
+					&target,
+				));
+			}
+			// Raster `:img` (non-SVG): same prepared-image path as IMAGE_EXTENSIONS.
+			return Ok(self.read_image_file(&target, meta.len(), suffix_resolution.as_ref()).await);
 		}
 		if let Some(extension) = convertible_extension(&target) {
 			return Ok(
@@ -970,13 +1053,7 @@ impl Tool for ReadTool {
 		drop(file);
 
 		if image_ext {
-			return Ok(unsupported(
-				format!(
-					"Image reads are not supported in this build: '{}'. Use inspect_image or a shell tool.",
-					target.display()
-				),
-				&target,
-			));
+			return Ok(self.read_image_file(&target, meta.len(), suffix_resolution.as_ref()).await);
 		}
 		if !raw_selector && looks_binary(&head) {
 			let details = json!({

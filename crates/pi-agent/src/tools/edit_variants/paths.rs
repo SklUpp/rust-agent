@@ -2,17 +2,10 @@
 //!
 //! Mirrors upstream `resolveEditPath`: authored paths resolve against the
 //! session cwd; when a path that must exist is missing, a unique workspace
-//! suffix match is used. Internal URL schemes are refused with upstream's
-//! protocol-handler error. Accepting them requires the parent host to supply
-//! the `InternalUrlRouter` API from
-//! `packages/coding-agent/src/internal-urls/router.ts`:
-//! `can_handle(url)`, `resolve(url, ctx)` (`ResolveContext`: cwd, session file,
-//! settings, abort signal, and `local://` per-session roots), `write(url,
-//! content, ctx)` (`WriteContext`: cwd, signal, local roots, session `xd`
-//! writer), and `get_handler(scheme).write` for the approval tier. The Rust
-//! parent has no router or per-session context yet, so the engines still refuse
-//! every internal scheme via [`ensure_no_internal_scheme`] and never invent a
-//! local fallback.
+//! suffix match is used. Internal URL schemes are refused unless a mounted
+//! [`InternalUrlRouter`] can handle them and the handler is writable (see
+//! [`resolve_edit_path_with_router`]). Engines still call [`resolve_edit_path`]
+//! (no router) today; Wave 2 wires the router through `EditTool`.
 
 use std::{
 	collections::HashSet,
@@ -22,11 +15,13 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 use crate::tool::ToolError;
+use crate::tools::internal_urls::{self, InternalUrlRouter, UrlScope};
 
 pub use crate::state::lexical_normalize;
 
 /// Internal schemes the TypeScript `edit` tool routes through
-/// `InternalUrlRouter`/`resolvePlanPath`. This crate has no URL adapter.
+/// `InternalUrlRouter` / `resolvePlanPath`.
+
 const INTERNAL_SCHEMES: [&str; 9] = [
 	"agent://",
 	"artifact://",
@@ -105,33 +100,117 @@ pub fn resolve_to_cwd(path: &str, cwd: &Path) -> PathBuf {
 	lexical_normalize(&joined)
 }
 
-/// Resolve the authored path for an edit call.
+/// Resolved edit target: a filesystem path, or a writable internal URL that
+/// must be applied through [`InternalUrlRouter::write`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditPath {
+	Filesystem {
+		absolute: PathBuf,
+		display:  String,
+	},
+	/// Writable internal URL with no local backing file.
+	Internal {
+		url: String,
+	},
+}
+
+/// Resolve the authored path for an edit call (filesystem only).
 ///
-/// `must_exist` mirrors upstream: create paths are not suffix-searched.
-/// Returns `(absolute, display)` where `display` keeps the authored spelling
-/// when it resolves, and the discovered relative path otherwise.
+/// Thin wrapper over [`resolve_edit_path_with_router`] with no router mounted:
+/// internal schemes keep the refuse error. `must_exist` mirrors upstream:
+/// create paths are not suffix-searched. Returns `(absolute, display)`.
 pub async fn resolve_edit_path(
 	authored: &str,
 	cwd: &Path,
 	must_exist: bool,
 	token: &CancellationToken,
 ) -> Result<(PathBuf, String), ToolError> {
-	ensure_no_internal_scheme(authored)?;
+	match resolve_edit_path_with_router(authored, cwd, must_exist, token, None, None).await? {
+		EditPath::Filesystem { absolute, display } => Ok((absolute, display)),
+		EditPath::Internal { url } => Err(ToolError::ExecutionFailed(format!(
+			"Path \"{url}\" uses an internal scheme and must be resolved through the proper protocol handler, not as a filesystem path."
+		))),
+	}
+}
+
+/// Resolve an edit path, optionally routing writable internal URLs.
+///
+/// When `authored` is an internal scheme:
+/// - `router` missing → same refuse error as [`ensure_no_internal_scheme`]
+/// - router present but `!can_handle` → refuse / unknown protocol
+/// - handler not writable → read-only error
+/// - writable with `source_path` → [`EditPath::Filesystem`]
+/// - writable without backing file → [`EditPath::Internal`]
+pub async fn resolve_edit_path_with_router(
+	authored: &str,
+	cwd: &Path,
+	must_exist: bool,
+	token: &CancellationToken,
+	router: Option<&InternalUrlRouter>,
+	scope: Option<&UrlScope>,
+) -> Result<EditPath, ToolError> {
 	if authored.trim().is_empty() {
 		return Err(ToolError::InvalidArguments("path must not be empty".to_string()));
 	}
+	if let Some(prefix) = internal_url_scheme(authored) {
+		let Some(router) = router else {
+			return Err(ToolError::ExecutionFailed(format!(
+				"Path \"{authored}\" uses internal scheme \"{prefix}\" and must be resolved through the proper protocol handler, not as a filesystem path."
+			)));
+		};
+		if !router.can_handle(authored) {
+			let scheme = internal_urls::scheme_of(authored).unwrap_or_else(|| {
+				prefix.trim_end_matches("://").to_string()
+			});
+			return Err(ToolError::ExecutionFailed(internal_urls::unknown_protocol_error(
+				&scheme,
+				&router.schemes(),
+			)));
+		}
+		let default_scope = UrlScope::default();
+		let scope = scope.unwrap_or(&default_scope);
+		let resource = router
+			.resolve(authored, &scope.resolve_context(cwd, token))
+			.await
+			.map_err(ToolError::ExecutionFailed)?;
+		if !resource.writable {
+			let scheme = internal_urls::scheme_of(authored).unwrap_or_else(|| {
+				prefix.trim_end_matches("://").to_string()
+			});
+			return Err(ToolError::ExecutionFailed(internal_urls::read_only_error(&scheme)));
+		}
+		if let Some(absolute) = resource.source_path {
+			return Ok(EditPath::Filesystem {
+				absolute,
+				display: authored.trim().to_string(),
+			});
+		}
+		return Ok(EditPath::Internal {
+			url: authored.trim().to_string(),
+		});
+	}
+
 	let absolute = resolve_to_cwd(authored, cwd);
 	if !must_exist || tokio::fs::metadata(&absolute).await.is_ok() {
-		return Ok((absolute, authored.trim().to_string()));
+		return Ok(EditPath::Filesystem {
+			absolute,
+			display: authored.trim().to_string(),
+		});
 	}
 	if token.is_cancelled() {
 		return Err(ToolError::Aborted("edit cancelled".to_string()));
 	}
 	if let Some(relative) = unique_workspace_suffix(authored, cwd, token).await? {
 		let absolute = resolve_to_cwd(&relative, cwd);
-		return Ok((absolute, relative));
+		return Ok(EditPath::Filesystem {
+			absolute,
+			display: relative,
+		});
 	}
-	Ok((absolute, authored.trim().to_string()))
+	Ok(EditPath::Filesystem {
+		absolute,
+		display: authored.trim().to_string(),
+	})
 }
 
 /// Find a single workspace file whose path ends with the authored suffix.

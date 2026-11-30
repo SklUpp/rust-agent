@@ -1,4 +1,5 @@
 pub mod agent_output;
+pub mod auto_generated_guard;
 pub mod ask;
 pub mod ast_edit;
 pub mod atomic_publish;
@@ -10,6 +11,7 @@ pub mod hashline;
 pub(crate) mod history_files;
 pub mod history_format;
 pub mod hub;
+pub mod inspect_image;
 pub mod hub_park;
 pub mod internal_urls;
 pub mod internal_urls_agent;
@@ -51,6 +53,9 @@ pub use internal_urls::{
 };
 pub use pending::{PendingAction, PendingStore, REJECT_DEVICE_PATH, RESOLVE_DEVICE_PATH};
 pub use read::{ReadSnapshotSink, ReadTool};
+pub use inspect_image::{
+	InspectImageTool, VisionImage, VisionModelCaller, VisionResponse,
+};
 pub use task::TaskTool;
 pub use think::ThinkTool;
 pub use todo::TodoTool;
@@ -89,8 +94,8 @@ const MAX_BASH_OUTPUT_BYTES: usize = 64 * 1024;
 const DEFAULT_BASH_TIMEOUT_SECS: f64 = 300.0;
 const MIN_BASH_TIMEOUT_SECS: f64 = 1.0;
 const MAX_BASH_TIMEOUT_SECS: f64 = 3600.0;
-/// Bytes accepted by one `write` call.
-const MAX_WRITE_BYTES: usize = 1024 * 1024;
+/// Soft size note for conflict:// payloads only (ordinary write has no byte cap).
+const MAX_CONFLICT_WRITE_BYTES: usize = 4 * 1024 * 1024;
 /// Bytes accepted by one `edit` call: the whole file is read and rewritten.
 pub(crate) const MAX_EDIT_BYTES: usize = 4 * 1024 * 1024;
 /// Default and maximum entries returned by `glob`.
@@ -99,14 +104,14 @@ const MAX_GLOB_LIMIT: usize = 200;
 const MAX_GLOB_ENTRIES: usize = MAX_GLOB_LIMIT;
 /// Files scanned and bytes read per file by `grep`.
 const MAX_GREP_FILES: usize = 2000;
-const MAX_GREP_FILE_BYTES: usize = 256 * 1024;
+const MAX_GREP_FILE_BYTES: usize = 4 * 1024 * 1024;
 /// Matches and characters returned by `grep`.
 const MAX_GREP_MATCHES: usize = 100;
 const MAX_GREP_OUTPUT_BYTES: usize = 32 * 1024;
 /// Characters of a single matched line kept in `grep` output.
 const MAX_GREP_LINE_CHARS: usize = 200;
 
-/// String buffer that stops growing past `cap` and counts what it dropped.
+/// Rolling string buffer that keeps the TAIL of long output past `cap`.
 struct BoundedText {
 	text: String,
 	dropped: usize,
@@ -119,23 +124,46 @@ impl BoundedText {
 	}
 
 	fn push(&mut self, chunk: &str) {
-		let room = self.cap.saturating_sub(self.text.len());
-		if chunk.len() <= room {
-			self.text.push_str(chunk);
+		if chunk.is_empty() {
 			return;
 		}
-		let cut = floor_char_boundary(chunk, room);
-		self.text.push_str(&chunk[..cut]);
-		self.dropped += chunk.len() - cut;
+		self.text.push_str(chunk);
+		if self.text.len() <= self.cap {
+			return;
+		}
+		let overflow = self.text.len() - self.cap;
+		let cut = ceil_char_boundary(&self.text, overflow);
+		self.dropped = self.dropped.saturating_add(cut);
+		self.text.drain(..cut);
 	}
 
 	fn finish(self) -> String {
-		if self.dropped == 0 {
-			self.text
-		} else {
-			format!("{}\n[output truncated: {} more bytes dropped]", self.text, self.dropped)
-		}
+		self.finish_with_artifact(None)
 	}
+
+	fn finish_with_artifact(self, artifact: Option<&str>) -> String {
+		if self.dropped == 0 {
+			return self.text;
+		}
+		let mut out = format!(
+			"[output truncated: {} earlier bytes dropped; showing tail]\n{}",
+			self.dropped, self.text
+		);
+		if let Some(id) = artifact {
+			out.push_str(&format!("\n[raw output: artifact://{id}]"));
+		}
+		out
+	}
+}
+
+fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
+	if index >= text.len() {
+		return text.len();
+	}
+	while index < text.len() && !text.is_char_boundary(index) {
+		index += 1;
+	}
+	index
 }
 
 fn floor_char_boundary(text: &str, mut index: usize) -> usize {
@@ -148,6 +176,21 @@ fn floor_char_boundary(text: &str, mut index: usize) -> usize {
 	index
 }
 
+/// Optional host sink that persists the full bash transcript when the inline
+/// tail window truncates. Returns an artifact id for `artifact://ID`.
+#[async_trait]
+pub trait BashArtifactSink: Send + Sync {
+	async fn save_bash_output(&self, full: &str) -> Option<String>;
+}
+
+/// Optional PTY hooks for Wave2 interactive UI. Resize is stubbed until the
+/// terminal bridge owns a live session.
+#[derive(Clone, Default)]
+pub struct BashPtyHooks {
+	/// Called when cols/rows change; unused until interactive PTY lands.
+	pub on_resize: Option<Arc<dyn Fn(u16, u16) + Send + Sync>>,
+}
+
 /// Read at most `cap` bytes from a regular file.
 pub(crate) async fn read_capped(path: &Path, cap: usize) -> std::io::Result<(Vec<u8>, u64)> {
 	let file = tokio::fs::File::open(path).await?;
@@ -157,12 +200,108 @@ pub(crate) async fn read_capped(path: &Path, cap: usize) -> std::io::Result<(Vec
 	Ok((bytes, size))
 }
 
+/// Characters that terminate a bare `cd` path token (mirrors OMP
+/// `CD_TARGET_TERMINATORS`).
+fn is_cd_target_terminator(ch: char) -> bool {
+	matches!(ch, ' ' | '\t' | ';' | '&' | '|' | '<' | '>' | '(' | ')' | '\n' | '\r')
+}
+
+fn extract_leading_cd_target(command: &str) -> Option<(String, String)> {
+	let after_cd = command.strip_prefix("cd")?;
+	if !after_cd.starts_with([' ', '\t']) {
+		return None;
+	}
+	let mut i = 2 + after_cd
+		.chars()
+		.take_while(|c| *c == ' ' || *c == '\t')
+		.count();
+	let mut path = String::new();
+	let mut in_single = false;
+	let mut in_double = false;
+	while i < command.len() {
+		let ch = command[i..].chars().next()?;
+		let ch_len = ch.len_utf8();
+		if in_single {
+			if ch == '\'' {
+				in_single = false;
+				i += ch_len;
+				continue;
+			}
+			path.push(ch);
+			i += ch_len;
+			continue;
+		}
+		if in_double {
+			if ch == '\\' && i + 1 < command.len() {
+				let next = command[i + 1..].chars().next()?;
+				if next == '\n' || next == '\r' {
+					return None;
+				}
+				if matches!(next, '"' | '\\' | '$' | '`') {
+					path.push(next);
+					i += 1 + next.len_utf8();
+					continue;
+				}
+			}
+			if ch == '"' {
+				in_double = false;
+				i += ch_len;
+				continue;
+			}
+			path.push(ch);
+			i += ch_len;
+			continue;
+		}
+		if ch == '\'' {
+			in_single = true;
+			i += ch_len;
+			continue;
+		}
+		if ch == '"' {
+			in_double = true;
+			i += ch_len;
+			continue;
+		}
+		if ch == '\\' && i + 1 < command.len() {
+			let next = command[i + 1..].chars().next()?;
+			if next == '\n' || next == '\r' {
+				return None;
+			}
+			path.push(next);
+			i += 1 + next.len_utf8();
+			continue;
+		}
+		if is_cd_target_terminator(ch) {
+			break;
+		}
+		path.push(ch);
+		i += ch_len;
+	}
+	if in_single || in_double || path.is_empty() {
+		return None;
+	}
+	if path.contains(['$', '`', '(']) {
+		return None;
+	}
+	while i < command.len() && matches!(command.as_bytes()[i], b' ' | b'\t') {
+		i += 1;
+	}
+	if i + 1 >= command.len() || &command[i..i + 2] != "&&" {
+		return None;
+	}
+	i += 2;
+	while i < command.len() && matches!(command.as_bytes()[i], b' ' | b'\t') {
+		i += 1;
+	}
+	Some((path, command[i..].to_string()))
+}
+
 /// Append the skipped-file count to a grep result, when there is one.
 fn skip_note(base: &str, skipped: usize) -> String {
 	if skipped == 0 {
 		base.to_string()
 	} else {
-		format!("{base} ({skipped} file(s) skipped: unreadable or above the size limit)")
+		format!("{base} ({skipped} file(s) skipped: unreadable)")
 	}
 }
 
@@ -216,7 +355,10 @@ fn bash_env(
 	base: &HashMap<String, String>,
 ) -> Result<HashMap<String, String>, ToolError> {
 	let Some(value) = raw.filter(|value| !value.is_null()) else {
-		return Ok(base.clone());
+		let mut env = base.clone();
+		env.remove("NO_COLOR");
+		env.remove("CI");
+		return Ok(env);
 	};
 	let Some(object) = value.as_object() else {
 		return Err(ToolError::InvalidArguments("'env' must be an object of string values".to_string()));
@@ -231,14 +373,25 @@ fn bash_env(
 		};
 		env.insert(name.clone(), text.to_string());
 	}
+	// OMP bash-executor strips these so host CI coloring never leaks into tool runs.
+	env.remove("NO_COLOR");
+	env.remove("CI");
 	Ok(env)
 }
 
 /// Resolve the per-call `timeout` in seconds: default 300, `0` disables the
 /// deadline, and nonzero values clamp to `1..=3600` seconds.
-fn bash_timeout_ms(raw: Option<&Value>) -> Result<Option<u32>, ToolError> {
+fn bash_timeout_ms(
+	raw: Option<&Value>,
+	max_timeout_secs: Option<f64>,
+) -> Result<Option<u32>, ToolError> {
+	let upper = max_timeout_secs
+		.filter(|v| v.is_finite() && *v > 0.0)
+		.map(|v| v.min(MAX_BASH_TIMEOUT_SECS))
+		.unwrap_or(MAX_BASH_TIMEOUT_SECS);
 	let Some(value) = raw.filter(|value| !value.is_null()) else {
-		return Ok(Some((DEFAULT_BASH_TIMEOUT_SECS * 1000.0) as u32));
+		let default = DEFAULT_BASH_TIMEOUT_SECS.min(upper);
+		return Ok(Some((default * 1000.0) as u32));
 	};
 	let Some(seconds) = value.as_f64() else {
 		return Err(ToolError::InvalidArguments("'timeout' must be a number of seconds".to_string()));
@@ -247,9 +400,12 @@ fn bash_timeout_ms(raw: Option<&Value>) -> Result<Option<u32>, ToolError> {
 		return Err(ToolError::InvalidArguments("'timeout' must be a finite number".to_string()));
 	}
 	if seconds == 0.0 {
+		if let Some(max) = max_timeout_secs.filter(|v| v.is_finite() && *v > 0.0) {
+			return Ok(Some((max.min(MAX_BASH_TIMEOUT_SECS) * 1000.0).round() as u32));
+		}
 		return Ok(None);
 	}
-	let clamped = seconds.clamp(MIN_BASH_TIMEOUT_SECS, MAX_BASH_TIMEOUT_SECS);
+	let clamped = seconds.clamp(MIN_BASH_TIMEOUT_SECS, upper);
 	Ok(Some((clamped * 1000.0).round() as u32))
 }
 
@@ -259,25 +415,22 @@ fn bash_timeout_ms(raw: Option<&Value>) -> Result<Option<u32>, ToolError> {
 /// headless tool does not own (supervised PTYs run via `hub start` or `bash
 /// async` with `pty:true`). Background PTYs are validated by
 /// `execute_background` before the supervisor starts the process.
-fn reject_unsupported_bash_args(args: &Value, run_async: bool) -> Result<(), ToolError> {
+fn reject_unsupported_bash_args(args: &Value, _run_async: bool) -> Result<(), ToolError> {
 	if args.get("timeout_ms").is_some() {
 		return Err(ToolError::InvalidArguments(
 			"'timeout_ms' was removed; pass 'timeout' in seconds".to_string(),
 		));
 	}
-	if run_async {
-		return Ok(());
-	}
-	match args.get("pty") {
-		None | Some(Value::Null) => {},
-		Some(value) if value.as_bool() == Some(false) => {},
-		Some(_) => {
-			return Err(ToolError::InvalidArguments(
-				"Foreground 'pty' needs an interactive terminal UI; use hub start with pty:true (or async bash with pty:true) for a PTY-backed process".to_string(),
-			));
-		},
-	}
 	Ok(())
+}
+
+fn foreground_pty_requested(args: &Value) -> Result<bool, ToolError> {
+	match args.get("pty") {
+		None | Some(Value::Null) => Ok(false),
+		Some(value) => value
+			.as_bool()
+			.ok_or_else(|| ToolError::InvalidArguments("'pty' must be a boolean".to_string())),
+	}
 }
 
 /// Where a foreground command executes.
@@ -288,6 +441,58 @@ enum BashEngine {
 	/// Stateless compatibility path for embedders and contract tests. Never
 	/// selected implicitly by a product registry.
 	LegacyOneShot,
+}
+
+
+async fn expand_bash_path_url(
+	raw: &str,
+	router: &InternalUrlRouter,
+	scope: &UrlScope,
+	ctx: &AgentContext,
+) -> Result<String, ToolError> {
+	if !raw.contains("://") {
+		return Ok(raw.to_string());
+	}
+	if !router.can_handle(raw) {
+		return Ok(raw.to_string());
+	}
+	let resolve_ctx = scope.resolve_context(&ctx.cwd, &ctx.cancellation_token);
+	match router.resolve(raw, &resolve_ctx).await {
+		Ok(resource) => {
+			if let Some(path) = resource.source_path {
+				Ok(path.to_string_lossy().into_owned())
+			} else {
+				Ok(raw.to_string())
+			}
+		},
+		Err(_) => Ok(raw.to_string()),
+	}
+}
+
+async fn expand_bash_internal_urls(
+	command: &str,
+	router: &InternalUrlRouter,
+	scope: &UrlScope,
+	ctx: &AgentContext,
+) -> Result<String, ToolError> {
+	let mut out = command.to_string();
+	let candidates: Vec<String> = command
+		.split_whitespace()
+		.filter(|token| token.contains("://"))
+		.map(|token| {
+			token
+				.trim_matches(|c| matches!(c, '"' | '\'' | ';' | ',' | ')' | '('))
+				.to_string()
+		})
+		.collect();
+	for token in candidates {
+		if let Ok(expanded) = expand_bash_path_url(&token, router, scope, ctx).await
+			&& expanded != token
+		{
+			out = out.replacen(&token, &expanded, 1);
+		}
+	}
+	Ok(out)
 }
 
 /// Builtin bash execution tool.
@@ -305,12 +510,29 @@ pub struct BashTool {
 	/// ACP client reverse bridge; `None` keeps every command local.
 	acp: Option<Arc<dyn AcpClientBridge>>,
 	engine: BashEngine,
+	/// Optional full-output artifact sink used when the inline tail truncates.
+	artifact_sink: Option<Arc<dyn BashArtifactSink>>,
+	/// `tools.maxTimeout` ceiling in seconds (`None` = tool default only).
+	max_timeout_secs: Option<f64>,
+	/// Wave2 interactive PTY hooks (resize); unused until a terminal UI mounts.
+	pty_hooks: BashPtyHooks,
+	/// Optional internal-URL router for expanding `local://`/`artifact://` in cwd/env/command.
+	internal_urls: Option<(Arc<InternalUrlRouter>, UrlScope)>,
 }
 
 impl BashTool {
 	#[must_use]
 	pub fn new() -> Self {
-		Self { processes: None, owner: None, acp: None, engine: BashEngine::Persistent }
+		Self {
+			processes: None,
+			owner: None,
+			acp: None,
+			engine: BashEngine::Persistent,
+			artifact_sink: None,
+			max_timeout_secs: None,
+			pty_hooks: BashPtyHooks::default(),
+			internal_urls: None,
+		}
 	}
 
 	/// Explicit stateless mode: each foreground call gets a fresh shell and a
@@ -322,6 +544,10 @@ impl BashTool {
 			owner: None,
 			acp: None,
 			engine: BashEngine::LegacyOneShot,
+			artifact_sink: None,
+			max_timeout_secs: None,
+			pty_hooks: BashPtyHooks::default(),
+			internal_urls: None,
 		}
 	}
 
@@ -332,7 +558,42 @@ impl BashTool {
 			owner,
 			acp: None,
 			engine: BashEngine::Persistent,
+			artifact_sink: None,
+			max_timeout_secs: None,
+			pty_hooks: BashPtyHooks::default(),
+			internal_urls: None,
 		}
+	}
+
+	/// Persist full bash transcripts when the inline tail window truncates.
+	#[must_use]
+	pub fn with_artifact_sink(mut self, sink: Option<Arc<dyn BashArtifactSink>>) -> Self {
+		self.artifact_sink = sink;
+		self
+	}
+
+	/// Cap per-call timeouts with `tools.maxTimeout` (seconds).
+	#[must_use]
+	pub fn with_max_timeout(mut self, max_timeout_secs: Option<f64>) -> Self {
+		self.max_timeout_secs = max_timeout_secs;
+		self
+	}
+
+	/// Wave2 interactive PTY resize hooks.
+	#[must_use]
+	pub fn with_pty_hooks(mut self, hooks: BashPtyHooks) -> Self {
+		self.pty_hooks = hooks;
+		self
+	}
+
+	/// Expand supported internal URLs in `command`/`cwd`/`env` when mounted.
+	#[must_use]
+	pub fn with_internal_urls(
+		mut self,
+		router: Option<(Arc<InternalUrlRouter>, UrlScope)>,
+	) -> Self {
+		self.internal_urls = router;
+		self
 	}
 
 	/// Mount an ACP client bridge. Only the explicit `legacy_one_shot` engine
@@ -363,7 +624,7 @@ impl BashTool {
 				"Background bash ('async') is disabled by config async.enabled".to_string(),
 			));
 		}
-		let timeout_ms = bash_timeout_ms(args.get("timeout"))?;
+		let timeout_ms = bash_timeout_ms(args.get("timeout"), self.max_timeout_secs)?;
 		let cwd_arg = match args.get("cwd") {
 			None | Some(Value::Null) => None,
 			Some(Value::String(cwd)) => Some(cwd.as_str()),
@@ -598,7 +859,7 @@ impl Tool for BashTool {
 				},
 				"pty": {
 					"type": "boolean",
-					"description": "Allocate a PTY for the process (async only; requires the session process supervisor)"
+					"description": "Allocate a PTY; foreground soft-falls back without PTY when no interactive UI is wired"
 				}
 			},
 			"required": ["command"]
@@ -622,6 +883,14 @@ impl Tool for BashTool {
 				.ok_or_else(|| ToolError::InvalidArguments("'async' must be a boolean".to_string()))?,
 		};
 		reject_unsupported_bash_args(args, run_async)?;
+		let want_pty = foreground_pty_requested(args)?;
+		let mut pty_soft_notice = None;
+		if !run_async && want_pty {
+			let _ = &self.pty_hooks;
+			pty_soft_notice = Some(
+				"Foreground pty:true requested without an interactive terminal UI; running without a PTY.",
+			);
+		}
 		if run_async {
 			return self.execute_background(command, args, ctx).await;
 		}
@@ -643,19 +912,43 @@ impl Tool for BashTool {
 			}
 		}
 
-		let timeout_ms = bash_timeout_ms(args.get("timeout"))?;
+		let timeout_ms = bash_timeout_ms(args.get("timeout"), self.max_timeout_secs)?;
 		let cwd_arg = match args.get("cwd") {
 			None | Some(Value::Null) => None,
 			Some(Value::String(cwd)) => Some(cwd.as_str()),
 			Some(_) => return Err(ToolError::InvalidArguments("'cwd' must be a string".to_string())),
 		};
-		let explicit_cwd = match cwd_arg {
-			Some(raw) => match resolve_bash_cwd(Some(raw), ctx) {
-				Ok(cwd) => Some(cwd),
-				Err(message) => return Ok(tool_result(message, true)),
+		let mut command = command.to_string();
+		if let Some((router, scope)) = &self.internal_urls {
+			command = expand_bash_internal_urls(&command, router, scope, ctx).await?;
+		}
+		let mut explicit_cwd = match cwd_arg {
+			Some(raw) => {
+				let raw = if let Some((router, scope)) = &self.internal_urls {
+					expand_bash_path_url(raw, router, scope, ctx)
+						.await
+						.unwrap_or_else(|_| raw.to_string())
+				} else {
+					raw.to_string()
+				};
+				match resolve_bash_cwd(Some(&raw), ctx) {
+					Ok(cwd) => Some(cwd),
+					Err(message) => return Ok(tool_result(message, true)),
+				}
 			},
 			None => None,
 		};
+		if explicit_cwd.is_none()
+			&& let Some((cd_target, rest)) = extract_leading_cd_target(&command)
+		{
+			match resolve_bash_cwd(Some(&cd_target), ctx) {
+				Ok(cwd) => {
+					explicit_cwd = Some(cwd);
+					command = rest;
+				},
+				Err(message) => return Ok(tool_result(message, true)),
+			}
+		}
 
 		// Persistent mode: the session already owns the initial environment, so
 		// never re-apply `ctx.env` here (that would undo exports). Its cwd is set
@@ -701,25 +994,27 @@ impl Tool for BashTool {
 		let (tx, rx) = flume::unbounded::<String>();
 		let drain = tokio::spawn(async move {
 			let mut sink = BoundedText::new(MAX_BASH_OUTPUT_BYTES);
+			let mut full = String::new();
 			while let Ok(chunk) = rx.recv_async().await {
+				full.push_str(&chunk);
 				sink.push(&chunk);
 			}
-			sink.finish()
+			(full, sink)
 		});
 
 		let outcome = match shell {
 			Some(shell) => {
 				let options = pi_shell::ShellRunOptions {
-					command: command.to_string(),
+					command: command.clone(),
 					cwd: cwd.as_ref().map(|cwd| cwd.to_string_lossy().into_owned()),
 					env,
 					timeout_ms,
 				};
-				shell.run(options, Some(tx), cancel_token).await
+				shell.try_run(options, Some(tx), cancel_token).await
 			},
 			None => {
 				let options = pi_shell::ShellExecuteOptions {
-					command: command.to_string(),
+					command: command.clone(),
 					cwd: cwd.map(|cwd| cwd.to_string_lossy().into_owned()),
 					env,
 					session_env: None,
@@ -731,12 +1026,29 @@ impl Tool for BashTool {
 			},
 		};
 		watcher.abort();
-		let captured = match drain.await {
-			Ok(captured) => captured,
+		let (full_output, bounded) = match drain.await {
+			Ok(pair) => pair,
 			Err(err) => {
 				return Ok(tool_result(format!("bash output collector failed: {err}"), true));
 			},
 		};
+		let artifact_id = if bounded.dropped > 0 {
+			if let Some(sink) = &self.artifact_sink {
+				sink.save_bash_output(&full_output).await
+			} else {
+				None
+			}
+		} else {
+			None
+		};
+		let mut captured = bounded.finish_with_artifact(artifact_id.as_deref());
+		if let Some(notice) = pty_soft_notice {
+			captured = if captured.is_empty() {
+				notice.to_string()
+			} else {
+				format!("{notice}\n{captured}")
+			};
+		}
 
 		let result = match outcome {
 			Ok(result) => result,
@@ -1064,6 +1376,32 @@ pub(crate) async fn write_atomic_with_mode(
 
 	abort_guard.disarm();
 	Ok(())
+}
+
+/// If `content` starts with `#!`, add execute bits (`mode | 0o111`).
+/// Errors are ignored — chmod failure must not fail a successful write.
+#[cfg(unix)]
+async fn maybe_mark_executable_for_shebang(path: &Path, content: &str) -> bool {
+	if !content.starts_with("#!") {
+		return false;
+	}
+	use std::os::unix::fs::{MetadataExt, PermissionsExt};
+	let meta = match tokio::fs::metadata(path).await {
+		Ok(meta) => meta,
+		Err(_) => return false,
+	};
+	let current = meta.mode() & 0o7777;
+	let new_mode = current | 0o111;
+	if new_mode == current {
+		return false;
+	}
+	let perms = std::fs::Permissions::from_mode(new_mode);
+	tokio::fs::set_permissions(path, perms).await.is_ok()
+}
+
+#[cfg(not(unix))]
+async fn maybe_mark_executable_for_shebang(_path: &Path, _content: &str) -> bool {
+	false
 }
 
 
@@ -1937,9 +2275,9 @@ impl WriteTool {
 				"Conflict URI scope '/{scope}' is read-only — read `conflict://{id_text}/{scope}` to inspect that side. To write, drop the scope (`conflict://{id_text}`) and put the chosen content (or shorthand like `@{scope}`) in `content`."
 			)));
 		}
-		if content.len() > MAX_WRITE_BYTES {
+		if content.len() > MAX_CONFLICT_WRITE_BYTES {
 			return Err(ToolError::InvalidArguments(format!(
-				"content is {} bytes, the limit is {MAX_WRITE_BYTES}",
+				"content is {} bytes, the conflict write limit is {MAX_CONFLICT_WRITE_BYTES}",
 				content.len()
 			)));
 		}
@@ -2526,7 +2864,7 @@ impl Tool for WriteTool {
 	}
 
 	fn description(&self) -> &str {
-		"Stage content to be written to a file. The workspace is not modified until explicitly applied via `write xd://resolve`."
+		"Write content to a file immediately. Special targets: `xd://resolve`/`xd://reject` apply or discard staged ast_edit/conflict ops; `conflict://` resolves merge markers."
 	}
 
 	fn schema(&self) -> Value {
@@ -2590,12 +2928,7 @@ impl Tool for WriteTool {
 		{
 			return Err(ToolError::Rejected(message));
 		}
-		if content.len() > MAX_WRITE_BYTES {
-			return Err(ToolError::InvalidArguments(format!(
-				"content is {} bytes, the limit is {MAX_WRITE_BYTES}",
-				content.len()
-			)));
-		}
+
 
 		// Plan mode allows the `local://` artifact sandbox. That scheme's handler
 		// is read-only, so an active guard's sandbox root owns the bytes; the sink
@@ -2659,10 +2992,19 @@ impl Tool for WriteTool {
 				.await
 			{
 				Ok(()) => {
-					return Ok(tool_result(
-						format!("Successfully wrote {} bytes to {}", content.len(), target.display()),
-						false,
-					));
+					let made_executable =
+						maybe_mark_executable_for_shebang(&target, content).await;
+					let mut message = format!(
+						"Successfully wrote {} bytes to {}",
+						content.len(),
+						target.display()
+					);
+					if made_executable {
+						message.push_str(
+							"\nMarked executable because content starts with a shebang.",
+						);
+					}
+					return Ok(tool_result(message, false));
 				},
 				Err(AcpClientError::Unsupported) => {},
 				Err(AcpClientError::Cancelled) => {
@@ -2689,120 +3031,79 @@ impl Tool for WriteTool {
 			}
 		};
 
-		let (kind, base, base_dev_ino, mode) = match tokio::fs::symlink_metadata(&real_target).await {
+		let mode = match tokio::fs::symlink_metadata(&real_target).await {
 			Ok(meta) if meta.is_dir() => {
 				return Ok(tool_result(
 					format!("Failed to write {}: {} is a directory", path, real_target.display()),
 					true,
 				));
-			}
+			},
 			Ok(meta) => {
 				if !meta.file_type().is_file() && !meta.file_type().is_symlink() {
 					return Ok(tool_result(
-						format!("Failed to write {}: {} is not a regular file", path, real_target.display()),
+						format!(
+							"Failed to write {}: {} is not a regular file",
+							path,
+							real_target.display()
+						),
 						true,
 					));
 				}
-				let dev_ino_val = staged_ops::dev_ino(&meta);
-				let live_bytes = match tokio::fs::read(&real_target).await {
-					Ok(bytes) => bytes,
-					Err(err) => {
-						return Ok(tool_result(
-							format!("Failed to read {}: {err}", real_target.display()),
-							true,
-						));
-					}
-				};
-				if let Some(store) = &self.snapshots {
-					let key = hashline::canonical_key(&real_target);
-					let retained = store.latest_raw(&key);
-					let Some(retained_bytes) = retained else {
-						return Ok(tool_result(
-							format!(
-								"refusing to overwrite {}: without a retained read snapshot; read the file first",
-								real_target.display()
-							),
-							true,
-						));
-					};
-					if retained_bytes.as_ref() != live_bytes.as_slice() {
-						return Ok(tool_result(
-							format!(
-								"refusing to overwrite {}: it changed since the retained read (raw bytes differ); re-read it first",
-								real_target.display()
-							),
-							true,
-						));
-					}
-				}
+				auto_generated_guard::assert_editable_file(
+					&real_target,
+					Some(path),
+					auto_generated_guard::GuardSettings::default(),
+				)?;
 				#[cfg(unix)]
-				let mode = {
+				{
 					use std::os::unix::fs::MetadataExt;
 					Some(meta.mode() & 0o7777)
-				};
+				}
 				#[cfg(not(unix))]
-				let mode = None;
-
-				(staged_ops::OpKind::Update, Some(live_bytes), Some(dev_ino_val), mode)
-			}
-			Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-				(staged_ops::OpKind::Create, None, None, None)
-			}
+				{
+					None
+				}
+			},
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
 			Err(err) => {
-				return Ok(tool_result(
-					format!("stat {}: {err}", real_target.display()),
-					true,
-				));
-			}
+				return Ok(tool_result(format!("stat {}: {err}", real_target.display()), true));
+			},
 		};
 
-		let Some(store) = self.pending.as_ref() else {
-			return Err(ToolError::ExecutionFailed("PendingStore is not mounted".to_string()));
-		};
-
-		let op = match kind {
-			staged_ops::OpKind::Create => {
-				staged_ops::PreparedOp::new_create(real_target.clone(), path.to_string(), content.as_bytes().to_vec(), mode)
-			}
-			_ => {
-				staged_ops::PreparedOp::new_update(
-					real_target.clone(),
-					path.to_string(),
-					base.unwrap_or_default(),
-					base_dev_ino,
-					content.as_bytes().to_vec(),
-					mode,
-				)
-			}
-		};
-		let op_verb = match kind {
-			staged_ops::OpKind::Create => "create",
-			staged_ops::OpKind::Update => "overwrite",
-			_ => "write",
-		};
-
-		let action = staged_ops::FileOpsAction::new(
-			"write",
-			format!("{op_verb} {path} ({} bytes)", content.len()),
-			vec![op],
-			self.snapshots.clone().unwrap_or_else(|| Arc::new(hashline::SnapshotStore::new())),
-		);
-
-		let action_id = store.register(Arc::new(action));
-
-		let message = format!(
-			"Staged file operation #{action_id}: {op_verb} {path} ({} bytes). Workspace NOT modified yet.\nWrite to xd://resolve to apply or xd://reject to discard.",
-			content.len()
-		);
-		let mut result = tool_result(message, false);
-		result.details = Some(serde_json::json!({
-			"staged": true,
-			"actionId": action_id,
-			"path": path,
-			"op": op_verb,
-			"bytes": content.len(),
-		}));
-		Ok(result)
+		match write_atomic_with_mode(
+			&real_target,
+			content.as_bytes(),
+			&ctx.cancellation_token,
+			mode,
+		)
+		.await
+		{
+			Ok(()) => {
+				let made_executable =
+					maybe_mark_executable_for_shebang(&real_target, content).await;
+				if let Some(store) = &self.snapshots {
+					store.invalidate(&hashline::canonical_key(&real_target));
+				}
+				let mut message =
+					format!("Successfully wrote {} bytes to {path}", content.len());
+				if made_executable {
+					message.push_str(
+						"\nMarked executable because content starts with a shebang.",
+					);
+				}
+				let mut result = tool_result(message, false);
+				result.details = Some(serde_json::json!({
+					"path": path,
+					"bytes": content.len(),
+					"madeExecutable": made_executable,
+				}));
+				Ok(result)
+			},
+			Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+				Ok(tool_result(format!("Write to {path} cancelled"), true))
+			},
+			Err(err) => Ok(tool_result(format!("Failed to write {path}: {err}"), true)),
+		}
 	}
 }
 
@@ -2890,7 +3191,7 @@ impl Tool for EditTool {
 
 	fn description(&self) -> &str {
 		edit_variants::contract(self.mode()).map_or(
-			"Stage hashline sections to existing files (anchored with 4-hex tags). The workspace is not modified until explicitly applied via `write xd://resolve`.",
+			"Apply hashline sections to existing files (anchored with 4-hex tags). Changes land immediately.",
 			|contract| contract.description,
 		)
 	}
@@ -3325,22 +3626,11 @@ impl Tool for GlobTool {
 		serde_json::json!({
 			"type": "object",
 			"properties": {
-				"path": {
-					"type": "string",
-					"description": "glob, file, or directory to search — a single path or a semicolon-delimited list (\"src/**/*.ts; test/**/*.ts\"). Omitted -> searches the workspace root (\".\")"
-				},
-				"hidden": {
-					"type": "boolean",
-					"description": "include hidden files"
-				},
-				"gitignore": {
-					"type": "boolean",
-					"description": "respect gitignore"
-				},
-				"limit": {
-					"type": "number",
-					"description": "max results"
-				}
+				"path": { "type": "string", "description": "glob, file, or directory to search" },
+				"hidden": { "type": "boolean", "description": "include hidden files" },
+				"gitignore": { "type": "boolean", "description": "respect gitignore" },
+				"limit": { "type": "number", "description": "max results" },
+				"timeout": { "type": "number", "description": "timeout in seconds; return partial results on expiry" }
 			}
 		})
 	}
@@ -3372,6 +3662,16 @@ impl Tool for GlobTool {
 			.and_then(Value::as_u64)
 			.unwrap_or(DEFAULT_GLOB_LIMIT as u64)
 			.clamp(1, MAX_GLOB_LIMIT as u64) as usize;
+
+		let timeout_secs = args
+			.get("timeout")
+			.and_then(Value::as_f64)
+			.filter(|v| v.is_finite() && *v > 0.0);
+		let deadline = timeout_secs.map(|secs| {
+			std::time::Instant::now() + std::time::Duration::from_secs_f64(secs.min(3600.0))
+		});
+		let mut timed_out = false;
+		let mut last_progress = std::time::Instant::now();
 
 		let legacy_pattern = args
 			.get("pattern")
@@ -3532,6 +3832,8 @@ impl Tool for GlobTool {
 			let heartbeat = || {
 				if ctx.cancellation_token.is_cancelled() {
 					Err("Glob scan cancelled".to_string())
+				} else if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+					Err("Glob scan timed out".to_string())
 				} else {
 					Ok(())
 				}
@@ -3544,6 +3846,12 @@ impl Tool for GlobTool {
 			) {
 				Ok(outcome) => outcome,
 				Err(err) => {
+					if deadline.is_some_and(|d| std::time::Instant::now() >= d)
+						|| err.to_string().contains("timed out")
+					{
+						timed_out = true;
+						break;
+					}
 					if ctx.cancellation_token.is_cancelled()
 						|| matches!(&err, pi_walker::WalkError::Interrupted(_))
 					{
@@ -3559,6 +3867,19 @@ impl Tool for GlobTool {
 				let rel_path = format_path_relative_to_cwd(&abs_path, &ctx.cwd, is_dir);
 				let mtime = entry.mtime;
 				all_collected.push((rel_path, mtime));
+			}
+			if last_progress.elapsed() >= std::time::Duration::from_millis(200) {
+				last_progress = std::time::Instant::now();
+				ctx.report_progress(
+					"",
+					"glob",
+					args,
+					serde_json::json!({ "collected": all_collected.len() }),
+				)
+				.await;
+			}
+			if timed_out {
+				break;
 			}
 		}
 
@@ -3598,11 +3919,18 @@ impl Tool for GlobTool {
 		}
 
 		let base_output = final_paths.join("\n");
-		let output = if let Some(note) = missing_note {
+		let mut output = if let Some(note) = missing_note {
 			format!("{base_output}\n\n{note}")
 		} else {
 			base_output
 		};
+		if timed_out {
+			if output.is_empty() {
+				output = "Glob timed out; no matches collected yet".to_string();
+			} else {
+				output.push_str("\n\n[glob timeout: returning partial results]");
+			}
+		}
 		Ok(tool_result(output, false))
 	}
 }
@@ -3624,26 +3952,16 @@ impl Tool for GrepTool {
 		serde_json::json!({
 			"type": "object",
 			"properties": {
-				"pattern": {
-					"type": "string",
-					"description": "Regex pattern to search for"
-				},
-				"path": {
-					"type": "string",
-					"description": "glob, file, or directory to search — a single path or a semicolon-delimited list (\"src/**/*.ts; test/**/*.ts\"). Omitted -> searches the workspace root (\".\")"
-				},
-				"case": {
-					"type": "boolean",
-					"description": "case-sensitive search"
-				},
-				"gitignore": {
-					"type": "boolean",
-					"description": "respect gitignore"
-				},
-				"skip": {
-					"type": "number",
-					"description": "files to skip before collecting results — use to paginate when the prior call hit the file limit"
-				}
+				"pattern": { "type": "string", "description": "Regex pattern to search for" },
+				"path": { "type": "string", "description": "glob, file, or directory to search" },
+				"case": { "type": "boolean", "description": "case-sensitive search" },
+				"gitignore": { "type": "boolean", "description": "respect gitignore" },
+				"skip": { "type": "number", "description": "matched files to skip before collecting results" },
+				"context": { "type": "number", "description": "lines of context before/after each match (-C)" },
+				"multiline": { "type": "boolean", "description": "allow patterns to match across lines" },
+				"hashline": { "type": "boolean", "description": "prefix each match with a content hashline tag" },
+				"limit": { "type": "number", "description": "max matches to return" },
+				"timeout": { "type": "number", "description": "timeout in seconds; return partial results on expiry" }
 			},
 			"required": ["pattern"]
 		})
@@ -3664,15 +3982,32 @@ impl Tool for GrepTool {
 
 		let case_sensitive = args.get("case").and_then(Value::as_bool).unwrap_or(true);
 		let ignore_case = !case_sensitive;
+		let multiline = args.get("multiline").and_then(Value::as_bool).unwrap_or(false);
+		let hashline = args.get("hashline").and_then(Value::as_bool).unwrap_or(false);
+		let context_lines = args.get("context").and_then(Value::as_u64).unwrap_or(0).min(20) as usize;
+		let match_limit = args
+			.get("limit")
+			.and_then(Value::as_u64)
+			.map(|n| n.clamp(1, MAX_GREP_MATCHES as u64) as usize)
+			.unwrap_or(MAX_GREP_MATCHES);
+		let timeout_secs = args.get("timeout").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0);
+		let deadline = timeout_secs.map(|secs| {
+			std::time::Instant::now() + std::time::Duration::from_secs_f64(secs.min(3600.0))
+		});
 
-		let regex = match RegexBuilder::new(pattern).case_insensitive(ignore_case).build() {
+		let regex = match RegexBuilder::new(pattern)
+			.case_insensitive(ignore_case)
+			.multi_line(true)
+			.dot_matches_new_line(multiline)
+			.build()
+		{
 			Ok(regex) => regex,
 			Err(err) => {
 				return Ok(tool_result(format!("Invalid regex pattern '{pattern}': {err}"), true));
 			},
 		};
 
-		let skip = if let Some(skip_val) = args.get("skip") {
+let skip = if let Some(skip_val) = args.get("skip") {
 			if skip_val.is_null() {
 				0
 			} else if let Some(n) = skip_val.as_i64() {
@@ -3834,7 +4169,6 @@ impl Tool for GrepTool {
 					heartbeat,
 					|meta| {
 						if meta.file_type == pi_walker::FileType::File
-							&& meta.size.unwrap_or(0.0) <= MAX_GREP_FILE_BYTES as f64
 						{
 							let abs = meta.absolute_path.into_owned();
 							let norm = normalize_path(&abs);
@@ -3877,13 +4211,19 @@ impl Tool for GrepTool {
 		let mut sink = BoundedText::new(MAX_GREP_OUTPUT_BYTES);
 		let mut matches = 0usize;
 		let mut skipped = 0usize;
+		let mut oversized_prefix = 0usize;
 		let mut total_matching_files = 0usize;
+		let mut timed_out = false;
 
 		for path in candidates {
 			if ctx.cancellation_token.is_cancelled() {
 				return Ok(tool_result("Grep search cancelled", true));
 			}
-			if matches >= MAX_GREP_MATCHES {
+			if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+				timed_out = true;
+				break;
+			}
+			if matches >= match_limit {
 				break;
 			}
 			let Ok((bytes, size)) = read_capped(&path, MAX_GREP_FILE_BYTES).await else {
@@ -3891,35 +4231,54 @@ impl Tool for GrepTool {
 				continue;
 			};
 			if size > MAX_GREP_FILE_BYTES as u64 {
-				skipped += 1;
-				continue;
+				oversized_prefix += 1;
 			}
-			let text = String::from_utf8_lossy(&bytes);
+			let file_text = String::from_utf8_lossy(&bytes);
 			let normalized = normalize_path(&path);
 			let display = format_path_relative_to_cwd(&normalized, &ctx.cwd, false);
-
+			let tag = if hashline {
+				Some(hashline::hash::compute_file_hash(&file_text))
+			} else {
+				None
+			};
 			let is_skipping_file = can_paginate && total_matching_files < skip;
 			let mut file_matched = false;
 			let mut file_matches = Vec::new();
+			let lines: Vec<&str> = file_text.lines().collect();
 
-			for (number, line) in text.lines().enumerate() {
-				if ctx.cancellation_token.is_cancelled() {
-					return Ok(tool_result("Grep search cancelled", true));
+			if multiline {
+				for mat in regex.find_iter(&file_text) {
+					file_matched = true;
+					if is_skipping_file { break; }
+					let line_no = file_text[..mat.start()].bytes().filter(|b| *b == b'\n').count() + 1;
+					let mut snippet = mat.as_str().replace('\n', "\\n");
+					if snippet.chars().count() > MAX_GREP_LINE_CHARS {
+						snippet = snippet[..floor_char_boundary(&snippet, MAX_GREP_LINE_CHARS)].to_string();
+					}
+					let prefix = tag.as_ref().map(|t| format!("[{display}#{t}] ")).unwrap_or_default();
+					file_matches.push(format!("{prefix}{display}:{line_no}: {snippet}\n"));
+					if matches + file_matches.len() >= match_limit { break; }
 				}
-				if !regex.is_match(line) {
-					continue;
-				}
-				file_matched = true;
-				if is_skipping_file {
-					break;
-				}
-				let mut line_str = line.trim();
-				if line_str.chars().count() > MAX_GREP_LINE_CHARS {
-					line_str = &line_str[..floor_char_boundary(line_str, MAX_GREP_LINE_CHARS)];
-				}
-				file_matches.push(format!("{display}:{}: {line_str}\n", number + 1));
-				if matches + file_matches.len() >= MAX_GREP_MATCHES {
-					break;
+			} else {
+				for (number, line) in lines.iter().enumerate() {
+					if ctx.cancellation_token.is_cancelled() {
+						return Ok(tool_result("Grep search cancelled", true));
+					}
+					if !regex.is_match(line) { continue; }
+					file_matched = true;
+					if is_skipping_file { break; }
+					let start = number.saturating_sub(context_lines);
+					let end = (number + context_lines + 1).min(lines.len());
+					for ctx_idx in start..end {
+						let mut line_str = lines[ctx_idx].trim();
+						if line_str.chars().count() > MAX_GREP_LINE_CHARS {
+							line_str = &line_str[..floor_char_boundary(line_str, MAX_GREP_LINE_CHARS)];
+						}
+						let marker = if ctx_idx == number { ':' } else { '-' };
+						let prefix = tag.as_ref().map(|t| format!("[{display}#{t}] ")).unwrap_or_default();
+						file_matches.push(format!("{prefix}{display}:{}{marker} {line_str}\n", ctx_idx + 1));
+					}
+					if matches + file_matches.len() >= match_limit { break; }
 				}
 			}
 
@@ -3927,15 +4286,11 @@ impl Tool for GrepTool {
 				total_matching_files += 1;
 				if !is_skipping_file {
 					for m in file_matches {
-						if matches >= MAX_GREP_MATCHES {
-							break;
-						}
+						if matches >= match_limit { break; }
 						sink.push(&m);
 						matches += 1;
 					}
-					if matches >= MAX_GREP_MATCHES {
-						break;
-					}
+					if matches >= match_limit { break; }
 				}
 			}
 		}
@@ -3968,10 +4323,18 @@ impl Tool for GrepTool {
 		}
 
 		if skipped > 0 {
-			sink.push(&format!("[{skipped} file(s) skipped: unreadable or above the size limit]\n"));
+			sink.push(&format!("[{skipped} file(s) skipped: unreadable]\n"));
+		}
+		if oversized_prefix > 0 {
+			sink.push(&format!(
+				"[searched first 4 MiB of oversized file; {oversized_prefix} file(s)]\n"
+			));
 		}
 		if limit_reached {
 			sink.push(&format!("[Search limit reached: {MAX_GREP_FILES} files scanned; scan truncated]\n"));
+		}
+		if timed_out {
+			sink.push("[grep timeout: returning partial results]\n");
 		}
 		if let Some(note) = missing_note {
 			sink.push(&format!("\n{note}"));

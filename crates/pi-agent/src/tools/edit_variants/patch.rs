@@ -66,7 +66,7 @@ Input is `{ path, edits }`; `path` applies to every entry. Each entry is one of:
 Copy anchors/context verbatim; a non-unique match is refused. A rename \
 destination MUST NOT exist. Only explicit `delete` entries and `rename` move \
 files.\n\
-Edits are staged and applied via `write xd://resolve`.";
+Edits apply immediately to disk.";
 
 pub const APPLY_PATCH_DESCRIPTION: &str = "Edit files: `apply_patch` shell command.\n\n\
 `*** Begin Patch` / `*** End Patch` envelope with file sections:\n\
@@ -75,7 +75,8 @@ pub const APPLY_PATCH_DESCRIPTION: &str = "Edit files: `apply_patch` shell comma
 `*** Move to: <new path>` then `@@` hunks. Hunk lines start with space, `-`, \
 or `+`. Add refuses an existing file; Move refuses an existing destination. \
 Paths are workspace-relative.\n\
-Edits are staged and applied via `write xd://resolve`.";
+Edits apply immediately to disk.";
+
 
 pub fn schema() -> Value {
 	serde_json::json!({
@@ -216,7 +217,7 @@ pub async fn execute_patch(
 		});
 	}
 	let changes = apply_inputs(&inputs, &ctx.cwd, &ctx.cancellation_token, pending, snapshots).await?;
-	Ok(render_changes(changes, "Staged patch operations. Workspace NOT modified yet.\nWrite to xd://resolve to apply or xd://reject to discard.\nFiles to update:"))
+	Ok(render_changes(changes, "Success. Updated the following files:"))
 }
 
 /// Apply a list of file operations in order; not atomic across entries.
@@ -224,14 +225,10 @@ pub async fn apply_inputs(
 	inputs: &[PatchInput],
 	cwd: &Path,
 	token: &tokio_util::sync::CancellationToken,
-	pending: Option<&crate::tools::pending::PendingStore>,
-	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+	_pending: Option<&crate::tools::pending::PendingStore>,
+	_snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
 ) -> Result<Vec<FileChange>, ToolError> {
-	let Some(pending_store) = pending else {
-		return Err(ToolError::ExecutionFailed("PendingStore is not mounted".to_string()));
-	};
 	let mut changes = Vec::with_capacity(inputs.len());
-	let mut ops = Vec::with_capacity(inputs.len());
 	let mut seen_paths = std::collections::HashSet::new();
 
 	for input in inputs {
@@ -250,23 +247,79 @@ pub async fn apply_inputs(
 				)));
 			}
 		}
+		crate::tools::auto_generated_guard::assert_editable_file(
+			&op.path,
+			Some(&op.display),
+			crate::tools::auto_generated_guard::GuardSettings::default(),
+		)?;
+		if let Some(dest) = &op.rename_to {
+			crate::tools::auto_generated_guard::assert_editable_file(
+				dest,
+				op.rename_to_display.as_deref(),
+				crate::tools::auto_generated_guard::GuardSettings::default(),
+			)?;
+		}
+		apply_prepared_op(&op, token).await?;
 		changes.push(change);
-		ops.push(op);
 	}
 
-	if ops.is_empty() {
+	if changes.is_empty() {
 		return Err(ToolError::ExecutionFailed("No files were modified.".to_string()));
 	}
 
-	let action = crate::tools::staged_ops::FileOpsAction::new(
-		"edit",
-		format!("patch {} file{}", ops.len(), if ops.len() == 1 { "" } else { "s" }),
-		ops,
-		snapshots,
-	);
-	let _ = pending_store.register(std::sync::Arc::new(action));
-
 	Ok(changes)
+}
+
+async fn apply_prepared_op(
+	op: &crate::tools::staged_ops::PreparedOp,
+	token: &tokio_util::sync::CancellationToken,
+) -> Result<(), ToolError> {
+	use crate::tools::staged_ops::OpKind;
+	match op.kind {
+		OpKind::Create | OpKind::Update => {
+			crate::tools::write_atomic_with_mode(&op.path, &op.content, token, op.mode)
+				.await
+				.map_err(|err| map_write_err(&op.display, err, token))?;
+		},
+		OpKind::Delete => {
+			tokio::fs::remove_file(&op.path).await.map_err(|err| {
+				ToolError::ExecutionFailed(format!("Failed to delete {}: {err}", op.display))
+			})?;
+		},
+		OpKind::Move => {
+			let dest = op.rename_to.as_ref().ok_or_else(|| {
+				ToolError::ExecutionFailed(format!(
+					"Internal error: move destination missing for {}",
+					op.display
+				))
+			})?;
+			let dest_display = op.rename_to_display.as_deref().unwrap_or("destination");
+			crate::tools::write_atomic_with_mode(dest, &op.content, token, op.mode)
+				.await
+				.map_err(|err| map_write_err(dest_display, err, token))?;
+			if tokio::fs::symlink_metadata(&op.path).await.is_ok() {
+				tokio::fs::remove_file(&op.path).await.map_err(|err| {
+					ToolError::ExecutionFailed(format!(
+						"Moved content to {dest_display} but failed to remove {}: {err}. Destination was written; source is still present (partial move).",
+						op.display
+					))
+				})?;
+			}
+		},
+	}
+	Ok(())
+}
+
+fn map_write_err(
+	display: &str,
+	err: std::io::Error,
+	token: &tokio_util::sync::CancellationToken,
+) -> ToolError {
+	if err.kind() == std::io::ErrorKind::Interrupted || token.is_cancelled() {
+		ToolError::Aborted("edit cancelled".to_string())
+	} else {
+		ToolError::ExecutionFailed(format!("Failed to write {display}: {err}"))
+	}
 }
 
 pub async fn prepare_one(

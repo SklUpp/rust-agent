@@ -1,15 +1,16 @@
-//! `inspect_image`: attach a local image file as vision-model image content.
+//! `inspect_image`: load a local image and ask a vision model about it.
 //!
 //! TS upstream (`packages/coding-agent/src/tools/inspect-image.ts`) loads the
 //! file through `loadImageInput`, then sends it plus `question` to a *separate*
-//! vision model (`completeSimple`) and returns only that model's text. Rust
-//! `pi-agent` has no model registry, settings or API-key store, and
-//! [`AgentContext`] carries no provider, so the completion half has no seam in
-//! this crate. This tool performs the upstream half — attachment reference
-//! detection, path resolution, the 20 MiB gate, content validation and the
-//! unsupported-format rejection — and returns the image as a `details.images`
-//! content block. `loop_module::tool_image_parts_of` attaches that block to the
-//! tool result message, so a vision-capable model receives the attached bytes.
+//! vision model (`completeSimple`) and returns only that model's text. This
+//! crate has no model registry, so the completion half is injected via
+//! [`VisionModelCaller`]. Hosts wire it with
+//! [`InspectImageTool::with_vision_caller`]; without a caller the tool rejects
+//! with a clear configuration error (no attachment-only success path).
+//!
+//! Shared decode/resize lives in [`prepare_image`] (20 MiB gate, 2048 px
+//! Triangle downscale, BMP/ICO → PNG) and is reused by `read` for raster
+//! image attachments via `details.images`.
 //!
 //! Build boundaries, reported instead of faked:
 //! - `:img` on `.svg`/`.svgz` needs `resvg` rasterization; `resvg` lives only in
@@ -18,7 +19,6 @@
 //! - `Image #N` / `attachment://N` index per-turn attachments, which
 //!   [`AgentContext`] does not carry, so they fail with the TS message for an
 //!   empty attachment list.
-//! - `details.model` / `details.usage` are `null`: no completion is issued.
 //!
 //! Decoding uses `image` with bounded `Limits`. A dimension over 2048 px
 //! triggers a Triangle-filter resize; an encoding over 4 MiB triggers
@@ -29,7 +29,7 @@
 
 use std::io::Cursor;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use async_trait::async_trait;
 use image::imageops::FilterType;
@@ -37,11 +37,11 @@ use image::{ColorType, DynamicImage, ImageFormat};
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::state::{AgentContext, ContentPart, ToolResult};
+use crate::state::{AgentContext, ToolResult};
 use crate::tool::{Tool, ToolError};
 
 /// TS `MAX_IMAGE_INPUT_BYTES` (`utils/image-loading.ts`).
-const MAX_IMAGE_INPUT_BYTES: usize = 20 * 1024 * 1024;
+pub(super) const MAX_IMAGE_INPUT_BYTES: usize = 20 * 1024 * 1024;
 /// Largest attached side after downscaling.
 const MAX_DIMENSION: u32 = 2048;
 /// Encoded attachments above this are candidates for re-encoding.
@@ -60,22 +60,51 @@ static IMAGE_ATTACHMENT_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Decoded attachment bytes plus the facts derived from them.
-struct PreparedImage {
-	bytes: Vec<u8>,
-	mime: &'static str,
-	width: u32,
-	height: u32,
-	channels: u8,
-	has_alpha: bool,
+pub(super) struct PreparedImage {
+	pub(super) bytes: Vec<u8>,
+	pub(super) mime: &'static str,
+	pub(super) width: u32,
+	pub(super) height: u32,
+	pub(super) channels: u8,
+	pub(super) has_alpha: bool,
+}
+
+/// Base64 image payload handed to a [`VisionModelCaller`].
+#[derive(Clone, Debug)]
+pub struct VisionImage {
+	pub data_base64: String,
+	pub mime_type: String,
+}
+
+/// Text (+ optional model/usage metadata) returned by a vision completion.
+#[derive(Clone, Debug)]
+pub struct VisionResponse {
+	pub text: String,
+	pub model: Option<String>,
+	pub usage: Option<Value>,
+}
+
+/// Host-supplied vision completion seam (`completeSimple` in TS).
+#[async_trait]
+pub trait VisionModelCaller: Send + Sync {
+	async fn inspect(&self, prompt: &str, images: &[VisionImage]) -> Result<VisionResponse, ToolError>;
 }
 
 /// Local `inspect_image` tool.
-pub struct InspectImageTool;
+pub struct InspectImageTool {
+	vision: Option<Arc<dyn VisionModelCaller>>,
+}
 
 impl InspectImageTool {
 	#[must_use]
 	pub fn new() -> Self {
-		Self
+		Self { vision: None }
+	}
+
+	/// Wire a vision completion backend. Required for successful execute.
+	#[must_use]
+	pub fn with_vision_caller(caller: Arc<dyn VisionModelCaller>) -> Self {
+		Self { vision: Some(caller) }
 	}
 }
 
@@ -92,7 +121,7 @@ impl Tool for InspectImageTool {
 	}
 
 	fn description(&self) -> &str {
-		"Attach a local PNG/JPEG/GIF/WEBP/BMP/ICO image file as image content for analysis; downscales oversized images and rejects unsupported formats and files over 20 MiB."
+		"Ask a vision model about a local PNG/JPEG/GIF/WEBP/BMP/ICO image; downscales oversized images and rejects unsupported formats and files over 20 MiB."
 	}
 
 	fn schema(&self) -> Value {
@@ -118,7 +147,7 @@ impl Tool for InspectImageTool {
 			.get("path")
 			.and_then(Value::as_str)
 			.ok_or_else(|| ToolError::InvalidArguments("Missing required parameter 'path'".to_string()))?;
-		obj.get("question").and_then(Value::as_str).ok_or_else(|| {
+		let question = obj.get("question").and_then(Value::as_str).ok_or_else(|| {
 			ToolError::InvalidArguments("Missing required parameter 'question'".to_string())
 		})?;
 		for key in obj.keys() {
@@ -155,54 +184,34 @@ impl Tool for InspectImageTool {
 		}
 
 		let target = super::read::resolve_path(ctx, &expand_tilde(raw_path, ctx));
-		let stat = tokio::fs::metadata(&target)
-			.await
-			.map_err(|err| read_failure(&target, &err))?;
-		if !stat.is_file() {
-			return Err(ToolError::Rejected(format!(
-				"Failed to read {}: not a regular file",
-				target.display()
-			)));
-		}
-		if stat.len() > MAX_IMAGE_INPUT_BYTES as u64 {
-			return Err(too_large(stat.len()));
-		}
+		let prepared = load_prepared_image(&target).await?;
 
-		let (bytes, size) = super::read_capped(&target, MAX_IMAGE_INPUT_BYTES)
-			.await
-			.map_err(|err| read_failure(&target, &err))?;
-		if size > MAX_IMAGE_INPUT_BYTES as u64 {
-			return Err(too_large(size));
+		let vision = self.vision.as_ref().ok_or_else(|| {
+			ToolError::Rejected(
+				"inspect_image vision caller is not configured. Wire InspectImageTool::with_vision_caller before use."
+					.to_string(),
+			)
+		})?;
+
+		let mime = prepared.mime.to_string();
+		let vision_image = VisionImage {
+			data_base64: crate::eval::util::base64_encode(&prepared.bytes),
+			mime_type: mime.clone(),
+		};
+		let response = vision.inspect(question, &[vision_image]).await?;
+		let text = response.text.trim();
+		if text.is_empty() {
+			return Err(ToolError::Rejected(
+				"inspect_image model returned no text output.".to_string(),
+			));
 		}
-
-		let format = image::guess_format(&bytes)
-			.ok()
-			.filter(|format| supported_format(*format))
-			.ok_or_else(|| ToolError::Rejected(UNSUPPORTED_FORMAT.to_string()))?;
-		let path_display = target.display().to_string();
-		let prepared = tokio::task::spawn_blocking(move || prepare_image(bytes, format))
-			.await
-			.map_err(|err| ToolError::ExecutionFailed(format!("image decode task failed: {err}")))?
-			.map_err(|err| {
-				ToolError::Rejected(format!("Failed to decode image {path_display}: {err}"))
-			})?;
-
-		let mime = prepared.mime;
-		let image = ContentPart::image(
-			crate::eval::util::base64_encode(&prepared.bytes),
-			prepared.mime,
-		)
-		.map_err(|err| ToolError::ExecutionFailed(format!("image payload rejected: {err}")))?;
-		let images = serde_json::to_value(vec![image])
-			.map_err(|err| ToolError::ExecutionFailed(err.to_string()))?;
 
 		let details = json!({
-			"model": null,
+			"model": response.model,
 			"imagePath": target.display().to_string(),
 			"mimeType": mime,
-			"usage": null,
+			"usage": response.usage,
 			"bytes": prepared.bytes.len(),
-			"images": images,
 			"width": prepared.width,
 			"height": prepared.height,
 			"channels": prepared.channels,
@@ -211,7 +220,7 @@ impl Tool for InspectImageTool {
 
 		Ok(ToolResult {
 			tool_call_id: String::new(),
-			content: format!("Read image file [{mime}]"),
+			content: text.to_string(),
 			is_error: false,
 			terminate: false,
 			details: Some(details),
@@ -272,12 +281,46 @@ fn supported_format(format: ImageFormat) -> bool {
 	)
 }
 
+/// Load + decode a raster image under the shared 20 MiB / resize gates.
+/// Used by `inspect_image` and by `read` for IMAGE_EXTENSIONS / `:img` raster paths.
+pub(super) async fn load_prepared_image(target: &Path) -> Result<PreparedImage, ToolError> {
+	let stat = tokio::fs::metadata(target)
+		.await
+		.map_err(|err| read_failure(target, &err))?;
+	if !stat.is_file() {
+		return Err(ToolError::Rejected(format!(
+			"Failed to read {}: not a regular file",
+			target.display()
+		)));
+	}
+	if stat.len() > MAX_IMAGE_INPUT_BYTES as u64 {
+		return Err(too_large(stat.len()));
+	}
+
+	let (bytes, size) = super::read_capped(target, MAX_IMAGE_INPUT_BYTES)
+		.await
+		.map_err(|err| read_failure(target, &err))?;
+	if size > MAX_IMAGE_INPUT_BYTES as u64 {
+		return Err(too_large(size));
+	}
+
+	let format = image::guess_format(&bytes)
+		.ok()
+		.filter(|format| supported_format(*format))
+		.ok_or_else(|| ToolError::Rejected(UNSUPPORTED_FORMAT.to_string()))?;
+	let path_display = target.display().to_string();
+	tokio::task::spawn_blocking(move || prepare_image(bytes, format))
+		.await
+		.map_err(|err| ToolError::ExecutionFailed(format!("image decode task failed: {err}")))?
+		.map_err(|err| ToolError::Rejected(format!("Failed to decode image {path_display}: {err}")))
+}
+
 /// Decode with bounded resources. A side over `MAX_DIMENSION` triggers a
 /// Triangle-filter resize; an encoding over `MAX_ENCODED_BYTES` triggers
 /// re-encoding. For PNG/JPEG/GIF/WEBP the original bytes stay when re-encoding
 /// fails or is not smaller. BMP/ICO always become PNG because the provider
 /// rejects their MIME types, and an encode failure is an error.
-fn prepare_image(bytes: Vec<u8>, format: ImageFormat) -> Result<PreparedImage, String> {
+pub(super) fn prepare_image(bytes: Vec<u8>, format: ImageFormat) -> Result<PreparedImage, String> {
 	let mut limits = image::Limits::default();
 	limits.max_alloc = Some(MAX_DECODE_ALLOC);
 	limits.max_image_width = Some(MAX_DECODE_DIMENSION);
@@ -338,6 +381,7 @@ fn encode_to_vec(img: &DynamicImage, format: ImageFormat) -> image::ImageResult<
 #[cfg(test)]
 mod tests {
 	use std::path::PathBuf;
+	use std::sync::Arc;
 	use std::time::{SystemTime, UNIX_EPOCH};
 
 	use super::*;
@@ -356,6 +400,26 @@ mod tests {
 		let mut out = std::io::Cursor::new(Vec::new());
 		img.write_to(&mut out, format).expect("encode fixture");
 		out.into_inner()
+	}
+
+	struct StubVision {
+		text: String,
+	}
+
+	#[async_trait]
+	impl VisionModelCaller for StubVision {
+		async fn inspect(
+			&self,
+			_prompt: &str,
+			images: &[VisionImage],
+		) -> Result<VisionResponse, ToolError> {
+			assert!(!images.is_empty());
+			Ok(VisionResponse {
+				text: self.text.clone(),
+				model: Some("stub/vision".to_string()),
+				usage: None,
+			})
+		}
 	}
 
 	#[test]
@@ -379,39 +443,83 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn returns_image_content_block_with_ts_metadata() {
+	async fn returns_vision_text_when_caller_wired() {
 		let dir = temp_dir("ok");
 		let path = dir.join("pixel.png");
 		let png = encode_fixture(&DynamicImage::new_rgba8(1, 1), ImageFormat::Png);
 		std::fs::write(&path, &png).expect("write png");
 		let ctx = AgentContext::new(dir.clone());
 
-		let result = InspectImageTool::new()
+		let tool = InspectImageTool::with_vision_caller(Arc::new(StubVision {
+			text: "a single translucent pixel".to_string(),
+		}));
+		let result = tool
 			.execute(
 				&json!({ "path": path.display().to_string(), "question": "What is visible?" }),
 				&ctx,
 			)
 			.await
 			.expect("inspect_image");
-		assert_eq!(result.content, "Read image file [image/png]");
+		assert_eq!(result.content, "a single translucent pixel");
 		assert!(!result.is_error);
 
 		let details = result.details.clone().expect("details");
 		let expected_path = path.display().to_string();
 		assert_eq!(details["imagePath"].as_str(), Some(expected_path.as_str()));
 		assert_eq!(details["mimeType"].as_str(), Some("image/png"));
+		assert_eq!(details["model"].as_str(), Some("stub/vision"));
 		assert_eq!(details["width"].as_u64(), Some(1));
 		assert_eq!(details["height"].as_u64(), Some(1));
 		assert_eq!(details["channels"].as_u64(), Some(4));
 		assert_eq!(details["hasAlpha"].as_bool(), Some(true));
 		assert_eq!(details["bytes"].as_u64(), Some(png.len() as u64));
-		let expected_data = crate::eval::util::base64_encode(&png);
-		assert_eq!(details["images"][0]["data"].as_str(), Some(expected_data.as_str()));
-		assert_eq!(details["images"][0]["mimeType"].as_str(), Some("image/png"));
+		std::fs::remove_dir_all(&dir).expect("cleanup");
+	}
 
-		let parts = crate::loop_module::tool_image_parts_of(&result).expect("consumer accepts block");
-		assert_eq!(parts.len(), 1);
-		assert!(parts[0].is_image());
+	#[tokio::test]
+	async fn rejects_when_vision_caller_missing() {
+		let dir = temp_dir("no-caller");
+		let path = dir.join("pixel.png");
+		let png = encode_fixture(&DynamicImage::new_rgba8(1, 1), ImageFormat::Png);
+		std::fs::write(&path, &png).expect("write png");
+		let ctx = AgentContext::new(dir.clone());
+
+		let err = InspectImageTool::new()
+			.execute(
+				&json!({ "path": path.display().to_string(), "question": "What is visible?" }),
+				&ctx,
+			)
+			.await;
+		assert!(matches!(
+			err,
+			Err(ToolError::Rejected(message))
+				if message.contains("vision caller is not configured")
+		));
+		std::fs::remove_dir_all(&dir).expect("cleanup");
+	}
+
+	#[tokio::test]
+	async fn rejects_empty_vision_text() {
+		let dir = temp_dir("empty");
+		let path = dir.join("pixel.png");
+		let png = encode_fixture(&DynamicImage::new_rgba8(1, 1), ImageFormat::Png);
+		std::fs::write(&path, &png).expect("write png");
+		let ctx = AgentContext::new(dir.clone());
+
+		let tool = InspectImageTool::with_vision_caller(Arc::new(StubVision {
+			text: "   ".to_string(),
+		}));
+		let err = tool
+			.execute(
+				&json!({ "path": path.display().to_string(), "question": "What is visible?" }),
+				&ctx,
+			)
+			.await;
+		assert!(matches!(
+			err,
+			Err(ToolError::Rejected(message))
+				if message.contains("returned no text output")
+		));
 		std::fs::remove_dir_all(&dir).expect("cleanup");
 	}
 
@@ -419,7 +527,9 @@ mod tests {
 	async fn rejects_bad_args_attachments_and_non_images() {
 		let dir = temp_dir("reject");
 		let ctx = AgentContext::new(dir.clone());
-		let tool = InspectImageTool::new();
+		let tool = InspectImageTool::with_vision_caller(Arc::new(StubVision {
+			text: "unused".to_string(),
+		}));
 
 		let extra = tool
 			.execute(&json!({ "path": "a.png", "question": "q", "extra": 1 }), &ctx)
