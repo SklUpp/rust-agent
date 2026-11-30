@@ -3905,33 +3905,30 @@ struct SessionArtifactSink {
 	id_lock:   Arc<tokio::sync::Mutex<()>>,
 }
 
-impl SessionArtifactSink {
-	/// Highest artifact id currently held across data files and claims, plus one.
-	async fn next_artifact_id(&self) -> Option<u64> {
-		let mut max = 0u64;
-		let mut entries = tokio::fs::read_dir(&self.directory).await.ok()?;
-		while let Some(entry) = entries.next_entry().await.ok()? {
-			let name = entry.file_name();
-			let name = name.to_string_lossy();
-			let id = parse_artifact_id(&name).or_else(|| parse_claim_id(&name));
-			if let Some(id) = id {
-				max = max.max(id + 1);
-			}
+/// Highest artifact id currently held across data files and claims, plus one.
+fn next_artifact_id(directory: &std::path::Path) -> Option<u64> {
+	let mut max = 0u64;
+	for entry in std::fs::read_dir(directory).ok()? {
+		let entry = entry.ok()?;
+		let name = entry.file_name();
+		let name = name.to_string_lossy();
+		let id = parse_artifact_id(&name).or_else(|| parse_claim_id(&name));
+		if let Some(id) = id {
+			max = max.max(id + 1);
 		}
-		Some(max)
 	}
+	Some(max)
+}
 
-	/// Whether any data producer already owns `{id}.*` (claims are separate).
-	async fn id_in_use(&self, id: u64) -> Option<bool> {
-		let prefix = format!("{id}.");
-		let mut entries = tokio::fs::read_dir(&self.directory).await.ok()?;
-		while let Some(entry) = entries.next_entry().await.ok()? {
-			if entry.file_name().to_string_lossy().starts_with(&prefix) {
-				return Some(true);
-			}
-		}
-		Some(false)
-	}
+/// Whether any data producer already owns `{id}.*` (claims are separate).
+fn id_in_use(directory: &std::path::Path, id: u64) -> bool {
+	let prefix = format!("{id}.");
+	let Ok(entries) = std::fs::read_dir(directory) else {
+		return false;
+	};
+	entries.flatten().any(|entry| {
+		entry.file_name().to_string_lossy().starts_with(&prefix)
+	})
 }
 
 /// Numeric id of a published artifact name `<digits>.<suffix>`.
@@ -3970,81 +3967,85 @@ impl Drop for FileCleanupGuard {
 	}
 }
 
+/// Synchronous critical section: claim -> stage -> publish, with guards on the
+/// blocking stack so no early return can leak `.{id}.claim` or `.{id}.staging`.
+fn save_bash_output_blocking(directory: &std::path::Path, full: &str) -> Option<String> {
+	use std::io::Write;
+	std::fs::create_dir_all(directory).ok()?;
+	let mut id = next_artifact_id(directory)?;
+	loop {
+		if id_in_use(directory, id) {
+			id += 1;
+			continue;
+		}
+		let claim_path = directory.join(format!(".{id}.claim"));
+		let claim = match std::fs::OpenOptions::new()
+			.write(true)
+			.create_new(true)
+			.open(&claim_path)
+		{
+			Ok(claim) => claim,
+			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+				id += 1;
+				continue;
+			},
+			Err(_) => return None,
+		};
+		drop(claim);
+		// Arm only after `create_new` succeeded, so a competing claim is never
+		// deleted by the loser.
+		let claim_guard = FileCleanupGuard::new(claim_path);
+		if id_in_use(directory, id) {
+			id += 1;
+			continue;
+		}
+		let staging_path = directory.join(format!(".{id}.bash.staging"));
+		let mut file = match std::fs::OpenOptions::new()
+			.write(true)
+			.create_new(true)
+			.open(&staging_path)
+		{
+			Ok(file) => file,
+			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+				id += 1;
+				continue;
+			},
+			Err(_) => return None,
+		};
+		let mut staging_guard = FileCleanupGuard::new(staging_path.clone());
+		if file.write_all(full.as_bytes()).is_err() || file.flush().is_err() {
+			return None;
+		}
+		drop(file);
+		let path = directory.join(format!("{id}.bash.log"));
+		// Publish only a complete file; `hard_link` refuses to clobber a racer.
+		match std::fs::hard_link(&staging_path, &path) {
+			Ok(()) => {},
+			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+				id += 1;
+				continue;
+			},
+			Err(_) => return None,
+		}
+		if std::fs::remove_file(&staging_path).is_ok() {
+			staging_guard.disarm();
+		}
+		drop(claim_guard);
+		return Some(id.to_string());
+	}
+}
+
 #[async_trait]
 impl BashArtifactSink for SessionArtifactSink {
 	async fn save_bash_output(&self, full: &str) -> Option<String> {
-		tokio::fs::create_dir_all(&self.directory).await.ok()?;
+		// The blocking closure cannot be dropped mid-flight by future
+		// cancellation, so its synchronous guards always clean up.
 		let _guard = self.id_lock.lock().await;
-		let mut id = self.next_artifact_id().await?;
-		loop {
-			if self.id_in_use(id).await? {
-				id += 1;
-				continue;
-			}
-			let claim_path = self.directory.join(format!(".{id}.claim"));
-			let claim = match tokio::fs::OpenOptions::new()
-				.write(true)
-				.create_new(true)
-				.open(&claim_path)
-				.await
-			{
-				Ok(claim) => claim,
-				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-					id += 1;
-					continue;
-				},
-				Err(_) => return None,
-			};
-			// Close the handle; the file itself reserves the id. Arm cleanup
-			// immediately so any later await/error/cancel deletes the claim.
-			drop(claim);
-			let claim_guard = FileCleanupGuard::new(claim_path);
-			// A non-cooperating writer may have published the id after the scan.
-			if self.id_in_use(id).await? {
-				id += 1;
-				continue;
-			}
-			let staging_path = self.directory.join(format!(".{id}.bash.staging"));
-			let mut file = match tokio::fs::OpenOptions::new()
-				.write(true)
-				.create_new(true)
-				.open(&staging_path)
-				.await
-			{
-				Ok(file) => file,
-				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-					id += 1;
-					continue;
-				},
-				Err(_) => return None,
-			};
-			// Arm just after creation: cancellation during write/flush removes it.
-			let mut staging_guard = FileCleanupGuard::new(staging_path.clone());
-			use tokio::io::AsyncWriteExt;
-			if file.write_all(full.as_bytes()).await.is_err() {
-				return None;
-			}
-			if file.flush().await.is_err() {
-				return None;
-			}
-			drop(file);
-			// Publish only a complete file. `hard_link` refuses to replace an
-			// existing `{id}.bash.log`, so a racing writer cannot be clobbered.
-			let path = self.directory.join(format!("{id}.bash.log"));
-			match tokio::fs::hard_link(&staging_path, &path).await {
-				Ok(()) => {},
-				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-					id += 1;
-					continue;
-				},
-				Err(_) => return None,
-			}
-			if tokio::fs::remove_file(&staging_path).await.is_ok() {
-				staging_guard.disarm();
-			}
-			drop(claim_guard);
-			return Some(id.to_string());
-		}
+		let directory = self.directory.clone();
+		let full = full.to_string();
+		tokio::task::spawn_blocking(move || save_bash_output_blocking(&directory, &full))
+			.await
+			.ok()?
 	}
 }
 
