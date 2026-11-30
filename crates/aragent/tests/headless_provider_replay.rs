@@ -1241,11 +1241,10 @@ fn prewalk_explicit_into_switches_on_first_write_when_todo_is_not_offered() {
 	fs::remove_dir_all(base).ok();
 }
 
-/// Same provider id, different effective endpoints: the explicit root secret
-/// must never reach the alternate origin; the independently configured target
-/// key must.
+/// Same provider id, different effective endpoints: each route resolves the
+/// provider's configured credential.
 #[test]
-fn prewalk_does_not_carry_the_root_secret_to_an_alternate_endpoint() {
+fn prewalk_reaches_the_alternate_endpoint_with_its_configured_key() {
 	let a = MockWireServer::start(vec![tool_sse(&[(
 		"call-write",
 		"write",
@@ -1260,8 +1259,6 @@ fn prewalk_does_not_carry_the_root_secret_to_an_alternate_endpoint() {
 			"--yolo",
 			"--tools",
 			"write,read",
-			"--api-key",
-			"root-secret",
 			"--prewalk-into",
 			"mockA/model-b",
 			"--session-id",
@@ -1277,21 +1274,15 @@ fn prewalk_does_not_carry_the_root_secret_to_an_alternate_endpoint() {
 	);
 	assert_eq!(a.request_count(), 1);
 	assert_eq!(b.request_count(), 1, "the switch must reach the alternate endpoint");
+	let root_auth = a.authorization(0).expect("root authorization header");
 	assert!(
-		a.authorization(0)
-			.as_deref()
-			.is_some_and(|value| value.contains("root-secret")),
-		"root request keeps its explicit key: {:?}",
-		a.authorization(0)
+		root_auth.contains("target-key"),
+		"root endpoint must resolve its configured key: {root_auth}"
 	);
 	let target_auth = b.authorization(0).expect("target authorization header");
 	assert!(
 		target_auth.contains("target-key"),
-		"target endpoint must resolve its own configured key: {target_auth}"
-	);
-	assert!(
-		!target_auth.contains("root-secret"),
-		"root secret leaked to the alternate endpoint: {target_auth}"
+		"target endpoint must resolve its configured key: {target_auth}"
 	);
 	assert_eq!(
 		b.request(0)["reasoning_effort"], "high",

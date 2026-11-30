@@ -5,7 +5,7 @@
 //!   persists an `aborted` assistant turn (partial text is not required: the
 //!   deadline may land before any delta is assembled);
 //! - `--no-session` writes nothing;
-//! - `--api-key` never leaks to stdout, stderr, or the session log;
+//! - the removed `--api-key` flag is rejected without leaking its operand;
 //! - `--fork` creates a new identity and leaves the source untouched.
 
 use std::fs;
@@ -371,7 +371,7 @@ fn no_session_never_writes_a_log() {
 }
 
 #[test]
-fn api_key_never_leaks_to_output_or_session_log() {
+fn api_key_flag_is_rejected_and_never_leaks() {
 	let server = MockServer::start(ServerMode::Complete);
 	let fixture = Fixture::new("api-key", server.port);
 	let secret = "super-secret-boundary-key";
@@ -385,27 +385,21 @@ fn api_key_never_leaks_to_output_or_session_log() {
 		.output()
 		.expect("run arag");
 	assert!(
-		output.status.success(),
-		"stderr: {}",
-		String::from_utf8_lossy(&output.stderr)
+		!output.status.success(),
+		"--api-key must be rejected as an unknown argument"
 	);
-	let expected_auth = format!("Bearer {secret}");
-	assert_eq!(
-		server.auth.lock().unwrap().as_deref(),
-		Some(expected_auth.as_str()),
-		"the key must still reach the provider as bearer auth"
+	let stderr = String::from_utf8_lossy(&output.stderr);
+	assert!(
+		stderr.contains("--api-key") && stderr.contains("unexpected argument"),
+		"stderr must name the removed flag: {stderr}"
 	);
+	assert!(server.auth.lock().unwrap().is_none(), "no provider request may run");
 
 	let mut everything = String::from_utf8_lossy(&output.stdout).into_owned();
-	everything.push_str(&String::from_utf8_lossy(&output.stderr));
-	for entry in fs::read_dir(&fixture.sessions_dir).expect("sessions dir").flatten() {
-		if let Ok(content) = fs::read_to_string(entry.path()) {
-			everything.push_str(&content);
-		}
-	}
+	everything.push_str(&stderr);
 	assert!(
 		!everything.contains(secret),
-		"API key must not appear in stdout, stderr, or session logs"
+		"the rejected key must not appear in stdout or stderr"
 	);
 }
 

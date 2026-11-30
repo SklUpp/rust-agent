@@ -39,8 +39,6 @@ fn parses_the_documented_flag_surface() {
 		"openai/gpt-5",
 		"--provider",
 		"openai",
-		"--api-key",
-		"sk-test",
 		"--system-prompt",
 		"SYSTEM.md",
 		"--append-system-prompt",
@@ -88,6 +86,14 @@ fn rejects_values_outside_the_typescript_domains() {
 	assert!(Cli::try_parse_from(["arag", "--approval-mode", "auto"]).is_err());
 	assert!(Cli::try_parse_from(["arag", "--unknown-flag"]).is_err());
 	assert!(Cli::try_parse_from(["arag", "--max-time", "soon"]).is_err());
+}
+
+#[test]
+fn api_key_flag_is_rejected_as_unknown() {
+	assert!(
+		Cli::try_parse_from(["arag", "--api-key", "sk-test"]).is_err(),
+		"--api-key was removed; credentials come from env or auth.json"
+	);
 }
 
 #[test]
@@ -447,6 +453,7 @@ fn fake_request(prompt: &str) -> RunRequest {
 		max_time: None,
 		turn_started: std::time::Instant::now(),
 		max_turns: 1,
+		steering_mode: pi_agent::SteeringMode::All,
 		tools_enabled: false,
 		cancellation_token: None,
 		extra_tools: Vec::new(),

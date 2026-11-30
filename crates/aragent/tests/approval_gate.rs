@@ -240,6 +240,7 @@ fn make_run_request(
 		max_time: Some(Duration::from_secs(10)),
 		turn_started: std::time::Instant::now(),
 		max_turns: 1,
+		steering_mode: pi_agent::SteeringMode::All,
 		tools_enabled: true,
 		cancellation_token: None,
 		extra_tools: Vec::new(),

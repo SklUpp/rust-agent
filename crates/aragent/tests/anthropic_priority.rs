@@ -123,6 +123,7 @@ fn request(catalog: Catalog, tiers: &[(&str, &str)]) -> RunRequest {
 		max_time: Some(Duration::from_secs(30)),
 		turn_started: std::time::Instant::now(),
 		max_turns: 1,
+		steering_mode: pi_agent::SteeringMode::All,
 		tools_enabled: false,
 		cancellation_token: None,
 		extra_tools: Vec::new(),

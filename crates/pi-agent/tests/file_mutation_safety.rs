@@ -30,19 +30,17 @@ async fn execute(
 	args: &serde_json::Value,
 	ctx: &AgentContext,
 ) -> Result<pi_agent::state::ToolResult, ToolError> {
-	let pending = Arc::new(PendingStore::new());
 	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), mode)
-		.with_pending(Arc::clone(&pending));
+	let tool = EditTool::with_mode(
+		snapshots,
+		pi_agent::tools::hashline::edit::EditToolOptions::default(),
+		mode,
+	);
 	let result = tool.execute(args, ctx).await?;
 	if result.is_error {
 		return Err(ToolError::ExecutionFailed(result.content));
 	}
-	let applied = pending.resolve(ctx, "apply").await?;
-	if applied.is_error {
-		return Err(ToolError::ExecutionFailed(applied.content));
-	}
-	Ok(applied)
+	Ok(result)
 }
 struct TempDir {
 	path: PathBuf,
@@ -643,201 +641,87 @@ async fn write_refuses_a_stale_snapshot_and_accepts_the_current_raw_version() {
 		.await
 		.expect("write executes");
 	assert!(!fresh.is_error, "{}", fresh.content);
-	assert_eq!(dir.read("notes.txt"), "v2\n", "workspace must not be modified before apply");
-	let applied = tool.pending().unwrap().resolve(&ctx(&dir), "apply").await.expect("apply");
-	assert!(!applied.is_error, "{}", applied.content);
-	assert_eq!(dir.read("notes.txt"), "v3\n");
+	assert_eq!(dir.read("notes.txt"), "v3\n", "a fresh write applies immediately");
 }
 
 #[tokio::test]
-async fn concurrent_new_file_writes_publish_exactly_one_winner() {
+async fn concurrent_new_file_writes_leave_one_complete_payload() {
 	let dir = TempDir::new("write-new-race");
-	let left_pending = Arc::new(PendingStore::new());
-	let right_pending = Arc::new(PendingStore::new());
-	let left_tool = WriteTool::with_pending(Arc::clone(&left_pending));
-	let right_tool = WriteTool::with_pending(Arc::clone(&right_pending));
+	let left_tool = WriteTool::new();
+	let right_tool = WriteTool::new();
 	let left_ctx = ctx(&dir);
 	let right_ctx = ctx(&dir);
 	let left_args = json!({ "path": "race.txt", "content": "left\n" });
 	let right_args = json!({ "path": "race.txt", "content": "right\n" });
-	left_tool.execute(&left_args, &left_ctx).await.expect("left stage");
-	right_tool.execute(&right_args, &right_ctx).await.expect("right stage");
-	let left_apply = left_pending.resolve(&left_ctx, "apply");
-	let right_apply = right_pending.resolve(&right_ctx, "apply");
-	let (left, right) = tokio::join!(left_apply, right_apply);
-	let left = left.expect("left resolve");
-	let right = right.expect("right resolve");
-	let winners = [&left, &right].iter().filter(|result| !result.is_error).count();
-	assert_eq!(
-		winners, 1,
-		"exactly one creator may publish: left={} right={}",
-		left.content, right.content
+	let (left, right) = tokio::join!(
+		left_tool.execute(&left_args, &left_ctx),
+		right_tool.execute(&right_args, &right_ctx),
 	);
+	assert!(left.is_ok(), "{left:?}");
+	assert!(right.is_ok(), "{right:?}");
 	let content = dir.read("race.txt");
-	assert!(content == "left\n" || content == "right\n", "{content:?}");
+	assert!(content == "left\n" || content == "right\n", "partial payload: {content:?}");
 }
 
 #[tokio::test]
-async fn write_does_not_mutate_workspace_before_explicit_apply() {
-	let dir = TempDir::new("write-stage-only");
-	let pending = Arc::new(PendingStore::new());
-	let tool = WriteTool::with_pending(Arc::clone(&pending));
+async fn write_applies_immediately() {
+	let dir = TempDir::new("write-immediate");
+	let tool = WriteTool::new();
 	let ctx = ctx(&dir);
 
 	let res = tool
 		.execute(&json!({ "path": "hello.txt", "content": "world\n" }), &ctx)
 		.await
-		.expect("stage");
+		.expect("write");
 	assert!(!res.is_error, "{}", res.content);
-	assert_eq!(pending.len(), 1);
-	assert!(!dir.path.join("hello.txt").exists(), "file must not exist on disk before apply");
-
-	let applied = pending.resolve(&ctx, "apply").await.expect("apply");
-	assert!(!applied.is_error, "{}", applied.content);
 	assert_eq!(dir.read("hello.txt"), "world\n");
-	assert!(pending.is_empty());
 }
 
 #[tokio::test]
-async fn edit_does_not_mutate_workspace_before_explicit_apply() {
-	let dir = TempDir::new("edit-stage-only");
+async fn edit_applies_immediately() {
+	let dir = TempDir::new("edit-immediate");
 	dir.write("target.txt", "initial text\n");
-	let pending = Arc::new(PendingStore::new());
 	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Replace)
-		.with_pending(Arc::clone(&pending));
+	let tool = EditTool::with_mode(
+		snapshots,
+		pi_agent::tools::hashline::edit::EditToolOptions::default(),
+		EditMode::Replace,
+	);
 	let ctx = ctx(&dir);
 
 	let res = tool
 		.execute(&json!({ "path": "target.txt", "old_string": "initial", "new_string": "updated" }), &ctx)
 		.await
-		.expect("stage edit");
+		.expect("edit");
 	assert!(!res.is_error, "{}", res.content);
-	assert_eq!(pending.len(), 1);
-	assert_eq!(dir.read("target.txt"), "initial text\n", "file must remain unchanged before apply");
-
-	let applied = pending.resolve(&ctx, "apply").await.expect("apply");
-	assert!(!applied.is_error, "{}", applied.content);
 	assert_eq!(dir.read("target.txt"), "updated text\n");
 }
 
 #[tokio::test]
-async fn reject_discards_staged_operation_without_modifying_workspace() {
-	let dir = TempDir::new("stage-reject");
-	dir.write("foo.txt", "alpha\n");
-	let pending = Arc::new(PendingStore::new());
-	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Replace)
-		.with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	tool.execute(&json!({ "path": "foo.txt", "old_string": "alpha", "new_string": "beta" }), &ctx)
-		.await
-		.expect("stage");
-	assert_eq!(pending.len(), 1);
-
-	let discarded = pending.reject(&ctx, "no longer needed").await.expect("reject");
-	assert!(!discarded.is_error);
-	assert_eq!(dir.read("foo.txt"), "alpha\n");
-	assert!(pending.is_empty());
-}
-
-#[tokio::test]
-async fn gate_1_stale_aborts_without_modifying_any_file() {
+async fn patch_validates_all_sections_before_writing_any_file() {
 	let dir = TempDir::new("gate1-stale");
 	let f1 = dir.write("file1.txt", "one\n");
 	let f2 = dir.write("file2.txt", "two\n");
-	let pending = Arc::new(PendingStore::new());
 	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::ApplyPatch)
-		.with_pending(Arc::clone(&pending));
+	let tool = EditTool::with_mode(
+		snapshots,
+		pi_agent::tools::hashline::edit::EditToolOptions::default(),
+		EditMode::ApplyPatch,
+	);
 	let ctx = ctx(&dir);
 
 	let patch_input = json!({
 		"input": "*** Begin Patch\n*** Update File: file1.txt\n@@\n-one\n+ONE\n*** Update File: file2.txt\n@@\n-two\n+TWO\n*** End Patch"
 	});
 
-	tool.execute(&patch_input, &ctx).await.expect("stage patch");
-	assert_eq!(pending.len(), 1);
-
-	// Modify file2 externally before apply
+	// The second section's context is stale before the call starts: the whole
+	// batch must be prepared and rejected without touching file1.
 	fs::write(&f2, "concurrent external change\n").expect("external write");
 
-	let stale = pending.resolve(&ctx, "apply").await.expect("resolve");
-	assert!(stale.is_error, "{}", stale.content);
-	assert_eq!(fs::read_to_string(&f1).expect("read"), "one\n", "zero files written on gate 1 failure");
+	let result = tool.execute(&patch_input, &ctx).await;
+	assert!(result.is_err() || result.expect("result").is_error, "batch must fail");
+	assert_eq!(fs::read_to_string(&f1).expect("read"), "one\n", "zero files written on validation failure");
 	assert_eq!(fs::read_to_string(&f2).expect("read"), "concurrent external change\n");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn parent_symlink_retarget_is_rejected_before_apply() {
-	let dir = TempDir::new("parent-retarget");
-	let real_dir = dir.path.join("real");
-	fs::create_dir_all(&real_dir).expect("real dir");
-	fs::write(real_dir.join("data.txt"), "original\n").expect("write data");
-
-	// Create symlink dir -> real
-	let link_dir = dir.path.join("link");
-	std::os::unix::fs::symlink(&real_dir, &link_dir).expect("symlink dir");
-
-	let pending = Arc::new(PendingStore::new());
-	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Replace)
-		.with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	tool.execute(&json!({ "path": "link/data.txt", "old_string": "original", "new_string": "replaced" }), &ctx)
-		.await
-		.expect("stage");
-	assert_eq!(pending.len(), 1);
-
-	// Retarget link to another directory (e.g. trap dir)
-	let trap_dir = dir.path.join("trap");
-	fs::create_dir_all(&trap_dir).expect("trap dir");
-	fs::write(trap_dir.join("data.txt"), "original\n").expect("write trap data");
-
-	fs::remove_file(&link_dir).expect("remove link");
-	std::os::unix::fs::symlink(&trap_dir, &link_dir).expect("retarget link");
-
-	let result = pending.resolve(&ctx, "apply").await.expect("resolve");
-	assert!(result.is_error, "retargeted parent symlink must be rejected");
-	assert!(
-		result.content.contains("directory identity changed")
-			|| result.content.contains("parent directory")
-			|| result.content.contains("symlink retarget")
-			|| result.content.contains("dev/ino")
-			|| result.content.contains("identity"),
-		"{}",
-		result.content
-	);
-	assert_eq!(fs::read_to_string(real_dir.join("data.txt")).expect("read"), "original\n");
-	assert_eq!(fs::read_to_string(trap_dir.join("data.txt")).expect("read"), "original\n");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn inode_change_with_equal_bytes_is_rejected() {
-	let dir = TempDir::new("inode-change");
-	let file_path = dir.write("file.txt", "same content\n");
-	let pending = Arc::new(PendingStore::new());
-	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Replace)
-		.with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	tool.execute(&json!({ "path": "file.txt", "old_string": "same", "new_string": "changed" }), &ctx)
-		.await
-		.expect("stage");
-	assert_eq!(pending.len(), 1);
-
-	// Replace file with a new file (different inode) having the exact same bytes!
-	let replacement = dir.write("replacement.txt", "same content\n");
-	fs::rename(&replacement, &file_path).expect("replace with distinct inode");
-
-	let result = pending.resolve(&ctx, "apply").await.expect("resolve");
-	assert!(result.is_error, "dev/ino change must be rejected even when bytes match");
-	assert!(result.content.contains("dev/ino"), "{}", result.content);
 }
 
 #[cfg(unix)]
@@ -848,10 +732,12 @@ async fn move_preserves_restrictive_mode_0600() {
 	let src = dir.write("src.txt", "secret content\n");
 	fs::set_permissions(&src, fs::Permissions::from_mode(0o600)).expect("chmod");
 
-	let pending = Arc::new(PendingStore::new());
 	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Patch)
-		.with_pending(Arc::clone(&pending));
+	let tool = EditTool::with_mode(
+		snapshots,
+		pi_agent::tools::hashline::edit::EditToolOptions::default(),
+		EditMode::Patch,
+	);
 	let ctx = ctx(&dir);
 
 	let patch_input = json!({
@@ -865,10 +751,7 @@ async fn move_preserves_restrictive_mode_0600() {
 		]
 	});
 
-	tool.execute(&patch_input, &ctx).await.expect("stage move");
-	assert_eq!(pending.len(), 1);
-
-	let result = pending.resolve(&ctx, "apply").await.expect("apply move");
+	let result = tool.execute(&patch_input, &ctx).await.expect("move applies immediately");
 	assert!(!result.is_error, "{}", result.content);
 
 	let dest = dir.path.join("dest.txt");
@@ -880,82 +763,15 @@ async fn move_preserves_restrictive_mode_0600() {
 }
 
 #[tokio::test]
-async fn modified_source_during_move_preserves_source_and_reports_partial() {
-	let dir = TempDir::new("move-partial");
-	let src = dir.write("src.txt", "version 1\n");
-	let pending = Arc::new(PendingStore::new());
-	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Patch)
-		.with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	let patch_input = json!({
-		"path": "src.txt",
-		"edits": [
-			{
-				"path": "src.txt",
-				"rename": "dest.txt",
-				"diff": "@@ -1,1 +1,1 @@\n-version 1\n+version 2\n"
-			}
-		]
-	});
-
-	tool.execute(&patch_input, &ctx).await.expect("stage move");
-	assert_eq!(pending.len(), 1);
-
-	// Modify source right before apply
-	fs::write(&src, "version 1 externally modified\n").expect("modify source");
-
-	let result = pending.resolve(&ctx, "apply").await.expect("resolve");
-	// Gate 1 detects modified source and aborts with zero files modified
-	assert!(result.is_error, "stale source must be rejected");
-	assert!(!dir.path.join("dest.txt").exists(), "dest must not be created on Gate 1 abort");
-	assert_eq!(fs::read_to_string(&src).expect("read"), "version 1 externally modified\n");
-}
-
-#[tokio::test]
-async fn modified_source_during_delete_is_not_unlinked() {
-	let dir = TempDir::new("delete-stale");
-	let src = dir.write("del.txt", "to be deleted\n");
-	let pending = Arc::new(PendingStore::new());
-	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Patch)
-		.with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	let patch_input = json!({
-		"path": "del.txt",
-		"edits": [
-			{
-				"path": "del.txt",
-				"op": "delete"
-			}
-		]
-	});
-
-	tool.execute(&patch_input, &ctx).await.expect("stage delete");
-	assert_eq!(pending.len(), 1);
-
-	// Concurrently modify del.txt
-	fs::write(&src, "important data modified concurrently\n").expect("modify del.txt");
-
-	let result = pending.resolve(&ctx, "apply").await.expect("resolve");
-	assert!(result.is_error, "stale delete must be rejected");
-	assert!(src.exists(), "source file must not be unlinked when stale");
-	assert_eq!(fs::read_to_string(&src).expect("read"), "important data modified concurrently\n");
-}
-
-#[tokio::test]
 async fn hardlink_temp_is_cleaned_up_after_successful_publication() {
 	let dir = TempDir::new("temp-cleanup");
-	let pending = Arc::new(PendingStore::new());
-	let tool = WriteTool::with_pending(Arc::clone(&pending));
+	let tool = WriteTool::new();
 	let ctx = ctx(&dir);
 
-	tool.execute(&json!({ "path": "published.txt", "content": "hello world\n" }), &ctx)
+	let result = tool
+		.execute(&json!({ "path": "published.txt", "content": "hello world\n" }), &ctx)
 		.await
-		.expect("stage");
-	let result = pending.resolve(&ctx, "apply").await.expect("apply");
+		.expect("write");
 	assert!(!result.is_error, "{}", result.content);
 	assert_eq!(dir.read("published.txt"), "hello world\n");
 
@@ -968,274 +784,16 @@ async fn hardlink_temp_is_cleaned_up_after_successful_publication() {
 	assert!(entries.is_empty(), "temporary hardlink files must not remain after publish: {entries:?}");
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn move_destination_dir_pin_mismatch_fails_closed() {
-	let dir = TempDir::new("move-dest-retarget");
-	let src = dir.write("src.txt", "data to move\n");
-
-	let real_dest_dir = dir.path.join("real_dest");
-	fs::create_dir_all(&real_dest_dir).expect("real dest dir");
-
-	// Link dest_link -> real_dest
-	let link_dest_dir = dir.path.join("dest_link");
-	std::os::unix::fs::symlink(&real_dest_dir, &link_dest_dir).expect("symlink dest dir");
-
-	let pending = Arc::new(PendingStore::new());
-	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Patch)
-		.with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	let patch_input = json!({
-		"path": "src.txt",
-		"edits": [
-			{
-				"path": "src.txt",
-				"rename": "dest_link/moved.txt",
-				"diff": "@@ -1,1 +1,1 @@\n-data to move\n+data moved\n"
-			}
-		]
-	});
-
-	tool.execute(&patch_input, &ctx).await.expect("stage move");
-	assert_eq!(pending.len(), 1);
-
-	// Retarget dest_link to trap dir before apply
-	let trap_dir = dir.path.join("trap_dest");
-	fs::create_dir_all(&trap_dir).expect("trap dir");
-	fs::remove_file(&link_dest_dir).expect("remove dest_link");
-	std::os::unix::fs::symlink(&trap_dir, &link_dest_dir).expect("retarget dest link");
-
-	let result = pending.resolve(&ctx, "apply").await.expect("resolve");
-	assert!(result.is_error, "move to retargeted destination directory must fail closed");
-	assert!(result.content.contains("destination") || result.content.contains("parent directory"), "{}", result.content);
-	assert!(src.exists(), "source file must not be modified or unlinked");
-	assert!(!trap_dir.join("moved.txt").exists(), "trap dir must not receive the moved file");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn update_rejects_concurrent_leaf_replacement_immediately_before_rename() {
-	let dir = TempDir::new("update-leaf-replace");
-	let path = dir.write("target.txt", "v1 content\n");
-
-	let pending = Arc::new(PendingStore::new());
-	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Replace)
-		.with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	tool.execute(&json!({ "path": "target.txt", "old_string": "v1 content", "new_string": "v2 content" }), &ctx)
-		.await
-		.expect("stage");
-
-	// Replace the leaf file with a new file (different inode) before apply
-	let replacement = dir.write("replacement.txt", "v1 content\n");
-	fs::rename(&replacement, &path).expect("replace leaf file with different inode");
-
-	let result = pending.resolve(&ctx, "apply").await.expect("resolve");
-	assert!(result.is_error, "replacing leaf file must be detected and rejected");
-	assert!(result.content.contains("dev/ino") || result.content.contains("stale"), "{}", result.content);
-}
-
-#[tokio::test]
-async fn update_rejects_in_place_byte_modification_before_rename() {
-	let dir = TempDir::new("update-inplace-bytes");
-	let path = dir.write("target.txt", "original v1 bytes\n");
-
-	let pending = Arc::new(PendingStore::new());
-	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Replace)
-		.with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	tool.execute(&json!({ "path": "target.txt", "old_string": "original v1 bytes", "new_string": "v2 content" }), &ctx)
-		.await
-		.expect("stage");
-
-	// Modify the file IN-PLACE without changing inode!
-	{
-		use std::io::Write;
-		let mut f = fs::OpenOptions::new().write(true).open(&path).expect("open target.txt");
-		f.write_all(b"tampered v1 bytes\n").expect("in-place overwrite");
-		f.flush().expect("flush");
-	}
-
-	let result = pending.resolve(&ctx, "apply").await.expect("resolve");
-	assert!(result.is_error, "in-place byte modification before rename must be detected and rejected");
-	assert!(result.content.contains("in-place") || result.content.contains("changed") || result.content.contains("stale"), "{}", result.content);
-	assert_eq!(fs::read_to_string(&path).expect("read"), "tampered v1 bytes\n");
-}
-
-#[tokio::test]
-async fn delete_rejects_in_place_byte_modification_before_unlink() {
-	let dir = TempDir::new("delete-inplace-bytes");
-	let path = dir.write("del.txt", "original delete content\n");
-
-	let pending = Arc::new(PendingStore::new());
-	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Patch)
-		.with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	let patch_input = json!({
-		"path": "del.txt",
-		"edits": [
-			{
-				"path": "del.txt",
-				"diff": "@@ -1,1 +0,0 @@\n-original delete content\n"
-			}
-		]
-	});
-
-	tool.execute(&patch_input, &ctx).await.expect("stage delete");
-	assert_eq!(pending.len(), 1);
-
-	// In-place byte overwrite
-	{
-		use std::io::Write;
-		let mut f = fs::OpenOptions::new().write(true).open(&path).expect("open del.txt");
-		f.write_all(b"in-place changed content\n").expect("in-place overwrite");
-		f.flush().expect("flush");
-	}
-
-	let result = pending.resolve(&ctx, "apply").await.expect("resolve");
-	assert!(result.is_error, "in-place byte modification before delete must be detected and rejected");
-	assert!(path.exists(), "source file must not be deleted when bytes changed in-place");
-	assert_eq!(fs::read_to_string(&path).expect("read"), "in-place changed content\n");
-}
-
-#[tokio::test]
-async fn move_source_in_place_byte_modification_yields_partial_outcome() {
-	let dir = TempDir::new("move-inplace-bytes");
-	let src = dir.write("src.txt", "data to move\n");
-	let dest = dir.path.join("dest.txt");
-
-	let pending = Arc::new(PendingStore::new());
-	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Patch)
-		.with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	let patch_input = json!({
-		"path": "src.txt",
-		"edits": [
-			{
-				"path": "src.txt",
-				"rename": "dest.txt",
-				"diff": "@@ -1,1 +1,1 @@\n-data to move\n+data moved\n"
-			}
-		]
-	});
-
-	tool.execute(&patch_input, &ctx).await.expect("stage move");
-	assert_eq!(pending.len(), 1);
-
-	// In-place byte overwrite of source before apply
-	{
-		use std::io::Write;
-		let mut f = fs::OpenOptions::new().write(true).open(&src).expect("open src.txt");
-		f.write_all(b"tampered data\n").expect("in-place overwrite");
-		f.flush().expect("flush");
-	}
-
-	let result = pending.resolve(&ctx, "apply").await.expect("resolve");
-	assert!(result.is_error, "move with tampered source must fail or yield partial outcome");
-	assert!(src.exists(), "source file must not be unlinked when bytes changed in-place");
-	assert_eq!(fs::read_to_string(&src).expect("read"), "tampered data\n");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn staged_mode_stale_after_chmod_fails_closed() {
-	use std::os::unix::fs::PermissionsExt;
-
-	let dir = TempDir::new("stale-mode");
-	let path = dir.write("sensitive.txt", "v1 content\n");
-
-	// Set mode 0o644 initially
-	fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("set initial mode 0644");
-
-	let pending = Arc::new(PendingStore::new());
-	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Replace)
-		.with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	tool.execute(&json!({ "path": "sensitive.txt", "old_string": "v1 content", "new_string": "v2 content" }), &ctx)
-		.await
-		.expect("stage");
-
-	// User restricts access to 0o600 before apply
-	fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-
-	let result = pending.resolve(&ctx, "apply").await.expect("resolve");
-	assert!(result.is_error, "stale mode after chmod must fail closed");
-	assert!(result.content.contains("mode changed") || result.content.contains("stale"), "{}", result.content);
-
-	// Verify original file and permissions were strictly preserved
-	assert_eq!(fs::read_to_string(&path).expect("read"), "v1 content\n");
-	let current_mode = fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
-	assert_eq!(current_mode, 0o600, "0600 mode must be preserved, not overwritten with stale 0644");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn staged_move_source_mode_stale_after_chmod_fails_closed() {
-	use std::os::unix::fs::PermissionsExt;
-
-	let dir = TempDir::new("move-stale-mode");
-	let src = dir.write("src.txt", "data to move\n");
-	let dest = dir.path.join("dest.txt");
-	fs::set_permissions(&src, fs::Permissions::from_mode(0o644)).expect("set 0644");
-
-	let pending = Arc::new(PendingStore::new());
-	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Patch)
-		.with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	let patch_input = json!({
-		"path": "src.txt",
-		"edits": [
-			{
-				"path": "src.txt",
-				"rename": "dest.txt",
-				"diff": "@@ -1,1 +1,1 @@\n-data to move\n+data moved\n"
-			}
-		]
-	});
-
-	tool.execute(&patch_input, &ctx).await.expect("stage move");
-	assert_eq!(pending.len(), 1);
-
-	// Modify mode to 0600 before apply
-	fs::set_permissions(&src, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
-
-	let result = pending.resolve(&ctx, "apply").await.expect("resolve");
-	assert!(result.is_error, "move with stale mode must fail closed");
-	assert!(result.content.contains("mode changed") || result.content.contains("stale"), "{}", result.content);
-	assert!(src.exists(), "source file must not be deleted");
-	assert!(!dest.exists(), "dest file must not be published when source mode is stale");
-	assert_eq!(fs::metadata(&src).expect("meta").permissions().mode() & 0o777, 0o600);
-}
-
 #[tokio::test]
 async fn gate_one_is_strictly_read_only_and_does_not_create_directories() {
 	let dir = TempDir::new("gate1-readonly");
 	let pending = Arc::new(PendingStore::new());
 	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = WriteTool::with_pending(Arc::clone(&pending));
 	let ctx = ctx(&dir);
 
-	// Stage a write into a nonexistent directory
 	let nonexistent_file = "nonexistent_dir/sub/new_file.txt";
-	tool.execute(&json!({ "path": nonexistent_file, "content": "hello\n" }), &ctx)
-		.await
-		.expect("stage write");
 
-	// Also stage an invalid update that is guaranteed to fail Gate 2
+	// An invalid update guarantees the batch fails at validation.
 	let op_fail = pi_agent::tools::staged_ops::PreparedOp::new_update(
 		dir.path.join("nonexistent_base.txt"),
 		"nonexistent_base.txt".to_string(),
@@ -1276,10 +834,12 @@ async fn symlink_delete_unlinks_link_and_preserves_target() {
 	let link_file = dir.path.join("link_to_target.txt");
 	std::os::unix::fs::symlink(&real_file, &link_file).expect("symlink");
 
-	let pending = Arc::new(PendingStore::new());
 	let snapshots = Arc::new(SnapshotStore::new());
-	let tool = EditTool::with_mode(snapshots, pi_agent::tools::hashline::edit::EditToolOptions::default(), EditMode::Patch)
-		.with_pending(Arc::clone(&pending));
+	let tool = EditTool::with_mode(
+		snapshots,
+		pi_agent::tools::hashline::edit::EditToolOptions::default(),
+		EditMode::Patch,
+	);
 	let ctx = ctx(&dir);
 
 	let patch_input = json!({
@@ -1293,10 +853,7 @@ async fn symlink_delete_unlinks_link_and_preserves_target() {
 		]
 	});
 
-	tool.execute(&patch_input, &ctx).await.expect("stage delete");
-	assert_eq!(pending.len(), 1);
-
-	let result = pending.resolve(&ctx, "apply").await.expect("resolve");
+	let result = tool.execute(&patch_input, &ctx).await.expect("delete applies immediately");
 	assert!(!result.is_error, "{}", result.content);
 
 	// The symlink must be unlinked
@@ -1304,31 +861,6 @@ async fn symlink_delete_unlinks_link_and_preserves_target() {
 	// The real target file MUST be preserved!
 	assert!(real_file.exists(), "real target file must not be deleted when unlinking symlink");
 	assert_eq!(fs::read_to_string(&real_file).expect("read"), "critical target data\n");
-}
-
-#[tokio::test]
-async fn existing_directory_not_counted_in_created_directories() {
-	let dir = TempDir::new("existing-dir-accounting");
-	let existing = dir.path.join("already_exists");
-	fs::create_dir_all(&existing).expect("create existing dir");
-
-	let pending = Arc::new(PendingStore::new());
-	let tool = WriteTool::with_pending(Arc::clone(&pending));
-	let ctx = ctx(&dir);
-
-	tool.execute(&json!({ "path": "already_exists/new_sub/file.txt", "content": "test\n" }), &ctx)
-		.await
-		.expect("stage write");
-
-	let result = pending.resolve(&ctx, "apply").await.expect("apply");
-	assert!(!result.is_error, "{}", result.content);
-
-	let details = result.details.expect("details");
-	let source = &details["sourceResultDetails"];
-	let created_dirs = source["createdDirectories"].as_array().expect("created dirs array");
-	// already_exists was pre-existing, so it must not be in createdDirectories
-	assert!(created_dirs.iter().all(|d| !d.as_str().unwrap().ends_with("already_exists")));
-	assert!(created_dirs.iter().any(|d| d.as_str().unwrap().contains("new_sub")));
 }
 
 #[tokio::test]

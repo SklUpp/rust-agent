@@ -102,6 +102,7 @@ fn wire_request(catalog: Catalog, provider: &str, model: &str, api_key: Option<&
 		max_time: Some(Duration::from_secs(30)),
 		turn_started: std::time::Instant::now(),
 		max_turns: 4,
+		steering_mode: pi_agent::SteeringMode::All,
 		tools_enabled: true,
 		cancellation_token: None,
 		extra_tools: Vec::new(),

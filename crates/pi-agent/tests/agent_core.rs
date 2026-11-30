@@ -191,11 +191,11 @@ async fn tool_call_round_trip_feeds_result_back_to_the_model() {
 			}],
 		),
 		Message::assistant_with_tools(
-			"resolving write",
+			"reading",
 			vec![ToolCall {
-				id: "call_resolve_write".to_string(),
-				name: "write".to_string(),
-				arguments: json!({"path": "xd://resolve", "content": "apply"}),
+				id: "call_read".to_string(),
+				name: "read".to_string(),
+				arguments: json!({"path": "note.txt"}),
 			}],
 		),
 		Message::assistant_with_tools(
@@ -206,14 +206,6 @@ async fn tool_call_round_trip_feeds_result_back_to_the_model() {
 				arguments: json!({
 					"input": format!("[note.txt#{edit_tag}]\nPUT 1.=1:\n+world")
 				}),
-			}],
-		),
-		Message::assistant_with_tools(
-			"resolving edit",
-			vec![ToolCall {
-				id: "call_resolve_edit".to_string(),
-				name: "write".to_string(),
-				arguments: json!({"path": "xd://resolve", "content": "apply"}),
 			}],
 		),
 		Message::assistant("done"),
@@ -230,16 +222,14 @@ async fn tool_call_round_trip_feeds_result_back_to_the_model() {
 		.await
 		.expect("dialog");
 
-	assert_eq!(turns.len(), 5);
+	assert_eq!(turns.len(), 4);
 	assert!(!turns[0].is_completed);
 	assert!(!turns[1].is_completed);
 	assert!(!turns[2].is_completed);
-	assert!(!turns[3].is_completed);
-	assert!(turns[4].is_completed);
+	assert!(turns[3].is_completed);
 	assert_eq!(turns[0].tool_results.len(), 1);
 	assert_eq!(turns[1].tool_results.len(), 1);
 	assert_eq!(turns[2].tool_results.len(), 1);
-	assert_eq!(turns[3].tool_results.len(), 1);
 	assert_eq!(
 		std::fs::read_to_string(dir.path.join("note.txt")).expect("read"),
 		"world"
@@ -258,23 +248,20 @@ async fn tool_call_round_trip_feeds_result_back_to_the_model() {
 			Role::Assistant,
 			Role::Tool,
 			Role::Assistant,
-			Role::Tool,
-			Role::Assistant,
 		]
 	);
 	let tools = tool_messages(&state);
-	assert!(tools[0].content.contains("Staged"));
-	assert!(tools[1].content.contains("Applied"));
-	assert!(tools[2].content.contains("Staged"));
-	// The resolved edit result carries the updated path plus the new snapshot header the
-	// model needs for its next anchored edit.
-	assert!(tools[3].content.contains("Updated note.txt"), "{}", tools[3].content);
-	assert!(tools[3].content.contains("[note.txt#"), "{}", tools[3].content);
+	assert!(!tools[0].is_error, "{}", tools[0].content);
+	assert!(tools[0].content.contains("Successfully wrote"), "{}", tools[0].content);
+	assert!(!tools[1].is_error, "{}", tools[1].content);
+	assert!(tools[1].content.contains("[note.txt#"), "{}", tools[1].content);
+	assert!(!tools[2].is_error, "{}", tools[2].content);
+	assert!(tools[2].content.contains("Updated note.txt"), "{}", tools[2].content);
 	assert_eq!(std::fs::read_to_string(dir.path.join("note.txt")).expect("file"), "world");
 	assert_no_orphan_tool_calls(&state);
 
 	// Each later provider call saw the previous tool answers in history.
-	assert_eq!(state.total_turns, 5);
+	assert_eq!(state.total_turns, 4);
 	assert!(
 		state
 			.messages
@@ -513,7 +500,6 @@ async fn edit_replaces_an_anchored_line_and_deletes_a_bodyless_span() {
 		.expect("edit");
 
 	assert!(!result.is_error, "{}", result.content);
-	tool.pending().unwrap().resolve(&ctx, "apply").await.expect("apply");
 	assert_eq!(std::fs::read_to_string(&path).expect("read"), "one thread two\n");
 
 	let store = Arc::new(pi_agent::tools::hashline::SnapshotStore::new());
@@ -526,7 +512,6 @@ async fn edit_replaces_an_anchored_line_and_deletes_a_bodyless_span() {
 		.await
 		.expect("edit");
 	assert!(!delete.is_error, "{}", delete.content);
-	tool.pending().unwrap().resolve(&ctx, "apply").await.expect("apply");
 	assert_eq!(std::fs::read_to_string(&path).expect("read"), "");
 }
 
@@ -572,8 +557,6 @@ async fn edit_replaces_a_multi_line_span() {
 		.expect("edit");
 
 	assert!(!result.is_error, "{}", result.content);
-	let res = tool.pending().unwrap().resolve(&ctx, "apply").await.expect("apply");
-	assert!(!res.is_error, "{}", res.content);
 	assert_eq!(std::fs::read_to_string(&path).expect("read"), "dup dup dup\nX\nY\n");
 }
 
@@ -830,7 +813,6 @@ async fn write_follows_dangling_symlink_preserving_symlink() {
 		.expect("write");
 
 	assert!(!result.is_error);
-	tool.pending().unwrap().resolve(&ctx, "apply").await.expect("apply");
 	assert!(target_file.exists());
 	assert_eq!(
 		std::fs::read_to_string(&target_file).expect("read target"),
@@ -891,8 +873,7 @@ async fn edit_preserves_symlink_structure_and_permissions() {
 	let ctx = pi_agent::AgentContext::new(dir.path.clone());
 	let store = Arc::new(pi_agent::tools::hashline::SnapshotStore::new());
 	let tag = record_edit_snapshot(&store, &link_file);
-	let pending = Arc::new(pi_agent::tools::PendingStore::new());
-	let tool = EditTool::new(store).with_pending(Arc::clone(&pending));
+	let tool = EditTool::new(store);
 	let result = tool
 		.execute(
 			&json!({ "input": format!("[link_script.sh#{tag}]\nPUT 2.=2:\n+echo updated") }),
@@ -902,8 +883,6 @@ async fn edit_preserves_symlink_structure_and_permissions() {
 		.expect("edit");
 
 	assert!(!result.is_error, "{}", result.content);
-	let res = pending.resolve(&ctx, "apply").await.expect("apply");
-	assert!(!res.is_error, "{}", res.content);
 	assert_eq!(
 		std::fs::read_to_string(&real_file).expect("read real"),
 		"#!/bin/sh\necho updated\n"
@@ -943,7 +922,6 @@ async fn write_preserves_restrictive_mode_on_existing_file() {
 		.expect("write");
 
 	assert!(!result.is_error);
-	tool.pending().unwrap().resolve(&ctx, "apply").await.expect("apply");
 	assert_eq!(
 		std::fs::read_to_string(&target).expect("read secret"),
 		"new secret content\n"
@@ -2239,13 +2217,6 @@ async fn child_registry_gets_fresh_store_registers_and_seen_lines() {
 		.await
 		.expect("cut");
 	assert!(!cut.is_error, "{}", cut.content);
-	let resolve_cut = parent
-		.get("write")
-		.expect("parent write")
-		.execute(&json!({ "path": "xd://resolve", "content": "apply cut" }), &ctx)
-		.await
-		.expect("resolve cut");
-	assert!(!resolve_cut.is_error, "{}", resolve_cut.content);
 	let cut_content = "l1\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
 	assert_eq!(std::fs::read_to_string(&path).expect("read"), cut_content);
 
@@ -2301,13 +2272,6 @@ async fn child_registry_gets_fresh_store_registers_and_seen_lines() {
 		.await
 		.expect("edit");
 	assert!(!landed.is_error, "{}", landed.content);
-	let resolve_landed = fresh
-		.get("write")
-		.expect("fresh write")
-		.execute(&json!({ "path": "xd://resolve", "content": "apply landed" }), &ctx)
-		.await
-		.expect("resolve landed");
-	assert!(!resolve_landed.is_error, "{}", resolve_landed.content);
 	assert_eq!(
 		std::fs::read_to_string(&path).expect("read"),
 		"l1\nl3\nl4\nl5\nl6\nl7\nl8\ndelta\nl10\n"
