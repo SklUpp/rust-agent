@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
@@ -445,8 +446,6 @@ struct SteeringInjection {
 #[derive(Default)]
 struct Steering {
 	injections: Vec<SteeringInjection>,
-	/// Injections held back by [`SteeringMode::OneAtATime`] for a later boundary.
-	held: Vec<SteeringInjection>,
 	interrupted: bool,
 	/// Supervisor-supplied reason for the interrupt (for example the
 	/// `--max-time` deadline). A later interrupt never replaces an earlier
@@ -481,56 +480,33 @@ impl Steering {
 		steering
 	}
 
-	/// Merge previously held injections, then apply [`SteeringMode`].
-	///
-	/// `OneAtATime` keeps unreleased injections on `self.held` (FIFO). The loop
-	/// parks them on [`AgentLoop`]'s durable hold queue so interrupt / turn-limit
-	/// / normal exit never drops them; the next boundary or dialog drains them.
-	/// Interrupts always apply immediately.
-	fn select_with_held(
-		mut drained: Self,
-		held_back: impl IntoIterator<Item = SteeringInjection>,
-		mode: SteeringMode,
-	) -> Self {
-		let mut injections: Vec<SteeringInjection> =
-			held_back.into_iter().chain(drained.injections).collect();
-		let (released, held) = match mode {
-			SteeringMode::All => (std::mem::take(&mut injections), Vec::new()),
-			SteeringMode::OneAtATime => {
-				if injections.is_empty() {
-					(Vec::new(), Vec::new())
-				} else {
-					let first = injections.remove(0);
-					(vec![first], injections)
-				}
-			},
-		};
-		drained.injections = released;
-		drained.held = held;
-		drained
-	}
 }
 
-/// Park mid-turn injections under [`SteeringMode::OneAtATime`].
-fn take_injection_for_mode(
-	pending: &mut Vec<SteeringInjection>,
-	incoming: SteeringInjection,
-	mode: SteeringMode,
-	held: &Mutex<Vec<SteeringInjection>>,
+/// Push steering injections onto the shared FIFO (back).
+fn enqueue_held(
+	held: &Mutex<VecDeque<SteeringInjection>>,
+	items: impl IntoIterator<Item = SteeringInjection>,
 ) {
+	let Ok(mut guard) = held.lock() else {
+		return;
+	};
+	guard.extend(items);
+}
+
+/// Release from the shared FIFO according to [`SteeringMode`].
+///
+/// `All` drains every pending injection (FIFO). `OneAtATime` pops exactly one
+/// from the front and leaves the rest queued for later boundaries / turn-ends.
+fn release_held(
+	held: &Mutex<VecDeque<SteeringInjection>>,
+	mode: SteeringMode,
+) -> Vec<SteeringInjection> {
+	let Ok(mut guard) = held.lock() else {
+		return Vec::new();
+	};
 	match mode {
-		SteeringMode::All => pending.push(incoming),
-		SteeringMode::OneAtATime => {
-			if pending.is_empty() {
-				pending.push(incoming);
-			} else if let Ok(mut guard) = held.lock() {
-				guard.push(incoming);
-			} else {
-				// Lock poisoned: still keep the injection on the pending path so
-				// it is not dropped.
-				pending.push(incoming);
-			}
-		},
+		SteeringMode::All => guard.drain(..).collect(),
+		SteeringMode::OneAtATime => guard.pop_front().into_iter().collect(),
 	}
 }
 
@@ -890,17 +866,17 @@ fn overflow_attempt_emitted_output(terminal: Option<&(Message, TurnStatus)>) -> 
 	let Some((message, status)) = terminal else {
 		return false;
 	};
-	if !message.content.trim().is_empty() {
+	if !message.content.is_empty() {
 		return true;
 	}
 	if !message.tool_calls.is_empty() {
 		return true;
 	}
 	if message.parts.iter().any(|part| match part {
-		ContentPart::Text { text } => !text.trim().is_empty(),
-		ContentPart::Thinking { .. }
-		| ContentPart::RedactedThinking { .. }
-		| ContentPart::ToolCall { .. } => true,
+		ContentPart::Text { text } => !text.is_empty(),
+		ContentPart::Thinking { thinking, .. } => !thinking.is_empty(),
+		ContentPart::RedactedThinking { data } => !data.is_empty(),
+		ContentPart::ToolCall { .. } => true,
 		_ => false,
 	}) {
 		return true;
@@ -994,9 +970,13 @@ pub struct AgentLoop {
 	compaction: CompactionOptions,
 	/// Steering release policy at turn boundaries. Wave-1 default is `All`.
 	steering_mode: SteeringMode,
-	/// Unconsumed `OneAtATime` injections parked across boundaries and dialog
-	/// exits so interrupt / max-turns / normal return never drops them.
-	held_steering: Mutex<Vec<SteeringInjection>>,
+	/// Shared FIFO of unconsumed steering injections.
+	///
+	/// Mid-turn `InjectMessage` events only enqueue here. Release happens at
+	/// turn boundaries / turn-end via [`release_held`]. Wave 2 hosts MUST call
+	/// [`Self::take_held_steering`] after `run` returns — `AgentLoop` is built
+	/// fresh per run (`runtime.rs`), so anything left here is otherwise lost.
+	held_steering: Mutex<VecDeque<SteeringInjection>>,
 	/// Boot nanos for stream-attempt identity (`{boot_nanos}-{counter}`).
 	/// Attempts stay unique across process restarts reusing a branch, so a
 	/// new stream can never alias a recovered fragment's attempt.
@@ -1072,7 +1052,7 @@ impl AgentLoop {
 			turn_observer: None,
 			compaction: CompactionOptions::default(),
 			steering_mode: SteeringMode::All,
-			held_steering: Mutex::new(Vec::new()),
+			held_steering: Mutex::new(VecDeque::new()),
 			stream_boot_nanos: std::time::SystemTime::now()
 				.duration_since(std::time::UNIX_EPOCH)
 				.map(|d| d.as_nanos() as u64)
@@ -1108,7 +1088,7 @@ impl AgentLoop {
 			turn_observer: None,
 			compaction: CompactionOptions::default(),
 			steering_mode: SteeringMode::All,
-			held_steering: Mutex::new(Vec::new()),
+			held_steering: Mutex::new(VecDeque::new()),
 			stream_boot_nanos: std::time::SystemTime::now()
 				.duration_since(std::time::UNIX_EPOCH)
 				.map(|d| d.as_nanos() as u64)
@@ -1244,6 +1224,30 @@ impl AgentLoop {
 	#[must_use]
 	pub fn steering_mode(&self) -> SteeringMode {
 		self.steering_mode
+	}
+
+	/// Drain every unconsumed steering injection as [`SteeringEvent`]s (FIFO).
+	///
+	/// Wave 2 (`runtime.rs` / RPC) MUST call this after `run` returns and
+	/// re-queue the events on the next dialog's steering channel. `AgentLoop`
+	/// is constructed fresh per run, so leaving items here strands them.
+	pub fn take_held_steering(&self) -> Vec<SteeringEvent> {
+		let Ok(mut guard) = self.held_steering.lock() else {
+			return Vec::new();
+		};
+		guard
+			.drain(..)
+			.map(|injection| SteeringEvent::InjectMessage {
+				parts: injection.parts,
+				delivery_id: injection.delivery_id,
+			})
+			.collect()
+	}
+
+	/// Number of unconsumed steering injections still parked on this loop.
+	#[must_use]
+	pub fn held_steering_len(&self) -> usize {
+		self.held_steering.lock().map(|guard| guard.len()).unwrap_or(0)
 	}
 
 	/// Push undelivered background results and buffered peer mail as user
@@ -1573,36 +1577,30 @@ impl AgentLoop {
 			|| state.total_turns < self.config.max_turns
 		{
 			if let Some(rx) = steering_rx.as_deref_mut() {
-				let prior_held = self
-					.held_steering
-					.lock()
-					.map(|mut guard| std::mem::take(&mut *guard))
-					.unwrap_or_default();
 				let drained = Steering::drain(rx);
-				let steering =
-					Steering::select_with_held(drained, prior_held, self.steering_mode);
-				if let Ok(mut guard) = self.held_steering.lock() {
-					// Park unreleased injections so exit paths never drop them.
-					*guard = steering.held;
-				}
+				// New arrivals go to the back of the shared FIFO; release policy
+				// then pops from the front so streaming leftovers stay ahead of
+				// later tool-batch arrivals.
+				enqueue_held(&self.held_steering, drained.injections);
+				let released = release_held(&self.held_steering, self.steering_mode);
 				// Accepted sends were already receipted: hand them to the state
 				// before an interrupt can end the dialog, or they would be lost
 				// while their `injected` receipt stands. The preceding history is
 				// durable first so an atomically consumed peer row chains after it.
-				if !steering.injections.is_empty() {
+				if !released.is_empty() {
 					self.persist_conversation(&state.messages).await?;
 				}
-				for injection in steering.injections {
+				for injection in released {
 					announce_user_steer(&events, &injection.parts).await;
 					self.accept_injection(state, injection).await?;
 				}
-				if steering.interrupted {
+				if drained.interrupted {
 					// Accepted sends were already receipted: make the injected
 					// rows durable before the dialog unwinds, so a host reload
 					// does not lose what the supervisor accepted.
 					cancellation_token.cancel();
 					self.persist_conversation(&state.messages).await?;
-					return Err(interrupt_error(steering.reason));
+					return Err(interrupt_error(drained.reason));
 				}
 			}
 			// Persist preceding messages in order before appending worker completions.
@@ -2471,15 +2469,13 @@ impl AgentLoop {
 
 			// Ack first (the consumer takes it on `TurnEnd`), with the boundary
 			// already counting the injections journaled right after it.
-			let mut turn_injections = Vec::new();
-			for injection in pending_injections.into_iter().chain(outcome.injections) {
-				take_injection_for_mode(
-					&mut turn_injections,
-					injection,
-					self.steering_mode,
-					&self.held_steering,
-				);
-			}
+			// Stream leftovers already sit at the front of held_steering; tool-batch
+			// arrivals append to the back so FIFO stays [stream…][tools…].
+			enqueue_held(
+				&self.held_steering,
+				pending_injections.into_iter().chain(outcome.injections),
+			);
+			let turn_injections = release_held(&self.held_steering, self.steering_mode);
 			let injection_count = turn_injections.len();
 			let ack_rx = self.begin_turn_ack(turn_start, state.messages.len() + injection_count);
 			// Injected messages land after the tool responses and after the turn
@@ -2581,12 +2577,10 @@ impl AgentLoop {
 						biased;
 						event = rx.recv() => match event {
 							Some(SteeringEvent::InjectMessage { parts, delivery_id }) => {
-								take_injection_for_mode(
-									&mut outcome.injections,
-									SteeringInjection { parts, delivery_id },
-									self.steering_mode,
-									&self.held_steering,
-								);
+								enqueue_held(
+								&self.held_steering,
+								[SteeringInjection { parts, delivery_id }],
+							);
 							},
 							Some(SteeringEvent::Interrupt) => outcome.interrupted = true,
 							Some(SteeringEvent::InterruptWithReason(reason)) => {
@@ -2760,12 +2754,10 @@ impl AgentLoop {
 									));
 								}
 								Some(SteeringEvent::InjectMessage { parts, delivery_id }) => {
-									take_injection_for_mode(
-										injections,
-										SteeringInjection { parts, delivery_id },
-										self.steering_mode,
-										&self.held_steering,
-									);
+									enqueue_held(
+									&self.held_steering,
+									[SteeringInjection { parts, delivery_id }],
+								);
 								}
 								None => {
 									tokio::select! {
@@ -2809,11 +2801,9 @@ impl AgentLoop {
 								return Err(NextAssistantError::interrupted(partial, reason));
 							}
 							Some(SteeringEvent::InjectMessage { parts, delivery_id }) => {
-								take_injection_for_mode(
-									injections,
-									SteeringInjection { parts, delivery_id },
-									self.steering_mode,
+								enqueue_held(
 									&self.held_steering,
+									[SteeringInjection { parts, delivery_id }],
 								);
 							}
 							None => {
@@ -2890,12 +2880,10 @@ impl AgentLoop {
 									return Err(NextAssistantError::interrupted(partial, reason));
 								}
 								Some(SteeringEvent::InjectMessage { parts, delivery_id }) => {
-									take_injection_for_mode(
-										injections,
-										SteeringInjection { parts, delivery_id },
-										self.steering_mode,
-										&self.held_steering,
-									);
+									enqueue_held(
+									&self.held_steering,
+									[SteeringInjection { parts, delivery_id }],
+								);
 									continue;
 								}
 								None => {
@@ -3360,6 +3348,37 @@ mod steering_parts_tests {
 	/// A reason that arrives through `absorb` is the source of the aborted
 	/// turn's label and the surfaced error; a later interrupt must not replace
 	/// the first terminal cause.
+	#[test]
+	fn one_at_a_time_fifo_preserves_stream_then_tool_order() {
+		let held: Mutex<VecDeque<SteeringInjection>> = Mutex::new(VecDeque::new());
+		let label = |name: &str| SteeringInjection {
+			parts: vec![ContentPart::text(name)],
+			delivery_id: None,
+		};
+		let text_of = |injection: &SteeringInjection| match &injection.parts[0] {
+			ContentPart::Text { text } => text.clone(),
+			other => panic!("expected text part, got {other:?}"),
+		};
+
+		// Stream phase enqueues [A, B] to the back.
+		enqueue_held(&held, [label("A"), label("B")]);
+		// Tool phase appends [C, D] behind them → FIFO [A, B, C, D].
+		enqueue_held(&held, [label("C"), label("D")]);
+		// Turn-end OneAtATime releases A; leftovers stay B, C, D.
+		let first = release_held(&held, SteeringMode::OneAtATime);
+		assert_eq!(first.len(), 1);
+		assert_eq!(text_of(&first[0]), "A");
+
+		let mut order = Vec::new();
+		for _ in 0..3 {
+			let next = release_held(&held, SteeringMode::OneAtATime);
+			assert_eq!(next.len(), 1);
+			order.push(text_of(&next[0]));
+		}
+		assert_eq!(order, ["B", "C", "D"]);
+		assert!(held.lock().expect("lock").is_empty());
+	}
+
 	#[test]
 	fn absorb_keeps_the_first_interrupt_reason() {
 		let mut steering = Steering::default();
