@@ -91,6 +91,9 @@ pub struct CompactionOptions {
 	pub shake_max_chars:         usize,
 	/// Local methods to try, in order. Empty disables every method.
 	pub method_order:            Vec<CompactionMethod>,
+	/// Optional focus instructions for summarizer-class methods (`/compact <focus>`).
+	/// Local prune/shake methods ignore this; summarizer hooks receive it.
+	pub focus:                   Option<String>,
 }
 
 impl Default for CompactionOptions {
@@ -107,11 +110,28 @@ impl Default for CompactionOptions {
 			shake_tool_outputs:     true,
 			shake_max_chars:        4_000,
 			method_order:           vec![CompactionMethod::Shake, CompactionMethod::Soft],
+			focus:                  None,
 		}
 	}
 }
 
 impl CompactionOptions {
+	/// Manual `/compact [<focus>]` options: soft cut with optional focus text.
+	#[must_use]
+	pub fn manual(focus: Option<String>) -> Self {
+		Self {
+			focus: focus.filter(|value| !value.trim().is_empty()),
+			..Self::default()
+		}
+	}
+
+	/// Attach focus instructions for summarizer-class methods.
+	#[must_use]
+	pub fn with_focus(mut self, focus: Option<String>) -> Self {
+		self.focus = focus.filter(|value| !value.trim().is_empty());
+		self
+	}
+
 	/// Legacy `compact(…, min_recent)` behavior: budget-only soft cut, no
 	/// supersede/shake passes, no recent-token floor.
 	fn legacy(min_recent: usize) -> Self {
@@ -602,6 +622,8 @@ fn shake_tool_outputs(
 }
 
 impl Compactor {
+	/// Compaction rewrites the *model context projection* only. Session history
+	/// owned by the host/durable store is never deleted by these methods.
 	/// Compact messages slice to fit within token_budget.
 	/// Guarantees:
 	/// 1. System messages at the head are preserved.
@@ -788,62 +810,88 @@ impl Compactor {
 		}
 
 		let mut current_tokens = count_messages(&system_messages) + count_messages(&conversation);
+		let mut method_rewritten = rewritten.clone();
+		let mut working = conversation;
+		let mut committed_any_method = false;
+		// Focus is reserved for summarizer-class methods; local prune/shake ignore it
+		// but keep the value visible so hosts can pass `/compact <focus>` through.
+		let _focus = options.focus.as_deref();
 		for method in &options.method_order {
 			if current_tokens <= token_budget {
 				break;
 			}
 			match method {
 				CompactionMethod::Shake if options.shake_tool_outputs => {
-					let protected = protected_start(&conversation, &options, &count_message);
-					let shaken = shake_tool_outputs(&mut conversation, protected, &options);
-					if !shaken.is_empty() {
-						rewritten.extend(shaken);
-						current_tokens =
-							count_messages(&system_messages) + count_messages(&conversation);
+					let mut candidate = working.clone();
+					let protected = protected_start(&candidate, &options, &count_message);
+					let shaken = shake_tool_outputs(&mut candidate, protected, &options);
+					if shaken.is_empty() {
+						// Method cannot shrink further; try the next one without mutation.
+						continue;
 					}
+					let candidate_tokens =
+						count_messages(&system_messages) + count_messages(&candidate);
+					if candidate_tokens >= current_tokens {
+						continue;
+					}
+					working = candidate;
+					method_rewritten.extend(shaken);
+					current_tokens = candidate_tokens;
+					committed_any_method = true;
 				},
 				CompactionMethod::Soft => {
-					let cut = soft_cut_start(&conversation, budget, &options, &count_message);
-					if cut == 0 && rewritten.is_empty() {
-						return (messages.to_vec(), CompactionOutcome::default());
+					let cut = soft_cut_start(&working, budget, &options, &count_message);
+					if cut == 0 {
+						// Soft cannot shrink; leave prior committed work and try next.
+						continue;
 					}
 					let leading = system_messages.len();
-					let report = (cut > 0).then_some(CompactionReport {
+					let report = Some(CompactionReport {
 						old_len: messages.len(),
 						leading_system: leading,
 						kept_from: leading + cut,
 						kept_at: leading + 1,
 					});
-					let rewritten_indices = rewritten
+					let rewritten_indices = method_rewritten
 						.into_iter()
 						.filter(|index| *index >= cut)
-						.map(|index| if cut > 0 {
-							leading + 1 + (index - cut)
-						} else {
-							leading + index
-						})
+						.map(|index| leading + 1 + (index - cut))
 						.collect();
 					let mut result = system_messages;
-					if cut > 0 {
-						let summary_notice = format!(
+					let summary_notice = if let Some(focus) = options.focus.as_deref() {
+						format!(
+							"{COMPACTION_NOTICE_PREFIX}{cut} earlier turn(s) were pruned to fit the context limit; focus: {focus}]"
+						)
+					} else {
+						format!(
 							"{COMPACTION_NOTICE_PREFIX}{cut} earlier turn(s) were pruned to fit the context limit]"
-						);
-						result.push(Message::system(summary_notice));
-					}
-					result.extend(conversation.into_iter().skip(cut));
+						)
+					};
+					result.push(Message::system(summary_notice));
+					result.extend(working.into_iter().skip(cut));
 					return (
 						result,
 						CompactionOutcome { report, rewritten_indices },
 					);
 				},
 				// Summarizer-class methods need a provider; this module prunes only.
+				// When a host later wires handoff/remote, pass `options.focus` through.
 				CompactionMethod::Shake
 				| CompactionMethod::Handoff
 				| CompactionMethod::Remote => {},
 			}
 		}
 
-		if rewritten.is_empty() {
+		// No soft cut landed. Keep supersede/shake commits only when they actually
+		// changed the projection; otherwise return the original messages unchanged
+		// so a failed method chain never applies a partial mutation.
+		// Supersede rewrites are correctness work and stay even without a method.
+		if !committed_any_method && method_rewritten.is_empty() {
+			return (messages.to_vec(), CompactionOutcome::default());
+		}
+		let rewritten = method_rewritten;
+		let conversation = working;
+		if rewritten.is_empty() && !committed_any_method {
 			return (messages.to_vec(), CompactionOutcome::default());
 		}
 		let leading = system_messages.len();

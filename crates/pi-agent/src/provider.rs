@@ -99,6 +99,43 @@ pub enum ProviderError {
 	Timeout(String),
 }
 
+impl ProviderError {
+	/// True when the provider rejected the request for context-window overflow.
+	///
+	/// Used by the agent loop to trigger one overflow compaction + single retry.
+	/// Classification reuses the OpenAI-compatible overflow text patterns in
+	/// [`error_flags`].
+	#[must_use]
+	pub fn is_context_overflow(&self) -> bool {
+		fn overflow_text(text: &str) -> bool {
+			if error_flags::has_token_context_overflow_evidence(text) {
+				return true;
+			}
+			// Donor GENERIC_LIMIT_OVERFLOW / bare-413-no-body patterns that are
+			// private to `error_flags`; keep the public helper self-contained.
+			let lower = text.to_ascii_lowercase();
+			if lower.contains("exceeds the limit of ") {
+				return true;
+			}
+			lower.contains("413") && lower.contains("(no body)")
+				|| lower.contains("400") && lower.contains("(no body)")
+		}
+		match self {
+			Self::HttpStatus(status, body) => {
+				overflow_text(body) || (*status == 413 && body.trim().is_empty())
+			},
+			Self::Network(msg)
+			| Self::AuthRefresh(msg)
+			| Self::Protocol(msg)
+			| Self::InvalidBaseUrl(msg)
+			| Self::UnsupportedImage(msg)
+			| Self::InvalidToolChoice(msg)
+			| Self::Timeout(msg) => overflow_text(msg),
+			Self::Serialization(err) => overflow_text(&err.to_string()),
+		}
+	}
+}
+
 /// Request-scoped tool selection.
 ///
 /// Mirrors the upstream one-shot `toolChoice` contract: the value belongs to a
@@ -1094,6 +1131,49 @@ pub fn normalize_usage(raw: &OpenAiUsage) -> TokenUsage {
 		// OpenAI reports no Anthropic cache-ttl/server-tool breakdown.
 		..TokenUsage::default()
 	}
+}
+
+/// Inject a volatile date/cwd reminder into the first user message so the
+/// system prompt can stay a stable prefix for prompt caching.
+///
+/// Returns a new `Vec` when injection happens; returns a clone of `messages`
+/// when there is no user message or the reminder is already present. Never
+/// mutates the caller's session history.
+#[must_use]
+pub fn inject_stable_prefix_reminder(messages: &[Message], reminder: &str) -> Vec<Message> {
+	if reminder.is_empty() {
+		return messages.to_vec();
+	}
+	let Some(index) = messages.iter().position(|message| message.role == Role::User) else {
+		return messages.to_vec();
+	};
+	let first = &messages[index];
+	if first.content.starts_with(reminder) {
+		return messages.to_vec();
+	}
+	if first.parts.iter().any(|part| matches!(part, crate::state::ContentPart::Text { text } if text == reminder)) {
+		return messages.to_vec();
+	}
+	let mut out = messages.to_vec();
+	let injected = &mut out[index];
+	if injected.parts.is_empty() {
+		injected.content = format!("{reminder}\n\n{}", injected.content);
+	} else {
+		injected.parts.insert(
+			0,
+			crate::state::ContentPart::Text {
+				text: reminder.to_string(),
+			},
+		);
+		// Keep `content` aligned with the leading text part for consumers that
+		// still read the flat field.
+		if injected.content.is_empty() {
+			injected.content = reminder.to_string();
+		} else if !injected.content.starts_with(reminder) {
+			injected.content = format!("{reminder}\n\n{}", injected.content);
+		}
+	}
+	out
 }
 
 /// Convert pi-agent domain messages into OpenAI API messages.

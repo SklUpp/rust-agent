@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, time::Duration};
 use async_trait::async_trait;
 
 use super::*;
+use crate::state::{Message, Role};
 use crate::provider::{
 	body::{bounded_redaction, read_body_bounded},
 	retry::{
@@ -64,7 +65,23 @@ pub struct OpenAiCompatibleProvider {
 	/// Accept the `developer` role instead of folding it into `system`.
 	developer_role: bool,
 	/// Accept `reasoning_effort` at all; when false the field is omitted.
+	///
+	/// Prefer [`Self::reasoning_supported`] for tri-state gating; this flag is
+	/// the legacy boolean kept for existing `with_reasoning_effort_support`.
 	supports_reasoning_effort: bool,
+	/// Tri-state reasoning support from catalog/metadata.
+	///
+	/// - `Some(true)`: effort may be sent when levels are declared (or no levels gate).
+	/// - `Some(false)`: never serialize `reasoning_effort`.
+	/// - `None`: undeclared — never serialize `reasoning_effort`.
+	reasoning_supported: Option<bool>,
+	/// Whether the model declared concrete reasoning effort levels.
+	///
+	/// When false, `reasoning_effort` stays off the wire even if support is true.
+	reasoning_levels_declared: bool,
+	/// Stable system-prompt prefix kept byte-stable across turns for caching.
+	/// Date/cwd reminders ride the first user message instead.
+	stable_system_prefix: Option<String>,
 	/// Per-model effort remap applied to `reasoning_effort`.
 	reasoning_effort_map: BTreeMap<String, String>,
 	/// Wire field carrying the output-token cap.
@@ -142,6 +159,9 @@ impl OpenAiCompatibleProvider {
 			service_tier: None,
 			developer_role: true,
 			supports_reasoning_effort: true,
+			reasoning_supported: Some(true),
+			reasoning_levels_declared: true,
+			stable_system_prefix: None,
 			reasoning_effort_map: BTreeMap::new(),
 			max_tokens_field: MaxTokensField::default(),
 			max_tokens: None,
@@ -278,7 +298,39 @@ impl OpenAiCompatibleProvider {
 	/// Accept `reasoning_effort`; when false the field is omitted entirely.
 	pub fn with_reasoning_effort_support(mut self, enabled: bool) -> Self {
 		self.supports_reasoning_effort = enabled;
+		self.reasoning_supported = Some(enabled);
+		if !enabled {
+			self.reasoning_levels_declared = false;
+		}
 		self
+	}
+
+	/// Tri-state reasoning support. `None`/false never serialize `reasoning_effort`.
+	pub fn with_reasoning_supported(mut self, supported: Option<bool>) -> Self {
+		self.reasoning_supported = supported;
+		self.supports_reasoning_effort = supported == Some(true);
+		self
+	}
+
+	/// Whether concrete reasoning levels are declared for this model.
+	pub fn with_reasoning_levels_declared(mut self, declared: bool) -> Self {
+		self.reasoning_levels_declared = declared;
+		self
+	}
+
+	/// Pin a byte-stable system-prompt prefix for prompt caching.
+	///
+	/// Empty values are treated as unset. Callers keep date/cwd out of this
+	/// prefix and inject them via [`crate::provider::inject_stable_prefix_reminder`].
+	pub fn with_stable_system_prefix(mut self, prefix: Option<String>) -> Self {
+		self.stable_system_prefix = prefix.filter(|value| !value.is_empty());
+		self
+	}
+
+	/// Configured stable system-prompt prefix, if any.
+	#[must_use]
+	pub fn stable_system_prefix(&self) -> Option<&str> {
+		self.stable_system_prefix.as_deref()
 	}
 
 	/// Install the per-model `reasoning_effort` remap.
@@ -360,6 +412,13 @@ impl OpenAiCompatibleProvider {
 		format!("{}/chat/completions", self.base_url.trim_end_matches('/'))
 	}
 
+	/// Whether `reasoning_effort` may appear on the wire.
+	fn reasoning_effort_allowed(&self) -> bool {
+		self.supports_reasoning_effort
+			&& self.reasoning_supported == Some(true)
+			&& self.reasoning_levels_declared
+	}
+
 	fn request(
 		&self,
 		messages: &[Message],
@@ -405,16 +464,21 @@ impl OpenAiCompatibleProvider {
 			(Some(cap), MaxTokensField::MaxCompletionTokens) => (None, Some(cap)),
 			(None, _) => (None, None),
 		};
+		let messages = if let Some(prefix) = self.stable_system_prefix.as_deref() {
+			ensure_stable_system_prefix(messages, prefix)
+		} else {
+			messages.to_vec()
+		};
 		Ok(OpenAiChatRequest {
 			model: self.model.clone(),
-			messages: to_openai_messages_with_developer_role(messages, self.developer_role)?,
+			messages: to_openai_messages_with_developer_role(&messages, self.developer_role)?,
 			tools,
 			tool_choice,
 			stream,
 			stream_options: (stream && self.usage_in_streaming)
 				.then_some(OpenAiStreamOptions { include_usage: true }),
 			store: self.supports_store.then_some(true),
-			reasoning_effort: if !self.supports_reasoning_effort {
+			reasoning_effort: if !self.reasoning_effort_allowed() {
 				None
 			} else if self.force_reasoning_off {
 				Some("none".to_string())
@@ -437,6 +501,25 @@ impl OpenAiCompatibleProvider {
 			metadata: self.metadata.clone(),
 		})
 	}
+}
+
+/// Keep the leading system message byte-stable for prompt caching.
+///
+/// When `prefix` is set, the first system message becomes exactly that prefix
+/// (or a leading system message is inserted). Later system messages and the
+/// conversation are left untouched so date/cwd can ride the user turn instead.
+fn ensure_stable_system_prefix(messages: &[Message], prefix: &str) -> Vec<Message> {
+	let mut out = messages.to_vec();
+	match out.first_mut() {
+		Some(first) if first.role == Role::System => {
+			if first.content != prefix {
+				first.content = prefix.to_string();
+				first.parts.clear();
+			}
+		},
+		_ => out.insert(0, Message::system(prefix)),
+	}
+	out
 }
 
 /// Drop `function.strict` for dialects that reject OpenAI strict-mode schemas.

@@ -23,6 +23,23 @@ use crate::{
 
 /// Messages that must survive compaction even when over budget.
 const MIN_RECENT_MESSAGES: usize = 4;
+/// `AgentConfig.max_turns == UNLIMITED_TURNS` disables the turn ceiling.
+pub const UNLIMITED_TURNS: usize = 0;
+
+/// How many queued steering injections to release at one turn boundary.
+///
+/// `All` drains every pending injection (historical Wave-1 default).
+/// `OneAtATime` releases exactly one `InjectMessage` per boundary and keeps the
+/// rest buffered in FIFO order for later boundaries (OMP `one-at-a-time`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SteeringMode {
+	/// Release every pending steering injection at the boundary.
+	#[default]
+	All,
+	/// Release one steering injection per boundary; preserve FIFO order.
+	OneAtATime,
+}
+
 
 /// Terminal status for an assistant message.
 ///
@@ -460,6 +477,30 @@ impl Steering {
 		}
 		steering
 	}
+
+	/// Apply [`SteeringMode`] to a fully drained batch plus any previously
+	/// held-back injections. `OneAtATime` releases one injection and returns
+	/// the rest as `held_back` (FIFO). Interrupts always apply.
+	fn select(
+		mut drained: Self,
+		held_back: impl IntoIterator<Item = SteeringInjection>,
+		mode: SteeringMode,
+	) -> (Self, Vec<SteeringInjection>) {
+		let mut injections: Vec<SteeringInjection> =
+			held_back.into_iter().chain(drained.injections).collect();
+		let released = match mode {
+			SteeringMode::All => std::mem::take(&mut injections),
+			SteeringMode::OneAtATime => {
+				if injections.is_empty() {
+					Vec::new()
+				} else {
+					vec![injections.remove(0)]
+				}
+			},
+		};
+		drained.injections = released;
+		(drained, injections)
+	}
 }
 
 /// Outcome of one tool batch.
@@ -812,8 +853,20 @@ fn interrupt_error(reason: Option<String>) -> AgentError {
 /// supplied by the supervisor (for example the `--max-time` deadline) is
 /// recorded verbatim; a bare interrupt is a user interrupt.
 fn interrupted_message(mut message: Message, reason: Option<String>) -> Message {
-	message.stop_reason = Some(StopReason::Aborted);
-	message.error_message = Some(reason.unwrap_or_else(|| "Interrupted by user".to_string()));
+	// A completed assistant (tool_use/stop) keeps its terminal reason; cancel
+	// during the tool batch is recorded on the turn/tool outcomes separately.
+	if !matches!(
+		message.stop_reason,
+		Some(StopReason::ToolUse | StopReason::Stop)
+	) {
+		message.stop_reason = Some(StopReason::Aborted);
+	}
+	if message.error_message.is_none() {
+		message.error_message =
+			Some(reason.unwrap_or_else(|| "Interrupted by user".to_string()));
+	} else if let Some(reason) = reason {
+		message.error_message = Some(reason);
+	}
 	message
 }
 
@@ -869,6 +922,8 @@ pub struct AgentLoop {
 	/// Compaction policy for this run: recent-token floor, supersede/shake
 	/// passes, and the soft-cut fallback. Hosts replace it from settings.
 	compaction: CompactionOptions,
+	/// Steering release policy at turn boundaries. Wave-1 default is `All`.
+	steering_mode: SteeringMode,
 	/// Boot nanos for stream-attempt identity (`{boot_nanos}-{counter}`).
 	/// Attempts stay unique across process restarts reusing a branch, so a
 	/// new stream can never alias a recovered fragment's attempt.
@@ -943,6 +998,7 @@ impl AgentLoop {
 			hooks: None,
 			turn_observer: None,
 			compaction: CompactionOptions::default(),
+			steering_mode: SteeringMode::All,
 			stream_boot_nanos: std::time::SystemTime::now()
 				.duration_since(std::time::UNIX_EPOCH)
 				.map(|d| d.as_nanos() as u64)
@@ -977,6 +1033,7 @@ impl AgentLoop {
 			hooks: None,
 			turn_observer: None,
 			compaction: CompactionOptions::default(),
+			steering_mode: SteeringMode::All,
 			stream_boot_nanos: std::time::SystemTime::now()
 				.duration_since(std::time::UNIX_EPOCH)
 				.map(|d| d.as_nanos() as u64)
@@ -1097,6 +1154,21 @@ impl AgentLoop {
 	pub fn with_compaction(mut self, compaction: CompactionOptions) -> Self {
 		self.compaction = compaction;
 		self
+	}
+
+	/// Set how many queued steering injections release at each turn boundary.
+	///
+	/// Wave-1 default is [`SteeringMode::All`]. Wave-2 wires RPC/config into this.
+	#[must_use]
+	pub fn with_steering_mode(mut self, mode: SteeringMode) -> Self {
+		self.steering_mode = mode;
+		self
+	}
+
+	/// Current steering release policy.
+	#[must_use]
+	pub fn steering_mode(&self) -> SteeringMode {
+		self.steering_mode
 	}
 
 	/// Push undelivered background results and buffered peer mail as user
@@ -1422,9 +1494,16 @@ impl AgentLoop {
 		// the follow-up request; Claude Code reports the same state as
 		// `stop_hook_active`.
 		let mut stop_hook_active = false;
-		while state.total_turns < self.config.max_turns {
+		// Injections held back by `SteeringMode::OneAtATime` across boundaries.
+		let mut held_steering: Vec<SteeringInjection> = Vec::new();
+		while self.config.max_turns == UNLIMITED_TURNS
+			|| state.total_turns < self.config.max_turns
+		{
 			if let Some(rx) = steering_rx.as_deref_mut() {
-				let steering = Steering::drain(rx);
+				let drained = Steering::drain(rx);
+				let (steering, remaining) =
+					Steering::select(drained, std::mem::take(&mut held_steering), self.steering_mode);
+				held_steering = remaining;
 				// Accepted sends were already receipted: hand them to the state
 				// before an interrupt can end the dialog, or they would be lost
 				// while their `injected` receipt stands. The preceding history is
@@ -1616,18 +1695,71 @@ impl AgentLoop {
 				}
 			}
 			let mut pending_injections = Vec::new();
-			let mut assistant = match self
-				.next_assistant(
-					&active_provider,
-					&state.messages,
-					&schemas,
-					&tool_choice,
-					events.as_ref(),
-					&cancellation_token,
-					steering_rx.as_deref_mut(),
-					&mut pending_injections,
-				)
-				.await
+			let mut overflow_retried = false;
+			let mut assistant = loop {
+				match self
+					.next_assistant(
+						&active_provider,
+						&state.messages,
+						&schemas,
+						&tool_choice,
+						events.as_ref(),
+						&cancellation_token,
+						steering_rx.as_deref_mut(),
+						&mut pending_injections,
+					)
+					.await
+				{
+					Ok(assistant) => break Ok(assistant),
+					Err(NextAssistantError::Failed { error, terminal })
+						if !overflow_retried
+							&& matches!(&error, AgentError::Provider(err) if err.is_context_overflow())
+							&& self.compaction.enabled =>
+					{
+						// Confirmed context overflow: compact once, then retry the
+						// model call exactly once. A second overflow surfaces.
+						overflow_retried = true;
+						let model = active_provider.model().unwrap_or("");
+						let options = CompactionOptions {
+							min_recent_messages: MIN_RECENT_MESSAGES,
+							..self.compaction.clone()
+						};
+						let before_len = state.messages.len();
+						let (compacted, outcome) =
+							Compactor::compact_outcome_for_model_with_options(
+								model,
+								&state.messages,
+								context_limit,
+								&options,
+							);
+						if outcome.report.is_none()
+							&& outcome.rewritten_indices.is_empty()
+							&& compacted.len() >= before_len
+						{
+							break Err(NextAssistantError::Failed { error, terminal });
+						}
+						state.messages = compacted;
+						if let Some(observer) = &self.turn_observer
+							&& (outcome.report.is_some() || !outcome.rewritten_indices.is_empty())
+							&& !observer.compacted_rewrites(
+								&state.messages,
+								outcome.report.clone(),
+								&outcome.rewritten_indices,
+							)
+						{
+							eprintln!(
+								"warning: overflow compaction rewrite was not durable; the owner must retry it before the next destructive pass"
+							);
+						}
+						if outcome.report.is_some() || !outcome.rewritten_indices.is_empty() {
+							self.persist_compaction(&state.messages, &outcome).await?;
+						}
+						continue;
+					}
+					other => break other,
+				}
+			};
+			let mut assistant = match assistant
 			{
 				Ok(assistant) => assistant,
 				Err(NextAssistantError::Interrupted { message: partial, reason }) => {
