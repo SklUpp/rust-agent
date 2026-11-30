@@ -744,32 +744,6 @@ fn setup_same_provider_two_endpoints(
 	(agent_dir, cwd, sessions)
 }
 
-fn setup_distinct_endpoint_credentials(
-	base: &Path,
-	a_port: u16,
-	b_port: u16,
-) -> (PathBuf, PathBuf, PathBuf) {
-	let agent_dir = base.join("agent");
-	let cwd = base.join("work");
-	let sessions = base.join("sessions");
-	fs::create_dir_all(&agent_dir).expect("agent dir");
-	fs::create_dir_all(&cwd).expect("cwd");
-	fs::create_dir_all(&sessions).expect("sessions dir");
-	fs::write(
-		agent_dir.join("config.yml"),
-		"defaultModel: root/model-a\nproviders:\n  root:\n    api: openai-completions\n    apiKey: root-secret\n  target:\n    api: openai-completions\n    apiKey: target-key\n",
-	)
-	.expect("config.yml");
-	fs::write(
-		agent_dir.join("models.yml"),
-		format!(
-			"providers:\n  root:\n    api: openai-completions\n    apiKey: root-secret\n    models:\n      - id: model-a\n        contextWindow: 128000\n        baseUrl: \"http://127.0.0.1:{a_port}/v1\"\n  target:\n    api: openai-completions\n    apiKey: target-key\n    models:\n      - id: model-b\n        contextWindow: 128000\n        baseUrl: \"http://127.0.0.1:{b_port}/v1\"\n        reasoning: true\n        thinking:\n          efforts: [\"low\", \"high\"]\n          defaultLevel: max\n"
-		),
-	)
-	.expect("models.yml");
-	(agent_dir, cwd, sessions)
-}
-
 fn selectable_extra() -> &'static str {
 	"modelRoles:\n  smol: mockB/model-b\nprewalk:\n  enabled: true\n"
 }
@@ -1243,10 +1217,12 @@ fn prewalk_explicit_into_switches_on_first_write_when_todo_is_not_offered() {
 	fs::remove_dir_all(base).ok();
 }
 
-/// The prewalk switch to an alternate endpoint must resolve that endpoint's
-/// own credential; the root secret must never leak across the switch.
+/// Same provider id, different model endpoints: the prewalk switch must
+/// resolve the alternate endpoint and use its configured credential. Explicit
+/// root-key isolation is covered at the runtime level (RPC), because the CLI no
+/// longer accepts `--api-key`.
 #[test]
-fn prewalk_does_not_carry_the_root_secret_to_an_alternate_endpoint() {
+fn prewalk_switches_same_provider_to_an_alternate_endpoint() {
 	let a = MockWireServer::start(vec![tool_sse(&[(
 		"call-write",
 		"write",
@@ -1255,14 +1231,14 @@ fn prewalk_does_not_carry_the_root_secret_to_an_alternate_endpoint() {
 	let b = MockWireServer::start(vec![text_sse("alternate endpoint")]);
 	let base = temp_dir("prewalk-alternate-endpoint");
 	let (agent_dir, cwd, sessions) =
-		setup_distinct_endpoint_credentials(&base, a.port, b.port);
+		setup_same_provider_two_endpoints(&base, a.port, b.port);
 	let run_out = run(
 		arag(&agent_dir, &cwd, &sessions).args([
 			"--yolo",
 			"--tools",
 			"write,read",
 			"--prewalk-into",
-			"target/model-b",
+			"mockA/model-b",
 			"--session-id",
 			"prewalk-alternate-endpoint",
 			"-p",
@@ -1276,19 +1252,12 @@ fn prewalk_does_not_carry_the_root_secret_to_an_alternate_endpoint() {
 	);
 	assert_eq!(a.request_count(), 1);
 	assert_eq!(b.request_count(), 1, "the switch must reach the alternate endpoint");
-	let root_auth = a.authorization(0).expect("root authorization header");
-	assert!(
-		root_auth.contains("root-secret"),
-		"root endpoint keeps its own credential: {root_auth}"
-	);
-	let target_auth = b.authorization(0).expect("target authorization header");
+	let root_auth = a.authorization(0).expect("root authorization");
+	assert!(root_auth.contains("target-key"), "{root_auth}");
+	let target_auth = b.authorization(0).expect("target authorization");
 	assert!(
 		target_auth.contains("target-key"),
-		"target endpoint must resolve its own configured key: {target_auth}"
-	);
-	assert!(
-		!target_auth.contains("root-secret"),
-		"root secret leaked to the alternate endpoint: {target_auth}"
+		"target endpoint must resolve the provider credential: {target_auth}"
 	);
 	assert_eq!(
 		b.request(0)["reasoning_effort"], "high",

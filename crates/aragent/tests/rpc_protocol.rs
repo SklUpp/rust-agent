@@ -1781,11 +1781,12 @@ fn rpc_branch_rehydrates_checkpoint_state_for_the_selected_branch() {
 	fs::remove_dir_all(&root).ok();
 }
 
-/// RPC transport, same provider id, two model endpoints: the explicit root
-/// secret must stay on the root endpoint and the switch must resolve its own
-/// configured key for the alternate endpoint.
+/// Runtime-level prewalk contract: one provider id with two different model
+/// endpoints. The explicit root secret must stay on the root endpoint; because
+/// the target base URL differs, `reuses_root` is false and the switch resolves
+/// the provider's own configured key instead of copying the root secret.
 #[test]
-fn rpc_prewalk_does_not_carry_the_root_secret_to_an_alternate_endpoint() {
+fn rpc_prewalk_same_provider_alternate_endpoint_never_receives_root_secret() {
 	let (a_port, a_requests, a_auth) = spawn_tool_model_with_auth(vec![ToolScript {
 		text: String::new(),
 		tool: Some(("write", json!({ "path": ".", "content": "x" }))),
@@ -1821,6 +1822,14 @@ fn rpc_prewalk_does_not_carry_the_root_secret_to_an_alternate_endpoint() {
 		},
 	);
 	catalog.providers.insert("mock".to_string(), models);
+	let same_provider = catalog.providers.get("mock").expect("mock provider");
+	assert_eq!(same_provider["model-a"].provider, "mock");
+	assert_eq!(same_provider["model-b"].provider, "mock");
+	assert_ne!(
+		same_provider["model-a"].base_url,
+		same_provider["model-b"].base_url,
+		"the switch must cross endpoints, not reuse the root base URL"
+	);
 
 	let mut launch = launch(a_port, "mock/model-a", "mock");
 	launch.catalog = Arc::new(catalog);
@@ -1867,6 +1876,7 @@ fn rpc_prewalk_does_not_carry_the_root_secret_to_an_alternate_endpoint() {
 		.flatten()
 		.expect("root authorization");
 	assert!(root_auth.contains("root-secret"), "{root_auth}");
+	assert!(!root_auth.contains("target-key"), "root kept its explicit key: {root_auth}");
 	let target_auth = b_auth
 		.lock()
 		.expect("lock")
@@ -1877,7 +1887,7 @@ fn rpc_prewalk_does_not_carry_the_root_secret_to_an_alternate_endpoint() {
 	assert!(target_auth.contains("target-key"), "{target_auth}");
 	assert!(
 		!target_auth.contains("root-secret"),
-		"RPC root secret leaked to the alternate endpoint: {target_auth}"
+		"same-provider root secret leaked to the alternate endpoint: {target_auth}"
 	);
 	assert_eq!(
 		b_requests.lock().expect("lock")[0]["reasoning_effort"],
