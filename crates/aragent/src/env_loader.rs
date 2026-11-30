@@ -130,6 +130,7 @@ fn parse_env_file(path: &Path) -> Vec<(String, String)> {
 /// [`load_dotenv_layers`].
 fn collect_dotenv_entries(cwd: &Path, agent_dir: &Path) -> Vec<(String, String)> {
 	let mut seen = std::collections::HashSet::new();
+	let mut entries = Vec::new();
 	for path in [agent_dir.join(".env"), cwd.join(".env")] {
 		for (key, value) in parse_env_file(&path) {
 			if seen.insert(key.clone()) {

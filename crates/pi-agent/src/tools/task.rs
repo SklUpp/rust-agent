@@ -75,6 +75,7 @@ struct ChildContext {
 	depth: i32,
 	parent_tools: Option<BTreeSet<String>>,
 	catalog: Option<Arc<AgentCatalog>>,
+	base_system_prompt: Option<String>,
 	model_factory: Option<Arc<dyn ChildModelFactory>>,
 	/// `task.isolation.*` + resolved worktree base captured at spawn.
 	isolation: TaskIsolationSettings,
@@ -359,6 +360,7 @@ impl TaskTool {
 			parent_tools: self.parent_tools.clone(),
 			catalog,
 			model_factory,
+			base_system_prompt: self.base_system_prompt.clone(),
 			isolation: self.supervisor.task_isolation(),
 		}
 	}

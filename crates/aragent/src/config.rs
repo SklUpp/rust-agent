@@ -837,6 +837,7 @@ impl CompactionConfig {
 			shake_tool_outputs: defaults.shake_tool_outputs,
 			shake_max_chars: defaults.shake_max_chars,
 			method_order,
+			focus: defaults.focus,
 		}
 	}
 

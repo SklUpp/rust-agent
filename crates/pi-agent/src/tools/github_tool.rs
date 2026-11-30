@@ -342,15 +342,13 @@ async fn execute_search(
 		SearchKind::Repos => None,
 		_ => {
 			let explicit = optional_string(obj, "repo")?;
-			Some(
-				resolve_search_repo(
-					&ctx.cwd,
-					explicit.as_deref(),
-					&display_query,
-					&ctx.cancellation_token,
-				)
-				.await?,
+			resolve_search_repo(
+				&ctx.cwd,
+				explicit.as_deref(),
+				&display_query,
+				&ctx.cancellation_token,
 			)
+			.await?
 		},
 	};
 	let (qualifier, host) = search_scope(repo.as_deref());

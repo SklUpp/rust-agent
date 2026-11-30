@@ -82,6 +82,7 @@ for line in sys.stdin:
 		name: server_name.to_string(),
 		config,
 		source_path: dir.to_path_buf(),
+		source_client: "aragent",
 		trusted: true,
 	};
 
@@ -162,6 +163,7 @@ for line in sys.stdin:
 		name: server_name.to_string(),
 		config,
 		source_path: dir.to_path_buf(),
+		source_client: "aragent",
 		trusted: true,
 	};
 
@@ -757,6 +759,7 @@ fn test_truthful_connection_error_when_server_fails() {
 		name: "broken_srv".to_string(),
 		config: broken_config,
 		source_path: temp_dir.path().to_path_buf(),
+		source_client: "aragent",
 		trusted: true,
 	};
 

@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
 	state::{AgentContext, ToolResult},
 	tool::ToolError,
-	tools::{hashline::SnapshotStore, pending::PendingStore},
+	tools::hashline::SnapshotStore,
 };
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -48,17 +48,12 @@ async fn execute(
 	args: &serde_json::Value,
 	ctx: &AgentContext,
 ) -> Result<ToolResult, ToolError> {
-	let pending = std::sync::Arc::new(PendingStore::new());
 	let snapshots = std::sync::Arc::new(SnapshotStore::new());
-	let result = super::execute(mode, args, ctx, Some(&pending), snapshots).await?;
+	let result = super::execute(mode, args, ctx, None, snapshots).await?;
 	if result.is_error {
 		return Err(ToolError::ExecutionFailed(result.content));
 	}
-	let applied = pending.resolve(ctx, "apply").await?;
-	if applied.is_error {
-		return Err(ToolError::ExecutionFailed(applied.content));
-	}
-	Ok(applied)
+	Ok(result)
 }
 
 #[tokio::test]

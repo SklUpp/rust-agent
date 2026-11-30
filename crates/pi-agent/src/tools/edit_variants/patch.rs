@@ -446,8 +446,18 @@ async fn prepare_filesystem_patch(
 ) -> Result<(FileChange, crate::tools::staged_ops::PreparedOp), ToolError> {
 	let (dest_absolute, dest_display) = match &input.rename {
 		Some(rename) => {
-			let (dest, dest_display) =
-				resolve_filesystem_edit_path(rename, cwd, false, token, router, scope).await?;
+			let (dest, dest_display) = match paths::resolve_edit_path_with_router(
+				rename, cwd, false, token, router, scope,
+			)
+			.await?
+			{
+				paths::EditPath::Filesystem { absolute, display } => (absolute, display),
+				paths::EditPath::Internal { url } => {
+					return Err(ToolError::ExecutionFailed(format!(
+						"Cannot rename {display} to internal URL \"{url}\""
+					)));
+				},
+			};
 			if dest == absolute {
 				return Err(ToolError::ExecutionFailed("rename path is the same as source path".to_string()));
 			}
@@ -606,7 +616,7 @@ async fn prepare_internal_patch(
 ) -> Result<(FileChange, PreparedPatchOp), ToolError> {
 	let Some(router) = router else {
 		return Err(ToolError::ExecutionFailed(format!(
-			"Path "{url}" uses an internal scheme and must be resolved through the proper protocol handler, not as a filesystem path."
+			"Path \"{url}\" uses an internal scheme and must be resolved through the proper protocol handler, not as a filesystem path."
 		)));
 	};
 	if input.rename.is_some() {
