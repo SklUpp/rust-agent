@@ -23,6 +23,149 @@ use crate::catalog::{Catalog, ModelInfo};
 use crate::config::Config;
 use crate::{Error, Result};
 
+use crate::catalog::DEFAULT_CONTEXT_FALLBACK;
+use crate::config::ProviderConfig;
+
+/// Live `GET <base_url>/models` against a named OpenAI-compatible endpoint.
+///
+/// Endpoint metadata wins; callers may supplement missing fields from the local
+/// catalog. When both omit a context window, use [`DEFAULT_CONTEXT_FALLBACK`].
+/// Failures surface as `Err` — no silent catalog/manual fallback. An empty
+/// endpoint list is returned as empty `Ok`.
+pub async fn fetch_models_for_endpoint(
+	endpoint: &str,
+	provider: &ProviderConfig,
+) -> Result<std::collections::BTreeMap<String, ModelInfo>> {
+	let base = provider
+		.base_url
+		.as_deref()
+		.map(str::trim)
+		.filter(|url| !url.is_empty())
+		.ok_or_else(|| Error::new(format!("endpoint `{endpoint}` has no base_url")))?;
+	let url = format!("{}/models", base.trim_end_matches('/'));
+	let client = pi_agent::tls::http_client_builder()
+		.timeout(std::time::Duration::from_secs(30))
+		.build()
+		.map_err(|error| Error::new(format!("models HTTP client: {error}")))?;
+	let mut request = client.get(&url).header("Accept", "application/json");
+	if let Some(key) = provider.resolve_api_key().filter(|key| !key.is_empty()) {
+		request = request.bearer_auth(key);
+	}
+	let response = request
+		.send()
+		.await
+		.map_err(|error| Error::new(format!("GET {url}: {error}")))?;
+	let status = response.status();
+	let body = response
+		.text()
+		.await
+		.map_err(|error| Error::new(format!("GET {url} body: {error}")))?;
+	if !status.is_success() {
+		return Err(Error::new(format!(
+			"GET {url} failed: HTTP {status}: {}",
+			truncate_for_error(&body)
+		)));
+	}
+	parse_openai_models_list(endpoint, &body)
+}
+
+/// Merge endpoint metadata over catalog fields; fill missing context with
+/// [`DEFAULT_CONTEXT_FALLBACK`].
+#[must_use]
+pub fn merge_endpoint_model(endpoint: &ModelInfo, catalog: Option<&ModelInfo>) -> ModelInfo {
+	let mut merged = catalog.cloned().unwrap_or_else(|| ModelInfo {
+		provider: endpoint.provider.clone(),
+		..ModelInfo::default()
+	});
+	if !endpoint.provider.is_empty() {
+		merged.provider = endpoint.provider.clone();
+	}
+	if endpoint.context_window.is_some() {
+		merged.context_window = endpoint.context_window;
+	} else if merged.context_window.is_none() {
+		merged.context_window = Some(DEFAULT_CONTEXT_FALLBACK);
+	}
+	if endpoint.max_tokens.is_some() {
+		merged.max_tokens = endpoint.max_tokens;
+	}
+	if endpoint.name.is_some() {
+		merged.name = endpoint.name.clone();
+	}
+	if endpoint.input.is_some() {
+		merged.input = endpoint.input.clone();
+	}
+	if endpoint.reasoning {
+		merged.reasoning = true;
+	}
+	if endpoint.efforts.is_some() {
+		merged.efforts = endpoint.efforts.clone();
+	}
+	if endpoint.cost.is_some() {
+		merged.cost = endpoint.cost.clone();
+	}
+	merged
+}
+
+fn parse_openai_models_list(
+	endpoint: &str,
+	body: &str,
+) -> Result<std::collections::BTreeMap<String, ModelInfo>> {
+	let value: Value = serde_json::from_str(body)
+		.map_err(|error| Error::new(format!("models JSON: {error}")))?;
+	let data = value
+		.get("data")
+		.and_then(Value::as_array)
+		.or_else(|| value.as_array())
+		.ok_or_else(|| Error::new("models response missing data array"))?;
+	let mut models = std::collections::BTreeMap::new();
+	for entry in data {
+		let id = entry
+			.get("id")
+			.and_then(Value::as_str)
+			.map(str::trim)
+			.filter(|id| !id.is_empty())
+			.ok_or_else(|| Error::new("models entry missing id"))?
+			.to_string();
+		let context_window = entry
+			.get("context_window")
+			.or_else(|| entry.get("context_length"))
+			.or_else(|| entry.get("max_model_len"))
+			.and_then(Value::as_u64)
+			.map(|n| n as usize);
+		let max_tokens = entry
+			.get("max_tokens")
+			.or_else(|| entry.get("max_output_tokens"))
+			.and_then(Value::as_u64);
+		let name = entry
+			.get("name")
+			.or_else(|| entry.get("display_name"))
+			.and_then(Value::as_str)
+			.map(str::to_string);
+		models.insert(
+			id,
+			ModelInfo {
+				provider: endpoint.to_string(),
+				name,
+				context_window,
+				max_tokens,
+				..ModelInfo::default()
+			},
+		);
+	}
+	Ok(models)
+}
+
+fn truncate_for_error(body: &str) -> String {
+	const LIMIT: usize = 240;
+	let trimmed = body.trim();
+	if trimmed.chars().count() <= LIMIT {
+		return trimmed.to_string();
+	}
+	let mut out = trimmed.chars().take(LIMIT).collect::<String>();
+	out.push('…');
+	out
+}
+
 /// Upstream `ModelsAction`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -466,7 +609,7 @@ mod tests {
 			"local".to_string(),
 			BTreeMap::from([(
 				"qwen".to_string(),
-				model("local", None, Some(32_768), None, false, None, Some(&["text"]), None),
+				model("local", None, Some(128_000), None, false, None, Some(&["text"]), None),
 			)]),
 		);
 		Catalog {

@@ -493,6 +493,19 @@ impl ProgressTokenProvider for AtomicU32Provider {
     }
 }
 
+/// Request IDs as `req_<n>` strings (`requestIdFormat=string`).
+#[derive(Debug, Default)]
+pub struct StringRequestIdProvider {
+    id: AtomicU64,
+}
+
+impl RequestIdProvider for StringRequestIdProvider {
+    fn next_request_id(&self) -> RequestId {
+        let id = self.id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        RequestId::String(format!("req_{id}").into())
+    }
+}
+
 #[doc(hidden)]
 pub trait ProgressNotificationToken {
     fn progress_token(&self) -> Option<&ProgressToken>;

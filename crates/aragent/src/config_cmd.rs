@@ -7,7 +7,7 @@
 //! enum value and computed default is the upstream one.
 //!
 //! Effective values are read from the same layers the run path uses (global
-//! `config.yml`, project `.omp/settings.json` + `.omp/config.yml`, then
+//! `config.yml`, project `.aragent/settings.json` + `.aragent/config.yml`, then
 //! `PI_CONFIG_FILES` and `--config` overlays, later winning). Writes always
 //! target the global file: they re-read it under an advisory lock, apply only
 //! this command's path and re-emit, so unknown keys and their order survive and
@@ -524,14 +524,15 @@ fn read_legacy_source() -> Option<LegacySource> {
 /// merged in provider-priority order (builtin 100, claude 80, gemini 60,
 /// opencode 55, cursor 50; codex 70 is skipped upstream) exactly like `#readProjectSettings`, then migrated.
 fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
-	let dir = dirs::project_config_dir(cwd);
+	// Native project surface is `.aragent`; dirs helper still pins `.omp`.
+	let dir = cwd.join(".aragent");
 	let mut layer = Value::Map(Vec::new());
 	let mut floor = approval_mode_from_view(inherited);
 	let inherited_mcp_disabled =
 		lookup(inherited, "mcp.enableProjectConfig") == Some(&Value::Bool(false));
 	let mut mcp_disabled = inherited_mcp_disabled;
 	let mut project_mcp_disabled = false;
-	// Runtime order: `.omp/settings.json`, then `.omp/config.yml`. Clamp each
+	// Runtime order: `.aragent/settings.json`, then `.aragent/config.yml`. Clamp each
 	// before merging so a later grant cannot overwrite an accepted restriction.
 	if let Some(mut json) = read_project_json(&dir.join("settings.json"), false) {
 		normalize_dotted_schema_keys(&mut json);
@@ -547,7 +548,7 @@ fn project_layer(cwd: &Path, inherited: &Value) -> Result<Value> {
 	let project_config = dir.join(dirs::MAIN_CONFIG_FILENAMES[0]);
 	let native_project = if project_config.is_file() {
 		// Capability-provided project settings drop a scalar written where the
-		// schema expects a group, in `.omp/config.yml` just like `settings.json`.
+		// schema expects a group, in `.aragent/config.yml` just like `settings.json`.
 		let mut raw_native = read_target(&project_config)?;
 		normalize_dotted_schema_keys(&mut raw_native);
 		let mut native = drop_group_shadows(&raw_native);
@@ -2342,7 +2343,7 @@ fn higher_priority_override(cwd: &Path, overlays: &[PathBuf], key: &str) -> Opti
 	}
 	let project = project_layer(cwd, &Value::Map(Vec::new())).ok()?;
 	if lookup(&project, key).is_some() {
-		return Some(dirs::project_config_dir(cwd).display().to_string());
+		return Some(cwd.join(".aragent").display().to_string());
 	}
 	None
 }
@@ -2630,6 +2631,12 @@ fn resolve_write_path(path: &Path) -> Result<PathBuf> {
 		"too many symbolic links while resolving {}",
 		path.display()
 	)))
+}
+
+/// Persist `defaultModel` as `endpoint/model` for `/model` switches.
+pub fn save_default_model(cwd: &Path, endpoint: &str, model: &str) -> Result<()> {
+	let value = format!("{}/{}", endpoint.trim(), model.trim());
+	persist_global(cwd, &["defaultModel"], Some(Value::Str(value)))
 }
 
 /// Apply one mutation to the global file under a cross-process lock, re-reading
@@ -3228,11 +3235,11 @@ mod tests {
 			std::process::id()
 		));
 		let project = base.join("project");
-		fs::create_dir_all(project.join(".omp")).expect("project .omp");
-		fs::write(project.join(".omp/config.yml"), "autoResume: true\n").expect("project config");
+		fs::create_dir_all(project.join(".aragent")).expect("project .aragent");
+		fs::write(project.join(".aragent/config.yml"), "autoResume: true\n").expect("project config");
 
 		let source = higher_priority_override(&project, &[], "autoResume").expect("project");
-		assert!(source.contains(".omp"), "{source}");
+		assert!(source.contains(".aragent"), "{source}");
 		assert!(higher_priority_override(&project, &[], "theme.dark").is_none());
 
 		let overlay = base.join("overlay.yml");
@@ -3283,15 +3290,15 @@ mod tests {
 			.duration_since(std::time::UNIX_EPOCH)
 			.map_or(0, |elapsed| elapsed.as_nanos());
 		let dir = std::env::temp_dir().join(format!("aragent-mcp-ceiling-{}-{stamp}", std::process::id()));
-		fs::create_dir_all(dir.join(".omp")).expect(".omp");
-		fs::write(dir.join(".omp/config.yml"), "mcp:\n  enableProjectConfig: true\n")
+		fs::create_dir_all(dir.join(".aragent")).expect(".aragent");
+		fs::write(dir.join(".aragent/config.yml"), "mcp:\n  enableProjectConfig: true\n")
 			.expect("project");
 		let inherited = yaml::parse("mcp:\n  enableProjectConfig: false\n").expect("inherited");
 		let proj = project_layer(&dir, &inherited).expect("project layer");
 		assert!(lookup(&proj, "mcp.enableProjectConfig").is_none());
 
-		// `.omp/settings.json` disabling MCP discovery cannot be undone by `.omp/config.yml`.
-		fs::write(dir.join(".omp/settings.json"), r#"{"mcp":{"enableProjectConfig":false}}"#)
+		// `.aragent/settings.json` disabling MCP discovery cannot be undone by `.aragent/config.yml`.
+		fs::write(dir.join(".aragent/settings.json"), r#"{"mcp":{"enableProjectConfig":false}}"#)
 			.expect("project settings");
 		fs::create_dir_all(dir.join(".claude")).expect(".claude");
 		fs::write(dir.join(".claude/settings.json"), r#"{"mcp":{"enableProjectConfig":true}}"#)

@@ -14,32 +14,19 @@ use super::protocol::{
 	AgentInfo, ClientCapabilities, INTERNAL_ERROR, PROTOCOL_VERSION, RequestError,
 };
 
-/// Flag the client passes when it launches this binary for terminal auth
-/// (`terminal-auth.ts`).
-pub const ACP_TERMINAL_AUTH_FLAG: &str = "--acp-terminal-auth";
-
 /// Auth method ids this build accepts.
 pub const AUTH_AGENT: &str = "agent";
-pub const AUTH_TERMINAL: &str = "terminal";
 
 /// `initialize` result. Capabilities are the TS-advertised set, which is
-/// exactly what the Rust driver serves.
+/// exactly what the Rust driver serves. Terminal auth is not advertised: this
+/// build has no interactive TUI path for it.
 #[must_use]
-pub fn initialize_result(client: &ClientCapabilities) -> Value {
-	let mut auth_methods = vec![json!({
+pub fn initialize_result(_client: &ClientCapabilities) -> Value {
+	let auth_methods = vec![json!({
 		"id": AUTH_AGENT,
 		"name": "Use existing local credentials",
-		"description": "Authenticate via the provider keys/OAuth state already configured under ~/.omp.",
+		"description": "Authenticate via the provider keys/OAuth state already configured under ~/.aragent.",
 	})];
-	if client.auth.terminal {
-		auth_methods.push(json!({
-			"type": AUTH_TERMINAL,
-			"id": AUTH_TERMINAL,
-			"name": "Set up Aragent in terminal",
-			"description": "Run `arag login` to add provider keys and select models.",
-			"args": [ACP_TERMINAL_AUTH_FLAG],
-		}));
-	}
 	json!({
 		"protocolVersion": PROTOCOL_VERSION,
 		"agentInfo": AgentInfo::default(),
@@ -61,17 +48,11 @@ pub fn initialize_result(client: &ClientCapabilities) -> Value {
 /// `authenticate` result.
 ///
 /// `agent` is the TS-exact no-op: credentials are resolved from the existing
-/// store at turn time, so there is nothing to verify here. `terminal` is
-/// advertised only when the client can launch this binary in a terminal, but
-/// this build has no TUI: reporting success would claim setup that did not
-/// happen, so it names the out-of-band command instead.
-pub fn authenticate(method_id: &str, client: &ClientCapabilities) -> Result<Value, RequestError> {
+/// store at turn time, so there is nothing to verify here. Unsupported method
+/// ids (including legacy `terminal`) fail closed.
+pub fn authenticate(method_id: &str, _client: &ClientCapabilities) -> Result<Value, RequestError> {
 	match method_id {
 		AUTH_AGENT => Ok(json!({})),
-		AUTH_TERMINAL if client.auth.terminal => Err(RequestError::new(
-			INTERNAL_ERROR,
-			"ACP terminal auth requires `arag login`; this build has no interactive TUI",
-		)),
 		other => Err(RequestError::new(INTERNAL_ERROR, format!("Unknown ACP auth method: {other}"))),
 	}
 }
@@ -121,7 +102,7 @@ mod tests {
 	}
 
 	#[test]
-	fn terminal_auth_method_requires_client_capability() {
+	fn terminal_auth_is_not_advertised() {
 		let absent = ClientCapabilities::default();
 		let result = initialize_result(&absent);
 		assert_eq!(result["authMethods"].as_array().map(Vec::len), Some(1));
@@ -130,9 +111,7 @@ mod tests {
 		let present: ClientCapabilities =
 			serde_json::from_value(json!({ "auth": { "terminal": true } })).expect("caps");
 		let result = initialize_result(&present);
-		let methods = result["authMethods"].as_array().expect("methods");
-		assert_eq!(methods.len(), 2);
-		assert_eq!(methods[1]["id"], json!("terminal"));
+		assert_eq!(result["authMethods"].as_array().map(Vec::len), Some(1));
 		assert!(authenticate("terminal", &present).is_err());
 	}
 

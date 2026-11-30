@@ -25,6 +25,9 @@ pub struct Catalog {
 	pub source: PathBuf,
 }
 
+/// Default context window when endpoint metadata and local catalog both omit it.
+pub const DEFAULT_CONTEXT_FALLBACK: usize = 128_000;
+
 /// Fields of one model definition the headless runtime and `arag models` consume.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModelInfo {
@@ -1083,6 +1086,13 @@ impl Catalog {
 	#[must_use]
 	pub fn context_window(&self, provider: &str, model: &str) -> Option<usize> {
 		self.providers.get(provider)?.get(model)?.context_window
+	}
+
+	/// Declared context window, else [`DEFAULT_CONTEXT_FALLBACK`].
+	#[must_use]
+	pub fn context_window_or_default(&self, provider: &str, model: &str) -> usize {
+		self.context_window(provider, model)
+			.unwrap_or(DEFAULT_CONTEXT_FALLBACK)
 	}
 
 	/// Declared input modalities for a model, if known in catalog.

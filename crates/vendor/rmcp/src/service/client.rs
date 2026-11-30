@@ -735,6 +735,20 @@ pub trait ClientServiceExt: Service<RoleClient> + Sized {
     {
         serve_client_with_lifecycle(self, transport, lifecycle)
     }
+
+    fn serve_with_lifecycle_and_id_provider<T, E, A>(
+        self,
+        transport: T,
+        lifecycle: ClientLifecycleMode,
+        id_provider: Arc<dyn RequestIdProvider>,
+    ) -> impl Future<Output = Result<RunningService<RoleClient, Self>, ClientInitializeError>>
+    + MaybeSendFuture
+    where
+        T: IntoTransport<RoleClient, E, A>,
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        serve_client_with_lifecycle_and_id_provider(self, transport, lifecycle, id_provider)
+    }
 }
 
 impl<S: Service<RoleClient>> ClientServiceExt for S {}
@@ -769,6 +783,7 @@ where
         transport,
         ClientLifecycleMode::Initialize,
         Default::default(),
+        Arc::new(AtomicU32RequestIdProvider::default()),
     )
     .await
 }
@@ -783,8 +798,14 @@ where
     T: IntoTransport<RoleClient, E, A>,
     E: std::error::Error + Send + Sync + 'static,
 {
-    serve_client_with_lifecycle_and_ct(service, transport, ClientLifecycleMode::Initialize, ct)
-        .await
+    serve_client_with_lifecycle_and_ct(
+        service,
+        transport,
+        ClientLifecycleMode::Initialize,
+        ct,
+        Arc::new(AtomicU32RequestIdProvider::default()),
+    )
+    .await
 }
 
 pub async fn serve_client_with_lifecycle<S, T, E, A>(
@@ -797,7 +818,28 @@ where
     T: IntoTransport<RoleClient, E, A>,
     E: std::error::Error + Send + Sync + 'static,
 {
-    serve_client_with_lifecycle_and_ct(service, transport, lifecycle, Default::default()).await
+    serve_client_with_lifecycle_and_id_provider(
+        service,
+        transport,
+        lifecycle,
+        Arc::new(AtomicU32RequestIdProvider::default()),
+    )
+    .await
+}
+
+pub async fn serve_client_with_lifecycle_and_id_provider<S, T, E, A>(
+    service: S,
+    transport: T,
+    lifecycle: ClientLifecycleMode,
+    id_provider: Arc<dyn RequestIdProvider>,
+) -> Result<RunningService<RoleClient, S>, ClientInitializeError>
+where
+    S: Service<RoleClient>,
+    T: IntoTransport<RoleClient, E, A>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    serve_client_with_lifecycle_and_ct(service, transport, lifecycle, Default::default(), id_provider)
+        .await
 }
 
 pub async fn serve_client_with_lifecycle_and_ct<S, T, E, A>(
@@ -805,6 +847,7 @@ pub async fn serve_client_with_lifecycle_and_ct<S, T, E, A>(
     transport: T,
     lifecycle: ClientLifecycleMode,
     ct: CancellationToken,
+    id_provider: Arc<dyn RequestIdProvider>,
 ) -> Result<RunningService<RoleClient, S>, ClientInitializeError>
 where
     S: Service<RoleClient>,
@@ -818,6 +861,7 @@ where
             lifecycle,
             ct.clone(),
             DEFAULT_AUTO_DISCOVER_TIMEOUT,
+            id_provider,
         ) => { result }
         _ = ct.cancelled() => {
             Err(ClientInitializeError::Cancelled)
@@ -831,13 +875,13 @@ async fn serve_client_with_ct_inner<S, T>(
     lifecycle: ClientLifecycleMode,
     ct: CancellationToken,
     auto_discover_timeout: Duration,
+    id_provider: Arc<dyn RequestIdProvider>,
 ) -> Result<RunningService<RoleClient, S>, ClientInitializeError>
 where
     S: Service<RoleClient>,
     T: Transport<RoleClient> + 'static,
 {
     let mut transport = transport.into_transport();
-    let id_provider = <Arc<AtomicU32RequestIdProvider>>::default();
     let (peer, peer_rx) = Peer::new(id_provider.clone(), None);
     let client_info = service.get_info();
 
@@ -954,7 +998,7 @@ enum DiscoverOutcome {
 async fn legacy_startup<S, T>(
     service: &S,
     transport: &mut T,
-    id_provider: &Arc<AtomicU32RequestIdProvider>,
+    id_provider: &Arc<dyn RequestIdProvider>,
     peer: &Peer<RoleClient>,
     client_info: InitializeRequestParams,
 ) -> Result<(), ClientInitializeError>
@@ -1022,7 +1066,7 @@ where
 async fn discover_startup<S, T>(
     service: &S,
     transport: &mut T,
-    id_provider: &Arc<AtomicU32RequestIdProvider>,
+    id_provider: &Arc<dyn RequestIdProvider>,
     peer: &Peer<RoleClient>,
     client_info: &InitializeRequestParams,
     preferred_versions: Vec<ProtocolVersion>,
@@ -2715,6 +2759,7 @@ mod tests {
                     },
                     CancellationToken::new(),
                     Duration::from_millis(25),
+                    Arc::new(AtomicU32RequestIdProvider::default()),
                 )
                 .await
                 .expect("auto client should fall back after discover timeout");

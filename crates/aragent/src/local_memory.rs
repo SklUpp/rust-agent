@@ -40,7 +40,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
-use crate::{Error, Result, dirs, memory_store::{AddInput, MemoryStore, Origin, Scope}};
+use pi_agent::state::AgentContext;
+use pi_agent::tool::ToolError;
+
+use crate::{
+	Error, Result, dirs,
+	memory_protocol::{render_record_list, scope_label},
+	memory_store::{
+		self, AddInput, MemoryRecord, MemoryStore, Origin, Scope,
+	},
+};
 
 /// Filename of the captured-lessons file under a project's memory root.
 pub const LEARNED_LESSONS_FILE: &str = "learned.md";
@@ -306,6 +315,245 @@ pub fn status() -> Status {
 		searchable: true,
 		message: "Local SQLite memory is active; `learn` lessons are stored with provenance and `memory://` records support bounded FTS5/BM25 recall.",
 	}
+}
+
+/// One retain item. Mirrors `pi_agent::tools::memory_tools::MemoryItem`.
+///
+/// Wave 2: replace with the pi-agent type once `memory_tools` is exported.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalMemoryItem<'a> {
+	pub content: &'a str,
+	pub context: Option<&'a str>,
+}
+
+/// One recall hit. Mirrors `pi_agent::tools::memory_tools::MemoryHit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalMemoryHit {
+	pub id: String,
+	pub body: String,
+	pub context: Option<String>,
+	pub scope: String,
+}
+
+/// `memory_edit` op. Mirrors `pi_agent::tools::memory_tools::MemoryEditOp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalMemoryEditOp {
+	Update,
+	Forget,
+	Invalidate,
+}
+
+/// Local SQLite adapter for the memory tools.
+///
+/// Inherent methods match `MemoryToolBackend` signatures. Wave 2 adds
+/// `impl MemoryToolBackend for LocalMemoryToolBackend` after
+/// `crates/pi-agent/src/tools/mod.rs` exports `memory_tools`.
+#[derive(Debug, Clone)]
+pub struct LocalMemoryToolBackend {
+	agent_dir: PathBuf,
+	session_id: Option<String>,
+}
+
+impl LocalMemoryToolBackend {
+	/// Bind to one agent directory (default: [`dirs::agent_dir`]).
+	#[must_use]
+	pub fn new(agent_dir: PathBuf) -> Self {
+		Self { agent_dir, session_id: None }
+	}
+
+	/// Default agent dir from env/profile.
+	#[must_use]
+	pub fn from_env() -> Self {
+		Self::new(dirs::agent_dir())
+	}
+
+	/// Admit this conversation's `session` rows on recall/edit.
+	#[must_use]
+	pub fn with_session_id(mut self, session_id: Option<String>) -> Self {
+		self.session_id = session_id.filter(|id| !id.trim().is_empty());
+		self
+	}
+
+	#[must_use]
+	pub fn agent_dir(&self) -> &Path {
+		&self.agent_dir
+	}
+
+	/// Store each item as an inferred project lesson (`source=retain`).
+	pub async fn retain(
+		&self,
+		items: &[LocalMemoryItem<'_>],
+		ctx: &AgentContext,
+	) -> Result<usize, ToolError> {
+		if ctx.cancellation_token.is_cancelled() {
+			return Err(ToolError::Aborted("retain aborted".into()));
+		}
+		let store = MemoryStore::open(&self.agent_dir).map_err(store_tool_err)?;
+		let _ = store.import_learned_lessons(&self.agent_dir, &ctx.cwd);
+		let cwd_text = ctx.cwd.to_string_lossy();
+		let mut stored = 0usize;
+		for item in items {
+			if ctx.cancellation_token.is_cancelled() {
+				return Err(ToolError::Aborted("retain aborted".into()));
+			}
+			let content = item.content.trim();
+			if content.is_empty() {
+				continue;
+			}
+			store
+				.add(&AddInput {
+					scope: Scope::Project,
+					cwd: Some(cwd_text.as_ref()),
+					session_id: None,
+					body: content,
+					context: item.context.map(str::trim).filter(|c| !c.is_empty()),
+					origin: Origin::Inferred,
+					actor: Some("agent"),
+					source: Some("retain"),
+					dedupe: true,
+				})
+				.map_err(store_tool_err)?;
+			stored += 1;
+		}
+		if stored > 0 {
+			store
+				.export_learned_lessons(&self.agent_dir, &ctx.cwd)
+				.map_err(store_tool_err)?;
+		}
+		Ok(stored)
+	}
+
+	/// Bounded lexical recall over global + this project (+ session rows).
+	pub async fn recall(
+		&self,
+		query: &str,
+		ctx: &AgentContext,
+	) -> Result<Vec<LocalMemoryHit>, ToolError> {
+		if ctx.cancellation_token.is_cancelled() {
+			return Err(ToolError::Aborted("recall aborted".into()));
+		}
+		let records = memory_store::recall_visible_with_session(
+			&self.agent_dir,
+			&ctx.cwd,
+			query,
+			self.session_id.as_deref(),
+			None,
+		)
+		.map_err(store_tool_err)?;
+		Ok(records.into_iter().map(record_to_hit).collect())
+	}
+
+	/// Synthesize from recall (no LLM on the local path).
+	pub async fn reflect(
+		&self,
+		query: &str,
+		context: Option<&str>,
+		ctx: &AgentContext,
+	) -> Result<String, ToolError> {
+		if ctx.cancellation_token.is_cancelled() {
+			return Err(ToolError::Aborted("reflect aborted".into()));
+		}
+		let combined = match context.map(str::trim).filter(|c| !c.is_empty()) {
+			Some(extra) => format!("{}\n\nAdditional context:\n{extra}", query.trim()),
+			None => query.trim().to_string(),
+		};
+		let records = memory_store::recall_visible_with_session(
+			&self.agent_dir,
+			&ctx.cwd,
+			&combined,
+			self.session_id.as_deref(),
+			None,
+		)
+		.map_err(store_tool_err)?;
+		if records.is_empty() {
+			return Ok("No relevant information found to reflect on.".into());
+		}
+		Ok(format!(
+			"Based on recalled memories:\n\n{}",
+			render_record_list(&records).trim_end()
+		))
+	}
+
+	/// Update / forget / invalidate one visible record.
+	pub async fn memory_edit(
+		&self,
+		op: LocalMemoryEditOp,
+		id: &str,
+		content: Option<&str>,
+		importance: Option<f64>,
+		replacement_id: Option<&str>,
+		ctx: &AgentContext,
+	) -> Result<String, ToolError> {
+		if ctx.cancellation_token.is_cancelled() {
+			return Err(ToolError::Aborted("memory_edit aborted".into()));
+		}
+		match op {
+			LocalMemoryEditOp::Update => {
+				if content.is_none() && importance.is_none() {
+					return Err(ToolError::InvalidArguments(
+						"memory_edit update requires content or importance".into(),
+					));
+				}
+				if let Some(body) = content {
+					memory_store::update_record_and_export_with_session(
+						&self.agent_dir,
+						&ctx.cwd,
+						self.session_id.as_deref(),
+						id,
+						body,
+					)
+					.map_err(store_tool_err)?;
+				}
+				if let Some(importance) = importance {
+					// Local store has confidence, not importance; map 1:1.
+					let store =
+						MemoryStore::open_existing(&self.agent_dir).map_err(store_tool_err)?;
+					store
+						.set_confidence(id, importance.clamp(0.0, 1.0))
+						.map_err(store_tool_err)?;
+				}
+				Ok(format!("Memory {id} updated."))
+			},
+			LocalMemoryEditOp::Forget => {
+				memory_store::delete_record_and_export_with_session(
+					&self.agent_dir,
+					&ctx.cwd,
+					self.session_id.as_deref(),
+					id,
+				)
+				.map_err(store_tool_err)?;
+				Ok(format!("Memory {id} forgotten."))
+			},
+			LocalMemoryEditOp::Invalidate => {
+				let Some(replacement) = replacement_id.map(str::trim).filter(|s| !s.is_empty())
+				else {
+					return Err(ToolError::InvalidArguments(
+						"memory_edit invalidate requires replacement_id".into(),
+					));
+				};
+				let store = MemoryStore::open_existing(&self.agent_dir).map_err(store_tool_err)?;
+				store
+					.set_consolidated_into(id, Some(replacement))
+					.map_err(store_tool_err)?;
+				Ok(format!(
+					"Memory {id} invalidated (consolidated into {replacement})."
+				))
+			},
+		}
+	}
+}
+
+fn record_to_hit(record: MemoryRecord) -> LocalMemoryHit {
+	LocalMemoryHit {
+		id: record.id.clone(),
+		body: record.body.clone(),
+		context: record.context.clone(),
+		scope: scope_label(&record),
+	}
+}
+
+fn store_tool_err(error: impl std::fmt::Display) -> ToolError {
+	ToolError::ExecutionFailed(error.to_string())
 }
 
 /// Cooperative cancellation probe, e.g. `|| ctx.cancellation_token.is_cancelled()`.

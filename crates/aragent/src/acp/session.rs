@@ -122,6 +122,10 @@ pub struct AcpRecipe {
 	pub resolver: Arc<dyn CredentialResolver>,
 	pub approval_mode: ApprovalMode,
 	pub allow: Vec<String>,
+	/// Explicit `tools.deny` names; wins even under Yolo.
+	pub deny: Vec<String>,
+	/// Explicit `tools.prompt` names; forces ask even under Yolo.
+	pub prompt_tools: Vec<String>,
 	pub model: Option<String>,
 	pub provider: Option<String>,
 	pub api_key: Option<String>,
@@ -158,8 +162,10 @@ impl AcpRecipe {
 			prompts,
 			catalog,
 			resolver,
-			approval_mode: ApprovalMode::AlwaysAsk,
+			approval_mode: ApprovalMode::Yolo,
 			allow: Vec::new(),
+			deny: Vec::new(),
+			prompt_tools: Vec::new(),
 			model: None,
 			provider: None,
 			api_key: None,
@@ -370,6 +376,10 @@ impl AcpRuntime {
 		let observer = registry.observer(Arc::clone(&sink));
 		let mut approvals =
 			Approvals::new(self.recipe.approval_mode, self.recipe.allow.iter().cloned())
+				.with_tool_policies(
+					self.recipe.deny.iter().cloned(),
+					self.recipe.prompt_tools.iter().cloned(),
+				)
 				.with_bash_policy(launch.config.bash_policy());
 		let permission = Arc::new(AcpPermissionBroker {
 			session_id: Arc::clone(&session_id_slot),

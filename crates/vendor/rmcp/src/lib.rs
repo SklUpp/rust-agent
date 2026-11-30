@@ -21,7 +21,10 @@ pub use service::{
     select_protocol_version, serve_client, serve_client_with_lifecycle,
 };
 #[cfg(any(feature = "client", feature = "server"))]
-pub use service::{Peer, Service, ServiceError, ServiceExt};
+pub use service::{
+	AtomicU32RequestIdProvider, Peer, RequestIdProvider, Service, ServiceError, ServiceExt,
+	StringRequestIdProvider,
+};
 #[cfg(feature = "server")]
 pub use service::{RoleServer, serve_server};
 

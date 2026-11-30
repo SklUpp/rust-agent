@@ -23,15 +23,15 @@ use crate::{Error, Result};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub enum ApprovalMode {
 	/// Auto-approve read-tier tools; ask before write/exec calls.
-	#[default]
 	#[value(name = "always-ask")]
 	AlwaysAsk,
 	/// Auto-approve read-tier tools; ask before write/exec calls.
 	/// Note: In TS `approval.ts`, `write` mode approves up to `write` tier.
 	/// The Android headless parity plan explicitly defines `write` mode as
-	/// read-only auto-permitted, requiring explicit approval for writes and execs.
+	/// read-only-auto-permitted, requiring explicit approval for writes and execs.
 	Write,
 	/// Auto-approve everything.
+	#[default]
 	Yolo,
 }
 
@@ -112,7 +112,24 @@ pub fn has_ssh_target(args: &serde_json::Value) -> bool {
 /// Classify tool invocation into a capability tier.
 pub fn classify_tool(name: &str, args: &serde_json::Value) -> ToolTier {
 	match name {
-		"todo" | "glob" | "ask" | "ast_grep" | "web_search" => ToolTier::Read,
+		"todo" | "glob" | "ask" | "ast_grep" | "web_search" | "recall" | "inspect_image" => {
+			ToolTier::Read
+		},
+		"retain" | "reflect" | "memory_edit" => ToolTier::Write,
+		"github" => {
+			let op = args.get("op").and_then(|v| v.as_str()).unwrap_or_default();
+			match op {
+				"repo_view"
+				| "file_read"
+				| "search_issues"
+				| "search_prs"
+				| "search_code"
+				| "search_commits"
+				| "search_repos"
+				| "run_watch" => ToolTier::Read,
+				_ => ToolTier::Exec,
+			}
+		},
 		"read" => {
 			if has_ssh_target(args) {
 				ToolTier::Exec
@@ -249,6 +266,10 @@ pub type ApprovalInput = std::sync::Arc<std::sync::Mutex<Box<dyn BufRead + Send>
 pub struct Approvals {
 	pub mode: ApprovalMode,
 	pub allow: BTreeSet<String>,
+	/// Explicit user `tools.deny` set; wins even under `Yolo`.
+	pub deny: BTreeSet<String>,
+	/// Explicit user `tools.prompt` set; forces ask even under `Yolo`.
+	pub prompt: BTreeSet<String>,
 	/// Interactive `ask` surface; absent in headless runs and child agents.
 	pub ask: Option<std::sync::Arc<dyn pi_agent::tools::ask::AskChannel>>,
 	/// Injected approval input (tests, embedders). `None` reads the process
@@ -271,6 +292,8 @@ impl std::fmt::Debug for Approvals {
 		f.debug_struct("Approvals")
 			.field("mode", &self.mode)
 			.field("allow", &self.allow)
+			.field("deny", &self.deny)
+			.field("prompt", &self.prompt)
 			.field("has_ask", &self.ask.is_some())
 			.field("has_input", &self.input.is_some())
 			.field("has_approver", &self.approver.is_some())
@@ -286,6 +309,8 @@ impl Approvals {
 		Self {
 			mode,
 			allow: allow.into_iter().collect(),
+			deny: BTreeSet::new(),
+			prompt: BTreeSet::new(),
 			ask: None,
 			input: None,
 			approver: None,
@@ -370,6 +395,27 @@ impl Approvals {
 		clone
 	}
 
+	/// Child agent: force `Yolo` while keeping user deny/prompt/allow policies.
+	#[must_use]
+	pub fn child_yolo(&self) -> Self {
+		let mut clone = self.without_ask();
+		clone.mode = ApprovalMode::Yolo;
+		clone
+	}
+
+	/// Install explicit user deny/prompt sets from config (`tools.deny` /
+	/// `tools.prompt`). `deny` wins even under `Yolo`; `prompt` forces ask.
+	#[must_use]
+	pub fn with_tool_policies(
+		mut self,
+		deny: impl IntoIterator<Item = String>,
+		prompt: impl IntoIterator<Item = String>,
+	) -> Self {
+		self.deny = deny.into_iter().collect();
+		self.prompt = prompt.into_iter().collect();
+		self
+	}
+
 	#[must_use]
 	pub fn ask_channel(&self) -> Option<std::sync::Arc<dyn pi_agent::tools::ask::AskChannel>> {
 		self
@@ -399,6 +445,18 @@ impl Approvals {
 	/// `--allow apply_patch` keeps working.
 	#[must_use]
 	pub fn decide_tier(&self, tool: &str, tier: ToolTier) -> Decision {
+		if self.deny.contains(tool)
+			|| (tool == "apply_patch" && self.deny.contains("edit"))
+		{
+			// Caller surfaces deny; matrix reports Ask only as a sentinel that
+			// `approve_with_hint` converts into an error before prompting.
+			return Decision::Ask;
+		}
+		if self.prompt.contains(tool)
+			|| (tool == "apply_patch" && self.prompt.contains("edit"))
+		{
+			return Decision::Ask;
+		}
 		let allowed =
 			self.allow.contains(tool) || (tool == "apply_patch" && self.allow.contains("edit"));
 		if allowed || self.mode == ApprovalMode::Yolo {
@@ -557,6 +615,12 @@ impl pi_agent::ToolApprover for Approvals {
 		args: &serde_json::Value,
 		hint: pi_agent::ApprovalHint,
 	) -> std::result::Result<(), String> {
+		// Explicit user `tools.deny` wins even under Yolo / `--allow`.
+		if self.deny.contains(name)
+			|| (name == "apply_patch" && self.deny.contains("edit"))
+		{
+			return Err(format!("tool `{name}` denied by tools.deny policy"));
+		}
 		let tier = classify_tool(name, args);
 		// Policy runs before the matrix and before an alternate approver:
 		// `Forbidden` is a hard deny (yolo/`--allow bash`/ACP cannot override),
@@ -570,8 +634,11 @@ impl pi_agent::ToolApprover for Approvals {
 			);
 		}
 		// A forced prompt is operator-owned: neither the matrix, `--allow`, a
-		// hook, nor yolo may satisfy it.
-		let forced_prompt = verdict.decision == PolicyDecision::Prompt || hint.force_ask;
+		// hook, nor yolo may satisfy it. User `tools.prompt` also forces ask.
+		let user_prompt = self.prompt.contains(name)
+			|| (name == "apply_patch" && self.prompt.contains("edit"));
+		let forced_prompt =
+			verdict.decision == PolicyDecision::Prompt || hint.force_ask || user_prompt;
 		if !forced_prompt && verdict.decision == PolicyDecision::Allow && verdict.explicit_allow {
 			return Ok(());
 		}
@@ -910,6 +977,26 @@ mod tests {
 		let allow_bash = approvals(ApprovalMode::AlwaysAsk, &["bash"]);
 		assert_eq!(allow_bash.decide_tier("bash", ToolTier::Exec), Decision::Auto);
 		assert_eq!(allow_bash.decide_tier("write", ToolTier::Write), Decision::Ask);
+
+		assert_eq!(classify_tool("recall", &json!({})), ToolTier::Read);
+		assert_eq!(classify_tool("inspect_image", &json!({})), ToolTier::Read);
+		assert_eq!(classify_tool("retain", &json!({})), ToolTier::Write);
+		assert_eq!(classify_tool("reflect", &json!({})), ToolTier::Write);
+		assert_eq!(classify_tool("memory_edit", &json!({})), ToolTier::Write);
+		assert_eq!(
+			classify_tool("github", &json!({"op": "search_issues"})),
+			ToolTier::Read
+		);
+		assert_eq!(
+			classify_tool("github", &json!({"op": "pr_create"})),
+			ToolTier::Exec
+		);
+
+		let denied = Approvals::new(ApprovalMode::Yolo, Vec::<String>::new())
+			.with_tool_policies(["bash".into()], Vec::<String>::new());
+		assert!(denied.deny.contains("bash"));
+		assert_eq!(denied.child_yolo().mode, ApprovalMode::Yolo);
+		assert!(denied.child_yolo().deny.contains("bash"));
 	}
 
 	#[test]

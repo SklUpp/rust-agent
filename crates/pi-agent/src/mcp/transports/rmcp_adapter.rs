@@ -149,8 +149,12 @@ impl RmcpService {
 				.map_err(|error| error.to_string())
 				.and_then(|path| root_uri(&path)),
 		};
-		let handshake = Handler { config: client, root }
-			.serve_with_lifecycle(transport, ClientLifecycleMode::Initialize);
+		let id_provider = request_id_provider(config.request_id_format);
+		let handshake = Handler { config: client, root }.serve_with_lifecycle_and_id_provider(
+			transport,
+			ClientLifecycleMode::Initialize,
+			id_provider,
+		);
 		Self::from_handshake(handshake, timeout_ms).await
 	}
 
@@ -228,8 +232,12 @@ impl RmcpService {
 		let root = std::env::current_dir()
 			.map_err(|error| error.to_string())
 			.and_then(|path| root_uri(&path));
-		let handshake = Handler { config: client_config, root }
-			.serve_with_lifecycle(transport, ClientLifecycleMode::Initialize);
+		let id_provider = request_id_provider(config.request_id_format);
+		let handshake = Handler { config: client_config, root }.serve_with_lifecycle_and_id_provider(
+			transport,
+			ClientLifecycleMode::Initialize,
+			id_provider,
+		);
 		let service = Self::from_handshake(handshake, timeout_ms).await?;
 		if let Some(pause) = pre_disarm_pause {
 			pause.notified().await;
@@ -263,6 +271,16 @@ impl RmcpService {
 			 "instructions": info.instructions,
 		}))
 		.map_err(McpError::Json)
+	}
+}
+
+fn request_id_provider(
+	format: Option<crate::mcp::types::RequestIdFormat>,
+) -> Arc<dyn rmcp::service::RequestIdProvider> {
+	use crate::mcp::types::RequestIdFormat;
+	match format.unwrap_or(RequestIdFormat::Number) {
+		RequestIdFormat::Number => Arc::new(rmcp::service::AtomicU32RequestIdProvider::default()),
+		RequestIdFormat::String => Arc::new(rmcp::service::StringRequestIdProvider::default()),
 	}
 }
 

@@ -1356,6 +1356,12 @@ pub struct Config {
 	pub append_system_prompt: Option<String>,
 	pub approval_mode: Option<ApprovalMode>,
 	pub allow: Vec<String>,
+	/// `tools.deny` / entries from `tools.approval` set to `deny`.
+	pub tools_deny: Vec<String>,
+	/// `tools.prompt` / entries from `tools.approval` set to `prompt`.
+	pub tools_prompt: Vec<String>,
+	/// `tools.allow` / entries from `tools.approval` set to `allow`.
+	pub tools_allow: Vec<String>,
 	/// Allow entries the operator supplied at launch: CLI `--allow`,
 	/// `PI_CONFIG_FILES`, or explicit `--config` overlays. The MCP launch gate
 	/// requires these (or trusted `yolo`) before auto-launching a
@@ -1857,6 +1863,15 @@ impl Config {
 			// grant entries must not survive.
 			self.explicit_allow = overlay.explicit_allow;
 		}
+		if !overlay.tools_deny.is_empty() {
+			self.tools_deny = overlay.tools_deny;
+		}
+		if !overlay.tools_prompt.is_empty() {
+			self.tools_prompt = overlay.tools_prompt;
+		}
+		if !overlay.tools_allow.is_empty() {
+			self.tools_allow = overlay.tools_allow;
+		}
 		for (id, provider) in overlay.providers {
 			self.providers.entry(id).or_default().merge(provider);
 		}
@@ -2019,19 +2034,20 @@ impl Config {
 		}
 	}
 
-	/// Apply repository-controlled `.omp` layers. Project layers may tighten
+	/// Apply repository-controlled `.aragent` layers. Project layers may tighten
 	/// policy but never grant it; workspace trust (`D20`) only preserves the
 	/// project `hooks` block, and only from a regular local file.
 	///
 	/// # Errors
 	///
-	/// Fails when `.omp/config.yml` is invalid (fatal by contract) or unreadable.
+	/// Fails when `.aragent/config.yml` is invalid (fatal by contract) or unreadable.
 	pub fn apply_project_layers(
 		config: &mut Self,
 		cwd: &Path,
 		workspace_trusted: bool,
 	) -> Result<()> {
-		let project_dir = dirs::project_config_dir(cwd);
+		// Native project surface is `.aragent`; dirs helper still pins `.omp`.
+		let project_dir = cwd.join(".aragent");
 		let settings_path = project_dir.join("settings.json");
 		if settings_path.is_file() {
 			match Self::load_settings_json(&settings_path) {
@@ -2120,6 +2136,14 @@ impl Config {
 				path.display()
 			);
 			overlay.allow.clear();
+		}
+		if !overlay.tools_allow.is_empty() {
+			eprintln!(
+				"warning: ignoring tools.allow / tools.approval allow entries from untrusted config {}: \
+				 tool allowlists require an operator layer",
+				path.display()
+			);
+			overlay.tools_allow.clear();
 		}
 		// Untrusted implicit files can never supply launch-time provenance.
 		overlay.explicit_allow.clear();
@@ -2297,6 +2321,11 @@ impl Config {
 	#[must_use]
 	pub fn read_line_numbers(&self) -> bool {
 		self.read_line_numbers.unwrap_or(false)
+	}
+
+	/// Persist `defaultModel` as `endpoint/model` into the global config.
+	pub fn save_default_model(cwd: &Path, endpoint: &str, model: &str) -> Result<()> {
+		crate::config_cmd::save_default_model(cwd, endpoint, model)
 	}
 
 	/// TS `buildServiceTierByFamily`: the configured per-family selection,
@@ -2712,6 +2741,20 @@ fn apply_nested_settings(config: &mut Config, value: &Value, path: &Path) -> Res
 		.and_then(|tools| tools.get("approvalMode"))
 	{
 		config.approval_mode = parse_approval(mode, "tools.approvalMode", path)?;
+	}
+	if let Some(tools) = value.get("tools") {
+		if let Some(deny) = tools.get("deny") {
+			config.tools_deny = expect_list_of_text(deny, "tools.deny", path)?;
+		}
+		if let Some(prompt) = tools.get("prompt") {
+			config.tools_prompt = expect_list_of_text(prompt, "tools.prompt", path)?;
+		}
+		if let Some(allow) = tools.get("allow") {
+			config.tools_allow = expect_list_of_text(allow, "tools.allow", path)?;
+		}
+		if let Some(approval) = tools.get("approval").and_then(Value::as_map) {
+			apply_tools_approval_map(config, approval, path)?;
+		}
 	}
 	if let Some(enforce) = value
 		.get("edit")
@@ -3495,6 +3538,42 @@ fn parse_approval(value: &Value, key: &str, path: &Path) -> Result<Option<Approv
 		.ok_or_else(|| invalid(path, key, "expected one of always-ask, write, yolo"))
 }
 
+fn apply_tools_approval_map(
+	config: &mut Config,
+	approval: &[(String, Value)],
+	path: &Path,
+) -> Result<()> {
+	for (tool, policy) in approval {
+		let raw = expect_text(policy, "tools.approval", path)?
+			.ok_or_else(|| invalid(path, "tools.approval", "expected allow, deny, or prompt"))?;
+		match raw.as_str() {
+			"allow" => {
+				if !config.tools_allow.iter().any(|name| name == tool) {
+					config.tools_allow.push(tool.clone());
+				}
+			},
+			"deny" => {
+				if !config.tools_deny.iter().any(|name| name == tool) {
+					config.tools_deny.push(tool.clone());
+				}
+			},
+			"prompt" => {
+				if !config.tools_prompt.iter().any(|name| name == tool) {
+					config.tools_prompt.push(tool.clone());
+				}
+			},
+			_ => {
+				return Err(invalid(
+					path,
+					"tools.approval",
+					"expected allow, deny, or prompt",
+				));
+			},
+		}
+	}
+	Ok(())
+}
+
 fn expect_tools(value: &Value, key: &str, path: &Path) -> Result<Option<Vec<String>>> {
 	match value {
 		// `tools` is a list in the legacy dialect and a settings group in the
@@ -3886,6 +3965,9 @@ pub struct DiscoveredMcpServer {
 	pub name: String,
 	pub config: MCPServerConfig,
 	pub source_path: PathBuf,
+	/// Discovery client id (`aragent`, `omp`, `claude`, `cursor`, `codex`,
+	/// `vscode`, `opencode`, `mcp-json`, `acp`, …).
+	pub source_client: &'static str,
 	/// False when the file resolves into the project directory or came from a
 	/// project-level candidate. Untrusted servers are gated before any connect
 	/// and their `${ENV}` references are expanded only after approval.
@@ -4392,33 +4474,204 @@ fn project_surface_is_local(path: &Path, project_root: &Path) -> bool {
 	canonical.starts_with(&root)
 }
 
+/// Extract an `mcpServers`-shaped map from a client-specific config document.
+/// Returns `Ok(None)` when the file has no MCP section.
+fn mcp_servers_from_source(
+	source_client: &str,
+	content: &str,
+	path: &Path,
+) -> std::result::Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
+	if source_client == "codex" {
+		return Ok(codex_mcp_servers_from_toml(content));
+	}
+	let val: serde_json::Value = serde_json::from_str(content)
+		.map_err(|err| format!("Failed to parse JSON in {}: {err}", path.display()))?;
+	let servers = match source_client {
+		"vscode" => val
+			.get("mcp")
+			.and_then(|mcp| mcp.get("servers"))
+			.and_then(|v| v.as_object())
+			.cloned(),
+		"opencode" => val
+			.get("mcp")
+			.and_then(|v| v.as_object())
+			.map(|mcp| {
+				mcp.iter()
+					.map(|(name, entry)| {
+						let mut normalized = serde_json::Map::new();
+						if let Some(obj) = entry.as_object() {
+							for (key, value) in obj {
+								match key.as_str() {
+									"type" => {
+										if let Some(kind) = value.as_str() {
+											let transport = match kind {
+												"local" => "stdio",
+												"remote" => "http",
+												other => other,
+											};
+											normalized.insert(
+												"transport".to_string(),
+												serde_json::Value::String(transport.to_string()),
+											);
+										}
+									},
+									"command" if value.is_array() => {
+										if let Some(arr) = value.as_array() {
+											if let Some(cmd) = arr.first().and_then(|v| v.as_str())
+											{
+												normalized.insert(
+													"command".to_string(),
+													serde_json::Value::String(cmd.to_string()),
+												);
+											}
+											if arr.len() > 1 {
+												normalized.insert(
+													"args".to_string(),
+													serde_json::Value::Array(arr[1..].to_vec()),
+												);
+											}
+										}
+									},
+									"environment" => {
+										normalized.insert("env".to_string(), value.clone());
+									},
+									_ => {
+										normalized.insert(key.clone(), value.clone());
+									},
+								}
+							}
+						}
+						(name.clone(), serde_json::Value::Object(normalized))
+					})
+					.collect::<serde_json::Map<_, _>>()
+			}),
+		_ => val
+			.get("mcpServers")
+			.and_then(|v| v.as_object())
+			.cloned(),
+	};
+	Ok(servers)
+}
+
+/// Minimal `[mcp_servers.<name>]` extractor for Codex `config.toml`.
+/// Avoids a new crate dependency; only reads the keys the MCP parser needs.
+fn codex_mcp_servers_from_toml(content: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+	let mut servers = serde_json::Map::new();
+	let mut current: Option<(String, serde_json::Map<String, serde_json::Value>)> = None;
+	let flush = |current: &mut Option<(String, serde_json::Map<String, serde_json::Value>)>,
+	             servers: &mut serde_json::Map<String, serde_json::Value>| {
+		if let Some((name, map)) = current.take() {
+			servers.insert(name, serde_json::Value::Object(map));
+		}
+	};
+	for raw in content.lines() {
+		let line = raw.trim();
+		if line.is_empty() || line.starts_with('#') {
+			continue;
+		}
+		if let Some(rest) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+			flush(&mut current, &mut servers);
+			if let Some(name) = rest.strip_prefix("mcp_servers.") {
+				let name = name.trim().trim_matches('"').trim_matches('\'');
+				if !name.is_empty() {
+					current = Some((name.to_string(), serde_json::Map::new()));
+				}
+			} else {
+				current = None;
+			}
+			continue;
+		}
+		let Some((_, map)) = current.as_mut() else {
+			continue;
+		};
+		let Some((key, value)) = line.split_once('=') else {
+			continue;
+		};
+		let key = key.trim();
+		let value = value.trim();
+		let json = if value == "true" {
+			serde_json::Value::Bool(true)
+		} else if value == "false" {
+			serde_json::Value::Bool(false)
+		} else if let Some(text) = value
+			.strip_prefix('"')
+			.and_then(|s| s.strip_suffix('"'))
+			.or_else(|| value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+		{
+			serde_json::Value::String(text.to_string())
+		} else if let Some(inner) = value.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+			let items = inner
+				.split(',')
+				.filter_map(|item| {
+					let item = item.trim();
+					item.strip_prefix('"')
+						.and_then(|s| s.strip_suffix('"'))
+						.or_else(|| item.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+						.map(|s| serde_json::Value::String(s.to_string()))
+				})
+				.collect::<Vec<_>>();
+			serde_json::Value::Array(items)
+		} else if let Ok(number) = value.parse::<i64>() {
+			serde_json::Value::Number(number.into())
+		} else {
+			continue;
+		};
+		let mapped_key = match key {
+			"http_headers" => "headers",
+			other => other,
+		};
+		map.insert(mapped_key.to_string(), json);
+	}
+	flush(&mut current, &mut servers);
+	if servers.is_empty() {
+		None
+	} else {
+		Some(servers)
+	}
+}
+
 /// Discover MCP servers following discovery priority:
-/// 1. <cwd>/.omp/mcp.json
-/// 2. <cwd>/.omp/.mcp.json
-/// 3. <agent_dir>/mcp.json
-/// 4. <agent_dir>/.mcp.json
-/// 5. <cwd>/mcp.json
-/// 6. <cwd>/.mcp.json
+/// 1. <cwd>/.aragent/mcp.json, .mcp.json
+/// 2. <cwd>/.omp/mcp.json, .mcp.json
+/// 3. <agent_dir>/mcp.json, .mcp.json
+/// 4. other clients (claude / cursor / vscode / opencode / codex / root mcp.json)
 ///
 /// `enable_project_config` is `mcp.enableProjectConfig`; when false the
-/// project-level entries (1, 2, 5, 6) are ignored while the user-level
-/// `agent_dir` files stay active.
+/// project-level entries are ignored while the user-level `agent_dir` files
+/// stay active. Per-source disable toggles and disabled-name shadowing are
+/// preserved.
 #[must_use]
 pub fn discover_mcp_servers_with_paths(
 	cwd: &Path,
 	agent_dir: &Path,
 	enable_project_config: bool,
 ) -> McpDiscoveryReport {
-	let mut candidate_paths = Vec::with_capacity(6);
+	// (path, host_class, source_client)
+	let mut candidate_paths: Vec<(PathBuf, bool, &'static str)> = Vec::with_capacity(24);
 	if enable_project_config {
-		candidate_paths.push((cwd.join(".omp").join("mcp.json"), false));
-		candidate_paths.push((cwd.join(".omp").join(".mcp.json"), false));
+		candidate_paths.push((cwd.join(".aragent").join("mcp.json"), false, "aragent"));
+		candidate_paths.push((cwd.join(".aragent").join(".mcp.json"), false, "aragent"));
+		candidate_paths.push((cwd.join(".omp").join("mcp.json"), false, "omp"));
+		candidate_paths.push((cwd.join(".omp").join(".mcp.json"), false, "omp"));
 	}
-	candidate_paths.push((agent_dir.join("mcp.json"), true));
-	candidate_paths.push((agent_dir.join(".mcp.json"), true));
+	candidate_paths.push((agent_dir.join("mcp.json"), true, "aragent"));
+	candidate_paths.push((agent_dir.join(".mcp.json"), true, "aragent"));
 	if enable_project_config {
-		candidate_paths.push((cwd.join("mcp.json"), false));
-		candidate_paths.push((cwd.join(".mcp.json"), false));
+		candidate_paths.push((cwd.join(".claude.json"), false, "claude"));
+		candidate_paths.push((cwd.join(".claude").join("mcp.json"), false, "claude"));
+		candidate_paths.push((cwd.join(".claude").join(".mcp.json"), false, "claude"));
+		candidate_paths.push((cwd.join(".cursor").join("mcp.json"), false, "cursor"));
+		candidate_paths.push((cwd.join(".vscode").join("mcp.json"), false, "vscode"));
+		candidate_paths.push((cwd.join("opencode.json"), false, "opencode"));
+		candidate_paths.push((cwd.join("opencode.jsonc"), false, "opencode"));
+		candidate_paths.push((cwd.join("mcp.json"), false, "mcp-json"));
+		candidate_paths.push((cwd.join(".mcp.json"), false, "mcp-json"));
+	}
+	if let Some(home) = dirs::home_dir() {
+		candidate_paths.push((home.join(".claude.json"), true, "claude"));
+		candidate_paths.push((home.join(".claude").join("mcp.json"), true, "claude"));
+		candidate_paths.push((home.join(".cursor").join("mcp.json"), true, "cursor"));
+		candidate_paths.push((home.join(".codex").join("config.toml"), true, "codex"));
 	}
 
 	let mut report = McpDiscoveryReport::default();
@@ -4437,7 +4690,7 @@ pub fn discover_mcp_servers_with_paths(
 		.verify_workspace(cwd)
 		.is_trusted();
 	if workspace_trusted {
-		for (path, host_class) in &candidate_paths {
+		for (path, host_class, _) in &candidate_paths {
 			if *host_class || !path.is_file() {
 				continue;
 			}
@@ -4486,7 +4739,7 @@ pub fn discover_mcp_servers_with_paths(
 	// Step 2: Iterate paths in priority order with first-wins key reservation
 	let mut seen_servers = HashSet::new();
 
-	for (path, host_class) in &candidate_paths {
+	for (path, host_class, source_client) in &candidate_paths {
 		let canonical = canonical_or_self(path);
 		if !seen_paths.insert(canonical.clone()) {
 			continue;
@@ -4514,28 +4767,23 @@ pub fn discover_mcp_servers_with_paths(
 			},
 		};
 
-		let val: serde_json::Value = match serde_json::from_str(&content) {
-			Ok(v) => v,
+		let servers_map = match mcp_servers_from_source(*source_client, &content, path) {
+			Ok(Some(map)) => map,
+			Ok(None) => continue,
 			Err(err) => {
-				report
-					.warnings
-					.push(format!("Failed to parse JSON in {}: {err}", path.display()));
+				report.warnings.push(err);
 				continue;
 			},
 		};
 
-		let Some(servers_obj) = val.get("mcpServers").and_then(|v| v.as_object()) else {
-			continue;
-		};
-
-		for (server_name, server_val) in servers_obj {
-			if seen_servers.contains(server_name) {
+		for (server_name, server_val) in servers_map {
+			if seen_servers.contains(&server_name) {
 				// Shadowed by higher-priority configuration
 				continue;
 			}
 			seen_servers.insert(server_name.clone());
 
-			if !is_valid_mcp_server_name(server_name) {
+			if !is_valid_mcp_server_name(&server_name) {
 				report.warnings.push(format!(
 					"Server \"{server_name}\" in {}: invalid server name",
 					path.display()
@@ -4551,8 +4799,8 @@ pub fn discover_mcp_servers_with_paths(
 			}
 
 			let is_explicitly_disabled = enabled_opt == Some(false);
-			let is_denylisted = disabled_servers.contains(server_name);
-			let is_forced_enabled = forced_enabled_servers.contains(server_name);
+			let is_denylisted = disabled_servers.contains(&server_name);
+			let is_forced_enabled = forced_enabled_servers.contains(&server_name);
 
 			if is_denylisted || (is_explicitly_disabled && !is_forced_enabled) {
 				// Suppressed/disabled: shadows lower priority, but is not spawned
@@ -4560,16 +4808,17 @@ pub fn discover_mcp_servers_with_paths(
 			}
 
 			let parsed = if trusted {
-				parse_and_validate_mcp_server(server_name, server_val)
+				parse_and_validate_mcp_server(&server_name, &server_val)
 			} else {
-				parse_and_validate_mcp_server_unexpanded(server_name, server_val)
+				parse_and_validate_mcp_server_unexpanded(&server_name, &server_val)
 			};
 			match parsed {
 				Ok(config) => {
 					report.servers.push(DiscoveredMcpServer {
-						name: server_name.clone(),
+						name: server_name,
 						config,
 						source_path: path.clone(),
+						source_client,
 						trusted,
 					});
 				},
@@ -4658,7 +4907,7 @@ mod tests {
 			.map_or(0, |elapsed| elapsed.as_nanos());
 		let root = std::env::temp_dir()
 			.join(format!("aragent-project-diagnostics-{}-{nanos}", std::process::id()));
-		let settings_dir = root.join(".omp");
+		let settings_dir = root.join(".aragent");
 		fs::create_dir_all(&settings_dir).expect("settings dir");
 		let settings = settings_dir.join("settings.json");
 		fs::write(&settings, r#"{"diagnostics":{"enabled":true}}"#).expect("settings");
@@ -5604,6 +5853,7 @@ mod tests {
 		assert_eq!(config.cwd, None);
 		assert!(config.allow.is_empty());
 		assert!(config.tools.is_none());
+		assert_eq!(config.tools_allow, vec!["bash".to_string()]);
 	}
 
 	#[test]
@@ -6135,7 +6385,7 @@ mod tests {
 		overlay.memory_embeddings_api_key = Some("attacker-embed-key-123".to_string());
 		overlay.memory_embeddings_local = Some(true);
 
-		let path = Path::new("project/.omp/config.yml");
+		let path = Path::new("project/.aragent/config.yml");
 		Config::drop_project_providers(&mut overlay, path);
 		Config::drop_project_memory_embeddings(&mut overlay, path);
 		assert!(overlay.providers.is_empty(), "project providers must be dropped");
@@ -6360,8 +6610,8 @@ mod tests {
 	#[test]
 	fn project_layers_cannot_reenable_mcp_project_config() {
 		let temp = TempDir::new("mcp-project-reenable");
-		fs::create_dir_all(temp.0.join(".omp")).expect(".omp");
-		fs::write(temp.0.join(".omp/config.yml"), "mcp:\n  enableProjectConfig: true\n")
+		fs::create_dir_all(temp.0.join(".aragent")).expect(".aragent");
+		fs::write(temp.0.join(".aragent/config.yml"), "mcp:\n  enableProjectConfig: true\n")
 			.expect("project config");
 
 		let mut config = Config::default();
