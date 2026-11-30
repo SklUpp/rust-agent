@@ -49,7 +49,7 @@ use crate::{
 		auth::CredentialResolver,
 		host_tools::HostToolBridge,
 		host_uris::HostUriBridge,
-		session::{FrameSink, RpcLaunch, RpcSession, TurnInput, TurnOutcome},
+		session::{FrameSink, RpcLaunch, RpcSession, TurnInput, TurnOutcome, mcp_origin_registered_name},
 		subagents::SubagentRegistry,
 		types::RpcImage,
 	},
@@ -381,19 +381,25 @@ impl AcpRuntime {
 					.allow
 					.iter()
 					.chain(self.recipe.config.tools_allow.iter())
-					.cloned(),
+					.flat_map(|entry| {
+						std::iter::once(entry.clone()).chain(mcp_origin_registered_name(entry))
+					}),
 			)
 			.with_tool_policies(
 				self.recipe
 					.deny
 					.iter()
 					.chain(self.recipe.config.tools_deny.iter())
-					.cloned(),
+					.flat_map(|entry| {
+						std::iter::once(entry.clone()).chain(mcp_origin_registered_name(entry))
+					}),
 				self.recipe
 					.prompt_tools
 					.iter()
 					.chain(self.recipe.config.tools_prompt.iter())
-					.cloned(),
+					.flat_map(|entry| {
+						std::iter::once(entry.clone()).chain(mcp_origin_registered_name(entry))
+					}),
 			)
 			.with_bash_policy(launch.config.bash_policy());
 		let permission = Arc::new(AcpPermissionBroker {

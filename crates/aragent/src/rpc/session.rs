@@ -10,7 +10,7 @@
 //! success for work that did not happen, and no token usage is invented.
 
 use std::{
-	collections::VecDeque,
+	collections::{BTreeSet, VecDeque},
 	path::{Path, PathBuf},
 	sync::{Arc, Mutex, MutexGuard},
 	time::{Duration, Instant, SystemTime},
@@ -370,6 +370,31 @@ pub struct RpcSession {
 	pub(crate) advisor_wake: Option<std::sync::mpsc::Sender<()>>,
 }
 
+/// Map a config/recipe `mcp:<server>:<tool>` origin entry to the registered
+/// tool name the approval matrix sees. Mirrors `runtime`'s
+/// `allow_mcp_tool_origin`/`create_mcp_tool_name` mapping; `None` for entries
+/// that are not exact tool origins (bare names, server-level `mcp:<server>`).
+pub(crate) fn mcp_origin_registered_name(entry: &str) -> Option<String> {
+	let rest = entry.strip_prefix("mcp:")?;
+	let (server, tool) = rest.split_once(':')?;
+	if server.is_empty() || tool.is_empty() || tool.contains(':') {
+		return None;
+	}
+	Some(pi_agent::tools::naming::create_mcp_tool_name(server, tool))
+}
+
+/// Insert every policy entry plus its registered MCP name (when it is an
+/// `mcp:<server>:<tool>` origin), keeping the origin entry for server-level
+/// launch/allow checks.
+fn extend_tool_policy(set: &mut BTreeSet<String>, entries: &[String]) {
+	for entry in entries {
+		set.insert(entry.clone());
+		if let Some(registered) = mcp_origin_registered_name(entry) {
+			set.insert(registered);
+		}
+	}
+}
+
 impl RpcSession {
 	/// Open the session described by the launch inputs.
 	pub fn open(
@@ -466,10 +491,12 @@ impl RpcSession {
 		}
 		// Explicit user `tools.deny`/`tools.prompt`/`tools.allow` apply to the
 		// whole session, including an alternate ACP approver (deny/prompt run
-		// before it, allow resolves to Auto before it). Deny wins over allow.
-		approvals.deny.extend(config.tools_deny.iter().cloned());
-		approvals.prompt.extend(config.tools_prompt.iter().cloned());
-		approvals.allow.extend(config.tools_allow.iter().cloned());
+		// before it, allow resolves to Auto before it). `mcp:<server>:<tool>`
+		// entries are also mapped to their registered `mcp__...` tool name so
+		// deny/prompt/allow match the name the matrix actually sees. Deny wins.
+		extend_tool_policy(&mut approvals.deny, &config.tools_deny);
+		extend_tool_policy(&mut approvals.prompt, &config.tools_prompt);
+		extend_tool_policy(&mut approvals.allow, &config.tools_allow);
 		// The engine must report the persisted/resumed store id, not the
 		// provisional id a transport chose before the store opened.
 		approvals.set_hooks(config.hook_engine(store.id().to_string(), &cwd));
@@ -1464,6 +1491,9 @@ impl RpcSession {
 		// `parent_session` is persisted in `SessionHeader` at creation, so the
 		// lineage survives a reload of the new log.
 		self.store = store;
+		// A fresh session must not inherit the closed session's elapsed
+		// `--max-time` budget.
+		self.session_started = Instant::now();
 		self.rebind_hooks();
 		self.rebind_memory();
 		self.restore_service_tiers();
@@ -3960,10 +3990,13 @@ mod tests {
 
 	/// `--no-session` session: every turn lives in the in-memory mirror only.
 	fn no_session() -> RpcSession {
-
-		let sink: Arc<dyn FrameSink> = Arc::new(NullSink);
 		let mut config = Config::default();
 		config.checkpoint.enabled = Some(true);
+		no_session_with_config(config)
+	}
+
+	fn no_session_with_config(config: Config) -> RpcSession {
+		let sink: Arc<dyn FrameSink> = Arc::new(NullSink);
 		let cwd = std::env::temp_dir();
 		RpcSession::open(
 			RpcLaunch {
@@ -4019,6 +4052,34 @@ mod tests {
 		let input = TurnInput { text: text.to_string(), images: Vec::new(), continuation: false };
 		let (_, prepared) = session.prepare_turn(&input).expect("prepare turn");
 		prepared
+	}
+
+	#[test]
+	fn mcp_origin_deny_beats_allow_after_registered_mapping() {
+		let mut config = Config::default();
+		config.checkpoint.enabled = Some(true);
+		config.tools_allow.push("mcp:my_server:my_tool".to_string());
+		config.tools_deny.push("mcp:my_server:my_tool".to_string());
+		let session = no_session_with_config(config);
+		let registered = pi_agent::tools::naming::create_mcp_tool_name("my_server", "my_tool");
+		// The origin entry is preserved and the registered name is derived.
+		assert!(session.approvals.allow.contains("mcp:my_server:my_tool"));
+		assert!(session.approvals.deny.contains("mcp:my_server:my_tool"));
+		assert!(session.approvals.allow.contains(&registered));
+		assert!(session.approvals.deny.contains(&registered));
+		// Deny is checked before allow, so the matrix asks (sentinel) not auto.
+		assert_eq!(
+			session.approvals.decide_tier(&registered, crate::approve::ToolTier::Exec),
+			crate::approve::Decision::Ask,
+		);
+	}
+
+	#[test]
+	fn new_session_resets_the_max_time_clock() {
+		let mut session = no_session();
+		session.session_started = Instant::now() - Duration::from_secs(3600);
+		session.new_session(None).expect("start a fresh session");
+		assert!(session.session_started.elapsed() < Duration::from_secs(60));
 	}
 
 	/// A failed turn can journal accepted steering (the loop writes it before
