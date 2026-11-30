@@ -1988,7 +1988,7 @@ struct GalleryTool {
 /// result text. It is **not** a byte-for-byte port of the TypeScript TUI
 /// `ToolExecutionComponent`; this binary has no TUI renderer layer. Add a
 /// per-tool renderer here if tool-specific framing is required.
-const GALLERY_TOOLS: [GalleryTool; 20] = [
+const GALLERY_TOOLS: [GalleryTool; 26] = [
 	GalleryTool { name: "read", args: r#"{"path":"src/main.ts","offset":1,"limit":40}"#, result: "     1\tconst app = createApp();" },
 	GalleryTool { name: "glob", args: r#"{"pattern":"src/**/*.ts"}"#, result: "src/main.ts\nsrc/util.ts" },
 	GalleryTool { name: "grep", args: r#"{"pattern":"TODO","path":"src"}"#, result: "src/main.ts:12: // TODO: cache" },
@@ -2009,6 +2009,12 @@ const GALLERY_TOOLS: [GalleryTool; 20] = [
 	GalleryTool { name: "think", args: r#"{"thoughts":"Check the cache path"}"#, result: "------" },
 	GalleryTool { name: "checkpoint", args: r#"{"goal":"Investigate the failing test"}"#, result: "Checkpoint: Investigate the failing test" },
 	GalleryTool { name: "rewind", args: r#"{"report":"Explored the edit path; ready to rewind."}"#, result: "Rewind requested." },
+	GalleryTool { name: "inspect_image", args: r#"{"path":"screenshot.png","question":"What error dialog is shown?"}"#, result: "The modal reports: connection refused on port 8080" },
+	GalleryTool { name: "retain", args: r#"{"content":"API uses cursor pagination","kind":"fact","tags":["api"]}"#, result: "Retained memory mem_01" },
+	GalleryTool { name: "recall", args: r#"{"query":"pagination","limit":5}"#, result: "1. [fact] API uses cursor pagination" },
+	GalleryTool { name: "reflect", args: r#"{"query":"Summarize API conventions"}"#, result: "Endpoints use cursor pagination and return RFC 7807 errors." },
+	GalleryTool { name: "memory_edit", args: r#"{"op":"update","id":"mem_01","content":"API uses keyset pagination"}"#, result: "Updated memory mem_01" },
+	GalleryTool { name: "github", args: r#"{"action":"issue_view","issue":"owner/repo#42"}"#, result: "#42 Fix retry backoff [open]" },
 ];
 
 fn gallery_known_tools() -> Vec<String> {

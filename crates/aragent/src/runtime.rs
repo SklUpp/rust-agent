@@ -2375,6 +2375,7 @@ impl AgentRunner for PiAgentRunner {
 			}
 			supervisor.set_async_enabled(request.config.async_config.enabled());
 			supervisor.set_external_thinking(request.config.external_thinking);
+			supervisor.set_base_system_prompt(base_system_prompt.clone());
 			if advisor_restricted(request) {
 				// A supervisor reused from an earlier root turn still carries
 				// that turn's hook; clear it so neither the root's disabled
@@ -3927,12 +3928,17 @@ fn id_in_use(directory: &std::path::Path, id: u64) -> bool {
 		return false;
 	};
 	entries.flatten().any(|entry| {
-		entry.file_name().to_string_lossy().starts_with(&prefix)
+		let name = entry.file_name();
+		let name = name.to_string_lossy();
+		name.starts_with(&prefix) && name.ends_with(".log")
 	})
 }
 
-/// Numeric id of a published artifact name `<digits>.<suffix>`.
+/// Numeric id of a published artifact name `<digits>.<suffix>.log`.
 fn parse_artifact_id(name: &str) -> Option<u64> {
+	if !name.ends_with(".log") {
+		return None;
+	}
 	let (digits, _) = name.split_once('.')?;
 	if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
 		return None;

@@ -564,7 +564,7 @@ impl RpcSession {
 			provider_session_id,
 			max_time,
 			session_started: Instant::now(),
-			max_turns: max_turns.max(1),
+			max_turns,
 			tools_enabled,
 			checkpoint_host,
 			in_memory_messages: None,

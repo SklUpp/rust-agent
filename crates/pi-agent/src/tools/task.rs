@@ -242,6 +242,7 @@ impl TaskTool {
 			.as_deref()
 			.and_then(|parent| supervisor.child_output_id(parent));
 		let autoload = supervisor.autoload_resolver();
+		let base_system_prompt = supervisor.base_system_prompt();
 		Self {
 			supervisor,
 			depth,
@@ -253,13 +254,14 @@ impl TaskTool {
 			parent_tools: None,
 			autoload,
 			model_factory: None,
-			base_system_prompt: None,
+			base_system_prompt,
 			output_prefix,
 		}
 	}
 
 	pub fn with_semaphore(supervisor: Arc<Supervisor>, depth: i32, semaphore: Arc<Semaphore>) -> Self {
 		let autoload = supervisor.autoload_resolver();
+		let base_system_prompt = supervisor.base_system_prompt();
 		Self {
 			supervisor,
 			depth,
@@ -271,7 +273,7 @@ impl TaskTool {
 			parent_tools: None,
 			autoload,
 			model_factory: None,
-			base_system_prompt: None,
+			base_system_prompt,
 			output_prefix: None,
 		}
 	}

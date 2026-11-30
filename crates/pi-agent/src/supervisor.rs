@@ -633,6 +633,9 @@ pub struct Supervisor {
 	/// Root session scope paired with the router. Each tool call builds its own
 	/// context from it, so concurrent turns never share mutable scope.
 	url_scope: Mutex<Arc<UrlScope>>,
+	/// Session base system prompt (layer 1 of OMP 3-layer subagent prompt),
+	/// inherited by root, nested, eval-owned, and revived child `TaskTool`s.
+	base_system_prompt: Mutex<Option<String>>,
 }
 
 /// Result of a scoped `hub` cancellation attempt.
@@ -815,6 +818,7 @@ impl Supervisor {
 			revived_output_prefixes: Mutex::new(HashMap::new()),
 			internal_urls: Mutex::new(None),
 			url_scope: Mutex::new(Arc::new(UrlScope::default())),
+			base_system_prompt: Mutex::new(None),
 		})
 	}
 
@@ -986,6 +990,29 @@ impl Supervisor {
 	pub fn agent_catalog(&self) -> Option<Arc<AgentCatalog>> {
 		self
 			.agent_catalog
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
+	}
+	/// Root session spawn semaphore shared across root turns and eval bridges.
+	#[must_use]
+	pub fn root_permits(&self) -> Arc<Semaphore> {
+		Arc::clone(&self.root_permits)
+	}
+	/// Set the session base system prompt inherited by root, eval, nested, and
+	/// revived child `TaskTool` instances.
+	pub fn set_base_system_prompt(&self, prompt: Option<String>) {
+		*self
+			.base_system_prompt
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = prompt;
+	}
+
+	/// Read the session base system prompt configured for this supervisor.
+	#[must_use]
+	pub fn base_system_prompt(&self) -> Option<String> {
+		self
+			.base_system_prompt
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner())
 			.clone()

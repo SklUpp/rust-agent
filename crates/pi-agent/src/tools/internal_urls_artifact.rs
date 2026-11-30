@@ -164,6 +164,9 @@ fn resolve_in_roots(id: &str, roots: &[PathBuf]) -> Result<ResolvedArtifact, Str
 			let entry =
 				entry.map_err(|error| format!("artifacts directory {}: {error}", root.display()))?;
 			let name = entry.file_name().to_string_lossy().into_owned();
+			if !name.ends_with(".log") {
+				continue;
+			}
 			if let Some(digits) = name.split_once('.').map(|(head, _)| head)
 				&& !digits.is_empty()
 				&& digits.bytes().all(|byte| byte.is_ascii_digit())
@@ -384,6 +387,25 @@ mod tests {
 		fs::remove_dir_all(&root).ok();
 	}
 
+	#[test]
+	fn ignores_non_log_subagent_outputs_in_artifacts_root() {
+		let root = temp_dir("subagent_md");
+		fs::write(root.join("0.md"), "subagent prose\n").expect("subagent md");
+		fs::write(root.join("0.jsonl"), "{}\n").expect("subagent jsonl");
+		let context = scope(&root);
+
+		let error = runtime()
+			.block_on(resolve_artifact(&parse("artifact://0"), &context))
+			.expect_err("0.md must not resolve as artifact://0");
+		assert_eq!(error, "Artifact 0 not found. Available: none");
+
+		fs::write(root.join("0.bash.log"), "bash log\n").expect("bash artifact");
+		let artifact = runtime()
+			.block_on(resolve_artifact(&parse("artifact://0"), &context))
+			.expect("0.bash.log resolves");
+		assert_eq!(artifact.path, root.join("0.bash.log"));
+		fs::remove_dir_all(&root).ok();
+	}
 	#[test]
 	fn explicit_artifact_root_wins_over_local_root_for_same_id() {
 		let local = temp_dir("local");

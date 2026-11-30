@@ -305,22 +305,25 @@ impl CliEvalHost {
 				return Err(format!("verify {}: {error}", staged.display()));
 			},
 		}
+		let mut id = (*next).expect("artifact id initialized");
 		loop {
-			let id = (*next).expect("artifact id initialized");
 			let path = directory.join(format!("{id}.{kind}.log"));
-			match publish_staged_artifact(&staged, &path).await {
-				Ok(true) => {
-					let _ = fs::remove_file(&staged).await;
-					*next = Some(id + 1);
+			match claim_and_publish_artifact(&directory, &staged, &path, id).await {
+				Ok(Some(published_id)) => {
+					*next = Some(published_id.saturating_add(1));
 					return Ok(Some(ArtifactRef {
-						id: id.to_string(),
-						path: Some(path.display().to_string()),
+						id: published_id.to_string(),
+						path: Some(
+							directory
+								.join(format!("{published_id}.{kind}.log"))
+								.display()
+								.to_string(),
+						),
 					}));
 				},
-				Ok(false) => {
-					// Another writer already published this id; keep the staged
-					// copy and retry the next id without touching their file.
-					*next = Some(id + 1);
+				Ok(None) => {
+					id = id.saturating_add(1);
+					*next = Some(id);
 				},
 				Err(error) => {
 					let _ = fs::remove_file(&staged).await;
@@ -328,7 +331,7 @@ impl CliEvalHost {
 				},
 			}
 		}
-	}
+}
 }
 
 #[async_trait]
@@ -633,16 +636,62 @@ async fn create_artifact_stage(
 }
 
 /// Publish an already complete staging file under `final_path` without
-/// replacing an existing artifact. The hard link is atomic and no-clobber;
-/// when the filesystem refuses it, the shared
-/// [`pi_agent::tools::atomic_publish::publish_staged_file`] fallback provides
-/// the same guarantee. `Ok(false)` means another writer owns this id and the caller
-/// must retry the next id, leaving the existing file untouched.
-async fn publish_staged_artifact(staged: &Path, final_path: &Path) -> Result<bool, String> {
+/// replacing an existing artifact or colliding with another tool's numeric id.
+/// Holds `.{id}.claim` across the suffix check and atomic publish.
+struct ClaimCleanupGuard(Option<PathBuf>);
+
+impl Drop for ClaimCleanupGuard {
+	fn drop(&mut self) {
+		if let Some(path) = self.0.take() {
+			let _ = std::fs::remove_file(path);
+		}
+	}
+}
+
+fn eval_artifact_id_in_use(directory: &Path, id: u64) -> std::io::Result<bool> {
+	let prefix = format!("{id}.");
+	for entry in std::fs::read_dir(directory)? {
+		let entry = entry?;
+		let name = entry.file_name();
+		let name = name.to_string_lossy();
+		if name.starts_with(&prefix) && name.ends_with(".log") {
+			return Ok(true);
+		}
+	}
+	Ok(false)
+}
+
+async fn claim_and_publish_artifact(
+	directory: &Path,
+	staged: &Path,
+	final_path: &Path,
+	id: u64,
+) -> Result<Option<u64>, String> {
+	let directory = directory.to_path_buf();
 	let staged = staged.to_path_buf();
 	let final_path = final_path.to_path_buf();
 	tokio::task::spawn_blocking(move || {
-		pi_agent::tools::atomic_publish::publish_staged_file(&staged, &final_path)
+		let claim_path = directory.join(format!(".{id}.claim"));
+		match std::fs::OpenOptions::new()
+			.write(true)
+			.create_new(true)
+			.open(&claim_path)
+		{
+			Ok(_) => {},
+			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
+			Err(error) => return Err(format!("claim {}: {error}", claim_path.display())),
+		}
+		let _claim_guard = ClaimCleanupGuard(Some(claim_path));
+		let in_use = eval_artifact_id_in_use(&directory, id)
+			.map_err(|error| format!("scan {}: {error}", directory.display()))?;
+		if in_use {
+			return Ok(None);
+		}
+		if !pi_agent::tools::atomic_publish::publish_staged_file(&staged, &final_path)? {
+			return Ok(None);
+		}
+		let _ = std::fs::remove_file(&staged);
+		Ok(Some(id))
 	})
 	.await
 	.map_err(|error| format!("artifact publication task failed: {error}"))?
@@ -880,23 +929,39 @@ mod tests {
 		// An id another writer already published is never replaced; the staged
 		// copy is preserved for the caller's retry/cleanup.
 		let final_path = directory.join("3.eval.log");
-		std::fs::write(&final_path, b"seeded").expect("seed artifact");
-		assert!(
-			!publish_staged_artifact(&staged, &final_path)
+		let bash_path = directory.join("3.bash.log");
+		std::fs::write(&bash_path, b"bash-owned").expect("seed bash artifact");
+		assert_eq!(
+			claim_and_publish_artifact(&directory, &staged, &final_path, 3)
 				.await
-				.expect("publish attempt")
+				.expect("publish attempt across suffix"),
+			None
+		);
+		assert_eq!(std::fs::read(&bash_path).unwrap(), b"bash-owned");
+		assert_eq!(std::fs::read(&staged).unwrap(), b"fresh");
+		std::fs::remove_file(&bash_path).expect("clear bash id");
+
+		std::fs::write(&final_path, b"seeded").expect("seed artifact");
+		assert_eq!(
+			claim_and_publish_artifact(&directory, &staged, &final_path, 3)
+				.await
+				.expect("publish attempt"),
+			None
 		);
 		assert_eq!(std::fs::read(&final_path).unwrap(), b"seeded");
 		assert_eq!(std::fs::read(&staged).unwrap(), b"fresh");
 
-		// A free id appears only as the complete staged payload.
+		// A free id appears only as the complete staged payload, and claim/staging cleanup runs.
 		std::fs::remove_file(&final_path).expect("clear id");
-		assert!(
-			publish_staged_artifact(&staged, &final_path)
+		assert_eq!(
+			claim_and_publish_artifact(&directory, &staged, &final_path, 3)
 				.await
-				.expect("publish")
+				.expect("publish"),
+			Some(3)
 		);
 		assert_eq!(std::fs::read(&final_path).unwrap(), b"fresh");
+		assert!(!staged.exists(), "staging file must be cleaned after publish");
+		assert!(!directory.join(".3.claim").exists(), "claim lock must be cleaned after publish");
 		std::fs::remove_dir_all(&root).expect("cleanup");
 	}
 
