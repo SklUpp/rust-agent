@@ -11,7 +11,7 @@ use aragent::{
 	Error, Result, acp,
 	agent::{self, AgentRunner, ExtraTool, RunRequest},
 	agents,
-	approve::{ApprovalMode, Approvals},
+	approve::Approvals,
 	args::{
 		Cli, Command, ExportFormat, ImportFormat, is_read_only_startup,
 		normalize_continue_session_args, parse_cli, refused_verb_message,
@@ -41,7 +41,7 @@ use aragent::{
 	runtime::{self, PiAgentRunner},
 	security_cmd,
 	session::{
-		self, ContentPart, MessageContent, MessageEntry, SessionHeader, SessionMessage,
+		self, ContentPart, MessageContent, MessageEntry, SessionMessage,
 		SessionOptions, SessionStore, TurnBuilder, TurnRecord,
 	},
 	session_checkpoint::CheckpointHost,
@@ -2771,7 +2771,7 @@ impl Session<'_> {
 			kept_from
 		);
 		if self.store.enabled() {
-			let entry = SessionEntry {
+			let entry = session::SessionEntry {
 				kind: "custom_message".to_string(),
 				id: format!("entry-{}", output::session_id()),
 				parent_id: self.store.leaf_id().map(str::to_string),

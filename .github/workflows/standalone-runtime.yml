@@ -8,8 +8,14 @@ on:
   push:
     branches: [main, feat/standalone-runtime]
     tags: ["v*"]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
   workflow_dispatch:
     inputs:
       refresh_patch_lock:
@@ -33,11 +39,19 @@ env:
 
 jobs:
   test-host:
-    name: Host check, tests and CLI smoke (linux x86_64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
+    name: Host tests and CLI smoke (linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Rust toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-x86_64-v1
       - name: Install pinned Rust toolchain
         run: |
           set -euo pipefail
@@ -53,27 +67,24 @@ jobs:
           toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
           echo "$toolchain_bin" >> "$GITHUB_PATH"
           echo "Using Rust toolchain: $(rustc +"$RUST_TOOLCHAIN" --version)"
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: standalone-runtime-host
+          key: standalone-runtime-host-default
+          cache-on-failure: true
       - name: Refresh patch-level security crates in Cargo.lock (manual dispatch only)
         if: github.event_name == 'workflow_dispatch' && inputs.refresh_patch_lock
         run: |
           cargo update -p rustls -p rustls-webpki -p tokio -p rustix
           cargo update --ignore-rust-version -p url -p form_urlencoded
-      - name: Check agent core and CLI
-        run: cargo check --locked -p pi-agent -p aragent
-      - name: Test agent core and CLI (default OpenAI-compatible)
-        run: cargo test --locked -p pi-agent -p aragent
-      - name: Test opt-in direct-providers feature
-        run: cargo test --locked -p pi-agent -p aragent --features direct-providers
-      - name: Check opt-in local embeddings feature
-        run: cargo check --locked -p aragent --features local-embeddings
-      - name: Test in-process git backend
-        run: cargo test --locked -p pi-vcs
-      - name: Check MCP smoke test support
-        run: cargo test --locked -p aragent --features test-support --test mcp_filesystem_smoke
+      - name: Test agent core, CLI, and in-process git backend
+        run: |
+          cargo nextest run --locked -p pi-agent -p aragent -p pi-vcs
+          cargo test --locked --doc -p pi-agent -p aragent -p pi-vcs
       - name: Test persistent shell session, env allowlist, policy, and tree kill
         run: cargo test --locked -p pi-shell --lib policy --test persistent_session --test session_env_allowlist --test process_tree_kill
       - name: Build CLI for smoke and artifact (profile.ci)
@@ -96,12 +107,76 @@ jobs:
             target/ci/COMMIT_SHA.txt
           if-no-files-found: error
 
-  build-android:
-    name: Android arm64 binary (bionic)
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+  test-features:
+    name: Host feature matrix (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: direct-providers
+            install_nextest: true
+            cmd: |
+              cargo nextest run --locked -p pi-agent -p aragent --features direct-providers
+              cargo test --locked --doc -p pi-agent -p aragent --features direct-providers
+          - name: local-embeddings
+            install_nextest: false
+            cmd: cargo check --locked -p aragent --features local-embeddings
+          - name: test-support
+            install_nextest: true
+            cmd: cargo nextest run --locked -p aragent --features test-support --test mcp_filesystem_smoke
     steps:
       - uses: actions/checkout@v4
+      - name: Cache Rust toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-x86_64-v1
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
+            . "$HOME/.cargo/env"
+          fi
+          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          fi
+          rustup default "$RUST_TOOLCHAIN"
+          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
+          echo "$toolchain_bin" >> "$GITHUB_PATH"
+      - name: Install cargo-nextest
+        if: matrix.install_nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: standalone-runtime-feat-${{ matrix.name }}
+          cache-on-failure: true
+      - name: Run ${{ matrix.name }}
+        run: ${{ matrix.cmd }}
+
+  build-android:
+    name: Android arm64 binary (bionic)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust toolchain with Android target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-android-v1
       - name: Install pinned Rust toolchain with Android target
         run: |
           set -euo pipefail
@@ -129,7 +204,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: standalone-runtime-android
+          key: standalone-runtime-android-release
+          cache-on-failure: true
       - name: Refresh patch-level security crates in Cargo.lock (manual dispatch only)
         if: github.event_name == 'workflow_dispatch' && inputs.refresh_patch_lock
         run: |
@@ -150,10 +226,6 @@ jobs:
           export TARGET_CC="$CC_aarch64_linux_android"
           export TARGET_AR="$AR_aarch64_linux_android"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C opt-level=3 -C debuginfo=0 -C strip=symbols"
-          # Opt-in feature must compile for bionic too; ort loads libonnxruntime
-          # dynamically at runtime, so no native ONNX library is linked here.
-          cargo check --locked -p aragent --target aarch64-linux-android --features local-embeddings
-          cargo check --locked -p aragent --target aarch64-linux-android --features direct-providers
           cargo build --release --locked -p aragent --target aarch64-linux-android
           BIN="target/aarch64-linux-android/release/arag"
           "$TOOLCHAIN/llvm-strip" "$BIN"
@@ -171,9 +243,72 @@ jobs:
             target/aarch64-linux-android/release/COMMIT_SHA.txt
           if-no-files-found: error
 
+  android-feature-checks:
+    name: Android feature check (${{ matrix.feature }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: [local-embeddings, direct-providers]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust toolchain with Android target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-android-v1
+      - name: Install pinned Rust toolchain with Android target
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
+            . "$HOME/.cargo/env"
+          fi
+          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          fi
+          rustup default "$RUST_TOOLCHAIN"
+          if ! rustup target list --toolchain "$RUST_TOOLCHAIN" --installed \
+            | grep -qx aarch64-linux-android; then
+            rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
+          fi
+          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
+          echo "$toolchain_bin" >> "$GITHUB_PATH"
+      - name: Install NDK ${{ env.NDK_VERSION }}
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: standalone-runtime-android-feat-${{ matrix.feature }}
+          cache-on-failure: true
+      - name: Check arag for aarch64-linux-android (--features ${{ matrix.feature }})
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          API="$ANDROID_API"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
+          export TARGET_CC="$CC_aarch64_linux_android"
+          export TARGET_AR="$AR_aarch64_linux_android"
+          # Opt-in feature must compile for bionic too; ort loads libonnxruntime
+          # dynamically at runtime, so no native ONNX library is linked here.
+          cargo check --locked -p aragent --target aarch64-linux-android --features "${{ matrix.feature }}"
+
   license-notices:
     name: License policy and third-party notices
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Metadata-only run: keep rustup from installing the pinned nightly just to
     # answer `cargo metadata`.
@@ -295,8 +430,8 @@ jobs:
   release:
     name: Publish GitHub Release (tagged builds only)
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [test-host, build-android, license-notices]
-    runs-on: ubuntu-latest
+    needs: [test-host, test-features, build-android, android-feature-checks, license-notices]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
