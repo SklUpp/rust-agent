@@ -43,6 +43,8 @@ pub struct Prompts {
 	pub system: Option<String>,
 	/// Additive append-system prompt.
 	pub append: Option<String>,
+	/// Resolved personality text (file override or preset).
+	pub personality: Option<String>,
 	/// `PERSONALITY.md` / `RULES.md` / `AGENTS.md` contents, project first.
 	pub files: Vec<ContextFile>,
 }
@@ -67,7 +69,18 @@ pub fn resolve_input(input: &str) -> String {
 }
 
 pub fn resolve(cli_system: Option<&str>, cli_append: Option<&str>, cwd: &Path) -> Result<Prompts> {
-	resolve_with_share_dirs(cli_system, cli_append, cwd, &dirs::share_dirs())
+	resolve_with_personality(cli_system, cli_append, cwd, None)
+}
+
+/// Like [`resolve`], but applies a bundled personality preset when no
+/// `PERSONALITY.md` override exists (`"none"` disables the preset).
+pub fn resolve_with_personality(
+	cli_system: Option<&str>,
+	cli_append: Option<&str>,
+	cwd: &Path,
+	personality_preset: Option<&str>,
+) -> Result<Prompts> {
+	resolve_with_share_dirs(cli_system, cli_append, cwd, &dirs::share_dirs(), personality_preset)
 }
 
 /// Assemble prompt blocks with an optional personality preset name.
@@ -91,13 +104,20 @@ fn resolve_with_share_dirs(
 	cli_append: Option<&str>,
 	cwd: &Path,
 	share_dirs: &[PathBuf],
+	personality_preset: Option<&str>,
 ) -> Result<Prompts> {
-	// Compat path: discover PERSONALITY.md as a context file (no preset fill).
-	let assembly = assemble_with_share_dirs(cli_system, cli_append, cwd, share_dirs, None);
+	let assembly =
+		assemble_with_share_dirs(cli_system, cli_append, cwd, share_dirs, personality_preset);
 	let mut files = Vec::new();
+	// Keep PERSONALITY.md visible as a context file for existing callers.
 	collect_personality_files(cwd, &mut files);
 	files.extend(assembly.context_files);
-	Ok(Prompts { system: Some(assembly.base_system), append: assembly.append_system, files })
+	Ok(Prompts {
+		system: Some(assembly.base_system),
+		append: assembly.append_system,
+		personality: assembly.personality,
+		files,
+	})
 }
 
 fn assemble_with_share_dirs(
@@ -148,9 +168,20 @@ fn assemble_with_share_dirs(
 		push_context_file(&mut context_files, omp.join("RULES.md"));
 	}
 
-	// Ancestor-chain AGENTS.md (root → cwd; closer last / more authoritative).
-	context_files.extend(discover_agents_md(cwd));
+	// Project AGENTS.md under `.aragent` / `.omp` (explicit; not ancestor walk).
+	let mut seen_agents = std::collections::HashSet::new();
+	if push_context_file(&mut context_files, aragent.join("AGENTS.md")) {
+		seen_agents.insert(aragent.join("AGENTS.md"));
+	} else if push_context_file(&mut context_files, omp.join("AGENTS.md")) {
+		seen_agents.insert(omp.join("AGENTS.md"));
+	}
 
+	// Ancestor-chain AGENTS.md (root → cwd; closer last / more authoritative).
+	for file in discover_agents_md(cwd) {
+		if seen_agents.insert(file.path.clone()) {
+			context_files.push(file);
+		}
+	}
 	// User-level RULES.md / AGENTS.md after project files.
 	for name in ["RULES.md", "AGENTS.md"] {
 		let current_user = agent.join(name);
@@ -215,8 +246,8 @@ fn resolve_personality(
 		.map(|(_, body)| (*body).to_string())
 }
 
-/// Walk from filesystem root down to `cwd`, collecting non-hidden-dir `AGENTS.md`.
-/// Sorted by depth descending (farther first) so closer-to-cwd files come last.
+/// Walk from filesystem root down to `cwd`, collecting `AGENTS.md` on each
+/// ancestor (including hidden path components like `.private` / `.omp`).
 #[must_use]
 pub fn discover_agents_md(cwd: &Path) -> Vec<ContextFile> {
 	let cwd = cwd.to_path_buf();
@@ -234,14 +265,8 @@ pub fn discover_agents_md(cwd: &Path) -> Vec<ContextFile> {
 	let mut scored = Vec::new();
 	let total = chain.len();
 	for (index, dir) in chain.iter().enumerate() {
-		// Skip hidden directory names (`.git`, `.omp`, …) as AGENTS.md parents.
-		if dir
-			.file_name()
-			.and_then(|name| name.to_str())
-			.is_some_and(|name| name.starts_with('.'))
-		{
-			continue;
-		}
+		// Ancestor walk only — do not skip hidden path components (`.private`,
+		// `.omp`, …). We never scan children of those dirs.
 		let path = dir.join("AGENTS.md");
 		if let Ok(content) = fs::read_to_string(&path)
 			&& !content.trim().is_empty()
@@ -371,7 +396,7 @@ mod tests {
 		write(&dir.join("config/agent/APPEND_SYSTEM.md"), "append tail");
 		write(&work.join("AGENTS.md"), "cwd agents");
 
-		let prompts = resolve_with_share_dirs(None, None, &work, &[]).expect("resolve");
+		let prompts = resolve_with_share_dirs(None, None, &work, &[], None).expect("resolve");
 		assert_eq!(prompts.system.as_deref(), Some("aragent system"));
 		assert_eq!(prompts.append.as_deref(), Some("append tail"));
 		assert!(
@@ -396,6 +421,30 @@ mod tests {
 		let files = discover_agents_md(&nested);
 		let contents: Vec<&str> = files.iter().map(|f| f.content.as_str()).collect();
 		assert_eq!(contents, ["root agents", "mid agents", "leaf agents"]);
+
+		fs::remove_dir_all(dir).ok();
+	}
+
+	#[test]
+	fn agents_md_keeps_hidden_ancestors_and_project_omp() {
+		let _env = crate::TEST_ENV_LOCK.lock().expect("env lock");
+		let dir = temp_dir();
+		let _isolated = IsolatedEnv::new(&dir);
+		let nested = dir.join(".private/project");
+		write(&dir.join(".private/AGENTS.md"), "hidden agents");
+		write(&nested.join(".omp/AGENTS.md"), "omp agents");
+
+		let files = discover_agents_md(&nested);
+		assert!(
+			files.iter().any(|f| f.content == "hidden agents"),
+			"hidden ancestor AGENTS.md must load"
+		);
+
+		let prompts = resolve_with_share_dirs(None, None, &nested, &[], None).expect("resolve");
+		assert!(
+			prompts.files.iter().any(|f| f.content == "omp agents"),
+			".omp/AGENTS.md must load"
+		);
 
 		fs::remove_dir_all(dir).ok();
 	}
@@ -434,7 +483,8 @@ mod tests {
 		let dir = temp_dir();
 		let _isolated = IsolatedEnv::new(&dir);
 
-		let prompts = resolve_with_share_dirs(None, None, &dir.join("work"), &[]).expect("resolve");
+		let prompts =
+			resolve_with_share_dirs(None, None, &dir.join("work"), &[], None).expect("resolve");
 		assert_eq!(prompts.system.as_deref(), Some(DEFAULT_SYSTEM_PROMPT));
 		assert_eq!(prompts.append, None);
 
@@ -453,7 +503,7 @@ mod tests {
 		let project = work.join(".aragent/SYSTEM.md");
 		write(&project, "project system");
 		assert_eq!(
-			resolve_with_share_dirs(None, None, &work, &shares)
+			resolve_with_share_dirs(None, None, &work, &shares, None)
 				.expect("resolve")
 				.system
 				.as_deref(),
@@ -464,7 +514,7 @@ mod tests {
 		let omp = work.join(".omp/SYSTEM.md");
 		write(&omp, "omp system");
 		assert_eq!(
-			resolve_with_share_dirs(None, None, &work, &shares)
+			resolve_with_share_dirs(None, None, &work, &shares, None)
 				.expect("resolve")
 				.system
 				.as_deref(),
@@ -475,7 +525,7 @@ mod tests {
 		let agent_system = agent.join("SYSTEM.md");
 		write(&agent_system, "agent system");
 		assert_eq!(
-			resolve_with_share_dirs(None, None, &work, &shares)
+			resolve_with_share_dirs(None, None, &work, &shares, None)
 				.expect("resolve")
 				.system
 				.as_deref(),
@@ -485,7 +535,7 @@ mod tests {
 
 		write(&dir.join("share/system-prompt.md"), "share system");
 		assert_eq!(
-			resolve_with_share_dirs(None, None, &work, &shares)
+			resolve_with_share_dirs(None, None, &work, &shares, None)
 				.expect("resolve")
 				.system
 				.as_deref(),
@@ -493,7 +543,7 @@ mod tests {
 		);
 
 		assert_eq!(
-			resolve_with_share_dirs(Some("cli system"), None, &work, &shares)
+			resolve_with_share_dirs(Some("cli system"), None, &work, &shares, None)
 				.expect("resolve")
 				.system
 				.as_deref(),

@@ -1,8 +1,8 @@
 //! OMP-style `.env` loader.
 //!
-//! Loads `KEY=VALUE` pairs from `agent_dir/.env` then `cwd/.env` without
-//! overwriting already-set process environment variables. Returns loaded key
-//! names only — never values — so callers can log without leaking secrets.
+//! Collects `KEY=VALUE` pairs from `agent_dir/.env` then `cwd/.env`. Applying
+//! them to the process environment is intentionally `unsafe` and reserved for
+//! single-threaded startup before any worker threads exist.
 
 use std::env;
 use std::fs;
@@ -43,6 +43,19 @@ fn unescape_double_quoted(raw: &str) -> String {
 		}
 	}
 	out
+}
+
+/// Earliest whitespace-prefixed `#` (` ` or `\t`) starts an inline comment.
+fn strip_inline_comment(raw: &str) -> &str {
+	let space = raw.find(" #");
+	let tab = raw.find("\t#");
+	let end = match (space, tab) {
+		(Some(a), Some(b)) => a.min(b),
+		(Some(a), None) => a,
+		(None, Some(b)) => b,
+		(None, None) => raw.len(),
+	};
+	raw[..end].trim_end()
 }
 
 /// Parse one dotenv line with Bun/OMP-compatible semantics: optional `export`
@@ -88,14 +101,7 @@ fn parse_env_line(line: &str) -> Option<(String, String)> {
 				inner.to_string()
 			}
 		},
-		_ => {
-			// Inline `#` comments require whitespace before `#` (OMP/Bun).
-			let end = raw
-				.find(" #")
-				.or_else(|| raw.find("\t#"))
-				.unwrap_or(raw.len());
-			raw[..end].trim_end().to_string()
-		},
+		_ => strip_inline_comment(raw).to_string(),
 	};
 	if !is_safe_env_value(&value) {
 		return None;
@@ -116,24 +122,45 @@ fn parse_env_file(path: &Path) -> Vec<(String, String)> {
 	pairs
 }
 
-/// Load `.env` layers from `agent_dir/.env` then `cwd/.env`.
+/// Collect dotenv entries from `agent_dir/.env` then `cwd/.env`.
 ///
-/// Already-set process env vars are never overwritten. Returns the names of
-/// keys that were newly set (values are never returned).
+/// Later files may redefine a key; duplicates keep the first occurrence (agent
+/// layer wins). Does **not** read or mutate process environment.
 #[must_use]
-pub fn load_dotenv_layers(cwd: &Path, agent_dir: &Path) -> Vec<String> {
-	let mut loaded = Vec::new();
+pub fn collect_dotenv_entries(cwd: &Path, agent_dir: &Path) -> Vec<(String, String)> {
+	let mut entries = Vec::new();
+	let mut seen = std::collections::HashSet::new();
 	for path in [agent_dir.join(".env"), cwd.join(".env")] {
 		for (key, value) in parse_env_file(&path) {
-			if env::var_os(&key).is_some() {
-				continue;
-			}
-			// SAFETY: caller owns process startup; keys are validated identifiers.
-			unsafe { env::set_var(&key, &value) };
-			if !loaded.iter().any(|existing| existing == &key) {
-				loaded.push(key);
+			if seen.insert(key.clone()) {
+				entries.push((key, value));
 			}
 		}
+	}
+	entries
+}
+
+/// Load `.env` layers from `agent_dir/.env` then `cwd/.env` into the process
+/// environment. Already-set process env vars are never overwritten. Returns
+/// the names of keys that were newly set (values are never returned).
+///
+/// # Safety
+///
+/// Must be called during single-threaded process startup, before any other
+/// threads (Tokio workers, rayon pools, etc.) may read or write the
+/// environment. Callers must not invoke this after the runtime has spawned
+/// concurrent work.
+#[must_use]
+pub unsafe fn load_dotenv_layers(cwd: &Path, agent_dir: &Path) -> Vec<String> {
+	let mut loaded = Vec::new();
+	for (key, value) in collect_dotenv_entries(cwd, agent_dir) {
+		if env::var_os(&key).is_some() {
+			continue;
+		}
+		// SAFETY: caller upholds the single-threaded startup contract above;
+		// keys are validated identifiers and values contain no NULs.
+		unsafe { env::set_var(&key, &value) };
+		loaded.push(key);
 	}
 	loaded
 }
@@ -147,8 +174,11 @@ mod tests {
 	static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 	fn temp_dir() -> std::path::PathBuf {
-		let unique =
-			format!("aragent-env-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
+		let unique = format!(
+			"aragent-env-{}-{}",
+			std::process::id(),
+			COUNTER.fetch_add(1, Ordering::Relaxed)
+		);
 		let dir = env::temp_dir().join(unique);
 		fs::create_dir_all(&dir).expect("temp dir");
 		dir
@@ -173,6 +203,10 @@ mod tests {
 			Some(("COMMENTED".into(), "secret".into()))
 		);
 		assert_eq!(
+			parse_env_line("TABBED=value\t# comment # more"),
+			Some(("TABBED".into(), "value".into()))
+		);
+		assert_eq!(
 			parse_env_line(r#"QUOTED_HASH="keep # this""#),
 			Some(("QUOTED_HASH".into(), "keep # this".into()))
 		);
@@ -186,43 +220,28 @@ mod tests {
 	}
 
 	#[test]
-	fn load_skips_already_set_and_returns_key_names_only() {
-		let _guard = crate::TEST_ENV_LOCK.lock().expect("env lock");
+	fn collect_skips_duplicates_agent_wins_without_mutating_env() {
 		let dir = temp_dir();
 		let agent = dir.join("agent");
 		let cwd = dir.join("cwd");
-		write(&agent.join(".env"), "ARAGENT_ENV_LOADER_A=from-agent\nARAGENT_ENV_LOADER_B=agent-b\n");
-		write(&cwd.join(".env"), "ARAGENT_ENV_LOADER_B=cwd-b\nARAGENT_ENV_LOADER_C=from-cwd\n");
+		write(
+			&agent.join(".env"),
+			"ARAGENT_ENV_LOADER_A=from-agent\nARAGENT_ENV_LOADER_B=agent-b\n",
+		);
+		write(
+			&cwd.join(".env"),
+			"ARAGENT_ENV_LOADER_B=cwd-b\nARAGENT_ENV_LOADER_C=from-cwd\n",
+		);
 
-		let previous_a = env::var_os("ARAGENT_ENV_LOADER_A");
-		let previous_b = env::var_os("ARAGENT_ENV_LOADER_B");
-		let previous_c = env::var_os("ARAGENT_ENV_LOADER_C");
-		unsafe {
-			env::set_var("ARAGENT_ENV_LOADER_A", "preexisting");
-			env::remove_var("ARAGENT_ENV_LOADER_B");
-			env::remove_var("ARAGENT_ENV_LOADER_C");
-		}
-
-		let loaded = load_dotenv_layers(&cwd, &agent);
-		assert_eq!(loaded, ["ARAGENT_ENV_LOADER_B", "ARAGENT_ENV_LOADER_C"]);
-		assert_eq!(env::var("ARAGENT_ENV_LOADER_A").as_deref(), Ok("preexisting"));
-		assert_eq!(env::var("ARAGENT_ENV_LOADER_B").as_deref(), Ok("agent-b"));
-		assert_eq!(env::var("ARAGENT_ENV_LOADER_C").as_deref(), Ok("from-cwd"));
-
-		unsafe {
-			match previous_a {
-				Some(value) => env::set_var("ARAGENT_ENV_LOADER_A", value),
-				None => env::remove_var("ARAGENT_ENV_LOADER_A"),
-			}
-			match previous_b {
-				Some(value) => env::set_var("ARAGENT_ENV_LOADER_B", value),
-				None => env::remove_var("ARAGENT_ENV_LOADER_B"),
-			}
-			match previous_c {
-				Some(value) => env::set_var("ARAGENT_ENV_LOADER_C", value),
-				None => env::remove_var("ARAGENT_ENV_LOADER_C"),
-			}
-		}
+		let entries = collect_dotenv_entries(&cwd, &agent);
+		assert_eq!(
+			entries,
+			[
+				("ARAGENT_ENV_LOADER_A".into(), "from-agent".into()),
+				("ARAGENT_ENV_LOADER_B".into(), "agent-b".into()),
+				("ARAGENT_ENV_LOADER_C".into(), "from-cwd".into()),
+			]
+		);
 		fs::remove_dir_all(dir).ok();
 	}
 }
