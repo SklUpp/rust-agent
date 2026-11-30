@@ -19,6 +19,7 @@ pub(crate) use imp::run;
 pub(crate) fn run(
 	_session: &mut crate::Session<'_>,
 	_runner: &std::sync::Arc<aragent::runtime::PiAgentRunner>,
+	_initial_prompts: Vec<String>,
 ) -> aragent::Result<()> {
 	Err(aragent::Error::new("interactive TUI requires a POSIX terminal; use `arag repl`"))
 }
@@ -1328,6 +1329,11 @@ mod imp {
 		History,
 		Workers(Option<String>),
 		Clear,
+		Compact(Option<String>),
+		Tree,
+		Branch(Option<String>),
+		Fork(Option<String>),
+		Resume(Option<String>),
 		Config,
 		Chat,
 		Model(Option<String>),
@@ -1352,6 +1358,11 @@ mod imp {
 			"/workers" => Some(UiCommand::Workers(None)),
 			"/worker" => Some(UiCommand::Workers(argument)),
 			"/clear" => Some(UiCommand::Clear),
+			"/compact" => Some(UiCommand::Compact(argument)),
+			"/tree" => Some(UiCommand::Tree),
+			"/branch" => Some(UiCommand::Branch(argument)),
+			"/fork" => Some(UiCommand::Fork(argument)),
+			"/resume" => Some(UiCommand::Resume(argument)),
 			"/config" => Some(UiCommand::Config),
 			"/chat" => Some(UiCommand::Chat),
 			"/model" => Some(UiCommand::Model(argument)),
@@ -2477,7 +2488,7 @@ mod imp {
 			if hint_height > 0 {
 				let hint = if content_width >= 48 {
 					"Enter send · Ctrl-C cancel/clear · PgUp/PgDn scroll · \
-					 /status /history /workers /memory /model /cwd /config"
+					 /status /history /tree /compact /workers /memory /model /cwd /config"
 				} else if content_width >= 22 {
 					"Enter send · /help · PgUp/PgDn scroll"
 				} else {
@@ -2576,7 +2587,7 @@ mod imp {
 		// calls. Shown so an interrupted stream is visible, not silent.
 		if let Some(fragment) = interrupted_fragment {
 			lines.push(
-				"── interrupted fragment (not journaled; sent to the model once, no tool calls) ──"
+				"── interrupted fragment (not journaled; display only, not sent to the model) ──"
 					.to_string(),
 			);
 			for line in fragment.lines().take(200) {
@@ -2650,7 +2661,12 @@ mod imp {
 			"/cwd [path]      show or change the working directory".to_string(),
 			"/retry           retry the interrupted turn (Alt+R)".to_string(),
 			"/config          effective settings (read-only)".to_string(),
-			"/clear           clear this transcript".to_string(),
+			"/clear           reset model context and clear the screen".to_string(),
+			"/compact [focus] compact the model context".to_string(),
+			"/tree            session entries and active branch".to_string(),
+			"/branch [id]     move the active branch leaf".to_string(),
+			"/fork [name]     copy this session into a new one".to_string(),
+			"/resume [id]     switch to another persisted session".to_string(),
 			"/help            this list".to_string(),
 			"/exit            leave".to_string(),
 			String::new(),
@@ -2756,6 +2772,14 @@ mod imp {
 				app.open_text_view(format!("Worker {selector}"), lines);
 			},
 			UiCommand::Clear => {
+				// Clear the model context (durable reset boundary) as well as the
+				// screen; the session log stays inspectable via `/history`.
+				let notice = match session.clear_context() {
+					Ok(id) => format!(
+						"context cleared (reset boundary {id}); history stays on disk (/history)"
+					),
+					Err(error) => format!("warning: {error}"),
+				};
 				app.entries.clear();
 				app.live_text = None;
 				app.live_thinking = None;
@@ -2763,7 +2787,37 @@ mod imp {
 				app.scroll = 0;
 				app.invalidate_wrap();
 				app.wrap_cache = None;
+				app.push_system(notice);
 				app.dirty = true;
+			},
+			UiCommand::Compact(focus) => match session.compact_context(focus) {
+				Ok(message) => app.push_system(message),
+				Err(error) => app.push_system(format!("warning: {error}")),
+			},
+			UiCommand::Tree => {
+				let lines: Vec<String> = session.session_tree().lines().map(str::to_string).collect();
+				app.open_text_view("Session tree", lines);
+			},
+			UiCommand::Branch(id) => match session.branch_to_entry(id.as_deref()) {
+				Ok(message) => app.push_system(message),
+				Err(error) => app.push_system(format!("warning: {error}")),
+			},
+			UiCommand::Fork(name) => match session.fork_current(name) {
+				Ok(message) => app.push_system(message),
+				Err(error) => app.push_system(format!("warning: {error}")),
+			},
+			UiCommand::Resume(id) => match session.resume_session(id.as_deref()) {
+				Ok(message) => {
+					app.entries.clear();
+					app.live_text = None;
+					app.live_thinking = None;
+					app.tools.clear();
+					app.scroll = 0;
+					app.invalidate_wrap();
+					app.wrap_cache = None;
+					app.push_system(message);
+				},
+				Err(error) => app.push_system(format!("warning: {error}")),
 			},
 			UiCommand::Config => {
 				let lines = config_lines(session);
@@ -2775,10 +2829,24 @@ mod imp {
 			},
 			UiCommand::Model(Some(id)) => {
 				session.select_model(id.clone());
+				session.persist_default_model();
 				app.push_system(format!("model: {id}"));
 			},
 			UiCommand::Model(None) => {
-				app.push_system(format!("model: {}", session.model.as_deref().unwrap_or("(default)")))
+				app.push_system(format!(
+					"model: {}",
+					session.model.as_deref().unwrap_or("(default)")
+				));
+				match session.discover_models() {
+					Ok(models) if models.is_empty() => app.push_system("endpoint returned no models"),
+					Ok(models) => {
+						app.push_system(format!("endpoint models ({}):", models.len()));
+						for id in models {
+							app.push_system(format!("  {id}"));
+						}
+					},
+					Err(error) => app.push_system(format!("model discovery failed: {error}")),
+				}
 			},
 			UiCommand::Cwd(Some(path)) => {
 				session.change_cwd(std::path::PathBuf::from(path))?;
@@ -3121,8 +3189,13 @@ mod imp {
 
 	// ── Entry point ────────────────────────────────────────────────────────
 
-	pub(crate) fn run(session: &mut Session<'_>, runner: &Arc<PiAgentRunner>) -> Result<()> {
+	pub(crate) fn run(
+		session: &mut Session<'_>,
+		runner: &Arc<PiAgentRunner>,
+		initial_prompts: Vec<String>,
+	) -> Result<()> {
 		let mut terminal = Terminal::enter()?;
+		let mut pending_prompts: VecDeque<String> = initial_prompts.into();
 		let (tx, receiver) = mpsc::channel::<UiMsg>();
 		install_surfaces(session, &tx);
 		let cancel = session.cancel_slot();
@@ -3136,7 +3209,7 @@ mod imp {
 				""
 			};
 			app.push_system(format!(
-				"recovered interrupted assistant fragment (not journaled; sent to the model once, no tool calls): {preview}{ellipsis}"
+				"recovered interrupted assistant fragment (not journaled; display only, not sent to the model): {preview}{ellipsis}"
 			));
 		}
 		if let Some(warning) = session.interruption_warning.as_deref() {
@@ -3146,7 +3219,12 @@ mod imp {
 
 		let outcome = (|| -> Result<()> {
 			loop {
-				let action = {
+				// A positional prompt on an interactive launch is already
+				// queued as the first submit; afterwards the event loop owns
+				// input.
+				let action = if let Some(prompt) = pending_prompts.pop_front() {
+					Action::Submit(prompt)
+				} else {
 					let mut idle = LoopContext {
 						terminal: &mut terminal,
 						app: &mut app,

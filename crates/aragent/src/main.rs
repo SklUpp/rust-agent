@@ -202,7 +202,7 @@ fn register_startup_credentials_at(
 
 fn register_startup_credentials_for(cli: &Cli, base: &Path) {
 	let config = Config::load_run(&cli.config, Some(base)).ok();
-	register_startup_credentials(config.as_ref(), cli.api_key.as_deref());
+	register_startup_credentials(config.as_ref(), None);
 }
 
 /// Map a handler's explicit exit code to the CLI result: zero succeeds, any
@@ -308,6 +308,15 @@ fn run() -> std::result::Result<(), CliError> {
 		pi_agent::lsp::mux::worker::run_mux_worker_blocking(&args).map_err(CliError::fail)?;
 		return Ok(());
 	}
+	// OMP-style layered `.env` loading: `agent_dir/.env` then the project
+	// `.env`. Applied before clap/config/runtime boot and while this is still
+	// the only thread, so later env reads see the same values. Values are never
+	// logged; only the loaded names would be, and even that is dropped here.
+	// SAFETY: no worker or runtime thread exists yet on this path.
+	let dotenv_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+	let _ = unsafe {
+		aragent::env_loader::load_dotenv_layers(&dotenv_cwd, &dirs::agent_dir())
+	};
 	// Share this profile's exact runtime scope with `pi-agent` broker clients.
 	daemon_broker::share_runtime_root(&dirs::agent_dir());
 	let mut cli = parse_cli(bootstrap.argv.clone());
@@ -411,6 +420,66 @@ fn run() -> std::result::Result<(), CliError> {
 			};
 			let stdout = io::stdout();
 			let mut out = io::BufWriter::new(stdout.lock());
+			// `refresh` is the live path: query each configured endpoint instead
+			// of reporting the file-backed catalog. Endpoint errors are surfaced
+			// per provider, never hidden behind the static listing.
+			if request.action.as_deref() == Some("refresh") && request.extensions.is_empty() {
+				let config = Config::load_run(&request.config, Some(&base))
+					.map_err(|err| CliError::fail(err.to_string()))?;
+				let runtime = tokio::runtime::Builder::new_current_thread()
+					.enable_all()
+					.build()
+					.map_err(|err| CliError::fail(format!("cannot start refresh runtime: {err}")))?;
+				let filter = request.pattern.as_deref().filter(|value| !value.trim().is_empty());
+				let mut report = serde_json::Map::new();
+				for (provider, provider_config) in &config.providers {
+					if let Some(filter) = filter
+						&& !provider.contains(filter)
+					{
+						continue;
+					}
+					match runtime
+						.block_on(local_models::fetch_models_for_endpoint(provider, provider_config))
+					{
+						Ok(models) => {
+							let mut ids: Vec<String> = models.into_keys().collect();
+							ids.sort();
+							report.insert(
+								provider.clone(),
+								serde_json::Value::Array(
+									ids.iter().cloned().map(serde_json::Value::String).collect(),
+								),
+							);
+							if !request.json {
+								writeln!(out, "{provider}: {} model(s)", ids.len())
+									.map_err(|err| CliError::fail(err.to_string()))?;
+								for id in ids {
+									writeln!(out, "  {id}")
+										.map_err(|err| CliError::fail(err.to_string()))?;
+								}
+							}
+						},
+						Err(error) => {
+							if request.json {
+								report.insert(
+									provider.clone(),
+									serde_json::Value::String(error.to_string()),
+								);
+							} else {
+								writeln!(out, "{provider}: {error}")
+									.map_err(|err| CliError::fail(err.to_string()))?;
+							}
+						},
+					}
+				}
+				if request.json {
+					let document = serde_json::Value::Object(report);
+					writeln!(out, "{}", serde_json::to_string_pretty(&document).unwrap_or_default())
+						.map_err(|err| CliError::fail(err.to_string()))?;
+				}
+				out.flush().map_err(|err| CliError::fail(err.to_string()))?;
+				return Ok(());
+			}
 			local_models::run(&request, &base, &mut out)
 				.map_err(|err| CliError::fail(err.to_string()))?;
 			return Ok(());
@@ -1019,8 +1088,14 @@ fn run() -> std::result::Result<(), CliError> {
 	}
 
 	let prompt_inputs = (config.system_prompt.clone(), config.append_system_prompt.clone());
-	let mut loaded_prompts =
-		prompts::resolve(prompt_inputs.0.as_deref(), prompt_inputs.1.as_deref(), &cwd)?;
+	// No config personality preset exists in this build; `PERSONALITY.md` is
+	// still loaded as a context file by the resolver.
+	let mut loaded_prompts = prompts::resolve_with_personality(
+		prompt_inputs.0.as_deref(),
+		prompt_inputs.1.as_deref(),
+		&cwd,
+		None,
+	)?;
 	// TS `system-prompt.ts` discovers project context files for every additional
 	// workspace root beyond `cwd`; root order follows `--add-dir`, duplicates by
 	// path collapse onto the first copy.
@@ -1067,9 +1142,12 @@ fn run() -> std::result::Result<(), CliError> {
 		.clone()
 		.unwrap_or_else(dirs::agent_dir);
 	let catalog = Arc::new(Catalog::load(&cwd)?);
-	let approvals =
-		Approvals::new(config.approval_mode.unwrap_or_default(), config.allow.iter().cloned())
-			.with_bash_policy(config.bash_policy());
+	let approvals = Approvals::new(
+		config.approval_mode.unwrap_or_default(),
+		config.allow.iter().chain(config.tools_allow.iter()).cloned(),
+	)
+	.with_tool_policies(config.tools_deny.iter().cloned(), config.tools_prompt.iter().cloned())
+	.with_bash_policy(config.bash_policy());
 	let default_model = config.default_model.clone();
 	// TS findInitialModel: an explicit `--model` wins, then the first model in
 	// the `--models` scope for a fresh session. A resumed session keeps its own
@@ -1099,7 +1177,9 @@ fn run() -> std::result::Result<(), CliError> {
 		None => (None, None),
 	};
 	let requested_provider = cli.provider.clone();
-	let requested_api_key = cli.api_key.clone();
+	// The CLI no longer carries a raw `--api-key`; credentials come from
+	// config, the auth store, or the environment.
+	let requested_api_key: Option<String> = None;
 	let thinking = cli
 		.thinking
 		.as_deref()
@@ -1320,6 +1400,8 @@ fn run() -> std::result::Result<(), CliError> {
 		prompt_cache_key_source: None,
 		max_time: cli.max_time,
 		deadline: Deadline::new(cli.max_time),
+		session_started: std::time::Instant::now(),
+		steering_mode: pi_agent::SteeringMode::All,
 		max_turns: runtime::DEFAULT_MAX_TURNS,
 		tools_enabled: !cli.no_tools,
 		prompt_inputs,
@@ -1355,12 +1437,6 @@ fn run() -> std::result::Result<(), CliError> {
 	if let Some(provider) = requested_provider {
 		session.api_key = session.config.resolve_api_key(&provider);
 		session.provider = Some(provider);
-	}
-	if let Some(key) = requested_api_key {
-		// A CLI-supplied key is a real credential and never passes through the
-		// credential store, so register it here for exact redaction.
-		aragent::auth::known_secrets::register(&key);
-		session.api_key = Some(key);
 	}
 	session.refresh_root_endpoint();
 
@@ -1631,11 +1707,10 @@ fn run() -> std::result::Result<(), CliError> {
 		store.history().to_vec()
 	};
 	session.checkpoint_host.rehydrate(&store);
-	// Surface an interrupted stream draft: never journaled, never tool calls;
-	// `runtime` sends it to the model once as a separate untrusted block. The
-	// draft stays in
-	// the store (peek, not take) so a crash before the next completed turn
-	// keeps it; that turn's persist clears it atomically.
+	// Surface an interrupted stream draft: never journaled, never tool calls,
+	// and never sent as model context. The draft stays in the store (peek, not
+	// take) so a crash before the next completed turn keeps it; that turn's
+	// persist clears it atomically.
 	session.interrupted_fragment = store
 		.recovered_partial_text()
 		.map_err(|err| CliError::fail(err.to_string()))?;
@@ -1647,7 +1722,7 @@ fn run() -> std::result::Result<(), CliError> {
 			""
 		};
 		eprintln!(
-			"note: recovered an interrupted assistant fragment (not journaled; sent to the model once as interrupted context, no tool calls): {preview}{ellipsis}"
+			"note: recovered an interrupted assistant fragment (not journaled; display only, not sent to the model): {preview}{ellipsis}"
 		);
 	}
 	session.store = store;
@@ -1757,7 +1832,7 @@ fn run() -> std::result::Result<(), CliError> {
 	reporter.session_header(&reporter_id, &session.cwd)?;
 
 	if matches!(cli.command.as_ref(), Some(Command::Repl)) {
-		let result = run_repl(&mut session, mode, &mut reporter).map_err(CliError::from);
+		let result = run_repl(&mut session, mode, &mut reporter, Vec::new()).map_err(CliError::from);
 		// Post-shutdown child accounting reaches the log before it closes.
 		session.finish(&native_runner);
 		return result;
@@ -1765,19 +1840,44 @@ fn run() -> std::result::Result<(), CliError> {
 
 	let piped_stdin = read_piped_stdin()?;
 
-	let repl_mode = cli.command.is_none()
-		&& cli.prompt.is_empty()
-		&& cli.file_args.is_empty()
-		&& piped_stdin.is_none()
-		&& !cli.print;
-	if repl_mode {
+	// `args.rs::is_interactive`: a bare prompt stays interactive (`arag "query"`
+	// opens the TUI/REPL with that turn queued), while `-p`, piped stdin, and
+	// non-text modes stay one-shot. `arag repl` was already handled above.
+	let interactive = cli.is_interactive(piped_stdin.is_some());
+	if interactive {
+		// Interactive front-ends release queued steering one message at a time.
+		session.steering_mode = pi_agent::SteeringMode::OneAtATime;
+		let mut remaining_prompts = cli.prompt.clone();
+		let initial_prompt = if !remaining_prompts.is_empty() {
+			remaining_prompts.remove(0)
+		} else {
+			String::new()
+		};
+		let mut context_prefix = String::new();
+		if let Some(stdin) = piped_stdin.as_deref() {
+			context_prefix.push_str(stdin);
+			context_prefix.push('\n');
+		}
+		if !processed_cli_files.text.is_empty() {
+			context_prefix.push_str(&processed_cli_files.text);
+		}
+		let combined = if context_prefix.is_empty() {
+			initial_prompt
+		} else {
+			format!("{context_prefix}{initial_prompt}")
+		};
+		let mut initial_prompts = Vec::new();
+		if !combined.trim().is_empty() {
+			initial_prompts.push(combined);
+		}
+		initial_prompts.extend(remaining_prompts);
 		// Default interactive entry: a full-screen TUI when the terminal can
 		// host one. `arag repl`, piped stdin, `--print` and non-text modes keep
 		// their line/NDJSON behavior unchanged.
 		let result = if interactive_tui_available(mode) {
-			tui::run(&mut session, &native_runner).map_err(CliError::from)
+			tui::run(&mut session, &native_runner, initial_prompts).map_err(CliError::from)
 		} else {
-			run_repl(&mut session, mode, &mut reporter).map_err(CliError::from)
+			run_repl(&mut session, mode, &mut reporter, initial_prompts).map_err(CliError::from)
 		};
 		// Post-shutdown child accounting reaches the log before it closes.
 		session.finish(&native_runner);
@@ -1968,6 +2068,7 @@ fn run_repl<W: Write, E: Write>(
 	session: &mut Session<'_>,
 	mode: OutputMode,
 	reporter: &mut Reporter<W, E>,
+	initial_prompts: Vec<String>,
 ) -> Result<()> {
 	// The turn needs stdin for approvals and `ask`; the REPL locks only while
 	// reading its own prompt line.
@@ -1977,6 +2078,23 @@ fn run_repl<W: Write, E: Write>(
 			.set_ask(Some(aragent::ask::terminal_channel(session.config.ask.timeout())));
 	} else {
 		session.approvals.set_ask(None);
+	}
+	// A positional prompt on an interactive launch is queued as the first turn
+	// (same expansion and error surface as a typed line).
+	for text in initial_prompts {
+		let text = match session.expand_skill_command(&text) {
+			Ok(text) => text,
+			Err(error) => {
+				eprintln!("warning: {error}");
+				text
+			},
+		};
+		if let Err(error) = run_repl_turn(session, mode, reporter, text, Vec::new()) {
+			eprintln!("{error}");
+			if let Some(warning) = session.interruption_warning.as_deref() {
+				eprintln!("warning: {warning}");
+			}
+		}
 	}
 	let mut line = String::new();
 	loop {
@@ -1997,10 +2115,23 @@ fn run_repl<W: Write, E: Write>(
 			repl::ReplCommand::Exit => break,
 			repl::ReplCommand::Model(Some(id)) => {
 				session.select_model(id.clone());
+				session.persist_default_model();
 				eprintln!("model: {id}");
 			},
 			repl::ReplCommand::Model(None) => {
 				eprintln!("model: {}", session.model.as_deref().unwrap_or("(default)"));
+				match session.discover_models() {
+					Ok(models) if models.is_empty() => {
+						eprintln!("endpoint returned no models");
+					},
+					Ok(models) => {
+						eprintln!("endpoint models ({}):", models.len());
+						for id in models {
+							eprintln!("  {id}");
+						}
+					},
+					Err(error) => eprintln!("model discovery failed: {error}"),
+				}
 			},
 			repl::ReplCommand::Cwd(Some(path)) => {
 				session.change_cwd(PathBuf::from(path))?;
@@ -2042,6 +2173,23 @@ fn run_repl<W: Write, E: Write>(
 						eprintln!("warning: {warning}");
 					}
 				}
+			},
+			repl::ReplCommand::Clear => match session.clear_context() {
+				Ok(id) => eprintln!("context cleared (reset boundary {id}); history stays on disk"),
+				Err(error) => eprintln!("warning: {error}"),
+			},
+			repl::ReplCommand::Compact(focus) => match session.compact_context(focus) {
+				Ok(message) => eprintln!("{message}"),
+				Err(error) => eprintln!("warning: {error}"),
+			},
+			repl::ReplCommand::Tree => eprintln!("{}", session.session_tree()),
+			repl::ReplCommand::Branch(id) => match session.branch_to_entry(id.as_deref()) {
+				Ok(message) => eprintln!("{message}"),
+				Err(error) => eprintln!("warning: {error}"),
+			},
+			repl::ReplCommand::Fork(name) => match session.fork_current(name) {
+				Ok(message) => eprintln!("{message}"),
+				Err(error) => eprintln!("warning: {error}"),
 			},
 			repl::ReplCommand::Retry => {
 				let plan = match session.retry_decision(false) {
@@ -2225,6 +2373,12 @@ struct Session<'a> {
 	prompt_cache_key_source: Option<PromptCacheKeySource>,
 	max_time: Option<Duration>,
 	deadline: Option<Deadline>,
+	/// Wall-clock start of the whole session: `--max-time` is one budget across
+	/// every turn, including idle time between them.
+	session_started: std::time::Instant,
+	/// How queued steering/follow-up messages are released. Interactive
+	/// front-ends release one at a time; headless keeps `All`.
+	steering_mode: pi_agent::SteeringMode,
 	max_turns: usize,
 	tools_enabled: bool,
 	/// Raw `--system-prompt` / `--append-system-prompt` inputs, kept so a REPL
@@ -2244,9 +2398,9 @@ struct Session<'a> {
 	history: Vec<TurnRecord>,
 	checkpoint_host: CheckpointHost,
 	/// Interrupted stream text recovered from the branch-scoped durable draft.
-	/// Never appended to `history` and never converted into tool calls; sent to
-	/// the model once as separate interrupted context. Cleared when the next
-	/// journaled terminal persists.
+	/// Never appended to `history`, never converted into tool calls, and never
+	/// sent as model context: it is surfaced to the user for inspection only.
+	/// Cleared when the next journaled terminal persists.
 	interrupted_fragment: Option<String>,
 	/// Raw prompt (and parts) of the last user turn, captured before the turn
 	/// starts so a manual retry repeats exactly that input.
@@ -2444,10 +2598,11 @@ impl Session<'_> {
 		self.cwd = std::fs::canonicalize(&candidate).map_err(|err| {
 			Error::with_source(format!("cwd {} is not accessible", candidate.display()), err)
 		})?;
-		self.prompts = prompts::resolve(
+		self.prompts = prompts::resolve_with_personality(
 			self.prompt_inputs.0.as_deref(),
 			self.prompt_inputs.1.as_deref(),
 			&self.cwd,
+			None,
 		)?;
 		self.skill_options.cwd = self.cwd.clone();
 		let reloaded = skills::load_with(&self.skill_options)?;
@@ -2456,6 +2611,318 @@ impl Session<'_> {
 		}
 		self.skill_snapshot.set(reloaded.entries);
 		Ok(())
+	}
+
+	/// Rebuild the branch view after a `/clear`, `/branch`, or `/compact`: the
+	/// durable store stays authoritative, the in-memory mirror is dropped.
+	fn refresh_branch_view(&mut self) -> Result<(), String> {
+		self.history = if self.store.has_branch_context() {
+			self.store.branch_history()?
+		} else {
+			self.store.history().to_vec()
+		};
+		self.checkpoint_host.rehydrate(&self.store);
+		self.in_memory_messages = None;
+		Ok(())
+	}
+
+	/// `/clear`: append a durable reset boundary. The model context restarts
+	/// empty while every earlier message/branch stays on disk for `/history`.
+	fn clear_context(&mut self) -> Result<String, String> {
+		let id = self.store.reset_context()?;
+		self.refresh_branch_view()?;
+		Ok(id)
+	}
+
+	/// `/compact [focus]`: run one local compaction pass over the provider-ready
+	/// branch context. A soft cut is persisted as a compaction projection so it
+	/// survives restart; rewrite-only passes persist their rewrite map.
+	fn compact_context(&mut self, focus: Option<String>) -> Result<String, String> {
+		let entries: Vec<MessageEntry> =
+			self.store.branch_messages().into_iter().cloned().collect();
+		if entries.is_empty() {
+			return Ok("nothing to compact: the session has no messages".to_string());
+		}
+		let replayable = session::replayable_message_entries(&entries);
+		let messages = runtime::history_messages_from_entries(&entries)
+			.map_err(|error| error.to_string())?;
+		let budget = self.model_context_window();
+		let options = pi_agent::compaction::CompactionOptions::manual(focus.clone());
+		let (compacted, outcome) =
+			pi_agent::compaction::Compactor::compact_outcome_with_options(
+				&messages,
+				budget,
+				&options,
+			);
+		let kept_from = outcome.report.as_ref().map_or(0, |report| report.kept_from);
+		if outcome.report.is_none() && outcome.rewritten_indices.is_empty() {
+			return Ok(format!(
+				"nothing to compact: context fits in the {budget}-token window"
+			));
+		}
+		let leading_system = compacted
+			.iter()
+			.take_while(|message| message.role == pi_agent::state::Role::System)
+			.count();
+		let compacted_suffix = &compacted[leading_system..];
+		let original_suffix = &messages[kept_from.min(messages.len())..];
+		let kept: Vec<String> = replayable
+			.get(kept_from..)
+			.unwrap_or_default()
+			.iter()
+			.map(|entry| entry.id.clone())
+			.collect();
+		let mut rewrites = std::collections::BTreeMap::new();
+		for (index, (before, after)) in
+			original_suffix.iter().zip(compacted_suffix.iter()).enumerate()
+		{
+			if before.content == after.content && before.parts.len() == after.parts.len() {
+				continue;
+			}
+			if let Some(entry) = replayable.get(kept_from + index)
+				&& !entry.id.is_empty()
+			{
+				rewrites.insert(entry.id.clone(), after.content.clone());
+			}
+		}
+		let synthetic: Vec<serde_json::Value> = compacted[..leading_system]
+			.iter()
+			.filter_map(|message| serde_json::to_value(message).ok())
+			.collect();
+		let focus_note = focus
+			.as_deref()
+			.filter(|focus| !focus.trim().is_empty())
+			.map(|focus| format!("; focus: {focus}"))
+			.unwrap_or_default();
+		let notice = format!(
+			"compacted {} earlier message(s) into the active context{focus_note}",
+			kept_from
+		);
+		if self.store.enabled() {
+			let entry = SessionEntry {
+				kind: "custom_message".to_string(),
+				id: format!("entry-{}", output::session_id()),
+				parent_id: self.store.leaf_id().map(str::to_string),
+				timestamp: output::iso8601(std::time::SystemTime::now()),
+				extra: serde_json::json!({
+					"customType": "compaction",
+					"content": notice,
+					"display": false,
+					"attribution": "agent",
+					"details": {
+						"tokensBefore": messages.iter().map(|m| pi_agent::Tokenizer::count_message(m)).sum::<usize>(),
+						"messagesRemoved": kept_from,
+						"method": "manual",
+					},
+				}),
+			};
+			let projection = aragent::durable_session::StoredProjection {
+				kept,
+				synthetic,
+				anchor: None,
+				rewrites,
+				preserve_branch: false,
+			};
+			self.store
+				.compact_session(entry, projection)
+				.map_err(|error| format!("cannot persist compaction: {error}"))?;
+			self.refresh_branch_view()?;
+		} else {
+			// No journal: the compacted wire list becomes the live branch.
+			self.in_memory_messages = Some(compacted);
+		}
+		Ok(notice)
+	}
+
+	/// `/tree`: render every session entry with the active branch marked.
+	fn session_tree(&self) -> String {
+		let active: std::collections::HashSet<&str> =
+			self.store.branch_entries().iter().map(|entry| entry.id.as_str()).collect();
+		let leaf = self.store.leaf_id();
+		let mut lines = Vec::new();
+		lines.push(format!(
+			"session {} · {} entry(ies) · active leaf {}",
+			self.store.id(),
+			self.store.entries().len(),
+			leaf.unwrap_or("(none)")
+		));
+		for entry in self.store.entries() {
+			let marker = if active.contains(entry.id.as_str()) { "●" } else { "○" };
+			let leaf_marker = if leaf == Some(entry.id.as_str()) { " (leaf)" } else { "" };
+			let label = entry
+				.extra
+				.get("customType")
+				.and_then(serde_json::Value::as_str)
+				.unwrap_or("");
+			lines.push(format!(
+				"{marker} [{}] {}{leaf_marker}{}",
+				entry.kind,
+				entry.id,
+				if label.is_empty() { String::new() } else { format!(" ({label})") }
+			));
+		}
+		lines.join("\n")
+	}
+
+	/// `/branch [id]`: move the active leaf to an existing entry. Without an id,
+	/// report the current leaf and how to choose one from `/tree`.
+	fn branch_to_entry(&mut self, id: Option<&str>) -> Result<String, String> {
+		let Some(id) = id.filter(|id| !id.trim().is_empty()) else {
+			return Ok(match self.store.leaf_id() {
+				Some(leaf) => format!("active branch leaf: {leaf} (use /tree to list entries)"),
+				None => "active branch has no leaf yet (use /tree to list entries)".to_string(),
+			});
+		};
+		let leaf = self.store.branch_to(id.trim())?;
+		self.refresh_branch_view()?;
+		Ok(format!("active branch leaf: {leaf}"))
+	}
+
+	/// `/fork [name]`: copy this session into a new durable session. `name` is
+	/// applied as the fork title when the new store can be opened.
+	fn fork_current(&mut self, name: Option<String>) -> Result<String, String> {
+		let source = self
+			.store
+			.file()
+			.map(Path::to_path_buf)
+			.ok_or_else(|| "fork requires a persisted session (this run is ephemeral)".to_string())?;
+		let new_path =
+			session::fork_session(&source, Some(&self.cwd), self.session_dir.as_deref())?;
+		if let Some(name) = name.filter(|name| !name.trim().is_empty()) {
+			let dir = new_path.parent().map(Path::to_path_buf);
+			let id = new_path
+				.file_stem()
+				.and_then(|stem| stem.to_str())
+				.map(str::to_string);
+			if let (Some(dir), Some(id)) = (dir, id) {
+				let options = SessionOptions {
+					enabled: true,
+					cwd: self.cwd.clone(),
+					model: self.model.clone(),
+					provider: self.provider.clone(),
+					dir: Some(dir),
+					id: Some(id),
+					continue_latest: false,
+					parent_session: None,
+					no_title: false,
+				};
+				let mut forked = SessionStore::open(&options);
+				let _ = forked.set_title(name.trim(), Some("user"));
+			}
+		}
+		Ok(format!("forked session: {}", new_path.display()))
+	}
+
+	/// `/resume [id]`: switch this live session to another persisted session.
+	/// Without an id, list recent sessions so the user can pick one.
+	fn resume_session(&mut self, id: Option<&str>) -> Result<String, String> {
+		let dir = self
+			.session_dir
+			.clone()
+			.unwrap_or_else(|| session::compute_default_session_dir(&self.cwd, None));
+		let Some(id) = id.filter(|id| !id.trim().is_empty()) else {
+			let sessions = list_sessions_for_picker(&dir);
+			if sessions.is_empty() {
+				return Ok(format!("no sessions found in {}", dir.display()));
+			}
+			let mut lines = vec![format!("recent sessions in {}:", dir.display())];
+			for (path, title, id, _) in sessions.iter().take(20) {
+				lines.push(format!(
+					"{}  {}  {}",
+					id,
+					title.as_deref().unwrap_or("(untitled)"),
+					path.display()
+				));
+			}
+			lines.push("use /resume <id> to switch".to_string());
+			return Ok(lines.join("\n"));
+		};
+		let path = if id.contains('/') || id.contains('\\') || id.ends_with(".jsonl") {
+			dirs::absolute(&self.cwd, Path::new(id))
+		} else {
+			session::resolve_resumable_session(id, &self.cwd, self.session_dir.as_deref(), true)?
+				.ok_or_else(|| format!("Session \"{id}\" not found"))?
+		};
+		let dir = path.parent().map(PathBuf::from);
+		let id = path
+			.file_stem()
+			.and_then(|stem| stem.to_str())
+			.map(str::to_string);
+		let options = SessionOptions {
+			enabled: true,
+			cwd: self.cwd.clone(),
+			model: self.model.clone(),
+			provider: self.provider.clone(),
+			dir,
+			id,
+			continue_latest: false,
+			parent_session: None,
+			no_title: false,
+		};
+		let mut store = SessionStore::open(&options);
+		for warning in store.take_warnings() {
+			eprintln!("warning: {warning}");
+		}
+		if let Some(occupied) = store.occupied() {
+			return Err(format!("cannot open the session store: {occupied}"));
+		}
+		if store.legacy_read_only() {
+			return Err(
+				"legacy JSONL sessions are read-only; import the session into the SQLite store first"
+					.to_string(),
+			);
+		}
+		self.store = store;
+		self.refresh_branch_view()?;
+		if let Some(restored) = self.restore_persisted_model(true) {
+			eprintln!("Restored session model: {restored}");
+		}
+		Ok(format!("resumed session: {}", self.store.id()))
+	}
+
+	/// The current model's context window, or the runtime default.
+	fn model_context_window(&self) -> usize {
+		self
+			.provider
+			.as_deref()
+			.zip(self.model.as_deref())
+			.and_then(|(provider, model)| self.catalog.context_window(provider, model))
+			.unwrap_or(runtime::DEFAULT_CONTEXT_LIMIT)
+	}
+
+	/// Live `GET <base_url>/models` for the current provider. Errors are
+	/// surfaced verbatim; there is no silent catalog fallback.
+	fn discover_models(&self) -> Result<Vec<String>, String> {
+		let provider = self
+			.provider
+			.clone()
+			.or_else(|| self.model.as_deref().and_then(|model| self.catalog.provider_of(model).map(str::to_string)))
+			.ok_or_else(|| "no active provider: pass /model <id> first".to_string())?;
+		let config = self
+			.config
+			.providers
+			.get(&provider)
+			.cloned()
+			.ok_or_else(|| format!("provider `{provider}` is not configured"))?;
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.map_err(|error| format!("cannot start model discovery runtime: {error}"))?;
+		let models = runtime
+			.block_on(local_models::fetch_models_for_endpoint(&provider, &config))
+			.map_err(|error| error.to_string())?;
+		let mut ids: Vec<String> = models.into_keys().collect();
+		ids.sort();
+		Ok(ids)
+	}
+
+	/// Persist a selected model as `defaultModel: <provider>/<model>`.
+	fn persist_default_model(&self) {
+		if let (Some(provider), Some(model)) = (self.provider.as_deref(), self.model.as_deref())
+			&& let Err(error) = Config::save_default_model(&self.cwd, provider, model)
+		{
+			eprintln!("warning: cannot persist default model: {error}");
+		}
 	}
 
 	/// Whether the current tool selection includes `name` (no restriction = all).
@@ -2753,9 +3220,8 @@ impl Session<'_> {
 			request.goal = None;
 			request.goal_context = None;
 			request.plan_context = None;
-			// The recovered fragment belongs to the next real turn, not to a
-			// background capture: hand it back instead of consuming it here.
-			self.interrupted_fragment = request.interrupted_context.take();
+			// The recovered fragment stays a display-only draft; a capture must
+			// not consume or clear it.
 			// The interruption warning belongs to the next real user turn too;
 			// a capture must not consume or repeat it.
 			request.interruption_warning = None;
@@ -2941,6 +3407,11 @@ impl Session<'_> {
 		output_mode: OutputMode,
 	) -> Result<RunRequest> {
 		self.arm_plan_yolo()?;
+		// `--max-time` is one session-wide budget: every turn sees what is left,
+		// never a fresh copy of the original duration.
+		let remaining_max_time = self
+			.max_time
+			.map(|budget| budget.saturating_sub(self.session_started.elapsed()));
 		let (plan_mode, plan_context) = self.plan_runtime();
 		let model = match (self.model.as_deref(), self.thinking) {
 			(Some(model), Some(level)) => Some(runtime::apply_thinking(model, level)),
@@ -3035,7 +3506,8 @@ impl Session<'_> {
 			config: self.config.clone(),
 			catalog: Arc::clone(&self.catalog),
 			approvals: self.approvals.clone(),
-			max_time: self.max_time,
+			max_time: remaining_max_time,
+			steering_mode: self.steering_mode,
 			turn_started: std::time::Instant::now(),
 			max_turns: self.max_turns,
 			tools_enabled: self.tools_enabled,
@@ -3061,11 +3533,10 @@ impl Session<'_> {
 			))),
 			continuation: false,
 			plan_context,
-			// Clone, not take: an immediate runner failure before any persist
-			// must not lose the fragment. The turn-end refresh clears the
-			// in-memory copy once the terminal assistant message has cleared
-			// the store draft; an aborted turn re-peeks the fresh draft.
-			interrupted_context: self.interrupted_fragment.clone(),
+			// The recovered fragment is a display-only draft: it is surfaced to
+			// the user but never sent as model context, so a cancelled response
+			// cannot be mistaken for a completed turn.
+			interrupted_context: None,
 			interruption_warning: self.interruption_warning.clone(),
 			advisor_card_sink: Some(agent::AdvisorCardHandle(advisor_card_sink)),
 			service_tier_by_family,
@@ -3300,8 +3771,13 @@ impl Session<'_> {
 		request.turn_ack = Some(Arc::clone(&turn_ack));
 		let _turn_ack_guard = TurnAckGuard(Arc::clone(&turn_ack));
 		let started = std::time::Instant::now();
-		// The runtime timer and this CLI's stream deadline share one start.
+		// The runtime timer and this CLI's stream deadline share one start and
+		// one session-wide remaining budget, recomputed at the actual boundary.
 		request.turn_started = started;
+		request.max_time = self
+			.max_time
+			.map(|budget| budget.saturating_sub(self.session_started.elapsed()));
+		self.deadline = Deadline::new(request.max_time);
 		let mut builder = if !turn_parts.is_empty() {
 			TurnBuilder::new_with_parts(full_prompt, turn_parts)
 		} else {

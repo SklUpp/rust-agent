@@ -1,7 +1,7 @@
 //! `arag repl` line grammar.
 //!
 //! A line is a turn unless it starts with `/`: `/exit`, `/quit`, `/model`,
-//! `/cwd`, `/memory`.
+//! `/cwd`, `/memory`, `/clear`, `/compact`, `/tree`, `/branch`, `/fork`.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplCommand {
@@ -15,6 +15,16 @@ pub enum ReplCommand {
 	/// `/retry`: manually repeat the interrupted turn (asks on stdout when an
 	/// unknown tool outcome needs confirmation).
 	Retry,
+	/// `/clear`: start a fresh model context while keeping session history.
+	Clear,
+	/// `/compact [focus]`: compact the current model context.
+	Compact(Option<String>),
+	/// `/tree`: show the session entry tree and active branch.
+	Tree,
+	/// `/branch [id]`: move the active leaf, or show the current leaf.
+	Branch(Option<String>),
+	/// `/fork [name]`: copy this session into a new session.
+	Fork(Option<String>),
 	Prompt(String),
 }
 
@@ -37,6 +47,11 @@ pub fn parse(line: &str) -> Option<ReplCommand> {
 		"/model" => Some(ReplCommand::Model(argument)),
 		"/cwd" => Some(ReplCommand::Cwd(argument)),
 		"/retry" if argument.is_none() => Some(ReplCommand::Retry),
+		"/clear" if argument.is_none() => Some(ReplCommand::Clear),
+		"/compact" => Some(ReplCommand::Compact(argument)),
+		"/tree" if argument.is_none() => Some(ReplCommand::Tree),
+		"/branch" => Some(ReplCommand::Branch(argument)),
+		"/fork" => Some(ReplCommand::Fork(argument)),
 		"/memory" => Some(ReplCommand::Memory(
 			argument
 				.map(|argument| argument.split_whitespace().map(str::to_string).collect())
@@ -70,6 +85,18 @@ mod tests {
 		);
 		assert_eq!(parse("/memory"), Some(ReplCommand::Memory(Vec::new())));
 		assert_eq!(parse("/retry"), Some(ReplCommand::Retry));
+		assert_eq!(parse("/clear"), Some(ReplCommand::Clear));
+		assert_eq!(parse("/clear now"), Some(ReplCommand::Prompt("/clear now".into())));
+		assert_eq!(parse("/compact"), Some(ReplCommand::Compact(None)));
+		assert_eq!(
+			parse("/compact keep the auth notes"),
+			Some(ReplCommand::Compact(Some("keep the auth notes".into())))
+		);
+		assert_eq!(parse("/tree"), Some(ReplCommand::Tree));
+		assert_eq!(parse("/branch"), Some(ReplCommand::Branch(None)));
+		assert_eq!(parse("/branch entry-1"), Some(ReplCommand::Branch(Some("entry-1".into()))));
+		assert_eq!(parse("/fork"), Some(ReplCommand::Fork(None)));
+		assert_eq!(parse("/fork feature-x"), Some(ReplCommand::Fork(Some("feature-x".into()))));
 		assert_eq!(
 			parse("/retry --confirm"),
 			Some(ReplCommand::Prompt("/retry --confirm".into()))
