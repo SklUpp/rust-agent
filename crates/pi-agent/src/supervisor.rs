@@ -1715,9 +1715,9 @@ impl Supervisor {
 		}
 	}
 
-	/// Enqueue a settled background result for exactly-once delivery. If the
-	/// spawning agent already settled before its nested job finished, route to
-	/// the nearest live ancestor (root = `None`) instead of orphaning the result.
+	/// Enqueue a settled background result for exactly-once delivery to the
+	/// spawning owner only (OMP owner-scoped in-memory delivery). No ancestor
+	/// fallback reroute; SQLite durable delivery paths stay intact separately.
 	pub fn enqueue_delivery(&self, id: &str, text: String) {
 		let mut state = self.state.lock().unwrap();
 		// Every queued body is backed by an admission slot; a settled job whose
@@ -1725,24 +1725,16 @@ impl Supervisor {
 		if state.consumed.contains(id) || !state.outstanding.contains(id) {
 			return;
 		}
-		let is_durable =
-			state.completed_children.contains(id) || state.durable_children.contains_key(id);
-		let mut owner = state.records.get(id).and_then(|record| record.parent_id.clone());
-		if !is_durable {
-			while let Some(current) = owner.clone() {
-				let live = state
-					.records
-					.get(&current)
-					.is_some_and(|record| record.status == ChildStatus::Running);
-				if live {
-					break;
-				}
-				owner = state
-					.records
-					.get(&current)
-					.and_then(|record| record.parent_id.clone());
-			}
+		// Hub cancel must not auto-deliver a cancel message to the owner.
+		if state
+			.records
+			.get(id)
+			.and_then(|record| record.abort_reason.as_deref())
+			== Some("cancelled by hub")
+		{
+			return;
 		}
+		let owner = state.records.get(id).and_then(|record| record.parent_id.clone());
 		let (mut text, _) = cap_result_text(&text);
 		let remaining = MAX_PENDING_RESULT_BYTES.saturating_sub(state.pending_bytes);
 		if text.len() > remaining {
@@ -1772,8 +1764,8 @@ impl Supervisor {
 	/// Enqueue a non-task background result (eval auto-background) scoped to an
 	/// owner. Unlike [`Self::enqueue_delivery`] the id has no supervisor
 	/// admission slot, so this is the host's exactly-once entry point: a
-	/// consumed or already-queued id is rejected. A settled owner routes to its
-	/// nearest live ancestor (root = `None`).
+	/// consumed or already-queued id is rejected. Owner-only: no ancestor
+	/// fallback reroute.
 	pub fn enqueue_owner_result(&self, owner: Option<&str>, id: &str, text: String) -> bool {
 		let mut state = self.state.lock().unwrap_or_else(|poison| poison.into_inner());
 		if state.consumed.contains(id)
@@ -1781,20 +1773,7 @@ impl Supervisor {
 		{
 			return false;
 		}
-		let mut owner = owner.map(str::to_string);
-		while let Some(current) = owner.clone() {
-			let live = state
-				.records
-				.get(&current)
-				.is_some_and(|record| record.status == ChildStatus::Running);
-			if live {
-				break;
-			}
-			owner = state
-				.records
-				.get(&current)
-				.and_then(|record| record.parent_id.clone());
-		}
+		let owner = owner.map(str::to_string);
 		let (mut text, _) = cap_result_text(&text);
 		let remaining = MAX_PENDING_RESULT_BYTES.saturating_sub(state.pending_bytes);
 		if remaining == 0 {
@@ -2074,9 +2053,29 @@ impl Supervisor {
 		self.settle.notified()
 	}
 
-	/// True when `id` names a supervisor child or the root agent id.
+	/// True when `id` names a supervisor child (lifecycle `task-N` or allocated
+	/// external `output_id`) or the root agent id.
 	pub fn is_known_agent(&self, id: &str) -> bool {
-		id == crate::mailbox::MAIN_AGENT_ID || self.state.lock().unwrap().records.contains_key(id)
+		if id == crate::mailbox::MAIN_AGENT_ID {
+			return true;
+		}
+		self.resolve_child_id(id).is_some()
+	}
+
+	/// Resolve an external id (`output_id` / `Anna`) or internal lifecycle key
+	/// (`task-N`) to the supervisor lifecycle id. Primary external identity is
+	/// the allocated name-based `output_id`.
+	#[must_use]
+	pub fn resolve_child_id(&self, id: &str) -> Option<String> {
+		let state = self.state.lock().unwrap();
+		if state.records.contains_key(id) {
+			return Some(id.to_string());
+		}
+		state
+			.records
+			.values()
+			.find(|record| record.output_id.as_deref() == Some(id))
+			.map(|record| record.id.clone())
 	}
 
 	/// Current status of `id`, or `None` once the record is gone.
@@ -2359,72 +2358,18 @@ impl Supervisor {
 			};
 		}
 
+		// OMP `executeCancel`: signal cancel and return immediately. Settlement
+		// happens asynchronously; hub wait cancel still only interrupts waits.
+		// Do not auto-deliver a cancel message (`enqueue_delivery` skips
+		// `cancelled by hub`).
 		if let Some(active) = active {
 			active.cancellation_token.cancel();
 			let _ = active.steering_tx.try_send(SteeringEvent::Interrupt);
-			if tokio::time::timeout(CANCEL_SETTLE_TIMEOUT, self.wait_settled(id))
-				.await
-				.is_err()
-			{
-				active.abort_handle.abort();
-				self.abort_with_observed_usage(id, "cancelled by hub");
-			}
 		} else if let Some(token) = reservation {
-			// Still queued for a permit: cancel the reservation so the child never
-			// starts, and wait for its queued future to acknowledge and settle.
 			token.cancel();
-			if tokio::time::timeout(CANCEL_SETTLE_TIMEOUT, self.wait_settled(id))
-				.await
-				.is_err()
-			{
-				// The reservation may have been promoted to an active handle while
-				// we waited (the task only checks the token after acquiring the
-				// permit). Abort that handle instead of marking an Aborted record
-				// while the child keeps running.
-				let late_active = {
-					let state = self.state.lock().unwrap();
-					state.active.get(id).cloned()
-				};
-				if let Some(active) = late_active {
-					active.cancellation_token.cancel();
-					let _ = active.steering_tx.try_send(SteeringEvent::Interrupt);
-					active.abort_handle.abort();
-					let _ = tokio::time::timeout(CANCEL_SETTLE_TIMEOUT, self.wait_settled(id)).await;
-				}
-				self.abort_with_observed_usage(id, "cancelled by hub");
-			}
-			self.unregister_active_child(id);
 		}
 
-		// The loop records its own reason on interrupt; hub cancellation is the
-		// authoritative cause once we observed settlement.
-		let mut state = self.state.lock().unwrap();
-		if let Some(record) = state.records.get_mut(id)
-			&& record.status == ChildStatus::Aborted
-		{
-			record.abort_reason = Some("cancelled by hub".to_string());
-		}
 		CancelAttempt::Cancelled
-	}
-
-	async fn wait_settled(&self, id: &str) {
-		loop {
-			// Enable the waiter before inspecting status, so a terminal event
-			// between the check and the await cannot be missed.
-			let mut notified = Box::pin(self.settle.notified());
-			notified.as_mut().enable();
-			let running = {
-				let state = self.state.lock().unwrap();
-				state
-					.records
-					.get(id)
-					.is_some_and(|record| record.status == ChildStatus::Running)
-			};
-			if !running {
-				return;
-			}
-			notified.await;
-		}
 	}
 
 	/// Reserve an immutable identity before spawning. The supplied name is kept
@@ -3347,26 +3292,11 @@ impl Supervisor {
 		}
 	}
 
-	/// A child that settles before draining its own nested background results
-	/// hands them to its parent so no finished work disappears. Exactly-once is
-	/// preserved: entries are moved, not copied.
-	fn sweep_owner_deliveries(&self, owner: &str) {
-		let mut state = self.state.lock().unwrap();
-		let parent = state
-			.records
-			.get(owner)
-			.and_then(|record| record.parent_id.clone());
-		for delivery in &mut state.pending {
-			if delivery.owner.as_deref() == Some(owner) {
-				delivery.owner = parent.clone();
-			}
-		}
-	}
+	/// Owner-only delivery: keep pending results scoped to the spawning owner.
+	/// Do not reassign to an ancestor when the owner settles (OMP parity).
+	fn sweep_owner_deliveries(&self, _owner: &str) {}
 }
 
-/// Cancellation may take up to the shell's own graceful-kill window; after this
-/// bound the task is aborted as a last resort.
-const CANCEL_SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Drop for Supervisor {
 	fn drop(&mut self) {

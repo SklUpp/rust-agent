@@ -42,8 +42,8 @@ pub const SESSION_INIT_SUFFIX: &str = ".init.json";
 /// Marker written when a hard kill tombstones an agent id.
 pub const TOMBSTONE_SUFFIX: &str = ".tombstone";
 
-const DEFAULT_MAX_TURNS: usize = 20;
-const DEFAULT_CONTEXT_LIMIT: usize = 100_000;
+const DEFAULT_MAX_TURNS: usize = usize::MAX;
+const DEFAULT_CONTEXT_LIMIT: usize = 128_000;
 
 fn default_max_turns() -> usize {
 	DEFAULT_MAX_TURNS
@@ -523,16 +523,18 @@ impl DefaultPersistedReviverFactory {
 ///
 /// Mirrors the TypeScript replay: the enabled set recorded at spawn is an
 /// explicit grant list, `yield` is the framework's mandatory return channel,
-/// and a read-only agent never regains `write`.
+/// and a read-only agent keeps only [`crate::tools::task::is_read_only_agent`]
+/// tools (unknown/mutating tools are stripped live).
 fn apply_contract_tools(registry: &mut ToolRegistry, contract: &PersistedChildSession) {
 	let mut allowed: std::collections::HashSet<&str> =
 		contract.tools.iter().map(String::as_str).collect();
 	allowed.insert("yield");
-	if contract.read_only == Some(true) {
-		allowed.remove("write");
-	}
+	let read_only = contract.read_only == Some(true)
+		|| crate::tools::task::is_read_only_agent(&contract.tools);
 	for name in registry.names() {
-		if !allowed.contains(name.as_str()) {
+		let keep = allowed.contains(name.as_str())
+			&& (!read_only || crate::tools::task::is_read_only_tool(name.as_str()));
+		if !keep {
 			registry.remove(&name);
 		}
 	}

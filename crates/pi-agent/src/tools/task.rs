@@ -58,6 +58,9 @@ pub struct TaskTool {
 	/// Factory snapshot captured when this tool was created as a nested child;
 	/// `None` for a root tool, which reads the current per-turn snapshot.
 	pub model_factory: Option<Arc<dyn ChildModelFactory>>,
+	/// Optional inherited base system prompt (session `SYSTEM.md` + base). Layer 1
+	/// of the OMP 3-layer subagent prompt. Wired by Wave 2 (`runtime.rs`).
+	pub base_system_prompt: Option<String>,
 	/// Parent child's saved-output id, used to nest this tool's children as
 	/// `Parent.Child`. `None` at the root or when the parent has no saved id.
 	output_prefix: Option<String>,
@@ -133,12 +136,30 @@ impl ChildContext {
 			}
 		}
 
+		let at_max_depth = {
+			let limits = self.supervisor.limits();
+			let max_depth = self
+				.catalog
+				.as_ref()
+				.and_then(|catalog| catalog.max_recursion_depth)
+				.unwrap_or(limits.max_depth);
+			max_depth >= 0 && self.depth + 1 >= max_depth
+		};
+
 		let effective: Option<BTreeSet<String>> = match &agent.tools {
 			Some(tools) => {
 				let mut allowed: BTreeSet<String> = tools.iter().cloned().collect();
 				// `yield` is the framework's mandatory return channel; prompts
 				// cannot use it to grant any other tool.
 				allowed.insert("yield".to_string());
+				// OMP: auto-include `task` when `spawns` is defined and depth
+				// allows nesting; strip `task` at max depth.
+				if agent.spawns.is_some() && !at_max_depth {
+					allowed.insert("task".to_string());
+				}
+				if at_max_depth {
+					allowed.remove("task");
+				}
 				Some(match &self.parent_tools {
 					Some(parent) => allowed.intersection(parent).cloned().collect(),
 					None => allowed,
@@ -146,7 +167,15 @@ impl ChildContext {
 			},
 			// No agent allowlist: inherit the parent ceiling verbatim, including
 			// `None` (unrestricted). Never materialize a concrete set here.
-			None => self.parent_tools.clone(),
+			None => {
+				let mut inherited = self.parent_tools.clone();
+				if at_max_depth
+					&& let Some(allowed) = &mut inherited
+				{
+					allowed.remove("task");
+				}
+				inherited
+			},
 		};
 
 		if let Some(allowed) = &effective {
@@ -158,21 +187,31 @@ impl ChildContext {
 					registry.remove(&name);
 				}
 			}
+		} else if at_max_depth {
+			registry.remove("task");
 		}
 
-		if registry.get("task").is_some() {
+		// Rebind nested `task` with this child's spawn policy whenever the
+		// effective set (or unrestricted host) still exposes it.
+		let wants_task = match &effective {
+			Some(allowed) => allowed.contains("task"),
+			None => !at_max_depth && registry.get("task").is_some(),
+		};
+		if wants_task || registry.get("task").is_some() {
 			registry.remove("task");
-			let mut nested = TaskTool::with_parent(
-				Arc::clone(&self.supervisor),
-				self.depth + 1,
-				Some(child_id.to_string()),
-			);
-			nested.catalog = self.catalog.clone();
-			nested.agent_name = Some(agent.name.clone());
-			nested.spawns = agent.spawns.clone();
-			nested.parent_tools = effective.clone();
-			nested.model_factory = self.model_factory.clone();
-			registry.register(Arc::new(nested));
+			if wants_task {
+				let mut nested = TaskTool::with_parent(
+					Arc::clone(&self.supervisor),
+					self.depth + 1,
+					Some(child_id.to_string()),
+				);
+				nested.catalog = self.catalog.clone();
+				nested.agent_name = Some(agent.name.clone());
+				nested.spawns = agent.spawns.clone();
+				nested.parent_tools = effective.clone();
+				nested.model_factory = self.model_factory.clone();
+				registry.register(Arc::new(nested));
+			}
 		}
 
 		self.supervisor
@@ -327,13 +366,8 @@ impl TaskTool {
 		let default_agent = self.spawns.as_ref().map_or("task", Spawns::default_agent);
 		let name = requested.unwrap_or(default_agent);
 		let Some(catalog) = self.catalog() else {
-			// No catalog installed: preserve the original single-agent
-			// behaviour, but still honor self-spawn/spawns restrictions.
-			if self.agent_name.as_deref() == Some(name) {
-				return Err(ToolError::InvalidArguments(format!(
-					"Cannot spawn {name} agent from within itself (recursion prevention). Use a different agent type."
-				)));
-			}
+			// No catalog: preserve single-agent behaviour. Same-type spawn is
+			// allowed when `spawns` permits the name (OMP parity).
 			if let Some(spawns) = &self.spawns
 				&& !spawns.allows(name)
 			{
@@ -361,8 +395,25 @@ impl TaskTool {
 		obj: &serde_json::Map<String, Value>,
 		context: Option<String>,
 		defaults: &ItemDefaults,
+		plan_mode: bool,
 	) -> Result<TaskItemSpec, ToolError> {
-		let isolation = if obj.contains_key("isolated") {
+		if plan_mode {
+			for key in ["isolated", "apply", "merge"] {
+				if obj.contains_key(key) {
+					return Err(ToolError::InvalidArguments(
+						"Subagent isolation, apply, and merge controls are unavailable in plan mode."
+							.to_string(),
+					));
+				}
+			}
+		}
+		let isolation = if plan_mode {
+			IsolationRequest {
+				isolated: Some(false),
+				apply: Some(false),
+				merge: None,
+			}
+		} else if obj.contains_key("isolated") {
 			IsolationRequest {
 				isolated: parse_isolated(obj.get("isolated"))?,
 				..defaults.isolation
@@ -380,6 +431,20 @@ impl TaskTool {
 			},
 		};
 		let mut agent = self.resolve_agent(requested_agent)?;
+		if plan_mode {
+			let mut tools: Vec<String> =
+				PLAN_MODE_TOOLS.iter().map(|name| (*name).to_string()).collect();
+			if agent
+				.tools
+				.as_ref()
+				.is_some_and(|declared| declared.iter().any(|name| name == "ast_grep"))
+				&& !tools.iter().any(|name| name == "ast_grep")
+			{
+				tools.push("ast_grep".to_string());
+			}
+			agent.tools = Some(tools);
+			agent.spawns = None;
+		}
 		let task = obj
 			.get("task")
 			.and_then(Value::as_str)
@@ -389,7 +454,7 @@ impl TaskTool {
 			validate_name(n)?;
 			n.to_string()
 		} else {
-			format!("task-{}", self.supervisor.next_seq())
+			readable_task_name(&self.supervisor)
 		};
 		let output_schema = if obj.contains_key("outputSchema") {
 			parse_schema(obj.get("outputSchema"))?
@@ -496,6 +561,10 @@ impl TaskTool {
 				result_key: None,
 			};
 		};
+		let external_id = self
+			.supervisor
+			.child_output_id(&child_id)
+			.unwrap_or_else(|| child_id.clone());
 		let mut reservation = ReservationGuard::new(
 			self.supervisor.clone(),
 			child_id.clone(),
@@ -670,6 +739,11 @@ impl TaskTool {
 		};
 		let resolved_model = child_model.as_ref().map(|model| model.model.clone());
 		let model_role = child_model.as_ref().and_then(|model| model.role.clone());
+		let context_limit = child_model
+			.as_ref()
+			.and_then(|model| model.context_window)
+			.filter(|window| *window > 0)
+			.unwrap_or(128_000);
 		let child_provider = child_model.map_or_else(
 			|| self.supervisor.provider(),
 			|model| model.provider,
@@ -786,9 +860,16 @@ impl TaskTool {
 			.as_ref()
 			.map_or_else(|| ctx.cwd.clone(), |(sandbox, _, _)| sandbox.merged_dir().to_path_buf());
 		let child_config = AgentConfig {
-			max_turns: 20,
-			context_limit: 100_000,
-			system_prompt: child_system_prompt(&item.agent, prompt_schema.as_ref()),
+			// Soft request budgets (OMP) are advisory; the hard turn ceiling is
+			// removed. Context follows the resolved model window.
+			max_turns: usize::MAX,
+			context_limit,
+			system_prompt: child_system_prompt(
+				&item.agent,
+				prompt_schema.as_ref(),
+				None,
+				None,
+			),
 			cwd: child_cwd,
 			stream_partial: crate::state::StreamPartialConfig::default(),
 		};
@@ -1226,8 +1307,8 @@ impl TaskTool {
 				});
 				SingleResult {
 					index,
-					id: child_id,
-					output_id: None,
+					id: external_id.clone(),
+					output_id: Some(external_id.clone()),
 					name: child_name,
 					agent: agent_name.clone(),
 					agent_source: agent_source.clone(),
@@ -1258,8 +1339,8 @@ impl TaskTool {
 				terminal_mark = Some(TerminalMark::Aborted("aborted by parent".to_string()));
 				SingleResult {
 					index,
-					id: child_id,
-					output_id: None,
+					id: external_id.clone(),
+					output_id: Some(external_id.clone()),
 					name: child_name,
 					agent: agent_name.clone(),
 					agent_source: agent_source.clone(),
@@ -1291,8 +1372,8 @@ impl TaskTool {
 				terminal_mark = Some(TerminalMark::Failed(err_msg.clone()));
 				SingleResult {
 					index,
-					id: child_id,
-					output_id: None,
+					id: external_id.clone(),
+					output_id: Some(external_id.clone()),
 					name: child_name,
 					agent: agent_name.clone(),
 					agent_source: agent_source.clone(),
@@ -1749,7 +1830,7 @@ impl TaskTool {
 		};
 		let child_ctx = self.child_context();
 		let mut item = self
-			.build_item(&item_obj, None, &defaults)
+			.build_item(&item_obj, None, &defaults, ctx.plan.is_some())
 			.map_err(|error| error.to_string())?;
 		item.isolation = IsolationRequest {
 			isolated,
@@ -1838,7 +1919,19 @@ impl TaskTool {
 		};
 		let mut result = json!({
 			"text": text,
-			"details": { "id": single.id, "agent": single.agent },
+			"details": {
+				"id": single.id,
+				"agent": single.agent,
+				"description": single.task,
+				"lastIntent": Value::Null,
+				"outputPath": single
+					.output_id
+					.as_ref()
+					.map(|id| format!("agent://{id}"))
+					.unwrap_or_default(),
+				"contextWindow": Value::Null,
+				"modelRole": single.model_role,
+			},
 		});
 		if let Some(output_id) = single.output_id.clone() {
 			result["details"]
@@ -2137,6 +2230,11 @@ async fn run_background_child(
 		.map_err(AgentError::Internal)?;
 	let child_active_model = child_model.as_ref().map(|model| model.model.clone());
 	let child_model_role = child_model.as_ref().and_then(|model| model.role.clone());
+	let context_limit = child_model
+		.as_ref()
+		.and_then(|model| model.context_window)
+		.filter(|window| *window > 0)
+		.unwrap_or(128_000);
 	let child_provider = child_model.map_or_else(
 		|| supervisor.provider(),
 		|model| model.provider,
@@ -2183,9 +2281,14 @@ async fn run_background_child(
 		.as_ref()
 		.map_or(cwd, |(sandbox, _, _)| sandbox.merged_dir().to_path_buf());
 	let child_config = AgentConfig {
-		max_turns: 20,
-		context_limit: 100_000,
-		system_prompt: child_system_prompt(&item.agent, prompt_schema.as_ref()),
+		max_turns: usize::MAX,
+		context_limit,
+		system_prompt: child_system_prompt(
+			&item.agent,
+			prompt_schema.as_ref(),
+			None,
+			None,
+		),
 		cwd: child_cwd,
 		stream_partial: crate::state::StreamPartialConfig::default(),
 	};
@@ -3215,6 +3318,17 @@ fn validate_name(name: &str) -> Result<(), ToolError> {
 	}
 }
 
+/// Readable fallback name when the caller omits `name` (OMP name-generator
+/// style without the adjective dictionary): `Task-<seq>`, length-capped.
+fn readable_task_name(supervisor: &Supervisor) -> String {
+	const MAX_LEN: usize = 32;
+	let mut name = format!("Task-{}", supervisor.next_seq());
+	if name.len() > MAX_LEN {
+		name.truncate(MAX_LEN);
+	}
+	name
+}
+
 /// Session-scoped `autoloadSkills` resolver.
 ///
 /// Implemented by the host over its session skill snapshot. `Ok(None)` means
@@ -3281,25 +3395,117 @@ fn check_agent_capabilities(agent: &AgentDefinition) -> Result<(), ToolError> {
 	Ok(())
 }
 
-fn child_system_prompt(agent: &AgentDefinition, schema: Option<&Value>) -> Option<String> {
-	let body = agent.system_prompt.trim();
-	if body.is_empty() {
-		return None;
+/// Built-in tools whose approval tier is "read" (OMP `READ_ONLY_TOOL_NAMES`).
+/// An agent is read-only iff its declared tools are a non-empty subset of this
+/// set. Any unknown or mutating tool makes the agent not read-only.
+const READ_ONLY_TOOL_NAMES: &[&str] = &[
+	"read",
+	"grep",
+	"glob",
+	"web_search",
+	"ast_grep",
+	"yield",
+	"hub",
+	"ask",
+	"todo",
+	"recall",
+	"reflect",
+	"retain",
+	"memory_edit",
+	"inspect_image",
+	"checkpoint",
+	"rewind",
+];
+
+/// Plan-mode child tool allowlist (OMP `PLAN_MODE_TOOLS` + optional `ast_grep`).
+const PLAN_MODE_TOOLS: &[&str] = &["read", "grep", "glob", "web_search", "ast_grep", "yield"];
+
+/// True when `name` is in [`READ_ONLY_TOOL_NAMES`].
+#[must_use]
+pub fn is_read_only_tool(name: &str) -> bool {
+	READ_ONLY_TOOL_NAMES.iter().any(|allowed| *allowed == name)
+}
+
+/// True when every declared tool is in [`READ_ONLY_TOOL_NAMES`] and the set is
+/// non-empty. Unknown tools fail closed as not read-only.
+#[must_use]
+pub fn is_read_only_agent(tools: &[String]) -> bool {
+	!tools.is_empty() && tools.iter().all(|name| is_read_only_tool(name.as_str()))
+}
+
+/// OMP 3-layer subagent system prompt:
+/// 1) optional inherited `base_system_prompt` (session SYSTEM.md + base),
+/// 2) agent role / coop / structured-output blocks,
+/// 3) assignment is a separate user prompt (caller builds that).
+fn child_system_prompt(
+	agent: &AgentDefinition,
+	schema: Option<&Value>,
+	base_system_prompt: Option<&str>,
+	plan_reference: Option<&str>,
+	worktree: Option<&str>,
+) -> Option<String> {
+	let mut layers = Vec::new();
+	if let Some(base) = base_system_prompt.map(str::trim).filter(|text| !text.is_empty()) {
+		layers.push(base.to_string());
 	}
-	let mut prompt = body.to_string();
+
+	let mut role = String::new();
+	role.push_str("§ Role\n");
+	role.push_str(agent.name.as_str());
+	let body = agent.system_prompt.trim();
+	if !body.is_empty() {
+		role.push_str("\n\n");
+		role.push_str(body);
+	}
+	if let Some(plan) = plan_reference.map(str::trim).filter(|text| !text.is_empty()) {
+		role.push_str(
+			"\n\n§ Plan\nThis session is executing an approved plan. Your assignment above \
+			 is one part of it. Use the plan to understand how your piece fits the whole \
+			 and to stay consistent with decisions already made. Where the plan and your \
+			 assignment conflict, the assignment wins.\n\n",
+		);
+		role.push_str(plan);
+	}
+	role.push_str(
+		"\n\n§ Coop\nYou are operating on a piece of work assigned to you by the main agent.\n",
+	);
+	if let Some(path) = worktree.map(str::trim).filter(|text| !text.is_empty()) {
+		role.push_str("\n# Working Tree\nYou are working in an isolated working tree at `");
+		role.push_str(path);
+		role.push_str(
+			"` for this sub-task.\nYou NEVER modify files outside this tree or in the original repository.\n",
+		);
+	} else {
+		role.push_str(
+			"\n# Validation\nProject-wide validation is the main agent's job, run once after \
+			 all subagents land. NEVER run formatters, linters, or project-wide builds/test \
+			 suites unless your assignment explicitly instructs it.\n",
+		);
+	}
+	role.push_str(
+		"\n§ Completion\nNo TODO tracking, no progress updates. Execute; report results with `yield`.\n\
+		 While work remains, you MUST continue with another tool call. This is your only way to return a final result.\n",
+	);
 	if let Some(schema) = schema
 		&& !matches!(schema, Value::Bool(true))
 	{
-		let rendered = serde_json::to_string_pretty(schema)
-			.unwrap_or_else(|_| schema.to_string());
-		prompt.push_str(
-			"\n\n§ Structured output\nYour terminal `yield` MUST put the complete result \
+		let rendered =
+			serde_json::to_string_pretty(schema).unwrap_or_else(|_| schema.to_string());
+		role.push_str(
+			"\n§ Structured output\nYour terminal `yield` MUST put the complete result \
 			 object in `result.data`, matching this schema:\n```json\n",
 		);
-		prompt.push_str(&rendered);
-		prompt.push_str("\n```");
+		role.push_str(&rendered);
+		role.push_str("\n```\n");
 	}
-	Some(prompt)
+	layers.push(role);
+
+	let prompt = layers.join("\n\n");
+	if prompt.trim().is_empty() {
+		None
+	} else {
+		Some(prompt)
+	}
 }
 
 /// Persist the child's `session_init` contract beside its JSONL transcript.
@@ -3340,7 +3546,7 @@ fn persist_child_contract(
 		HandoffTarget::Default => "on".to_string(),
 		HandoffTarget::Pattern(pattern) => pattern.clone(),
 	});
-	let read_only = Some(!tools.iter().any(|name| name.as_str() == "write"));
+	let read_only = Some(is_read_only_agent(&tools));
 	let contract = PersistedChildSession {
 		id:               child_id.to_string(),
 		result_key:       result_key.map(str::to_string),
@@ -3936,10 +4142,12 @@ pub struct StructuredOutput {
 #[serde(rename_all = "camelCase")]
 pub struct SingleResult {
 	pub index: usize,
-	/// Supervisor-generated identity, used for `hub cancel`.
+	/// Primary external identity (allocated name-based `output_id`: `Anna`,
+	/// `Anna-2`, `Parent.Child`). Also accepted by `hub cancel` and `agent://`.
+	/// Internal lifecycle keys (`task-N`) remain resolvable via the supervisor.
 	pub id: String,
-	/// Stable saved-output identity (`agent://<outputId>`). Distinct from the
-	/// lifecycle `id` and the accounting `resultKey`.
+	/// Stable saved-output identity (`agent://<outputId>`). Same value as `id`
+	/// once allocated; retained for older consumers.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub output_id: Option<String>,
 	/// Model-supplied display label (may repeat across children).
@@ -4229,18 +4437,31 @@ impl TaskTool {
 		}
 
 		let obj = args_object(args)?;
+		let plan_mode = ctx.plan.is_some();
+		if plan_mode {
+			for key in ["isolated", "apply", "merge"] {
+				if obj.contains_key(key) {
+					return Err(ToolError::InvalidArguments(
+						"Subagent isolation, apply, and merge controls are unavailable in plan mode."
+							.to_string(),
+					));
+				}
+			}
+		}
 
 		let defaults = ItemDefaults {
 			output_schema: parse_schema(obj.get("outputSchema"))?,
 			schema_mode: parse_schema_mode(obj.get("schemaMode"))?.unwrap_or_default(),
 			effort: parse_effort(obj.get("effort"))?,
 			isolation: IsolationRequest {
-				isolated: if obj.contains_key("isolated") {
+				isolated: if plan_mode {
+					Some(false)
+				} else if obj.contains_key("isolated") {
 					parse_isolated(obj.get("isolated"))?
 				} else {
 					None
 				},
-				apply: None,
+				apply: if plan_mode { Some(false) } else { None },
 				merge: None,
 			},
 		};
@@ -4264,12 +4485,12 @@ impl TaskTool {
 				let item_obj = item_val.as_object().ok_or_else(|| {
 					ToolError::InvalidArguments("Each item in 'tasks' must be an object".to_string())
 				})?;
-				items.push(self.build_item(item_obj, context.clone(), &defaults)?);
+				items.push(self.build_item(item_obj, context.clone(), &defaults, plan_mode)?);
 			}
 			items
 		} else {
 			let context = obj.get("context").and_then(Value::as_str).map(|s| s.to_string());
-			vec![self.build_item(obj, context, &defaults)?]
+			vec![self.build_item(obj, context, &defaults, plan_mode)?]
 		};
 		// Bound the batch before allocating records or spawning any child: an
 		// oversized batch is rejected as a whole with an explicit capacity error
@@ -5213,6 +5434,7 @@ mod tests {
 				provider: Arc::new(NullProvider),
 				model: self.0.to_string(),
 				role: None,
+				context_window: None,
 			})
 		}
 	}
@@ -5557,6 +5779,7 @@ mod tests {
 				provider: Arc::clone(&self.0),
 				model: model.to_string(),
 				role: None,
+				context_window: None,
 			})
 		}
 	}

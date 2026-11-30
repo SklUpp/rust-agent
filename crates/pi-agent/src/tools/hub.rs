@@ -385,7 +385,13 @@ fn snapshot(record: &ChildRecord, consumed: bool) -> HubJobSnapshot {
 		.usage
 		.filter(|_| record.detached && !consumed);
 	HubJobSnapshot {
-		id: record.id.clone(),
+		// Primary external id is the allocated name-based output_id; fall back
+		// to the lifecycle key so internal lookups and older clients still work.
+		id: record
+			.output_id
+			.clone()
+			.filter(|id| !id.is_empty())
+			.unwrap_or_else(|| record.id.clone()),
 		output_id: record
 			.output_published
 			.then(|| record.output_id.clone())
@@ -1296,7 +1302,12 @@ impl HubTool {
 			let id = id.as_str().ok_or_else(|| {
 				ToolError::InvalidArguments("`ids` must be an array of strings".to_string())
 			})?;
-			if self.owner.as_deref() == Some(id) {
+			let resolved = self
+				.supervisor
+				.resolve_child_id(id)
+				.unwrap_or_else(|| id.to_string());
+			if self.owner.as_deref() == Some(resolved.as_str()) || self.owner.as_deref() == Some(id)
+			{
 				cancelled.push(HubCancelOutcome {
 					id: id.to_string(),
 					status: "not_found".to_string(),
@@ -1304,10 +1315,11 @@ impl HubTool {
 				});
 				continue;
 			}
-			let owned = self
-				.owned_jobs()
-				.iter()
-				.any(|record| record.id == id);
+			let owned = self.owned_jobs().iter().any(|record| {
+				record.id == resolved
+					|| record.output_id.as_deref() == Some(id)
+					|| record.output_id.as_deref() == Some(resolved.as_str())
+			});
 			if !owned {
 				let known = self.supervisor.is_known_agent(id);
 				let message = if known {
@@ -1324,7 +1336,7 @@ impl HubTool {
 			}
 			let attempt = self
 				.supervisor
-				.cancel_child(id, self.owner.as_deref())
+				.cancel_child(&resolved, self.owner.as_deref())
 				.await;
 			cancelled.push(cancelled_outcome(id, attempt));
 		}
@@ -1333,7 +1345,13 @@ impl HubTool {
 		let records: Vec<ChildRecord> = self
 			.owned_jobs()
 			.into_iter()
-			.filter(|record| cancelled_ids.contains(record.id.as_str()))
+			.filter(|record| {
+				cancelled_ids.contains(record.id.as_str())
+					|| record
+						.output_id
+						.as_deref()
+						.is_some_and(|id| cancelled_ids.contains(id))
+			})
 			.collect();
 		let jobs = self.snapshot_and_consume(records);
 		let details = HubToolDetails {

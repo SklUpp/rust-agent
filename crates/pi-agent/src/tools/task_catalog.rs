@@ -149,6 +149,25 @@ pub struct ChildModel {
 	pub model: String,
 	/// Pre-expansion role alias (`smol` for `@smol`), when the pattern named one.
 	pub role: Option<String>,
+	/// Model context window in tokens. `None` or `0` → spawn uses 128_000.
+	pub context_window: Option<usize>,
+}
+
+impl ChildModel {
+	/// Build a child model; unknown windows stay `None` (spawn falls back to 128_000).
+	#[must_use]
+	pub fn new(
+		provider: Arc<dyn ModelProvider>,
+		model: String,
+		role: Option<String>,
+	) -> Self {
+		Self {
+			provider,
+			model,
+			role,
+			context_window: None,
+		}
+	}
 }
 
 /// Model/provider resolver injected by the CLI. The catalog never constructs
@@ -254,23 +273,20 @@ impl AgentCatalog {
 		self.disabled.contains(name)
 	}
 
-	/// Resolve and validate one spawn request against spawn policy, recursion
-	/// prevention, and the disabled list.
+	/// Resolve and validate one spawn request against spawn policy and the
+	/// disabled list.
 	///
-	/// Order mirrors the TypeScript preflight: self-spawn, parent `spawns`,
-	/// disabled list, then definition lookup (so an unknown agent reports the
-	/// available names).
+	/// Same-type spawn is allowed when the parent's `spawns` permit that name
+	/// (OMP parity). Depth limits still strip nested `task` at max depth.
+	///
+	/// Order mirrors the TypeScript preflight: parent `spawns`, disabled list,
+	/// then definition lookup (so an unknown agent reports the available names).
 	pub fn validate_selection<'a>(
 		&'a self,
 		name: &str,
-		parent_agent: Option<&str>,
+		_parent_agent: Option<&str>,
 		parent_spawns: Option<&Spawns>,
 	) -> Result<&'a AgentDefinition, String> {
-		if parent_agent == Some(name) {
-			return Err(format!(
-				"Cannot spawn {name} agent from within itself (recursion prevention). Use a different agent type."
-			));
-		}
 		if let Some(spawns) = parent_spawns
 			&& !spawns.allows(name)
 		{
