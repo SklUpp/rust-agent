@@ -64,12 +64,12 @@ pub use web_search::{GatewaySearchConfig, SearxngConfig, WebSearchTool};
 pub use staged_ops::{FileOpsAction, OpKind, PreparedOp};
 
 use std::{
-	collections::{BTreeMap, HashMap},
+	collections::{BTreeMap, BinaryHeap, HashMap},
 	io::Write,
 	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex,
-		atomic::{AtomicU64, Ordering},
+		atomic::{AtomicU64, AtomicUsize, Ordering},
 	},
 };
 
@@ -512,6 +512,61 @@ fn shell_quote_path(value: &str) -> String {
 	format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Shell quoting context at a point inside bash command text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShellQuoteState {
+	/// Unquoted: word splitting, globbing, and expansions are active.
+	Outside,
+	/// Inside `'...'`: everything is literal and `'` cannot appear.
+	Single,
+	/// Inside `"..."`: `$()`, backticks, `\`, and `"` remain active.
+	Double,
+}
+
+/// Quote state after scanning `text` from the start of a command.
+fn shell_quote_state_at(text: &str) -> ShellQuoteState {
+	let mut state = ShellQuoteState::Outside;
+	let mut escaped = false;
+	for ch in text.chars() {
+		if escaped {
+			escaped = false;
+			continue;
+		}
+		match state {
+			ShellQuoteState::Outside => match ch {
+				'\\' => escaped = true,
+				'\'' => state = ShellQuoteState::Single,
+				'"' => state = ShellQuoteState::Double,
+				_ => {},
+			},
+			ShellQuoteState::Single => {
+				if ch == '\'' {
+					state = ShellQuoteState::Outside;
+				}
+			},
+			ShellQuoteState::Double => match ch {
+				'\\' => escaped = true,
+				'"' => state = ShellQuoteState::Outside,
+				_ => {},
+			},
+		}
+	}
+	state
+}
+
+/// Insert `path` so the expansion keeps its surrounding shell quote context.
+///
+/// `Single` stays inside the existing quotes and escapes apostrophes;
+/// `Double` closes the double quote, inserts a single-quoted path, and reopens
+/// it, so `$()`, backticks, `\`, and literal `'` in the path stay inert.
+fn shell_insert_for_context(state: ShellQuoteState, path: &str) -> String {
+	match state {
+		ShellQuoteState::Outside => shell_quote_path(path),
+		ShellQuoteState::Single => path.replace('\'', "'\\''"),
+		ShellQuoteState::Double => format!("\"{}\"", shell_quote_path(path)),
+	}
+}
+
 async fn expand_bash_path_url(
 	raw: &str,
 	router: &InternalUrlRouter,
@@ -554,10 +609,14 @@ async fn expand_bash_internal_urls(
 		})
 		.collect();
 	for token in candidates {
-		if let Ok(expanded) = expand_bash_path_url(&token, router, scope, ctx).await
-			&& expanded != token
-		{
-			out = out.replacen(&token, &shell_quote_path(&expanded), 1);
+		let Some(pos) = out.find(&token) else { continue };
+		let Ok(expanded) = expand_bash_path_url(&token, router, scope, ctx).await else {
+			continue;
+		};
+		if expanded != token {
+			let state = shell_quote_state_at(&out[..pos]);
+			let insert = shell_insert_for_context(state, &expanded);
+			out.replace_range(pos..pos + token.len(), &insert);
 		}
 	}
 	Ok(out)
@@ -3732,6 +3791,56 @@ fn extract_raw_paths(args: &Value) -> Vec<String> {
 	vec![".".to_string()]
 }
 
+/// One glob match ranked for the bounded newest-first result heap.
+struct RankedGlobEntry {
+	path: String,
+	mtime: Option<f64>,
+}
+
+impl PartialEq for RankedGlobEntry {
+	fn eq(&self, other: &Self) -> bool {
+		self.cmp(other) == std::cmp::Ordering::Equal
+	}
+}
+
+impl Eq for RankedGlobEntry {}
+
+impl PartialOrd for RankedGlobEntry {
+	fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+		Some(self.cmp(other))
+	}
+}
+
+impl Ord for RankedGlobEntry {
+	fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+		// The heap root is the entry evicted first: oldest mtime, then the
+		// lexicographically greatest path so ties stay `path` ascending.
+		match (self.mtime, other.mtime) {
+			(Some(left), Some(right)) => right.total_cmp(&left).then_with(|| self.path.cmp(&other.path)),
+			(None, Some(_)) => std::cmp::Ordering::Greater,
+			(Some(_), None) => std::cmp::Ordering::Less,
+			(None, None) => self.path.cmp(&other.path),
+		}
+	}
+}
+
+/// Keep only the newest `limit` entries regardless of traversal order.
+fn push_bounded_glob(
+	heap: &mut BinaryHeap<RankedGlobEntry>,
+	entry: RankedGlobEntry,
+	limit: usize,
+) {
+	if limit == 0 {
+		return;
+	}
+	if heap.len() < limit {
+		heap.push(entry);
+	} else if heap.peek().is_some_and(|worst| entry < *worst) {
+		heap.pop();
+		heap.push(entry);
+	}
+}
+
 /// Builtin glob matching tool powered by pi-walker.
 pub struct GlobTool;
 
@@ -3794,7 +3903,6 @@ impl Tool for GlobTool {
 			std::time::Instant::now() + std::time::Duration::from_secs_f64(secs.min(3600.0))
 		});
 		let mut timed_out = false;
-		let mut last_progress = std::time::Instant::now();
 
 		let legacy_pattern = args
 			.get("pattern")
@@ -3891,7 +3999,10 @@ impl Tool for GlobTool {
 		let include_hidden = args.get("hidden").and_then(Value::as_bool).unwrap_or(true);
 		let use_gitignore = args.get("gitignore").and_then(Value::as_bool).unwrap_or(true);
 
-		let mut all_collected: Vec<(String, Option<f64>)> = Vec::new();
+		let mut all_collected: BinaryHeap<RankedGlobEntry> = BinaryHeap::new();
+		// Accepted matches counted across targets; the blocking walk bumps this
+		// so the async heartbeat can report progress while it is still running.
+		let walked_matches = Arc::new(AtomicUsize::new(0));
 
 		for (pat, parsed, search_path) in valid_targets {
 			if ctx.cancellation_token.is_cancelled() {
@@ -3907,7 +4018,11 @@ impl Tool for GlobTool {
 						.and_then(|m| m.modified().ok())
 						.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
 						.map(|d| d.as_secs_f64() * 1000.0);
-					all_collected.push((rel, mtime));
+					push_bounded_glob(
+						&mut all_collected,
+						RankedGlobEntry { path: rel, mtime },
+						limit,
+					);
 					continue;
 				} else if is_single {
 					return Ok(tool_result(format!("Path is not a directory: {}", search_path.display()), true));
@@ -3952,36 +4067,71 @@ impl Tool for GlobTool {
 						.node_modules_unless_mentioned(mentions_node_modules),
 				);
 
-			let heartbeat = || {
-				if ctx.cancellation_token.is_cancelled() {
-					Err("Glob scan cancelled".to_string())
-				} else if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-					Err("Glob scan timed out".to_string())
-				} else {
-					Ok(())
+			let cwd = ctx.cwd.clone();
+			let cancel = ctx.cancellation_token.clone();
+			let counter = Arc::clone(&walked_matches);
+			let mut walk_handle = tokio::task::spawn_blocking(move || {
+				let mut target_entries: BinaryHeap<RankedGlobEntry> = BinaryHeap::new();
+				let outcome = request.for_each_entry_with_heartbeat(
+					|| {
+						if cancel.is_cancelled() {
+							Err("Glob scan cancelled".to_string())
+						} else if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+							Err("Glob scan timed out".to_string())
+						} else {
+							Ok(())
+						}
+					},
+					|entry| {
+						let is_dir = entry.file_type == pi_walker::FileType::Dir;
+						let rel_path =
+							format_path_relative_to_cwd(&*entry.absolute_path, &cwd, is_dir);
+						push_bounded_glob(
+							&mut target_entries,
+							RankedGlobEntry { path: rel_path, mtime: entry.mtime },
+							limit,
+						);
+						counter.fetch_add(1, Ordering::Relaxed);
+						Ok::<pi_walker::WalkDecision, String>(pi_walker::WalkDecision::Include)
+					},
+					|_err| Ok::<pi_walker::WalkDecision, String>(pi_walker::WalkDecision::Include),
+				);
+				(outcome, target_entries)
+			});
+
+			// Drive the heartbeat while the blocking walk runs so progress is
+			// visible during long scans, not only after the walk returns.
+			let mut progress_tick = tokio::time::interval_at(
+				tokio::time::Instant::now() + std::time::Duration::from_millis(200),
+				std::time::Duration::from_millis(200),
+			);
+			let (outcome, target_entries) = loop {
+				tokio::select! {
+					joined = &mut walk_handle => break match joined {
+						Ok(completed) => completed,
+						Err(err) => {
+							return Ok(tool_result(format!("Glob scan error: {err}"), true));
+						},
+					},
+					_ = progress_tick.tick() => {
+						ctx.report_progress(
+							"",
+							"glob",
+							args,
+							serde_json::json!({
+								"collected": walked_matches.load(Ordering::Relaxed),
+							}),
+						)
+						.await;
+					},
 				}
 			};
-
-			let mut target_entries: Vec<(String, Option<f64>)> = Vec::new();
-			let outcome = request.for_each_entry_with_heartbeat(
-				heartbeat,
-				|entry| {
-					let is_dir = entry.file_type == pi_walker::FileType::Dir;
-					let rel_path =
-						format_path_relative_to_cwd(&*entry.absolute_path, &ctx.cwd, is_dir);
-					target_entries.push((rel_path, entry.mtime));
-					Ok::<pi_walker::WalkDecision, String>(if target_entries.len() >= limit {
-						pi_walker::WalkDecision::Stop
-					} else {
-						pi_walker::WalkDecision::Include
-					})
-				},
-				|_err| Ok::<pi_walker::WalkDecision, String>(pi_walker::WalkDecision::Include),
-			);
 			// Keep whatever the walker delivered before the deadline or
 			// cancellation interrupted it: entries discovered before the
 			// timeout are partial results, not garbage.
-			all_collected.append(&mut target_entries);
+			for entry in target_entries {
+				push_bounded_glob(&mut all_collected, entry, limit);
+			}
 			match outcome {
 				Ok(_) => {},
 				Err(err) => {
@@ -3999,38 +4149,17 @@ impl Tool for GlobTool {
 					return Ok(tool_result(format!("Glob scan error: {err}"), true));
 				},
 			}
-			if last_progress.elapsed() >= std::time::Duration::from_millis(200) {
-				last_progress = std::time::Instant::now();
-				ctx.report_progress(
-					"",
-					"glob",
-					args,
-					serde_json::json!({ "collected": all_collected.len() }),
-				)
-				.await;
-			}
-			if timed_out {
-				break;
-			}
 		}
 
 		let mut seen = std::collections::HashSet::new();
-		let mut deduped = Vec::new();
-		for (path, mtime) in all_collected {
-			if seen.insert(path.clone()) {
-				deduped.push((path, mtime));
+		let mut deduped: Vec<(String, Option<f64>)> = Vec::new();
+		// `RankedGlobEntry` orders newest-first (path ascending on ties), so the
+		// heap's ascending order is already the final ranking.
+		for entry in all_collected.into_sorted_vec() {
+			if seen.insert(entry.path.clone()) {
+				deduped.push((entry.path, entry.mtime));
 			}
 		}
-
-		deduped.sort_by(|a, b| {
-			let mtime_order = match (a.1, b.1) {
-				(Some(left), Some(right)) => right.total_cmp(&left),
-				(Some(_), None) => std::cmp::Ordering::Less,
-				(None, Some(_)) => std::cmp::Ordering::Greater,
-				(None, None) => std::cmp::Ordering::Equal,
-			};
-			mtime_order.then_with(|| a.0.cmp(&b.0))
-		});
 		deduped.truncate(limit);
 		let final_paths: Vec<String> = deduped.into_iter().map(|(p, _)| p).collect();
 
@@ -5794,14 +5923,58 @@ mod bash_helper_tests {
 	}
 
 	#[tokio::test]
-	async fn expanded_path_is_shell_quoted() {
+	async fn expanded_path_respects_surrounding_shell_quote_context() {
 		let router = InternalUrlRouter::new();
 		router.register(Arc::new(PathHandler)).expect("register");
 		let ctx = AgentContext::new(std::env::temp_dir());
 		let scope = UrlScope::default();
-		let command = expand_bash_internal_urls("cat testpath://x", &router, &scope, &ctx)
-			.await
-			.expect("expand");
-		assert_eq!(command, "cat '/tmp/a b;$(echo pwn)'\\''q.txt'");
+		let quoted = "'/tmp/a b;$(echo pwn)'\\''q.txt'";
+		let cases = [
+			// Unquoted: wrap the expansion in its own single quotes.
+			("cat testpath://x", format!("cat {quoted}")),
+			// Already inside '...': only apostrophes need the `'\''` escape.
+			("cat 'testpath://x'", format!("cat {quoted}")),
+			// Inside "...": close, single-quote, reopen so `$()`/quotes stay inert.
+			("cat \"testpath://x\"", format!("cat \"\"{quoted}\"\"")),
+		];
+		for (input, expected) in cases {
+			let command = expand_bash_internal_urls(input, &router, &scope, &ctx)
+				.await
+				.expect("expand");
+			assert_eq!(command, expected, "input: {input}");
+		}
+	}
+}
+
+#[cfg(test)]
+mod glob_ranking_tests {
+	use super::*;
+
+	fn entry(path: &str, mtime: f64) -> RankedGlobEntry {
+		RankedGlobEntry { path: path.to_string(), mtime: Some(mtime) }
+	}
+
+	#[test]
+	fn bounded_glob_keeps_newest_entries_regardless_of_traversal_order() {
+		let mut heap = BinaryHeap::new();
+		// Oldest arrives first, then the newest, then one in between: a
+		// traversal-order cutoff would have dropped the newest.
+		for candidate in [entry("old", 1.0), entry("new", 3.0), entry("mid", 2.0)] {
+			push_bounded_glob(&mut heap, candidate, 2);
+		}
+		let ranked: Vec<String> =
+			heap.into_sorted_vec().into_iter().map(|e| e.path).collect();
+		assert_eq!(ranked, ["new", "mid"]);
+	}
+
+	#[test]
+	fn bounded_glob_breaks_mtime_ties_by_path_ascending() {
+		let mut heap = BinaryHeap::new();
+		for candidate in [entry("b", 1.0), entry("a", 1.0), entry("c", 1.0)] {
+			push_bounded_glob(&mut heap, candidate, 2);
+		}
+		let ranked: Vec<String> =
+			heap.into_sorted_vec().into_iter().map(|e| e.path).collect();
+		assert_eq!(ranked, ["a", "b"]);
 	}
 }
