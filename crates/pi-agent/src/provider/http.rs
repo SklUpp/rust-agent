@@ -71,9 +71,17 @@ pub struct OpenAiCompatibleProvider {
 	supports_reasoning_effort: bool,
 	/// Tri-state reasoning support from catalog/metadata.
 	///
-	/// - `Some(true)`: effort may be sent when levels are declared (or no levels gate).
+	/// - `Some(true)`: effort may be sent when levels are declared.
 	/// - `Some(false)`: never serialize `reasoning_effort`.
 	/// - `None`: undeclared — never serialize `reasoning_effort`.
+	///
+	/// `OpenAiCompatibleProvider::new` / `with_client` default to
+	/// `Some(true)` + `reasoning_levels_declared = true` so existing unit tests
+	/// that only call `.with_effort(...)` keep sending `reasoning_effort`.
+	/// Wave 2 `runtime.rs` (~:3477) MUST pin catalog truth explicitly, e.g.:
+	/// `.with_reasoning_supported(info.is_some_and(|i| i.reasoning))`
+	/// `.with_reasoning_levels_declared(!levels.is_empty())`
+	/// (and still honor `.with_reasoning_effort_support(compat.supports_reasoning_effort)`).
 	reasoning_supported: Option<bool>,
 	/// Whether the model declared concrete reasoning effort levels.
 	///
@@ -306,6 +314,9 @@ impl OpenAiCompatibleProvider {
 	}
 
 	/// Tri-state reasoning support. `None`/false never serialize `reasoning_effort`.
+	///
+	/// Wave 2 contract: catalog/runtime must call this (do not rely on the
+	/// permissive `new()` default once model metadata is known).
 	pub fn with_reasoning_supported(mut self, supported: Option<bool>) -> Self {
 		self.reasoning_supported = supported;
 		self.supports_reasoning_effort = supported == Some(true);
@@ -1275,6 +1286,40 @@ mod tests {
 		.expect("serialize");
 		assert_eq!(payload["store"], true);
 		assert_eq!(payload["tools"][0]["function"]["strict"], true);
+	}
+
+	#[test]
+	fn reasoning_supported_none_or_undeclared_levels_omit_effort() {
+		let undeclared = OpenAiCompatibleProvider::new("https://example.test/v1", "key", "model-x")
+			.expect("build")
+			.with_effort(Some("high".to_string()))
+			.with_reasoning_supported(None);
+		let payload = serde_json::to_value(
+			undeclared
+				.request(&[], &[], &ToolChoice::Auto, false)
+				.expect("request"),
+		)
+		.expect("serialize");
+		assert!(
+			payload.get("reasoning_effort").is_none(),
+			"undeclared support omits effort: {payload}"
+		);
+
+		let no_levels = OpenAiCompatibleProvider::new("https://example.test/v1", "key", "model-x")
+			.expect("build")
+			.with_effort(Some("high".to_string()))
+			.with_reasoning_supported(Some(true))
+			.with_reasoning_levels_declared(false);
+		let payload = serde_json::to_value(
+			no_levels
+				.request(&[], &[], &ToolChoice::Auto, false)
+				.expect("request"),
+		)
+		.expect("serialize");
+		assert!(
+			payload.get("reasoning_effort").is_none(),
+			"missing levels omit effort: {payload}"
+		);
 	}
 
 	#[test]

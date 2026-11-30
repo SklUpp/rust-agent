@@ -13,6 +13,7 @@ use crate::{
 	},
 	mailbox::{Mailbox, format_incoming},
 	provider::{ModelProvider, ProviderError, StreamAssembler, ToolChoice},
+	tokenizer::Tokenizer,
 	state::{
 		AgentConfig, AgentContext, AgentShell, AgentState, ContentPart, Exhaustion, Message, Role,
 		SoftToolRequirement, StopReason, TokenUsage, ToolApprover, ToolCall, ToolPolicy, ToolResult,
@@ -444,6 +445,8 @@ struct SteeringInjection {
 #[derive(Default)]
 struct Steering {
 	injections: Vec<SteeringInjection>,
+	/// Injections held back by [`SteeringMode::OneAtATime`] for a later boundary.
+	held: Vec<SteeringInjection>,
 	interrupted: bool,
 	/// Supervisor-supplied reason for the interrupt (for example the
 	/// `--max-time` deadline). A later interrupt never replaces an earlier
@@ -478,28 +481,56 @@ impl Steering {
 		steering
 	}
 
-	/// Apply [`SteeringMode`] to a fully drained batch plus any previously
-	/// held-back injections. `OneAtATime` releases one injection and returns
-	/// the rest as `held_back` (FIFO). Interrupts always apply.
-	fn select(
+	/// Merge previously held injections, then apply [`SteeringMode`].
+	///
+	/// `OneAtATime` keeps unreleased injections on `self.held` (FIFO). The loop
+	/// parks them on [`AgentLoop`]'s durable hold queue so interrupt / turn-limit
+	/// / normal exit never drops them; the next boundary or dialog drains them.
+	/// Interrupts always apply immediately.
+	fn select_with_held(
 		mut drained: Self,
 		held_back: impl IntoIterator<Item = SteeringInjection>,
 		mode: SteeringMode,
-	) -> (Self, Vec<SteeringInjection>) {
+	) -> Self {
 		let mut injections: Vec<SteeringInjection> =
 			held_back.into_iter().chain(drained.injections).collect();
-		let released = match mode {
-			SteeringMode::All => std::mem::take(&mut injections),
+		let (released, held) = match mode {
+			SteeringMode::All => (std::mem::take(&mut injections), Vec::new()),
 			SteeringMode::OneAtATime => {
 				if injections.is_empty() {
-					Vec::new()
+					(Vec::new(), Vec::new())
 				} else {
-					vec![injections.remove(0)]
+					let first = injections.remove(0);
+					(vec![first], injections)
 				}
 			},
 		};
 		drained.injections = released;
-		(drained, injections)
+		drained.held = held;
+		drained
+	}
+}
+
+/// Park mid-turn injections under [`SteeringMode::OneAtATime`].
+fn take_injection_for_mode(
+	pending: &mut Vec<SteeringInjection>,
+	incoming: SteeringInjection,
+	mode: SteeringMode,
+	held: &Mutex<Vec<SteeringInjection>>,
+) {
+	match mode {
+		SteeringMode::All => pending.push(incoming),
+		SteeringMode::OneAtATime => {
+			if pending.is_empty() {
+				pending.push(incoming);
+			} else if let Ok(mut guard) = held.lock() {
+				guard.push(incoming);
+			} else {
+				// Lock poisoned: still keep the injection on the pending path so
+				// it is not dropped.
+				pending.push(incoming);
+			}
+		},
 	}
 }
 
@@ -852,6 +883,45 @@ fn interrupt_error(reason: Option<String>) -> AgentError {
 /// Stamp an interrupted assistant message with its terminal reason. A reason
 /// supplied by the supervisor (for example the `--max-time` deadline) is
 /// recorded verbatim; a bare interrupt is a user interrupt.
+/// True when a failed assistant attempt already exposed user-visible output
+/// (streamed text/thinking, tool calls, or a persisted partial draft). Overflow
+/// compact+retry must not run after that point.
+fn overflow_attempt_emitted_output(terminal: Option<&(Message, TurnStatus)>) -> bool {
+	let Some((message, status)) = terminal else {
+		return false;
+	};
+	if !message.content.trim().is_empty() {
+		return true;
+	}
+	if !message.tool_calls.is_empty() {
+		return true;
+	}
+	if message.parts.iter().any(|part| match part {
+		ContentPart::Text { text } => !text.trim().is_empty(),
+		ContentPart::Thinking { .. }
+		| ContentPart::RedactedThinking { .. }
+		| ContentPart::ToolCall { .. } => true,
+		_ => false,
+	}) {
+		return true;
+	}
+	matches!(
+		status,
+		TurnStatus::ToolUse | TurnStatus::Length | TurnStatus::EndTurn
+	)
+}
+
+/// Strictly smaller compaction budget after a provider context-overflow reject.
+fn overflow_force_budget(context_limit: usize, estimated_tokens: usize) -> usize {
+	let three_quarters = estimated_tokens.saturating_mul(3) / 4;
+	let shrunk = if three_quarters == 0 {
+		context_limit.saturating_mul(3) / 4
+	} else {
+		three_quarters.min(context_limit.saturating_sub(1))
+	};
+	shrunk.max(1).min(context_limit.saturating_sub(1).max(1))
+}
+
 fn interrupted_message(mut message: Message, reason: Option<String>) -> Message {
 	// A completed assistant (tool_use/stop) keeps its terminal reason; cancel
 	// during the tool batch is recorded on the turn/tool outcomes separately.
@@ -924,6 +994,9 @@ pub struct AgentLoop {
 	compaction: CompactionOptions,
 	/// Steering release policy at turn boundaries. Wave-1 default is `All`.
 	steering_mode: SteeringMode,
+	/// Unconsumed `OneAtATime` injections parked across boundaries and dialog
+	/// exits so interrupt / max-turns / normal return never drops them.
+	held_steering: Mutex<Vec<SteeringInjection>>,
 	/// Boot nanos for stream-attempt identity (`{boot_nanos}-{counter}`).
 	/// Attempts stay unique across process restarts reusing a branch, so a
 	/// new stream can never alias a recovered fragment's attempt.
@@ -999,6 +1072,7 @@ impl AgentLoop {
 			turn_observer: None,
 			compaction: CompactionOptions::default(),
 			steering_mode: SteeringMode::All,
+			held_steering: Mutex::new(Vec::new()),
 			stream_boot_nanos: std::time::SystemTime::now()
 				.duration_since(std::time::UNIX_EPOCH)
 				.map(|d| d.as_nanos() as u64)
@@ -1034,6 +1108,7 @@ impl AgentLoop {
 			turn_observer: None,
 			compaction: CompactionOptions::default(),
 			steering_mode: SteeringMode::All,
+			held_steering: Mutex::new(Vec::new()),
 			stream_boot_nanos: std::time::SystemTime::now()
 				.duration_since(std::time::UNIX_EPOCH)
 				.map(|d| d.as_nanos() as u64)
@@ -1494,16 +1569,22 @@ impl AgentLoop {
 		// the follow-up request; Claude Code reports the same state as
 		// `stop_hook_active`.
 		let mut stop_hook_active = false;
-		// Injections held back by `SteeringMode::OneAtATime` across boundaries.
-		let mut held_steering: Vec<SteeringInjection> = Vec::new();
 		while self.config.max_turns == UNLIMITED_TURNS
 			|| state.total_turns < self.config.max_turns
 		{
 			if let Some(rx) = steering_rx.as_deref_mut() {
+				let prior_held = self
+					.held_steering
+					.lock()
+					.map(|mut guard| std::mem::take(&mut *guard))
+					.unwrap_or_default();
 				let drained = Steering::drain(rx);
-				let (steering, remaining) =
-					Steering::select(drained, std::mem::take(&mut held_steering), self.steering_mode);
-				held_steering = remaining;
+				let steering =
+					Steering::select_with_held(drained, prior_held, self.steering_mode);
+				if let Ok(mut guard) = self.held_steering.lock() {
+					// Park unreleased injections so exit paths never drop them.
+					*guard = steering.held;
+				}
 				// Accepted sends were already receipted: hand them to the state
 				// before an interrupt can end the dialog, or they would be lost
 				// while their `injected` receipt stands. The preceding history is
@@ -1714,22 +1795,34 @@ impl AgentLoop {
 					Err(NextAssistantError::Failed { error, terminal })
 						if !overflow_retried
 							&& matches!(&error, AgentError::Provider(err) if err.is_context_overflow())
-							&& self.compaction.enabled =>
+							&& self.compaction.enabled
+							&& !overflow_attempt_emitted_output(terminal.as_ref()) =>
 					{
-						// Confirmed context overflow: compact once, then retry the
-						// model call exactly once. A second overflow surfaces.
+						// Confirmed context overflow with no user-visible stream yet:
+						// compact once (forced smaller budget), then retry exactly once.
 						overflow_retried = true;
+						let durable = self
+							.turn_observer
+							.as_ref()
+							.is_none_or(|observer| observer.flush(&state.messages, None));
+						if !durable {
+							break Err(NextAssistantError::Failed { error, terminal });
+						}
 						let model = active_provider.model().unwrap_or("");
 						let options = CompactionOptions {
 							min_recent_messages: MIN_RECENT_MESSAGES,
 							..self.compaction.clone()
 						};
+						let estimated = Tokenizer::count_messages_for_model(model, &state.messages);
+						// Provider rejected even when local estimate was under the
+						// configured budget: force a strictly smaller target.
+						let overflow_budget = overflow_force_budget(context_limit, estimated);
 						let before_len = state.messages.len();
 						let (compacted, outcome) =
 							Compactor::compact_outcome_for_model_with_options(
 								model,
 								&state.messages,
-								context_limit,
+								overflow_budget,
 								&options,
 							);
 						if outcome.report.is_none()
@@ -2378,12 +2471,21 @@ impl AgentLoop {
 
 			// Ack first (the consumer takes it on `TurnEnd`), with the boundary
 			// already counting the injections journaled right after it.
-			let injection_count = pending_injections.len() + outcome.injections.len();
+			let mut turn_injections = Vec::new();
+			for injection in pending_injections.into_iter().chain(outcome.injections) {
+				take_injection_for_mode(
+					&mut turn_injections,
+					injection,
+					self.steering_mode,
+					&self.held_steering,
+				);
+			}
+			let injection_count = turn_injections.len();
 			let ack_rx = self.begin_turn_ack(turn_start, state.messages.len() + injection_count);
 			// Injected messages land after the tool responses and after the turn
 			// tail is journaled, so the history stays valid and the accepted user
 			// chains behind the messages it interrupted.
-			for injection in pending_injections.into_iter().chain(outcome.injections) {
+			for injection in turn_injections {
 				announce_user_steer(&events, &injection.parts).await;
 				self.accept_injection(state, injection).await?;
 			}
@@ -2479,7 +2581,12 @@ impl AgentLoop {
 						biased;
 						event = rx.recv() => match event {
 							Some(SteeringEvent::InjectMessage { parts, delivery_id }) => {
-								outcome.injections.push(SteeringInjection { parts, delivery_id });
+								take_injection_for_mode(
+									&mut outcome.injections,
+									SteeringInjection { parts, delivery_id },
+									self.steering_mode,
+									&self.held_steering,
+								);
 							},
 							Some(SteeringEvent::Interrupt) => outcome.interrupted = true,
 							Some(SteeringEvent::InterruptWithReason(reason)) => {
@@ -2653,7 +2760,12 @@ impl AgentLoop {
 									));
 								}
 								Some(SteeringEvent::InjectMessage { parts, delivery_id }) => {
-									injections.push(SteeringInjection { parts, delivery_id });
+									take_injection_for_mode(
+										injections,
+										SteeringInjection { parts, delivery_id },
+										self.steering_mode,
+										&self.held_steering,
+									);
 								}
 								None => {
 									tokio::select! {
@@ -2697,7 +2809,12 @@ impl AgentLoop {
 								return Err(NextAssistantError::interrupted(partial, reason));
 							}
 							Some(SteeringEvent::InjectMessage { parts, delivery_id }) => {
-								injections.push(SteeringInjection { parts, delivery_id });
+								take_injection_for_mode(
+									injections,
+									SteeringInjection { parts, delivery_id },
+									self.steering_mode,
+									&self.held_steering,
+								);
 							}
 							None => {
 								tokio::select! {
@@ -2773,7 +2890,12 @@ impl AgentLoop {
 									return Err(NextAssistantError::interrupted(partial, reason));
 								}
 								Some(SteeringEvent::InjectMessage { parts, delivery_id }) => {
-									injections.push(SteeringInjection { parts, delivery_id });
+									take_injection_for_mode(
+										injections,
+										SteeringInjection { parts, delivery_id },
+										self.steering_mode,
+										&self.held_steering,
+									);
 									continue;
 								}
 								None => {

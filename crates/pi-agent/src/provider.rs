@@ -107,18 +107,12 @@ impl ProviderError {
 	/// [`error_flags`].
 	#[must_use]
 	pub fn is_context_overflow(&self) -> bool {
+		// Explicit context-window / prompt-length evidence only. Generic
+		// "exceeds the limit of N" and bare 400/(no body) are intentionally
+		// excluded so rate/token-per-minute/media budgets never trigger
+		// destructive overflow compaction.
 		fn overflow_text(text: &str) -> bool {
-			if error_flags::has_token_context_overflow_evidence(text) {
-				return true;
-			}
-			// Donor GENERIC_LIMIT_OVERFLOW / bare-413-no-body patterns that are
-			// private to `error_flags`; keep the public helper self-contained.
-			let lower = text.to_ascii_lowercase();
-			if lower.contains("exceeds the limit of ") {
-				return true;
-			}
-			lower.contains("413") && lower.contains("(no body)")
-				|| lower.contains("400") && lower.contains("(no body)")
+			error_flags::has_token_context_overflow_evidence(text)
 		}
 		match self {
 			Self::HttpStatus(status, body) => {
