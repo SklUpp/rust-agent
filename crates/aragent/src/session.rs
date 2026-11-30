@@ -1059,9 +1059,13 @@ pub struct MessageEntry {
 	pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
-/// Entries the provider replay accepts. A terminal `error`/`aborted` assistant
-/// turn and the tool results belonging to that immediate batch are archived but
-/// never replayed, so the durable resume seed must use the same projection.
+/// Entries the provider replay accepts.
+///
+/// Incomplete/partial assistant text (`aborted`/`error` with no completed tool
+/// batch) stays in session history for display but is excluded from model
+/// context. A completed assistant whose tool calls were cancelled/errored
+/// during execution keeps its stop reason and any paired tool outcomes in
+/// context — only the unfinished partial case is dropped.
 #[must_use]
 pub fn replayable_message_entries(entries: &[MessageEntry]) -> Vec<&MessageEntry> {
 	use std::collections::HashSet;
@@ -1084,7 +1088,7 @@ pub fn replayable_message_entries(entries: &[MessageEntry]) -> Vec<&MessageEntry
 		) {
 			continue;
 		}
-		let dropped: HashSet<String> = message
+		let tool_call_ids: HashSet<String> = message
 			.content
 			.parts()
 			.iter()
@@ -1097,26 +1101,48 @@ pub fn replayable_message_entries(entries: &[MessageEntry]) -> Vec<&MessageEntry
 					.map(str::to_string)
 			})
 			.collect();
-		kept.remove(index);
-		if dropped.is_empty() {
+		// Completed assistant + cancelled/errored tool outcomes stay in context.
+		// Only a bare partial (no tool calls) is archive-only display text.
+		if !tool_call_ids.is_empty() {
 			continue;
 		}
-		let mut end = index;
-		while end < kept.len() && kept[end].message.role == "toolResult" {
-			end += 1;
-		}
-		for scan in (index..end).rev() {
-			let paired = kept[scan]
-				.message
-				.tool_call_id
-				.as_deref()
-				.is_some_and(|id| dropped.contains(id));
-			if paired {
-				kept.remove(scan);
-			}
-		}
+		kept.remove(index);
 	}
 	kept
+}
+
+/// Last `/clear` marker on a branch path, if any.
+#[must_use]
+pub fn last_reset_boundary_id<'a>(branch_entries: &[&'a SessionEntry]) -> Option<&'a str> {
+	branch_entries
+		.iter()
+		.rev()
+		.find(|entry| entry.kind == "reset_boundary")
+		.map(|entry| entry.id.as_str())
+}
+
+/// Keep only messages that appear after the latest `reset_boundary` on the
+/// active branch path. Pre-boundary history stays in SQLite for display/fork.
+#[must_use]
+pub fn filter_messages_after_reset<'a>(
+	branch_entries: &[&SessionEntry],
+	messages: &[&'a MessageEntry],
+) -> Vec<&'a MessageEntry> {
+	let Some(reset_id) = last_reset_boundary_id(branch_entries) else {
+		return messages.to_vec();
+	};
+	let Some(pos) = branch_entries.iter().position(|entry| entry.id == reset_id) else {
+		return messages.to_vec();
+	};
+	let allowed: HashSet<&str> = branch_entries[pos + 1..]
+		.iter()
+		.map(|entry| entry.id.as_str())
+		.collect();
+	messages
+		.iter()
+		.copied()
+		.filter(|message| allowed.contains(message.id.as_str()))
+		.collect()
 }
 
 impl MessageEntry {
@@ -2133,7 +2159,6 @@ impl SessionStore {
 		self.projection.as_ref()
 	}
 
-
 	/// Clear the selected compacted projection.
 	pub fn clear_projection(&mut self) -> Result<(), String> {
 		if let Some(durable) = &self.durable {
@@ -2143,6 +2168,42 @@ impl SessionStore {
 		}
 		self.projection = None;
 		Ok(())
+	}
+
+	/// `/clear` conversation boundary: append a durable `reset_boundary` and
+	/// drop any compacted projection. Historical messages/branches stay in
+	/// SQLite; model-context rebuild starts after the boundary. In-flight tool
+	/// results that complete after this call still append normally and land in
+	/// the post-boundary context.
+	pub fn reset_context(&mut self) -> Result<String, String> {
+		if let Some(reason) = &self.corrupt_reason {
+			return Err(format!("cannot reset corrupted session: {reason}"));
+		}
+		if !self.enabled {
+			return Err("session persistence is disabled: cannot reset context".to_string());
+		}
+		if self.legacy_read_only {
+			return Err(
+				"legacy JSONL session is read-only; import it into the SQLite store before reset"
+					.to_string(),
+			);
+		}
+		let Some(durable) = self.durable.clone() else {
+			return Err("session persistence has no durable store".to_string());
+		};
+		let id = durable
+			.append_reset_boundary()
+			.map_err(|error| error.to_string())?;
+		self.projection = None;
+		self.reload_from_durable()?;
+		Ok(id)
+	}
+
+	/// Delete `session_id` plus child subagent sessions and their artifact
+	/// directories. Shared blobs with zero remaining SQLite references are
+	/// removed; other sessions stay untouched.
+	pub fn delete_session_cascade(dir: &Path, session_id: &str) -> Result<Vec<String>, String> {
+		crate::durable_session::delete_session_cascade(dir, session_id).map_err(|e| e.to_string())
 	}
 
 	/// Atomically persist a compaction entry and its durable projection.
@@ -2769,7 +2830,7 @@ impl SessionStore {
 					}),
 			);
 		}
-		self
+		let selected: Vec<&MessageEntry> = self
 			.messages
 			.iter()
 			.filter(|entry| {
@@ -2782,8 +2843,11 @@ impl SessionStore {
 							.is_some_and(|id| batch_call_ids.contains(id))
 						&& chains_to_any_assistant(&by_id, entry.parent_id.as_deref(), &branch_assistant_ids))
 			})
-			.collect()
+			.collect();
+		let branch_path = self.branch_entries();
+		filter_messages_after_reset(&branch_path, &selected)
 	}
+
 	/// `TurnRecord` view of the active branch (TS `buildSessionContext` message
 	/// rebuild). Abandoned entries never contribute.
 	pub fn branch_history(&self) -> Result<Vec<TurnRecord>, String> {
@@ -2798,15 +2862,12 @@ impl SessionStore {
 	/// Move the active leaf to an existing entry so the next append forms a new
 	/// branch (TS `SessionManager.branch`), durably.
 	///
-	/// Upstream only mutates the in-memory leaf, which the loader cannot see: our
-	/// loader derives the active branch from the last physical entry, so a bare
-	/// leaf change is lost on reload. This appends the same metadata-only marker
-	/// upstream writes for a durable path change — a `branch_summary` with an
-	/// empty summary whose `parentId` is `entry_id` — so root..`entry_id` is the
-	/// active branch after reload. No entry is modified or deleted, and the
-	/// marker carries no message content, so it never reaches the model chat.
+	/// Upstream only mutates the in-memory leaf. Without a user-chosen summary
+	/// this updates the leaf/active-branch pointer and clears compacted
+	/// projection — it does **not** append an empty `branch_summary`. Use
+	/// [`Self::branch_with_summary`] when a non-empty summary is provided.
 	///
-	/// Returns the marker entry id (the new physical leaf). A non-persisted store
+	/// Returns the branch-point entry id (the new leaf). A non-persisted store
 	/// reports instead of pretending: there is no journal to move a leaf in.
 	pub fn branch_to(&mut self, entry_id: &str) -> Result<String, String> {
 		if !self.has_entry(entry_id) {
@@ -2817,22 +2878,39 @@ impl SessionStore {
 				"session persistence is disabled: cannot move the active branch".to_string()
 			);
 		}
-		self.branch_with_summary(
-			Some(entry_id),
-			"",
-			serde_json::json!({ "kind": "branch-point" }),
-		)
+		if self.legacy_read_only {
+			return Err(
+				"legacy JSONL session is read-only; import it into the SQLite store before branching"
+					.to_string(),
+			);
+		}
+		let Some(durable) = self.durable.clone() else {
+			return Err("session persistence has no durable store".to_string());
+		};
+		durable
+			.set_active_leaf(entry_id)
+			.map_err(|error| error.to_string())?;
+		self.projection = None;
+		self.reload_from_durable()?;
+		Ok(entry_id.to_string())
 	}
 
 	/// TS `SessionManager.branchWithSummary`: append a `branch_summary` whose
 	/// parent is `branch_from`, moving the leaf there without modifying or
 	/// deleting abandoned entries. `branch_from == None` starts a new root.
+	///
+	/// A non-empty `summary` is required. Leaf-only moves use [`Self::branch_to`].
 	pub fn branch_with_summary(
 		&mut self,
 		branch_from: Option<&str>,
 		summary: &str,
 		details: serde_json::Value,
 	) -> Result<String, String> {
+		if summary.trim().is_empty() {
+			return Err(
+				"branch summary must be non-empty; use branch_to for a leaf-only move".to_string(),
+			);
+		}
 		if let Some(id) = branch_from
 			&& !self.has_entry(id)
 		{
@@ -3268,7 +3346,6 @@ impl SessionStore {
 				.filter(|text| !text.is_empty())
 		})
 	}
-
 
 	fn apply_auto_title(
 		&mut self,
@@ -5327,54 +5404,207 @@ fn fork_durable_atomic(db_path: &Path, source_id: &str, new_cwd: Option<&Path>, 
 	fork_header.provider_prompt_cache_key = fork_header.provider_prompt_cache_key.take().or_else(|| Some(source_id.to_string()));
 	fork_header.timestamp = output::iso8601(SystemTime::now());
 	if let Some(cwd) = new_cwd { fork_header.cwd = cwd.display().to_string(); }
-	let effective_leaf = snapshot.leaf.clone().or_else(|| snapshot.branches.iter().find(|b| b.id == snapshot.branch_id).and_then(|b| b.parent_message_id.clone()));
+	// Inherit the model active at the branch point (header.model) without
+	// mutating the source session or any global default.
+	let effective_leaf = snapshot
+		.leaf
+		.clone()
+		.or_else(|| {
+			snapshot
+				.branches
+				.iter()
+				.find(|b| b.id == snapshot.branch_id)
+				.and_then(|b| b.leaf_message_id.clone().or_else(|| b.parent_message_id.clone()))
+		});
+	// Validate the active-path projection for replayability, then copy the
+	// ENTIRE journal (all branches, including abandoned) into the fork.
 	let mut projected_entries = Vec::new();
 	let mut synthetic_messages = Vec::new();
 	if let Some(projection) = &snapshot.projection {
 		if projection.preserve_branch {
-			for row in &snapshot.branch_messages { let entry: SessionEntry = serde_json::from_value(row.payload.clone()).map_err(|error| format!("cannot fork session {source_id}: invalid entry {}: {error}", row.id))?; if entry.kind == "message" { projected_entries.push(serde_json::from_value::<MessageEntry>(row.payload.clone()).map_err(|error| format!("cannot fork session {source_id}: invalid message {}: {error}", row.id))?); } }
-			crate::durable_session::apply_projection_rewrites(&mut projected_entries, &projection.rewrites);
+			for row in &snapshot.branch_messages {
+				let entry: SessionEntry = serde_json::from_value(row.payload.clone()).map_err(
+					|error| {
+						format!(
+							"cannot fork session {source_id}: invalid entry {}: {error}",
+							row.id
+						)
+					},
+				)?;
+				if entry.kind == "message" {
+					projected_entries.push(
+						serde_json::from_value::<MessageEntry>(row.payload.clone()).map_err(
+							|error| {
+								format!(
+									"cannot fork session {source_id}: invalid message {}: {error}",
+									row.id
+								)
+							},
+						)?,
+					);
+				}
+			}
+			crate::durable_session::apply_projection_rewrites(
+				&mut projected_entries,
+				&projection.rewrites,
+			);
 		} else {
-			for synthetic in &projection.synthetic { synthetic_messages.push(serde_json::from_value::<pi_agent::Message>(synthetic.clone()).map_err(|error| format!("cannot fork session {source_id}: invalid synthetic projection: {error}"))?); }
-			let by_id: HashMap<&str, &crate::session_store::MessageRecord> = snapshot.session_messages.iter().map(|row| (row.id.as_str(), row)).collect();
-			for id in &projection.kept { let row = by_id.get(id.as_str()).ok_or_else(|| format!("cannot fork session {source_id}: projection references missing message {id}"))?; let entry: SessionEntry = serde_json::from_value(row.payload.clone()).map_err(|error| format!("cannot fork session {source_id}: invalid projected entry {id}: {error}"))?; if entry.kind == "message" { projected_entries.push(serde_json::from_value::<MessageEntry>(row.payload.clone()).map_err(|error| format!("cannot fork session {source_id}: invalid projected message {id}: {error}"))?); } }
+			for synthetic in &projection.synthetic {
+				synthetic_messages.push(
+					serde_json::from_value::<pi_agent::Message>(synthetic.clone()).map_err(
+						|error| {
+							format!(
+								"cannot fork session {source_id}: invalid synthetic projection: {error}"
+							)
+						},
+					)?,
+				);
+			}
+			let by_id: HashMap<&str, &crate::session_store::MessageRecord> = snapshot
+				.session_messages
+				.iter()
+				.map(|row| (row.id.as_str(), row))
+				.collect();
+			for id in &projection.kept {
+				let row = by_id.get(id.as_str()).ok_or_else(|| {
+					format!(
+						"cannot fork session {source_id}: projection references missing message {id}"
+					)
+				})?;
+				let entry: SessionEntry = serde_json::from_value(row.payload.clone()).map_err(
+					|error| {
+						format!(
+							"cannot fork session {source_id}: invalid projected entry {id}: {error}"
+						)
+					},
+				)?;
+				if entry.kind == "message" {
+					projected_entries.push(
+						serde_json::from_value::<MessageEntry>(row.payload.clone()).map_err(
+							|error| {
+								format!(
+									"cannot fork session {source_id}: invalid projected message {id}: {error}"
+								)
+							},
+						)?,
+					);
+				}
+			}
 		}
 	} else {
-		for row in &snapshot.branch_messages { let entry: SessionEntry = serde_json::from_value(row.payload.clone()).map_err(|error| format!("cannot fork session {source_id}: invalid entry {}: {error}", row.id))?; if entry.kind == "message" { projected_entries.push(serde_json::from_value::<MessageEntry>(row.payload.clone()).map_err(|error| format!("cannot fork session {source_id}: invalid message {}: {error}", row.id))?); } }
+		for row in &snapshot.branch_messages {
+			let entry: SessionEntry = serde_json::from_value(row.payload.clone()).map_err(|error| {
+				format!(
+					"cannot fork session {source_id}: invalid entry {}: {error}",
+					row.id
+				)
+			})?;
+			if entry.kind == "message" {
+				projected_entries.push(
+					serde_json::from_value::<MessageEntry>(row.payload.clone()).map_err(|error| {
+						format!(
+							"cannot fork session {source_id}: invalid message {}: {error}",
+							row.id
+						)
+					})?,
+				);
+			}
+		}
 	}
 	let mut runtime_replay = synthetic_messages;
-	runtime_replay.extend(crate::runtime::history_messages_from_entries(&projected_entries).map_err(|error| format!("cannot fork session {source_id}: {error}"))?);
-	crate::durable_session::validate_runtime_replay(&runtime_replay).map_err(|error| format!("cannot fork session {source_id}: {error}"))?;
-	crate::durable_session::validate_replay_seed(&projected_entries).map_err(|error| format!("cannot fork session {source_id}: {error}"))?;
-	let mut keep_ids = HashSet::new();
-	for row in &snapshot.branch_messages { keep_ids.insert(row.id.clone()); }
-	if let Some(projection) = &snapshot.projection { for id in &projection.kept { let mut cursor = Some(id.clone()); while let Some(id) = cursor { if !keep_ids.insert(id.clone()) { break; } cursor = snapshot.session_messages.iter().find(|m| m.id == id).and_then(|m| m.parent_message_id.clone()); } } }
-	let mut keep_branches = HashSet::new();
-	let mut branch_cursor = Some(snapshot.branch_id.clone());
-	while let Some(id) = branch_cursor { if !keep_branches.insert(id.clone()) { break; } branch_cursor = snapshot.branches.iter().find(|b| b.id == id).and_then(|b| b.parent_branch_id.clone()); }
-	for message in &snapshot.session_messages { if keep_ids.contains(&message.id) { let mut branch_cursor = Some(message.branch_id.clone()); while let Some(id) = branch_cursor { if !keep_branches.insert(id.clone()) { break; } branch_cursor = snapshot.branches.iter().find(|b| b.id == id).and_then(|b| b.parent_branch_id.clone()); } } }
-	let branch_map: HashMap<String, String> = snapshot.branches.iter().filter(|b| keep_branches.contains(&b.id)).map(|b| (b.id.clone(), format!("branch-{}", output::session_id()))).collect();
-	let id_map: HashMap<String, String> = snapshot.session_messages.iter().filter(|m| keep_ids.contains(&m.id)).map(|m| (m.id.clone(), format!("entry-{}", output::session_id()))).collect();
+	runtime_replay.extend(
+		crate::runtime::history_messages_from_entries(&projected_entries)
+			.map_err(|error| format!("cannot fork session {source_id}: {error}"))?,
+	);
+	crate::durable_session::validate_runtime_replay(&runtime_replay)
+		.map_err(|error| format!("cannot fork session {source_id}: {error}"))?;
+	crate::durable_session::validate_replay_seed(&projected_entries)
+		.map_err(|error| format!("cannot fork session {source_id}: {error}"))?;
+	// Full-journal copy: every branch and every message, abandoned included.
+	let branch_map: HashMap<String, String> = snapshot
+		.branches
+		.iter()
+		.map(|b| (b.id.clone(), format!("branch-{}", output::session_id())))
+		.collect();
+	let id_map: HashMap<String, String> = snapshot
+		.session_messages
+		.iter()
+		.map(|m| (m.id.clone(), format!("entry-{}", output::session_id())))
+		.collect();
 	let remap = |id: &str| id_map.get(id).cloned().unwrap_or_else(|| id.to_string());
-	let branches: Vec<NewBranch> = snapshot.branches.iter().filter(|b| keep_branches.contains(&b.id)).map(|b| NewBranch { id: branch_map[&b.id].clone(), session_id: new_id.clone(), parent_branch_id: b.parent_branch_id.as_ref().map(|id| branch_map.get(id).cloned()).flatten(), parent_message_id: b.parent_message_id.as_ref().map(|id| remap(id)), payload: b.payload.clone() }).collect();
-	let messages = snapshot.session_messages.iter().filter(|m| keep_ids.contains(&m.id)).map(|m| {
-		let id = remap(&m.id);
-		let mut payload = m.payload.clone();
-		if let Some(obj) = payload.as_object_mut() {
-			obj.insert("id".into(), serde_json::json!(id));
-			if let Some(parent) = &m.parent_message_id { obj.insert("parentId".into(), serde_json::json!(remap(parent))); }
-			if let Some(from) = obj.get("fromId").and_then(|v| v.as_str()).map(remap) { obj.insert("fromId".into(), serde_json::json!(from)); }
-		}
-		NewMessage { id, session_id: new_id.clone(), branch_id: branch_map[&m.branch_id].clone(), parent_message_id: m.parent_message_id.as_ref().map(|id| remap(id)), payload }
-	}).collect();
-	let projection = snapshot.projection.map(|mut p| { p.kept = p.kept.into_iter().map(|id| remap(&id)).collect(); p.anchor = p.anchor.map(|id| remap(&id)); p.rewrites = p.rewrites.into_iter().map(|(id, content)| (remap(&id), content)).collect(); p });
+	let branches: Vec<NewBranch> = snapshot
+		.branches
+		.iter()
+		.map(|b| NewBranch {
+			id: branch_map[&b.id].clone(),
+			session_id: new_id.clone(),
+			parent_branch_id: b
+				.parent_branch_id
+				.as_ref()
+				.and_then(|id| branch_map.get(id).cloned()),
+			parent_message_id: b.parent_message_id.as_ref().map(|id| remap(id)),
+			payload: b.payload.clone(),
+		})
+		.collect();
+	let messages: Vec<NewMessage> = snapshot
+		.session_messages
+		.iter()
+		.map(|m| {
+			let id = remap(&m.id);
+			let mut payload = m.payload.clone();
+			if let Some(obj) = payload.as_object_mut() {
+				obj.insert("id".into(), serde_json::json!(id));
+				if let Some(parent) = &m.parent_message_id {
+					obj.insert("parentId".into(), serde_json::json!(remap(parent)));
+				}
+				if let Some(from) = obj.get("fromId").and_then(|v| v.as_str()).map(str::to_string)
+				{
+					if id_map.contains_key(&from) {
+						obj.insert("fromId".into(), serde_json::json!(remap(&from)));
+					}
+				}
+			}
+			NewMessage {
+				id,
+				session_id: new_id.clone(),
+				branch_id: branch_map[&m.branch_id].clone(),
+				parent_message_id: m.parent_message_id.as_ref().map(|id| remap(id)),
+				payload,
+			}
+		})
+		.collect();
+	let projection = snapshot.projection.map(|mut p| {
+		p.kept = p.kept.into_iter().map(|id| remap(&id)).collect();
+		p.anchor = p.anchor.map(|id| remap(&id));
+		p.rewrites = p
+			.rewrites
+			.into_iter()
+			.map(|(id, content)| (remap(&id), content))
+			.collect();
+		p
+	});
 	let active_branch_id = branch_map[&snapshot.branch_id].clone();
 	let active_leaf_message_id = effective_leaf.as_ref().map(|id| remap(id));
 	let mut fork_provenance = Vec::new();
-	for source_message in snapshot.session_messages.iter().filter(|message| keep_ids.contains(&message.id)) {
-		let fork_message_id = id_map.get(&source_message.id).cloned().ok_or_else(|| format!("cannot fork session {source_id}: message mapping missing for {}", source_message.id))?;
-		fork_provenance.extend(crate::session_store::ForkProvenance::capture(&snapshot.session_messages, &snapshot.executions, &snapshot.provenance, &source_message.id, &fork_message_id).map_err(|error| format!("cannot fork session {source_id}: {error}"))?);
+	for source_message in &snapshot.session_messages {
+		let fork_message_id = id_map.get(&source_message.id).cloned().ok_or_else(|| {
+			format!(
+				"cannot fork session {source_id}: message mapping missing for {}",
+				source_message.id
+			)
+		})?;
+		fork_provenance.extend(
+			crate::session_store::ForkProvenance::capture(
+				&snapshot.session_messages,
+				&snapshot.executions,
+				&snapshot.provenance,
+				&source_message.id,
+				&fork_message_id,
+			)
+			.map_err(|error| format!("cannot fork session {source_id}: {error}"))?,
+		);
 	}
+
 	let fork_header_payload = serde_json::to_value(&fork_header).map_err(|e| e.to_string())?;
 	let published_path = crate::durable_session::session_path(&new_dir, &new_id);
 	let target_art = artifacts_directory_for(&published_path);
@@ -5518,7 +5748,6 @@ fn fork_legacy_session(source_path: &Path, new_cwd: Option<&Path>, target_dir: O
 		.map(Path::to_path_buf)
 		.ok_or_else(|| "fork target has no stable path".to_string())
 }
-
 
 /// Recursive directory copy (TS `fs.cp(..., { recursive: true })`).
 fn copy_dir_recursive(source: &Path, dest: &Path) -> Result<(), String> {
@@ -5812,7 +6041,6 @@ pub fn import_v3_session(source_path: &Path, target_dir: &Path) -> Result<PathBu
 	}
 	Ok(crate::durable_session::session_path(target_dir, &id))
 }
-
 
 /// Newest session in `dir` as `(id, path)` — session listing API for CLI integration.
 pub fn latest_session(dir: &Path) -> Result<Option<(String, PathBuf)>, String> {
@@ -6918,7 +7146,6 @@ mod tests {
 		assert_eq!(durable_background_keys(&reopened).len(), 1);
 		fs::remove_dir_all(dir).ok();
 	}
-
 
 	#[test]
 	fn latest_context_tokens_prefers_reported_context_then_total() {

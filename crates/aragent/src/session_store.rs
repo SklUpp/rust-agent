@@ -6187,6 +6187,102 @@ impl SqliteStore {
 		Ok(messages)
 	}
 
+	/// Move the active leaf to an existing message without appending a
+	/// `branch_summary`. Switches `active_branch_id` to the message's branch
+	/// when needed and clears any compacted projection. Abandoned siblings stay
+	/// in the journal; only the leaf pointer moves.
+	pub fn set_active_leaf(&mut self, session_id: &str, message_id: &str) -> StoreResult<()> {
+		validate_id("session id", session_id)?;
+		validate_id("message id", message_id)?;
+		let now = now_ms();
+		let transaction = self
+			.connection
+			.transaction_with_behavior(TransactionBehavior::Immediate)?;
+		let message_row: Option<(String, String)> = transaction
+			.query_row(
+				"SELECT session_id, branch_id FROM messages WHERE id = ?1",
+				params![message_id],
+				|row| Ok((row.get(0)?, row.get(1)?)),
+			)
+			.optional()?;
+		let Some((message_session, branch_id)) = message_row else {
+			return Err(StoreError::NotFound(format!("message {message_id} does not exist")));
+		};
+		if message_session != session_id {
+			return Err(StoreError::Validation(
+				"message belongs to a different session".to_string(),
+			));
+		}
+		let session_row: Option<(String, Option<String>)> = transaction
+			.query_row(
+				"SELECT payload_json, active_branch_id FROM sessions WHERE id = ?1",
+				params![session_id],
+				|row| Ok((row.get(0)?, row.get(1)?)),
+			)
+			.optional()?;
+		let Some((session_payload_json, _active)) = session_row else {
+			return Err(StoreError::NotFound(format!("session {session_id} does not exist")));
+		};
+		let mut session_payload: Value = decode_json(&session_payload_json)?;
+		if let Some(map) = session_payload.as_object_mut() {
+			map.remove("durableProjection");
+		}
+		let updated_payload_json = encode_json(&session_payload)?;
+		transaction.execute(
+			"UPDATE sessions SET active_branch_id = ?1, payload_json = ?2, updated_at_ms = ?3 WHERE id = ?4",
+			params![branch_id, updated_payload_json, now, session_id],
+		)?;
+		transaction.execute(
+			"UPDATE branches SET leaf_message_id = ?1 WHERE id = ?2",
+			params![message_id, branch_id],
+		)?;
+		transaction.commit()?;
+		Ok(())
+	}
+
+	/// Child sessions linked through `parent_session_id`, depth-first, parent
+	/// excluded. Cycles are skipped.
+	pub fn child_session_ids(&self, session_id: &str) -> StoreResult<Vec<String>> {
+		validate_id("session id", session_id)?;
+		let mut out = Vec::new();
+		let mut stack = vec![session_id.to_string()];
+		let mut seen = HashSet::new();
+		seen.insert(session_id.to_string());
+		while let Some(parent) = stack.pop() {
+			let mut statement = self.connection.prepare(
+				"SELECT id FROM sessions WHERE parent_session_id = ?1 ORDER BY created_at_ms, id",
+			)?;
+			let rows = statement.query_map(params![parent], |row| row.get::<_, String>(0))?;
+			for row in rows {
+				let id = row?;
+				if !seen.insert(id.clone()) {
+					continue;
+				}
+				stack.push(id.clone());
+				out.push(id);
+			}
+		}
+		Ok(out)
+	}
+
+	/// Delete one session and every child linked by `parent_session_id`. Rows in
+	/// dependent tables are removed first; other sessions and their historical
+	/// references stay untouched. Caller removes artifact directories and shared
+	/// blobs separately.
+	pub fn delete_session_tree(&mut self, session_id: &str) -> StoreResult<Vec<String>> {
+		validate_id("session id", session_id)?;
+		let mut ids = self.child_session_ids(session_id)?;
+		ids.push(session_id.to_string());
+		let transaction = self
+			.connection
+			.transaction_with_behavior(TransactionBehavior::Immediate)?;
+		for id in ids.iter().rev() {
+			delete_session_rows_tx(&transaction, id)?;
+		}
+		transaction.commit()?;
+		Ok(ids)
+	}
+
 	/// Replace a session payload (header/title/state) without touching its id,
 	/// lineage, or active branch.
 	pub fn update_session_payload(&mut self, session_id: &str, payload: Value) -> StoreResult<()> {
@@ -7639,6 +7735,57 @@ fn branch_point_on_ancestry(
 		cursor = parent_id;
 	}
 	Ok(false)
+}
+
+fn delete_session_rows_tx(transaction: &Transaction<'_>, session_id: &str) -> StoreResult<()> {
+	// Child-first callers already order ids; this helper deletes one session's
+	// rows. Tables without ON DELETE CASCADE need explicit cleanup. Order avoids
+	// FK violations on deliveries.message_id and worker_completions.delivery_id.
+	transaction.execute(
+		"DELETE FROM stream_drafts WHERE session_id = ?1",
+		params![session_id],
+	)?;
+	transaction.execute(
+		"DELETE FROM fork_provenance WHERE session_id = ?1",
+		params![session_id],
+	)?;
+	transaction.execute(
+		"DELETE FROM task_admissions WHERE parent_session_id = ?1",
+		params![session_id],
+	)?;
+	transaction.execute(
+		"DELETE FROM worker_completions WHERE session_id = ?1",
+		params![session_id],
+	)?;
+	transaction.execute(
+		"UPDATE deliveries SET message_id = NULL WHERE session_id = ?1",
+		params![session_id],
+	)?;
+	transaction.execute(
+		"DELETE FROM deliveries WHERE session_id = ?1",
+		params![session_id],
+	)?;
+	transaction.execute(
+		"DELETE FROM artifacts WHERE session_id = ?1",
+		params![session_id],
+	)?;
+	transaction.execute(
+		"DELETE FROM executions WHERE session_id = ?1",
+		params![session_id],
+	)?;
+	transaction.execute(
+		"DELETE FROM messages WHERE session_id = ?1",
+		params![session_id],
+	)?;
+	transaction.execute(
+		"DELETE FROM branches WHERE session_id = ?1",
+		params![session_id],
+	)?;
+	let changed = transaction.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+	if changed == 0 {
+		return Err(StoreError::NotFound(format!("session {session_id} does not exist")));
+	}
+	Ok(())
 }
 
 fn require_session(transaction: &Transaction<'_>, session_id: &str) -> StoreResult<()> {

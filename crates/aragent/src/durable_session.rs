@@ -692,6 +692,8 @@ pub(crate) struct LoadedParts {
 	pub branch_id: String,
 	pub leaf: Option<String>,
 	pub entries: Vec<SessionEntry>,
+	/// Active-branch path including non-message markers (`reset_boundary`).
+	pub branch_path: Vec<SessionEntry>,
 	pub messages: Vec<MessageEntry>,
 	pub branch_messages: Vec<MessageEntry>,
 	pub header: Option<SessionHeader>,
@@ -805,7 +807,12 @@ impl DurableSession {
 					header = stored;
 				}
 				let seed =
-					seed_entries(&parts.branch_messages, parts.projection.as_ref(), &parts.messages);
+					seed_entries(
+						&parts.branch_messages,
+						parts.projection.as_ref(),
+						&parts.messages,
+						&parts.branch_path,
+					);
 				Ok((
 					empty_session_fields(
 						writer,
@@ -933,7 +940,12 @@ impl DurableSession {
 		*lock(&self.projection) = parts.projection.clone();
 		if lock(&self.tracked).is_empty() {
 			let seed =
-				seed_entries(&parts.branch_messages, parts.projection.as_ref(), &parts.messages);
+				seed_entries(
+					&parts.branch_messages,
+					parts.projection.as_ref(),
+					&parts.messages,
+					&parts.branch_path,
+				);
 			*lock(&self.resume_seed) = Some(seed);
 		}
 		Ok(LoadedSession {
@@ -1088,10 +1100,11 @@ impl DurableSession {
 	/// Index just past the incoming messages already persisted on the active
 	/// branch.
 	///
-	/// A terminal aborted/error turn stays archived but is dropped from every
-	/// replayed conversation, so the next turn legitimately starts from a
-	/// shorter history. On a prefix mismatch, re-align against the stored
-	/// branch's replay projection before declaring a real divergence.
+	/// Partial aborted/error assistant text (no tool batch) stays archived and
+	/// is dropped from replay; a completed assistant with cancelled/errored tool
+	/// outcomes remains in the replayed conversation. On a prefix mismatch,
+	/// re-align against the stored branch's replay projection before declaring
+	/// a real divergence.
 	async fn align_start(
 		&self,
 		messages: &[Message],
@@ -1147,7 +1160,12 @@ impl DurableSession {
 			cursor.branch = parts.branch_id;
 			cursor.leaf = parts.leaf;
 		}
-		let seed = seed_entries(&parts.branch_messages, parts.projection.as_ref(), &parts.messages)
+		let seed = seed_entries(
+			&parts.branch_messages,
+			parts.projection.as_ref(),
+			&parts.messages,
+			&parts.branch_path,
+		)
 			.map_err(DurableError::from)?;
 		let Some((boundary, matched)) = align_seed(messages, digests, &seed) else {
 			return Err(DurableError::new(if messages.len() < previous {
@@ -1237,13 +1255,58 @@ impl DurableSession {
 		lock(&self.tracked).clear();
 		lock(&self.tracked_ids).clear();
 		*lock(&self.resume_seed) =
-			Some(seed_entries(&parts.branch_messages, reconciled_proj.as_ref(), &parts.messages));
+			Some(seed_entries(
+				&parts.branch_messages,
+				reconciled_proj.as_ref(),
+				&parts.messages,
+				&parts.branch_path,
+			));
 		Ok(())
 	}
 
 	/// Remove the selected projection synchronously (branch cut/rewind).
 	pub fn clear_projection(&self) -> StoreResult<()> {
 		self.set_projection_sync(None)
+	}
+
+	/// Move the active leaf to an existing entry without writing `branch_summary`.
+	pub fn set_active_leaf(&self, entry_id: &str) -> StoreResult<()> {
+		let session_id = self.session_id.clone();
+		let entry_id = entry_id.to_string();
+		let cursor = Arc::clone(&self.cursor);
+		let projection_arc = Arc::clone(&self.projection);
+		let resume_seed_arc = Arc::clone(&self.resume_seed);
+		self.writer.call(move |store| {
+			store.set_active_leaf(&session_id, &entry_id)?;
+			let record = store.message(&entry_id)?.ok_or_else(|| {
+				StoreError::NotFound(format!("message {entry_id} not found after leaf move"))
+			})?;
+			*lock(&projection_arc) = None;
+			*lock(&resume_seed_arc) = None;
+			let mut cursor = lock(&cursor);
+			cursor.branch = record.branch_id;
+			cursor.leaf = Some(entry_id);
+			Ok(())
+		})
+	}
+
+	/// Append a durable `/clear` marker. Model-context rebuild starts after it;
+	/// full history stays in SQLite. Compaction projection is cleared.
+	pub fn append_reset_boundary(&self) -> StoreResult<String> {
+		let id = format!("entry-{}", output::session_id());
+		let entry = SessionEntry {
+			kind: "reset_boundary".to_string(),
+			id: id.clone(),
+			parent_id: None,
+			timestamp: output::iso8601(SystemTime::now()),
+			extra: Value::Object(serde_json::Map::new()),
+		};
+		self.append_entry(entry)?;
+		self.clear_projection()?;
+		*lock(&self.resume_seed) = None;
+		lock(&self.tracked).clear();
+		lock(&self.tracked_ids).clear();
+		Ok(id)
 	}
 
 	/// Atomically append a compaction session entry and set the selected durable projection.
@@ -1284,6 +1347,7 @@ impl DurableSession {
 						&parts.branch_messages,
 						reconciled_proj.as_ref(),
 						&parts.messages,
+						&parts.branch_path,
 					));
 				},
 				Err(err) => {
@@ -2939,14 +3003,27 @@ fn load_parts(store: &mut SqliteStore, session_id: &str) -> StoreResult<LoadedPa
 			messages.push(message);
 		}
 	}
+	let mut branch_path: Vec<SessionEntry> = Vec::new();
 	let mut branch_messages = Vec::new();
 	for row in store.branch_messages(&branch_id)? {
+		if let Ok(entry) = serde_json::from_value::<SessionEntry>(row.payload.clone()) {
+			branch_path.push(entry);
+		}
 		if let Ok(message) = serde_json::from_value::<MessageEntry>(row.payload) {
 			branch_messages.push(message);
 		}
 	}
 	derive_turn_history(&branch_messages).map_err(StoreError::Corrupt)?;
-	Ok(LoadedParts { branch_id, leaf, entries, messages, branch_messages, header, projection })
+	Ok(LoadedParts {
+		branch_id,
+		leaf,
+		entries,
+		branch_path,
+		messages,
+		branch_messages,
+		header,
+		projection,
+	})
 }
 
 fn session_digest(message: &SessionMessage) -> u64 {
@@ -2975,6 +3052,7 @@ fn seed_entries(
 	branch: &[MessageEntry],
 	projection: Option<&StoredProjection>,
 	all: &[MessageEntry],
+	path_entries: &[SessionEntry],
 ) -> StoreResult<Vec<(u64, Option<String>)>> {
 	let by_id: HashMap<&str, &MessageEntry> =
 		all.iter().map(|entry| (entry.id.as_str(), entry)).collect();
@@ -3037,9 +3115,12 @@ fn seed_entries(
 	if let Some(projection) = projection {
 		apply_projection_rewrites(&mut source, &projection.rewrites);
 	}
-	// Use the exact provider-replay projection: terminal error/aborted turns
-	// and their paired tool results stay archived but are not part of the seed.
+	// Provider-replay projection: bare partial aborted/error assistants drop;
+	// completed assistants with cancelled/errored tool outcomes stay. Then apply
+	// the latest `/clear` reset_boundary so pre-boundary turns leave the seed.
 	let replayable = crate::session::replayable_message_entries(&source);
+	let path_refs: Vec<&SessionEntry> = path_entries.iter().collect();
+	let replayable = crate::session::filter_messages_after_reset(&path_refs, &replayable);
 
 	// Ensure replay avoids dangling calls, failing closed when unresolvable.
 	for (idx, entry) in replayable.iter().enumerate() {
@@ -3090,7 +3171,7 @@ fn seed_entries(
 
 /// Validate branch replay with the durable resume-seed pairing rules.
 pub fn validate_replay_seed(branch: &[MessageEntry]) -> StoreResult<()> {
-	seed_entries(branch, None, branch).map(|_| ())
+	seed_entries(branch, None, branch, &[]).map(|_| ())
 }
 
 #[cfg(test)]
@@ -3279,7 +3360,81 @@ pub struct StoredSessionSummary {
 	pub cwd: String,
 	pub title: Option<String>,
 	pub modified_ms: i64,
+	/// Message-kind rows on the active branch (not branch_summary / reset markers).
 	pub message_count: usize,
+	/// Derived listing status: `interrupted` when a stream draft or unfinished
+	/// tool-use turn is present; otherwise `idle`. Live process liveness is a
+	/// Wave-2 concern (`active`).
+	pub status: String,
+}
+
+/// Derive listing status from saved SQLite state only (no process table).
+pub fn derive_session_status(
+	store: &SqliteStore,
+	record: &crate::session_store::SessionRecord,
+) -> StoreResult<String> {
+	let Some(branch_id) = record.active_branch_id.as_deref() else {
+		return Ok("idle".to_string());
+	};
+	if store
+		.stream_draft(&record.id, branch_id)?
+		.is_some_and(|text| !text.is_empty())
+	{
+		return Ok("interrupted".to_string());
+	}
+	let rows = store.branch_messages(branch_id)?;
+	for row in rows.iter().rev() {
+		let Ok(entry) = serde_json::from_value::<MessageEntry>(row.payload.clone()) else {
+			continue;
+		};
+		if entry.message.role != "assistant" {
+			continue;
+		}
+		let stop = entry
+			.message
+			.stop_reason
+			.as_deref()
+			.and_then(pi_agent::StopReason::parse);
+		if matches!(
+			stop,
+			Some(pi_agent::StopReason::Aborted | pi_agent::StopReason::Error)
+		) {
+			return Ok("interrupted".to_string());
+		}
+		if matches!(stop, Some(pi_agent::StopReason::ToolUse)) {
+			let call_ids: HashSet<String> = entry
+				.message
+				.content
+				.parts()
+				.iter()
+				.filter(|part| part.kind == "toolCall")
+				.filter_map(|part| {
+					part
+						.extra
+						.get("id")
+						.and_then(Value::as_str)
+						.map(str::to_string)
+				})
+				.collect();
+			if call_ids.is_empty() {
+				break;
+			}
+			let matched: HashSet<String> = rows
+				.iter()
+				.filter_map(|row| {
+					serde_json::from_value::<MessageEntry>(row.payload.clone()).ok()
+				})
+				.filter(|msg| msg.message.role == "toolResult")
+				.filter_map(|msg| msg.message.tool_call_id.clone())
+				.filter(|id| call_ids.contains(id))
+				.collect();
+			if matched.len() < call_ids.len() {
+				return Ok("interrupted".to_string());
+			}
+		}
+		break;
+	}
+	Ok("idle".to_string())
 }
 
 /// List every session in one project's database, newest first. Returns an
@@ -3297,8 +3452,18 @@ pub fn list_session_summaries(dir: &Path) -> StoreResult<Vec<StoredSessionSummar
 			.active_branch_id
 			.as_deref()
 			.and_then(|branch| store.branch_messages(branch).ok())
-			.map(|messages| messages.len())
+			.map(|messages| {
+				messages
+					.iter()
+					.filter(|row| {
+						serde_json::from_value::<SessionEntry>(row.payload.clone())
+							.ok()
+							.is_some_and(|entry| entry.kind == "message")
+					})
+					.count()
+			})
 			.unwrap_or_default();
+		let status = derive_session_status(&store, &record).unwrap_or_else(|_| "idle".to_string());
 		summaries.push(StoredSessionSummary {
 			id: record.id,
 			cwd: header
@@ -3308,9 +3473,121 @@ pub fn list_session_summaries(dir: &Path) -> StoreResult<Vec<StoredSessionSummar
 			title: header.and_then(|header| header.title),
 			modified_ms: record.updated_at_ms,
 			message_count,
+			status,
 		});
 	}
 	Ok(summaries)
+}
+
+/// Delete a session tree (parent + child subagent sessions), their artifact
+/// directories, and blobs that no longer have any SQLite reference in this
+/// agent dir. Other sessions stay untouched.
+pub fn delete_session_cascade(dir: &Path, session_id: &str) -> StoreResult<Vec<String>> {
+	let db_path = database_path(dir);
+	if !db_path.exists() {
+		return Err(StoreError::NotFound(format!(
+			"session database {} does not exist",
+			db_path.display()
+		)));
+	}
+	let mut store = SqliteStore::open(&db_path)?;
+	if store.session(session_id)?.is_none() {
+		return Err(StoreError::NotFound(format!("session {session_id} does not exist")));
+	}
+	let mut victim_ids = store.child_session_ids(session_id)?;
+	victim_ids.push(session_id.to_string());
+	let candidate_blobs = collect_session_blob_hashes(&store, &victim_ids)?;
+	let deleted = store.delete_session_tree(session_id)?;
+	for id in &deleted {
+		let Some(art) = crate::session::artifacts_directory_for(&session_path(dir, id)) else {
+			continue;
+		};
+		if art.is_dir() {
+			std::fs::remove_dir_all(&art).map_err(|error| {
+				StoreError::Io(std::io::Error::new(
+					std::io::ErrorKind::Other,
+					format!("cannot remove artifacts {}: {error}", art.display()),
+				))
+			})?;
+		}
+	}
+	let remaining = collect_db_blob_hashes(&store)?;
+	let blobs_root = crate::dirs::agent_subdir("blobs", crate::dirs::AgentDirCategory::Data);
+	for hash in candidate_blobs {
+		if remaining.contains(&hash) {
+			continue;
+		}
+		let path = blobs_root.join(&hash);
+		if path.is_file() {
+			let _ = std::fs::remove_file(path);
+		}
+	}
+	Ok(deleted)
+}
+
+fn collect_session_blob_hashes(
+	store: &SqliteStore,
+	session_ids: &[String],
+) -> StoreResult<HashSet<String>> {
+	let mut hashes = HashSet::new();
+	for session_id in session_ids {
+		for row in store.session_messages(session_id)? {
+			extract_blob_hashes_from_text(&row.payload.to_string(), &mut hashes);
+		}
+		for artifact in store.artifacts(session_id)? {
+			extract_blob_hashes_from_text(&artifact.location, &mut hashes);
+			extract_blob_hashes_from_text(&artifact.metadata.to_string(), &mut hashes);
+		}
+	}
+	Ok(hashes)
+}
+
+fn collect_db_blob_hashes(store: &SqliteStore) -> StoreResult<HashSet<String>> {
+	let mut hashes = HashSet::new();
+	for record in store.list_sessions()? {
+		for row in store.session_messages(&record.id)? {
+			extract_blob_hashes_from_text(&row.payload.to_string(), &mut hashes);
+		}
+		for artifact in store.artifacts(&record.id)? {
+			extract_blob_hashes_from_text(&artifact.location, &mut hashes);
+			extract_blob_hashes_from_text(&artifact.metadata.to_string(), &mut hashes);
+		}
+	}
+	Ok(hashes)
+}
+
+fn extract_blob_hashes_from_text(text: &str, hashes: &mut HashSet<String>) {
+	let bytes = text.as_bytes();
+	let needle = b"blob:sha256:";
+	let mut start = 0usize;
+	while let Some(rel) = bytes[start..]
+		.windows(needle.len())
+		.position(|window| window.eq_ignore_ascii_case(needle))
+	{
+		let at = start + rel;
+		let hash_start = at + needle.len();
+		let hash_end = hash_start + 64;
+		if hash_end > bytes.len() {
+			break;
+		}
+		if at > 0 && bytes[at - 1].is_ascii_alphanumeric() {
+			start = at + 1;
+			continue;
+		}
+		if hash_end < bytes.len() && bytes[hash_end].is_ascii_alphanumeric() {
+			start = at + 1;
+			continue;
+		}
+		let hash = &bytes[hash_start..hash_end];
+		if hash.iter().all(u8::is_ascii_hexdigit) {
+			hashes.insert(
+				hash.iter()
+					.map(|byte| char::from(byte.to_ascii_lowercase()))
+					.collect(),
+			);
+		}
+		start = hash_end;
+	}
 }
 
 /// Virtual per-session path for a durable id. The content lives in the shared
@@ -4129,7 +4406,7 @@ mod projection_tests {
 		}));
 		let branch = vec![user("u1"), assistant];
 		let all = vec![user("u1"), branch[1].clone(), sibling];
-		let ids: Vec<String> = seed_entries(&branch, None, &all)
+		let ids: Vec<String> = seed_entries(&branch, None, &all, &[])
 			.expect("seed")
 			.into_iter()
 			.filter_map(|(_, id)| id)
@@ -4203,7 +4480,7 @@ mod projection_tests {
 			}
 		}));
 		let branch = vec![user("u1"), a1, t1, u2, a2, t2];
-		let ids: Vec<String> = seed_entries(&branch, None, &branch)
+		let ids: Vec<String> = seed_entries(&branch, None, &branch, &[])
 			.expect("seed with duplicate tool call ids across turns")
 			.into_iter()
 			.filter_map(|(_, id)| id)
@@ -4229,7 +4506,7 @@ mod projection_tests {
 			}
 		}));
 		let branch = vec![user("u1"), failed];
-		let ids: Vec<String> = seed_entries(&branch, None, &branch)
+		let ids: Vec<String> = seed_entries(&branch, None, &branch, &[])
 			.expect("seed")
 			.into_iter()
 			.filter_map(|(_, id)| id)

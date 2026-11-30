@@ -2593,7 +2593,93 @@ fn collect_referenced_blob_hashes(
 			.is_some_and(is_compressed_jsonl_name);
 		scan_blob_ref_file(&file, gzip, &mut hashes)?;
 	}
+	for root in roots {
+		scan_sqlite_blob_refs(root, &mut hashes)?;
+	}
 	Ok(hashes)
+}
+
+/// Scan every `sessions.db` under `root` for `blob:sha256:` refs in message
+/// payloads and artifact locations (same sources doctor uses).
+fn scan_sqlite_blob_refs(
+	root: &Path,
+	hashes: &mut HashSet<String>,
+) -> std::result::Result<(), String> {
+	if !root.exists() {
+		return Ok(());
+	}
+	for db in walk_visible_files(root, is_sessions_db_name) {
+		scan_one_sessions_db(&db, hashes)?;
+	}
+	// Project dirs may nest sessions.db one level down; walk_visible_files is
+	// recursive, so nested DBs are already covered.
+	Ok(())
+}
+
+fn is_sessions_db_name(name: &str) -> bool {
+	name == "sessions.db"
+}
+
+fn scan_one_sessions_db(
+	db_path: &Path,
+	hashes: &mut HashSet<String>,
+) -> std::result::Result<(), String> {
+	let connection = match rusqlite::Connection::open_with_flags(
+		db_path,
+		rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+	) {
+		Ok(connection) => connection,
+		Err(error) => {
+			// Unreadable DB must not look like "zero refs" — fail closed.
+			return Err(format!("{}: {error}", db_path.display()));
+		},
+	};
+	connection
+		.busy_timeout(std::time::Duration::from_millis(5_000))
+		.map_err(|error| format!("{}: {error}", db_path.display()))?;
+	scan_sqlite_text_column(&connection, "SELECT payload_json FROM messages", hashes)
+		.map_err(|error| format!("{}: {error}", db_path.display()))?;
+	scan_sqlite_text_column(&connection, "SELECT payload_json FROM sessions", hashes)
+		.map_err(|error| format!("{}: {error}", db_path.display()))?;
+	scan_sqlite_text_column(&connection, "SELECT payload_json FROM branches", hashes)
+		.map_err(|error| format!("{}: {error}", db_path.display()))?;
+	if table_exists_sqlite(&connection, "artifacts") {
+		scan_sqlite_text_column(&connection, "SELECT location FROM artifacts", hashes)
+			.map_err(|error| format!("{}: {error}", db_path.display()))?;
+		scan_sqlite_text_column(&connection, "SELECT metadata_json FROM artifacts", hashes)
+			.map_err(|error| format!("{}: {error}", db_path.display()))?;
+	}
+	if table_exists_sqlite(&connection, "executions") {
+		scan_sqlite_text_column(&connection, "SELECT payload_json FROM executions", hashes)
+			.map_err(|error| format!("{}: {error}", db_path.display()))?;
+	}
+	Ok(())
+}
+
+fn table_exists_sqlite(connection: &rusqlite::Connection, name: &str) -> bool {
+	connection
+		.query_row(
+			"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+			rusqlite::params![name],
+			|_| Ok(()),
+		)
+		.is_ok()
+}
+
+fn scan_sqlite_text_column(
+	connection: &rusqlite::Connection,
+	sql: &str,
+	hashes: &mut HashSet<String>,
+) -> rusqlite::Result<()> {
+	let mut statement = connection.prepare(sql)?;
+	let mut rows = statement.query([])?;
+	while let Some(row) = rows.next()? {
+		let Ok(text) = row.get::<_, String>(0) else {
+			continue;
+		};
+		extract_blob_refs_window(text.as_bytes(), 0, true, hashes);
+	}
+	Ok(())
 }
 
 fn run_blob_gc(paths: &GcPaths, apply: bool) -> std::result::Result<Value, String> {
@@ -5010,7 +5096,6 @@ fn layer_number(layer: &ConfigLayer, segments: &[&str]) -> Option<f64> {
 		},
 	}
 }
-
 
 fn gc_config_bool(cwd: &Path, agent_dir: &Path, key: &str, default: bool) -> bool {
 	let segments: Vec<&str> = key.split('.').collect();
