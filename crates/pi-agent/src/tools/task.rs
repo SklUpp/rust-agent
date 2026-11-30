@@ -441,16 +441,25 @@ impl TaskTool {
 		};
 		let mut agent = self.resolve_agent(requested_agent)?;
 		if plan_mode {
-			let mut tools: Vec<String> =
-				PLAN_MODE_TOOLS.iter().map(|name| (*name).to_string()).collect();
-			if agent
-				.tools
-				.as_ref()
-				.is_some_and(|declared| declared.iter().any(|name| name == "ast_grep"))
-				&& !tools.iter().any(|name| name == "ast_grep")
-			{
-				tools.push("ast_grep".to_string());
-			}
+			// Keep optional plan tools optional: only grant names present in the
+			// child registry and allowed by the parent ceiling. Missing tools
+			// (e.g. `ast_grep`) must not fail the spawn.
+			let probe = self
+				.supervisor
+				.child_registry_unbound(self.depth + 1, self.parent_id.as_deref());
+			let tools: Vec<String> = PLAN_MODE_TOOLS
+				.iter()
+				.copied()
+				.filter(|name| *name == "yield" || probe.get(name).is_some())
+				.filter(|name| {
+					*name == "yield"
+						|| self
+							.parent_tools
+							.as_ref()
+							.map_or(true, |parent| parent.contains(*name))
+				})
+				.map(str::to_string)
+				.collect();
 			agent.tools = Some(tools);
 			agent.spawns = None;
 		}
@@ -1767,7 +1776,10 @@ impl TaskTool {
 		self
 			.supervisor
 			.report_progress(&child_id, "running", Some(&description));
-		Ok(child_id)
+		Ok(self
+			.supervisor
+			.child_output_id(&child_id)
+			.unwrap_or(child_id))
 	}
 
 	/// Run one eval `agent()` call synchronously through the same reserve /
@@ -1844,13 +1856,28 @@ impl TaskTool {
 			isolation: IsolationRequest::default(),
 		};
 		let child_ctx = self.child_context();
+		let plan_mode = ctx.plan.is_some();
+		if plan_mode && (isolated == Some(true) || apply == Some(true) || merge.is_some()) {
+			return Err(
+				"Subagent isolation, apply, and merge controls are unavailable in plan mode."
+					.to_string(),
+			);
+		}
 		let mut item = self
-			.build_item(&item_obj, None, &defaults, ctx.plan.is_some())
+			.build_item(&item_obj, None, &defaults, plan_mode)
 			.map_err(|error| error.to_string())?;
-		item.isolation = IsolationRequest {
-			isolated,
-			apply,
-			merge,
+		item.isolation = if plan_mode {
+			IsolationRequest {
+				isolated: Some(false),
+				apply: Some(false),
+				merge: None,
+			}
+		} else {
+			IsolationRequest {
+				isolated,
+				apply,
+				merge,
+			}
 		};
 		let expects_schema = item.output_schema.is_some()
 			|| (item.agent.output.is_some() && item.schema_error.is_none());
@@ -2649,6 +2676,16 @@ fn settle_background_result(
 ) {
 	let duration_ms = start.elapsed().as_millis() as u64;
 	let agent = item.agent.name.clone();
+	// Hub cancel: never record/auto-deliver a durable completion envelope.
+	if supervisor.was_cancelled_by_hub(&id) {
+		let observed = supervisor.observed_usage(&id);
+		if let Some(key) = result_key.as_deref() {
+			supervisor.fill_aborted_usage(&id, key, observed);
+		}
+		supervisor.mark_aborted_with_usage(&id, "cancelled by hub", observed);
+		tombstone_aborted_child(&supervisor, &id, "cancelled by hub");
+		return;
+	}
 	// Real usage the child's completed requests already reported. A cancelled
 	// child loop returns no turns, and whatever settles here keeps only this.
 	let observed = supervisor.observed_usage(&id);
@@ -3426,9 +3463,6 @@ const READ_ONLY_TOOL_NAMES: &[&str] = &[
 	"ask",
 	"todo",
 	"recall",
-	"reflect",
-	"retain",
-	"memory_edit",
 	"inspect_image",
 	"checkpoint",
 	"rewind",

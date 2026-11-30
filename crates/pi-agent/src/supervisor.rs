@@ -237,6 +237,10 @@ pub struct ChildRecord {
 	pub aborted: Option<bool>,
 	#[serde(skip_serializing_if = "Option::is_none", alias = "abort_reason")]
 	pub abort_reason: Option<String>,
+	/// Sticky hub-cancel marker. Survives later settlement/`abort_child` reason
+	/// rewrites so cancel never auto-delivers a durable completion.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub cancelled_by_hub: bool,
 	/// Stable saved-output identity (`agent://<output_id>`), allocated from the
 	/// requested name independently of the `task-N` lifecycle id and the
 	/// accounting `result_key`. `None` for records reserved before any output
@@ -1729,8 +1733,10 @@ impl Supervisor {
 		if state
 			.records
 			.get(id)
-			.and_then(|record| record.abort_reason.as_deref())
-			== Some("cancelled by hub")
+			.is_some_and(|record| {
+				record.cancelled_by_hub
+					|| record.abort_reason.as_deref() == Some("cancelled by hub")
+			})
 		{
 			return;
 		}
@@ -1953,6 +1959,7 @@ impl Supervisor {
 			error: None,
 			aborted: None,
 			abort_reason: None,
+			cancelled_by_hub: false,
 			output_id: published_output_id.map(str::to_string),
 			output_published: published_output_id.is_some(),
 			contract_expected: true,
@@ -2068,14 +2075,30 @@ impl Supervisor {
 	#[must_use]
 	pub fn resolve_child_id(&self, id: &str) -> Option<String> {
 		let state = self.state.lock().unwrap();
-		if state.records.contains_key(id) {
-			return Some(id.to_string());
-		}
-		state
+		// Prefer an exact external `output_id` match first so cancelling by an
+		// advertised id like `task-1` never targets a different child's lifecycle
+		// key that happens to share the same string.
+		if let Some(record) = state
 			.records
 			.values()
 			.find(|record| record.output_id.as_deref() == Some(id))
-			.map(|record| record.id.clone())
+		{
+			return Some(record.id.clone());
+		}
+		if state.records.contains_key(id) {
+			return Some(id.to_string());
+		}
+		None
+	}
+
+	/// Sticky hub-cancel marker for `id` (lifecycle or already-resolved).
+	#[must_use]
+	pub fn was_cancelled_by_hub(&self, id: &str) -> bool {
+		let state = self.state.lock().unwrap();
+		state
+			.records
+			.get(id)
+			.is_some_and(|record| record.cancelled_by_hub)
 	}
 
 	/// Current status of `id`, or `None` once the record is gone.
@@ -2312,6 +2335,7 @@ impl Supervisor {
 					return CancelAttempt::AlreadyCompleted;
 				}
 				if let Some(record) = state.records.get_mut(id) {
+					record.cancelled_by_hub = true;
 					record.abort_reason = Some("cancelled by hub".to_string());
 				}
 				(active, reservation, None, false)
@@ -2349,6 +2373,13 @@ impl Supervisor {
 			// The actor is stopped either way; a failed durable marker is reported
 			// instead of being reported as a clean cancel (a restart could revive
 			// the child).
+			{
+				let mut state = self.state.lock().unwrap();
+				if let Some(record) = state.records.get_mut(id) {
+					record.cancelled_by_hub = true;
+					record.abort_reason = Some("cancelled by hub".to_string());
+				}
+			}
 			let durable = crate::subagent_lifecycle::lookup(self)
 				.map(|manager| manager.cancel_live(id, "cancelled by hub"));
 			token.cancel();
@@ -2371,6 +2402,7 @@ impl Supervisor {
 		{
 			let mut state = self.state.lock().unwrap();
 			if let Some(record) = state.records.get_mut(id) {
+				record.cancelled_by_hub = true;
 				record.abort_reason = Some("cancelled by hub".to_string());
 			}
 		}
@@ -2455,6 +2487,7 @@ impl Supervisor {
 				error: None,
 				aborted: None,
 				abort_reason: None,
+				cancelled_by_hub: false,
 				output_id: Some(output_id),
 				output_published: false,
 				contract_expected: false,
@@ -3132,7 +3165,13 @@ impl Supervisor {
 				Some(record) if record.status == ChildStatus::Running => {
 					record.status = ChildStatus::Aborted;
 					record.aborted = Some(true);
-					record.abort_reason = Some(reason.to_string());
+					// Preserve hub-cancel identity across settlement rewrites.
+					if record.cancelled_by_hub || reason == "cancelled by hub" {
+						record.cancelled_by_hub = true;
+						record.abort_reason = Some("cancelled by hub".to_string());
+					} else {
+						record.abort_reason = Some(reason.to_string());
+					}
 					// Terminal status and real usage are separate writes: usage
 					// stays `None` here unless this caller already knows it, and
 					// a later [`Self::fill_aborted_usage`] fills it once.
