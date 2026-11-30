@@ -613,15 +613,44 @@ fn issue_pr_href(
 		}
 	};
 	if let Some(mode) = diff {
-		if !href.contains("/diff") {
-			if mode == "list" {
-				href.push_str("/diff");
-			} else {
-				href.push_str(&format!("/diff/{mode}"));
-			}
-		}
+		href = with_diff_path(href, mode);
 	}
 	Ok(href)
+}
+
+/// Insert `/diff` or `/diff/<mode>` at the end of the URL path, before any
+/// `?query`/`#fragment`, unless the path already ends with a diff suffix.
+fn with_diff_path(href: String, mode: &str) -> String {
+	let split = href.find(['?', '#']).unwrap_or(href.len());
+	let (base, suffix) = href.split_at(split);
+	let (scheme_prefix, path) = match base.split_once("://") {
+		Some((prefix, path)) => (Some(prefix), path),
+		None => (None, base),
+	};
+	let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
+	// A diff suffix follows the numeric item segment; a repo literally named
+	// `diff` (e.g. `owner/diff/42`) is therefore not mistaken for one.
+	let has_diff = segments.windows(2).any(|pair| {
+		!pair[0].is_empty()
+			&& pair[0].bytes().all(|byte| byte.is_ascii_digit())
+			&& pair[1] == "diff"
+	});
+	let mut out = String::with_capacity(href.len() + mode.len() + 5);
+	if let Some(prefix) = scheme_prefix {
+		out.push_str(prefix);
+		out.push_str("://");
+	}
+	out.push_str(path.trim_end_matches('/'));
+	if !has_diff {
+		if mode == "list" {
+			out.push_str("/diff");
+		} else {
+			out.push_str("/diff/");
+			out.push_str(mode);
+		}
+	}
+	out.push_str(suffix);
+	out
 }
 
 /// `owner/repo#N` (or `<host>/owner/repo#N`) -> `(slug, number)`.
@@ -1094,6 +1123,34 @@ mod tests {
 				.is_err()
 		);
 		assert!(issue_pr_href("owner/repo#main", "pr", None, None).is_err());
+	}
+
+	#[test]
+	fn diff_suffix_precedes_query_and_ignores_repo_names_containing_diff() {
+		assert_eq!(
+			issue_pr_href("42", "pr", Some("owner/diffusion"), Some("all")).expect("diffusion repo"),
+			"pr://owner/diffusion/42/diff/all"
+		);
+		assert_eq!(
+			issue_pr_href("pr://owner/repo/42?comments=false", "pr", None, Some("all"))
+				.expect("query with mode"),
+			"pr://owner/repo/42/diff/all?comments=false"
+		);
+		assert_eq!(
+			issue_pr_href("pr://owner/repo/42?comments=false", "pr", None, None)
+				.expect("query without mode"),
+			"pr://owner/repo/42?comments=false"
+		);
+		assert_eq!(
+			issue_pr_href("pr://owner/repo/42?comments=false", "pr", None, Some("list"))
+				.expect("query list mode"),
+			"pr://owner/repo/42/diff?comments=false"
+		);
+		assert_eq!(
+			issue_pr_href("pr://owner/repo/42/diff/all?comments=false", "pr", None, Some("all"))
+				.expect("existing diff suffix"),
+			"pr://owner/repo/42/diff/all?comments=false"
+		);
 	}
 
 	#[test]
