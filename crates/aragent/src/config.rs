@@ -1864,13 +1864,29 @@ impl Config {
 			self.explicit_allow = overlay.explicit_allow;
 		}
 		if !overlay.tools_deny.is_empty() {
-			self.tools_deny = overlay.tools_deny;
+			for name in overlay.tools_deny {
+				if !self.tools_deny.iter().any(|existing| existing == &name) {
+					self.tools_deny.push(name);
+				}
+			}
 		}
 		if !overlay.tools_prompt.is_empty() {
-			self.tools_prompt = overlay.tools_prompt;
+			for name in overlay.tools_prompt {
+				if !self.tools_prompt.iter().any(|existing| existing == &name) {
+					self.tools_prompt.push(name);
+				}
+			}
 		}
 		if !overlay.tools_allow.is_empty() {
-			self.tools_allow = overlay.tools_allow;
+			for name in overlay.tools_allow {
+				// Host/project deny wins over allow.
+				if self.tools_deny.iter().any(|denied| denied == &name) {
+					continue;
+				}
+				if !self.tools_allow.iter().any(|existing| existing == &name) {
+					self.tools_allow.push(name);
+				}
+			}
 		}
 		for (id, provider) in overlay.providers {
 			self.providers.entry(id).or_default().merge(provider);

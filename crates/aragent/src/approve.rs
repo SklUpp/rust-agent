@@ -126,7 +126,12 @@ pub fn classify_tool(name: &str, args: &serde_json::Value) -> ToolTier {
 				| "search_code"
 				| "search_commits"
 				| "search_repos"
-				| "run_watch" => ToolTier::Read,
+				| "run_watch"
+				| "issue_view"
+				| "issue_list"
+				| "pr_view"
+				| "pr_list"
+				| "pr_diff" => ToolTier::Read,
 				_ => ToolTier::Exec,
 			}
 		},

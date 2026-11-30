@@ -43,27 +43,40 @@ pub async fn fetch_models_for_endpoint(
 		.filter(|url| !url.is_empty())
 		.ok_or_else(|| Error::new(format!("endpoint `{endpoint}` has no base_url")))?;
 	let url = format!("{}/models", base.trim_end_matches('/'));
+	let safe_url = sanitize_endpoint_url(&url);
 	let client = pi_agent::tls::http_client_builder()
 		.timeout(std::time::Duration::from_secs(30))
 		.build()
-		.map_err(|error| Error::new(format!("models HTTP client: {error}")))?;
+		.map_err(|error| {
+			Error::new(format!(
+				"models HTTP client: {}",
+				crate::auth::error::redact_free_text(&error.to_string())
+			))
+		})?;
 	let mut request = client.get(&url).header("Accept", "application/json");
+	for (name, value) in &provider.headers {
+		request = request.header(name, value);
+	}
 	if let Some(key) = provider.resolve_api_key().filter(|key| !key.is_empty()) {
 		request = request.bearer_auth(key);
 	}
-	let response = request
-		.send()
-		.await
-		.map_err(|error| Error::new(format!("GET {url}: {error}")))?;
+	let response = request.send().await.map_err(|error| {
+		Error::new(format!(
+			"GET {safe_url}: {}",
+			crate::auth::error::redact_free_text(&error.to_string())
+		))
+	})?;
 	let status = response.status();
-	let body = response
-		.text()
-		.await
-		.map_err(|error| Error::new(format!("GET {url} body: {error}")))?;
+	let body = response.text().await.map_err(|error| {
+		Error::new(format!(
+			"GET {safe_url} body: {}",
+			crate::auth::error::redact_free_text(&error.to_string())
+		))
+	})?;
 	if !status.is_success() {
 		return Err(Error::new(format!(
-			"GET {url} failed: HTTP {status}: {}",
-			truncate_for_error(&body)
+			"GET {safe_url} failed: HTTP {status}: {}",
+			crate::auth::error::redact_free_text(&truncate_for_error(&body))
 		)));
 	}
 	parse_openai_models_list(endpoint, &body)
@@ -153,6 +166,16 @@ fn parse_openai_models_list(
 		);
 	}
 	Ok(models)
+}
+
+fn sanitize_endpoint_url(url: &str) -> String {
+	let without_query = url.split(['?', '#']).next().unwrap_or(url);
+	if let Some((scheme, rest)) = without_query.split_once("://") {
+		if let Some((_, host_and_path)) = rest.split_once('@') {
+			return format!("{scheme}://{host_and_path}");
+		}
+	}
+	without_query.to_string()
 }
 
 fn truncate_for_error(body: &str) -> String {

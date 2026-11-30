@@ -299,9 +299,13 @@ async fn execute_file_read(
 	}
 	let text = String::from_utf8_lossy(&bytes);
 	let clipped = if text.len() > FILE_TEXT_LIMIT {
+		let mut end = FILE_TEXT_LIMIT.min(text.len());
+		while end > 0 && !text.is_char_boundary(end) {
+			end -= 1;
+		}
 		format!(
 			"{}\n\n[truncated after {FILE_TEXT_LIMIT} bytes; open {source_url} for full file]",
-			&text[..FILE_TEXT_LIMIT]
+			&text[..end]
 		)
 	} else {
 		text.into_owned()
@@ -512,9 +516,11 @@ async fn execute_pr_diff(
 	let number = first_identifier(obj, "pr")?;
 	let repo = optional_string(obj, "repo")?;
 	let mode = optional_string(obj, "diff")?.unwrap_or_else(|| "all".into());
-	let href = match &repo {
-		Some(repo) => format!("pr://{repo}/{number}/diff/{mode}"),
-		None => format!("pr://{number}/diff/{mode}"),
+	let href = match (&repo, mode.as_str()) {
+		(Some(repo), "list") => format!("pr://{repo}/{number}/diff"),
+		(None, "list") => format!("pr://{number}/diff"),
+		(Some(repo), _) => format!("pr://{repo}/{number}/diff/{mode}"),
+		(None, _) => format!("pr://{number}/diff/{mode}"),
 	};
 	resolve_protocol("pr", &href, ctx).await
 }

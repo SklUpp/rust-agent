@@ -241,30 +241,49 @@ for line in sys.stdin:
 }
 
 #[tokio::test]
-async fn test_rmcp_stdio_string_ids_rejected_before_spawn() {
-    let config = MCPServerConfig::Stdio(MCPStdioServerConfig {
-        command: "/path/that/must/not/spawn".into(), args: vec![], env: HashMap::new(), cwd: None,
-        timeout: Some(100), request_id_format: Some(RequestIdFormat::String),
-    });
-    let error = connect_to_server("rmcp-string-id", config).await.expect_err("string IDs must be rejected");
-    assert!(error.to_string().contains("requestIdFormat=string"));
+async fn test_rmcp_string_request_id_provider_emits_req_prefix() {
+    use rmcp::service::{RequestIdProvider, StringRequestIdProvider};
+    let provider = StringRequestIdProvider::default();
+    match provider.next_request_id() {
+        rmcp::model::NumberOrString::String(id) => {
+            assert!(id.starts_with("req_"), "string IDs must use req_ prefix, got {id}");
+        },
+        other => panic!("expected String request id, got {other:?}"),
+    }
 }
 
 #[tokio::test]
-async fn test_rmcp_http_string_ids_rejected_before_connect() {
-    let config = MCPServerConfig::Http(MCPHttpServerConfig {
-        url: "http://127.0.0.1:1/mcp".into(),
-        headers: HashMap::new(),
-        timeout: Some(100),
+async fn test_rmcp_stdio_string_ids_accepted_and_serialized() {
+    let temp = std::env::temp_dir().join(format!("mcp_rmcp_string_id_{}.py", std::process::id()));
+    std::fs::write(
+        &temp,
+        r#"import json,sys
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); mid=m.get('id')
+ if method=='initialize':
+  assert isinstance(mid, str) and mid.startswith('req_'), mid
+  print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'rmcp-string-id','version':'1'}}}),flush=True)
+ elif method=='tools/list':
+  assert isinstance(mid, str) and mid.startswith('req_'), mid
+  print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'tools':[{'name':'hello','inputSchema':{}}]}}),flush=True)
+"#,
+    )
+    .unwrap();
+    let config = MCPServerConfig::Stdio(MCPStdioServerConfig {
+        command: "python3".into(),
+        args: vec![temp.to_string_lossy().into_owned()],
+        env: HashMap::new(),
+        cwd: None,
+        timeout: Some(5_000),
         request_id_format: Some(RequestIdFormat::String),
-        header_policy: None,
-        auth: None,
-        oauth: None,
     });
-    let error = connect_to_server("rmcp-http-string-id", config)
+    let conn = connect_to_server("rmcp-string-id", config)
         .await
-        .expect_err("string IDs must be rejected before HTTP connect");
-    assert!(error.to_string().contains("requestIdFormat=string"));
+        .expect("string request IDs must be accepted");
+    assert_eq!(conn.server_info.name, "rmcp-string-id");
+    assert_eq!(conn.list_tools().await.expect("tools")[0].name, "hello");
+    conn.close().await.expect("close");
+    let _ = std::fs::remove_file(temp);
 }
 
 #[tokio::test]
