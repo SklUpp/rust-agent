@@ -1,9 +1,9 @@
 //! Filesystem locations shared with the TypeScript runtime.
 //!
-//! The user storage root moved from `~/.omp` to `~/.aragent`; the project
-//! surface stays `<cwd>/.omp` so repository-controlled files
-//! (`.omp/settings.json`, `.omp/config.yml`, `.omp/mcp.json`, `.omp/rules`,
-//! `.omp/agents`, `.omp/skills`, ...) keep their established location.
+//! The user storage root moved from `~/.omp` to `~/.aragent`. Project-owned
+//! aragent resources live under `<cwd>/.aragent`; selected categories still
+//! discover from `<cwd>/.omp` (skills/rules/commands/prompts/MCP/AGENTS.md)
+//! with `.aragent` taking priority.
 //!
 //! Dual-read: without an explicit storage override, the legacy `~/.omp` root
 //! and its XDG `*/omp` counterpart stay readable through
@@ -14,9 +14,11 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-/// Project-local config directory name. The legacy name is kept for the
-/// project surface only: `<cwd>/.omp`.
+/// Legacy project-local discovery directory name (`<cwd>/.omp`).
 pub const PROJECT_CONFIG_DIR_NAME: &str = ".omp";
+
+/// Project-owned aragent directory name (`<cwd>/.aragent`).
+pub const ARAGENT_PROJECT_DIR_NAME: &str = ".aragent";
 
 /// User storage root directory name (`~/.aragent`).
 pub const CONFIG_DIR_NAME: &str = ".aragent";
@@ -123,7 +125,10 @@ pub fn config_root() -> PathBuf {
 /// `OMP_PROFILE=""` really selects the default agent dir.
 #[must_use]
 pub fn agent_dir() -> PathBuf {
-	agent_dir_from(crate::profile::active_from_env().as_deref(), env_path("PI_CODING_AGENT_DIR").as_deref())
+	agent_dir_from(
+		crate::profile::active_from_env().as_deref(),
+		env_path("PI_CODING_AGENT_DIR").as_deref(),
+	)
 }
 
 fn agent_dir_from(profile: Option<&str>, override_dir: Option<&Path>) -> PathBuf {
@@ -140,11 +145,16 @@ fn agent_dir_from(profile: Option<&str>, override_dir: Option<&Path>) -> PathBuf
 /// `resolvePreProfileAgentDir`: a `PI_CODING_AGENT_DIR` equal to the agent dir
 /// of the (bypassed) `PI_PROFILE` is profile-derived, not a user override.
 fn is_profile_derived(dir: &Path, base: &Path) -> bool {
-	crate::profile::PROFILE_ENV_KEYS.iter().find_map(|key| {
-		let raw = env::var(key).ok()?;
-		let profile = crate::profile::normalize(Some(raw.as_str())).ok().flatten()?;
-		(profile_agent_dir_in(base, &profile) == dir).then_some(())
-	}).is_some()
+	crate::profile::PROFILE_ENV_KEYS
+		.iter()
+		.find_map(|key| {
+			let raw = env::var(key).ok()?;
+			let profile = crate::profile::normalize(Some(raw.as_str()))
+				.ok()
+				.flatten()?;
+			(profile_agent_dir_in(base, &profile) == dir).then_some(())
+		})
+		.is_some()
 }
 
 /// Legacy `~/.omp` agent directory while no explicit override is set.
@@ -189,7 +199,9 @@ impl AgentDirCategory {
 /// config root, or flat under `$XDG_*_HOME/aragent` when the XDG pin applies.
 #[must_use]
 pub fn root_subdir(name: &str, category: AgentDirCategory) -> PathBuf {
-	xdg_agent_root(category).unwrap_or_else(config_root).join(name)
+	xdg_agent_root(category)
+		.unwrap_or_else(config_root)
+		.join(name)
 }
 
 /// Read-only legacy counterpart of [`root_subdir`]: the XDG `$XDG_*/omp/<name>`
@@ -200,7 +212,9 @@ pub fn legacy_root_subdir(name: &str, category: AgentDirCategory) -> Option<Path
 	if explicit_storage_override() {
 		return None;
 	}
-	xdg_legacy_agent_root(category).or_else(legacy_config_root).map(|root| root.join(name))
+	xdg_legacy_agent_root(category)
+		.or_else(legacy_config_root)
+		.map(|root| root.join(name))
 }
 
 /// Agent subdirectory honoring the DirResolver XDG redirect. Mirrors
@@ -309,7 +323,11 @@ fn xdg_legacy_agent_root(category: AgentDirCategory) -> Option<PathBuf> {
 	)
 }
 
-fn is_profile_derived_override(profile: Option<&str>, base: &Path, override_dir: Option<&Path>) -> bool {
+fn is_profile_derived_override(
+	profile: Option<&str>,
+	base: &Path,
+	override_dir: Option<&Path>,
+) -> bool {
 	match (profile, override_dir) {
 		(Some(profile), Some(dir)) => profile_agent_dir_in(base, profile) == dir,
 		_ => false,
@@ -342,10 +360,16 @@ fn xdg_pin_named(
 	exists(&candidate).then_some(candidate)
 }
 
-/// Project-local config directory (`<cwd>/.omp`).
+/// Project-local legacy discovery directory (`<cwd>/.omp`).
 #[must_use]
 pub fn project_config_dir(cwd: &Path) -> PathBuf {
 	cwd.join(PROJECT_CONFIG_DIR_NAME)
+}
+
+/// Project-owned aragent directory (`<cwd>/.aragent`).
+#[must_use]
+pub fn project_aragent_dir(cwd: &Path) -> PathBuf {
+	cwd.join(ARAGENT_PROJECT_DIR_NAME)
 }
 
 /// Shared install data directories, most specific first.
@@ -418,9 +442,11 @@ mod tests {
 	#[test]
 	fn filenames_match_typescript() {
 		assert_eq!(PROJECT_CONFIG_DIR_NAME, ".omp");
+		assert_eq!(ARAGENT_PROJECT_DIR_NAME, ".aragent");
 		assert_eq!(CONFIG_DIR_NAME, ".aragent");
 		assert_eq!(MAIN_CONFIG_FILENAMES, ["config.yml", "config.yaml"]);
 		assert_eq!(project_config_dir(Path::new("/work")), PathBuf::from("/work/.omp"));
+		assert_eq!(project_aragent_dir(Path::new("/work")), PathBuf::from("/work/.aragent"));
 	}
 
 	#[test]
@@ -432,7 +458,10 @@ mod tests {
 	#[test]
 	fn profile_layout_nests_under_the_config_root() {
 		let base = Path::new("/home/u/.aragent");
-		assert_eq!(profile_config_root(base, "work"), PathBuf::from("/home/u/.aragent/profiles/work"));
+		assert_eq!(
+			profile_config_root(base, "work"),
+			PathBuf::from("/home/u/.aragent/profiles/work")
+		);
 		assert_eq!(
 			profile_config_root(base, "work").join("agent"),
 			PathBuf::from("/home/u/.aragent/profiles/work/agent")
@@ -447,10 +476,7 @@ mod tests {
 	#[test]
 	fn xdg_pin_requires_the_category_directory_to_exist() {
 		assert_eq!(pin(None, None, &[]), None, "an unset variable never redirects");
-		assert_eq!(
-			pin(Some("/xdg"), None, &["/xdg/aragent"]),
-			Some(PathBuf::from("/xdg/aragent"))
-		);
+		assert_eq!(pin(Some("/xdg"), None, &["/xdg/aragent"]), Some(PathBuf::from("/xdg/aragent")));
 		assert_eq!(pin(Some("/xdg"), None, &[]), None, "no migrated app root yet");
 	}
 
@@ -559,9 +585,17 @@ mod tests {
 		}
 		assert_eq!(
 			derived_override,
-			Some(home.join(".aragent/profiles/work/agent").display().to_string())
+			Some(
+				home
+					.join(".aragent/profiles/work/agent")
+					.display()
+					.to_string()
+			)
 		);
-		assert!(!override_with_profile, "the profile's own agent dir is derived, not a user override");
+		assert!(
+			!override_with_profile,
+			"the profile's own agent dir is derived, not a user override"
+		);
 		assert_eq!(legacy, Some(home.join(".omp/profiles/work/agent")));
 		assert!(override_with_config_dir, "PI_CONFIG_DIR is always authoritative");
 		assert!(

@@ -26,7 +26,7 @@ struct LaunchArgs {
 	#[arg(last = true, allow_hyphen_values = true, hide = true)]
 	trailing: Vec<String>,
 
-	/// Non-interactive single-shot output (the default when a prompt is given).
+	/// Non-interactive single-shot output (`arag -p "query"`).
 	#[arg(short = 'p', long)]
 	print: bool,
 
@@ -120,14 +120,9 @@ struct LaunchArgs {
 	#[arg(long = "service-tier", value_name = "TIER", value_parser = parse_service_tier)]
 	service_tier: Option<String>,
 
-
 	/// Provider id.
 	#[arg(long)]
 	provider: Option<String>,
-
-	/// Provider API key (literal, not an env var name).
-	#[arg(long = "api-key", value_name = "KEY")]
-	api_key: Option<String>,
 
 	/// System prompt text, or a path to a file.
 	#[arg(long = "system-prompt", value_name = "TEXT|FILE")]
@@ -279,7 +274,7 @@ pub struct Cli {
 	/// Attached file arguments (`@file`).
 	pub file_args: Vec<String>,
 
-	/// Non-interactive single-shot output (the default when a prompt is given).
+	/// Non-interactive single-shot output (`arag -p "query"`).
 	pub print: bool,
 
 	/// Output format.
@@ -346,12 +341,8 @@ pub struct Cli {
 	/// OpenAI service tier (`none` omits the wire field).
 	pub service_tier: Option<String>,
 
-
 	/// Provider id.
 	pub provider: Option<String>,
-
-	/// Provider API key (literal, not an env var name).
-	pub api_key: Option<String>,
 
 	/// System prompt text, or a path to a file.
 	pub system_prompt: Option<String>,
@@ -482,7 +473,10 @@ pub fn normalize_continue_session_args(cli: &mut Cli, raw_args: &[std::ffi::OsSt
 		}) else {
 			return;
 		};
-		let Some(token) = raw_args.get(continue_index + 1).and_then(|arg| arg.to_str()) else {
+		let Some(token) = raw_args
+			.get(continue_index + 1)
+			.and_then(|arg| arg.to_str())
+		else {
 			return;
 		};
 		token.trim().to_string()
@@ -557,7 +551,6 @@ impl Cli {
 			external_thinking: raw.external_thinking,
 			service_tier: raw.service_tier,
 			provider: raw.provider,
-			api_key: raw.api_key,
 			system_prompt: raw.system_prompt,
 			append_system_prompt: raw.append_system_prompt,
 			max_time: raw.max_time,
@@ -587,6 +580,13 @@ impl Cli {
 			command,
 		}
 	}
+
+	/// Interactive session when no subcommand, no `-p`/`--print`, no piped
+	/// stdin, and `--mode text`. A bare prompt alone stays interactive.
+	#[must_use]
+	pub fn is_interactive(&self, piped_stdin: bool) -> bool {
+		self.command.is_none() && !self.print && !piped_stdin && self.mode == OutputMode::Text
+	}
 }
 
 impl CommandFactory for Cli {
@@ -605,12 +605,17 @@ impl FromArgMatches for Cli {
 		Ok(Self::from_launch(raw.launch, raw.command))
 	}
 
-	fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> std::result::Result<Self, clap::Error> {
+	fn from_arg_matches_mut(
+		matches: &mut clap::ArgMatches,
+	) -> std::result::Result<Self, clap::Error> {
 		let raw = RawCli::from_arg_matches_mut(matches)?;
 		Ok(Self::from_launch(raw.launch, raw.command))
 	}
 
-	fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> std::result::Result<(), clap::Error> {
+	fn update_from_arg_matches(
+		&mut self,
+		matches: &clap::ArgMatches,
+	) -> std::result::Result<(), clap::Error> {
 		let new = Self::from_arg_matches(matches)?;
 		*self = new;
 		Ok(())
@@ -782,7 +787,11 @@ fn export_requested(command: &clap::Command, argv: &[std::ffi::OsString]) -> boo
 			return true;
 		}
 		let next = argv.get(index + 1).and_then(|next| next.to_str());
-		index += if flag_consumes_value(command, text, next) { 2 } else { 1 };
+		index += if flag_consumes_value(command, text, next) {
+			2
+		} else {
+			1
+		};
 	}
 	false
 }
@@ -818,7 +827,11 @@ fn requests_help_or_version(
 			return true;
 		}
 		let next = argv.get(index + 1).and_then(|next| next.to_str());
-		index += if flag_consumes_value(command, text, next) { 2 } else { 1 };
+		index += if flag_consumes_value(command, text, next) {
+			2
+		} else {
+			1
+		};
 	}
 	false
 }
@@ -939,7 +952,11 @@ fn positional_index(
 			return Some(index);
 		}
 		let next = argv.get(index + 1).and_then(|next| next.to_str());
-		index += if flag_consumes_value(command, text, next) { 2 } else { 1 };
+		index += if flag_consumes_value(command, text, next) {
+			2
+		} else {
+			1
+		};
 	}
 	None
 }
@@ -1001,7 +1018,11 @@ fn flag_consumes_value(command: &clap::Command, flag: &str, next: Option<&str>) 
 fn long_flag<'a>(command: &'a clap::Command, name: &str) -> Option<&'a clap::Arg> {
 	command.get_arguments().find(|arg| {
 		arg.get_long().is_some_and(|long| long == name)
-			|| arg.get_all_aliases().into_iter().flatten().any(|alias| alias == name)
+			|| arg
+				.get_all_aliases()
+				.into_iter()
+				.flatten()
+				.any(|alias| alias == name)
 	})
 }
 
@@ -1009,7 +1030,11 @@ fn long_flag<'a>(command: &'a clap::Command, name: &str) -> Option<&'a clap::Arg
 fn short_flag(command: &clap::Command, short: char) -> Option<&clap::Arg> {
 	command.get_arguments().find(|arg| {
 		arg.get_short().is_some_and(|name| name == short)
-			|| arg.get_all_short_aliases().into_iter().flatten().any(|alias| alias == short)
+			|| arg
+				.get_all_short_aliases()
+				.into_iter()
+				.flatten()
+				.any(|alias| alias == short)
 	})
 }
 
@@ -1093,44 +1118,44 @@ pub enum Command {
 	Agents {
 		/// Action to run (`unpack`); omitted prints help without writing.
 		#[arg(value_name = "ACTION")]
-		action:      Option<String>,
+		action: Option<String>,
 		/// Unpack into `<project>/<DIR>`.
 		#[arg(long, value_name = "DIR")]
-		dir:         Option<PathBuf>,
+		dir: Option<PathBuf>,
 		/// Unpack into the user agent directory.
 		#[arg(long)]
-		user:        bool,
+		user: bool,
 		/// Unpack into `<project>/.omp/agents`.
 		#[arg(long)]
-		project:     bool,
+		project: bool,
 		/// Overwrite existing files.
 		#[arg(short = 'f', long)]
-		force:       bool,
+		force: bool,
 		/// Print machine-readable JSON.
 		#[arg(long)]
-		json:        bool,
+		json: bool,
 	},
 
 	/// List and search available models.
 	Models {
 		/// `ls` (default) | `list` | `find` | `refresh` | `<provider>`.
 		#[arg(value_name = "ACTION")]
-		action:        Option<String>,
+		action: Option<String>,
 		/// Search substring, provider name, or `ls` filter.
 		#[arg(value_name = "PATTERN")]
-		pattern:       Option<String>,
+		pattern: Option<String>,
 		/// Print machine-readable JSON.
 		#[arg(long)]
-		json:          bool,
+		json: bool,
 		/// Load an extension file before listing (repeatable).
 		#[arg(short = 'e', long = "extension", value_name = "PATH")]
-		extension:     Vec<PathBuf>,
+		extension: Vec<PathBuf>,
 		/// Disable extension discovery (headless builds never discover).
 		#[arg(long = "no-extensions")]
 		no_extensions: bool,
 		/// Load an extra config.yml-style overlay for this run (repeatable).
 		#[arg(long, value_name = "PATH")]
-		config:        Vec<PathBuf>,
+		config: Vec<PathBuf>,
 	},
 
 	/// Show what the read tool returns for a path or selector.
@@ -1149,32 +1174,32 @@ pub enum Command {
 		action: Option<String>,
 		/// Operands and flags for the action.
 		#[arg(value_name = "ARG", trailing_var_arg = true, allow_hyphen_values = true)]
-		args:   Vec<String>,
+		args: Vec<String>,
 	},
 
 	/// Search files with the same engine and output modes as the grep tool.
 	Grep {
 		/// Regex pattern to search for.
 		#[arg(value_name = "PATTERN")]
-		pattern:      Option<String>,
+		pattern: Option<String>,
 		/// Directory or file to search (default: `.`).
 		#[arg(value_name = "PATH")]
-		path:         Option<String>,
+		path: Option<String>,
 		/// Filter files by glob pattern.
 		#[arg(short = 'g', long, value_name = "GLOB")]
-		glob:         Option<String>,
+		glob: Option<String>,
 		/// Maximum matches to emit (default: 20).
 		#[arg(short = 'l', long, default_value_t = 20, value_name = "N")]
-		limit:        u32,
+		limit: u32,
 		/// Context lines before and after each match (default: 2).
 		#[arg(short = 'C', long, default_value_t = 2, value_name = "N")]
-		context:      u32,
+		context: u32,
 		/// Output matched file names only.
 		#[arg(short = 'f', long)]
-		files:        bool,
+		files: bool,
 		/// Output per-file match counts.
 		#[arg(short = 'c', long)]
-		count:        bool,
+		count: bool,
 		/// Include files excluded by `.gitignore`.
 		#[arg(long = "no-gitignore")]
 		no_gitignore: bool,
@@ -1187,13 +1212,13 @@ pub enum Command {
 		action: Option<String>,
 		/// Setting path, such as `compaction.enabled` or `defaultThinkingLevel`.
 		#[arg(value_name = "KEY")]
-		key:    Option<String>,
+		key: Option<String>,
 		/// Value for `set`; multiple words are joined with spaces.
 		#[arg(value_name = "VALUE")]
-		value:  Vec<String>,
+		value: Vec<String>,
 		/// Print machine-readable JSON.
 		#[arg(long)]
-		json:   bool,
+		json: bool,
 	},
 
 	/// List or safely reclaim agent-managed worktrees under the worktree base.
@@ -1201,17 +1226,17 @@ pub enum Command {
 	Worktree {
 		/// `list` (default) | `clear`.
 		#[arg(value_name = "ACTION")]
-		action:   Option<String>,
+		action: Option<String>,
 		/// Clear every entry, including live checkouts; live isolation owners,
 		/// locked worktrees, and submodule checkouts are still refused.
 		#[arg(long)]
-		all:      bool,
+		all: bool,
 		/// Print the plan without moving anything (`clear`).
 		#[arg(short = 'n', long = "dry-run")]
-		dry_run:  bool,
+		dry_run: bool,
 		/// Emit machine-readable JSON.
 		#[arg(short = 'j', long)]
-		json:     bool,
+		json: bool,
 	},
 
 	/// List and control daemon-supervised background processes.
@@ -1221,37 +1246,37 @@ pub enum Command {
 			value_name = "ACTION",
 			value_parser = ["list", "info", "logs", "stop", "kill", "restart"]
 		)]
-		action:  Option<String>,
+		action: Option<String>,
 		/// Process name (required for every action except `list`).
 		#[arg(value_name = "NAME")]
-		name:    Option<String>,
+		name: Option<String>,
 		/// List every project and global service scope (list).
 		#[arg(short = 'a', long)]
-		all:     bool,
+		all: bool,
 		/// Emit machine-readable JSON.
 		#[arg(short = 'j', long)]
-		json:    bool,
+		json: bool,
 		/// Static listing instead of the interactive monitor (list).
 		#[arg(long)]
-		plain:   bool,
+		plain: bool,
 		/// Target another project directory instead of the current one.
 		#[arg(long, value_name = "DIR")]
-		dir:     Option<PathBuf>,
+		dir: Option<PathBuf>,
 		/// Target a machine-global service scope (e.g. `browser-relay`).
 		#[arg(long, value_name = "SERVICE")]
-		global:  Option<String>,
+		global: Option<String>,
 		/// Keep streaming new output (logs).
 		#[arg(short = 'f', long)]
-		follow:  bool,
+		follow: bool,
 		/// Read from the beginning instead of the tail (logs).
 		#[arg(long)]
-		head:    bool,
+		head: bool,
 		/// Number of log lines, max 1000 (logs).
 		#[arg(short = 'n', long, value_name = "N")]
-		lines:   Option<usize>,
+		lines: Option<usize>,
 		/// Regex filter applied to log lines (logs).
 		#[arg(long, value_name = "PATTERN")]
-		grep:    Option<String>,
+		grep: Option<String>,
 		/// Grace period in seconds before hard kill (stop).
 		#[arg(long, value_name = "SECONDS")]
 		timeout: Option<u64>,
@@ -1268,13 +1293,13 @@ pub enum Command {
 		/// Flags may appear before or after the query; use `--` before a
 		/// literal query that starts with `-`.
 		#[arg(value_name = "QUERY")]
-		query:   Vec<String>,
+		query: Vec<String>,
 		/// Restrict results by publication window: day, week, month, year.
 		#[arg(long, value_name = "WINDOW")]
 		recency: Option<String>,
 		/// Maximum number of sources to return.
 		#[arg(short = 'l', long, value_name = "N")]
-		limit:   Option<u32>,
+		limit: Option<u32>,
 	},
 
 	/// Export a session as HTML, JSON bundle, or Markdown.
@@ -1286,10 +1311,10 @@ pub enum Command {
 		session: Option<String>,
 		/// Output path; `-` writes JSON/Markdown to stdout.
 		#[arg(short = 'o', long = "output", value_name = "PATH")]
-		output:  Option<PathBuf>,
+		output: Option<PathBuf>,
 		/// Output format (default `html`).
 		#[arg(long, value_enum, default_value = "html")]
-		format:  ExportFormat,
+		format: ExportFormat,
 	},
 
 	/// Import a session from a bundle, JSONL log, Claude, or Codex.
@@ -1298,22 +1323,22 @@ pub enum Command {
 	Import {
 		/// Source path (bundle/JSONL file, or foreign session id).
 		#[arg(value_name = "PATH")]
-		path:          PathBuf,
+		path: PathBuf,
 		/// Source format; `auto` sniffs bundles and JSONL headers.
 		#[arg(long, value_enum, default_value = "auto")]
-		from:          ImportFormat,
+		from: ImportFormat,
 		/// Target session directory (default: the cwd session dir).
 		#[arg(long, value_name = "DIR")]
-		session_dir:   Option<PathBuf>,
+		session_dir: Option<PathBuf>,
 		/// Working directory recorded on imported sessions.
 		#[arg(long, value_name = "PATH")]
-		cwd:           Option<PathBuf>,
+		cwd: Option<PathBuf>,
 		/// Import a child session even when its parent is absent locally.
 		#[arg(long)]
 		detach_parent: bool,
 		/// Print a machine-readable JSON report.
 		#[arg(long)]
-		json:          bool,
+		json: bool,
 	},
 
 	/// Inspect one session or the whole session database.
@@ -1325,13 +1350,13 @@ pub enum Command {
 		session: Option<String>,
 		/// Report on the whole database instead of one session.
 		#[arg(long)]
-		db:      bool,
+		db: bool,
 		/// Include the active-branch context token estimate.
 		#[arg(long)]
 		context: bool,
 		/// Print a machine-readable JSON report.
 		#[arg(long)]
-		json:    bool,
+		json: bool,
 	},
 
 	/// Show session statistics (token usage, tool calls, duration) and exit.
@@ -1354,7 +1379,7 @@ pub enum Command {
 		session: Option<String>,
 		/// Output path (default: stdout).
 		#[arg(short = 'o', long = "output", value_name = "PATH")]
-		output:  Option<PathBuf>,
+		output: Option<PathBuf>,
 	},
 
 	/// Remove sensitive data (API keys, tokens) from a session log and exit.
@@ -1376,16 +1401,16 @@ pub enum Command {
 	Check {
 		/// Project directory to check (default: the current directory).
 		#[arg(value_name = "PATH")]
-		path:    Option<PathBuf>,
+		path: Option<PathBuf>,
 		/// Include test files and test-target checkers.
 		#[arg(long)]
-		tests:   bool,
+		tests: bool,
 		/// Restrict execution to this checker id (repeatable).
 		#[arg(long, value_name = "ID")]
 		checker: Vec<String>,
 		/// Print the machine-readable report instead of the text summary.
 		#[arg(long)]
-		json:    bool,
+		json: bool,
 	},
 
 	/// Stage and commit safely: never sweeps unrelated dirty or untracked files.
@@ -1397,32 +1422,32 @@ pub enum Command {
 	Commit {
 		/// Commit message. Skips conventional inference when provided.
 		#[arg(short = 'm', long = "message", value_name = "MSG")]
-		message:      Option<String>,
+		message: Option<String>,
 		/// Explicit paths to stage instead of every tracked change; repeat the
 		/// flag for multiple paths. Hyphen-leading paths are accepted.
 		#[arg(long = "files", value_name = "PATH", allow_hyphen_values = true)]
-		files:        Vec<PathBuf>,
+		files: Vec<PathBuf>,
 		/// Stage every change, untracked files included.
 		#[arg(long)]
-		all:          bool,
+		all: bool,
 		/// Print the plan and proposed message without staging or committing.
 		#[arg(long = "dry-run")]
-		dry_run:      bool,
+		dry_run: bool,
 		/// Push the current branch after committing.
 		#[arg(long)]
-		push:         bool,
+		push: bool,
 		/// Accepted for CLI parity; this build never writes a changelog.
 		#[arg(long = "no-changelog")]
 		no_changelog: bool,
 		/// Use the deterministic `update N files` summary.
 		#[arg(long)]
-		legacy:       bool,
+		legacy: bool,
 		/// Extra context for the inferred commit message.
 		#[arg(short = 'c', long = "context", value_name = "TEXT")]
-		context:      Option<String>,
+		context: Option<String>,
 		/// Model override. Accepted for CLI parity; inference stays local.
 		#[arg(long = "model", value_name = "MODEL")]
-		model:        Option<String>,
+		model: Option<String>,
 	},
 
 	/// Inspect and test Time-Traveling Stream Rules (TTSR).
@@ -1433,37 +1458,37 @@ pub enum Command {
 	Ttsr {
 		/// Action: `list` (default), `test`, or `scan`.
 		#[arg(value_name = "ACTION", value_parser = ["list", "test", "scan"])]
-		action:       Option<String>,
+		action: Option<String>,
 		/// Inline snippet (test) or directory (scan).
 		#[arg(value_name = "SNIPPET")]
-		snippet:      Option<String>,
+		snippet: Option<String>,
 		/// Snippet file path, or `-` for stdin (test).
 		#[arg(short = 'f', long, value_name = "PATH")]
-		file:         Option<String>,
+		file: Option<String>,
 		/// Rule markdown file to test in isolation (skips project rule loading).
 		#[arg(short = 'r', long, value_name = "PATH")]
-		rule:         Option<PathBuf>,
+		rule: Option<PathBuf>,
 		/// Match source: `text`, `thinking`, or `tool`.
 		#[arg(long, value_name = "SOURCE")]
-		source:       Option<String>,
+		source: Option<String>,
 		/// Tool name when source is tool (defaults to edit).
 		#[arg(long, value_name = "TOOL")]
-		tool:         Option<String>,
+		tool: Option<String>,
 		/// Candidate file path for scope/glob matching and AST inference.
 		#[arg(short = 'p', long, value_name = "PATH")]
-		path:         Option<String>,
+		path: Option<String>,
 		/// Show every evaluated rule, not just triggered ones.
 		#[arg(short = 'v', long)]
-		verbose:      bool,
+		verbose: bool,
 		/// Output JSON.
 		#[arg(long)]
-		json:         bool,
+		json: bool,
 		/// Include files excluded by `.gitignore` (scan).
 		#[arg(long = "no-gitignore")]
 		no_gitignore: bool,
 		/// Maximum file size to scan in bytes; 0 disables the limit (scan).
 		#[arg(long = "max-bytes", value_name = "N")]
-		max_bytes:    Option<u64>,
+		max_bytes: Option<u64>,
 	},
 
 	/// Inspect or change workspace trust for project hook/MCP surfaces.
@@ -1476,10 +1501,10 @@ pub enum Command {
 		action: Option<String>,
 		/// Workspace path to grant, revoke, or inspect (default: current dir).
 		#[arg(value_name = "PATH")]
-		path:   Option<PathBuf>,
+		path: Option<PathBuf>,
 		/// Print machine-readable JSON.
 		#[arg(long)]
-		json:   bool,
+		json: bool,
 	},
 
 	/// Render a headless tool-lifecycle preview to stdout (ANSI/plain).
@@ -1489,19 +1514,19 @@ pub enum Command {
 	Gallery {
 		/// Render a single tool by name.
 		#[arg(short = 't', long, value_name = "TOOL")]
-		tool:     Option<String>,
+		tool: Option<String>,
 		/// Render only the given lifecycle state(s).
 		#[arg(short = 's', long = "state", value_name = "STATE")]
-		state:    Vec<String>,
+		state: Vec<String>,
 		/// Render width in columns (clamped to 40..=200).
 		#[arg(short = 'w', long, value_name = "N")]
-		width:    Option<usize>,
+		width: Option<usize>,
 		/// Render the expanded variant of each renderer.
 		#[arg(short = 'e', long)]
 		expanded: bool,
 		/// Strip ANSI styling from the output.
 		#[arg(long)]
-		plain:    bool,
+		plain: bool,
 	},
 
 	/// View reported tool issues from automated QA.
@@ -1511,13 +1536,13 @@ pub enum Command {
 		action: Option<String>,
 		/// Number of recent issues to show.
 		#[arg(short = 'n', long, default_value_t = 20, value_name = "N")]
-		limit:  u32,
+		limit: u32,
 		/// Filter by tool name.
 		#[arg(short = 't', long, value_name = "TOOL")]
-		tool:   Option<String>,
+		tool: Option<String>,
 		/// Output as JSON.
 		#[arg(short = 'j', long)]
-		json:   bool,
+		json: bool,
 	},
 
 	/// Import external security results or inspect the project security store.
@@ -1532,47 +1557,47 @@ pub enum Command {
 			value_name = "ACTION",
 			value_parser = ["import-sarif", "import-codex", "list", "show"]
 		)]
-		action:  String,
+		action: String,
 		/// SARIF file, Codex bundle directory, or scan id (`show`).
 		#[arg(value_name = "TARGET")]
-		target:  Option<PathBuf>,
+		target: Option<PathBuf>,
 		/// Repository root (default: the current directory's git worktree).
 		#[arg(long, value_name = "DIR")]
-		repo:    Option<PathBuf>,
+		repo: Option<PathBuf>,
 		/// Fixed scan id for imports (default: a fresh `secscan_...`).
 		#[arg(long = "scan-id", value_name = "ID")]
 		scan_id: Option<String>,
 		/// Print machine-readable JSON.
 		#[arg(long)]
-		json:    bool,
+		json: bool,
 	},
 
 	/// On-disk storage maintenance (dry-run unless `--apply`).
 	Gc {
 		/// Apply changes (default is dry-run).
 		#[arg(long)]
-		apply:                 bool,
+		apply: bool,
 		/// Output JSON.
 		#[arg(long)]
-		json:                  bool,
+		json: bool,
 		/// Agent directory to maintain.
 		#[arg(long = "agent-dir", value_name = "DIR")]
-		agent_dir:             Option<PathBuf>,
+		agent_dir: Option<PathBuf>,
 		/// Sweep unreferenced blobs.
 		#[arg(long)]
-		blobs:                 bool,
+		blobs: bool,
 		/// Archive cold sessions.
 		#[arg(long)]
-		archive:               bool,
+		archive: bool,
 		/// Report history/model database WAL files.
 		#[arg(long)]
-		wal:                   bool,
+		wal: bool,
 		/// Minimum session age before archiving.
 		#[arg(long = "cold-archive-after-days", value_name = "N")]
 		cold_archive_after_days: Option<u32>,
 		/// Always keep this many newest sessions active.
 		#[arg(long = "retain-newest-global", value_name = "N")]
-		retain_newest_global:  Option<u32>,
+		retain_newest_global: Option<u32>,
 		/// Always keep this many newest sessions per cwd active.
 		#[arg(long = "retain-newest-per-cwd", value_name = "N")]
 		retain_newest_per_cwd: Option<u32>,
@@ -1595,32 +1620,32 @@ pub enum Command {
 		/// broker lease cleanup, permission fixes). Never deletes advisory lock
 		/// files or relinks artifacts by filename.
 		#[arg(long)]
-		fix:             bool,
+		fix: bool,
 		/// Output a structured JSON report instead of the section report.
 		#[arg(long)]
-		json:            bool,
+		json: bool,
 		/// Session storage root to scan instead of the default agent sessions
 		/// directory.
 		#[arg(long = "session-dir", value_name = "DIR")]
-		session_dir:     Option<PathBuf>,
+		session_dir: Option<PathBuf>,
 		/// Delete artifacts eligible for pruning; requires `--yes`.
 		#[arg(long = "prune-artifacts")]
 		prune_artifacts: bool,
 		/// Rewrite stored history that still contains redactable secrets;
 		/// requires `--backup` and `--yes`.
 		#[arg(long = "redact-legacy")]
-		redact_legacy:   bool,
+		redact_legacy: bool,
 		/// Database backup path written before `--redact-legacy` modifies
 		/// anything.
 		#[arg(long, value_name = "PATH")]
-		backup:          Option<PathBuf>,
+		backup: Option<PathBuf>,
 		/// Confirm a data-modifying operation (`--prune-artifacts` or
 		/// `--redact-legacy`).
 		#[arg(long)]
-		yes:             bool,
+		yes: bool,
 		/// Discard the cached Android runtime capability probe profile.
 		#[arg(long = "reset-probes")]
-		reset_probes:    bool,
+		reset_probes: bool,
 	},
 
 	/// Hidden child entry point for one fork-isolated syscall capability probe.
@@ -1651,13 +1676,12 @@ pub enum Command {
 		component: Option<String>,
 		/// Check whether dependencies are installed without installing.
 		#[arg(short = 'c', long)]
-		check:     bool,
+		check: bool,
 		/// Output status as JSON.
 		#[arg(long)]
-		json:      bool,
+		json: bool,
 	},
 }
-
 
 /// Parse `--max-time`: positive seconds or `<number>{s,m,h}`.
 pub fn parse_max_time(raw: &str) -> std::result::Result<Duration, String> {
@@ -1701,7 +1725,6 @@ pub fn parse_service_tier(raw: &str) -> std::result::Result<String, String> {
 		SERVICE_TIER_VALUES.join(", ")
 	))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1758,15 +1781,8 @@ mod tests {
 
 	#[test]
 	fn advisor_flag_parses_after_mode_text() {
-		let cli = parse(&[
-			"arag",
-			"--no-tools",
-			"--no-title",
-			"--mode",
-			"text",
-			"--advisor",
-			"say hi",
-		]);
+		let cli =
+			parse(&["arag", "--no-tools", "--no-title", "--mode", "text", "--advisor", "say hi"]);
 		assert_eq!(cli.mode, OutputMode::Text);
 		assert!(cli.advisor);
 		assert_eq!(cli.prompt, ["say hi"]);
@@ -1952,7 +1968,8 @@ mod tests {
 
 	#[test]
 	fn posix_separator_keeps_at_prefixed_tokens_as_prompts() {
-		let cli = parse(&["arag", "@before.rs", "first", "--", "@after.rs", "second", "--model", "opus"]);
+		let cli =
+			parse(&["arag", "@before.rs", "first", "--", "@after.rs", "second", "--model", "opus"]);
 		assert_eq!(cli.file_args, ["before.rs"]);
 		assert_eq!(cli.prompt, ["first", "@after.rs", "second", "--model", "opus"]);
 		assert!(cli.model.is_none());
@@ -2007,8 +2024,6 @@ mod tests {
 			"openai/gpt-5",
 			"--provider",
 			"openai",
-			"--api-key",
-			"sk-test",
 			"--system-prompt",
 			"prompt.md",
 			"--append-system-prompt",
@@ -2034,7 +2049,6 @@ mod tests {
 		assert_eq!(cli.cwd, Some(PathBuf::from("/work")));
 		assert_eq!(cli.model.as_deref(), Some("openai/gpt-5"));
 		assert_eq!(cli.provider.as_deref(), Some("openai"));
-		assert_eq!(cli.api_key.as_deref(), Some("sk-test"));
 		assert_eq!(cli.system_prompt.as_deref(), Some("prompt.md"));
 		assert_eq!(cli.append_system_prompt.as_deref(), Some("more"));
 		assert_eq!(cli.max_time, Some(Duration::from_mins(10)));
@@ -2044,6 +2058,25 @@ mod tests {
 		assert_eq!(cli.config, [PathBuf::from("a.yml"), PathBuf::from("b.yml")]);
 		assert!(cli.no_skills);
 		assert_eq!(cli.prompt, ["hello"]);
+	}
+
+	#[test]
+	fn prompt_alone_is_interactive_print_and_pipe_force_one_shot() {
+		let with_prompt = parse(&["arag", "hello"]);
+		assert!(with_prompt.is_interactive(false));
+		assert!(!with_prompt.is_interactive(true));
+
+		let printed = parse(&["arag", "-p", "hello"]);
+		assert!(!printed.is_interactive(false));
+
+		let json = parse(&["arag", "--mode", "json", "hello"]);
+		assert!(!json.is_interactive(false));
+
+		let rpc = parse(&["arag", "--mode", "rpc", "hello"]);
+		assert!(!rpc.is_interactive(false));
+
+		let empty = parse(&["arag"]);
+		assert!(empty.is_interactive(false));
 	}
 
 	#[test]
@@ -2136,12 +2169,16 @@ mod tests {
 			parse(&["arag", "completions"]).command,
 			Some(Command::Completions { shell: None })
 		);
-		let Some(Command::Complete { args }) = parse(&["arag", "__complete", "models", "--", "gp"]).command
+		let Some(Command::Complete { args }) =
+			parse(&["arag", "__complete", "models", "--", "gp"]).command
 		else {
 			panic!("__complete must parse as the hidden completion helper");
 		};
-		let args: Vec<&str> =
-			args.iter().map(String::as_str).filter(|arg| *arg != "--").collect();
+		let args: Vec<&str> = args
+			.iter()
+			.map(String::as_str)
+			.filter(|arg| *arg != "--")
+			.collect();
 		assert_eq!(args, ["models", "gp"]);
 	}
 
@@ -2150,34 +2187,34 @@ mod tests {
 		assert_eq!(
 			parse(&["arag", "agents"]).command,
 			Some(Command::Agents {
-				action:  None,
-				dir:     None,
-				user:    false,
+				action: None,
+				dir: None,
+				user: false,
 				project: false,
-				force:   false,
-				json:    false,
+				force: false,
+				json: false,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "agents", "unpack", "--project", "--force", "--json"]).command,
 			Some(Command::Agents {
-				action:  Some("unpack".to_string()),
-				dir:     None,
-				user:    false,
+				action: Some("unpack".to_string()),
+				dir: None,
+				user: false,
 				project: true,
-				force:   true,
-				json:    true,
+				force: true,
+				json: true,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "agents", "unpack", "--dir", "tmp/agents"]).command,
 			Some(Command::Agents {
-				action:  Some("unpack".to_string()),
-				dir:     Some(PathBuf::from("tmp/agents")),
-				user:    false,
+				action: Some("unpack".to_string()),
+				dir: Some(PathBuf::from("tmp/agents")),
+				user: false,
 				project: false,
-				force:   false,
-				json:    false,
+				force: false,
+				json: false,
 			})
 		);
 	}
@@ -2195,7 +2232,7 @@ mod tests {
 			parse(&["arag", "memory", "create", "--global", "keep answers terse"]).command,
 			Some(Command::Memory {
 				action: Some("create".to_string()),
-				args:   vec!["--global".to_string(), "keep answers terse".to_string()],
+				args: vec!["--global".to_string(), "keep answers terse".to_string()],
 			})
 		);
 		assert_eq!(
@@ -2205,30 +2242,41 @@ mod tests {
 		assert_eq!(
 			parse(&["arag", "grep"]).command,
 			Some(Command::Grep {
-				pattern:      None,
-				path:         None,
-				glob:         None,
-				limit:        20,
-				context:      2,
-				files:        false,
-				count:        false,
+				pattern: None,
+				path: None,
+				glob: None,
+				limit: 20,
+				context: 2,
+				files: false,
+				count: false,
 				no_gitignore: false,
 			})
 		);
 		assert_eq!(
 			parse(&[
-				"arag", "grep", "TODO", "src", "-g", "*.rs", "-l", "5", "-C", "3", "-f", "-c",
+				"arag",
+				"grep",
+				"TODO",
+				"src",
+				"-g",
+				"*.rs",
+				"-l",
+				"5",
+				"-C",
+				"3",
+				"-f",
+				"-c",
 				"--no-gitignore",
 			])
 			.command,
 			Some(Command::Grep {
-				pattern:      Some("TODO".to_string()),
-				path:         Some("src".to_string()),
-				glob:         Some("*.rs".to_string()),
-				limit:        5,
-				context:      3,
-				files:        true,
-				count:        true,
+				pattern: Some("TODO".to_string()),
+				path: Some("src".to_string()),
+				glob: Some("*.rs".to_string()),
+				limit: 5,
+				context: 3,
+				files: true,
+				count: true,
 				no_gitignore: true,
 			})
 		);
@@ -2239,34 +2287,30 @@ mod tests {
 		assert_eq!(
 			parse(&["arag", "search", "rust", "async"]).command,
 			Some(Command::Search {
-				query:   vec!["rust".to_string(), "async".to_string()],
+				query: vec!["rust".to_string(), "async".to_string()],
 				recency: None,
-				limit:   None,
+				limit: None,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "q", "--recency", "week", "-l", "5", "latest"]).command,
 			Some(Command::Search {
-				query:   vec!["latest".to_string()],
+				query: vec!["latest".to_string()],
 				recency: Some("week".to_string()),
-				limit:   Some(5),
+				limit: Some(5),
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "export", "session.jsonl", "--output", "out.html"]).command,
 			Some(Command::Export {
 				session: Some("session.jsonl".to_string()),
-				output:  Some(PathBuf::from("out.html")),
-				format:  ExportFormat::Html,
+				output: Some(PathBuf::from("out.html")),
+				format: ExportFormat::Html,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "export"]).command,
-			Some(Command::Export {
-				session: None,
-				output:  None,
-				format:  ExportFormat::Html,
-			})
+			Some(Command::Export { session: None, output: None, format: ExportFormat::Html })
 		);
 	}
 
@@ -2276,36 +2320,32 @@ mod tests {
 		assert_eq!(
 			parse(&["arag", "search", "--limit", "3", "rust", "async"]).command,
 			Some(Command::Search {
-				query:   vec!["rust".to_string(), "async".to_string()],
+				query: vec!["rust".to_string(), "async".to_string()],
 				recency: None,
-				limit:   Some(3),
+				limit: Some(3),
 			})
 		);
 		// Flags after the query: `--limit` must not be swallowed into `query`.
 		assert_eq!(
 			parse(&["arag", "search", "rust", "async", "--limit", "3"]).command,
 			Some(Command::Search {
-				query:   vec!["rust".to_string(), "async".to_string()],
+				query: vec!["rust".to_string(), "async".to_string()],
 				recency: None,
-				limit:   Some(3),
+				limit: Some(3),
 			})
 		);
 		// Short flag after the query.
 		assert_eq!(
 			parse(&["arag", "q", "rust", "-l", "2"]).command,
-			Some(Command::Search {
-				query:   vec!["rust".to_string()],
-				recency: None,
-				limit:   Some(2),
-			})
+			Some(Command::Search { query: vec!["rust".to_string()], recency: None, limit: Some(2) })
 		);
 		// `--` keeps hyphen-leading words literal, including after flags.
 		assert_eq!(
 			parse(&["arag", "search", "--limit", "4", "--", "-rust", "--not-a-flag"]).command,
 			Some(Command::Search {
-				query:   vec!["-rust".to_string(), "--not-a-flag".to_string()],
+				query: vec!["-rust".to_string(), "--not-a-flag".to_string()],
 				recency: None,
-				limit:   Some(4),
+				limit: Some(4),
 			})
 		);
 	}
@@ -2314,62 +2354,66 @@ mod tests {
 	fn import_and_inspect_subcommands_parse() {
 		assert_eq!(
 			parse(&[
-				"arag", "import", "x.json", "--from", "bundle", "--session-dir", "s",
-				"--cwd", "/w", "--detach-parent", "--json",
+				"arag",
+				"import",
+				"x.json",
+				"--from",
+				"bundle",
+				"--session-dir",
+				"s",
+				"--cwd",
+				"/w",
+				"--detach-parent",
+				"--json",
 			])
 			.command,
 			Some(Command::Import {
-				path:          PathBuf::from("x.json"),
-				from:          ImportFormat::Bundle,
-				session_dir:   Some(PathBuf::from("s")),
-				cwd:           Some(PathBuf::from("/w")),
+				path: PathBuf::from("x.json"),
+				from: ImportFormat::Bundle,
+				session_dir: Some(PathBuf::from("s")),
+				cwd: Some(PathBuf::from("/w")),
 				detach_parent: true,
-				json:          true,
+				json: true,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "import", "log.jsonl"]).command,
 			Some(Command::Import {
-				path:          PathBuf::from("log.jsonl"),
-				from:          ImportFormat::Auto,
-				session_dir:   None,
-				cwd:           None,
+				path: PathBuf::from("log.jsonl"),
+				from: ImportFormat::Auto,
+				session_dir: None,
+				cwd: None,
 				detach_parent: false,
-				json:          false,
+				json: false,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "export", "s", "--format", "json", "-o", "-"]).command,
 			Some(Command::Export {
 				session: Some("s".to_string()),
-				output:  Some(PathBuf::from("-")),
-				format:  ExportFormat::Json,
+				output: Some(PathBuf::from("-")),
+				format: ExportFormat::Json,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "export", "s", "--format", "md"]).command,
 			Some(Command::Export {
 				session: Some("s".to_string()),
-				output:  None,
-				format:  ExportFormat::Md,
+				output: None,
+				format: ExportFormat::Md,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "inspect", "--db", "--json"]).command,
-			Some(Command::Inspect {
-				session: None,
-				db:      true,
-				context: false,
-				json:    true,
-			})
+			Some(Command::Inspect { session: None, db: true, context: false, json: true })
 		);
 		assert_eq!(
 			parse(&["arag", "inspect", "abc", "--context"]).command,
 			Some(Command::Inspect {
 				session: Some("abc".to_string()),
-				db:      false,
+				db: false,
 				context: true,
-				json:    false,
+				json: false,
 			})
 		);
 	}
@@ -2385,49 +2429,43 @@ mod tests {
 			parse(&["arag", "render", "session.jsonl", "--output", "out.txt"]).command,
 			Some(Command::Render {
 				session: Some("session.jsonl".to_string()),
-				output:  Some(PathBuf::from("out.txt")),
+				output: Some(PathBuf::from("out.txt")),
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "cleanse", "session.jsonl", "--confirm"]).command,
-			Some(Command::Cleanse {
-				session: Some("session.jsonl".to_string()),
-				confirm: true,
-			})
+			Some(Command::Cleanse { session: Some("session.jsonl".to_string()), confirm: true })
 		);
 		assert_eq!(
 			parse(&["arag", "cleanse", "session.jsonl"]).command,
-			Some(Command::Cleanse {
-				session: Some("session.jsonl".to_string()),
-				confirm: false,
-			})
+			Some(Command::Cleanse { session: Some("session.jsonl".to_string()), confirm: false })
 		);
 		assert_eq!(
 			parse(&["arag", "commit", "--message", "ship it"]).command,
 			Some(Command::Commit {
-				message:      Some("ship it".to_string()),
-				files:        Vec::new(),
-				all:          false,
-				dry_run:      false,
-				push:         false,
+				message: Some("ship it".to_string()),
+				files: Vec::new(),
+				all: false,
+				dry_run: false,
+				push: false,
 				no_changelog: false,
-				legacy:       false,
-				context:      None,
-				model:        None,
+				legacy: false,
+				context: None,
+				model: None,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "commit"]).command,
 			Some(Command::Commit {
-				message:      None,
-				files:        Vec::new(),
-				all:          false,
-				dry_run:      false,
-				push:         false,
+				message: None,
+				files: Vec::new(),
+				all: false,
+				dry_run: false,
+				push: false,
 				no_changelog: false,
-				legacy:       false,
-				context:      None,
-				model:        None,
+				legacy: false,
+				context: None,
+				model: None,
 			})
 		);
 		assert_eq!(
@@ -2449,59 +2487,59 @@ mod tests {
 			])
 			.command,
 			Some(Command::Commit {
-				message:      None,
-				files:        vec![PathBuf::from("a.rs"), PathBuf::from("b.rs")],
-				all:          false,
-				dry_run:      true,
-				push:         true,
+				message: None,
+				files: vec![PathBuf::from("a.rs"), PathBuf::from("b.rs")],
+				all: false,
+				dry_run: true,
+				push: true,
 				no_changelog: true,
-				legacy:       true,
-				context:      Some("guard empty input".to_string()),
-				model:        Some("fast".to_string()),
+				legacy: true,
+				context: Some("guard empty input".to_string()),
+				model: Some("fast".to_string()),
 			})
 		);
 		// `allow_hyphen_values` keeps hyphen-leading paths out of flag parsing.
 		assert_eq!(
 			parse(&["arag", "commit", "--files", "-name"]).command,
 			Some(Command::Commit {
-				message:      None,
-				files:        vec![PathBuf::from("-name")],
-				all:          false,
-				dry_run:      false,
-				push:         false,
+				message: None,
+				files: vec![PathBuf::from("-name")],
+				all: false,
+				dry_run: false,
+				push: false,
 				no_changelog: false,
-				legacy:       false,
-				context:      None,
-				model:        None,
+				legacy: false,
+				context: None,
+				model: None,
 			})
 		);
 		// A following flag stays a flag: `--files` takes one value per flag.
 		assert_eq!(
 			parse(&["arag", "commit", "--files", "a.rs", "--dry-run"]).command,
 			Some(Command::Commit {
-				message:      None,
-				files:        vec![PathBuf::from("a.rs")],
-				all:          false,
-				dry_run:      true,
-				push:         false,
+				message: None,
+				files: vec![PathBuf::from("a.rs")],
+				all: false,
+				dry_run: true,
+				push: false,
 				no_changelog: false,
-				legacy:       false,
-				context:      None,
-				model:        None,
+				legacy: false,
+				context: None,
+				model: None,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "commit", "--files", "-name", "--dry-run"]).command,
 			Some(Command::Commit {
-				message:      None,
-				files:        vec![PathBuf::from("-name")],
-				all:          false,
-				dry_run:      true,
-				push:         false,
+				message: None,
+				files: vec![PathBuf::from("-name")],
+				all: false,
+				dry_run: true,
+				push: false,
 				no_changelog: false,
-				legacy:       false,
-				context:      None,
-				model:        None,
+				legacy: false,
+				context: None,
+				model: None,
 			})
 		);
 	}
@@ -2510,12 +2548,7 @@ mod tests {
 	fn check_subcommand_parses() {
 		assert_eq!(
 			parse(&["arag", "check"]).command,
-			Some(Command::Check {
-				path:    None,
-				tests:   false,
-				checker: Vec::new(),
-				json:    false,
-			})
+			Some(Command::Check { path: None, tests: false, checker: Vec::new(), json: false })
 		);
 		assert_eq!(
 			parse(&[
@@ -2531,10 +2564,10 @@ mod tests {
 			])
 			.command,
 			Some(Command::Check {
-				path:    Some(PathBuf::from("crates/aragent")),
-				tests:   true,
+				path: Some(PathBuf::from("crates/aragent")),
+				tests: true,
 				checker: vec!["rust".to_string(), "clippy".to_string()],
-				json:    true,
+				json: true,
 			})
 		);
 	}
@@ -2552,14 +2585,8 @@ mod tests {
 
 	#[test]
 	fn plan_external_thinking_and_service_tier_flags_parse() {
-		let cli = parse(&[
-			"arag",
-			"--plan",
-			"openai/o3",
-			"--external-thinking",
-			"--service-tier",
-			"flex",
-		]);
+		let cli =
+			parse(&["arag", "--plan", "openai/o3", "--external-thinking", "--service-tier", "flex"]);
 		assert_eq!(cli.plan.as_deref(), Some("openai/o3"));
 		assert!(cli.external_thinking);
 		assert_eq!(cli.service_tier.as_deref(), Some("flex"));
@@ -2568,7 +2595,9 @@ mod tests {
 		assert_eq!(parse(&["arag"]).service_tier, None);
 		for tier in ["none", "auto", "default", "flex", "scale", "priority"] {
 			assert_eq!(
-				parse(&["arag", "--service-tier", tier]).service_tier.as_deref(),
+				parse(&["arag", "--service-tier", tier])
+					.service_tier
+					.as_deref(),
 				Some(tier)
 			);
 		}
@@ -2577,7 +2606,6 @@ mod tests {
 		assert!(parse_service_tier("bogus").is_err());
 		assert_eq!(parse_service_tier("priority").as_deref(), Ok("priority"));
 	}
-
 
 	fn refusal(args: &[&str]) -> Option<String> {
 		let mut argv = vec![std::ffi::OsString::from("arag")];
@@ -2710,10 +2738,7 @@ mod tests {
 		// Only the leading slot is the command: a later `launch` is a prompt word,
 		// and a real subcommand before it still dispatches.
 		assert_eq!(parse(&["hello", "launch"]).prompt, ["hello", "launch"]);
-		assert!(matches!(
-			parse(&["models", "launch"]).command,
-			Some(Command::Models { .. })
-		));
+		assert!(matches!(parse(&["models", "launch"]).command, Some(Command::Models { .. })));
 	}
 
 	#[test]
@@ -2756,53 +2781,53 @@ mod tests {
 		assert_eq!(
 			parse(&["arag", "ttsr"]).command,
 			Some(Command::Ttsr {
-				action:       None,
-				snippet:      None,
-				file:         None,
-				rule:         None,
-				source:       None,
-				tool:         None,
-				path:         None,
-				verbose:      false,
-				json:         false,
+				action: None,
+				snippet: None,
+				file: None,
+				rule: None,
+				source: None,
+				tool: None,
+				path: None,
+				verbose: false,
+				json: false,
 				no_gitignore: false,
-				max_bytes:    None,
+				max_bytes: None,
 			})
 		);
 		assert_eq!(
 			parse(&[
-				"arag", "ttsr", "test", "regex", "--file", "-", "--rule", "r.md", "--source", "tool", "--tool",
-				"edit", "--path", "a.ts", "-v", "--json",
+				"arag", "ttsr", "test", "regex", "--file", "-", "--rule", "r.md", "--source", "tool",
+				"--tool", "edit", "--path", "a.ts", "-v", "--json",
 			])
 			.command,
 			Some(Command::Ttsr {
-				action:       Some("test".to_string()),
-				snippet:      Some("regex".to_string()),
-				file:         Some("-".to_string()),
-				rule:         Some(PathBuf::from("r.md")),
-				source:       Some("tool".to_string()),
-				tool:         Some("edit".to_string()),
-				path:         Some("a.ts".to_string()),
-				verbose:      true,
-				json:         true,
+				action: Some("test".to_string()),
+				snippet: Some("regex".to_string()),
+				file: Some("-".to_string()),
+				rule: Some(PathBuf::from("r.md")),
+				source: Some("tool".to_string()),
+				tool: Some("edit".to_string()),
+				path: Some("a.ts".to_string()),
+				verbose: true,
+				json: true,
 				no_gitignore: false,
-				max_bytes:    None,
+				max_bytes: None,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "ttsr", "scan", "src", "--no-gitignore", "--max-bytes", "1024"]).command,
 			Some(Command::Ttsr {
-				action:       Some("scan".to_string()),
-				snippet:      Some("src".to_string()),
-				file:         None,
-				rule:         None,
-				source:       None,
-				tool:         None,
-				path:         None,
-				verbose:      false,
-				json:         false,
+				action: Some("scan".to_string()),
+				snippet: Some("src".to_string()),
+				file: None,
+				rule: None,
+				source: None,
+				tool: None,
+				path: None,
+				verbose: false,
+				json: false,
 				no_gitignore: true,
-				max_bytes:    Some(1024),
+				max_bytes: Some(1024),
 			})
 		);
 		assert!(Cli::try_parse_from(["arag", "ttsr", "bogus"]).is_err());
@@ -2822,16 +2847,16 @@ mod tests {
 			parse(&["arag", "trust", "grant", "/tmp/repo"]).command,
 			Some(Command::Trust {
 				action: Some("grant".to_string()),
-				path:   Some(PathBuf::from("/tmp/repo")),
-				json:   false,
+				path: Some(PathBuf::from("/tmp/repo")),
+				json: false,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "trust", "revoke", "/tmp/repo"]).command,
 			Some(Command::Trust {
 				action: Some("revoke".to_string()),
-				path:   Some(PathBuf::from("/tmp/repo")),
-				json:   false,
+				path: Some(PathBuf::from("/tmp/repo")),
+				json: false,
 			})
 		);
 		assert_eq!(
@@ -2855,22 +2880,25 @@ mod tests {
 		assert_eq!(
 			parse(&["arag", "gallery"]).command,
 			Some(Command::Gallery {
-				tool:     None,
-				state:    Vec::new(),
-				width:    None,
+				tool: None,
+				state: Vec::new(),
+				width: None,
 				expanded: false,
-				plain:    false,
+				plain: false,
 			})
 		);
 		assert_eq!(
-			parse(&["arag", "gallery", "-t", "read", "-s", "done", "--state", "failed", "-w", "80", "-e", "--plain"])
-				.command,
+			parse(&[
+				"arag", "gallery", "-t", "read", "-s", "done", "--state", "failed", "-w", "80", "-e",
+				"--plain"
+			])
+			.command,
 			Some(Command::Gallery {
-				tool:     Some("read".to_string()),
-				state:    vec!["done".to_string(), "failed".to_string()],
-				width:    Some(80),
+				tool: Some("read".to_string()),
+				state: vec!["done".to_string(), "failed".to_string()],
+				width: Some(80),
 				expanded: true,
-				plain:    true,
+				plain: true,
 			})
 		);
 	}
@@ -2879,20 +2907,15 @@ mod tests {
 	fn grievances_subcommand_parses_list_flags() {
 		assert_eq!(
 			parse(&["arag", "grievances"]).command,
-			Some(Command::Grievances {
-				action: None,
-				limit:  20,
-				tool:   None,
-				json:   false,
-			})
+			Some(Command::Grievances { action: None, limit: 20, tool: None, json: false })
 		);
 		assert_eq!(
 			parse(&["arag", "grievances", "list", "-n", "5", "-t", "bash", "-j"]).command,
 			Some(Command::Grievances {
 				action: Some("list".to_string()),
-				limit:  5,
-				tool:   Some("bash".to_string()),
-				json:   true,
+				limit: 5,
+				tool: Some("bash".to_string()),
+				json: true,
 			})
 		);
 		// Destructive sub-actions are not exposed in this slice; clap rejects them.
@@ -2904,11 +2927,11 @@ mod tests {
 		assert_eq!(
 			parse(&["arag", "security", "import-sarif", "results.sarif"]).command,
 			Some(Command::Security {
-				action:  "import-sarif".to_string(),
-				target:  Some(PathBuf::from("results.sarif")),
-				repo:    None,
+				action: "import-sarif".to_string(),
+				target: Some(PathBuf::from("results.sarif")),
+				repo: None,
 				scan_id: None,
-				json:    false,
+				json: false,
 			})
 		);
 		assert_eq!(
@@ -2925,31 +2948,31 @@ mod tests {
 			])
 			.command,
 			Some(Command::Security {
-				action:  "import-codex".to_string(),
-				target:  Some(PathBuf::from("bundle")),
-				repo:    Some(PathBuf::from("/tmp/repo")),
+				action: "import-codex".to_string(),
+				target: Some(PathBuf::from("bundle")),
+				repo: Some(PathBuf::from("/tmp/repo")),
 				scan_id: Some("secscan_abc".to_string()),
-				json:    true,
+				json: true,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "security", "list", "--json"]).command,
 			Some(Command::Security {
-				action:  "list".to_string(),
-				target:  None,
-				repo:    None,
+				action: "list".to_string(),
+				target: None,
+				repo: None,
 				scan_id: None,
-				json:    true,
+				json: true,
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "security", "show", "secscan_abc"]).command,
 			Some(Command::Security {
-				action:  "show".to_string(),
-				target:  Some(PathBuf::from("secscan_abc")),
-				repo:    None,
+				action: "show".to_string(),
+				target: Some(PathBuf::from("secscan_abc")),
+				repo: None,
 				scan_id: None,
-				json:    false,
+				json: false,
 			})
 		);
 		// The action is a closed set; the operand is positional only and the
@@ -2967,15 +2990,15 @@ mod tests {
 		assert_eq!(
 			parse(&["arag", "gc"]).command,
 			Some(Command::Gc {
-				apply:                   false,
-				json:                    false,
-				agent_dir:               None,
-				blobs:                   false,
-				archive:                 false,
-				wal:                     false,
+				apply: false,
+				json: false,
+				agent_dir: None,
+				blobs: false,
+				archive: false,
+				wal: false,
 				cold_archive_after_days: None,
-				retain_newest_global:    None,
-				retain_newest_per_cwd:   None,
+				retain_newest_global: None,
+				retain_newest_per_cwd: None,
 			})
 		);
 		assert_eq!(
@@ -2995,29 +3018,29 @@ mod tests {
 			])
 			.command,
 			Some(Command::Gc {
-				apply:                   false,
-				json:                    true,
-				agent_dir:               Some(PathBuf::from("/tmp/agent")),
-				blobs:                   true,
-				archive:                 false,
-				wal:                     false,
+				apply: false,
+				json: true,
+				agent_dir: Some(PathBuf::from("/tmp/agent")),
+				blobs: true,
+				archive: false,
+				wal: false,
 				cold_archive_after_days: Some(7),
-				retain_newest_global:    Some(3),
-				retain_newest_per_cwd:   Some(1),
+				retain_newest_global: Some(3),
+				retain_newest_per_cwd: Some(1),
 			})
 		);
 		assert_eq!(
 			parse(&["arag", "gc", "--apply", "--wal"]).command,
 			Some(Command::Gc {
-				apply:                   true,
-				json:                    false,
-				agent_dir:               None,
-				blobs:                   false,
-				archive:                 false,
-				wal:                     true,
+				apply: true,
+				json: false,
+				agent_dir: None,
+				blobs: false,
+				archive: false,
+				wal: true,
 				cold_archive_after_days: None,
-				retain_newest_global:    None,
-				retain_newest_per_cwd:   None,
+				retain_newest_global: None,
+				retain_newest_per_cwd: None,
 			})
 		);
 	}
@@ -3026,27 +3049,15 @@ mod tests {
 	fn setup_subcommand_parses_component_probes() {
 		assert_eq!(
 			parse(&["arag", "setup"]).command,
-			Some(Command::Setup {
-				component: None,
-				check:     false,
-				json:      false,
-			})
+			Some(Command::Setup { component: None, check: false, json: false })
 		);
 		assert_eq!(
 			parse(&["arag", "setup", "python", "--check"]).command,
-			Some(Command::Setup {
-				component: Some("python".to_string()),
-				check:     true,
-				json:      false,
-			})
+			Some(Command::Setup { component: Some("python".to_string()), check: true, json: false })
 		);
 		assert_eq!(
 			parse(&["arag", "setup", "speech", "--json"]).command,
-			Some(Command::Setup {
-				component: Some("speech".to_string()),
-				check:     false,
-				json:      true,
-			})
+			Some(Command::Setup { component: Some("speech".to_string()), check: false, json: true })
 		);
 	}
 }

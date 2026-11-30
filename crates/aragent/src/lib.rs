@@ -31,11 +31,13 @@ pub mod config;
 pub mod config_cmd;
 pub mod crash_handler;
 pub mod daemon_broker;
+pub mod date_cwd_reminder;
 pub mod deadline;
 pub mod diagnostics;
 pub mod dirs;
 pub mod doctor;
 pub mod durable_session;
+pub mod env_loader;
 pub mod eval_host;
 pub mod file_mentions;
 pub mod foreign_session;
@@ -98,11 +100,7 @@ impl Error {
 		message: impl Into<String>,
 		source: impl std::error::Error + Send + Sync + 'static,
 	) -> Self {
-		Self {
-			message: message.into(),
-			source: Some(Box::new(source)),
-			quiet_source: false,
-		}
+		Self { message: message.into(), source: Some(Box::new(source)), quiet_source: false }
 	}
 
 	/// Like [`Self::with_source`], but `Display` shows only the message. The
@@ -112,11 +110,7 @@ impl Error {
 		message: impl Into<String>,
 		source: impl std::error::Error + Send + Sync + 'static,
 	) -> Self {
-		Self {
-			message: message.into(),
-			source: Some(Box::new(source)),
-			quiet_source: true,
-		}
+		Self { message: message.into(), source: Some(Box::new(source)), quiet_source: true }
 	}
 
 	/// Typed access to the wrapped source, when one was preserved.
