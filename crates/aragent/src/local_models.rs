@@ -50,7 +50,7 @@ pub async fn fetch_models_for_endpoint(
 		.map_err(|error| {
 			Error::new(format!(
 				"models HTTP client: {}",
-				crate::auth::error::redact_free_text(&error.to_string())
+				crate::auth::error::redact_free_text(&error.without_url().to_string())
 			))
 		})?;
 	let mut request = client.get(&url).header("Accept", "application/json");
@@ -63,14 +63,14 @@ pub async fn fetch_models_for_endpoint(
 	let response = request.send().await.map_err(|error| {
 		Error::new(format!(
 			"GET {safe_url}: {}",
-			crate::auth::error::redact_free_text(&error.to_string())
+			crate::auth::error::redact_free_text(&error.without_url().to_string())
 		))
 	})?;
 	let status = response.status();
 	let body = response.text().await.map_err(|error| {
 		Error::new(format!(
 			"GET {safe_url} body: {}",
-			crate::auth::error::redact_free_text(&error.to_string())
+			crate::auth::error::redact_free_text(&error.without_url().to_string())
 		))
 	})?;
 	if !status.is_success() {

@@ -936,4 +936,3 @@ mod base64_lite {
 		Ok(out)
 	}
 }
-
