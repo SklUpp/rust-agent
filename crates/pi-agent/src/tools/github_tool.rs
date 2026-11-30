@@ -12,6 +12,7 @@ use base64_lite::decode_base64;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
+use super::internal_urls::{InternalUrl, ProtocolHandler, ResolveContext};
 use super::internal_urls_github::{IssueUrlHandler, PrUrlHandler, parse_repo_ref, run_gh_json};
 use crate::state::{AgentContext, ToolResult};
 use crate::tool::{

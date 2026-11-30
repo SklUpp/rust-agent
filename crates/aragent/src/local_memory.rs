@@ -543,6 +543,64 @@ impl LocalMemoryToolBackend {
 	}
 }
 
+#[async_trait::async_trait]
+impl pi_agent::MemoryToolBackend for LocalMemoryToolBackend {
+	async fn retain(
+		&self,
+		items: &[pi_agent::MemoryItem<'_>],
+		ctx: &AgentContext,
+	) -> Result<usize, ToolError> {
+		let local: Vec<LocalMemoryItem<'_>> = items
+			.iter()
+			.map(|item| LocalMemoryItem { content: item.content, context: item.context })
+			.collect();
+		self.retain(&local, ctx).await
+	}
+
+	async fn recall(
+		&self,
+		query: &str,
+		ctx: &AgentContext,
+	) -> Result<Vec<pi_agent::MemoryHit>, ToolError> {
+		let hits = self.recall(query, ctx).await?;
+		Ok(hits
+			.into_iter()
+			.map(|hit| pi_agent::MemoryHit {
+				id: hit.id,
+				body: hit.body,
+				context: hit.context,
+				scope: hit.scope,
+			})
+			.collect())
+	}
+
+	async fn reflect(
+		&self,
+		query: &str,
+		context: Option<&str>,
+		ctx: &AgentContext,
+	) -> Result<String, ToolError> {
+		self.reflect(query, context, ctx).await
+	}
+
+	async fn memory_edit(
+		&self,
+		op: pi_agent::MemoryEditOp,
+		id: &str,
+		content: Option<&str>,
+		importance: Option<f64>,
+		replacement_id: Option<&str>,
+		ctx: &AgentContext,
+	) -> Result<String, ToolError> {
+		let op = match op {
+			pi_agent::MemoryEditOp::Update => LocalMemoryEditOp::Update,
+			pi_agent::MemoryEditOp::Forget => LocalMemoryEditOp::Forget,
+			pi_agent::MemoryEditOp::Invalidate => LocalMemoryEditOp::Invalidate,
+		};
+		self.memory_edit(op, id, content, importance, replacement_id, ctx).await
+	}
+}
+
 fn record_to_hit(record: MemoryRecord) -> LocalMemoryHit {
 	LocalMemoryHit {
 		id: record.id.clone(),
@@ -960,6 +1018,18 @@ mod tests {
 		let dir = temp_dir();
 		save_learned_lesson(&dir, Path::new("/work/project"), &SaveInput { content, context: None }, None)
 			.expect("save")
+	}
+
+	#[tokio::test]
+	async fn local_backend_satisfies_memory_tool_backend() {
+		let dir = temp_dir();
+		let backend = LocalMemoryToolBackend::new(dir.clone());
+		let ctx = AgentContext::new(dir.clone());
+		let backend: &dyn pi_agent::MemoryToolBackend = &backend;
+		let items = [pi_agent::MemoryItem { content: "alpha fact", context: None }];
+		assert_eq!(backend.retain(&items, &ctx).await.expect("retain"), 1);
+		let hits = backend.recall("alpha", &ctx).await.expect("recall");
+		assert!(hits.iter().any(|hit| hit.body.contains("alpha fact")), "{hits:?}");
 	}
 
 	#[test]

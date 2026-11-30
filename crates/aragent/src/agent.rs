@@ -191,6 +191,8 @@ pub struct RunRequest {
 	pub max_time: Option<Duration>,
 	/// Assistant-turn budget handed to the agent loop.
 	pub max_turns: usize,
+	/// How the loop releases queued steering/follow-up messages per turn.
+	pub steering_mode: pi_agent::SteeringMode,
 	/// Wall-clock start of this turn. The CLI stream deadline and the runtime
 	/// interrupt timer both measure `max_time` from this instant, so their
 	/// verdicts can never disagree.
@@ -415,6 +417,7 @@ impl std::fmt::Debug for RunRequest {
 			.field("config", &self.config)
 			.field("max_time", &self.max_time)
 			.field("max_turns", &self.max_turns)
+			.field("steering_mode", &self.steering_mode)
 			.field("tools_enabled", &self.tools_enabled)
 			.field("session_persisted", &self.session_persisted)
 			.field("continuation", &self.continuation)

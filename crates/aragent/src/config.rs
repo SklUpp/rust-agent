@@ -2062,8 +2062,8 @@ impl Config {
 		cwd: &Path,
 		workspace_trusted: bool,
 	) -> Result<()> {
-		// Native project surface is `.aragent`; dirs helper still pins `.omp`.
-		let project_dir = cwd.join(".aragent");
+		// Native project surface is `.aragent`; dirs helper owns the name.
+		let project_dir = dirs::project_aragent_dir(cwd);
 		let settings_path = project_dir.join("settings.json");
 		if settings_path.is_file() {
 			match Self::load_settings_json(&settings_path) {
@@ -4665,8 +4665,9 @@ pub fn discover_mcp_servers_with_paths(
 	// (path, host_class, source_client)
 	let mut candidate_paths: Vec<(PathBuf, bool, &'static str)> = Vec::with_capacity(24);
 	if enable_project_config {
-		candidate_paths.push((cwd.join(".aragent").join("mcp.json"), false, "aragent"));
-		candidate_paths.push((cwd.join(".aragent").join(".mcp.json"), false, "aragent"));
+		let project_aragent = dirs::project_aragent_dir(cwd);
+		candidate_paths.push((project_aragent.join("mcp.json"), false, "aragent"));
+		candidate_paths.push((project_aragent.join(".mcp.json"), false, "aragent"));
 		candidate_paths.push((cwd.join(".omp").join("mcp.json"), false, "omp"));
 		candidate_paths.push((cwd.join(".omp").join(".mcp.json"), false, "omp"));
 	}
@@ -4923,7 +4924,7 @@ mod tests {
 			.map_or(0, |elapsed| elapsed.as_nanos());
 		let root = std::env::temp_dir()
 			.join(format!("aragent-project-diagnostics-{}-{nanos}", std::process::id()));
-		let settings_dir = root.join(".aragent");
+		let settings_dir = dirs::project_aragent_dir(&root);
 		fs::create_dir_all(&settings_dir).expect("settings dir");
 		let settings = settings_dir.join("settings.json");
 		fs::write(&settings, r#"{"diagnostics":{"enabled":true}}"#).expect("settings");

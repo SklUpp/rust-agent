@@ -9,6 +9,7 @@ pub mod conflict;
 pub mod edit_variants;
 pub mod hashline;
 pub(crate) mod history_files;
+pub mod github_tool;
 pub mod history_format;
 pub mod hub;
 pub mod inspect_image;
@@ -18,6 +19,7 @@ pub mod internal_urls_agent;
 pub mod internal_urls_artifact;
 pub mod internal_urls_github;
 pub mod internal_urls_mcp_prompt;
+pub mod memory_tools;
 pub mod naming;
 pub mod pending;
 pub mod process;
@@ -46,7 +48,12 @@ pub use checkpoint::{
 	CheckpointController, CheckpointState, CheckpointTool, CompletedRewindState, RewindTool,
 };
 pub use conflict::{ConflictHistory, ConflictScope, ParsedConflictUri, parse_conflict_uri};
+pub use github_tool::GithubTool;
 pub use hub::HubTool;
+pub use memory_tools::{
+	MemoryEditOp, MemoryEditTool, MemoryHit, MemoryItem, MemoryToolBackend, RecallTool,
+	ReflectTool, RetainTool,
+};
 pub use internal_urls::{
 	InternalResource, InternalUrl, InternalUrlRouter, ProtocolHandler, ResolveContext, UrlScope,
 	WriteContext,

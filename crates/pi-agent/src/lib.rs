@@ -42,9 +42,10 @@ pub use durable::{
 	DeliveredWorkerResult, DurableBoundary, DurableError, WorkerCompletionSink, WorkerIdentity,
 };
 pub use loop_module::{
-	AgentError, AgentEvent, AgentLoop, AssistantGuard, InMemoryRewind, SteeringEvent, TurnAck,
-	TurnAckDecision, TurnAckRequest, TurnRewrite, TurnToolSelection, INTERRUPTED_TOOL_RESULT,
-	repair_tool_batch_boundary, tool_batch_end, image_parts_from_details, tool_image_parts_of,
+	AgentError, AgentEvent, AgentLoop, AssistantGuard, InMemoryRewind, SteeringEvent,
+	SteeringMode, TurnAck, TurnAckDecision, TurnAckRequest, TurnRewrite, TurnToolSelection,
+	INTERRUPTED_TOOL_RESULT, UNLIMITED_TURNS, repair_tool_batch_boundary, tool_batch_end,
+	image_parts_from_details, tool_image_parts_of,
 };
 pub use tokio_util::sync::CancellationToken;
 pub use provider::{
@@ -55,6 +56,7 @@ pub use provider::{
 	sse_stream, to_openai_messages,
 };
 pub use provider::{empty_retry, oneshot_retry};
+pub use provider::inject_stable_prefix_reminder;
 pub use provider::timeout::{RequestTimeoutConfig, TimeoutProvider, is_timeout_error};
 pub use state::{
 	AcpClientBridge, AcpClientError, AgentConfig, AgentContext, AgentShell, AgentState,
@@ -75,8 +77,10 @@ pub use mailbox::{
 	format_incoming,
 };
 pub use tools::{
-	AskTool, AstGrepTool, BashTool, CheckpointTool, EditTool, GlobTool, GrepTool, HubTool,
-	PendingAction, PendingStore, REJECT_DEVICE_PATH, RESOLVE_DEVICE_PATH, ReadTool, RewindTool,
-	TaskTool, ThinkTool, TodoTool, WriteTool, YieldTool, registry::ToolRegistry,
-	scheduler::ToolScheduler,
+	AskTool, AstGrepTool, BashArtifactSink, BashTool, CheckpointTool, EditTool, GithubTool,
+	GlobTool, GrepTool, HubTool, InspectImageTool, MemoryEditOp, MemoryEditTool, MemoryHit,
+	MemoryItem, MemoryToolBackend, PendingAction, PendingStore, REJECT_DEVICE_PATH,
+	RESOLVE_DEVICE_PATH, ReadTool, RecallTool, ReflectTool, RetainTool, RewindTool, TaskTool,
+	ThinkTool, TodoTool, VisionImage, VisionModelCaller, VisionResponse, WriteTool, YieldTool,
+	registry::ToolRegistry, scheduler::ToolScheduler,
 };

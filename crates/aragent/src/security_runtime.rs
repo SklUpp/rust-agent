@@ -285,6 +285,7 @@ impl SecurityRunSession {
 			max_time: None,
 			turn_started: std::time::Instant::now(),
 			max_turns: 120,
+			steering_mode: pi_agent::SteeringMode::All,
 			tools_enabled: true,
 			cancellation_token: Some(self.request.cancel.clone()),
 			extra_tools: vec![self.request.publication_tool.clone().into()],
