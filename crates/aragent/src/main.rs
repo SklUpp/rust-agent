@@ -2978,6 +2978,11 @@ impl Session<'_> {
 		self.service_tier_recorded = true;
 		self.goal.set_restored_state(None);
 		self.goal.clear_accounting();
+		// Discard queued writes/events from the old session before replaying the
+		// new session's goal mode.
+		let _ = self.goal.take_events();
+		let _ = self.goal.take_pending();
+		let _ = self.goal.take_exiting();
 		self.reconcile_goal_mode();
 		self.plan_yolo = None;
 		self.plan_yolo_tools = None;
