@@ -2722,19 +2722,28 @@ impl SessionStore {
 	/// `default`. `None` when the branch has no model change at all.
 	#[must_use]
 	pub fn last_model_change_role(&self) -> Option<String> {
-		self
-			.branch_entries()
-			.iter()
-			.rev()
-			.find(|entry| entry.kind == "model_change")
-			.map(|entry| {
-				entry
-					.extra
-					.get("role")
-					.and_then(serde_json::Value::as_str)
-					.unwrap_or("default")
-					.to_string()
-			})
+		Self::last_model_change_role_in(self.branch_entries())
+	}
+
+	/// Shared role scan for [`Self::last_model_change_role`] and durable-fork
+	/// model resolution: the last `model_change` role in root-to-leaf order.
+	fn last_model_change_role_in<'a>(
+		entries: impl IntoIterator<Item = &'a SessionEntry>,
+	) -> Option<String> {
+		let mut role = None;
+		for entry in entries {
+			if entry.kind == "model_change" {
+				role = Some(
+					entry
+						.extra
+						.get("role")
+						.and_then(serde_json::Value::as_str)
+						.unwrap_or("default")
+						.to_string(),
+				);
+			}
+		}
+		role
 	}
 
 	/// TS `buildSessionContext` `models` map (`session-context.ts:250-276`):
@@ -2747,9 +2756,17 @@ impl SessionStore {
 	/// message therefore cannot overwrite the user's default on resume.
 	#[must_use]
 	pub fn session_model_roles(&self) -> BTreeMap<String, String> {
+		Self::model_roles_from_entries(self.branch_entries())
+	}
+
+	/// [`Self::session_model_roles`] over explicit root-to-leaf entries, so
+	/// durable fork resolves the same roles without a `SessionStore`.
+	fn model_roles_from_entries<'a>(
+		entries: impl IntoIterator<Item = &'a SessionEntry>,
+	) -> BTreeMap<String, String> {
 		let mut models = BTreeMap::new();
 		let mut has_explicit_model = false;
-		for entry in self.branch_entries() {
+		for entry in entries {
 			match entry.kind.as_str() {
 				"model_change" => {
 					let Some(model) = entry
@@ -2800,9 +2817,21 @@ impl SessionStore {
 	/// model at all (Rust sessions do not write an initial `default` entry).
 	#[must_use]
 	pub fn restorable_models(&self, configured_default: Option<&str>) -> Vec<String> {
-		let models = self.session_model_roles();
+		Self::restorable_model_candidates(
+			&self.session_model_roles(),
+			self.last_model_change_role().as_deref(),
+			configured_default,
+		)
+	}
+
+	/// Restore precedence shared by resume and durable fork.
+	fn restorable_model_candidates(
+		models: &BTreeMap<String, String>,
+		last_role: Option<&str>,
+		configured_default: Option<&str>,
+	) -> Vec<String> {
 		let default = models.get("default").map(String::as_str);
-		let mut candidates = match self.last_model_change_role().as_deref() {
+		let mut candidates = match last_role {
 			None | Some("default" | "fallback") => default.map(str::to_string).into_iter().collect(),
 			Some(role) => match models.get(role) {
 				None => default.map(str::to_string).into_iter().collect(),
@@ -5450,26 +5479,32 @@ fn fork_durable_atomic(db_path: &Path, source_id: &str, new_cwd: Option<&Path>, 
 				.and_then(|b| b.leaf_message_id.clone().or_else(|| b.parent_message_id.clone()))
 		});
 	let fork_leaf = effective_leaf.as_deref();
+	// Inherit the model resume would restore at the fork leaf: reuse the same
+	// role table and precedence. A trailing `fallback` change (ephemeral
+	// prewalk/plan-yolo hand-off) resolves to `default`, never a preceding
+	// named role.
+	let mut fork_entries: Vec<SessionEntry> = Vec::new();
 	for row in &snapshot.branch_messages {
-		let Ok(entry) = serde_json::from_value::<SessionEntry>(row.payload.clone()) else {
-			continue;
-		};
-		// Role-aware like resume: the ephemeral prewalk/plan-yolo `fallback`
-		// hand-off must not overwrite the inherited default model.
-		if entry.kind == "model_change"
-			&& entry.extra.get("role").and_then(serde_json::Value::as_str) != Some("fallback")
-			&& let Some(model_ref) = entry.extra.get("model").and_then(serde_json::Value::as_str)
-		{
-			match model_ref.split_once('/') {
-				Some((provider, model)) => {
-					fork_header.provider = Some(provider.to_string());
-					fork_header.model = Some(model.to_string());
-				},
-				None => fork_header.model = Some(model_ref.to_string()),
-			}
+		if let Ok(entry) = serde_json::from_value::<SessionEntry>(row.payload.clone()) {
+			fork_entries.push(entry);
 		}
 		if fork_leaf == Some(row.id.as_str()) {
 			break;
+		}
+	}
+	let role_models = SessionStore::model_roles_from_entries(&fork_entries);
+	let last_role = SessionStore::last_model_change_role_in(&fork_entries);
+	if let Some(model_ref) =
+		SessionStore::restorable_model_candidates(&role_models, last_role.as_deref(), None)
+			.into_iter()
+			.next()
+	{
+		match model_ref.split_once('/') {
+			Some((provider, model)) => {
+				fork_header.provider = Some(provider.to_string());
+				fork_header.model = Some(model.to_string());
+			},
+			None => fork_header.model = Some(model_ref.clone()),
 		}
 	}
 	// Validate the active-path projection for replayability, then copy the
@@ -8835,6 +8870,11 @@ mod tests {
 		store
 			.append_model_change("local/main", "default")
 			.expect("default change");
+		// A named role selection must also lose to the trailing fallback: the
+		// fork inherits `default`, not the preceding `vision` model.
+		store
+			.append_model_change("vision/special", "vision")
+			.expect("vision change");
 		// The ephemeral prewalk/plan-yolo hand-off: restore treats `fallback`
 		// as "use the configured default", so the fork must keep local/main.
 		store
