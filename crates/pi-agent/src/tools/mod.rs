@@ -4000,6 +4000,7 @@ impl Tool for GlobTool {
 		let use_gitignore = args.get("gitignore").and_then(Value::as_bool).unwrap_or(true);
 
 		let mut all_collected: BinaryHeap<RankedGlobEntry> = BinaryHeap::new();
+		let mut seen_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
 		// Accepted matches counted across targets; the blocking walk bumps this
 		// so the async heartbeat can report progress while it is still running.
 		let walked_matches = Arc::new(AtomicUsize::new(0));
@@ -4018,11 +4019,13 @@ impl Tool for GlobTool {
 						.and_then(|m| m.modified().ok())
 						.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
 						.map(|d| d.as_secs_f64() * 1000.0);
-					push_bounded_glob(
-						&mut all_collected,
-						RankedGlobEntry { path: rel, mtime },
-						limit,
-					);
+					if seen_paths.insert(rel.clone()) {
+						push_bounded_glob(
+							&mut all_collected,
+							RankedGlobEntry { path: rel, mtime },
+							limit,
+						);
+					}
 					continue;
 				} else if is_single {
 					return Ok(tool_result(format!("Path is not a directory: {}", search_path.display()), true));
@@ -4070,8 +4073,9 @@ impl Tool for GlobTool {
 			let cwd = ctx.cwd.clone();
 			let cancel = ctx.cancellation_token.clone();
 			let counter = Arc::clone(&walked_matches);
+			let mut taken_collected = std::mem::take(&mut all_collected);
+			let mut taken_seen = std::mem::take(&mut seen_paths);
 			let mut walk_handle = tokio::task::spawn_blocking(move || {
-				let mut target_entries: BinaryHeap<RankedGlobEntry> = BinaryHeap::new();
 				let outcome = request.for_each_entry_with_heartbeat(
 					|| {
 						if cancel.is_cancelled() {
@@ -4086,17 +4090,19 @@ impl Tool for GlobTool {
 						let is_dir = entry.file_type == pi_walker::FileType::Dir;
 						let rel_path =
 							format_path_relative_to_cwd(&*entry.absolute_path, &cwd, is_dir);
-						push_bounded_glob(
-							&mut target_entries,
-							RankedGlobEntry { path: rel_path, mtime: entry.mtime },
-							limit,
-						);
-						counter.fetch_add(1, Ordering::Relaxed);
+						if taken_seen.insert(rel_path.clone()) {
+							push_bounded_glob(
+								&mut taken_collected,
+								RankedGlobEntry { path: rel_path, mtime: entry.mtime },
+								limit,
+							);
+							counter.fetch_add(1, Ordering::Relaxed);
+						}
 						Ok::<pi_walker::WalkDecision, String>(pi_walker::WalkDecision::Include)
 					},
 					|_err| Ok::<pi_walker::WalkDecision, String>(pi_walker::WalkDecision::Include),
 				);
-				(outcome, target_entries)
+				(outcome, taken_collected, taken_seen)
 			});
 
 			// Drive the heartbeat while the blocking walk runs so progress is
@@ -4105,7 +4111,7 @@ impl Tool for GlobTool {
 				tokio::time::Instant::now() + std::time::Duration::from_millis(200),
 				std::time::Duration::from_millis(200),
 			);
-			let (outcome, target_entries) = loop {
+			let (outcome, returned_collected, returned_seen) = loop {
 				tokio::select! {
 					joined = &mut walk_handle => break match joined {
 						Ok(completed) => completed,
@@ -4126,12 +4132,8 @@ impl Tool for GlobTool {
 					},
 				}
 			};
-			// Keep whatever the walker delivered before the deadline or
-			// cancellation interrupted it: entries discovered before the
-			// timeout are partial results, not garbage.
-			for entry in target_entries {
-				push_bounded_glob(&mut all_collected, entry, limit);
-			}
+			all_collected = returned_collected;
+			seen_paths = returned_seen;
 			match outcome {
 				Ok(_) => {},
 				Err(err) => {
@@ -4151,17 +4153,15 @@ impl Tool for GlobTool {
 			}
 		}
 
-		let mut seen = std::collections::HashSet::new();
-		let mut deduped: Vec<(String, Option<f64>)> = Vec::new();
 		// `RankedGlobEntry` orders newest-first (path ascending on ties), so the
-		// heap's ascending order is already the final ranking.
-		for entry in all_collected.into_sorted_vec() {
-			if seen.insert(entry.path.clone()) {
-				deduped.push((entry.path, entry.mtime));
-			}
-		}
-		deduped.truncate(limit);
-		let final_paths: Vec<String> = deduped.into_iter().map(|(p, _)| p).collect();
+		// heap's ascending order is already the final ranking, and entries were
+		// deduplicated before entering the bounded heap.
+		let final_paths: Vec<String> = all_collected
+			.into_sorted_vec()
+			.into_iter()
+			.take(limit)
+			.map(|entry| entry.path)
+			.collect();
 
 		let missing_note = if !missing_paths.is_empty() {
 			Some(format!("Skipped missing paths: {}", missing_paths.join(", ")))
