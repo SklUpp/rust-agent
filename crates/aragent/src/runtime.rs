@@ -296,6 +296,9 @@ struct RunnerSession {
 	/// Steering parked by a finished dialog (one-at-a-time release). Drained
 	/// into the next dialog's channel instead of being lost with the old loop.
 	held_steering:   Mutex<VecDeque<SteeringEvent>>,
+	/// Serializes artifact-id allocation and `.claim` publication across every
+	/// sink on this session (bash now, eval/subagents via the Wave 2 glue).
+	artifact_id_lock: Arc<tokio::sync::Mutex<()>>,
 	/// ACP reverse-call bridge for this run (set by the ACP transport); the
 	/// rebuilt root registry and the supervisor's children mount it.
 	acp_bridge:      Mutex<Option<Arc<dyn pi_agent::AcpClientBridge>>>,
@@ -353,6 +356,7 @@ impl RunnerSession {
 			internal_urls: Mutex::new(None),
 			url_scope: Mutex::new(Arc::new(pi_agent::tools::internal_urls::UrlScope::default())),
 			held_steering: Mutex::new(VecDeque::new()),
+			artifact_id_lock: Arc::new(tokio::sync::Mutex::new(())),
 			acp_bridge: Mutex::new(None),
 			mcp: Mutex::new(Vec::new()),
 			workspace_lease: Mutex::new(None),
@@ -579,6 +583,28 @@ impl RunnerSession {
 			.unwrap_or_else(|poison| poison.into_inner())
 			.drain(..)
 			.collect()
+	}
+
+	fn held_steering_len(&self) -> usize {
+		self
+			.held_steering
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.len()
+	}
+
+	/// Put unsent steering back at the front, preserving FIFO order.
+	fn restore_held_steering(&self, events: VecDeque<SteeringEvent>) {
+		if events.is_empty() {
+			return;
+		}
+		let mut held = self
+			.held_steering
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner());
+		for event in events.into_iter().rev() {
+			held.push_front(event);
+		}
 	}
 
 	/// Park steering for the next dialog on this session scope.
@@ -2140,6 +2166,13 @@ impl AgentRunner for PiAgentRunner {
 			stable_system_prefix,
 		)
 		.map_err(Error::new)?;
+		// The reminder lives only on each provider request copy. `state.messages`,
+		// durable history, advisor delivery, and `AgentEnd` never see it, while
+		// continuations and multi-turn requests all get the current date/cwd.
+		let provider: Arc<dyn ModelProvider> = Arc::new(ReminderProvider {
+			inner: provider,
+			reminder,
+		});
 		if plan.tools.contains(&"inspect_image") {
 			let caller = CliVisionCaller {
 				factory:                  Arc::clone(&model_factory),
@@ -2524,11 +2557,23 @@ impl AgentRunner for PiAgentRunner {
 
 		let (event_tx, event_rx) = tokio::sync::mpsc::channel::<Result<Event>>(64);
 		let (pi_events_tx, mut pi_events_rx) = tokio::sync::mpsc::channel::<AgentEvent>(64);
-		let (steering_tx, steering_rx) = tokio::sync::mpsc::channel::<SteeringEvent>(8);
-		// Steering parked by the previous dialog on this session rides the new
-		// channel before any fresh injection.
-		for event in session.take_held_steering() {
-			let _ = steering_tx.try_send(event);
+		// Parked steering must arrive whole and in FIFO order. Size the channel
+		// past the backlog, then hand any residual `Full`/`Closed` event and its
+		// tail back to the session front rather than dropping it.
+		let steering_cap = session.held_steering_len().max(8).saturating_add(8);
+		let (steering_tx, steering_rx) = tokio::sync::mpsc::channel::<SteeringEvent>(steering_cap);
+		let mut held = session.take_held_steering().into_iter();
+		while let Some(event) = held.next() {
+			match steering_tx.try_send(event) {
+				Ok(()) => {},
+				Err(error) => {
+					let mut unsent = VecDeque::new();
+					unsent.push_back(error.into_inner());
+					unsent.extend(held);
+					session.restore_held_steering(unsent);
+					break;
+				},
+			}
 		}
 		// Advisor delivery sinks: cards go to the host-owned sink exactly once
 		// (it persists/forwards them), while `steer` injects into this run's
@@ -2607,12 +2652,7 @@ impl AgentRunner for PiAgentRunner {
 		let signal_reg = self.dispatcher.register_dialog(steering_tx.clone());
 
 		let end_user_message = user_message.clone();
-		let dialog_message = pi_agent::inject_stable_prefix_reminder(
-			std::slice::from_ref(&user_message),
-			&reminder,
-		)
-		.pop()
-		.unwrap_or(user_message);
+		let dialog_message = user_message;
 		let dialog_handle = self.runtime.spawn(async move {
 			// Turn-scoped Android wake lock: dropped when the dialog future
 			// completes, is aborted, or the stream/runner drops it.
@@ -3858,32 +3898,30 @@ impl VisionModelCaller for CliVisionCaller {
 /// Session artifact-dir sink for spilled bash transcripts (`artifact://<id>`).
 ///
 /// Ids are shared with every other producer in the directory (eval, subagent
-/// logs): the sink scans all `<digits>.*` names on each save and only claims an
-/// id no suffix uses yet, so two producers can never publish the same number.
+/// logs). Allocation is serialized by the session lock, and each id is claimed
+/// atomically with a hidden `.{id}.claim` file before `{id}.bash.log` exists.
 struct SessionArtifactSink {
 	directory: PathBuf,
+	id_lock:   Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SessionArtifactSink {
-	/// Highest artifact id currently present across every suffix, plus one.
+	/// Highest artifact id currently held across data files and claims, plus one.
 	async fn next_artifact_id(&self) -> Option<u64> {
 		let mut max = 0u64;
 		let mut entries = tokio::fs::read_dir(&self.directory).await.ok()?;
 		while let Some(entry) = entries.next_entry().await.ok()? {
 			let name = entry.file_name();
 			let name = name.to_string_lossy();
-			if let Some((digits, _)) = name.split_once('.')
-				&& !digits.is_empty()
-				&& digits.bytes().all(|byte| byte.is_ascii_digit())
-				&& let Ok(id) = digits.parse::<u64>()
-			{
+			let id = parse_artifact_id(&name).or_else(|| parse_claim_id(&name));
+			if let Some(id) = id {
 				max = max.max(id + 1);
 			}
 		}
 		Some(max)
 	}
 
-	/// Whether any producer already owns `{id}.*`.
+	/// Whether any data producer already owns `{id}.*` (claims are separate).
 	async fn id_in_use(&self, id: u64) -> Option<bool> {
 		let prefix = format!("{id}.");
 		let mut entries = tokio::fs::read_dir(&self.directory).await.ok()?;
@@ -3896,13 +3934,50 @@ impl SessionArtifactSink {
 	}
 }
 
+/// Numeric id of a published artifact name `<digits>.<suffix>`.
+fn parse_artifact_id(name: &str) -> Option<u64> {
+	let (digits, _) = name.split_once('.')?;
+	if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+		return None;
+	}
+	digits.parse().ok()
+}
+
+/// Numeric id of a reservation file `.<digits>.claim`.
+fn parse_claim_id(name: &str) -> Option<u64> {
+	name.strip_prefix('.')?.strip_suffix(".claim")?.parse().ok()
+}
+
 #[async_trait]
 impl BashArtifactSink for SessionArtifactSink {
 	async fn save_bash_output(&self, full: &str) -> Option<String> {
 		tokio::fs::create_dir_all(&self.directory).await.ok()?;
+		let _guard = self.id_lock.lock().await;
 		let mut id = self.next_artifact_id().await?;
 		loop {
 			if self.id_in_use(id).await? {
+				id += 1;
+				continue;
+			}
+			let claim_path = self.directory.join(format!(".{id}.claim"));
+			let claim = match tokio::fs::OpenOptions::new()
+				.write(true)
+				.create_new(true)
+				.open(&claim_path)
+				.await
+			{
+				Ok(claim) => claim,
+				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+					id += 1;
+					continue;
+				},
+				Err(_) => return None,
+			};
+			// Close the handle; the file itself reserves the id.
+			drop(claim);
+			// A non-cooperating writer may have published the id after the scan.
+			if self.id_in_use(id).await? {
+				let _ = tokio::fs::remove_file(&claim_path).await;
 				id += 1;
 				continue;
 			}
@@ -3915,20 +3990,27 @@ impl BashArtifactSink for SessionArtifactSink {
 			{
 				Ok(file) => file,
 				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+					let _ = tokio::fs::remove_file(&claim_path).await;
 					id += 1;
 					continue;
 				},
-				Err(_) => return None,
+				Err(_) => {
+					let _ = tokio::fs::remove_file(&claim_path).await;
+					return None;
+				},
 			};
 			use tokio::io::AsyncWriteExt;
 			if file.write_all(full.as_bytes()).await.is_err() {
 				let _ = tokio::fs::remove_file(&path).await;
+				let _ = tokio::fs::remove_file(&claim_path).await;
 				return None;
 			}
 			if file.flush().await.is_err() {
 				let _ = tokio::fs::remove_file(&path).await;
+				let _ = tokio::fs::remove_file(&claim_path).await;
 				return None;
 			}
+			let _ = tokio::fs::remove_file(&claim_path).await;
 			return Some(id.to_string());
 		}
 	}
@@ -3944,7 +4026,10 @@ fn configure_bash_tool(
 	let sink: Option<Arc<dyn BashArtifactSink>> = session
 		.artifacts_directory()
 		.map(|directory| {
-			Arc::new(SessionArtifactSink { directory }) as Arc<dyn BashArtifactSink>
+			Arc::new(SessionArtifactSink {
+				directory,
+				id_lock: Arc::clone(&session.artifact_id_lock),
+			}) as Arc<dyn BashArtifactSink>
 		});
 	let tool = tool
 		.with_artifact_sink(sink)
@@ -3964,9 +4049,10 @@ fn local_calendar_date() -> String {
 	if unsafe { libc::time(&mut now) } == -1 {
 		return utc_calendar_date();
 	}
-	// SAFETY: `localtime_r` fills the caller-owned `tm`; the pointer stays live
-	// for the whole call and a null return is handled as failure.
+	// SAFETY: all-zero bytes are a valid `tm`; `localtime_r` overwrites it.
 	let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+	// SAFETY: `localtime_r` writes the broken-down time into the live,
+	// caller-owned `tm` and returns either that pointer or null; null is handled.
 	if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
 		return utc_calendar_date();
 	}
@@ -4611,6 +4697,82 @@ impl ModelProvider for QuarantineProvider {
 
 	fn supports_images(&self) -> bool {
 		self.inner.supports_images()
+	}
+
+	fn check_support(
+		&self,
+		messages: &[pi_agent::Message],
+	) -> std::result::Result<(), pi_agent::ProviderError> {
+		self.inner.check_support(messages)
+	}
+}
+
+/// Injects the volatile date/cwd reminder onto the provider request copy only.
+///
+/// The agent/durable state never carries the reminder, so history, advisor
+/// delivery and `AgentEnd` stay free of synthetic text; every live request
+/// (including continuations) gets it while the stable system prefix is unchanged.
+struct ReminderProvider {
+	inner:    Arc<dyn ModelProvider>,
+	reminder: String,
+}
+
+impl ReminderProvider {
+	fn with_reminder(&self, messages: &[pi_agent::Message]) -> Vec<pi_agent::Message> {
+		let has_system = messages
+			.iter()
+			.any(|message| message.role == pi_agent::Role::System && !message.content.trim().is_empty());
+		if messages.is_empty() || !has_system || self.reminder.is_empty() {
+			return messages.to_vec();
+		}
+		pi_agent::inject_stable_prefix_reminder(messages, &self.reminder)
+	}
+}
+
+impl ModelProvider for ReminderProvider {
+	async fn complete(
+		&self,
+		messages: &[pi_agent::Message],
+		tools: &[serde_json::Value],
+		tool_choice: &pi_agent::ToolChoice,
+	) -> std::result::Result<pi_agent::Message, pi_agent::ProviderError> {
+		self.inner
+			.complete(&self.with_reminder(messages), tools, tool_choice)
+			.await
+	}
+
+	async fn stream(
+		&self,
+		messages: &[pi_agent::Message],
+		tools: &[serde_json::Value],
+		tool_choice: &pi_agent::ToolChoice,
+	) -> std::result::Result<pi_agent::ChunkStream, pi_agent::ProviderError> {
+		self.inner
+			.stream(&self.with_reminder(messages), tools, tool_choice)
+			.await
+	}
+
+	fn api(&self) -> Option<&str> {
+		self.inner.api()
+	}
+
+	fn provider(&self) -> Option<&str> {
+		self.inner.provider()
+	}
+
+	fn model(&self) -> Option<&str> {
+		self.inner.model()
+	}
+
+	fn supports_images(&self) -> bool {
+		self.inner.supports_images()
+	}
+
+	fn check_support(
+		&self,
+		messages: &[pi_agent::Message],
+	) -> std::result::Result<(), pi_agent::ProviderError> {
+		self.inner.check_support(messages)
 	}
 }
 
