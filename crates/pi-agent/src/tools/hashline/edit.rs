@@ -102,6 +102,9 @@ struct Prepared {
 	/// Sandbox-relative path when this section lives in the plan artifact root;
 	/// reads and the update commit then go through descriptor-relative helpers.
 	artifact: Option<String>,
+	/// Writable internal URL whose bytes commit through its protocol handler
+	/// instead of the filesystem writer.
+	internal_url: Option<String>,
 }
 
 enum Outcome {
@@ -109,6 +112,64 @@ enum Outcome {
 	Deleted { path: String, warnings: Vec<String> },
 	Moved { from: String, to: String, tag: String, first_changed: Option<u32>, warnings: Vec<String> },
 	Noop { path: String, warnings: Vec<String> },
+}
+
+struct InternalEdit {
+	url: String,
+	content: String,
+}
+
+struct RoutedSection {
+	section: PatchSection,
+	internal: Option<InternalEdit>,
+}
+
+/// Route authored internal URLs to a writable handler before any read or
+/// write. Filesystem-backed handlers adopt their `source_path`; handlers with
+/// no source path supply their current content and record the URL so the
+/// commit writes back through `router.write`. Plan-sandbox `local://` sections
+/// were already redirected by the caller and are left untouched.
+async fn resolve_sections(
+	sections: Vec<PatchSection>,
+	artifact_root: Option<&Path>,
+	ctx: &AgentContext,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
+) -> Result<Vec<RoutedSection>, ToolError> {
+	use crate::tools::edit_variants::paths;
+	let mut routed = Vec::with_capacity(sections.len());
+	for mut section in sections {
+		let scheme = paths::internal_url_scheme(&section.path);
+		let is_plan_artifact = artifact_root.is_some() && scheme == Some("local://");
+		let mut internal = None;
+		if scheme.is_some() && !is_plan_artifact {
+			match paths::resolve_edit_path_with_router(
+				&section.path,
+				&ctx.cwd,
+				true,
+				&ctx.cancellation_token,
+				router,
+				scope,
+			)
+			.await?
+			{
+				paths::EditPath::Filesystem { absolute, .. } => section.file_path = absolute,
+				paths::EditPath::Internal { url } => {
+					let Some(router) = router else {
+						return Err(ToolError::ExecutionFailed(format!(
+							"Path \"{url}\" uses an internal scheme and must be resolved through the proper protocol handler, not as a filesystem path."
+						)));
+					};
+					let content =
+						paths::read_internal_url(&url, &ctx.cwd, &ctx.cancellation_token, router, scope)
+							.await?;
+					internal = Some(InternalEdit { url, content });
+				},
+			}
+		}
+		routed.push(RoutedSection { section, internal });
+	}
+	Ok(routed)
 }
 
 /// Tool result on the hashline contract.
@@ -119,6 +180,20 @@ pub async fn execute(
 	options: &EditToolOptions,
 	args: &serde_json::Value,
 	ctx: &AgentContext,
+) -> Result<ToolResult, ToolError> {
+	execute_with_router(store, registers, noop_guard, options, args, ctx, None, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_with_router(
+	store: &Arc<SnapshotStore>,
+	registers: &Mutex<BTreeMap<String, Vec<String>>>,
+	noop_guard: &NoopGuard,
+	options: &EditToolOptions,
+	args: &serde_json::Value,
+	ctx: &AgentContext,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
 ) -> Result<ToolResult, ToolError> {
 	let input = args
 		.get("input")
@@ -135,7 +210,20 @@ pub async fn execute(
 		Ok(sections) => sections,
 		Err(message) => return Ok(tool_result(format!("Failed to edit: {message}"), true)),
 	};
-	execute_sections(store, registers, noop_guard, options, sections, None, input, ctx, None).await
+	execute_sections_with_router(
+		store,
+		registers,
+		noop_guard,
+		options,
+		sections,
+		None,
+		input,
+		ctx,
+		None,
+		router,
+		scope,
+	)
+	.await
 }
 
 /// Execute already-parsed sections. `artifact_root` marks sections that live in
@@ -153,6 +241,37 @@ pub async fn execute_sections(
 	ctx: &AgentContext,
 	pending: Option<&crate::tools::pending::PendingStore>,
 ) -> Result<ToolResult, ToolError> {
+	execute_sections_with_router(
+		store,
+		registers,
+		noop_guard,
+		options,
+		sections,
+		artifact_root,
+		input,
+		ctx,
+		pending,
+		None,
+		None,
+	)
+	.await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_sections_with_router(
+	store: &Arc<SnapshotStore>,
+	registers: &Mutex<BTreeMap<String, Vec<String>>>,
+	noop_guard: &NoopGuard,
+	options: &EditToolOptions,
+	sections: Vec<PatchSection>,
+	artifact_root: Option<&Path>,
+	input: &str,
+	ctx: &AgentContext,
+	pending: Option<&crate::tools::pending::PendingStore>,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
+) -> Result<ToolResult, ToolError> {
+	let sections = resolve_sections(sections, artifact_root, ctx, router, scope).await?;
 	if sections.is_empty() {
 		return Ok(tool_result("No hashline sections found in input.".to_string(), true));
 	}
@@ -173,9 +292,9 @@ pub async fn execute_sections(
 	let mut batch = clipboard::start_batch(session_registers);
 	let mut prepared = Vec::with_capacity(sections.len());
 	let mut states = Vec::with_capacity(sections.len());
-	for section in sections {
+	for routed in sections {
 		match prepare(
-			section,
+			routed.section,
 			&ctx.cwd,
 			&ctx.cancellation_token,
 			&mut batch,
@@ -183,6 +302,7 @@ pub async fn execute_sections(
 			options,
 			&mut budget,
 			artifact_root,
+			routed.internal.as_ref(),
 		)
 		.await
 		{
@@ -223,7 +343,7 @@ pub async fn execute_sections(
 	let mut rendered: Vec<String> = Vec::with_capacity(total);
 	let mut landed: Vec<String> = Vec::new();
 	for (index, entry) in prepared.into_iter().enumerate() {
-		if entry.artifact.is_none() {
+		if entry.artifact.is_none() && entry.internal_url.is_none() {
 			if let Err(err) = crate::tools::auto_generated_guard::assert_editable_file(
 				&entry.section.file_path,
 				Some(&entry.section.path),
@@ -248,7 +368,7 @@ pub async fn execute_sections(
 			}
 		}
 		let canonical = entry.canonical.clone();
-		match commit(entry, &ctx.cancellation_token, store, artifact_root).await {
+		match commit(entry, &ctx.cancellation_token, store, artifact_root, &ctx.cwd, router, scope).await {
 			Ok(outcome) => {
 				let mut session = registers
 					.lock()
@@ -428,10 +548,17 @@ async fn prepare(
 	options: &EditToolOptions,
 	budget: &mut Budget,
 	artifact_root: Option<&Path>,
+	internal: Option<&InternalEdit>,
 ) -> Result<Prepared, PrepareError> {
 	let parsed: ParsedPatch = parser::parse_section_body(&section.diff)?;
 	if section.interleaved && clipboard::has_clipboard_edit(&parsed.edits) {
 		return Err(PrepareError::Failed(CLIPBOARD_INTERLEAVED_SECTIONS.to_string()));
+	}
+	if internal.is_some() && parsed.file_op.is_some() {
+		return Err(PrepareError::Failed(format!(
+			"{}: internal URLs support content edits only; REM and MV require a filesystem target.",
+			section.path
+		)));
 	}
 	let tag = section
 		.file_hash
@@ -441,28 +568,31 @@ async fn prepare(
 	let artifact = artifact_root
 		.and_then(|root| section.file_path.strip_prefix(root).ok())
 		.map(|relative| relative.to_string_lossy().into_owned());
-	let raw = match (&artifact, artifact_root) {
-		(Some(relative), Some(root)) => {
-			let (bytes, _) = crate::tools::internal_urls::read_contained(root, relative)
-				.map_err(PrepareError::Failed)?;
-			if bytes.len() > MAX_EDIT_BYTES {
-				return Err(PrepareError::Failed(format!(
-					"{} is {} bytes, the edit limit is {MAX_EDIT_BYTES}",
-					section.path,
-					bytes.len()
-				)));
-			}
-			String::from_utf8(bytes)
-				.map_err(|_| PrepareError::Failed(format!("{} is not valid UTF-8", section.path)))?
-		},
-		_ => {
-			if !section.file_path.exists() {
-				return Err(PrepareError::Failed(format!(
-					"File not found: {}. Use the write tool to create new files.",
-					section.path
-				)));
-			}
-			read_target(&section.file_path, token).await?
+	let raw = match internal {
+		Some(internal) => internal.content.clone(),
+		None => match (&artifact, artifact_root) {
+			(Some(relative), Some(root)) => {
+				let (bytes, _) = crate::tools::internal_urls::read_contained(root, relative)
+					.map_err(PrepareError::Failed)?;
+				if bytes.len() > MAX_EDIT_BYTES {
+					return Err(PrepareError::Failed(format!(
+						"{} is {} bytes, the edit limit is {MAX_EDIT_BYTES}",
+						section.path,
+						bytes.len()
+					)));
+				}
+				String::from_utf8(bytes)
+					.map_err(|_| PrepareError::Failed(format!("{} is not valid UTF-8", section.path)))?
+			},
+			_ => {
+				if !section.file_path.exists() {
+					return Err(PrepareError::Failed(format!(
+						"File not found: {}. Use the write tool to create new files.",
+						section.path
+					)));
+				}
+				read_target(&section.file_path, token).await?
+			},
 		},
 	};
 
@@ -503,7 +633,7 @@ async fn prepare(
 	let live_tag = hash::compute_file_hash(&normalized);
 	let live_matches = live_tag == tag;
 	let stored = store.by_hash(&canonical, &tag);
-	let source_version = if artifact.is_some() {
+	let source_version = if artifact.is_some() || internal.is_some() {
 		None
 	} else {
 		Some(FileVersion::from_parts(
@@ -526,13 +656,19 @@ async fn prepare(
 		))
 	};
 
+	// Internal URLs have no snapshot store entry; the tag must still match the
+	// handler's current content, and stale tags are refused rather than remapped.
+	if internal.is_some() && !live_matches {
+		return Err(rejected(stored.is_some()));
+	}
+
 	// Strict D44 runs before any block resolution or recovery: the requested
 	// tag must have a recorded full raw version and the current source must
 	// still match it byte-for-byte. A missing/evicted raw version or different
 	// raw bytes is stale even when the short tags differ, so a donor line
 	// remap cannot rewrite content the caller never read. Plan artifacts keep
 	// their descriptor-relative donor guard.
-	if artifact.is_none() {
+	if artifact.is_none() && internal.is_none() {
 		match store.raw_status(&canonical, &tag, &source_raw[..]) {
 			snapshot::RawVersionStatus::Missing => {
 				return Err(PrepareError::Failed(missing_raw_version_message(
@@ -664,6 +800,7 @@ async fn prepare(
 		move_dest,
 		dest_canonical,
 		artifact,
+		internal_url: internal.map(|internal| internal.url.clone()),
 	})
 }
 
@@ -893,9 +1030,43 @@ async fn commit(
 	token: &CancellationToken,
 	store: &SnapshotStore,
 	artifact_root: Option<&Path>,
+	cwd: &Path,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
 ) -> Result<Outcome, CommitError> {
 	if token.is_cancelled() {
 		return Err(CommitError::Cancelled);
+	}
+	if let Some(url) = &prepared.internal_url {
+		let Some(router) = router else {
+			return Err(CommitError::Failed(format!(
+				"Path \"{url}\" uses an internal scheme and must be resolved through the proper protocol handler, not as a filesystem path."
+			)));
+		};
+		let current =
+			crate::tools::edit_variants::paths::read_internal_url(url, cwd, token, router, scope)
+				.await
+				.map_err(|err| CommitError::Failed(err.to_string()))?;
+		if current.as_bytes() != &prepared.source_raw[..] {
+			return Err(CommitError::Failed(format!(
+				"{url} changed after the batch was prepared; refusing to overwrite bytes that were not validated. Re-read and retry."
+			)));
+		}
+		let persisted = format!(
+			"{}{}",
+			prepared.bom,
+			hash::restore_line_endings(&prepared.after, prepared.line_ending)
+		);
+		crate::tools::edit_variants::paths::write_internal_url(url, &persisted, cwd, token, router, scope)
+			.await
+			.map_err(|err| CommitError::Failed(err.to_string()))?;
+		let tag = hash::compute_file_hash(&prepared.after);
+		return Ok(Outcome::Updated {
+			path: prepared.section.path,
+			tag,
+			first_changed: prepared.first_changed_line,
+			warnings: prepared.warnings,
+		});
 	}
 	let target = prepared.section.file_path.clone();
 	// Defense in depth: the guard already refuses rename/delete, artifact or
@@ -1224,12 +1395,13 @@ mod bind_tests {
 			&EditToolOptions::default(),
 			&mut budget,
 			None,
+			None,
 		)
 		.await
 		.expect("prepare");
 
 		std::fs::write(&path, "externally replaced\n").unwrap();
-		let err = commit(prepared, &token, &store, None).await.err().expect("must reject");
+		let err = commit(prepared, &token, &store, None, Path::new("."), None, None).await.err().expect("must reject");
 		match err {
 			CommitError::Failed(message) => {
 				assert!(message.contains("changed after the batch was prepared"), "{message}")
@@ -1270,13 +1442,14 @@ mod bind_tests {
 			&EditToolOptions::default(),
 			&mut budget,
 			None,
+			None,
 		)
 		.await
 		.expect("prepare");
 
 		std::fs::remove_file(&link).unwrap();
 		std::os::unix::fs::symlink(&other, &link).unwrap();
-		let err = commit(prepared, &token, &store, None).await.err().expect("must reject");
+		let err = commit(prepared, &token, &store, None, Path::new("."), None, None).await.err().expect("must reject");
 		match err {
 			CommitError::Failed(message) => assert!(message.contains("retargeted"), "{message}"),
 			CommitError::Cancelled => panic!("unexpected cancel"),
@@ -1322,6 +1495,7 @@ mod bind_tests {
 			&EditToolOptions::default(),
 			&mut budget,
 			None,
+			None,
 		)
 		.await;
 		match result {
@@ -1358,6 +1532,7 @@ mod bind_tests {
 			&store,
 			&EditToolOptions::default(),
 			&mut budget,
+			None,
 			None,
 		)
 		.await;
@@ -1401,6 +1576,7 @@ mod bind_tests {
 			&EditToolOptions::default(),
 			&mut budget,
 			None,
+			None,
 		)
 		.await;
 		match result {
@@ -1440,6 +1616,7 @@ mod bind_tests {
 			&EditToolOptions::default(),
 			&mut budget,
 			None,
+			None,
 		)
 		.await
 		.expect("prepare");
@@ -1456,7 +1633,7 @@ mod bind_tests {
 		}
 		let collision = collision.expect("find a 16-bit tag collision");
 		std::fs::write(&path, &collision).unwrap();
-		let err = commit(prepared, &token, &store, None).await.err().expect("must reject");
+		let err = commit(prepared, &token, &store, None, Path::new("."), None, None).await.err().expect("must reject");
 		match err {
 			CommitError::Failed(message) => {
 				assert!(message.contains("changed after the batch was prepared"), "{message}")
@@ -1493,12 +1670,13 @@ mod bind_tests {
 			&EditToolOptions::default(),
 			&mut budget,
 			None,
+			None,
 		)
 		.await
 		.expect("prepare");
 
 		std::fs::write(&path, "replacement\n").unwrap();
-		let err = commit(prepared, &token, &store, None).await.err().expect("must reject");
+		let err = commit(prepared, &token, &store, None, Path::new("."), None, None).await.err().expect("must reject");
 		match err {
 			CommitError::Failed(message) => {
 				assert!(message.contains("changed after the batch was prepared"), "{message}")
@@ -1535,6 +1713,7 @@ mod bind_tests {
 			&EditToolOptions::default(),
 			&mut budget,
 			None,
+			None,
 		)
 		.await
 		.expect("prepare");
@@ -1542,7 +1721,7 @@ mod bind_tests {
 		std::fs::remove_file(&path).unwrap();
 		std::fs::create_dir(&path).unwrap();
 		std::fs::write(path.join("kept.txt"), "inside\n").unwrap();
-		let err = commit(prepared, &token, &store, None).await.err().expect("must reject");
+		let err = commit(prepared, &token, &store, None, Path::new("."), None, None).await.err().expect("must reject");
 		match err {
 			CommitError::Failed(message) => {
 				assert!(message.contains("no longer a regular file or symlink"), "{message}")
@@ -1580,10 +1759,11 @@ mod bind_tests {
 			&EditToolOptions::default(),
 			&mut budget,
 			None,
+			None,
 		)
 		.await
 		.expect("prepare");
-		commit(prepared, &token, &store, None).await.expect("commit");
+		commit(prepared, &token, &store, None, Path::new("."), None, None).await.expect("commit");
 		let moved = dir.join("moved.txt");
 		use std::os::unix::fs::MetadataExt;
 		assert_eq!(std::fs::metadata(&moved).unwrap().mode() & 0o777, 0o600);

@@ -91,14 +91,28 @@ pub async fn execute(
 	pending: Option<&crate::tools::pending::PendingStore>,
 	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
 ) -> Result<ToolResult, ToolError> {
+	execute_with_router(mode, args, ctx, pending, snapshots, None, None).await
+}
+
+pub async fn execute_with_router(
+	mode: EditMode,
+	args: &Value,
+	ctx: &AgentContext,
+	pending: Option<&crate::tools::pending::PendingStore>,
+	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
+) -> Result<ToolResult, ToolError> {
 	match mode {
 		EditMode::Hashline => Err(ToolError::InvalidArguments(
 			"hashline edits are handled by the native hashline engine".to_string(),
 		)),
-		EditMode::Replace => replace::execute(args, ctx, pending, snapshots).await,
-		EditMode::Patch => patch::execute_patch(args, ctx, pending, snapshots).await,
-		EditMode::ApplyPatch => apply_patch::execute(args, ctx, pending, snapshots).await,
-		EditMode::Sloppy => sloppy::execute(args, ctx, pending, snapshots).await,
+		EditMode::Replace => replace::execute_with_router(args, ctx, pending, snapshots, router, scope).await,
+		EditMode::Patch => patch::execute_patch_with_router(args, ctx, pending, snapshots, router, scope).await,
+		EditMode::ApplyPatch => {
+			apply_patch::execute_with_router(args, ctx, pending, snapshots, router, scope).await
+		},
+		EditMode::Sloppy => sloppy::execute_with_router(args, ctx, pending, snapshots, router, scope).await,
 	}
 }
 

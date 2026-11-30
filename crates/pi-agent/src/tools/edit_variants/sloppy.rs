@@ -160,8 +160,19 @@ impl Normalized {
 pub async fn execute(
 	args: &Value,
 	ctx: &AgentContext,
+	pending: Option<&crate::tools::pending::PendingStore>,
+	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+) -> Result<ToolResult, ToolError> {
+	execute_with_router(args, ctx, pending, snapshots, None, None).await
+}
+
+pub async fn execute_with_router(
+	args: &Value,
+	ctx: &AgentContext,
 	_pending: Option<&crate::tools::pending::PendingStore>,
 	_snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
 ) -> Result<ToolResult, ToolError> {
 	let input = super::require_str(args, "input")?;
 	let sections = split_sections(&input);
@@ -174,38 +185,70 @@ pub async fn execute(
 	let mut prepared = Vec::with_capacity(sections.len());
 	for section in &sections {
 		let authored = section.path.clone();
-		let (absolute, display) = paths::resolve_edit_path(&authored, &ctx.cwd, true, &ctx.cancellation_token).await?;
+		let resolved = paths::resolve_edit_path_with_router(
+			&authored,
+			&ctx.cwd,
+			true,
+			&ctx.cancellation_token,
+			router,
+			scope,
+		)
+		.await?;
 		// Models copy read selectors (`file.ts:23`, `file.ts:grep=x`) into edit paths.
-		let (absolute, mut display) = match tokio::fs::metadata(&absolute).await {
-			Ok(_) => (absolute, display),
-			Err(_) => {
-				let stripped = strip_read_selector(&authored);
-				match stripped {
-					Some(base) if base != authored => {
-						let (resolved, resolved_display) =
-							paths::resolve_edit_path(&base, &ctx.cwd, true, &ctx.cancellation_token).await?;
-						(resolved, resolved_display)
-					},
-					_ => (absolute, display),
-				}
+		let missing_filesystem = match &resolved {
+			paths::EditPath::Filesystem { absolute, .. } => tokio::fs::metadata(absolute).await.is_err(),
+			paths::EditPath::Internal { .. } => false,
+		};
+		let resolved = if missing_filesystem {
+			match strip_read_selector(&authored) {
+				Some(base) if base != authored => {
+					paths::resolve_edit_path_with_router(
+						&base,
+						&ctx.cwd,
+						true,
+						&ctx.cancellation_token,
+						router,
+						scope,
+					)
+					.await?
+				},
+				_ => resolved,
+			}
+		} else {
+			resolved
+		};
+		let display = if resolved.display().is_empty() {
+			authored
+		} else {
+			resolved.display().to_string()
+		};
+		let (resolved, raw) = match resolved {
+			paths::EditPath::Filesystem { absolute, .. } => {
+				let absolute = match crate::tools::resolve_symlink_target(absolute.clone()).await {
+					Ok(real) => real,
+					Err(_) => absolute,
+				};
+				crate::tools::auto_generated_guard::assert_editable_file(
+					&absolute,
+					Some(&display),
+					crate::tools::auto_generated_guard::GuardSettings::default(),
+				)?;
+				let raw = fsops::read_text(&absolute, &display).await?;
+				(paths::EditPath::Filesystem { absolute, display: display.clone() }, raw)
+			},
+			paths::EditPath::Internal { url } => {
+				let Some(router) = router else {
+					return Err(ToolError::ExecutionFailed(format!(
+						"Path \"{url}\" uses an internal scheme and must be resolved through the proper protocol handler, not as a filesystem path."
+					)));
+				};
+				let raw = paths::read_internal_url(&url, &ctx.cwd, &ctx.cancellation_token, router, scope).await?;
+				(paths::EditPath::Internal { url }, raw)
 			},
 		};
-		if display.is_empty() {
-			display = authored;
-		}
-		let absolute = match crate::tools::resolve_symlink_target(absolute.clone()).await {
-			Ok(real) => real,
-			Err(_) => absolute,
-		};
-		crate::tools::auto_generated_guard::assert_editable_file(
-			&absolute,
-			Some(&display),
-			crate::tools::auto_generated_guard::GuardSettings::default(),
-		)?;
-		let raw = fsops::read_text(&absolute, &display).await?;
 		let (bom, text, ending) = text::normalize_file(&raw);
 		let mut notes = Vec::new();
-		let new_text = apply_operations(&text, &section.body, &display, &absolute.to_string_lossy(), &mut notes).map_err(|message| {
+		let new_text = apply_operations(&text, &section.body, &display, &resolved.display(), &mut notes).map_err(|message| {
 			if multi_file {
 				ToolError::ExecutionFailed(format!(
 					"[{display}]: {message}\nNo files were modified — sections apply atomically."
@@ -219,7 +262,7 @@ pub async fn execute(
 				"Edits to {display} resulted in no changes being made."
 			)));
 		}
-		prepared.push((absolute, display, bom, ending, text, new_text, notes));
+		prepared.push((resolved, display, bom, ending, text, new_text, notes));
 	}
 
 	let mut seen_paths = std::collections::HashSet::new();
@@ -227,34 +270,58 @@ pub async fn execute(
 	let mut files = Vec::new();
 	let mut all_warnings = Vec::new();
 
-	for (absolute, display, bom, ending, text, new_text, notes) in prepared {
-		if !seen_paths.insert(absolute.clone()) {
+	for (resolved, display, bom, ending, text, new_text, notes) in prepared {
+		let key = match &resolved {
+			paths::EditPath::Filesystem { absolute, .. } => absolute.to_string_lossy().into_owned(),
+			paths::EditPath::Internal { url } => url.clone(),
+		};
+		if !seen_paths.insert(key) {
 			return Err(ToolError::ExecutionFailed(format!(
 				"Multiple sloppy sections touch the same file ({display}). Split into separate operations."
 			)));
 		}
 		let final_text = text::denormalize_file(&bom, &new_text, ending);
-		#[cfg(unix)]
-		let mode = {
-			use std::os::unix::fs::MetadataExt;
-			std::fs::symlink_metadata(&absolute).ok().map(|m| m.mode() & 0o7777)
-		};
-		#[cfg(not(unix))]
-		let mode = None;
-		crate::tools::write_atomic_with_mode(
-			&absolute,
-			final_text.as_bytes(),
-			&ctx.cancellation_token,
-			mode,
-		)
-		.await
-		.map_err(|err| {
-			if err.kind() == std::io::ErrorKind::Interrupted || ctx.cancellation_token.is_cancelled() {
-				ToolError::Aborted("edit cancelled".to_string())
-			} else {
-				ToolError::ExecutionFailed(format!("Failed to write {display}: {err}"))
-			}
-		})?;
+		match &resolved {
+			paths::EditPath::Filesystem { absolute, .. } => {
+				#[cfg(unix)]
+				let mode = {
+					use std::os::unix::fs::MetadataExt;
+					std::fs::symlink_metadata(absolute).ok().map(|m| m.mode() & 0o7777)
+				};
+				#[cfg(not(unix))]
+				let mode = None;
+				crate::tools::write_atomic_with_mode(
+					absolute,
+					final_text.as_bytes(),
+					&ctx.cancellation_token,
+					mode,
+				)
+				.await
+				.map_err(|err| {
+					if err.kind() == std::io::ErrorKind::Interrupted || ctx.cancellation_token.is_cancelled() {
+						ToolError::Aborted("edit cancelled".to_string())
+					} else {
+						ToolError::ExecutionFailed(format!("Failed to write {display}: {err}"))
+					}
+				})?;
+			},
+			paths::EditPath::Internal { url } => {
+				let Some(router) = router else {
+					return Err(ToolError::ExecutionFailed(format!(
+						"Path \"{url}\" uses an internal scheme and must be resolved through the proper protocol handler, not as a filesystem path."
+					)));
+				};
+				paths::write_internal_url(
+					url,
+					&final_text,
+					&ctx.cwd,
+					&ctx.cancellation_token,
+					router,
+					scope,
+				)
+				.await?;
+			},
+		}
 		let diff = text::unified_diff(&display, &text, &new_text);
 		lines.push(format!("M {display}"));
 		if !notes.is_empty() {

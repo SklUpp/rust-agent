@@ -152,6 +152,40 @@ async fn patch_create_overwrites_and_update_delete_move_are_explicit() {
 }
 
 #[tokio::test]
+async fn patch_batch_validates_all_before_writing() {
+	let dir = temp_dir("patch-batch-validation");
+	let first = dir.join("first.txt");
+	let second = dir.join("second.txt");
+	std::fs::write(&first, "alpha\n").unwrap();
+	std::fs::write(&second, "beta\n").unwrap();
+	let token = CancellationToken::new();
+	let snapshots = std::sync::Arc::new(SnapshotStore::new());
+	let inputs = vec![
+		super::patch::PatchInput {
+			path: "first.txt".to_string(),
+			op: super::patch::Operation::Update,
+			rename: None,
+			diff: "@@\n-alpha\n+ALPHA".to_string(),
+			exclusive_create: false,
+		},
+		super::patch::PatchInput {
+			path: "second.txt".to_string(),
+			op: super::patch::Operation::Update,
+			rename: None,
+			diff: "@@\n-not-present\n+changed".to_string(),
+			exclusive_create: false,
+		},
+	];
+	let err = super::patch::apply_inputs(&inputs, &dir, &token, None, snapshots)
+		.await
+		.unwrap_err();
+	assert!(err.to_string().contains("not-present") || err.to_string().contains("not found"), "{err}");
+	assert_eq!(read(&first), "alpha\n");
+	assert_eq!(read(&second), "beta\n");
+	std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
 async fn patch_update_preserves_crlf_newlines() {
 	let dir = temp_dir("patch-crlf");
 	let file = dir.join("win.txt");

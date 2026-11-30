@@ -47,8 +47,19 @@ pub fn schema() -> Value {
 pub async fn execute(
 	args: &Value,
 	ctx: &AgentContext,
+	pending: Option<&crate::tools::pending::PendingStore>,
+	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+) -> Result<ToolResult, ToolError> {
+	execute_with_router(args, ctx, pending, snapshots, None, None).await
+}
+
+pub async fn execute_with_router(
+	args: &Value,
+	ctx: &AgentContext,
 	_pending: Option<&crate::tools::pending::PendingStore>,
 	_snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
 ) -> Result<ToolResult, ToolError> {
 	let path = super::require_str(args, "path")?;
 	let old_string = super::require_str(args, "old_string")?;
@@ -57,17 +68,40 @@ pub async fn execute(
 	if old_string.is_empty() {
 		return Err(ToolError::InvalidArguments("old_string must not be empty.".to_string()));
 	}
-	let (authored_absolute, display) = paths::resolve_edit_path(&path, &ctx.cwd, true, &ctx.cancellation_token).await?;
-	let absolute = match crate::tools::resolve_symlink_target(authored_absolute.clone()).await {
-		Ok(real) => real,
-		Err(_) => authored_absolute,
+	let resolved = paths::resolve_edit_path_with_router(
+		&path,
+		&ctx.cwd,
+		true,
+		&ctx.cancellation_token,
+		router,
+		scope,
+	)
+	.await?;
+	let display = resolved.display().to_string();
+	let (absolute, raw) = match &resolved {
+		paths::EditPath::Filesystem { absolute, .. } => {
+			let absolute = match crate::tools::resolve_symlink_target(absolute.clone()).await {
+				Ok(real) => real,
+				Err(_) => absolute.clone(),
+			};
+			crate::tools::auto_generated_guard::assert_editable_file(
+				&absolute,
+				Some(&display),
+				crate::tools::auto_generated_guard::GuardSettings::default(),
+			)?;
+			let raw = fsops::read_text(&absolute, &display).await?;
+			(Some(absolute), raw)
+		},
+		paths::EditPath::Internal { url } => {
+			let Some(router) = router else {
+				return Err(ToolError::ExecutionFailed(format!(
+					"Path \"{url}\" uses an internal scheme and must be resolved through the proper protocol handler, not as a filesystem path."
+				)));
+			};
+			let raw = paths::read_internal_url(url, &ctx.cwd, &ctx.cancellation_token, router, scope).await?;
+			(None, raw)
+		},
 	};
-	crate::tools::auto_generated_guard::assert_editable_file(
-		&absolute,
-		Some(&display),
-		crate::tools::auto_generated_guard::GuardSettings::default(),
-	)?;
-	let raw = fsops::read_text(&absolute, &display).await?;
 	let (bom, text, ending) = text::normalize_file(&raw);
 	let normalized_old = text::to_lf(&old_string);
 	let normalized_new = text::to_lf(&new_string);
@@ -83,27 +117,44 @@ pub async fn execute(
 		)));
 	}
 	let final_text = text::denormalize_file(&bom, &replaced, ending);
-	#[cfg(unix)]
-	let mode = {
-		use std::os::unix::fs::MetadataExt;
-		std::fs::symlink_metadata(&absolute).ok().map(|m| m.mode() & 0o7777)
-	};
-	#[cfg(not(unix))]
-	let mode = None;
-	crate::tools::write_atomic_with_mode(
-		&absolute,
-		final_text.as_bytes(),
-		&ctx.cancellation_token,
-		mode,
-	)
-	.await
-	.map_err(|err| {
-		if err.kind() == std::io::ErrorKind::Interrupted || ctx.cancellation_token.is_cancelled() {
-			ToolError::Aborted("edit cancelled".to_string())
-		} else {
-			ToolError::ExecutionFailed(format!("Failed to write {display}: {err}"))
-		}
-	})?;
+	if let Some(absolute) = &absolute {
+		#[cfg(unix)]
+		let mode = {
+			use std::os::unix::fs::MetadataExt;
+			std::fs::symlink_metadata(absolute).ok().map(|m| m.mode() & 0o7777)
+		};
+		#[cfg(not(unix))]
+		let mode = None;
+		crate::tools::write_atomic_with_mode(
+			absolute,
+			final_text.as_bytes(),
+			&ctx.cancellation_token,
+			mode,
+		)
+		.await
+		.map_err(|err| {
+			if err.kind() == std::io::ErrorKind::Interrupted || ctx.cancellation_token.is_cancelled() {
+				ToolError::Aborted("edit cancelled".to_string())
+			} else {
+				ToolError::ExecutionFailed(format!("Failed to write {display}: {err}"))
+			}
+		})?;
+	} else {
+		let Some(router) = router else {
+			return Err(ToolError::ExecutionFailed(format!(
+				"Path \"{display}\" uses an internal scheme and must be resolved through the proper protocol handler, not as a filesystem path."
+			)));
+		};
+		paths::write_internal_url(
+			&display,
+			&final_text,
+			&ctx.cwd,
+			&ctx.cancellation_token,
+			router,
+			scope,
+		)
+		.await?;
+	}
 
 	let diff = text::unified_diff(&display, &text, &replaced);
 	let first = text::first_changed_line(&text, &replaced);

@@ -188,6 +188,29 @@ pub async fn execute_patch(
 	pending: Option<&crate::tools::pending::PendingStore>,
 	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
 ) -> Result<ToolResult, ToolError> {
+	execute_patch_with_router(args, ctx, pending, snapshots, None, None).await
+}
+
+/// Router-aware `patch` entry point (naming parity with the other engines).
+pub async fn execute_with_router(
+	args: &Value,
+	ctx: &AgentContext,
+	pending: Option<&crate::tools::pending::PendingStore>,
+	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
+) -> Result<ToolResult, ToolError> {
+	execute_patch_with_router(args, ctx, pending, snapshots, router, scope).await
+}
+
+pub async fn execute_patch_with_router(
+	args: &Value,
+	ctx: &AgentContext,
+	pending: Option<&crate::tools::pending::PendingStore>,
+	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
+) -> Result<ToolResult, ToolError> {
 	let path = super::require_str(args, "path")?;
 	let edits = args
 		.get("edits")
@@ -216,7 +239,9 @@ pub async fn execute_patch(
 			exclusive_create: false,
 		});
 	}
-	let changes = apply_inputs(&inputs, &ctx.cwd, &ctx.cancellation_token, pending, snapshots).await?;
+	let changes =
+		apply_inputs_with_router(&inputs, &ctx.cwd, &ctx.cancellation_token, pending, snapshots, router, scope)
+			.await?;
 	Ok(render_changes(changes, "Success. Updated the following files:"))
 }
 
@@ -225,46 +250,86 @@ pub async fn apply_inputs(
 	inputs: &[PatchInput],
 	cwd: &Path,
 	token: &tokio_util::sync::CancellationToken,
+	pending: Option<&crate::tools::pending::PendingStore>,
+	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+) -> Result<Vec<FileChange>, ToolError> {
+	apply_inputs_with_router(inputs, cwd, token, pending, snapshots, None, None).await
+}
+
+pub async fn apply_inputs_with_router(
+	inputs: &[PatchInput],
+	cwd: &Path,
+	token: &tokio_util::sync::CancellationToken,
 	_pending: Option<&crate::tools::pending::PendingStore>,
 	_snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
 ) -> Result<Vec<FileChange>, ToolError> {
-	let mut changes = Vec::with_capacity(inputs.len());
+	let mut planned = Vec::with_capacity(inputs.len());
 	let mut seen_paths = std::collections::HashSet::new();
 
+	// Prepare and validate every operation first; no bytes land until the whole
+	// batch is known to be applicable.
 	for input in inputs {
-		let (change, op) = prepare_one(input, cwd, token).await?;
-		if !seen_paths.insert(op.path.clone()) {
-			return Err(ToolError::ExecutionFailed(format!(
-				"Multiple patch operations touch the same file ({}). Split into separate operations.",
-				op.display
-			)));
+		let (change, op) = prepare_patch_op(input, cwd, token, router, scope).await?;
+		match &op {
+			PreparedPatchOp::Filesystem(op) => {
+				if !seen_paths.insert(op.path.to_string_lossy().into_owned()) {
+					return Err(ToolError::ExecutionFailed(format!(
+						"Multiple patch operations touch the same file ({}). Split into separate operations.",
+						op.display
+					)));
+				}
+				if let Some(dest) = &op.rename_to
+					&& !seen_paths.insert(dest.to_string_lossy().into_owned())
+				{
+					return Err(ToolError::ExecutionFailed(format!(
+						"Patch destination is also modified in this batch ({}). Split into separate operations.",
+						op.rename_to_display.as_deref().unwrap_or("destination")
+					)));
+				}
+				crate::tools::auto_generated_guard::assert_editable_file(
+					&op.path,
+					Some(&op.display),
+					crate::tools::auto_generated_guard::GuardSettings::default(),
+				)?;
+				if let Some(dest) = &op.rename_to {
+					crate::tools::auto_generated_guard::assert_editable_file(
+						dest,
+						op.rename_to_display.as_deref(),
+						crate::tools::auto_generated_guard::GuardSettings::default(),
+					)?;
+				}
+			},
+			PreparedPatchOp::Internal { url, .. } => {
+				if !seen_paths.insert(url.clone()) {
+					return Err(ToolError::ExecutionFailed(format!(
+						"Multiple patch operations touch the same URL ({url}). Split into separate operations."
+					)));
+				}
+			},
 		}
-		if let Some(dest) = &op.rename_to {
-			if !seen_paths.insert(dest.clone()) {
-				return Err(ToolError::ExecutionFailed(format!(
-					"Patch destination is also modified in this batch ({}). Split into separate operations.",
-					op.rename_to_display.as_deref().unwrap_or("destination")
-				)));
-			}
-		}
-		crate::tools::auto_generated_guard::assert_editable_file(
-			&op.path,
-			Some(&op.display),
-			crate::tools::auto_generated_guard::GuardSettings::default(),
-		)?;
-		if let Some(dest) = &op.rename_to {
-			crate::tools::auto_generated_guard::assert_editable_file(
-				dest,
-				op.rename_to_display.as_deref(),
-				crate::tools::auto_generated_guard::GuardSettings::default(),
-			)?;
-		}
-		apply_prepared_op(&op, token).await?;
-		changes.push(change);
+		planned.push((change, op));
 	}
 
-	if changes.is_empty() {
+	if planned.is_empty() {
 		return Err(ToolError::ExecutionFailed("No files were modified.".to_string()));
+	}
+
+	let mut changes = Vec::with_capacity(planned.len());
+	for (change, op) in planned {
+		match op {
+			PreparedPatchOp::Filesystem(op) => apply_prepared_op(&op, token).await?,
+			PreparedPatchOp::Internal { url, content } => {
+				let Some(router) = router else {
+					return Err(ToolError::ExecutionFailed(format!(
+						"Path \"{url}\" uses an internal scheme and must be resolved through the proper protocol handler, not as a filesystem path."
+					)));
+				};
+				paths::write_internal_url(&url, &content, cwd, token, router, scope).await?;
+			},
+		}
+		changes.push(change);
 	}
 
 	Ok(changes)
@@ -327,11 +392,62 @@ pub async fn prepare_one(
 	cwd: &Path,
 	token: &tokio_util::sync::CancellationToken,
 ) -> Result<(FileChange, crate::tools::staged_ops::PreparedOp), ToolError> {
+	prepare_one_with_router(input, cwd, token, None, None).await
+}
+
+pub async fn prepare_one_with_router(
+	input: &PatchInput,
+	cwd: &Path,
+	token: &tokio_util::sync::CancellationToken,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
+) -> Result<(FileChange, crate::tools::staged_ops::PreparedOp), ToolError> {
+	match prepare_patch_op(input, cwd, token, router, scope).await? {
+		(change, PreparedPatchOp::Filesystem(op)) => Ok((change, op)),
+		(_, PreparedPatchOp::Internal { url, .. }) => Err(ToolError::ExecutionFailed(format!(
+			"Patch mode cannot stage {url} as a filesystem operation."
+		))),
+	}
+}
+
+/// One planned patch operation: a filesystem commit or a writable internal
+/// URL whose bytes commit through its protocol handler.
+enum PreparedPatchOp {
+	Filesystem(crate::tools::staged_ops::PreparedOp),
+	Internal { url: String, content: String },
+}
+
+async fn prepare_patch_op(
+	input: &PatchInput,
+	cwd: &Path,
+	token: &tokio_util::sync::CancellationToken,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
+) -> Result<(FileChange, PreparedPatchOp), ToolError> {
 	let must_exist = input.op != Operation::Create;
-	let (absolute, display) = paths::resolve_edit_path(&input.path, cwd, must_exist, token).await?;
+	match paths::resolve_edit_path_with_router(&input.path, cwd, must_exist, token, router, scope).await? {
+		paths::EditPath::Filesystem { absolute, display } => {
+			let (change, op) =
+				prepare_filesystem_patch(input, absolute, display, cwd, token, router, scope).await?;
+			Ok((change, PreparedPatchOp::Filesystem(op)))
+		},
+		paths::EditPath::Internal { url } => prepare_internal_patch(input, url, cwd, token, router, scope).await,
+	}
+}
+
+async fn prepare_filesystem_patch(
+	input: &PatchInput,
+	absolute: std::path::PathBuf,
+	display: String,
+	cwd: &Path,
+	token: &tokio_util::sync::CancellationToken,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
+) -> Result<(FileChange, crate::tools::staged_ops::PreparedOp), ToolError> {
 	let (dest_absolute, dest_display) = match &input.rename {
 		Some(rename) => {
-			let (dest, dest_display) = paths::resolve_edit_path(rename, cwd, false, token).await?;
+			let (dest, dest_display) =
+				resolve_filesystem_edit_path(rename, cwd, false, token, router, scope).await?;
 			if dest == absolute {
 				return Err(ToolError::ExecutionFailed("rename path is the same as source path".to_string()));
 			}
@@ -480,8 +596,74 @@ pub async fn prepare_one(
 	}
 }
 
-
-// ── Result shaping ────────────────────────────────────────────────────────
+async fn prepare_internal_patch(
+	input: &PatchInput,
+	url: String,
+	cwd: &Path,
+	token: &tokio_util::sync::CancellationToken,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
+) -> Result<(FileChange, PreparedPatchOp), ToolError> {
+	let Some(router) = router else {
+		return Err(ToolError::ExecutionFailed(format!(
+			"Path "{url}" uses an internal scheme and must be resolved through the proper protocol handler, not as a filesystem path."
+		)));
+	};
+	if input.rename.is_some() {
+		return Err(ToolError::ExecutionFailed(format!(
+			"Patch mode cannot rename {url}: internal URLs have no filesystem destination."
+		)));
+	}
+	match input.op {
+		Operation::Delete => Err(ToolError::ExecutionFailed(format!(
+			"Patch mode cannot delete {url}: its handler exposes no delete operation."
+		))),
+		Operation::Create => {
+			if input.diff.is_empty() {
+				return Err(ToolError::ExecutionFailed("Create operation requires diff (file content)".to_string()));
+			}
+			let normalized = normalize_create_content(&input.diff);
+			let content = if normalized.ends_with('\n') { normalized } else { format!("{normalized}\n") };
+			let previous = paths::read_internal_url(&url, cwd, token, router, scope).await.ok();
+			Ok((
+				FileChange {
+					path: url.clone(),
+					new_path: None,
+					old_content: previous,
+					new_content: Some(content.clone()),
+					warnings: Vec::new(),
+					op: Operation::Create,
+				},
+				PreparedPatchOp::Internal { url, content },
+			))
+		},
+		Operation::Update => {
+			if input.diff.is_empty() {
+				return Err(ToolError::ExecutionFailed("Update operation requires diff (hunks)".to_string()));
+			}
+			let raw = paths::read_internal_url(&url, cwd, token, router, scope).await?;
+			let (bom, stripped, ending) = text::normalize_file(&raw);
+			let hunks = parse_diff_hunks(&input.diff)?;
+			if hunks.is_empty() {
+				return Err(ToolError::ExecutionFailed("Diff contains no hunks".to_string()));
+			}
+			let (new_content, warnings) =
+				apply_hunks_to_content(&stripped, &url, &hunks, DEFAULT_FUZZY_THRESHOLD, true)?;
+			let final_content = text::denormalize_file(&bom, &new_content, ending);
+			Ok((
+				FileChange {
+					path: url.clone(),
+					new_path: None,
+					old_content: Some(raw),
+					new_content: Some(final_content.clone()),
+					warnings,
+					op: Operation::Update,
+				},
+				PreparedPatchOp::Internal { url, content: final_content },
+			))
+		},
+	}
+}
 
 pub fn render_changes(changes: Vec<FileChange>, header: &str) -> ToolResult {
 	let mut lines = vec![header.to_string()];

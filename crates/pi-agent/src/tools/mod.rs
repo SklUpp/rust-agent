@@ -90,6 +90,9 @@ use crate::workspace_writer::{FileVersion, WorkspaceWriter};
 
 /// Captured stdout+stderr budget for one bash call.
 const MAX_BASH_OUTPUT_BYTES: usize = 64 * 1024;
+/// In-memory ceiling for the full transcript handed to an artifact sink.
+/// Larger output is not buffered; the caller keeps only the bounded tail.
+const MAX_BASH_ARTIFACT_BYTES: usize = 8 * 1024 * 1024;
 /// Bash `timeout` bounds in seconds, matching the TypeScript tool.
 const DEFAULT_BASH_TIMEOUT_SECS: f64 = 300.0;
 const MIN_BASH_TIMEOUT_SECS: f64 = 1.0;
@@ -293,7 +296,55 @@ fn extract_leading_cd_target(command: &str) -> Option<(String, String)> {
 	while i < command.len() && matches!(command.as_bytes()[i], b' ' | b'\t') {
 		i += 1;
 	}
+	// A later `||`/`;`/pipe/background operator can observe the exit status of
+	// `cd` itself (`cd missing && run || fallback`), so hoisting `cd` out of
+	// the script would skip the fallback branch. Let the shell run it whole.
+	if has_top_level_control_flow(&command[i..]) {
+		return None;
+	}
 	Some((path, command[i..].to_string()))
+}
+
+/// True when a top-level `||`, `;`, pipe, or background `&` appears in
+/// `script` outside quotes and parentheses.
+fn has_top_level_control_flow(script: &str) -> bool {
+	let mut chars = script.chars().peekable();
+	let mut parens = 0usize;
+	while let Some(ch) = chars.next() {
+		match ch {
+			'\'' => {
+				for c in chars.by_ref() {
+					if c == '\'' {
+						break;
+					}
+				}
+			},
+			'"' => {
+				while let Some(c) = chars.next() {
+					if c == '\\' {
+						chars.next();
+					} else if c == '"' {
+						break;
+					}
+				}
+			},
+			'\\' => {
+				chars.next();
+			},
+			'(' => parens += 1,
+			')' => parens = parens.saturating_sub(1),
+			';' | '|' if parens == 0 => return true,
+			'&' if parens == 0 => {
+				if chars.peek() == Some(&'&') {
+					chars.next();
+				} else {
+					return true;
+				}
+			},
+			_ => {},
+		}
+	}
+	false
 }
 
 /// Append the skipped-file count to a grep result, when there is one.
@@ -319,8 +370,17 @@ fn is_valid_env_name(name: &str) -> bool {
 /// absolute paths are taken as given, and relative paths are joined to the
 /// agent cwd.
 fn resolve_bash_cwd(raw: Option<&str>, ctx: &AgentContext) -> Result<PathBuf, String> {
+	resolve_bash_cwd_from(raw, &ctx.cwd, ctx)
+}
+
+/// Resolve a cwd relative to `base` instead of the agent project root.
+fn resolve_bash_cwd_from(
+	raw: Option<&str>,
+	base: &Path,
+	ctx: &AgentContext,
+) -> Result<PathBuf, String> {
 	let Some(raw) = raw.filter(|raw| !raw.is_empty()) else {
-		return Ok(ctx.cwd.clone());
+		return Ok(base.to_path_buf());
 	};
 	if raw == "~" || raw.starts_with("~/") {
 		let Some(home) = ctx.env.get("HOME").map(PathBuf::from) else {
@@ -329,7 +389,7 @@ fn resolve_bash_cwd(raw: Option<&str>, ctx: &AgentContext) -> Result<PathBuf, St
 		return Ok(if raw == "~" { home } else { home.join(&raw[2..]) });
 	}
 	let path = PathBuf::from(raw);
-	Ok(if path.is_absolute() { path } else { ctx.cwd.join(path) })
+	Ok(if path.is_absolute() { path } else { base.join(path) })
 }
 
 /// Report a `cwd` that cannot be entered, before any command runs.
@@ -941,7 +1001,19 @@ impl Tool for BashTool {
 		if explicit_cwd.is_none()
 			&& let Some((cd_target, rest)) = extract_leading_cd_target(&command)
 		{
-			match resolve_bash_cwd(Some(&cd_target), ctx) {
+			// `<target>` is relative to the shell the command lands in, not the
+			// agent's project root: the persistent session may have `cd`-ed.
+			let base = match self.engine {
+				BashEngine::Persistent => match ctx.shell.as_ref() {
+					Some(shell) => match shell.snapshot_state().await {
+						Some(state) if !state.cwd.is_empty() => PathBuf::from(state.cwd),
+						_ => ctx.cwd.clone(),
+					},
+					None => ctx.cwd.clone(),
+				},
+				BashEngine::LegacyOneShot => ctx.cwd.clone(),
+			};
+			match resolve_bash_cwd_from(Some(&cd_target), &base, ctx) {
 				Ok(cwd) => {
 					explicit_cwd = Some(cwd);
 					command = rest;
@@ -989,17 +1061,33 @@ impl Tool for BashTool {
 			abort_token.abort(pi_shell::cancel::AbortReason::Signal);
 		});
 
-		// Bounded sink: the drain task consumes every chunk (so the child never
-		// blocks on a full pipe) but keeps only `MAX_BASH_OUTPUT_BYTES` of it.
-		let (tx, rx) = flume::unbounded::<String>();
+		// Bounded sink: the drain task consumes every chunk (the bounded channel
+		// backpressures the child instead of buffering unboundedly) and keeps
+		// only `MAX_BASH_OUTPUT_BYTES` in memory. The full transcript is retained
+		// solely for an artifact sink and only up to `MAX_BASH_ARTIFACT_BYTES`.
+		let wants_artifact = self.artifact_sink.is_some();
+		let (tx, rx) = flume::bounded::<String>(64);
 		let drain = tokio::spawn(async move {
 			let mut sink = BoundedText::new(MAX_BASH_OUTPUT_BYTES);
 			let mut full = String::new();
+			let mut full_complete = true;
 			while let Ok(chunk) = rx.recv_async().await {
-				full.push_str(&chunk);
+				if wants_artifact {
+					if full.len() >= MAX_BASH_ARTIFACT_BYTES {
+						full_complete = false;
+					} else {
+						let remaining = MAX_BASH_ARTIFACT_BYTES - full.len();
+						if chunk.len() <= remaining {
+							full.push_str(&chunk);
+						} else {
+							full.push_str(&chunk[..floor_char_boundary(&chunk, remaining)]);
+							full_complete = false;
+						}
+					}
+				}
 				sink.push(&chunk);
 			}
-			(full, sink)
+			(full, full_complete, sink)
 		});
 
 		let outcome = match shell {
@@ -1026,13 +1114,15 @@ impl Tool for BashTool {
 			},
 		};
 		watcher.abort();
-		let (full_output, bounded) = match drain.await {
+		let (full_output, full_complete, bounded) = match drain.await {
 			Ok(pair) => pair,
 			Err(err) => {
 				return Ok(tool_result(format!("bash output collector failed: {err}"), true));
 			},
 		};
-		let artifact_id = if bounded.dropped > 0 {
+		// A transcript over the in-memory cap is deliberately not persisted:
+		// a truncated artifact would silently lie about the full output.
+		let artifact_id = if bounded.dropped > 0 && full_complete {
 			if let Some(sink) = &self.artifact_sink {
 				sink.save_bash_output(&full_output).await
 			} else {
@@ -3123,6 +3213,11 @@ pub struct EditTool {
 	/// selector may follow the active model; upstream resolves lazily too.
 	mode: Mutex<edit_variants::EditMode>,
 	pending: Option<Arc<pending::PendingStore>>,
+	/// Internal URL router consulted before path resolution; absent in
+	/// embedders with no protocol handlers.
+	internal_urls: Option<Arc<internal_urls::InternalUrlRouter>>,
+	/// Per-session scope handed to handlers; never mutated after construction.
+	url_scope: Option<internal_urls::UrlScope>,
 }
 
 impl EditTool {
@@ -3148,7 +3243,23 @@ impl EditTool {
 			options: Mutex::new(options),
 			mode: Mutex::new(mode),
 			pending: Some(Arc::new(pending::PendingStore::new())),
+			internal_urls: None,
+			url_scope: None,
 		}
+	}
+
+	/// Mount the session's internal URL router.
+	#[must_use]
+	pub fn with_internal_urls(mut self, router: Arc<internal_urls::InternalUrlRouter>) -> Self {
+		self.internal_urls = Some(router);
+		self
+	}
+
+	/// Mount the per-session URL scope handed to protocol handlers.
+	#[must_use]
+	pub fn with_url_scope(mut self, scope: internal_urls::UrlScope) -> Self {
+		self.url_scope = Some(scope);
+		self
 	}
 
 	pub fn with_pending(mut self, pending: Arc<pending::PendingStore>) -> Self {
@@ -3289,7 +3400,7 @@ impl Tool for EditTool {
 					}
 				}
 			}
-			return hashline::edit::execute_sections(
+			return hashline::edit::execute_sections_with_router(
 				&self.store,
 				&self.registers,
 				&self.noop_guard,
@@ -3299,6 +3410,8 @@ impl Tool for EditTool {
 				input,
 				ctx,
 				self.pending.as_deref(),
+				self.internal_urls.as_deref(),
+				self.url_scope.as_ref(),
 			)
 			.await;
 		}
@@ -3332,12 +3445,14 @@ impl Tool for EditTool {
 				return Err(ToolError::Rejected(message));
 			}
 		}
-		edit_variants::execute(
+		edit_variants::execute_with_router(
 			mode,
 			args,
 			ctx,
 			self.pending.as_deref(),
 			Arc::clone(&self.store),
+			self.internal_urls.as_deref(),
+			self.url_scope.as_ref(),
 		)
 		.await
 	}
@@ -3910,7 +4025,11 @@ impl Tool for GlobTool {
 		};
 
 		if final_paths.is_empty() {
-			let mut msg = "No files found matching pattern".to_string();
+			let mut msg = if timed_out {
+				"Glob timed out; no matches collected yet".to_string()
+			} else {
+				"No files found matching pattern".to_string()
+			};
 			if let Some(note) = missing_note {
 				msg.push('\n');
 				msg.push_str(&note);
@@ -4315,6 +4434,16 @@ let skip = if let Some(skip_val) = args.get("skip") {
 				"No matches found".to_string()
 			};
 			let mut msg = skip_note(&base_msg, skipped);
+			if oversized_prefix > 0 {
+				msg.push('\n');
+				msg.push_str(&format!(
+					"[searched first 4 MiB of oversized file; {oversized_prefix} file(s)]"
+				));
+			}
+			if timed_out {
+				msg.push('\n');
+				msg.push_str("[grep timeout: returning partial results]");
+			}
 			if let Some(note) = missing_note {
 				msg.push('\n');
 				msg.push_str(&note);

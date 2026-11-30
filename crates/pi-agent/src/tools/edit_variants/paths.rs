@@ -4,8 +4,8 @@
 //! session cwd; when a path that must exist is missing, a unique workspace
 //! suffix match is used. Internal URL schemes are refused unless a mounted
 //! [`InternalUrlRouter`] can handle them and the handler is writable (see
-//! [`resolve_edit_path_with_router`]). Engines still call [`resolve_edit_path`]
-//! (no router) today; Wave 2 wires the router through `EditTool`.
+//! [`resolve_edit_path_with_router`]). Engines call the router-aware variant;
+//! [`resolve_edit_path`] remains the filesystem-only wrapper.
 
 use std::{
 	collections::HashSet,
@@ -112,6 +112,50 @@ pub enum EditPath {
 	Internal {
 		url: String,
 	},
+}
+
+impl EditPath {
+	/// Authored or resolved display path for messages and details.
+	pub fn display(&self) -> &str {
+		match self {
+			Self::Filesystem { display, .. } => display,
+			Self::Internal { url } => url,
+		}
+	}
+}
+
+/// Read the text behind a writable internal URL through its handler.
+pub async fn read_internal_url(
+	url: &str,
+	cwd: &Path,
+	token: &CancellationToken,
+	router: &InternalUrlRouter,
+	scope: Option<&UrlScope>,
+) -> Result<String, ToolError> {
+	let default_scope = UrlScope::default();
+	let scope = scope.unwrap_or(&default_scope);
+	router
+		.resolve(url, &scope.resolve_context(cwd, token))
+		.await
+		.map(|resource| resource.content)
+		.map_err(|message| ToolError::ExecutionFailed(format!("Failed to read {url}: {message}")))
+}
+
+/// Write text to a writable internal URL through its handler.
+pub async fn write_internal_url(
+	url: &str,
+	content: &str,
+	cwd: &Path,
+	token: &CancellationToken,
+	router: &InternalUrlRouter,
+	scope: Option<&UrlScope>,
+) -> Result<(), ToolError> {
+	let default_scope = UrlScope::default();
+	let scope = scope.unwrap_or(&default_scope);
+	router
+		.write(url, content, &scope.write_context(cwd, token))
+		.await
+		.map_err(|message| ToolError::ExecutionFailed(format!("Failed to write {url}: {message}")))
 }
 
 /// Resolve the authored path for an edit call (filesystem only).

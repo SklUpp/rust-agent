@@ -35,6 +35,7 @@ use crate::windows::configure_windows_path;
 use crate::{
 	cancel::{AbortReason, AbortToken, CancelToken},
 	minimizer, process,
+	state::ShellStateSnapshot,
 };
 
 pub(crate) struct ShellSessionCore {
@@ -239,6 +240,10 @@ pub struct Shell {
 	pub(crate) session: Arc<TokioMutex<Option<ShellSessionCore>>>,
 	abort_state:        ShellAbortState,
 	config:             ShellConfig,
+	/// Last known exported cwd/env, updated under a short std lock before and
+	/// after each persistent run so parallel callers can snapshot the session
+	/// without touching the (possibly held) session mutex.
+	pub(crate) state_cache: Arc<std::sync::Mutex<Option<ShellStateSnapshot>>>,
 }
 
 impl Shell {
@@ -262,6 +267,7 @@ impl Shell {
 			session: Arc::new(TokioMutex::new(None)),
 			abort_state: ShellAbortState::default(),
 			config,
+			state_cache: Arc::new(std::sync::Mutex::new(None)),
 		}
 	}
 
@@ -279,6 +285,7 @@ impl Shell {
 		};
 		run_shell_session(
 			self.session.clone(),
+			self.state_cache.clone(),
 			self.abort_state.clone(),
 			self.config.clone(),
 			run_config,
@@ -457,6 +464,7 @@ enum SessionRunOutcome {
 
 async fn run_shell_session(
 	session: Arc<TokioMutex<Option<ShellSessionCore>>>,
+	state_cache: Arc<std::sync::Mutex<Option<ShellStateSnapshot>>>,
 	abort_state: ShellAbortState,
 	config: ShellConfig,
 	run_config: ShellRunConfig,
@@ -482,6 +490,7 @@ async fn run_shell_session(
 	let run_started = Arc::new(AtomicBool::new(false));
 	let mut run_task = tokio::spawn({
 		let session = session.clone();
+		let state_cache = state_cache.clone();
 		let abort_state = abort_state.clone();
 		let tokio_cancel = tokio_cancel.clone();
 		let spawn_registry = spawn_registry.clone();
@@ -502,6 +511,7 @@ async fn run_shell_session(
 			// never touched.
 			if session_guard.as_ref().is_some_and(|session| session.in_flight) {
 				*session_guard = None;
+				crate::state::store_snapshot(&state_cache, None);
 			}
 			if ct_wait.aborted() {
 				return SessionRunOutcome::CancelledBeforeStart(ct_wait.wait().await);
@@ -533,6 +543,12 @@ async fn run_shell_session(
 			}
 
 			abort_state.set(at_run.clone()).await;
+			// Publish the last-known state before the command holds the session
+			// mutex, so parallel callers can still snapshot cwd/env.
+			crate::state::store_snapshot(
+				&state_cache,
+				Some(ShellStateSnapshot::capture(session)),
+			);
 			// Ownership is marked under the lock before dispatch. Any abrupt
 			// exit (panic, hard abort, dropped caller) leaves it set, and the
 			// next lock holder invalidates exactly this core.
@@ -547,8 +563,13 @@ async fn run_shell_session(
 			// a shell an interrupted command left mid-pipeline.
 			if cancelled || !keepalive {
 				*session_guard = None;
+				crate::state::store_snapshot(&state_cache, None);
 			} else if let Some(session) = session_guard.as_mut() {
 				session.in_flight = false;
+				crate::state::store_snapshot(
+					&state_cache,
+					Some(ShellStateSnapshot::capture(session)),
+				);
 			}
 			abort_state.clear_if(&at_run).await;
 			SessionRunOutcome::Completed {
@@ -588,6 +609,7 @@ async fn run_shell_session(
 						&& session_guard.as_ref().is_some_and(|core| core.in_flight)
 					{
 						*session_guard = None;
+						crate::state::store_snapshot(&state_cache, None);
 					}
 					started
 				},
@@ -622,6 +644,7 @@ async fn run_shell_session(
 				&& session_guard.as_ref().is_some_and(|session| session.in_flight)
 			{
 				*session_guard = None;
+				crate::state::store_snapshot(&state_cache, None);
 			}
 			return Err(Error::msg(format!("Shell execution task failed: {err}")));
 		},

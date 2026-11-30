@@ -43,19 +43,43 @@ pub async fn execute(
 	pending: Option<&crate::tools::pending::PendingStore>,
 	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
 ) -> Result<ToolResult, ToolError> {
+	execute_with_router(args, ctx, pending, snapshots, None, None).await
+}
+
+pub async fn execute_with_router(
+	args: &Value,
+	ctx: &AgentContext,
+	pending: Option<&crate::tools::pending::PendingStore>,
+	snapshots: std::sync::Arc<crate::tools::hashline::SnapshotStore>,
+	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
+	scope: Option<&crate::tools::internal_urls::UrlScope>,
+) -> Result<ToolResult, ToolError> {
 	let input = super::require_str(args, "input")?;
 	let hunks = parse_apply_patch(&input)?;
 	if hunks.is_empty() {
 		return Err(ToolError::ExecutionFailed("No files were modified.".to_string()));
 	}
 	for hunk in &hunks {
-		// Reject internal URLs before any write, per authored path.
-		paths::ensure_no_internal_scheme(&hunk.path)?;
-		if let Some(rename) = &hunk.rename {
-			paths::ensure_no_internal_scheme(rename)?;
+		// Reject internal URLs before any write unless a mounted router owns
+		// the scheme; a writable handler with a source path then edits the file.
+		for path in std::iter::once(&hunk.path).chain(hunk.rename.iter()) {
+			if paths::internal_url_scheme(path).is_some()
+				&& !router.is_some_and(|router| router.can_handle(path))
+			{
+				paths::ensure_no_internal_scheme(path)?;
+			}
 		}
 	}
-	let changes = super::patch::apply_inputs(&hunks, &ctx.cwd, &ctx.cancellation_token, pending, snapshots).await?;
+	let changes = super::patch::apply_inputs_with_router(
+		&hunks,
+		&ctx.cwd,
+		&ctx.cancellation_token,
+		pending,
+		snapshots,
+		router,
+		scope,
+	)
+	.await?;
 	Ok(super::patch::render_changes(changes, "Success. Updated the following files:"))
 }
 
