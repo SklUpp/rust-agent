@@ -6188,10 +6188,12 @@ impl SqliteStore {
 	}
 
 	/// Move the active leaf to an existing message without appending a
-	/// `branch_summary`. Switches `active_branch_id` to the message's branch
-	/// when needed and clears any compacted projection. Abandoned siblings stay
-	/// in the journal; only the leaf pointer moves.
-	pub fn set_active_leaf(&mut self, session_id: &str, message_id: &str) -> StoreResult<()> {
+	/// `branch_summary`. When the message is the branch tip the branch is just
+	/// activated. When it is an earlier (non-tip) message a fresh branch is cut
+	/// at that message, so later appends stay linear per branch and a fork of
+	/// the journal keeps its topology valid. Abandoned siblings stay in the
+	/// journal; only the leaf pointer moves. Returns the new active branch id.
+	pub fn set_active_leaf(&mut self, session_id: &str, message_id: &str) -> StoreResult<String> {
 		validate_id("session id", session_id)?;
 		validate_id("message id", message_id)?;
 		let now = now_ms();
@@ -6213,14 +6215,41 @@ impl SqliteStore {
 				"message belongs to a different session".to_string(),
 			));
 		}
-		let session_row: Option<(String, Option<String>)> = transaction
+		let leaf: Option<String> = transaction
 			.query_row(
-				"SELECT payload_json, active_branch_id FROM sessions WHERE id = ?1",
+				"SELECT leaf_message_id FROM branches WHERE id = ?1 AND session_id = ?2",
+				params![branch_id, session_id],
+				|row| row.get(0),
+			)
+			.optional()?
+			.ok_or_else(|| StoreError::NotFound(format!("branch {branch_id} does not exist")))?;
+		let active_branch_id = if leaf.as_deref() == Some(message_id) {
+			branch_id
+		} else {
+			let new_branch_id = format!("{session_id}.branch-{}", crate::output::session_id());
+			transaction.execute(
+				"INSERT INTO branches \
+				 (id, session_id, parent_branch_id, parent_message_id, leaf_message_id, payload_json, created_at_ms) \
+				 VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
+				params![
+					new_branch_id,
+					session_id,
+					branch_id,
+					message_id,
+					encode_json(&Value::Null)?,
+					now
+				],
+			)?;
+			new_branch_id
+		};
+		let session_row: Option<String> = transaction
+			.query_row(
+				"SELECT payload_json FROM sessions WHERE id = ?1",
 				params![session_id],
-				|row| Ok((row.get(0)?, row.get(1)?)),
+				|row| row.get(0),
 			)
 			.optional()?;
-		let Some((session_payload_json, _active)) = session_row else {
+		let Some(session_payload_json) = session_row else {
 			return Err(StoreError::NotFound(format!("session {session_id} does not exist")));
 		};
 		let mut session_payload: Value = decode_json(&session_payload_json)?;
@@ -6230,14 +6259,10 @@ impl SqliteStore {
 		let updated_payload_json = encode_json(&session_payload)?;
 		transaction.execute(
 			"UPDATE sessions SET active_branch_id = ?1, payload_json = ?2, updated_at_ms = ?3 WHERE id = ?4",
-			params![branch_id, updated_payload_json, now, session_id],
-		)?;
-		transaction.execute(
-			"UPDATE branches SET leaf_message_id = ?1 WHERE id = ?2",
-			params![message_id, branch_id],
+			params![active_branch_id, updated_payload_json, now, session_id],
 		)?;
 		transaction.commit()?;
-		Ok(())
+		Ok(active_branch_id)
 	}
 
 	/// Child sessions linked through `parent_session_id`, depth-first, parent
@@ -6265,21 +6290,42 @@ impl SqliteStore {
 		Ok(out)
 	}
 
-	/// Delete one session and every child linked by `parent_session_id`. Rows in
-	/// dependent tables are removed first; other sessions and their historical
-	/// references stay untouched. Caller removes artifact directories and shared
-	/// blobs separately.
+	/// Delete one session and every child linked by `parent_session_id`.
+	/// Descendants are deleted first, the root session last, so
+	/// `sessions(parent_session_id)` foreign keys stay satisfied. Row cleanup
+	/// inside each session also breaks self-references before deleting messages
+	/// and branches. Other sessions and their historical references stay
+	/// untouched. Caller removes artifact directories separately.
 	pub fn delete_session_tree(&mut self, session_id: &str) -> StoreResult<Vec<String>> {
 		validate_id("session id", session_id)?;
-		let mut ids = self.child_session_ids(session_id)?;
-		ids.push(session_id.to_string());
+		let ids = self.session_tree_deepest_first(session_id)?;
 		let transaction = self
 			.connection
 			.transaction_with_behavior(TransactionBehavior::Immediate)?;
-		for id in ids.iter().rev() {
+		for id in &ids {
 			delete_session_rows_tx(&transaction, id)?;
 		}
 		transaction.commit()?;
+		Ok(ids)
+	}
+
+	/// Ids in `session_id`'s descendant tree ordered deepest-first, root last.
+	/// The recursive CTE deduplicates, so a malformed cycle terminates.
+	fn session_tree_deepest_first(&self, session_id: &str) -> StoreResult<Vec<String>> {
+		let mut statement = self.connection.prepare(
+			"WITH RECURSIVE tree(id, depth) AS ( \
+				SELECT id, 0 FROM sessions WHERE id = ?1 \
+				UNION \
+				SELECT child.id, tree.depth + 1 FROM sessions child \
+					JOIN tree ON child.parent_session_id = tree.id \
+			) \
+			SELECT id FROM tree ORDER BY depth DESC, id",
+		)?;
+		let rows = statement.query_map(params![session_id], |row| row.get::<_, String>(0))?;
+		let mut ids = Vec::new();
+		for row in rows {
+			ids.push(row?);
+		}
 		Ok(ids)
 	}
 
@@ -7738,9 +7784,17 @@ fn branch_point_on_ancestry(
 }
 
 fn delete_session_rows_tx(transaction: &Transaction<'_>, session_id: &str) -> StoreResult<()> {
-	// Child-first callers already order ids; this helper deletes one session's
-	// rows. Tables without ON DELETE CASCADE need explicit cleanup. Order avoids
-	// FK violations on deliveries.message_id and worker_completions.delivery_id.
+	// Callers order ids deepest-first. Tables without ON DELETE CASCADE need
+	// explicit cleanup. Self-referencing columns are nulled first so `PRAGMA
+	// foreign_keys = ON` cannot reject deleting a parent row before its child.
+	transaction.execute(
+		"UPDATE messages SET parent_message_id = NULL WHERE session_id = ?1",
+		params![session_id],
+	)?;
+	transaction.execute(
+		"UPDATE branches SET parent_branch_id = NULL WHERE session_id = ?1",
+		params![session_id],
+	)?;
 	transaction.execute(
 		"DELETE FROM stream_drafts WHERE session_id = ?1",
 		params![session_id],
@@ -14830,5 +14884,177 @@ mod tests {
 		])
 		.expect_err("cycle must fail");
 		assert!(matches!(error, StoreError::Validation(_)));
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn delete_session_tree_deletes_nested_children_first_with_foreign_keys_on() {
+		let root = fresh_root("cascade-fk");
+		let path = root.join("sessions.db");
+		let mut store = SqliteStore::open(&path).expect("open store");
+		store
+			.connection()
+			.execute_batch("PRAGMA foreign_keys = ON;")
+			.expect("enable foreign keys");
+		for (id, parent) in [("s1", None), ("s2", Some("s1")), ("s3", Some("s2"))] {
+			store
+				.create_session(NewSession {
+					id: id.to_string(),
+					parent_session_id: parent.map(str::to_string),
+					payload: json!({
+						"type": "session",
+						"id": id,
+						"timestamp": "2026-01-01T00:00:00Z",
+						"cwd": "/tmp",
+					}),
+					initial_branch_id: format!("{id}.b"),
+					initial_branch_payload: json!({}),
+				})
+				.expect("create session");
+			store
+				.connection()
+				.execute(
+					"INSERT INTO messages (id, session_id, branch_id, parent_message_id, payload_json, created_at_ms) \
+					 VALUES (?1, ?2, ?3, NULL, ?4, 0)",
+					params![
+						format!("{id}.m1"),
+						id,
+						format!("{id}.b"),
+						json!({
+							"type": "message",
+							"id": format!("{id}.m1"),
+							"timestamp": "2026-01-01T00:00:00Z",
+							"message": {"role": "user", "content": "hi", "timestamp": 1},
+						})
+						.to_string()
+					],
+				)
+				.expect("insert root message");
+			store
+				.connection()
+				.execute(
+					"INSERT INTO messages (id, session_id, branch_id, parent_message_id, payload_json, created_at_ms) \
+					 VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+					params![
+						format!("{id}.m2"),
+						id,
+						format!("{id}.b"),
+						format!("{id}.m1"),
+						json!({
+							"type": "message",
+							"id": format!("{id}.m2"),
+							"parentId": format!("{id}.m1"),
+							"timestamp": "2026-01-01T00:00:00Z",
+							"message": {"role": "assistant", "content": "ok", "stopReason": "stop", "timestamp": 2},
+						})
+						.to_string()
+					],
+				)
+				.expect("insert chained message");
+		}
+
+		let deleted = store.delete_session_tree("s1").expect("delete tree");
+		assert_eq!(deleted.first().map(String::as_str), Some("s3"), "deepest first");
+		assert_eq!(deleted.last().map(String::as_str), Some("s1"), "root last");
+		for id in ["s1", "s2", "s3"] {
+			assert!(store.session(id).expect("query").is_none(), "{id} deleted");
+		}
+		drop(store);
+		let _ = std::fs::remove_dir_all(root);
+	}
+
+	#[test]
+	fn rewind_off_the_tip_cuts_a_new_branch_and_stays_forkable() {
+		let root = fresh_root("rewind-fork");
+		let path = root.join("sessions.db");
+		let mut store = SqliteStore::open(&path).expect("open store");
+		store
+			.create_session(NewSession {
+				id: "s".to_string(),
+				parent_session_id: None,
+				payload: json!({
+					"type": "session",
+					"id": "s",
+					"timestamp": "2026-01-01T00:00:00Z",
+					"cwd": "/tmp",
+				}),
+				initial_branch_id: "s.main".to_string(),
+				initial_branch_payload: json!({}),
+			})
+			.expect("create session");
+		let message = |id: &str, parent: Option<&str>| NewMessage {
+			id: id.to_string(),
+			session_id: "s".to_string(),
+			branch_id: "s.main".to_string(),
+			parent_message_id: parent.map(str::to_string),
+			payload: json!({
+				"type": "message",
+				"id": id,
+				"parentId": parent,
+				"timestamp": "2026-01-01T00:00:00Z",
+				"message": {"role": "user", "content": id, "timestamp": 1},
+			}),
+		};
+		store.append_message(message("m1", None)).expect("append m1");
+		store.append_message(message("m2", Some("m1"))).expect("append m2");
+
+		let new_branch = store
+			.set_active_leaf("s", "m1")
+			.expect("rewind to m1");
+		assert_ne!(new_branch, "s.main", "rewind off the tip cuts a branch");
+		store
+			.append_message(NewMessage {
+				branch_id: new_branch.clone(),
+				..message("m3", Some("m1"))
+			})
+			.expect("append after rewind");
+
+		let snapshot = store.load_session_snapshot("s").expect("snapshot");
+		let branches: Vec<NewBranch> = snapshot
+			.branches
+			.iter()
+			.map(|branch| NewBranch {
+				id: branch.id.clone(),
+				session_id: "f".to_string(),
+				parent_branch_id: branch.parent_branch_id.clone(),
+				parent_message_id: branch.parent_message_id.clone(),
+				payload: branch.payload.clone(),
+			})
+			.collect();
+		let messages: Vec<NewMessage> = snapshot
+			.session_messages
+			.iter()
+			.map(|msg| NewMessage {
+				id: msg.id.clone(),
+				session_id: "f".to_string(),
+				branch_id: msg.branch_id.clone(),
+				parent_message_id: msg.parent_message_id.clone(),
+				payload: msg.payload.clone(),
+			})
+			.collect();
+		store
+			.create_fork_atomic(ForkWrite {
+				session: NewSession {
+					id: "f".to_string(),
+					parent_session_id: Some("s".to_string()),
+					payload: json!({
+						"type": "session",
+						"id": "f",
+						"parentSession": "s",
+						"timestamp": "2026-01-01T00:00:00Z",
+						"cwd": "/tmp",
+					}),
+					initial_branch_id: new_branch.clone(),
+					initial_branch_payload: json!({}),
+				},
+				branches,
+				messages,
+				active_branch_id: new_branch,
+				active_leaf_message_id: Some("m3".to_string()),
+				projection: None,
+			})
+			.expect("fork after rewind");
+		drop(store);
+		let _ = std::fs::remove_dir_all(root);
 	}
 }

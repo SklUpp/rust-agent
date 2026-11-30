@@ -1138,10 +1138,53 @@ pub fn filter_messages_after_reset<'a>(
 		.iter()
 		.map(|entry| entry.id.as_str())
 		.collect();
+	// A tool result appended after `/clear` may answer a call issued before the
+	// boundary; replaying it without its call is an orphan tool result.
+	let pre_boundary_ids: HashSet<&str> = branch_entries[..pos]
+		.iter()
+		.map(|entry| entry.id.as_str())
+		.collect();
+	let mut pre_boundary_calls: HashSet<String> = HashSet::new();
+	for message in messages {
+		if message.message.role != "assistant"
+			|| !pre_boundary_ids.contains(message.id.as_str())
+		{
+			continue;
+		}
+		pre_boundary_calls.extend(
+			message
+				.message
+				.content
+				.parts()
+				.iter()
+				.filter(|part| part.kind == "toolCall")
+				.filter_map(|part| {
+					part
+						.extra
+						.get("id")
+						.and_then(serde_json::Value::as_str)
+						.map(str::to_string)
+				}),
+		);
+	}
 	messages
 		.iter()
 		.copied()
-		.filter(|message| allowed.contains(message.id.as_str()))
+		.filter(|message| {
+			if !allowed.contains(message.id.as_str()) {
+				return false;
+			}
+			if message.message.role == "toolResult"
+				&& message
+					.message
+					.tool_call_id
+					.as_deref()
+					.is_some_and(|id| pre_boundary_calls.contains(id))
+			{
+				return false;
+			}
+			true
+		})
 		.collect()
 }
 
@@ -5404,8 +5447,9 @@ fn fork_durable_atomic(db_path: &Path, source_id: &str, new_cwd: Option<&Path>, 
 	fork_header.provider_prompt_cache_key = fork_header.provider_prompt_cache_key.take().or_else(|| Some(source_id.to_string()));
 	fork_header.timestamp = output::iso8601(SystemTime::now());
 	if let Some(cwd) = new_cwd { fork_header.cwd = cwd.display().to_string(); }
-	// Inherit the model active at the branch point (header.model) without
-	// mutating the source session or any global default.
+	// Inherit the model active at the branch point: the newest `model_change`
+	// on the branch path up to the fork leaf, never a blind header copy. The
+	// source session and any global default stay untouched.
 	let effective_leaf = snapshot
 		.leaf
 		.clone()
@@ -5416,6 +5460,26 @@ fn fork_durable_atomic(db_path: &Path, source_id: &str, new_cwd: Option<&Path>, 
 				.find(|b| b.id == snapshot.branch_id)
 				.and_then(|b| b.leaf_message_id.clone().or_else(|| b.parent_message_id.clone()))
 		});
+	let fork_leaf = effective_leaf.as_deref();
+	for row in &snapshot.branch_messages {
+		let Ok(entry) = serde_json::from_value::<SessionEntry>(row.payload.clone()) else {
+			continue;
+		};
+		if entry.kind == "model_change"
+			&& let Some(model_ref) = entry.extra.get("model").and_then(serde_json::Value::as_str)
+		{
+			match model_ref.split_once('/') {
+				Some((provider, model)) => {
+					fork_header.provider = Some(provider.to_string());
+					fork_header.model = Some(model.to_string());
+				},
+				None => fork_header.model = Some(model_ref.to_string()),
+			}
+		}
+		if fork_leaf == Some(row.id.as_str()) {
+			break;
+		}
+	}
 	// Validate the active-path projection for replayability, then copy the
 	// ENTIRE journal (all branches, including abandoned) into the fork.
 	let mut projected_entries = Vec::new();
@@ -8587,5 +8651,114 @@ mod tests {
 			..TurnRecord::default()
 		};
 		assert!(!turn_was_interrupted(&completed, true, true));
+	}
+
+	fn message_entry(value: serde_json::Value) -> MessageEntry {
+		serde_json::from_value(value).expect("message entry")
+	}
+
+	#[test]
+	fn reset_filter_drops_tool_results_answering_pre_boundary_calls() {
+		let assistant = message_entry(json!({
+			"type": "message",
+			"id": "a1",
+			"timestamp": "2026-01-01T00:00:00Z",
+			"message": {
+				"role": "assistant",
+				"content": [{"type": "toolCall", "id": "c1", "name": "bash", "arguments": {}}],
+				"stopReason": "toolUse",
+				"timestamp": 1
+			}
+		}));
+		let tool_result = message_entry(json!({
+			"type": "message",
+			"id": "t1",
+			"parentId": "r1",
+			"timestamp": "2026-01-01T00:00:00Z",
+			"message": {
+				"role": "toolResult",
+				"toolCallId": "c1",
+				"toolName": "bash",
+				"content": "late",
+				"timestamp": 2
+			}
+		}));
+		let user = message_entry(json!({
+			"type": "message",
+			"id": "u2",
+			"parentId": "t1",
+			"timestamp": "2026-01-01T00:00:00Z",
+			"message": {"role": "user", "content": "again", "timestamp": 3}
+		}));
+		let entry = |id: &str, kind: &str| SessionEntry {
+			kind: kind.to_string(),
+			id: id.to_string(),
+			parent_id: None,
+			timestamp: "2026-01-01T00:00:00Z".to_string(),
+			extra: serde_json::Value::Null,
+		};
+		let path = [
+			entry("a1", "message"),
+			entry("r1", "reset_boundary"),
+			entry("t1", "message"),
+			entry("u2", "message"),
+		];
+		let path_refs: Vec<&SessionEntry> = path.iter().collect();
+		let messages = [&assistant, &tool_result, &user];
+		let kept = filter_messages_after_reset(&path_refs, &messages);
+		assert_eq!(kept.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), vec!["u2"]);
+	}
+
+	#[test]
+	fn rewind_then_append_forks_with_model_change_at_branch_point() {
+		let dir = temp_dir();
+		let mut store = SessionStore::open(&options(dir.clone(), Some("rewind-model")));
+		assert!(store.enabled(), "store opens: {:?}", store.corrupt_reason());
+		let entry = |id: &str, parent: Option<&str>| MessageEntry {
+			kind: "message".to_string(),
+			id: id.to_string(),
+			parent_id: parent.map(str::to_string),
+			timestamp: "2026-01-01T00:00:00Z".to_string(),
+			message: serde_json::from_value(json!({
+				"role": "user",
+				"content": id,
+				"timestamp": 1,
+			}))
+			.expect("message"),
+			extra: serde_json::Map::new(),
+		};
+		store
+			.append_message_compat(&entry("m1", None))
+			.expect("append m1");
+		store
+			.append_message_compat(&entry("m2", Some("m1")))
+			.expect("append m2");
+		// Rewind off the tip, then append: a fresh branch keeps the journal
+		// linear and forkable.
+		assert_eq!(store.branch_to("m1").expect("rewind"), "m1");
+		store
+			.append_message_compat(&entry("m3", Some("m1")))
+			.expect("append after rewind");
+		store
+			.append_model_change("openai/gpt-x", "default")
+			.expect("model change");
+
+		let file = store.file().expect("session file").to_path_buf();
+		drop(store);
+		let fork_dir = temp_dir();
+		let fork_file = fork_session(&file, None, Some(&fork_dir)).expect("fork session");
+		let stem = fork_file
+			.file_stem()
+			.and_then(std::ffi::OsStr::to_str)
+			.expect("fork stem")
+			.to_string();
+		let forked = SessionStore::open(&options(fork_dir.clone(), Some(&stem)));
+		assert!(forked.enabled(), "forked session opens: {:?}", forked.corrupt_reason());
+		let header = forked.header().expect("fork header");
+		assert_eq!(header.provider.as_deref(), Some("openai"), "fork model provider");
+		assert_eq!(header.model.as_deref(), Some("gpt-x"), "fork model at branch point");
+
+		fs::remove_dir_all(dir).ok();
+		fs::remove_dir_all(fork_dir).ok();
 	}
 }

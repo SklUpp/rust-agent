@@ -2650,7 +2650,9 @@ fn scan_one_sessions_db(
 			.map_err(|error| format!("{}: {error}", db_path.display()))?;
 	}
 	if table_exists_sqlite(&connection, "executions") {
-		scan_sqlite_text_column(&connection, "SELECT payload_json FROM executions", hashes)
+		scan_sqlite_text_column(&connection, "SELECT intent_json FROM executions", hashes)
+			.map_err(|error| format!("{}: {error}", db_path.display()))?;
+		scan_sqlite_text_column(&connection, "SELECT outcome_json FROM executions", hashes)
 			.map_err(|error| format!("{}: {error}", db_path.display()))?;
 	}
 	Ok(())

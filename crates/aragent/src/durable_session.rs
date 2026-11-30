@@ -1277,14 +1277,11 @@ impl DurableSession {
 		let projection_arc = Arc::clone(&self.projection);
 		let resume_seed_arc = Arc::clone(&self.resume_seed);
 		self.writer.call(move |store| {
-			store.set_active_leaf(&session_id, &entry_id)?;
-			let record = store.message(&entry_id)?.ok_or_else(|| {
-				StoreError::NotFound(format!("message {entry_id} not found after leaf move"))
-			})?;
+			let branch_id = store.set_active_leaf(&session_id, &entry_id)?;
 			*lock(&projection_arc) = None;
 			*lock(&resume_seed_arc) = None;
 			let mut cursor = lock(&cursor);
-			cursor.branch = record.branch_id;
+			cursor.branch = branch_id;
 			cursor.leaf = Some(entry_id);
 			Ok(())
 		})
@@ -3479,9 +3476,11 @@ pub fn list_session_summaries(dir: &Path) -> StoreResult<Vec<StoredSessionSummar
 	Ok(summaries)
 }
 
-/// Delete a session tree (parent + child subagent sessions), their artifact
-/// directories, and blobs that no longer have any SQLite reference in this
-/// agent dir. Other sessions stay untouched.
+/// Delete a session tree (parent + child subagent sessions) and their artifact
+/// directories. Rows for the whole tree are removed from this project's SQLite;
+/// other sessions stay untouched. Shared blobs are **not** deleted here — the
+/// blob store can be shared across projects/executions, so unreferenced blobs
+/// are left to `arag gc`, which proves global absence with `--apply`.
 pub fn delete_session_cascade(dir: &Path, session_id: &str) -> StoreResult<Vec<String>> {
 	let db_path = database_path(dir);
 	if !db_path.exists() {
@@ -3494,9 +3493,6 @@ pub fn delete_session_cascade(dir: &Path, session_id: &str) -> StoreResult<Vec<S
 	if store.session(session_id)?.is_none() {
 		return Err(StoreError::NotFound(format!("session {session_id} does not exist")));
 	}
-	let mut victim_ids = store.child_session_ids(session_id)?;
-	victim_ids.push(session_id.to_string());
-	let candidate_blobs = collect_session_blob_hashes(&store, &victim_ids)?;
 	let deleted = store.delete_session_tree(session_id)?;
 	for id in &deleted {
 		let Some(art) = crate::session::artifacts_directory_for(&session_path(dir, id)) else {
@@ -3511,83 +3507,7 @@ pub fn delete_session_cascade(dir: &Path, session_id: &str) -> StoreResult<Vec<S
 			})?;
 		}
 	}
-	let remaining = collect_db_blob_hashes(&store)?;
-	let blobs_root = crate::dirs::agent_subdir("blobs", crate::dirs::AgentDirCategory::Data);
-	for hash in candidate_blobs {
-		if remaining.contains(&hash) {
-			continue;
-		}
-		let path = blobs_root.join(&hash);
-		if path.is_file() {
-			let _ = std::fs::remove_file(path);
-		}
-	}
 	Ok(deleted)
-}
-
-fn collect_session_blob_hashes(
-	store: &SqliteStore,
-	session_ids: &[String],
-) -> StoreResult<HashSet<String>> {
-	let mut hashes = HashSet::new();
-	for session_id in session_ids {
-		for row in store.session_messages(session_id)? {
-			extract_blob_hashes_from_text(&row.payload.to_string(), &mut hashes);
-		}
-		for artifact in store.artifacts(session_id)? {
-			extract_blob_hashes_from_text(&artifact.location, &mut hashes);
-			extract_blob_hashes_from_text(&artifact.metadata.to_string(), &mut hashes);
-		}
-	}
-	Ok(hashes)
-}
-
-fn collect_db_blob_hashes(store: &SqliteStore) -> StoreResult<HashSet<String>> {
-	let mut hashes = HashSet::new();
-	for record in store.list_sessions()? {
-		for row in store.session_messages(&record.id)? {
-			extract_blob_hashes_from_text(&row.payload.to_string(), &mut hashes);
-		}
-		for artifact in store.artifacts(&record.id)? {
-			extract_blob_hashes_from_text(&artifact.location, &mut hashes);
-			extract_blob_hashes_from_text(&artifact.metadata.to_string(), &mut hashes);
-		}
-	}
-	Ok(hashes)
-}
-
-fn extract_blob_hashes_from_text(text: &str, hashes: &mut HashSet<String>) {
-	let bytes = text.as_bytes();
-	let needle = b"blob:sha256:";
-	let mut start = 0usize;
-	while let Some(rel) = bytes[start..]
-		.windows(needle.len())
-		.position(|window| window.eq_ignore_ascii_case(needle))
-	{
-		let at = start + rel;
-		let hash_start = at + needle.len();
-		let hash_end = hash_start + 64;
-		if hash_end > bytes.len() {
-			break;
-		}
-		if at > 0 && bytes[at - 1].is_ascii_alphanumeric() {
-			start = at + 1;
-			continue;
-		}
-		if hash_end < bytes.len() && bytes[hash_end].is_ascii_alphanumeric() {
-			start = at + 1;
-			continue;
-		}
-		let hash = &bytes[hash_start..hash_end];
-		if hash.iter().all(u8::is_ascii_hexdigit) {
-			hashes.insert(
-				hash.iter()
-					.map(|byte| char::from(byte.to_ascii_lowercase()))
-					.collect(),
-			);
-		}
-		start = hash_end;
-	}
 }
 
 /// Virtual per-session path for a durable id. The content lives in the shared
