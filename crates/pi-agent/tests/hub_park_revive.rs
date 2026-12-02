@@ -2527,8 +2527,10 @@ async fn revived_child_is_bound_at_its_recorded_depth() {
 		result.content
 	);
 
-	// Below max depth the nested `task` tool keeps the agent context, so the
-	// self-spawn guard fires instead of the root tool accepting the spawn.
+	// Below max depth the nested `task` tool keeps the recorded agent context.
+	// Same-type spawn is allowed when `spawns` permits it (OMP parity), so the
+	// contract's spawn policy is what proves the child context was restored: a
+	// root tool would fall back to `spawns: *` and accept this spawn.
 	let root = session_root("depth-agent");
 	let provider = ScriptProvider::new(vec![task_call(), Message::assistant("done")]);
 	let supervisor = one_turn(provider.clone(), 2);
@@ -2538,7 +2540,7 @@ async fn revived_child_is_bound_at_its_recorded_depth() {
 		&id,
 		&[&Message::user("prior"), &Message::assistant("ok")],
 	);
-	let contract = contract_for(
+	let mut contract = contract_for(
 		&id,
 		&root,
 		"investigate",
@@ -2546,6 +2548,7 @@ async fn revived_child_is_bound_at_its_recorded_depth() {
 		"scout",
 		1,
 	);
+	contract.spawns = Some("none".to_string());
 	let replayed = load_transcript(&transcript_path(&root, &id)).expect("transcript");
 	let mut revived = DefaultPersistedReviverFactory::new(provider, registry_with_builtins())
 		.revive(&contract, replayed, Some(&supervisor))
@@ -2557,8 +2560,8 @@ async fn revived_child_is_bound_at_its_recorded_depth() {
 		.expect("revived turn");
 	let result = &turns[0].tool_results[0];
 	assert!(
-		result.content.contains("from within itself"),
-		"the revived task tool must carry the child agent context: {}",
+		result.content.contains("Cannot spawn 'scout'"),
+		"the revived task tool must carry the child's recorded spawn policy: {}",
 		result.content
 	);
 }

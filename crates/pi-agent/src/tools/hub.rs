@@ -95,6 +95,7 @@ impl HubTool {
 
 	/// Jobs owned by this caller (the agent that spawned them). Root owns jobs
 	/// whose `parent_id` is `None`; a child owns its own direct children only.
+	/// `owner` is the caller's lifecycle key, matching `parent_id`.
 	fn owned_jobs(&self) -> Vec<ChildRecord> {
 		self
 			.supervisor
@@ -1379,26 +1380,48 @@ impl HubTool {
 			return self.message_result(&sender, message);
 		}
 
-		let ids: Option<Vec<String>> = obj.get("ids").and_then(Value::as_array).map(|values| {
-			values
-				.iter()
-				.filter_map(Value::as_str)
-				.map(str::to_string)
-				.collect()
-		});
+		let requested_ids: Option<Vec<String>> =
+			obj.get("ids").and_then(Value::as_array).map(|values| {
+				values
+					.iter()
+					.filter_map(Value::as_str)
+					.map(str::to_string)
+					.collect()
+			});
 		let all_owned = self.owned_jobs();
-		let watched: Vec<ChildRecord> = match &ids {
-			Some(ids) => all_owned
-				.into_iter()
-				.filter(|record| ids.iter().any(|id| id == &record.id))
-				.collect(),
+		// Resolve against this caller's jobs only: a global lookup could pick an
+		// external id owned by someone else when it collides with a lifecycle
+		// key here. Within scope, an exact readable id still wins over a
+		// lifecycle key that spells the same string.
+		let watched: Vec<ChildRecord> = match &requested_ids {
+			Some(requested) => {
+				let mut watched: Vec<ChildRecord> = Vec::with_capacity(requested.len());
+				for id in requested {
+					let record = all_owned
+						.iter()
+						.find(|record| record.output_id.as_deref() == Some(id.as_str()))
+						.or_else(|| {
+							all_owned
+								.iter()
+								.find(|record| record.id.as_str() == id.as_str())
+						});
+					if let Some(record) = record
+						&& !watched
+							.iter()
+							.any(|seen| seen.id.as_str() == record.id.as_str())
+					{
+						watched.push(record.clone());
+					}
+				}
+				watched
+			},
 			None => all_owned
 				.into_iter()
 				.filter(|record| record.status == ChildStatus::Running)
 				.collect(),
 		};
-		if ids.is_some() && watched.is_empty() {
-			let ids = ids.unwrap_or_default();
+		if requested_ids.is_some() && watched.is_empty() {
+			let ids = requested_ids.unwrap_or_default();
 			let details = HubToolDetails {
 				op: "wait".to_string(),
 				from: Some(sender.clone()),
@@ -2302,5 +2325,91 @@ mod backend_snapshot_tests {
 			outcome.message, "Cannot cancel yourself.",
 			"self-cancel compares the resolved lifecycle id, not the raw string"
 		);
+	}
+
+	/// Wait ids resolve inside the caller's job scope. A global resolve would let
+	/// another owner's readable id shadow this owner's lifecycle key; inside the
+	/// scope the readable id still wins over the colliding lifecycle key.
+	#[tokio::test]
+	async fn wait_resolves_ids_inside_the_owner_scope() {
+		let session = std::path::Path::new("/nonexistent/omp-hub-wait-scope-test");
+		let new_supervisor = || {
+			Supervisor::with_selection(
+				ToolRegistry::with_builtins(),
+				Arc::new(QuietProvider),
+				None,
+				DelegationLimits::default(),
+				true,
+				true,
+			)
+		};
+
+		// Cross-owner collision: `task-9` is this owner's lifecycle key while
+		// another owner advertises it as a readable id.
+		let supervisor = new_supervisor();
+		assert!(supervisor.restore_child_record(
+			"task-9",
+			"owned",
+			Some("task"),
+			Some("owner-a"),
+			session,
+			None,
+		));
+		assert!(supervisor.restore_child_record(
+			"task-6",
+			"foreign",
+			Some("task"),
+			Some("owner-b"),
+			session,
+			Some("task-9"),
+		));
+		let hub = HubTool::with_owner(Arc::clone(&supervisor), Some("owner-a".to_string()));
+		let result = hub
+			.execute_wait(
+				json!({ "ids": ["task-9"], "timeoutMs": 1000 })
+					.as_object()
+					.expect("object"),
+				&AgentContext::new(std::env::temp_dir()),
+			)
+			.await
+			.expect("wait");
+		let details: HubToolDetails = serde_json::from_str(&result.content).expect("details");
+		assert_eq!(details.jobs.len(), 1);
+		assert_eq!(details.jobs[0].name, "owned");
+		assert_eq!(details.jobs[0].id, "task-9");
+
+		// Both ids are owned: the readable id wins over the lifecycle key it
+		// happens to spell.
+		let supervisor = new_supervisor();
+		assert!(supervisor.restore_child_record(
+			"task-20",
+			"readable",
+			Some("task"),
+			Some("owner-a"),
+			session,
+			Some("task-9"),
+		));
+		assert!(supervisor.restore_child_record(
+			"task-9",
+			"lifecycle",
+			Some("task"),
+			Some("owner-a"),
+			session,
+			None,
+		));
+		let hub = HubTool::with_owner(Arc::clone(&supervisor), Some("owner-a".to_string()));
+		let result = hub
+			.execute_wait(
+				json!({ "ids": ["task-9"], "timeoutMs": 1000 })
+					.as_object()
+					.expect("object"),
+				&AgentContext::new(std::env::temp_dir()),
+			)
+			.await
+			.expect("wait");
+		let details: HubToolDetails = serde_json::from_str(&result.content).expect("details");
+		assert_eq!(details.jobs.len(), 1);
+		assert_eq!(details.jobs[0].name, "readable");
+		assert_eq!(details.jobs[0].id, "task-9");
 	}
 }

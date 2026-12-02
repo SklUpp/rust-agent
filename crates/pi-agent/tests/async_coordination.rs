@@ -178,7 +178,7 @@ async fn background_task_returns_real_job_id_then_delivers_exactly_once() {
 	);
 	let _sink = supervisor.owner_results_sink(None);
 	let id = spawn_background(&supervisor, "bg", "do work").await;
-	assert!(id.starts_with("task-"));
+	assert_eq!(id, "bg", "job id is the readable output id");
 
 	let delivered = take_delivery(&supervisor).await;
 	assert_eq!(delivered.len(), 1);
@@ -248,12 +248,28 @@ async fn queued_background_job_is_cancelled_before_it_runs() {
 		.await
 		.expect("cancel");
 	let details: HubToolDetails = serde_json::from_str(&cancel.content).expect("details");
+	let cancelled_id = supervisor
+		.resolve_child_id(&details.cancelled.as_ref().unwrap()[0].id)
+		.expect("cancelled job resolves to its lifecycle id");
 	assert_eq!(details.cancelled.as_ref().unwrap()[0].status, "cancelled");
-	let record = supervisor
-		.children()
-		.into_iter()
-		.find(|record| record.id == details.cancelled.as_ref().unwrap()[0].id)
-		.unwrap();
+	let record = tokio::time::timeout(Duration::from_secs(5), async {
+		loop {
+			let found = supervisor
+				.children()
+				.into_iter()
+				.find(|record| record.id == cancelled_id);
+			if found
+				.as_ref()
+				.is_some_and(|record| record.status != ChildStatus::Running)
+			{
+				return found;
+			}
+			tokio::time::sleep(Duration::from_millis(10)).await;
+		}
+	})
+	.await
+	.expect("queued cancellation settles")
+	.expect("cancelled job record");
 	assert_eq!(record.status, ChildStatus::Aborted);
 	assert!(supervisor.take_results_for(None).is_empty(), "cancelled job never delivers");
 
@@ -329,8 +345,16 @@ async fn job_and_cancel_owner_scope_excludes_siblings_and_grandchildren() {
 	// A sibling job is a real, known identity that owns no other job (including
 	// root_job), unlike fabricating a child id from root_job itself.
 	let child_job = spawn_background(&supervisor, "child-job", "work").await;
+	// `HubTool::with_owner` takes the lifecycle key, as the per-child registry
+	// does; the readable `output_id` is how the caller addresses that job.
+	let child_lifecycle = supervisor
+		.children()
+		.into_iter()
+		.find(|record| record.output_id.as_deref() == Some(child_job.as_str()))
+		.expect("child job record")
+		.id;
 
-	let child_hub = HubTool::with_owner(supervisor.clone(), Some(child_job.clone()));
+	let child_hub = HubTool::with_owner(supervisor.clone(), Some(child_lifecycle));
 	let jobs = child_hub
 		.execute(&json!({ "op": "jobs" }), &AgentContext::new(std::env::temp_dir()))
 		.await

@@ -451,7 +451,8 @@ async fn test_t1_happy_delegation() {
 
 	let sub_result = &details.results[0];
 	assert_eq!(sub_result.index, 0);
-	assert_eq!(sub_result.id, "task-1");
+	assert_eq!(sub_result.id, "sub-1");
+	assert_eq!(sub_result.output_id.as_deref(), Some("sub-1"));
 	assert_eq!(sub_result.name, "sub-1");
 	assert_eq!(sub_result.agent, "task");
 	assert_eq!(sub_result.exit_code, 0);
@@ -557,16 +558,23 @@ async fn saved_child_output_survives_restart_and_resolves_via_agent_uri() {
 	let saved = &details.results[0];
 	let output_id = saved.output_id.clone().expect("saved output id");
 	assert_eq!(output_id, "Saved");
-	assert!(saved.id.starts_with("task-"), "lifecycle id stays unchanged");
+	assert_eq!(saved.id, "Saved", "primary id is the readable output id");
+	let lifecycle_id = supervisor
+		.children()
+		.into_iter()
+		.find(|record| record.name == "Saved")
+		.expect("saved child record")
+		.id;
+	assert!(lifecycle_id.starts_with("task-"), "lifecycle id stays unchanged");
 	let path = root.join(format!("{output_id}.md"));
 	let body = std::fs::read_to_string(&path).expect("saved markdown");
 	assert!(body.contains("result_val"), "unexpected body: {body}");
 	assert!(
-		subagents.join(format!("{}.jsonl", saved.id)).is_file(),
+		subagents.join(format!("{lifecycle_id}.jsonl")).is_file(),
 		"child transcript stays under <producer>/subagents"
 	);
 	assert!(
-		!subagents.join(format!("{}.init.json", saved.id)).exists(),
+		!subagents.join(format!("{lifecycle_id}.init.json")).exists(),
 		"no lifecycle manager means no contract intent and no metadata failure"
 	);
 	assert!(
@@ -901,7 +909,7 @@ async fn test_t4_batch_execution_order() {
 
 	let r0 = &details.results[0];
 	assert_eq!(r0.index, 0);
-	assert_eq!(r0.id, "task-1");
+	assert_eq!(r0.id, "task-A");
 	assert_eq!(r0.name, "task-A");
 	assert_eq!(r0.exit_code, 0);
 	assert_eq!(
@@ -911,7 +919,7 @@ async fn test_t4_batch_execution_order() {
 
 	let r1 = &details.results[1];
 	assert_eq!(r1.index, 1);
-	assert_eq!(r1.id, "task-2");
+	assert_eq!(r1.id, "task-B");
 	assert_eq!(r1.name, "task-B");
 	assert_eq!(r1.exit_code, 0);
 	assert_eq!(
@@ -966,7 +974,7 @@ async fn test_t5_hub_jobs_snapshot_after_child_completion() {
 	let details: HubToolDetails = serde_json::from_str(&snapshot.content).expect("details");
 	assert_eq!(details.op, "jobs");
 	assert_eq!(details.jobs.len(), 1);
-	assert_eq!(details.jobs[0].id, "task-1");
+	assert_eq!(details.jobs[0].id, "sub-1");
 	assert_eq!(details.jobs[0].name, "sub-1");
 	assert_eq!(details.jobs[0].kind, "task");
 	assert_eq!(details.jobs[0].status, "completed");
@@ -1065,14 +1073,13 @@ async fn test_t6_hub_cancel_aborts_running_child_and_scopes_owner() {
 
 	let hub = HubTool::root(supervisor.clone());
 	let result = hub
-		.execute(&json!({ "op": "cancel", "ids": [child_id] }), &ctx)
+		.execute(&json!({ "op": "cancel", "ids": [child_id.clone()] }), &ctx)
 		.await
 		.expect("cancel");
 	let details: HubToolDetails = serde_json::from_str(&result.content).expect("details");
 	assert_eq!(details.cancelled.as_ref().unwrap()[0].status, "cancelled");
-	assert_eq!(details.jobs[0].status, "cancelled");
-	assert_eq!(details.jobs[0].error_text.as_deref(), Some("cancelled by hub"));
-
+	// `hub cancel` signals and returns; the job must settle before a snapshot
+	// may report it as cancelled.
 	let task_result = tokio::time::timeout(Duration::from_secs(5), handle)
 		.await
 		.expect("task returned after cancel")
@@ -1082,6 +1089,26 @@ async fn test_t6_hub_cancel_aborts_running_child_and_scopes_owner() {
 		serde_json::from_str(&task_result.content).expect("task details");
 	assert_eq!(task_details.results[0].exit_code, 1);
 	assert_eq!(task_details.results[0].aborted, Some(true));
+
+	let settled = hub
+		.execute(
+			&json!({ "op": "wait", "ids": [child_id], "timeoutMs": 1000 }),
+			&ctx,
+		)
+		.await
+		.expect("settled snapshot");
+	let settled: HubToolDetails = serde_json::from_str(&settled.content).expect("details");
+	assert_eq!(settled.jobs[0].status, "cancelled");
+	// Either the cancel response or the post-settlement wait consumes the one
+	// cancellation body; the snapshot that consumed it is the one that carries
+	// the reason. Assert exactly that without depending on settlement timing.
+	let cancel_error = details.jobs.first().and_then(|job| job.error_text.as_deref());
+	let wait_error = settled.jobs.first().and_then(|job| job.error_text.as_deref());
+	assert_eq!(
+		cancel_error.or(wait_error),
+		Some("cancelled by hub"),
+		"the consuming snapshot reports the cancel reason"
+	);
 
 	let record = supervisor
 		.children()
@@ -1133,6 +1160,7 @@ async fn test_t7_hub_cancel_queued_child_never_starts() {
 		.expect("queued reservation");
 	assert_eq!(queued.status, ChildStatus::Running);
 	let queued_id = queued.id;
+	let queued_output_id = queued.output_id.clone().expect("queued output id");
 	let first_id = supervisor
 		.children()
 		.into_iter()
@@ -1149,11 +1177,24 @@ async fn test_t7_hub_cancel_queued_child_never_starts() {
 	let queued_details: HubToolDetails =
 		serde_json::from_str(&queued_cancel.content).expect("details");
 	assert_eq!(queued_details.cancelled.as_ref().unwrap()[0].status, "cancelled");
-	let record = supervisor
-		.children()
-		.into_iter()
-		.find(|record| record.name == "queued")
-		.expect("queued record");
+	let record = tokio::time::timeout(Duration::from_secs(5), async {
+		loop {
+			let found = supervisor
+				.children()
+				.into_iter()
+				.find(|record| record.name == "queued");
+			if found
+				.as_ref()
+				.is_some_and(|record| record.status != ChildStatus::Running)
+			{
+				return found;
+			}
+			tokio::time::sleep(Duration::from_millis(10)).await;
+		}
+	})
+	.await
+	.expect("queued cancellation settles")
+	.expect("queued record");
 	assert_eq!(record.status, ChildStatus::Aborted);
 	assert_eq!(record.abort_reason.as_deref(), Some("cancelled by hub"));
 
@@ -1173,7 +1214,7 @@ async fn test_t7_hub_cancel_queued_child_never_starts() {
 	let queued_result = details
 		.results
 		.iter()
-		.find(|result| result.id == queued_id)
+		.find(|result| result.id == queued_output_id)
 		.expect("queued result");
 	assert_eq!(queued_result.name, "queued");
 	assert_eq!(queued_result.aborted, Some(true));
