@@ -759,6 +759,12 @@ fn disabled_extensions_remove_a_skill_from_every_surface() {
 		})
 		.map(message_text)
 		.unwrap_or_default();
+	// The volatile date/cwd reminder rides the provider request copy; it must
+	// not change the literal command after it.
+	let user = user
+		.strip_prefix("<system-reminder>\n")
+		.and_then(|rest| rest.split_once("</system-reminder>\n"))
+		.map_or(user.as_str(), |(_, rest)| rest.trim_start_matches('\n'));
 	assert_eq!(user, "/skill:blocked now", "disabled slash command stays literal");
 	assert!(
 		!requests

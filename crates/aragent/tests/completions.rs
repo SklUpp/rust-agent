@@ -252,7 +252,15 @@ fn bash_script_parses_and_completes_real_arguments() {
 	assert_eq!(approval, ["always-ask", "write", "yolo"]);
 
 	assert_eq!(groups[2], ["bash"], "shell operand completion");
-	assert_eq!(groups[3], ["read"], "comma-separated --tools completion");
+	let mut expected_re: Vec<String> = aragent::runtime::BUILTIN_TOOLS
+		.iter()
+		.map(|(tool, _)| (*tool).to_string())
+		.filter(|tool| tool.starts_with("re"))
+		.collect();
+	expected_re.sort();
+	let mut completed_re = groups[3].clone();
+	completed_re.sort();
+	assert_eq!(completed_re, expected_re, "comma-separated --tools completion");
 	assert_eq!(groups[4], ["local/gpt"], "dynamic --model completion");
 
 	let mut modes = groups[5].clone();

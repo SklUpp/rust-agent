@@ -2134,8 +2134,11 @@ impl Config {
 	/// CLI flags are applied outside this function and stay authoritative.
 	fn drop_untrusted_permissions(overlay: &mut Self, inherited: &Self, path: &Path) {
 		if let Some(mode) = overlay.approval_mode {
+			// The runtime default is `yolo`; restating it is not a restriction.
+			// Keep only strictly tighter modes so an untrusted `yolo` never
+			// becomes a config-sourced approval.
 			let floor = inherited.approval_mode.unwrap_or_default();
-			if mode.permissiveness() > floor.permissiveness() {
+			if mode.permissiveness() >= floor.permissiveness() {
 				eprintln!(
 					"warning: ignoring approvalMode `{}` from untrusted config {}: implicit config may only \
 					 tighten approval (trusted mode `{}`)",
@@ -5848,6 +5851,67 @@ mod tests {
 			"bashInterceptor:\n  patterns:\n    - pattern: '['\n      tool: read\n",
 		] {
 			assert!(parse_config(text).is_err(), "{text:?}");
+		}
+	}
+
+	#[test]
+	fn untrusted_layers_may_only_tighten_approval_mode() {
+		let drop_mode = |text: &str, inherited: &Config| {
+			let mut overlay = parse_config(text).expect("approval overlay");
+			Config::drop_untrusted_permissions(
+				&mut overlay,
+				inherited,
+				Path::new("project/config.yml"),
+			);
+			overlay.approval_mode
+		};
+
+		// The runtime default is `yolo`, so a project yolo is not a grant and
+		// must not be recorded as a config-sourced approval.
+		assert_eq!(drop_mode("approvalMode: yolo\n", &Config::default()), None);
+
+		// Genuine tightening still survives, including from the implicit
+		// default posture.
+		let default = Config::default();
+		assert_eq!(drop_mode("approvalMode: write\n", &default), Some(ApprovalMode::Write));
+		assert_eq!(drop_mode("approvalMode: always-ask\n", &default), Some(ApprovalMode::AlwaysAsk));
+
+		// Restating the inherited mode is not a restriction.
+		let yolo = parse_config("approvalMode: yolo\n").expect("inherited yolo");
+		assert_eq!(drop_mode("approvalMode: yolo\n", &yolo), None);
+		assert_eq!(drop_mode("approvalMode: write\n", &yolo), Some(ApprovalMode::Write));
+
+		// Behavioral proof: dropping the untrusted grant resolves to the same
+		// effective runtime mode the inherited floor already had
+		// (`main.rs` consumes `approval_mode.unwrap_or_default()`).
+		let mut merged = Config::default();
+		merged.merge(parse_config("approvalMode: yolo\n").expect("project yolo"));
+		assert_eq!(
+			merged.approval_mode.unwrap_or_default(),
+			ApprovalMode::default(),
+			"an untrusted yolo must not raise the implicit default"
+		);
+		for inherited in [ApprovalMode::AlwaysAsk, ApprovalMode::Write, ApprovalMode::Yolo] {
+			for requested in [ApprovalMode::AlwaysAsk, ApprovalMode::Write, ApprovalMode::Yolo] {
+				let mut floor = Config::default();
+				floor.approval_mode = Some(inherited);
+				let mut overlay = parse_config(&format!("approvalMode: {}\n", requested.as_str()))
+					.expect("approval overlay");
+				Config::drop_untrusted_permissions(
+					&mut overlay,
+					&floor,
+					Path::new("project/config.yml"),
+				);
+				let mut effective = floor.clone();
+				effective.merge(overlay);
+				assert!(
+					effective.approval_mode.unwrap_or_default().permissiveness()
+						<= inherited.permissiveness(),
+					"untrusted {:?} raised inherited {:?}",
+					requested,
+					inherited
+				);
+			}
 		}
 	}
 

@@ -483,7 +483,7 @@ MD
 cat >"$PROJECT/worker-marker.txt" <<'MARKER'
 WORKER_ADVISOR_MARKER
 MARKER
-cat >"$PROJECT/.omp/mcp.json" <<JSON
+cat >"$PROJECT/.aragent/mcp.json" <<JSON
 {"mcpServers": {"task": {"command": "python3", "args": ["$ROOT/mcp_server.py", "$ROOT/mcp-started.log"]}}}
 JSON
 git -C "$PROJECT" add .
