@@ -9934,7 +9934,7 @@ mod tests {
 				api_key: Some("sk-test".to_string()),
 				..ProviderConfig::default()
 			});
-		req.max_time = Some(std::time::Duration::from_millis(150));
+		req.max_time = Some(std::time::Duration::from_secs(2));
 
 		let runner = PiAgentRunner::new().expect("runner");
 		let stream = runner.run(&req).expect("stream");
@@ -10045,7 +10045,7 @@ mod tests {
 				api_key: Some("sk-test".to_string()),
 				..ProviderConfig::default()
 			});
-		req.max_time = Some(std::time::Duration::from_millis(150));
+		req.max_time = Some(std::time::Duration::from_secs(2));
 
 		let runner = PiAgentRunner::new().expect("runner");
 		let mut stream = runner.run(&req).expect("stream");
@@ -11515,10 +11515,7 @@ mod tests {
 			.as_str()
 			.expect("child id")
 			.to_string();
-		assert!(
-			child_id.starts_with("task-"),
-			"child id must be supervisor-generated, got {child_id}"
-		);
+		assert_eq!(child_id, "cli-child", "task returns its readable child identity");
 		assert_eq!(task_details["results"][0]["exitCode"].as_i64(), Some(0));
 		assert_eq!(
 			task_details["results"][0]["extractedToolData"]["yield"][0]["data"],

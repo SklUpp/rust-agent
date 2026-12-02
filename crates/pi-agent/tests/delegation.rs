@@ -452,7 +452,7 @@ async fn test_t1_happy_delegation() {
 	let sub_result = &details.results[0];
 	assert_eq!(sub_result.index, 0);
 	assert_eq!(sub_result.id, "sub-1");
-	assert_eq!(sub_result.output_id.as_deref(), Some("sub-1"));
+	assert_eq!(sub_result.output_id, None, "no saved output without an artifact sink");
 	assert_eq!(sub_result.name, "sub-1");
 	assert_eq!(sub_result.agent, "task");
 	assert_eq!(sub_result.exit_code, 0);

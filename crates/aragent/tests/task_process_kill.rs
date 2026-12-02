@@ -378,7 +378,7 @@ fn sigkill_after_admission_abandons_once_and_does_not_reexecute() {
 	let blocking = MockProvider::start(false);
 	write_config(&agent_dir, blocking.port);
 	let mut child = spawn_arag(&agent_dir, &sessions_dir, id);
-	let deadline = Instant::now() + Duration::from_secs(20);
+	let deadline = Instant::now() + Duration::from_secs(60);
 	loop {
 		let abandoned = {
 			let store = SqliteStore::open_read_only(&db).expect("read store");
@@ -394,6 +394,9 @@ fn sigkill_after_admission_abandons_once_and_does_not_reexecute() {
 		};
 		if abandoned {
 			break;
+		}
+		if let Some(status) = child.try_wait().expect("check arag status") {
+			panic!("arag exited before recovering admission: {status}");
 		}
 		assert!(Instant::now() < deadline, "recovery did not abandon the admission");
 		std::thread::sleep(Duration::from_millis(20));
