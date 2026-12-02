@@ -3500,7 +3500,10 @@ fn child_system_prompt(
 	worktree: Option<&str>,
 ) -> Option<String> {
 	let mut layers = Vec::new();
-	if let Some(base) = base_system_prompt.map(str::trim).filter(|text| !text.is_empty()) {
+	// Preserve the inherited prompt byte-for-byte: the provider keeps that exact
+	// prefix for caching, and trimming it here would make a child prompt that no
+	// longer starts with the prefix. Whitespace-only values add no layer.
+	if let Some(base) = base_system_prompt.filter(|text| !text.trim().is_empty()) {
 		layers.push(base.to_string());
 	}
 
@@ -4836,6 +4839,20 @@ mod tests {
 		assert_eq!(journal_start(&plain, 2, false), 3);
 		assert!(plain[0].role == Role::System);
 		assert_eq!(journal_start(&[], 0, true), 0);
+	}
+
+	#[test]
+	fn child_system_prompt_preserves_inherited_base_bytes() {
+		let base = "  \n# Root prompt\n\n";
+		let prompt = child_system_prompt(&synthetic_task_agent(), None, Some(base), None, None)
+			.expect("child prompt");
+		assert!(prompt.starts_with(base), "base bytes changed: {prompt:?}");
+		assert!(prompt.contains("\n\n§ Role\ntask"), "{prompt:?}");
+
+		let whitespace =
+			child_system_prompt(&synthetic_task_agent(), None, Some(" \n\t"), None, None)
+				.expect("child prompt");
+		assert!(whitespace.starts_with("§ Role\ntask"), "{whitespace:?}");
 	}
 
 	/// TS `finalizeSubprocessOutput` abort body: the error key is only present

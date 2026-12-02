@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, time::Duration};
 use async_trait::async_trait;
 
 use super::*;
-use crate::state::{Message, Role};
+use crate::state::{ContentPart, Message, Role};
 use crate::provider::{
 	body::{bounded_redaction, read_body_bounded},
 	retry::{
@@ -516,16 +516,37 @@ impl OpenAiCompatibleProvider {
 
 /// Keep the leading system message byte-stable for prompt caching.
 ///
-/// When `prefix` is set, the first system message becomes exactly that prefix
-/// (or a leading system message is inserted). Later system messages and the
-/// conversation are left untouched so date/cwd can ride the user turn instead.
+/// When `prefix` is set, a leading system message must start with exactly that
+/// prefix. A message that already starts with the prefix keeps its content so a
+/// child conversation retains the role instructions appended to the inherited
+/// root prompt; anything else (a volatile prompt, or no system message) is
+/// replaced or preceded by the prefix. Structured parts are normalized so the
+/// full content text leads and the remaining non-text parts follow in order.
+/// Later system messages and the conversation are left untouched so date/cwd
+/// can ride the user turn instead.
 fn ensure_stable_system_prefix(messages: &[Message], prefix: &str) -> Vec<Message> {
 	let mut out = messages.to_vec();
 	match out.first_mut() {
 		Some(first) if first.role == Role::System => {
-			if first.content != prefix {
+			if !first.content.starts_with(prefix) {
 				first.content = prefix.to_string();
 				first.parts.clear();
+			} else if !first.parts.is_empty() {
+				// System serialization prefers replayable parts over `content`.
+				// Emit the full content as the first text part so the stable prefix
+				// and child role always lead, then keep the remaining non-text
+				// parts in order. With no non-text parts left, an empty `parts`
+				// makes the serializer use `content` unchanged.
+				let mut kept = Vec::with_capacity(first.parts.len());
+				for part in first.parts.drain(..) {
+					if !matches!(part, ContentPart::Text { .. }) {
+						kept.push(part);
+					}
+				}
+				if !kept.is_empty() {
+					kept.insert(0, ContentPart::Text { text: first.content.clone() });
+					first.parts = kept;
+				}
 			}
 		},
 		_ => out.insert(0, Message::system(prefix)),
@@ -928,6 +949,77 @@ mod tests {
 	use crate::tools::registry::tool_schema_envelope;
 	use tokio::io::{AsyncReadExt, AsyncWriteExt};
 	use tokio::net::TcpListener;
+
+	#[test]
+	fn stable_system_prefix_keeps_appended_child_role_instructions() {
+		let root = "root instructions";
+		let child = format!("{root}\n\n§ Role\nchild marker");
+		let out = ensure_stable_system_prefix(&[Message::system(child.clone())], root);
+		assert_eq!(out.len(), 1);
+		assert_eq!(out[0].role, Role::System);
+		assert_eq!(out[0].content, child);
+
+		let replaced = ensure_stable_system_prefix(&[Message::system("volatile prompt")], root);
+		assert_eq!(replaced.len(), 1);
+		assert_eq!(replaced[0].content, root);
+
+		let inserted = ensure_stable_system_prefix(&[Message::user("assignment")], root);
+		assert_eq!(inserted.len(), 2);
+		assert_eq!(inserted[0].role, Role::System);
+		assert_eq!(inserted[0].content, root);
+		assert_eq!(inserted[1].role, Role::User);
+		assert_eq!(inserted[1].content, "assignment");
+	}
+
+	#[test]
+	fn stable_system_prefix_overrides_conflicting_parts_on_the_wire() {
+		let prefix = "root instructions";
+		let child = format!("{prefix}\n\n§ Role\nchild marker");
+		let mut message = Message::system(child.clone());
+		message.parts = vec![ContentPart::Text { text: "stale prompt".to_string() }];
+		let provider = OpenAiCompatibleProvider::new("https://example.test/v1", "key", "model-x")
+			.expect("build")
+			.with_stable_system_prefix(Some(prefix.to_string()));
+		let payload = serde_json::to_value(
+			provider
+				.request(&[message], &[], &ToolChoice::Auto, true)
+				.expect("request"),
+		)
+		.expect("serialize");
+		assert_eq!(payload["messages"][0]["content"], serde_json::json!(child));
+
+		let mut split = Message::system(child.clone());
+		split.parts = vec![
+			ContentPart::Text { text: prefix.to_string() },
+			ContentPart::Text { text: "§ Role\nchild marker".to_string() },
+		];
+		let payload = serde_json::to_value(
+			provider
+				.request(&[split], &[], &ToolChoice::Auto, true)
+				.expect("request"),
+		)
+		.expect("serialize");
+		assert_eq!(payload["messages"][0]["content"], serde_json::json!(child));
+
+		let mut with_image = Message::system(child.clone());
+		with_image.parts = vec![
+			ContentPart::Image { data: "aGVsbG8=".to_string(), mime_type: "image/png".to_string() },
+			ContentPart::Text { text: "stale prompt".to_string() },
+			ContentPart::Text { text: "more stale text".to_string() },
+		];
+		let payload = serde_json::to_value(
+			provider
+				.request(&[with_image], &[], &ToolChoice::Auto, true)
+				.expect("request"),
+		)
+		.expect("serialize");
+		let parts = payload["messages"][0]["content"]
+			.as_array()
+			.expect("structured content");
+		assert_eq!(parts.len(), 2, "{parts:?}");
+		assert_eq!(parts[0]["text"], serde_json::json!(child));
+		assert!(parts[1]["image_url"]["url"].is_string(), "{parts:?}");
+	}
 
 	#[test]
 	fn chat_request_uses_explicit_prompt_cache_key_before_session_id() {
