@@ -181,6 +181,181 @@ async fn patch_batch_validates_all_before_writing() {
 }
 
 #[tokio::test]
+async fn exclusive_create_race_keeps_the_winner() {
+	let dir = temp_dir("exclusive-create-race");
+	let token = CancellationToken::new();
+	let input = super::patch::PatchInput {
+		path: "race.txt".to_string(),
+		op: super::patch::Operation::Create,
+		rename: None,
+		diff: "patch\n".to_string(),
+		exclusive_create: true,
+	};
+	let (_change, op) = super::patch::prepare_one(&input, &dir, &token)
+		.await
+		.unwrap();
+	std::fs::write(dir.join("race.txt"), "winner\n").unwrap();
+
+	let err = super::patch::apply_prepared_op(&op, &token)
+		.await
+		.unwrap_err();
+	assert!(err.to_string().contains("already exists"), "{err}");
+	assert_eq!(read(&dir.join("race.txt")), "winner\n");
+	let leftovers: Vec<String> = std::fs::read_dir(&dir)
+		.unwrap()
+		.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+		.filter(|name| name.contains(".tmp-"))
+		.collect();
+	assert!(leftovers.is_empty(), "staged create must be cleaned up: {leftovers:?}");
+	std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropped_exclusive_create_never_publishes_past_the_commit_gate() {
+	let dir = temp_dir("exclusive-create-drop");
+	let target = dir.join("race.txt");
+	let (entered, release) = crate::tools::arm_write_commit_gate(&target);
+	let token = CancellationToken::new();
+	let task_target = target.clone();
+	let task_token = token.clone();
+	let mut task = tokio::spawn(async move {
+		crate::tools::staged_ops::write_created_atomic(&task_target, b"payload\n", &task_token, None)
+			.await
+	});
+
+	// The blocking publish worker is parked after staging and before the
+	// no-replace link, with the staged sibling still on disk.
+	tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+		.await
+		.expect("publish worker must reach the commit gate");
+	assert!(!target.exists(), "nothing may be published before the gate");
+
+	task.abort();
+	assert!(task.await.expect_err("aborted").is_cancelled());
+	release.notify_one();
+
+	for _ in 0..200 {
+		let staged = std::fs::read_dir(&dir)
+			.unwrap()
+			.filter_map(Result::ok)
+			.any(|entry| entry.file_name().to_string_lossy().contains(".tmp-"));
+		if !staged {
+			break;
+		}
+		tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+	}
+	assert!(!target.exists(), "a dropped future must not publish after the gate");
+	let leftovers: Vec<String> = std::fs::read_dir(&dir)
+		.unwrap()
+		.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+		.filter(|name| name.contains(".tmp-"))
+		.collect();
+	assert!(leftovers.is_empty(), "staged temp must be removed: {leftovers:?}");
+	std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn nonexclusive_create_race_replaces_the_destination() {
+	let dir = temp_dir("nonexclusive-create-race");
+	let token = CancellationToken::new();
+	let input = super::patch::PatchInput {
+		path: "race.txt".to_string(),
+		op: super::patch::Operation::Create,
+		rename: None,
+		diff: "patch\n".to_string(),
+		exclusive_create: false,
+	};
+	let (_change, op) = super::patch::prepare_one(&input, &dir, &token)
+		.await
+		.unwrap();
+	std::fs::write(dir.join("race.txt"), "winner\n").unwrap();
+
+	super::patch::apply_prepared_op(&op, &token)
+		.await
+		.expect("non-exclusive create replaces");
+	assert_eq!(read(&dir.join("race.txt")), "patch\n");
+	std::fs::remove_dir_all(&dir).unwrap();
+}
+
+struct RuleHandler {
+	wrote: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl crate::tools::internal_urls::ProtocolHandler for RuleHandler {
+	fn scheme(&self) -> &str {
+		"rule"
+	}
+
+	fn writable(&self) -> bool {
+		true
+	}
+
+	async fn resolve(
+		&self,
+		url: &crate::tools::internal_urls::InternalUrl,
+		_context: &crate::tools::internal_urls::ResolveContext,
+	) -> Result<crate::tools::internal_urls::InternalResource, String> {
+		Ok(crate::tools::internal_urls::InternalResource::text(&url.href, "existing\n".to_string()))
+	}
+
+	async fn write(
+		&self,
+		_url: &crate::tools::internal_urls::InternalUrl,
+		_content: &str,
+		_context: &crate::tools::internal_urls::WriteContext,
+	) -> Result<(), String> {
+		self.wrote.store(true, std::sync::atomic::Ordering::SeqCst);
+		Ok(())
+	}
+}
+
+#[tokio::test]
+async fn exclusive_internal_create_fails_closed_and_nonexclusive_still_writes() {
+	let dir = temp_dir("internal-create");
+	let wrote = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+	let router = crate::tools::internal_urls::InternalUrlRouter::new();
+	let _ = router
+		.register(std::sync::Arc::new(RuleHandler { wrote: std::sync::Arc::clone(&wrote) }))
+		.expect("register rule handler");
+	let scope = crate::tools::internal_urls::UrlScope::default();
+	let snapshots = std::sync::Arc::new(SnapshotStore::new());
+	let ctx = context(&dir);
+
+	let err = super::apply_patch::execute_with_router(
+		&json!({ "input": "*** Begin Patch\n*** Add File: rule://existing\n+new\n*** End Patch" }),
+		&ctx,
+		None,
+		snapshots,
+		Some(&router),
+		Some(&scope),
+	)
+	.await
+	.unwrap_err();
+	assert!(err.to_string().contains("no atomic create-only operation"), "{err}");
+	assert!(!wrote.load(std::sync::atomic::Ordering::SeqCst));
+
+	let snapshots = std::sync::Arc::new(SnapshotStore::new());
+	super::patch::execute_with_router(
+		&json!({ "path": "rule://fresh", "edits": [{ "op": "create", "diff": "new\n" }] }),
+		&ctx,
+		None,
+		snapshots,
+		Some(&router),
+		Some(&scope),
+	)
+	.await
+	.expect("non-exclusive internal create routes through the handler");
+	assert!(wrote.load(std::sync::atomic::Ordering::SeqCst));
+	assert_eq!(
+		std::fs::read_dir(&dir).unwrap().count(),
+		0,
+		"internal writes stay off the filesystem"
+	);
+	std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
 async fn patch_update_preserves_crlf_newlines() {
 	let dir = temp_dir("patch-crlf");
 	let file = dir.join("win.txt");

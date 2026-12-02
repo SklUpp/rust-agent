@@ -1011,8 +1011,11 @@ mod tests {
 			.await
 			.expect("edit executes");
 		assert!(!applied.is_error, "{}", applied.content);
-		edit.pending().unwrap().resolve(&ctx, "apply").await.expect("apply");
-		assert_eq!(fs::read_to_string(&file).expect("read"), "const a = baz(1);\n");
+		assert_eq!(
+			fs::read_to_string(&file).expect("read"),
+			"const a = baz(1);\n",
+			"hashline edit applies immediately"
+		);
 	}
 
 	#[tokio::test]

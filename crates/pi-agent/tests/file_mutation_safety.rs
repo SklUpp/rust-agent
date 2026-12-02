@@ -576,7 +576,7 @@ async fn replace_preserves_bom_crlf_and_multibyte_text() {
 }
 
 #[tokio::test]
-async fn write_refuses_to_overwrite_a_file_without_a_retained_read() {
+async fn write_overwrites_immediately_without_a_retained_read() {
 	let dir = TempDir::new("write-no-read");
 	dir.write("notes.txt", "original\n");
 	let snapshots = Arc::new(SnapshotStore::new());
@@ -588,13 +588,8 @@ async fn write_refuses_to_overwrite_a_file_without_a_retained_read() {
 		)
 		.await
 		.expect("write executes");
-	assert!(result.is_error, "{}", result.content);
-	assert!(
-		result.content.contains("without a retained read snapshot"),
-		"{}",
-		result.content
-	);
-	assert_eq!(dir.read("notes.txt"), "original\n");
+	assert!(!result.is_error, "{}", result.content);
+	assert_eq!(dir.read("notes.txt"), "replacement\n", "writes apply immediately");
 	let leftovers: Vec<String> = fs::read_dir(&dir.path)
 		.expect("read dir")
 		.map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
@@ -604,7 +599,7 @@ async fn write_refuses_to_overwrite_a_file_without_a_retained_read() {
 }
 
 #[tokio::test]
-async fn write_refuses_a_stale_snapshot_and_accepts_the_current_raw_version() {
+async fn write_invalidates_a_stale_snapshot_after_an_immediate_rewrite() {
 	let dir = TempDir::new("write-stale");
 	let file = dir.write("notes.txt", "v1\n");
 	let store = Arc::new(SnapshotStore::new());
@@ -615,33 +610,19 @@ async fn write_refuses_a_stale_snapshot_and_accepts_the_current_raw_version() {
 	let tool = WriteTool::new().with_snapshots(Some(Arc::clone(&store)));
 
 	fs::write(&file, "v2\n").expect("external edit");
-	let stale = tool
+	let written = tool
 		.execute(
 			&json!({ "path": "notes.txt", "content": "v3\n" }),
 			&ctx(&dir),
 		)
 		.await
 		.expect("write executes");
-	assert!(stale.is_error, "{}", stale.content);
+	assert!(!written.is_error, "{}", written.content);
+	assert_eq!(dir.read("notes.txt"), "v3\n", "a write applies immediately");
 	assert!(
-		stale.content.contains("changed since the retained read"),
-		"{}",
-		stale.content
+		store.head(&key).is_none(),
+		"write must invalidate the retained snapshot so stale tags cannot edit the new bytes"
 	);
-	assert_eq!(dir.read("notes.txt"), "v2\n");
-
-	store
-		.record_with_raw(&key, b"v2\n", "v2\n", None)
-		.expect("record current raw");
-	let fresh = tool
-		.execute(
-			&json!({ "path": "notes.txt", "content": "v3\n" }),
-			&ctx(&dir),
-		)
-		.await
-		.expect("write executes");
-	assert!(!fresh.is_error, "{}", fresh.content);
-	assert_eq!(dir.read("notes.txt"), "v3\n", "a fresh write applies immediately");
 }
 
 #[tokio::test]

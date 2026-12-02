@@ -335,12 +335,26 @@ pub async fn apply_inputs_with_router(
 	Ok(changes)
 }
 
-async fn apply_prepared_op(
+pub(super) async fn apply_prepared_op(
 	op: &crate::tools::staged_ops::PreparedOp,
 	token: &tokio_util::sync::CancellationToken,
 ) -> Result<(), ToolError> {
 	use crate::tools::staged_ops::OpKind;
 	match op.kind {
+		OpKind::Create if op.exclusive_create => {
+			match crate::tools::staged_ops::write_created_atomic(&op.path, &op.content, token, op.mode)
+				.await
+			{
+				Ok(true) => {},
+				Ok(false) => {
+					return Err(ToolError::ExecutionFailed(format!(
+						"Cannot create {}: file already exists.",
+						op.display
+					)));
+				},
+				Err(err) => return Err(map_write_err(&op.display, err, token)),
+			}
+		},
 		OpKind::Create | OpKind::Update => {
 			crate::tools::write_atomic_with_mode(&op.path, &op.content, token, op.mode)
 				.await
@@ -479,7 +493,14 @@ async fn prepare_filesystem_patch(
 			let normalized = normalize_create_content(&input.diff);
 			let content = if normalized.ends_with('\n') { normalized } else { format!("{normalized}\n") };
 			let existing_meta = tokio::fs::symlink_metadata(&absolute).await.ok();
-			let (op, old_content) = if let Some(meta) = existing_meta.filter(|_| !input.exclusive_create) {
+			// `apply_patch` Add is strictly non-overwriting; only patch-mode
+			// `create` (exclusive_create = false) replaces existing content.
+			if existing_meta.is_some() && input.exclusive_create {
+				return Err(ToolError::ExecutionFailed(format!(
+					"Cannot create {display}: file already exists."
+				)));
+			}
+			let (op, old_content) = if let Some(meta) = existing_meta {
 				let target_path = if meta.file_type().is_symlink() {
 					tokio::fs::canonicalize(&absolute).await.unwrap_or_else(|_| absolute.clone())
 				} else {
@@ -507,7 +528,8 @@ async fn prepare_filesystem_patch(
 					display.clone(),
 					content.as_bytes().to_vec(),
 					None,
-				);
+				)
+				.with_exclusive_create(input.exclusive_create);
 				(op, None)
 			};
 			Ok((
@@ -631,6 +653,11 @@ async fn prepare_internal_patch(
 		Operation::Create => {
 			if input.diff.is_empty() {
 				return Err(ToolError::ExecutionFailed("Create operation requires diff (file content)".to_string()));
+			}
+			if input.exclusive_create {
+				return Err(ToolError::ExecutionFailed(format!(
+					"Cannot create {url}: internal URL handlers expose no atomic create-only operation."
+				)));
 			}
 			let normalized = normalize_create_content(&input.diff);
 			let content = if normalized.ends_with('\n') { normalized } else { format!("{normalized}\n") };
@@ -1717,7 +1744,7 @@ fn apply_character_match(
 	let Some(found) = outcome.matched else {
 		if let Some(closest) = &outcome.closest {
 			return Err(ToolError::ExecutionFailed(format!(
-				"Could not find a close enough match in {path}. Closest match ({}% similar) at line {}.",
+				"Could not find a close enough match in {path}. Closest match ({}% similar) at line {}.\nExpected:\n{old_text}",
 				(closest.confidence * 100.0).round() as i64,
 				closest.start_line
 			)));

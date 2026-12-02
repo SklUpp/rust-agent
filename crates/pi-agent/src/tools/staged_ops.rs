@@ -624,6 +624,10 @@ pub struct PreparedOp {
 	pub rename_parent_subdirs: Vec<String>,
 	/// Per-operation status / description line (e.g. "Updated note.txt (first changed line 2)", "Deleted gone.txt", "Moved a -> b")
 	pub description: Option<String>,
+	/// Create-only publication: when set, a direct apply never replaces an
+	/// existing destination. (Staged `FileOpsAction` creates are always
+	/// create-only regardless of this flag.)
+	pub exclusive_create: bool,
 }
 
 impl PreparedOp {
@@ -647,6 +651,7 @@ impl PreparedOp {
 			rename_parent_dev_ino: None,
 			rename_parent_subdirs: Vec::new(),
 			description: None,
+			exclusive_create: false,
 		}
 	}
 
@@ -678,6 +683,7 @@ impl PreparedOp {
 			rename_parent_dev_ino: None,
 			rename_parent_subdirs: Vec::new(),
 			description: None,
+			exclusive_create: false,
 		}
 	}
 
@@ -707,6 +713,7 @@ impl PreparedOp {
 			rename_parent_dev_ino: None,
 			rename_parent_subdirs: Vec::new(),
 			description: None,
+			exclusive_create: false,
 		}
 	}
 
@@ -741,7 +748,16 @@ impl PreparedOp {
 			rename_parent_dev_ino: dest_parent_dev_ino,
 			rename_parent_subdirs: dest_parent_subdirs,
 			description: None,
+			exclusive_create: false,
 		}
+	}
+
+	/// Create-only publication; refuses a destination that appears after
+	/// staging instead of replacing it.
+	#[must_use]
+	pub fn with_exclusive_create(mut self, exclusive: bool) -> Self {
+		self.exclusive_create = exclusive;
+		self
 	}
 
 	pub fn with_description(mut self, desc: impl Into<String>) -> Self {
@@ -754,6 +770,170 @@ impl PreparedOp {
 		self.base_mode = Some(base_mode);
 		self
 	}
+}
+
+/// Atomically create `path` from `content`; never replace an existing entry.
+///
+/// The bytes are staged under an exclusive sibling temp name and published
+/// with the shared no-clobber primitive (`linkat` / `renameat2(RENAME_NOREPLACE)`).
+/// `Ok(false)` means a concurrent writer won the destination; its bytes are
+/// untouched and the staged temp is removed.
+///
+/// Staging and publication run on one blocking worker. The `AbortGuard`
+/// shared with `write_atomic` cancels that worker when this future is dropped,
+/// and publication re-checks the commit state under its mutex before linking,
+/// so a dropped future can never publish after the caller stopped awaiting.
+pub(crate) async fn write_created_atomic(
+	path: &Path,
+	content: &[u8],
+	token: &tokio_util::sync::CancellationToken,
+	mode: Option<u32>,
+) -> std::io::Result<bool> {
+	if token.is_cancelled() {
+		return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+	}
+	if let Some(parent) = path
+		.parent()
+		.filter(|parent| !parent.as_os_str().is_empty())
+	{
+		tokio::fs::create_dir_all(parent).await?;
+	}
+	let write_token = token.child_token();
+	let commit_state = Arc::new(Mutex::new(crate::tools::CommitState::default()));
+	let mut abort_guard =
+		crate::tools::AbortGuard::new(write_token.clone(), Arc::clone(&commit_state));
+
+	let target = path.to_path_buf();
+	let bytes = content.to_vec();
+	let published = tokio::task::spawn_blocking(move || {
+		stage_and_publish_create(&target, &bytes, &write_token, &commit_state, mode)
+	})
+	.await
+	.map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))??;
+	abort_guard.disarm();
+	Ok(published)
+}
+
+/// Stage the bytes under an exclusive sibling name, then publish under the
+/// commit mutex. The worker owns the staged-name cleanup guard for its whole
+/// lifetime, so a dropped caller future cannot strand a temp file.
+fn stage_and_publish_create(
+	target: &Path,
+	content: &[u8],
+	token: &tokio_util::sync::CancellationToken,
+	state: &Mutex<crate::tools::CommitState>,
+	mode: Option<u32>,
+) -> std::io::Result<bool> {
+	let parent = target
+		.parent()
+		.filter(|parent| !parent.as_os_str().is_empty())
+		.unwrap_or_else(|| Path::new("."));
+	let base = target
+		.file_name()
+		.and_then(|name| name.to_str())
+		.unwrap_or("file");
+	let (staged, mut file) = create_staged_sibling(parent, base, mode)?;
+	// Removes the staged name on every failure/cancellation return. A
+	// successful publish has already unlinked it, so the guard is disarmed
+	// instead of unlinking again: another process could otherwise create a
+	// file under the reused temp name before this worker drops the guard.
+	let mut cleanup = StagedSibling(Some(staged.clone()));
+	for chunk in content.chunks(64 * 1024) {
+		if token.is_cancelled() {
+			return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+		}
+		file.write_all(chunk)?;
+	}
+	file.flush()?;
+	drop(file);
+	if token.is_cancelled() {
+		return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+	}
+	let published = publish_created_file(&staged, target, token, state)?;
+	if published {
+		cleanup.disarm();
+	}
+	Ok(published)
+}
+
+/// Publish a staged create under the commit mutex. The mutex is what orders a
+/// publication against `AbortGuard`'s cancellation on drop: a worker that
+/// already holds it finishes its atomic no-replace link; every other worker
+/// observes `cancelled` and leaves the destination untouched.
+fn publish_created_file(
+	staged: &Path,
+	target: &Path,
+	token: &tokio_util::sync::CancellationToken,
+	state: &Mutex<crate::tools::CommitState>,
+) -> std::io::Result<bool> {
+	// Test-only deterministic boundary: park the blocking worker after staging
+	// and before the no-replace link so a dropped future can be exercised
+	// against a live worker. Must run before the commit-state check below.
+	#[cfg(test)]
+	futures::executor::block_on(crate::tools::run_write_commit_gate(target));
+	let mut lock = state.lock().unwrap_or_else(|poison| poison.into_inner());
+	if lock.cancelled || token.is_cancelled() {
+		return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+	}
+	let published = crate::tools::atomic_publish::publish_staged_file_io(staged, target)?;
+	if published {
+		lock.committed = true;
+	}
+	Ok(published)
+}
+
+struct StagedSibling(Option<PathBuf>);
+
+impl StagedSibling {
+	fn disarm(&mut self) {
+		self.0 = None;
+	}
+}
+
+impl Drop for StagedSibling {
+	fn drop(&mut self) {
+		if let Some(path) = self.0.take() {
+			let _ = std::fs::remove_file(path);
+		}
+	}
+}
+
+fn create_staged_sibling(
+	parent: &Path,
+	base: &str,
+	mode: Option<u32>,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+	use std::sync::atomic::{AtomicU64, Ordering};
+	static COUNTER: AtomicU64 = AtomicU64::new(0);
+	for _ in 0..64 {
+		let nanos = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.map_or(0, |duration| duration.as_nanos() as u64);
+		let tag = nanos
+			.wrapping_add(COUNTER.fetch_add(1, Ordering::Relaxed))
+			.wrapping_add((std::process::id() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+		let path = parent.join(format!(".{base}.tmp-{tag:016x}"));
+		let mut options = std::fs::OpenOptions::new();
+		options.write(true).create_new(true);
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::OpenOptionsExt;
+			options.mode(mode.unwrap_or(0o600));
+		}
+		#[cfg(not(unix))]
+		{
+			let _ = mode;
+		}
+		match options.open(&path) {
+			Ok(file) => return Ok((path, file)),
+			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+			Err(err) => return Err(err),
+		}
+	}
+	Err(std::io::Error::new(
+		std::io::ErrorKind::AlreadyExists,
+		"could not create staging file after retries",
+	))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
