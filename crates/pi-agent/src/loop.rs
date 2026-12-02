@@ -2503,12 +2503,11 @@ impl AgentLoop {
 			if cancelled {
 				assistant = interrupted_message(assistant, outcome.interrupt_reason.clone());
 				state.messages[turn_start] = assistant.clone();
-				let stop_reason = assistant
-					.stop_reason
-					.map(StopReason::as_str)
-					.unwrap_or("aborted");
+				// The message keeps its completed provider reason (tool_use/stop)
+				// so replay can pair the persisted tool results; the durable turn
+				// itself terminated aborted and must be amended as such.
 				self
-					.finish_turn(stop_reason, assistant.error_message.as_deref())
+					.finish_turn("aborted", assistant.error_message.as_deref())
 					.await?;
 			}
 			let status = if cancelled {

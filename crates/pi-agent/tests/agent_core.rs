@@ -469,16 +469,25 @@ async fn read_selectors_sort_ranges_stop_at_caps_and_list_directories() {
 }
 
 #[tokio::test]
-async fn write_rejects_oversized_content() {
+async fn write_accepts_content_beyond_the_removed_megabyte_cap() {
 	let dir = TempDir::new("write-limits");
 	let ctx = pi_agent::AgentContext::new(dir.path.clone());
 
-	let error = WriteTool::default()
-		.execute(&json!({"path": "big.txt", "content": "x".repeat(1024 * 1024 + 1)}), &ctx)
+	// The former generic 1 MiB cap is gone; the tool applies the bytes and
+	// reports the real size instead of rejecting the call.
+	let content = "x".repeat(1024 * 1024 + 1);
+	let bytes = content.len();
+	let result = WriteTool::default()
+		.execute(&json!({"path": "big.txt", "content": content}), &ctx)
 		.await
-		.expect_err("must reject");
+		.expect("write");
 
-	assert!(error.to_string().contains("the limit is 1048576"));
+	assert!(!result.is_error, "{}", result.content);
+	assert!(result.content.contains("1048577 bytes"), "{}", result.content);
+	assert_eq!(
+		std::fs::read_to_string(dir.path.join("big.txt")).expect("read back").len(),
+		bytes
+	);
 }
 
 #[tokio::test]
@@ -4468,7 +4477,7 @@ impl Tool for SleepingTool {
 }
 
 #[tokio::test]
-async fn interrupt_during_tool_batch_stamps_assistant_aborted_and_calls_finish_turn() {
+async fn interrupt_during_tool_batch_keeps_completed_reason_and_finishes_aborted() {
 	let dir = TempDir::new("durable-sigint-turn");
 	let durable = Arc::new(RecordingDurableBoundary::default());
 	let started = Arc::new(tokio::sync::Notify::new());
@@ -4517,13 +4526,14 @@ async fn interrupt_during_tool_batch_stamps_assistant_aborted_and_calls_finish_t
 
 	assert!(matches!(res, Err(AgentError::Interrupted | AgentError::InterruptedReason(_))));
 
-	// 1. In-memory assistant row at turn_start is stamped with terminal Aborted status.
+	// 1. The completed assistant keeps the provider's terminal reason; the
+	// cancel is recorded on the turn/durable terminal status instead.
 	let asst = state
 		.messages
 		.iter()
 		.find(|m| m.role == Role::Assistant)
 		.expect("assistant message in state");
-	assert_eq!(asst.stop_reason, Some(StopReason::Aborted));
+	assert_eq!(asst.stop_reason, Some(StopReason::ToolUse));
 	assert_eq!(asst.error_message.as_deref(), Some("Interrupted by user"));
 
 	// 2. All tool calls answered (no orphans).

@@ -112,6 +112,9 @@ mod tests {
 
 	#[tokio::test]
 	async fn read_body_bounded_stops_at_the_ceiling_and_trims_the_tail() {
+		// `reqwest::get` builds a default client; with `rustls-no-provider` the
+		// process must install ring before the first Client is constructed.
+		crate::tls::ensure_crypto_provider();
 		let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
 		let addr = listener.local_addr().expect("addr");
 		let body = format!("{} sk-secret", "y".repeat(4_000));

@@ -293,12 +293,14 @@ async fn invalid_run_modes_are_rejected_not_silently_ignored() {
 	let dir = TempDir::new("bash-modes");
 	let ctx = AgentContext::new(dir.path.clone());
 
+	// A foreground PTY without an interactive UI is a soft fallback, not a
+	// rejection: the command runs and the result explains the downgrade.
 	let pty = BashTool::legacy_one_shot()
 		.execute(&json!({"command": "true", "pty": true}), &ctx)
 		.await
-		.expect_err("pty must be rejected");
-	assert!(matches!(&pty, ToolError::InvalidArguments(_)));
-	assert!(pty.to_string().contains("pty"));
+		.expect("pty soft-falls back");
+	assert!(!pty.is_error, "{}", pty.content);
+	assert!(pty.content.contains("running without a PTY"), "{}", pty.content);
 
 	let async_marker = dir.path.join("async_ran");
 	let background = BashTool::legacy_one_shot()

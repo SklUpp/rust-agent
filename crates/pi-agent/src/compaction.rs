@@ -831,9 +831,14 @@ impl Compactor {
 					}
 					let candidate_tokens =
 						count_messages(&system_messages) + count_messages(&candidate);
-					if candidate_tokens >= current_tokens {
+					if candidate_tokens > current_tokens {
+						// For a small output the excerpt marker can cost more than
+						// the removed text; never grow the counted projection.
 						continue;
 					}
+					// An equal count still keeps the rewrite: the caller's counter
+					// may not see the removed characters, and the next method (or
+					// a later compaction) keeps shrinking.
 					working = candidate;
 					method_rewritten.extend(shaken);
 					current_tokens = candidate_tokens;
@@ -1469,6 +1474,37 @@ mod tests {
 		let (compacted, _) = Compactor::compact_report_with_options(&msgs, 1, &options);
 		assert_eq!(compacted[2].content, long);
 		assert_eq!(compacted[4].content, long);
+	}
+
+	#[test]
+	fn shake_rejects_a_rewrite_that_grows_the_counted_projection() {
+		let msgs =
+			vec![Message::user("q"), Message::tool("tool_small", "0123456789"), Message::user("tail")];
+		let options = CompactionOptions {
+			keep_recent_tokens: 0,
+			min_recent_messages: 1,
+			prune_superseded_reads: false,
+			shake_tool_outputs: true,
+			shake_max_chars: 5,
+			method_order: vec![CompactionMethod::Shake],
+			..CompactionOptions::default()
+		};
+		// Counting characters makes the excerpt marker (plus original-length
+		// note) longer than the ten-character result it replaces.
+		let count = |msg: &Message| msg.content.chars().count() + 1;
+		let (compacted, outcome) = Compactor::compact_outcome_with_counters(
+			&msgs,
+			10,
+			&options,
+			count,
+			|messages| messages.iter().map(count).sum(),
+		);
+		assert_eq!(outcome.report, None);
+		assert!(outcome.rewritten_indices.is_empty());
+		assert_eq!(
+			compacted[1].content, "0123456789",
+			"a rewrite that grows the projection must not commit"
+		);
 	}
 
 	#[test]
