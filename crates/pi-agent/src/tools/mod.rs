@@ -5751,21 +5751,30 @@ mod workspace_write_commit_tests {
 		dir
 	}
 
-	fn read_backed_tool(dir: &Path, name: &str) -> (WriteTool, PathBuf, Arc<pending::PendingStore>) {
+	/// Stage one read-backed update in a fresh queue, mirroring what `edit`
+	/// queues before `xd://resolve` commits it.
+	fn staged_update(dir: &Path, name: &str) -> (PathBuf, Arc<pending::PendingStore>) {
 		let target = dir.join(name);
 		std::fs::write(&target, "original\n").expect("seed");
 		let raw = std::fs::read(&target).expect("read seed");
-		let store = Arc::new(hashline::SnapshotStore::new());
-		store
-			.record_with_raw(
-				&hashline::canonical_key(&target),
-				&raw,
-				"original\n",
-				None,
-			)
-			.expect("record raw");
+		let metadata = std::fs::symlink_metadata(&target).expect("stat seed");
+		let operation = crate::tools::staged_ops::PreparedOp::new_update(
+			target.clone(),
+			name.to_string(),
+			raw,
+			Some(crate::tools::staged_ops::dev_ino(&metadata)),
+			b"replacement\n".to_vec(),
+			Some(crate::tools::staged_ops::file_mode(&metadata)),
+		);
+		let action = crate::tools::staged_ops::FileOpsAction::new(
+			"edit",
+			format!("update {name}"),
+			vec![operation],
+			Arc::new(hashline::SnapshotStore::new()),
+		);
 		let pending = Arc::new(pending::PendingStore::new());
-		(WriteTool::with_pending(Arc::clone(&pending)).with_snapshots(Some(store)), target, pending)
+		pending.register(Arc::new(action));
+		(target, pending)
 	}
 
 	fn no_staged_files(dir: &Path) -> bool {
@@ -5775,24 +5784,33 @@ mod workspace_write_commit_tests {
 			.all(|entry| !entry.file_name().to_string_lossy().contains(".tmp-"))
 	}
 
+	/// Park until the staged apply reaches the async commit gate. Fail fast with
+	/// the real outcome if the apply terminates early, and never hang the test.
+	async fn wait_for_commit_gate(
+		entered: &tokio::sync::Notify,
+		task: &mut tokio::task::JoinHandle<Result<ToolResult, ToolError>>,
+	) {
+		tokio::select! {
+			_ = entered.notified() => {},
+			result = &mut *task => {
+				panic!("staged apply finished before the commit gate: {result:?}")
+			},
+			_ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
+				panic!("staged apply never reached the commit gate")
+			},
+		}
+	}
+
 	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-	async fn cancelled_read_backed_write_never_renames_after_staging() {
+	async fn cancelled_staged_update_never_renames_after_commit_gate() {
 		let _serial = GATE_LOCK.lock().await;
 		let dir = unique_dir("cancel");
-		let (tool, target, pending) = read_backed_tool(&dir, "cancel.txt");
+		let (target, pending) = staged_update(&dir, "cancel.txt");
 		let token = CancellationToken::new();
 		let ctx = AgentContext::with_cancellation(dir.clone(), token.clone());
-		let payload = "A".repeat(1024 * 1024);
 		let (entered, release) = arm_write_commit_gate(&target);
 
-		let staged = tool
-			.execute(
-				&serde_json::json!({ "path": "cancel.txt", "content": payload }),
-				&ctx,
-			)
-			.await
-			.expect("stage");
-		assert!(!staged.is_error, "{}", staged.content);
+		assert_eq!(pending.len(), 1, "the update is staged, not applied");
 		assert_eq!(
 			std::fs::read_to_string(&target).expect("read target"),
 			"original\n",
@@ -5801,21 +5819,19 @@ mod workspace_write_commit_tests {
 
 		let apply_pending = Arc::clone(&pending);
 		let apply_ctx = ctx.clone();
-		let task = tokio::spawn(async move {
+		let mut task = tokio::spawn(async move {
 			apply_pending.resolve(&apply_ctx, "apply").await
 		});
 
-		entered.notified().await;
+		wait_for_commit_gate(&entered, &mut task).await;
 
 		token.cancel();
 		release.notify_one();
 
-		let result = task.await.expect("join");
-		match result {
+		match task.await.expect("join") {
 			Ok(res) => assert!(res.is_error, "apply must fail when cancelled"),
 			Err(err) => assert!(matches!(err, ToolError::Aborted(_))),
 		}
-
 		assert_eq!(
 			pending.len(),
 			1,
@@ -5831,22 +5847,14 @@ mod workspace_write_commit_tests {
 	}
 
 	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-	async fn dropped_read_backed_write_never_renames_after_staging() {
+	async fn dropped_staged_update_never_renames_after_commit_gate() {
 		let _serial = GATE_LOCK.lock().await;
 		let dir = unique_dir("drop");
-		let (tool, target, pending) = read_backed_tool(&dir, "drop.txt");
+		let (target, pending) = staged_update(&dir, "drop.txt");
 		let ctx = AgentContext::new(dir.clone());
-		let payload = "A".repeat(1024 * 1024);
 		let (entered, _release) = arm_write_commit_gate(&target);
 
-		let staged = tool
-			.execute(
-				&serde_json::json!({ "path": "drop.txt", "content": payload }),
-				&ctx,
-			)
-			.await
-			.expect("stage");
-		assert!(!staged.is_error, "{}", staged.content);
+		assert_eq!(pending.len(), 1, "the update is staged, not applied");
 		assert_eq!(
 			std::fs::read_to_string(&target).expect("read target"),
 			"original\n",
@@ -5855,11 +5863,11 @@ mod workspace_write_commit_tests {
 
 		let apply_pending = Arc::clone(&pending);
 		let apply_ctx = ctx.clone();
-		let task = tokio::spawn(async move {
+		let mut task = tokio::spawn(async move {
 			apply_pending.resolve(&apply_ctx, "apply").await
 		});
 
-		entered.notified().await;
+		wait_for_commit_gate(&entered, &mut task).await;
 
 		// Dropping the future while cooperatively parked at the async commit gate
 		// aborts the in-flight apply without renaming.

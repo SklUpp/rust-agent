@@ -4068,24 +4068,35 @@ mod process_wiring_tests {
 	}
 
 	#[test]
-	fn eval_owner_results_dedupe_and_route_to_live_ancestor() {
+	fn eval_owner_results_dedupe_and_stay_owner_scoped() {
 		let supervisor = supervisor();
 		assert!(supervisor.enqueue_owner_result(None, "eval-a", "one".to_string()));
 		// Same id is exactly-once even before consumption.
 		assert!(!supervisor.enqueue_owner_result(None, "eval-a", "duplicate".to_string()));
-		// Settled/missing child owner routes to root.
+		// A child-owned result is delivered to that owner only; it never
+		// reroutes to the root queue, even after the child settles.
 		assert!(supervisor.enqueue_owner_result(
 			Some("child-that-settled"),
 			"eval-b",
 			"two".to_string(),
 		));
-		assert!(supervisor.take_results_for(Some("child-that-settled")).is_empty());
 		assert_eq!(
 			supervisor.take_results_for(None),
-			vec!["one".to_string(), "two".to_string()]
+			vec!["one".to_string()],
+			"root must not consume a child's result"
 		);
+		assert_eq!(
+			supervisor.take_results_for(Some("child-that-settled")),
+			vec!["two".to_string()]
+		);
+		assert!(supervisor.take_results_for(Some("child-that-settled")).is_empty());
 		// Consumed ids never resurrect.
 		assert!(!supervisor.enqueue_owner_result(None, "eval-a", "late".to_string()));
+		assert!(!supervisor.enqueue_owner_result(
+			Some("child-that-settled"),
+			"eval-b",
+			"late".to_string(),
+		));
 		// No sink attached means background delivery is unavailable.
 		assert!(!supervisor.background_ready());
 	}
