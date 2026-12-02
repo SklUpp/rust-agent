@@ -215,15 +215,27 @@ fn test_cli_positional_image_wire_and_session_resume() {
 	let messages = wire_turns(reqs[0]["messages"].as_array().expect("messages array"));
 	assert_eq!(messages.len(), 1);
 	let content_parts = messages[0]["content"].as_array().expect("content parts");
-	assert_eq!(content_parts.len(), 2, "must have text part and image_url part");
+	// The provider copy carries the volatile date/cwd reminder as a leading text
+	// part; the visible text and image parts follow unchanged.
+	assert_eq!(content_parts.len(), 3, "reminder, text, and image_url parts");
 
-	assert_eq!(content_parts[0]["type"], "text");
-	let text = content_parts[0]["text"].as_str().unwrap();
-	assert!(text.contains("<file name="));
+	let text = content_parts
+		.iter()
+		.find(|part| {
+			part["type"] == "text"
+				&& part["text"]
+					.as_str()
+					.is_some_and(|text| text.contains("<file name="))
+		})
+		.and_then(|part| part["text"].as_str())
+		.expect("file text part");
 	assert!(text.contains("please describe this image"));
 
-	assert_eq!(content_parts[1]["type"], "image_url");
-	let url = content_parts[1]["image_url"]["url"].as_str().unwrap();
+	let image = content_parts
+		.iter()
+		.find(|part| part["type"] == "image_url")
+		.expect("image_url part");
+	let url = image["image_url"]["url"].as_str().unwrap();
 	assert!(url.starts_with("data:image/png;base64,"));
 
 	// Check session in SQLite authority
@@ -328,8 +340,14 @@ fn test_cli_prompt_mentions_wire_transfer() {
 	let parts = messages[0]["content"].as_array().expect("content parts");
 
 	assert!(parts.iter().any(|p| p["type"] == "image_url"));
-	let text_part = parts.iter().find(|p| p["type"] == "text").expect("text part");
-	let text = text_part["text"].as_str().unwrap();
+	// The date/cwd reminder is its own leading text part; the visible prompt is
+	// the text part after it.
+	let text = parts
+		.iter()
+		.filter(|part| part["type"] == "text")
+		.filter_map(|part| part["text"].as_str())
+		.collect::<Vec<_>>()
+		.join("\n");
 	assert!(text.contains("<file path=\"chart.png\">"));
 	assert!(text.contains("Please analyze @chart.png carefully"));
 

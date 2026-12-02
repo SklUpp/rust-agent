@@ -1061,9 +1061,10 @@ impl DurableSession {
 		messages: &[Message],
 		branch: &[MessageEntry],
 	) -> StoreResult<Vec<Option<String>>> {
-		// Terminal aborted/error turns are archive-only: align against the same
-		// replay projection the resumed conversation will contain. Live messages
-		// may carry compaction rewrites already, so overlay them first.
+		// Terminal aborted/error turns are archive-only except for a completed
+		// tool batch; align against the same scrubbed replay projection the
+		// resumed conversation will contain. Live messages may carry compaction
+		// rewrites already, so overlay them first.
 		let rewrites = lock(&self.projection)
 			.as_ref()
 			.map(|projection| projection.rewrites.clone())
@@ -1101,10 +1102,10 @@ impl DurableSession {
 	/// branch.
 	///
 	/// Partial aborted/error assistant text (no tool batch) stays archived and
-	/// is dropped from replay; a completed assistant with cancelled/errored tool
-	/// outcomes remains in the replayed conversation. On a prefix mismatch,
-	/// re-align against the stored branch's replay projection before declaring
-	/// a real divergence.
+	/// is dropped from replay. A completed tool batch remains with its
+	/// interrupted text/thinking stripped and its outcomes still paired. On a
+	/// prefix mismatch, re-align against the stored branch's replay projection
+	/// before declaring a real divergence.
 	async fn align_start(
 		&self,
 		messages: &[Message],
@@ -1436,7 +1437,11 @@ impl DurableSession {
 	}
 
 	fn incoming_digest(&self, message: &Message) -> u64 {
-		match Self::project_message(message) {
+		// Hash the same provider-visible projection the durable seed replays:
+		// interrupted tool batches lose their partial text/thinking there, so
+		// hashing the raw live message would look like a new row on resume.
+		let message = crate::runtime::provider_digest_message(message);
+		match Self::project_message(&message) {
 			Some(session) => session_digest(&session),
 			// System/developer context is runtime-only but still occupies an
 			// index in the compaction report; give it a stable revision too.
@@ -3113,8 +3118,10 @@ fn seed_entries(
 		apply_projection_rewrites(&mut source, &projection.rewrites);
 	}
 	// Provider-replay projection: bare partial aborted/error assistants drop;
-	// completed assistants with cancelled/errored tool outcomes stay. Then apply
-	// the latest `/clear` reset_boundary so pre-boundary turns leave the seed.
+	// completed assistants with cancelled/errored tool outcomes stay, with
+	// their interrupted text/thinking stripped by `projected_digest`. Then
+	// apply the latest `/clear` reset_boundary so pre-boundary turns leave the
+	// seed.
 	let replayable = crate::session::replayable_message_entries(&source);
 	let path_refs: Vec<&SessionEntry> = path_entries.iter().collect();
 	let replayable = crate::session::filter_messages_after_reset(&path_refs, &replayable);
@@ -3668,6 +3675,94 @@ mod tests {
 		let replay = replay_loaded_session(&loaded).expect("reopened replay");
 		assert_eq!(replay[2].content, "[read superseded]");
 		drop(reopened);
+		std::fs::remove_dir_all(dir).ok();
+	}
+
+	#[tokio::test]
+	async fn interrupted_tool_batch_digest_matches_scrubbed_replay_after_resume() {
+		let (dir, path) = temp_db("interrupted-digest");
+		let id = "interrupted-digest";
+		let user = Message::user("run the tool");
+		let mut assistant = Message::assistant_with_tools(
+			"partial answer",
+			vec![ToolCall {
+				id: "call_dead".to_string(),
+				name: "read".to_string(),
+				arguments: serde_json::json!({"path": "a.txt"}),
+			}],
+		);
+		assistant.parts = vec![
+			pi_agent::ContentPart::text("partial answer"),
+			pi_agent::ContentPart::thinking_with_signature("dead plan", "sig-dead"),
+			pi_agent::ContentPart::tool_call(
+				"call_dead",
+				"read",
+				serde_json::json!({"path": "a.txt"}),
+			),
+		];
+		assistant.stop_reason = Some(StopReason::Aborted);
+		assistant.error_message = Some("Interrupted by user".to_string());
+		let result = Message::tool_with_status(
+			"call_dead",
+			"read",
+			"[Tool execution interrupted by user]",
+			true,
+		);
+		{
+			let session = DurableSession::create(&path, header(id, None)).expect("create");
+			session
+				.persist_messages(&[user.clone(), assistant.clone(), result.clone()])
+				.await
+				.expect("persist completed batch");
+			session
+				.finish_turn("aborted", Some("Interrupted by user"))
+				.await
+				.expect("finish_turn");
+		}
+
+		let (session, loaded) = DurableSession::open(&path, id, header(id, None)).expect("reopen");
+		let loaded = loaded.expect("loaded session");
+		let stored = loaded
+			.branch_messages
+			.iter()
+			.find(|entry| entry.message.role == "assistant")
+			.expect("stored assistant");
+		assert!(
+			serde_json::to_string(stored)
+				.expect("serialize stored")
+				.contains("dead plan"),
+			"archival data keeps the interrupted fragment"
+		);
+		let replay = replay_loaded_session(&loaded).expect("replay");
+		let replayed = replay
+			.iter()
+			.find(|message| message.role == Role::Assistant)
+			.expect("replayed assistant");
+		assert_eq!(replayed.content, "");
+		assert_eq!(replayed.parts.len(), 1);
+		assert!(matches!(
+			replayed.parts[0],
+			pi_agent::ContentPart::ToolCall { .. }
+		));
+		let wire = serde_json::to_string(&replay).expect("serialize replay");
+		assert!(!wire.contains("dead plan"), "interrupted thinking must not replay: {wire}");
+		assert!(!wire.contains("partial answer"), "interrupted text must not replay: {wire}");
+
+		// The live loop still holds the unscrubbed message. Re-persisting that
+		// view after resume must align with the scrubbed seed, not duplicate the
+		// aborted batch.
+		session
+			.persist_messages(&[user, assistant, result])
+			.await
+			.expect("live view re-persist");
+		let after = session.load().expect("reload");
+		assert_eq!(
+			after.branch_messages.len(),
+			3,
+			"no duplicated aborted batch: {:?}",
+			after.branch_messages
+		);
+		drop(session);
 		std::fs::remove_dir_all(dir).ok();
 	}
 

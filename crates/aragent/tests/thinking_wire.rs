@@ -158,7 +158,7 @@ fn setup(port: u16, base: &Path) -> (PathBuf, PathBuf) {
 	);
 	fs::write(agent_dir.join("config.yml"), config).expect("write config.yml");
 	let models = format!(
-		"providers:\n  mock:\n    baseUrl: \"http://127.0.0.1:{port}/v1\"\n    api: openai-completions\n    apiKey: test-key\n    models:\n      - id: vision\n        contextWindow: 128000\n        input: [\"text\", \"image\"]\n      - id: \"qwen:7b\"\n        contextWindow: 128000\n"
+		"providers:\n  mock:\n    baseUrl: \"http://127.0.0.1:{port}/v1\"\n    api: openai-completions\n    apiKey: test-key\n    models:\n      - id: vision\n        contextWindow: 128000\n        reasoning: true\n        input: [\"text\", \"image\"]\n        thinking:\n          efforts: [minimal, low, medium, high]\n      - id: \"qwen:7b\"\n        contextWindow: 128000\n        reasoning: true\n        thinking:\n          efforts: [minimal]\n"
 	);
 	fs::write(agent_dir.join("models.yml"), models).expect("write models.yml");
 	(agent_dir, cwd)

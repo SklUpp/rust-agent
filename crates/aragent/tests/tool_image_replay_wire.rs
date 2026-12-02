@@ -3,7 +3,7 @@
 //! - Replay formats OpenAI Chat wire with grouped tool responses followed by a single user image message
 //! - Consecutive parallel tool results group their images without intermediate user messages
 //! - Image-only tool results use "(see attached image)" text placeholder on the tool message
-//! - Aborted turns are excluded from replay: their partial results and images never reach the wire
+//! - Bare aborted partials are excluded; a completed aborted tool turn replays with its image
 //! - Malformed/external image URLs fail closed before any HTTP request is issued
 //! - Legacy string-only tool results replay cleanly without synthetic image messages
 
@@ -280,7 +280,11 @@ fn test_cli_tool_result_image_replay_to_openai_chat_wire() {
 	assert_eq!(messages.len(), 7, "expected 7 messages on wire: {:?}", messages);
 
 	assert_eq!(messages[0]["role"], "user");
-	assert_eq!(messages[0]["content"], "capture scene and verify metrics");
+	let first_prompt = messages[0]["content"].as_str().expect("string prompt");
+	assert!(
+		first_prompt.ends_with("capture scene and verify metrics"),
+		"first prompt keeps its stored string shape behind the reminder: {first_prompt}"
+	);
 
 	assert_eq!(messages[1]["role"], "assistant");
 	let tool_calls = messages[1]["tool_calls"].as_array().expect("tool_calls");
@@ -403,7 +407,8 @@ fn test_cli_image_only_tool_result_uses_placeholder_on_wire() {
 
 /// A persisted array-shaped user message must replay as an array (its image
 /// part included), while a text user message stays a plain string: the stored
-/// content shape is what TS `openai-completions.ts:1974-1994` sends.
+/// content shape is what TS `openai-completions.ts:1974-1994` sends. The
+/// provider copy prepends the date/cwd reminder as its own text part.
 #[test]
 fn test_cli_persisted_parts_user_message_keeps_array_content() {
 	let server = MockWireServer::start();
@@ -469,11 +474,18 @@ fn test_cli_persisted_parts_user_message_keeps_array_content() {
 	let parts = messages[0]["content"]
 		.as_array()
 		.expect("persisted parts content must stay an array");
-	assert_eq!(parts.len(), 2, "array content keeps both parts: {parts:?}");
+	assert_eq!(parts.len(), 3, "reminder plus both stored parts: {parts:?}");
 	assert_eq!(parts[0]["type"], "text");
-	assert_eq!(parts[0]["text"], "array prompt");
-	assert_eq!(parts[1]["type"], "image_url");
-	assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,aW1nMQ==");
+	assert!(
+		parts[0]["text"]
+			.as_str()
+			.is_some_and(|text| text.contains("<system-reminder>")),
+		"leading reminder part: {parts:?}"
+	);
+	assert_eq!(parts[1]["type"], "text");
+	assert_eq!(parts[1]["text"], "array prompt");
+	assert_eq!(parts[2]["type"], "image_url");
+	assert_eq!(parts[2]["image_url"]["url"], "data:image/png;base64,aW1nMQ==");
 
 	assert_eq!(messages[1]["role"], "user");
 	assert_eq!(
@@ -485,7 +497,7 @@ fn test_cli_persisted_parts_user_message_keeps_array_content() {
 }
 
 #[test]
-fn test_cli_aborted_tool_turn_with_image_is_excluded_from_replay() {
+fn test_cli_completed_aborted_tool_turn_replays_with_image() {
 	let server = MockWireServer::start();
 	let base = temp_dir("aborted-tool-img");
 	let (agent_dir, session_dir, cwd) = setup_dirs(&base, server.port);
@@ -554,31 +566,38 @@ fn test_cli_aborted_tool_turn_with_image_is_excluded_from_replay() {
 	assert_eq!(reqs.len(), 1);
 	let messages = wire_turns(reqs[0]["messages"].as_array().expect("messages"));
 
-	// TS `session-context.ts:561-582`: an aborted assistant and the contiguous
-	// tool results that belong to it are transcript events, not context. Only the
-	// two real user turns replay.
-	assert_eq!(
-		messages.len(),
-		2,
-		"the aborted turn must not replay: {messages:?}"
-	);
+	// A completed aborted tool batch stays in context (session replay keeps
+	// cancelled tool turns), but its interrupted answer text is archive-only.
+	// The tool result and its image replay exactly like a successful batch.
+	assert_eq!(messages.len(), 5, "aborted tool turn replays: {messages:?}");
 	assert_eq!(messages[0]["role"], "user");
-	assert_eq!(messages[0]["content"], "start camera and interrupt");
-	assert_eq!(messages[1]["role"], "user");
-	assert_eq!(messages[1]["content"], "continue work");
 	assert!(
-		messages.iter().all(|message| message["role"] != "tool"),
-		"no tool result from the aborted turn may replay: {messages:?}"
+		messages[0]["content"]
+			.as_str()
+			.is_some_and(|text| text.ends_with("start camera and interrupt")),
+		"the first user turn keeps its prompt: {messages:?}"
 	);
-	let wire = serde_json::to_string(messages).expect("serialize messages");
+	assert_eq!(messages[1]["role"], "assistant");
 	assert!(
-		!wire.contains("partial preview"),
-		"the interrupted partial result must not replay: {wire}"
+		messages[1].get("content").is_none(),
+		"interrupted assistant text must not replay: {messages:?}"
 	);
 	assert!(
-		!wire.contains("aW1nMQ=="),
-		"the interrupted image must not replay: {wire}"
+		!messages[1].to_string().contains("started"),
+		"interrupted assistant text is archive-only: {messages:?}"
 	);
+	assert_eq!(messages[1]["tool_calls"][0]["id"], "call-aborted-1");
+	assert_eq!(messages[2]["role"], "tool");
+	assert_eq!(messages[2]["tool_call_id"], "call-aborted-1");
+	assert_eq!(messages[2]["content"], "partial preview");
+	assert_eq!(messages[3]["role"], "user");
+	let images = messages[3]["content"]
+		.as_array()
+		.expect("hoisted image parts");
+	assert_eq!(images[0]["text"], "Attached image(s) from tool result:");
+	assert_eq!(images[1]["image_url"]["url"], "data:image/png;base64,aW1nMQ==");
+	assert_eq!(messages[4]["role"], "user");
+	assert_eq!(messages[4]["content"], "continue work");
 
 	server.stop();
 }

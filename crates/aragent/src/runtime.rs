@@ -3710,15 +3710,17 @@ fn wire_provider(
 				.with_provider_id(target.provider.to_string())
 				.with_developer_role(openai_compat.supports_developer_role)
 				.with_reasoning_effort_support(openai_compat.supports_reasoning_effort)
-				// Catalog truth is explicit: an undeclared model never serializes
-				// `reasoning_effort`, and declared support without declared levels
-				// stays off the wire too.
-				.with_reasoning_supported(Some(info.is_some_and(|info| info.reasoning)))
-				.with_reasoning_levels_declared(
-					info.is_some_and(|info| {
-						info.efforts.as_ref().is_some_and(|efforts| !efforts.is_empty())
-					}),
-				)
+				// Catalog truth when the row exists: a listed model follows its
+				// declared `reasoning` flag and effort levels, so support without
+				// declared levels stays off the wire. An unlisted model has no row,
+				// so the resolved compat record (host/model-id detection) is the
+				// fallback authority.
+				.with_reasoning_supported(Some(
+					info.map_or(openai_compat.supports_reasoning_effort, |info| info.reasoning),
+				))
+				.with_reasoning_levels_declared(info.is_none_or(|info| {
+					info.efforts.as_ref().is_some_and(|efforts| !efforts.is_empty())
+				}))
 				.with_stable_system_prefix(stable_system_prefix)
 				.with_effort_map(openai_compat.reasoning_effort_map.clone())
 				.with_max_tokens_field(max_tokens_field)
@@ -7786,16 +7788,58 @@ fn session_message_usage(usage: &crate::session::Usage) -> pi_agent::TokenUsage 
 	})
 }
 
-/// Drop error/abort assistant turns before they reach a provider request.
+/// A terminal interrupted assistant turn (aborted/error) that still carries
+/// tool calls keeps only its completed tool batch in provider replay. Partial
+/// answer text and signed thinking are fragments the model never finished;
+/// replaying them leaks interrupted reasoning and invites continuation of
+/// output the user cancelled.
+fn interrupted_stop_reason(reason: pi_agent::StopReason) -> bool {
+	matches!(reason, pi_agent::StopReason::Aborted | pi_agent::StopReason::Error)
+}
+
+/// Whether `message` is a completed tool batch whose turn ended interrupted.
+pub(crate) fn interrupted_assistant_tool_batch(message: &pi_agent::Message) -> bool {
+	message.role == pi_agent::Role::Assistant
+		&& !message.tool_calls.is_empty()
+		&& message.stop_reason.is_some_and(interrupted_stop_reason)
+}
+
+/// Strip interrupted fragments from an assistant message while keeping its
+/// completed tool-call blocks. Non-interrupted turns are untouched.
+pub(crate) fn strip_interrupted_assistant(message: &mut pi_agent::Message) {
+	if !interrupted_assistant_tool_batch(message) {
+		return;
+	}
+	message.content.clear();
+	message
+		.parts
+		.retain(|part| matches!(part, pi_agent::ContentPart::ToolCall { .. }));
+}
+
+/// Projection used to hash a live message for durable alignment.
 ///
-/// TS `session-context.ts:565-584` treats them as transcript events: a resumed
-/// session that replays a dead partial turn re-processes context it can never
-/// finish. A failed turn still persists synthetic tool-result placeholders, so
-/// the paired results go with it — a `tool_result` with no preceding `tool_use`
-/// is a shape providers reject. Only results whose id the dropped assistant
-/// emitted are removed; unrelated user turns and tool batches stay. TS keeps
-/// the assistant when a custom "interrupted thinking" continuity entry follows
-/// it; this session model has no custom entries, so the turn is always dropped.
+/// The durable seed is built from [`history_messages_from_entries`], which
+/// strips interrupted fragments. Hashing the raw live message would make an
+/// aborted tool batch look like a new row on resume/resync, so hash the same
+/// provider-visible projection. Only interrupted tool batches are cloned.
+pub(crate) fn provider_digest_message(
+	message: &pi_agent::Message,
+) -> std::borrow::Cow<'_, pi_agent::Message> {
+	if !interrupted_assistant_tool_batch(message) {
+		return std::borrow::Cow::Borrowed(message);
+	}
+	let mut stripped: pi_agent::Message = (*message).clone();
+	strip_interrupted_assistant(&mut stripped);
+	std::borrow::Cow::Owned(stripped)
+}
+
+/// Provider replay projection for terminal assistant turns.
+///
+/// A bare aborted/error partial (no tool calls) is archive-only and drops with
+/// its synthetic results. A completed tool batch stays in provider replay, but
+/// [`strip_interrupted_assistant`] removes its partial text and signed thinking
+/// so interrupted fragments never reach the model. Unrelated user turns,
+/// successful turns, and their complete tool batches are untouched.
 fn replayable_entries(
 	entries: &[crate::session::MessageEntry],
 ) -> Vec<&crate::session::MessageEntry> {
@@ -7808,7 +7852,8 @@ fn replayable_entries(
 ///
 /// Unlike the lossy [`history_messages`] `TurnRecord` view, this keeps every
 /// ordered assistant block, signature, redaction and terminal reason, which is
-/// what resumed/forked signed-reasoning turns need.
+/// what resumed/forked signed-reasoning turns need. The exception is a terminal
+/// interrupted turn: its partial text/thinking are archive-only and stripped.
 pub fn history_messages_from_entries(
 	entries: &[crate::session::MessageEntry],
 ) -> Result<Vec<pi_agent::Message>, Error> {
@@ -7864,6 +7909,9 @@ pub fn history_messages_from_entries(
 					.stop_reason
 					.as_deref()
 					.and_then(pi_agent::StopReason::parse);
+				// Interrupted text/thinking is archive-only; the completed tool
+				// batch still replays so the conversation stays answerable.
+				strip_interrupted_assistant(&mut message);
 				message.error_message = source.error_message.clone();
 				message.usage = source.usage.as_ref().map(session_message_usage);
 				apply_session_metadata(&mut message, source);
@@ -7992,7 +8040,7 @@ pub fn history_messages(history: &[crate::session::TurnRecord]) -> Result<Vec<pi
 						arguments: call.arguments.clone(),
 					})
 					.collect();
-				messages.push(assistant_history(turn, String::new(), calls));
+				messages.push(pi_agent::Message::assistant_with_tools(String::new(), calls));
 				for call in &turn.tool_calls {
 					let name = if call.name.is_empty() {
 						"tool"
@@ -9563,7 +9611,7 @@ mod tests {
 		let history = vec![crate::session::TurnRecord {
 			prompt:      "fix".to_string(),
 			assistant:   "partial answer that should be excluded".to_string(),
-			reasoning:   String::new(),
+			reasoning:   "signed dead plan".to_string(),
 			reasoning_after_text: false,
 			stop_reason: "aborted".to_string(),
 			tool_calls:  vec![crate::session::ToolCallRecord {
@@ -9582,6 +9630,17 @@ mod tests {
 		assert_eq!(messages[0].role, pi_agent::Role::User);
 		assert_eq!(messages[1].role, pi_agent::Role::Assistant);
 		assert_eq!(messages[1].content, "");
+		assert!(
+			messages[1].parts.is_empty(),
+			"interrupted reasoning must not replay: {:?}",
+			messages[1].parts
+		);
+		assert!(
+			!serde_json::to_string(&messages[1])
+				.expect("serialize assistant")
+				.contains("signed dead plan"),
+			"interrupted reasoning is archive-only"
+		);
 		assert_eq!(messages[1].tool_calls.len(), 1);
 		assert_eq!(messages[2].role, pi_agent::Role::Tool);
 		assert_eq!(messages[2].content, "[Tool execution interrupted by user]");
@@ -10677,11 +10736,20 @@ mod tests {
 			.find(|m| m["role"] == "user")
 			.expect("user message in wire payload");
 		let content = user_msg["content"].as_array().expect("content parts");
-		assert_eq!(content.len(), 2);
+		// The volatile date/cwd reminder rides its own leading text part on the
+		// provider copy; the visible turn parts follow unchanged.
+		assert_eq!(content.len(), 3);
 		assert_eq!(content[0]["type"], "text");
-		assert_eq!(content[0]["text"], "describe this");
-		assert_eq!(content[1]["type"], "image_url");
-		assert_eq!(content[1]["image_url"]["url"], "data:image/png;base64,aW1hZ2VkYXRh");
+		assert!(
+			content[0]["text"]
+				.as_str()
+				.is_some_and(|text| text.contains("<system-reminder>")),
+			"leading reminder part: {content:?}"
+		);
+		assert_eq!(content[1]["type"], "text");
+		assert_eq!(content[1]["text"], "describe this");
+		assert_eq!(content[2]["type"], "image_url");
+		assert_eq!(content[2]["image_url"]["url"], "data:image/png;base64,aW1hZ2VkYXRh");
 	}
 
 	#[test]
@@ -10738,11 +10806,10 @@ mod tests {
 		}), &ctx)
 		.await;
 		assert!(!cut.is_error, "{}", cut.content);
-		let applied = execute(&turn1, "write", serde_json::json!({"path": "xd://resolve", "content": "apply"}), &ctx).await;
-		assert!(!applied.is_error, "{}", applied.content);
 		assert_eq!(
 			std::fs::read_to_string(dir.join("note.txt")).expect("read"),
-			"a\nc\nd\ne\nf\ng\nh\ni\nj\n"
+			"a\nc\nd\ne\nf\ng\nh\ni\nj\n",
+			"ordinary edits apply immediately, without a staged resolve"
 		);
 
 		// Turn 2: the register from turn 1 still pastes without a new `CUT`.
@@ -10754,11 +10821,10 @@ mod tests {
 		}), &ctx)
 		.await;
 		assert!(!paste.is_error, "{}", paste.content);
-		let applied = execute(&turn2, "write", serde_json::json!({"path": "xd://resolve", "content": "apply"}), &ctx).await;
-		assert!(!applied.is_error, "{}", applied.content);
 		assert_eq!(
 			std::fs::read_to_string(dir.join("note.txt")).expect("read"),
-			"a\nc\nd\ne\nf\ng\nh\ni\nj\nb\n"
+			"a\nc\nd\ne\nf\ng\nh\ni\nj\nb\n",
+			"the named register survives into the next turn's registry"
 		);
 
 		// Turn 3: a tag minted before an external prepend is stale (D44), so the
@@ -10787,8 +10853,6 @@ mod tests {
 		}), &ctx)
 		.await;
 		assert!(!recovered.is_error, "{}", recovered.content);
-		let applied = execute(&turn3, "write", serde_json::json!({"path": "xd://resolve", "content": "apply"}), &ctx).await;
-		assert!(!applied.is_error, "{}", applied.content);
 		assert_eq!(
 			std::fs::read_to_string(dir.join("note.txt")).expect("read"),
 			"zero\na\nA\nd\ne\nf\ng\nh\ni\nj\nb\n"
@@ -10823,8 +10887,6 @@ mod tests {
 		}), &ctx)
 		.await;
 		assert!(!landed.is_error, "{}", landed.content);
-		let applied = execute(&turn4, "write", serde_json::json!({"path": "xd://resolve", "content": "apply"}), &ctx).await;
-		assert!(!applied.is_error, "{}", applied.content);
 		assert_eq!(
 			std::fs::read_to_string(dir.join("other.txt")).expect("read"),
 			"o1\no2\no3\no4\no5\no6\no7\no8\nX\no10\n"
@@ -11223,7 +11285,7 @@ mod tests {
 			let Some(last) = messages.last() else {
 				return String::new();
 			};
-			match last.get("content") {
+			let text = match last.get("content") {
 				Some(serde_json::Value::String(text)) => text.clone(),
 				Some(serde_json::Value::Array(parts)) => parts
 					.iter()
@@ -11231,6 +11293,14 @@ mod tests {
 					.collect::<Vec<_>>()
 					.join(""),
 				_ => String::new(),
+			};
+			// The provider copy prepends the volatile date/cwd reminder to the
+			// first user message; route on the visible prompt behind it.
+			match text.find("</system-reminder>") {
+				Some(end) if text.starts_with("<system-reminder>") => {
+					text[end + "</system-reminder>".len()..].trim_start().to_string()
+				},
+				_ => text,
 			}
 		}
 
@@ -11569,11 +11639,13 @@ mod tests {
 		);
 	}
 
-	/// A failed or aborted turn is a transcript event: it must not replay, and
-	/// neither may its synthetic tool results. Successful turns — including a
-	/// signed `length` turn — and unrelated user turns survive.
+	/// A bare aborted/error partial is a transcript event: it must not replay.
+	/// A completed aborted turn with tool calls keeps only its tool batch in
+	/// context; interrupted text and signed thinking stay archive-only.
+	/// Successful turns — including a signed `length` turn — and unrelated user
+	/// turns survive.
 	#[test]
-	fn entry_history_drops_aborted_and_error_turns_with_paired_results() {
+	fn entry_history_keeps_cancelled_tool_turns_and_drops_bare_partials() {
 		use crate::session::{
 			ContentPart as SessionPart, MessageContent, MessageEntry, SessionMessage,
 		};
@@ -11632,6 +11704,8 @@ mod tests {
 			roles,
 			vec![
 				pi_agent::Role::User,
+				pi_agent::Role::Assistant,
+				pi_agent::Role::Tool,
 				pi_agent::Role::User,
 				pi_agent::Role::Assistant,
 				pi_agent::Role::User,
@@ -11639,19 +11713,90 @@ mod tests {
 			"{roles:?}"
 		);
 		assert_eq!(history[0].content, "first");
-		assert_eq!(history[1].content, "second");
-		assert_eq!(history[2].parts[0].thinking_signature(), Some("sig-live"));
-		assert_eq!(history[3].content, "third");
-		assert!(
-			history
-				.iter()
-				.all(|message| message.content != "partial" && message.content != "interrupted"),
-			"dead assistant turns and their paired results must not replay"
+		assert_eq!(history[1].content, "");
+		assert_eq!(
+			history[1].parts.len(),
+			1,
+			"only the completed tool call may replay: {:?}",
+			history[1].parts
 		);
+		assert!(matches!(
+			history[1].parts[0],
+			pi_agent::ContentPart::ToolCall { .. }
+		));
+		assert_eq!(history[1].tool_calls[0].id, "call-dead");
 		assert!(
-			history.iter().all(|message| message.tool_calls.is_empty()),
-			"no orphan tool call or result survives"
+			!serde_json::to_string(&history[1])
+				.expect("serialize assistant")
+				.contains("dead plan"),
+			"interrupted signed thinking must never reach model history"
 		);
+		assert_eq!(history[2].content, "interrupted");
+		assert!(history[2].is_error, "cancelled tool outcome keeps its error status");
+		assert_eq!(history[3].content, "second");
+		assert_eq!(history[4].parts[0].thinking_signature(), Some("sig-live"));
+		assert_eq!(history[5].content, "third");
+		assert!(
+			history.iter().all(|message| message.content != "partial"),
+			"a bare error partial must not replay"
+		);
+	}
+
+	/// A completed pre-tool assistant turn keeps its visible text and signed
+	/// thinking; only a terminal interrupted batch is stripped.
+	#[test]
+	fn entry_history_keeps_completed_tool_turn_text_and_thinking() {
+		use crate::session::{
+			ContentPart as SessionPart, MessageContent, MessageEntry, SessionMessage,
+		};
+		let entry = |id: &str, parent: Option<&str>, message| {
+			MessageEntry::new(
+				id,
+				parent.map(str::to_string),
+				"2026-01-01T00:00:00Z",
+				message,
+			)
+		};
+		let entries = vec![
+			entry(
+				"m1",
+				None,
+				SessionMessage::assistant(
+					MessageContent::Parts(vec![
+						SessionPart::text("visible answer"),
+						SessionPart::thinking_with_signature("live plan", "sig-live"),
+						SessionPart::tool_call("call_live", "read", serde_json::json!({"path": "a"})),
+					]),
+					"openai-completions",
+					"mock",
+					"vision",
+					None,
+					"toolUse",
+					1,
+				),
+			),
+			entry(
+				"m2",
+				Some("m1"),
+				SessionMessage::tool_result(
+					"call_live",
+					"read",
+					MessageContent::Text("ok".to_string()),
+					false,
+					2,
+				),
+			),
+		];
+		let history = history_messages_from_entries(&entries).expect("history");
+		let assistant = &history[0];
+		assert_eq!(assistant.role, pi_agent::Role::Assistant);
+		assert_eq!(assistant.content, "visible answer");
+		assert_eq!(assistant.parts.len(), 3);
+		assert_eq!(assistant.parts[1].thinking_signature(), Some("sig-live"));
+		assert!(matches!(
+			assistant.parts[2],
+			pi_agent::ContentPart::ToolCall { .. }
+		));
 	}
 
 	/// TS `resolveOpenAiReasoningEffort`: a declared effort passes through, the
@@ -11765,10 +11910,10 @@ mod tests {
 		);
 	}
 
-	/// The paired-result cleanup is bounded to the batch that follows the removed
-	/// turn: a later turn that reuses the same tool-call id keeps its result.
+	/// A cancelled tool batch stays in context, including a later turn that
+	/// reuses the same tool-call id: both results keep their own pairing.
 	#[test]
-	fn entry_history_keeps_later_result_that_reuses_a_failed_call_id() {
+	fn entry_history_keeps_failed_and_reused_tool_call_id_batches() {
 		use crate::session::{
 			ContentPart as SessionPart, MessageContent, MessageEntry, SessionMessage,
 		};
@@ -11825,20 +11970,22 @@ mod tests {
 			roles,
 			vec![
 				pi_agent::Role::User,
+				pi_agent::Role::Assistant,
+				pi_agent::Role::Tool,
 				pi_agent::Role::User,
 				pi_agent::Role::Assistant,
 				pi_agent::Role::Tool,
 			],
 			"{roles:?}"
 		);
-		assert!(
-			history.iter().all(|message| message.content != "failed batch"),
-			"the failed batch must not replay"
-		);
-		assert_eq!(history[2].tool_calls[0].id, "call_0");
-		assert_eq!(history[3].content, "valid result");
+		assert_eq!(history[1].tool_calls[0].id, "call_0");
+		assert_eq!(history[2].content, "failed batch");
+		assert!(history[2].is_error, "the cancelled batch keeps its error status");
+		assert_eq!(history[3].content, "second");
+		assert_eq!(history[4].tool_calls[0].id, "call_0");
+		assert_eq!(history[5].content, "valid result");
 		assert_eq!(
-			history[3].tool_call_id.as_deref(),
+			history[5].tool_call_id.as_deref(),
 			Some("call_0"),
 			"the later turn keeps its own result even though the id repeats"
 		);
