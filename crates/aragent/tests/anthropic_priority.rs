@@ -28,6 +28,11 @@ use aragent::{
 	session::{SessionOptions, SessionStore},
 };
 
+/// Upper bound for mock-server accepts, socket reads, and capture receives.
+/// Generous enough for CI startup/inter-turn latency while staying under the
+/// nextest per-test budget.
+const MOCK_WAIT: Duration = Duration::from_secs(120);
+
 const FAST_REJECTION: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"speed is not supported for this model"}}"#;
 
 /// Downgraded retry that asks for a real tool: the continuation assistant turn
@@ -151,6 +156,35 @@ fn request(catalog: Catalog, tiers: &[(&str, &str)]) -> RunRequest {
 	}
 }
 
+/// Accept the next mock-request connection with a deadline so a scenario that
+/// stops early (for example after a config-precedence change) fails instead of
+/// hanging the server thread and the test join.
+fn accept(listener: &TcpListener) -> TcpStream {
+	listener
+		.set_nonblocking(true)
+		.expect("nonblocking listener");
+	let deadline = std::time::Instant::now() + MOCK_WAIT;
+	loop {
+		match listener.accept() {
+			Ok((socket, _)) => {
+				socket.set_nonblocking(false).expect("blocking socket");
+				socket
+					.set_read_timeout(Some(MOCK_WAIT))
+					.expect("read timeout");
+				return socket;
+			},
+			Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+				assert!(
+					std::time::Instant::now() < deadline,
+					"mock endpoint accepted no request before the deadline"
+				);
+				std::thread::sleep(Duration::from_millis(5));
+			},
+			Err(err) => panic!("accept failed: {err}"),
+		}
+	}
+}
+
 fn read_request(socket: &mut TcpStream) -> (String, String) {
 	let mut buffer = Vec::new();
 	let mut chunk = [0u8; 4096];
@@ -218,17 +252,17 @@ fn rejected_priority_retries_without_fast_mode_and_reports_the_drop() {
 	let (captured_tx, captured_rx) = mpsc::channel::<(String, String)>();
 	let server = std::thread::spawn(move || {
 		// Priorität request: the server rejects the `speed` parameter.
-		let (mut socket, _) = listener.accept().expect("accept");
+		let mut socket = accept(&listener);
 		let captured = read_request(&mut socket);
 		captured_tx.send(captured).expect("capture reject");
 		respond(&mut socket, "400 Bad Request", "application/json", FAST_REJECTION);
 		// Downgraded retry: same turn, no fast mode.
-		let (mut socket, _) = listener.accept().expect("accept");
+		let mut socket = accept(&listener);
 		let captured = read_request(&mut socket);
 		captured_tx.send(captured).expect("capture retry");
 		respond(&mut socket, "200 OK", "text/event-stream", TURN);
 		// Following turn: the caller no longer asks for priority.
-		let (mut socket, _) = listener.accept().expect("accept");
+		let mut socket = accept(&listener);
 		let captured = read_request(&mut socket);
 		captured_tx.send(captured).expect("capture follow-up");
 		respond(&mut socket, "200 OK", "text/event-stream", TURN);
@@ -243,7 +277,7 @@ fn rejected_priority_retries_without_fast_mode_and_reports_the_drop() {
 		"the terminal message reports the dropped feature"
 	);
 
-	let (reject_head, reject_body) = captured_rx.recv().expect("reject request");
+	let (reject_head, reject_body) = captured_rx.recv_timeout(MOCK_WAIT).expect("reject request");
 	assert!(reject_head.starts_with("POST /v1/messages HTTP/1.1"), "{reject_head}");
 	assert!(
 		reject_head
@@ -253,7 +287,7 @@ fn rejected_priority_retries_without_fast_mode_and_reports_the_drop() {
 	);
 	assert_eq!(body_field(&reject_body, "speed"), Some(serde_json::json!("fast")));
 
-	let (retry_head, retry_body) = captured_rx.recv().expect("retry request");
+	let (retry_head, retry_body) = captured_rx.recv_timeout(MOCK_WAIT).expect("retry request");
 	let retry_lower = retry_head.to_ascii_lowercase();
 	assert!(
 		!retry_lower.contains("fast-mode-2026-02-01"),
@@ -264,7 +298,9 @@ fn rejected_priority_retries_without_fast_mode_and_reports_the_drop() {
 
 	let follow = request(catalog(addr), &[]);
 	run(follow);
-	let (_head, follow_body) = captured_rx.recv().expect("follow-up request");
+	let (_head, follow_body) = captured_rx
+		.recv_timeout(MOCK_WAIT)
+		.expect("follow-up request");
 	assert_eq!(body_field(&follow_body, "speed"), None, "no priority, no speed");
 	server.join().expect("server");
 }
@@ -421,7 +457,7 @@ fn cli_priority_downgrade_reports_once_and_persists_the_reset() {
 	let (captured_tx, captured_rx) = mpsc::channel::<(String, String)>();
 	let server = std::thread::spawn(move || {
 		for index in 0..3 {
-			let (mut socket, _) = listener.accept().expect("accept");
+			let mut socket = accept(&listener);
 			let captured = read_request(&mut socket);
 			captured_tx.send(captured).expect("capture");
 			if index == 0 {
@@ -462,11 +498,11 @@ fn cli_priority_downgrade_reports_once_and_persists_the_reset() {
 		),
 	)
 	.expect("models.yml");
-	// Project settings.json is always merged (the legacy global file is skipped
-	// once a main YAML exists), so the fast-mode selection lives here.
-	std::fs::create_dir_all(cwd.join(".omp")).expect("project config dir");
+	// Project `.aragent/settings.json` is always merged (the legacy global file
+	// is skipped once a main YAML exists), so the fast-mode selection lives here.
+	std::fs::create_dir_all(cwd.join(".aragent")).expect("project config dir");
 	std::fs::write(
-		cwd.join(".omp").join("settings.json"),
+		cwd.join(".aragent").join("settings.json"),
 		"{\"tier\":{\"anthropic\":\"priority\"}}",
 	)
 	.expect("project settings.json");
@@ -492,17 +528,19 @@ fn cli_priority_downgrade_reports_once_and_persists_the_reset() {
 		"Priority/fast mode rejected for this model; retried without it. Fast mode is now off.";
 	assert_eq!(stderr.matches(NOTICE).count(), 1, "reported exactly once: {stderr}");
 
-	let (first_head, first_body) = captured_rx.recv().expect("first request");
+	let (first_head, first_body) = captured_rx.recv_timeout(MOCK_WAIT).expect("first request");
 	assert!(first_head.to_ascii_lowercase().contains("anthropic-beta:"));
 	assert_eq!(body_field(&first_body, "speed"), Some(serde_json::json!("fast")));
-	let (retry_head, retry_body) = captured_rx.recv().expect("retry request");
+	let (retry_head, retry_body) = captured_rx.recv_timeout(MOCK_WAIT).expect("retry request");
 	assert!(!retry_head.to_ascii_lowercase().contains("fast-mode-2026-02-01"));
 	assert_eq!(body_field(&retry_body, "speed"), None);
 
 	// Resume with the same settings: the recorded reset still wins over configuration.
 	let second = run(&["--continue"]);
 	assert!(second.status.success(), "second run failed: {}", String::from_utf8_lossy(&second.stderr));
-	let (_head, body) = captured_rx.recv().expect("resumed request");
+	let (_head, body) = captured_rx
+		.recv_timeout(MOCK_WAIT)
+		.expect("resumed request");
 	assert_eq!(body_field(&body, "speed"), None, "the reset survived resume");
 	server.join().expect("server");
 	let _ = std::fs::remove_dir_all(&root);
@@ -516,7 +554,7 @@ fn streamed_rejection_is_surfaced_without_retry() {
 	let addr = listener.local_addr().expect("addr");
 	let (captured_tx, captured_rx) = mpsc::channel::<(String, String)>();
 	let server = std::thread::spawn(move || {
-		let (mut socket, _) = listener.accept().expect("accept");
+		let mut socket = accept(&listener);
 		let captured = read_request(&mut socket);
 		captured_tx.send(captured).expect("capture");
 		respond(&mut socket, "200 OK", "text/event-stream", SSE_ERROR);
@@ -534,7 +572,7 @@ fn streamed_rejection_is_surfaced_without_retry() {
 	}
 	assert!(errors > 0, "the stream error must reach the caller");
 	assert!(disabled.is_none(), "no downgrade annotation without a status gate");
-	let _first = captured_rx.recv().expect("first request");
+	let _first = captured_rx.recv_timeout(MOCK_WAIT).expect("first request");
 	assert!(
 		captured_rx.try_recv().is_err(),
 		"no retry request is issued for a statusless stream error"
@@ -550,7 +588,7 @@ fn many_metadata_records_coalesce_without_losing_usage() {
 	let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
 	let addr = listener.local_addr().expect("addr");
 	let server = std::thread::spawn(move || {
-		let (mut socket, _) = listener.accept().expect("accept");
+		let mut socket = accept(&listener);
 		let _ = read_request(&mut socket);
 		let mut body = String::from(
 			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"usage\":{\"input_tokens\":11,\"cache_read_input_tokens\":5,\"cache_creation_input_tokens\":3,\"output_tokens\":0}}}\n\n",
@@ -602,7 +640,7 @@ fn downgrade_survives_a_tool_continuation_and_resume() {
 	let (captured_tx, captured_rx) = mpsc::channel::<(String, String)>();
 	let server = std::thread::spawn(move || {
 		for index in 0..4 {
-			let (mut socket, _) = listener.accept().expect("accept");
+			let mut socket = accept(&listener);
 			let captured = read_request(&mut socket);
 			captured_tx.send(captured).expect("capture");
 			match index {
@@ -643,11 +681,11 @@ fn downgrade_survives_a_tool_continuation_and_resume() {
 		),
 	)
 	.expect("models.yml");
-	// Project settings.json is always merged (the legacy global file is skipped
-	// once a main YAML exists), so the fast-mode selection lives here.
-	std::fs::create_dir_all(cwd.join(".omp")).expect("project config dir");
+	// Project `.aragent/settings.json` is always merged (the legacy global file
+	// is skipped once a main YAML exists), so the fast-mode selection lives here.
+	std::fs::create_dir_all(cwd.join(".aragent")).expect("project config dir");
 	std::fs::write(
-		cwd.join(".omp").join("settings.json"),
+		cwd.join(".aragent").join("settings.json"),
 		"{\"tier\":{\"anthropic\":\"priority\"}}",
 	)
 	.expect("project settings.json");
@@ -672,10 +710,12 @@ fn downgrade_survives_a_tool_continuation_and_resume() {
 		"first run failed: {}",
 		String::from_utf8_lossy(&first.stderr)
 	);
-	let (_reject, _tool) = captured_rx.recv().expect("reject request");
+	let (_reject, _tool) = captured_rx.recv_timeout(MOCK_WAIT).expect("reject request");
 	// Both the retried tool turn and the continuation omit fast mode.
 	for label in ["retried tool turn", "continuation turn"] {
-		let (head, body) = captured_rx.recv().expect("provider request");
+		let (head, body) = captured_rx
+			.recv_timeout(MOCK_WAIT)
+			.expect("provider request");
 		assert!(
 			!head.to_ascii_lowercase().contains("fast-mode-2026-02-01"),
 			"{label} must stay downgraded: {head}"
@@ -689,7 +729,9 @@ fn downgrade_survives_a_tool_continuation_and_resume() {
 		"second run failed: {}",
 		String::from_utf8_lossy(&second.stderr)
 	);
-	let (_head, resumed) = captured_rx.recv().expect("resumed request");
+	let (_head, resumed) = captured_rx
+		.recv_timeout(MOCK_WAIT)
+		.expect("resumed request");
 	assert_eq!(
 		body_field(&resumed, "speed"),
 		None,
@@ -708,7 +750,7 @@ fn project_layer_explicit_none_clears_global_priority_and_omits_fast_mode() {
 	let addr = listener.local_addr().expect("addr");
 	let (captured_tx, captured_rx) = mpsc::channel::<(String, String)>();
 	let server = std::thread::spawn(move || {
-		let (mut socket, _) = listener.accept().expect("accept");
+		let mut socket = accept(&listener);
 		let captured = read_request(&mut socket);
 		captured_tx.send(captured).expect("capture");
 		respond(&mut socket, "200 OK", "text/event-stream", TURN);
@@ -750,9 +792,9 @@ fn project_layer_explicit_none_clears_global_priority_and_omits_fast_mode() {
 	.expect("models.yml");
 
 	// Project layer explicitly clears priority with "none".
-	std::fs::create_dir_all(cwd.join(".omp")).expect("project config dir");
+	std::fs::create_dir_all(cwd.join(".aragent")).expect("project config dir");
 	std::fs::write(
-		cwd.join(".omp").join("settings.json"),
+		cwd.join(".aragent").join("settings.json"),
 		"{\"tier\":{\"anthropic\":\"none\"}}",
 	)
 	.expect("project settings.json");
@@ -773,7 +815,9 @@ fn project_layer_explicit_none_clears_global_priority_and_omits_fast_mode() {
 		String::from_utf8_lossy(&output.stderr)
 	);
 
-	let (head, body) = captured_rx.recv().expect("captured request");
+	let (head, body) = captured_rx
+		.recv_timeout(MOCK_WAIT)
+		.expect("captured request");
 	assert!(
 		!head.to_ascii_lowercase().contains("fast-mode-2026-02-01"),
 		"fast-mode beta must be omitted when project layer clears priority: {head}"
