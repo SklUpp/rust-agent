@@ -3456,10 +3456,9 @@ impl SqliteStore {
 		let referenced = referenced_execution_ids(session_messages.iter().map(|m| &m.payload));
 		let executions = executions_by_ids_conn(&self.connection, &referenced)?;
 		let provenance = fork_provenance_conn(&self.connection, session_id)?;
-		// Only the active branch is validated here. Sibling branches that the fork
-		// will prune may legitimately reference external executions (for example a
-		// branch dropped by an older fork); the fork preflight validates exactly the
-		// messages it copies, including kept off-branch ancestry.
+		// Only the active branch is validated here. A full-journal fork copies
+		// every branch, so the fork preflight validates all copied messages,
+		// including off-branch ancestry, before publishing.
 		for message in &branch_messages {
 			for execution_id in referenced_execution_ids(std::iter::once(&message.payload)) {
 				let owned = executions
@@ -15010,28 +15009,58 @@ mod tests {
 			.expect("append after rewind");
 
 		let snapshot = store.load_session_snapshot("s").expect("snapshot");
+		let branch_map: std::collections::HashMap<String, String> = snapshot
+			.branches
+			.iter()
+			.map(|branch| (branch.id.clone(), format!("f.{}", branch.id)))
+			.collect();
+		let message_map: std::collections::HashMap<String, String> = snapshot
+			.session_messages
+			.iter()
+			.map(|msg| (msg.id.clone(), format!("f.{}", msg.id)))
+			.collect();
 		let branches: Vec<NewBranch> = snapshot
 			.branches
 			.iter()
 			.map(|branch| NewBranch {
-				id: branch.id.clone(),
+				id: branch_map[&branch.id].clone(),
 				session_id: "f".to_string(),
-				parent_branch_id: branch.parent_branch_id.clone(),
-				parent_message_id: branch.parent_message_id.clone(),
+				parent_branch_id: branch
+					.parent_branch_id
+					.as_ref()
+					.map(|parent| branch_map[parent].clone()),
+				parent_message_id: branch
+					.parent_message_id
+					.as_ref()
+					.map(|parent| message_map[parent].clone()),
 				payload: branch.payload.clone(),
 			})
 			.collect();
 		let messages: Vec<NewMessage> = snapshot
 			.session_messages
 			.iter()
-			.map(|msg| NewMessage {
-				id: msg.id.clone(),
-				session_id: "f".to_string(),
-				branch_id: msg.branch_id.clone(),
-				parent_message_id: msg.parent_message_id.clone(),
-				payload: msg.payload.clone(),
+			.map(|msg| {
+				let id = message_map[&msg.id].clone();
+				let mut payload = msg.payload.clone();
+				if let Some(object) = payload.as_object_mut() {
+					object.insert("id".into(), json!(id));
+					if let Some(parent) = &msg.parent_message_id {
+						object.insert("parentId".into(), json!(message_map[parent]));
+					}
+				}
+				NewMessage {
+					id,
+					session_id: "f".to_string(),
+					branch_id: branch_map[&msg.branch_id].clone(),
+					parent_message_id: msg
+						.parent_message_id
+						.as_ref()
+						.map(|parent| message_map[parent].clone()),
+					payload,
+				}
 			})
 			.collect();
+		let forked_branch = branch_map[&new_branch].clone();
 		store
 			.create_fork_atomic(ForkWrite {
 				session: NewSession {
@@ -15044,13 +15073,13 @@ mod tests {
 						"timestamp": "2026-01-01T00:00:00Z",
 						"cwd": "/tmp",
 					}),
-					initial_branch_id: new_branch.clone(),
+					initial_branch_id: forked_branch.clone(),
 					initial_branch_payload: json!({}),
 				},
 				branches,
 				messages,
-				active_branch_id: new_branch,
-				active_leaf_message_id: Some("m3".to_string()),
+				active_branch_id: forked_branch,
+				active_leaf_message_id: Some(message_map["m3"].clone()),
 				projection: None,
 			})
 			.expect("fork after rewind");

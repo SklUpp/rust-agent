@@ -3562,7 +3562,7 @@ async fn reopened_session_preserves_compaction_with_offbranch_sibling_tool_resul
 }
 
 #[tokio::test]
-async fn durable_session_finish_turn_amends_assistant_row_and_drops_from_replay() {
+async fn durable_session_finish_turn_amends_assistant_row_and_keeps_cancelled_batch_in_replay() {
 	let dir = temp_dir("finish-turn-replay");
 	let db = dir.join("sessions.db");
 	let session = Arc::new(DurableSession::create(db.clone(), header("s-finish-turn", &dir)).expect("create"));
@@ -3628,17 +3628,23 @@ async fn durable_session_finish_turn_amends_assistant_row_and_drops_from_replay(
 	assert_eq!(stored_tool.message.tool_call_id.as_deref(), Some("call_123"));
 	assert_eq!(stored_tool.message.is_error, Some(true));
 
-	// Replay projection drops both the terminal aborted turn and its paired tool results
+	// Replay keeps a cancelled tool batch: the amended assistant still names the
+	// call, so its tool result remains legal context. Only a bare partial
+	// assistant is archive-only.
 	let replayable = aragent::session::replayable_message_entries(&loaded_after.branch_messages);
 	assert!(
-		!replayable.iter().any(|m| m.message.role == "assistant"),
-		"aborted assistant must be dropped from replay: {replayable:?}"
+		replayable.iter().any(|m| m.message.role == "assistant"),
+		"cancelled assistant batch must stay in replay: {replayable:?}"
 	);
 	assert!(
-		!replayable.iter().any(|m| m.message.role == "toolResult"),
-		"paired toolResult must be dropped from replay: {replayable:?}"
+		replayable.iter().any(|m| m.message.role == "toolResult"),
+		"paired toolResult must stay in replay: {replayable:?}"
 	);
-	assert_eq!(replayable.len(), 1, "only user message remains in replay");
+	assert_eq!(
+		replayable.len(),
+		3,
+		"user turn plus the cancelled tool batch stays in replay"
+	);
 	// FailBegin wrapper also forwards finish_turn cleanly
 	let fail_begin = FailBegin(Arc::clone(&session));
 	fail_begin

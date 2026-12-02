@@ -456,7 +456,7 @@ fn durable_fork_preserves_offbranch_tool_result_projection() {
 	let result = |id: &str, branch: &str, content: &str, call: &str, parent: &str| NewMessage { id: id.into(), session_id: "source".into(), branch_id: branch.into(), parent_message_id: Some(parent.into()), payload: json!({"type":"message","id":id,"parentId":parent,"timestamp":"2026-01-01T00:00:02Z","message":{"role":"toolResult","toolCallId":call,"toolName":call,"content":[{"type":"text","text":content}],"isError":false,"timestamp":3}}) };
 	store.create_fork_atomic(ForkWrite { session: NewSession { id: "source".into(), parent_session_id: None, payload: json!({"type":"session","version":3,"id":"source","timestamp":"2026-01-01T00:00:00Z","cwd":"/tmp"}), initial_branch_id: "active".into(), initial_branch_payload: json!({}) }, branches: vec![NewBranch { id: "active".into(), session_id: "source".into(), parent_branch_id: None, parent_message_id: None, payload: json!({}) }, NewBranch { id: "sibling".into(), session_id: "source".into(), parent_branch_id: Some("active".into()), parent_message_id: Some("a1".into()), payload: json!({}) }, NewBranch { id: "unrelated".into(), session_id: "source".into(), parent_branch_id: None, parent_message_id: None, payload: json!({"name":"unrelated"}) }], messages: vec![user, assistant, result("r1", "active", "one", "c1", "a1"), result("r2", "sibling", "two", "c2", "a1"), message("u1", "unrelated", None, "user", "unrelated")], active_branch_id: "active".into(), active_leaf_message_id: Some("r1".into()), projection: Some(StoredProjection { kept: vec!["a1".into(), "r1".into(), "r2".into()], synthetic: vec![], anchor: Some("r1".into()), rewrites: Default::default(), preserve_branch: false }) }).expect("seed"); drop(store);
 	let forked = fork_session(&source_dir.join("source.jsonl"), None, Some(&target_dir)).expect("fork"); let id = forked.file_stem().unwrap().to_str().unwrap(); let target_db = target_dir.join("sessions.db"); let target = SqliteStore::open(&target_db).expect("target");
-	let messages = target.session_messages(id).expect("messages"); assert_eq!(messages.len(), 4); assert!(messages.iter().any(|m| m.payload["message"]["content"].as_array().is_some_and(|parts| parts.iter().any(|part| part["text"] == json!("two"))))); assert!(messages.iter().any(|m| m.payload["message"]["role"] == json!("assistant") && m.payload["message"]["content"].is_array())); assert!(!messages.iter().any(|m| m.payload["message"]["content"] == json!("unrelated")));
+	let messages = target.session_messages(id).expect("messages"); assert_eq!(messages.len(), 5, "full-journal fork copies every branch"); assert!(messages.iter().any(|m| m.payload["message"]["content"].as_array().is_some_and(|parts| parts.iter().any(|part| part["text"] == json!("two"))))); assert!(messages.iter().any(|m| m.payload["message"]["role"] == json!("assistant") && m.payload["message"]["content"].is_array())); assert!(messages.iter().any(|m| m.payload["message"]["content"] == json!("unrelated")), "abandoned branch message is copied verbatim");
 	let projection = target.session(id).expect("session").expect("target").payload["durableProjection"].clone(); let anchor = messages.iter().find(|m| m.payload["message"]["role"] == json!("toolResult") && m.payload["message"]["toolCallId"] == json!("c1")).expect("active result"); assert_eq!(projection["anchor"], json!(anchor.id)); assert_eq!(projection["kept"].as_array().expect("kept").len(), 3);
 	let source_store = SqliteStore::open(source_dir.join("sessions.db")).expect("source reopen"); let source_rows = source_store.session_messages("source").expect("source rows"); let source_projection = source_store.session("source").expect("source session").expect("source").payload["durableProjection"].clone(); let source_kept = source_projection["kept"].as_array().expect("source kept").iter().map(|id| source_rows.iter().find(|row| row.id == id.as_str().unwrap()).unwrap().payload.clone()).collect::<Vec<_>>(); let source_entries = source_kept.iter().map(|payload| serde_json::from_value(payload.clone()).expect("source entry")).collect::<Vec<aragent::session::MessageEntry>>(); let source_replay = aragent::runtime::history_messages_from_entries(&source_entries).expect("source projected replay"); let target_kept = projection["kept"].as_array().expect("target kept").iter().map(|id| messages.iter().find(|row| row.id == id.as_str().unwrap()).unwrap().payload.clone()).collect::<Vec<_>>(); let target_entries = target_kept.iter().map(|payload| serde_json::from_value(payload.clone()).expect("target entry")).collect::<Vec<aragent::session::MessageEntry>>(); let target_replay = aragent::runtime::history_messages_from_entries(&target_entries).expect("target projected replay"); assert_eq!(source_replay, target_replay); drop(target);
 	let mut next = SqliteStore::open(&target_db).expect("reopen"); let leaf = anchor; next.append_message(NewMessage { id: "next".into(), session_id: id.into(), branch_id: leaf.branch_id.clone(), parent_message_id: Some(leaf.id.clone()), payload: json!({"type":"message","id":"next","parentId":leaf.id,"timestamp":"2026-01-01T00:00:03Z","message":{"role":"user","content":"next","timestamp":4}}) }).expect("next write"); assert!(next.session_messages(id).unwrap().iter().any(|m| m.id == "next"));
@@ -567,7 +567,7 @@ fn fork_rejects_message_referencing_missing_execution_before_publication() {
 }
 
 #[test]
-fn fork_prunes_sibling_branch_with_dangling_execution_reference() {
+fn fork_rejects_dangling_execution_in_copied_sibling_branch() {
 	let temp = temp_dir("provenance-pruned");
 	let source_dir = temp.join("source");
 	let target_dir = temp.join("target");
@@ -579,14 +579,10 @@ fn fork_prunes_sibling_branch_with_dangling_execution_reference() {
 	store.append_message(NewMessage { id: "pruned".into(), session_id: "source".into(), branch_id: "source.sibling".into(), parent_message_id: None, payload: json!({"type":"message","id":"pruned","timestamp":"2026-01-01T00:00:00Z","message":{"role":"toolResult","toolCallId":"kept","toolName":"bash","content":"x","isError":false,"timestamp":2,"details":{"executionId":"exec-missing"}}}) }).expect("sibling result");
 	drop(store);
 
-	let forked = fork_session(&source_dir.join("source.jsonl"), None, Some(&target_dir)).expect("fork prunes the unrelated branch");
-	let fork_id = forked.file_stem().unwrap().to_str().unwrap().to_string();
-	let mut target = SqliteStore::open(target_dir.join("sessions.db")).expect("target");
-	let snapshot = target.load_session_snapshot(&fork_id).expect("fork snapshot");
-	assert!(snapshot.provenance.is_empty());
-	let rows = target.session_messages(&fork_id).expect("rows");
-	assert_eq!(rows.len(), 1, "pruned sibling message must not be copied");
-	assert_eq!(rows[0].payload["id"], json!(rows[0].id));
+	let error = fork_session(&source_dir.join("source.jsonl"), None, Some(&target_dir))
+		.expect_err("full-journal fork must fail closed on a copied dangling reference");
+	assert!(error.to_string().contains("unknown execution"), "{error}");
+	assert!(!target_dir.join("sessions.db").exists(), "failed preflight must not publish");
 	fs::remove_dir_all(temp).ok();
 }
 

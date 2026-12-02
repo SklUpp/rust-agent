@@ -1063,7 +1063,8 @@ mod tests {
 		// The durable fork re-keys storage identity: entry content must carry
 		// over verbatim, while `parentId` and a summary's `fromId` must point at
 		// the re-keyed copies, not at the source ids.
-		let forked_entries = forked.entries();
+		let forked_entries: Vec<SessionEntry> =
+			forked.branch_entries().into_iter().cloned().collect();
 		assert_eq!(
 			forked_entries.len(),
 			branch_before.len(),
@@ -1073,7 +1074,7 @@ mod tests {
 			entries.iter().map(stable_entry).collect()
 		};
 		assert_eq!(
-			content(forked_entries),
+			content(&forked_entries),
 			content(&branch_before),
 			"fork changed active-branch entry content"
 		);
@@ -1082,7 +1083,8 @@ mod tests {
 			.enumerate()
 			.map(|(index, entry)| (entry.id.as_str(), index))
 			.collect();
-		for (index, (source, forked_entry)) in branch_before.iter().zip(forked_entries).enumerate()
+		for (index, (source, forked_entry)) in
+			branch_before.iter().zip(forked_entries.iter()).enumerate()
 		{
 			let expected_parent = source.parent_id.as_deref().map(|parent| {
 				let parent_index = source_index.get(parent).copied().unwrap_or_else(|| {
@@ -1129,21 +1131,22 @@ mod tests {
 			forked_entries.iter().any(|entry| entry.kind == "branch_summary"),
 			"fork must keep the retained branch summary"
 		);
-		// The abandoned exploration is excluded by its stable tool-call identity,
-		// never by regenerated entry ids.
+		// The full-journal fork keeps the abandoned exploration in storage, but
+		// only the active branch drives context and replay.
 		assert!(
 			forked
 				.messages()
 				.iter()
-				.all(|message| message.message.tool_call_id.as_deref() != Some("ex-call")),
-			"abandoned exploration tool call must not be copied"
+				.any(|message| message.message.tool_call_id.as_deref() == Some("ex-call")),
+			"full-journal fork must keep the abandoned exploration"
 		);
 		assert!(
 			forked
-				.messages()
+				.branch_messages()
 				.iter()
-				.all(|message| !message.message.content.text().contains("contents")),
-			"fork is branch-scoped: abandoned exploration must not be copied"
+				.all(|message| message.message.tool_call_id.as_deref() != Some("ex-call")
+					&& !message.message.content.text().contains("contents")),
+			"abandoned exploration must stay off the active branch"
 		);
 
 		fs::remove_dir_all(dir).ok();
