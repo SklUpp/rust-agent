@@ -9,7 +9,10 @@ use std::{
 	collections::BTreeMap,
 	panic::{AssertUnwindSafe, catch_unwind},
 	path::PathBuf,
-	sync::{Arc, Mutex},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, Ordering},
+	},
 	time::Duration,
 };
 
@@ -70,13 +73,15 @@ struct RuntimeConfig {
 
 /// In-process command bridge used by JNI and host tests.
 pub struct Bridge {
-	host: Mutex<Option<RpcHost>>,
+	host:       Mutex<Option<RpcHost>>,
+	/// Latest foreground state, applied when a host starts after the signal.
+	foreground: AtomicBool,
 }
 
 impl Bridge {
 	#[must_use]
 	pub const fn new() -> Self {
-		Self { host: Mutex::new(None) }
+		Self { host: Mutex::new(None), foreground: AtomicBool::new(true) }
 	}
 
 	/// Start a runtime and attach `sink` for every outgoing frame. Returns the
@@ -95,6 +100,7 @@ impl Bridge {
 		let config: RuntimeConfig = serde_json::from_str(config_json)
 			.map_err(|error| Error::new(format!("invalid runtime config: {error}")))?;
 		let host = config.build_host(sink)?;
+		host.set_foreground_active(self.foreground.load(Ordering::SeqCst));
 		*slot = Some(host);
 		Ok(())
 	}
@@ -148,6 +154,7 @@ impl Bridge {
 	/// Android foreground state (`3b`): `false` denies pending and incoming
 	/// approval/ask dialogs immediately.
 	pub fn set_foreground_active(&self, active: bool) {
+		self.foreground.store(active, Ordering::SeqCst);
 		// Keep the lock only long enough to read the host pointer; the flag
 		// itself lives behind an atomic in the UI bridge.
 		let slot = self.host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
