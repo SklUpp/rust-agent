@@ -274,6 +274,30 @@ jobs:
           # JSON stream of every module (direct and transitive) with its Dir.
           go list -m -json all > "$GITHUB_WORKSPACE/target/about/go-modules.json"
           test -s "$GITHUB_WORKSPACE/target/about/go-modules.json"
+      - name: Verify bundled management panel sha256 pin
+        run: |
+          set -euo pipefail
+          cd router-android/assets
+          test -s management.html || { echo "FAIL: management.html missing"; exit 1; }
+          actual="$(sha256sum management.html | awk '{print $1}')"
+          if [ -f management.html.sha256 ]; then
+            expected="$(awk 'NF { print $1; exit }' management.html.sha256)"
+            pin_source="assets/management.html.sha256"
+          else
+            # Fallback: the router embeds the pin as managementPanelSHA256 in Go.
+            matches="$(grep -rhoE --include='*.go' \
+              'managementPanelSHA256[[:space:]]*=[[:space:]]*"[0-9a-f]{64}"' .. \
+              | grep -oE '[0-9a-f]{64}')" || true
+            expected="${matches%%$'\n'*}"
+            pin_source="managementPanelSHA256 in router-android/*.go"
+          fi
+          test -n "${expected:-}" \
+            || { echo "FAIL: no management.html sha256 pin (.sha256 file or managementPanelSHA256)"; exit 1; }
+          if [ "$actual" != "$expected" ]; then
+            echo "FAIL: management.html sha256 $actual != pinned $expected ($pin_source)"
+            exit 1
+          fi
+          echo "OK: management.html sha256 $actual matches $pin_source"
       - name: Assemble THIRD-PARTY-NOTICES.apk.txt
         run: |
           set -euo pipefail
@@ -349,47 +373,94 @@ jobs:
                   and f.name.upper().startswith(("LICENSE", "COPYING", "NOTICE"))
               )
 
+          # Strict D83 gate: every non-main Go module must ship a license file,
+          # and no unapproved copyleft text may slip into the APK notices.
+          GO_LICENSE_WAIVERS = ()
+          COPYLEFT_EXEMPT = ()
+          missing = []
+          copyleft = []
+
+          def copyleft_family(text):
+              upper = text.upper()
+              if "GNU AFFERO GENERAL PUBLIC LICENSE" in upper:
+                  return "AGPL"
+              if "SERVER SIDE PUBLIC LICENSE" in upper:
+                  return "SSPL"
+              if "GNU GENERAL PUBLIC LICENSE" in upper:
+                  return "GPL"
+              return ""
+
           rule("Go modules: licenses (router-android/go.mod)")
           for module in sorted(modules, key=lambda m: m.get("Path", "")):
+              if module.get("Main"):
+                  continue
               path = module.get("Path", "?")
-              version = module.get("Version") or "(main module)"
+              version = module.get("Version") or "(no version)"
               directory = module.get("Dir")
               files = license_files(directory) if directory else []
               lines.extend(["-" * 78, f"{path} {version}"])
               if directory:
                   lines.append(f"Dir: {directory}")
               if not files:
-                  lines.append("(no LICENSE*/COPYING*/NOTICE file in module cache)")
+                  if path in GO_LICENSE_WAIVERS:
+                      lines.append("(no license file; explicitly waived)")
+                  else:
+                      lines.append("(MISSING LICENSE FILE)")
+                      missing.append(f"{path} {version}")
                   continue
               for f in files:
-                  lines.extend(
-                      [
-                          "",
-                          f"-- {f.name}:",
-                          f.read_text(encoding="utf-8", errors="replace").strip("\n"),
-                      ]
-                  )
+                  text = f.read_text(encoding="utf-8", errors="replace").strip("\n")
+                  lines.extend(["", f"-- {f.name}:", text])
+                  family = copyleft_family(text)
+                  if family and path not in COPYLEFT_EXEMPT:
+                      copyleft.append(f"{path} {version} ({f.name}: {family})")
+
+          if missing:
+              raise SystemExit(
+                  "FAIL: Go modules ship no LICENSE*/COPYING*/NOTICE* file; "
+                  "review and add an explicit waiver:\n  " + "\n  ".join(missing)
+              )
+          if copyleft:
+              raise SystemExit(
+                  "FAIL: unapproved copyleft Go module license; review and exempt explicitly:\n  "
+                  + "\n  ".join(copyleft)
+              )
 
           rule("Bundled router management panel: Cli-Proxy-API-Management-Center v1.29.5 (MIT)")
           lines.extend(
               [
                   "Bundled asset: router-android/assets/management.html",
-                  "Source: Cli-Proxy-API-Management-Center v1.29.5 (MIT)",
+                  "Source: Cli-Proxy-API-Management-Center v1.29.5",
                   "        github.com/router-for-me/Cli-Proxy-API-Management-Center",
-                  "License: MIT (same terms as the project MIT license reproduced above).",
+                  "Copyright (c) 2026 Router-For.ME",
+                  "",
+                  "MIT License",
+                  "",
+                  "Permission is hereby granted, free of charge, to any person obtaining a copy",
+                  'of this software and associated documentation files (the "Software"), to deal',
+                  "in the Software without restriction, including without limitation the rights",
+                  "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell",
+                  "copies of the Software, and to permit persons to whom the Software is",
+                  "furnished to do so, subject to the following conditions:",
+                  "",
+                  "The above copyright notice and this permission notice shall be included in all",
+                  "copies or substantial portions of the Software.",
+                  "",
+                  'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR',
+                  "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,",
+                  "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE",
+                  "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER",
+                  "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,",
+                  "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE",
+                  "SOFTWARE.",
+                  "",
+                  "Bundled frontend dependencies in management.html (all MIT):",
+                  "  React, CodeMirror, marked.",
                   "The panel is served offline from the loopback-only CLIProxyAPI router;",
                   "remote-management.disable-auto-update-panel is enabled.",
+                  "The bundled HTML sha256 is verified against the upstream pin in CI.",
               ]
           )
-          management_center = [
-              m
-              for m in modules
-              if "Cli-Proxy-API-Management-Center" in m.get("Path", "")
-          ]
-          if management_center:
-              lines.append(
-                  "Upstream module license text is reproduced above under Go modules."
-              )
 
           rule("Dependency license overview")
           for entry in sorted(overview, key=lambda e: (e.get("id", ""), e.get("name", ""))):
@@ -443,13 +514,13 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Set up Android SDK 35
+      - name: Set up Android SDK 36 / Build Tools 36.0.0
         uses: android-actions/setup-android@v3
-      - name: Accept SDK licenses and install platform 35
+      - name: Accept SDK licenses and install platform 36
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "platform-tools"
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
       - name: Download native libs
