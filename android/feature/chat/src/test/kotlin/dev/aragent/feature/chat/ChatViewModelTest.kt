@@ -1,0 +1,107 @@
+package dev.aragent.feature.chat
+
+import dev.aragent.core.data.rpc.AgentBackend
+import dev.aragent.core.data.rpc.AgentRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainDispatcherRule(
+    val dispatcher: TestDispatcher = StandardTestDispatcher(),
+) : TestWatcher() {
+    override fun starting(description: Description) {
+        Dispatchers.setMain(dispatcher)
+    }
+
+    override fun finished(description: Description) {
+        Dispatchers.resetMain()
+    }
+}
+
+class ChatViewModelTest {
+
+    @get:Rule
+    val mainDispatcherRule = MainDispatcherRule()
+
+    private class FakeBackend : AgentBackend {
+        override val frames = MutableSharedFlow<String>(replay = 32, extraBufferCapacity = 32)
+        var messagesResult = """{"messages":[]}"""
+
+        override fun sendCommand(commandJson: String): String = """{"ok":true}"""
+        override fun getState(): String = """{"isStreaming":false}"""
+        override fun getMessages(): String = messagesResult
+        override fun setForegroundActive(active: Boolean) = Unit
+        override fun cancelTurn(): String = """{"ok":true}"""
+        override fun startRuntime(configJson: String): String = """{"ok":true}"""
+        override fun routerStatus(): String = """{"status":"stopped"}"""
+        override fun startRouter(configJson: String): String = """{"status":"running"}"""
+        override fun stopRouter(): Int = 0
+    }
+
+    @Test
+    fun rebindSnapshotLoadsMessages() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        backend.messagesResult =
+            """{"messages":[{"role":"user","content":"hello from snapshot"}]}"""
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+
+        advanceUntilIdle()
+
+        val message = viewModel.state.value.messages.single()
+        assertEquals("user", message.role)
+        assertEquals("hello from snapshot", message.text)
+    }
+
+    @Test
+    fun streamDeltasAccumulateIntoAssistantMessage() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        backend.frames.emit(
+            """{"type":"message_update","message":{"role":"assistant","content":""},""" +
+                """"assistantMessageEvent":{"type":"text_delta","delta":"Hel"}}""",
+        )
+        backend.frames.emit(
+            """{"type":"message_update","message":{"role":"assistant","content":""},""" +
+                """"assistantMessageEvent":{"type":"text_delta","delta":"lo"}}""",
+        )
+        advanceUntilIdle()
+
+        val assistant = viewModel.state.value.messages.single()
+        assertEquals("assistant", assistant.role)
+        assertEquals("Hello", assistant.text)
+        assertEquals(true, viewModel.state.value.streaming)
+    }
+
+    @Test
+    fun extensionUiRequestBecomesDialogState() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        backend.frames.emit(
+            """{"type":"extension_ui_request","id":"ui-1","method":"confirm",""" +
+                """"title":"Approve tool execution","message":"Run the tool?"}""",
+        )
+        advanceUntilIdle()
+
+        val dialog = viewModel.state.value.dialog
+        assertNotNull(dialog)
+        assertEquals("ui-1", dialog?.id)
+        assertEquals("confirm", dialog?.method)
+    }
+}

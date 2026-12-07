@@ -4,7 +4,7 @@
     <application>
 
         <service
-            android:name=".AgentForegroundService"
+            android:name="dev.aragent.core.nativebridge.AgentForegroundService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
@@ -13,7 +13,7 @@
         </service>
 
         <service
-            android:name=".RouterService"
+            android:name="dev.aragent.core.nativebridge.RouterService"
             android:exported="false"
             android:process=":router" />
     </application>

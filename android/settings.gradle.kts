@@ -23,3 +23,8 @@ dependencyResolutionManagement {
 rootProject.name = "aragent-android"
 include(":app")
 include(":core:native")
+include(":core:data")
+include(":feature:chat")
+include(":feature:projects")
+include(":feature:sessions")
+include(":feature:router")

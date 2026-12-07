@@ -1,0 +1,150 @@
+package dev.aragent.feature.projects
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dev.aragent.core.data.workspace.WorkspaceSafRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class ProjectUiState(
+    val projects: List<File> = emptyList(),
+    val selected: File? = null,
+    val branch: String? = null,
+    val files: List<String> = emptyList(),
+    val preview: String = "",
+    val busy: Boolean = false,
+    val status: String? = null,
+    val error: String? = null,
+)
+
+class ProjectsViewModel(
+    private val workspaces: WorkspaceSafRepository,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(ProjectUiState())
+    val state: StateFlow<ProjectUiState> = _state.asStateFlow()
+
+    init {
+        refresh()
+    }
+
+    fun refresh() {
+        _state.update { it.copy(projects = workspaces.projects()) }
+    }
+
+    fun importTree(treeUri: Uri, projectName: String) {
+        val name = projectName.trim()
+        if (name.isEmpty()) {
+            _state.update { it.copy(error = "Project name required") }
+            return
+        }
+        _state.update { it.copy(busy = true, error = null, status = "Importing…") }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { workspaces.importTree(treeUri, name) }
+                .onSuccess { imported ->
+                    _state.update {
+                        it.copy(
+                            busy = false,
+                            status = "Imported ${imported.name}",
+                            projects = workspaces.projects(),
+                        )
+                    }
+                    select(imported)
+                }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(busy = false, status = null, error = error.message ?: "Import failed")
+                    }
+                }
+        }
+    }
+
+    fun select(project: File) {
+        _state.update { it.copy(selected = project, busy = true, error = null) }
+        viewModelScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                val files = project.walkTopDown()
+                    .onEnter { it.name != ".git" }
+                    .filter { it.isFile }
+                    .take(MAX_FILES)
+                    .map { it.relativeTo(project).invariantSeparatorsPath }
+                    .sorted()
+                    .toList()
+                ProjectSnapshot(
+                    branch = readBranch(project),
+                    files = files,
+                )
+            }
+            _state.update {
+                it.copy(
+                    busy = false,
+                    branch = snapshot.branch,
+                    files = snapshot.files,
+                    preview = "",
+                )
+            }
+        }
+    }
+
+    fun openFile(relativePath: String) {
+        val project = _state.value.selected ?: return
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) { readPreview(project, relativePath) }
+            _state.update {
+                it.copy(
+                    preview = text ?: "Binary or unreadable file",
+                    error = if (text == null) "Could not preview $relativePath" else null,
+                )
+            }
+        }
+    }
+
+    fun exportPreview(treeUri: Uri) {
+        val preview = _state.value.preview
+        if (preview.isEmpty()) {
+            _state.update { it.copy(error = "Open a file before exporting") }
+            return
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                workspaces.exportText(treeUri, "agent-preview.txt", preview)
+            }.onSuccess {
+                _state.update { it.copy(status = "Preview exported") }
+            }.onFailure { error ->
+                _state.update { it.copy(error = error.message ?: "Export failed") }
+            }
+        }
+    }
+
+    fun dismissError() {
+        _state.update { it.copy(error = null) }
+    }
+
+    private data class ProjectSnapshot(val branch: String?, val files: List<String>)
+
+    private fun readBranch(project: File): String? {
+        val head = File(project, ".git/HEAD")
+        if (!head.isFile) return null
+        val text = head.readText().trim()
+        return text.removePrefix("ref: refs/heads/").ifBlank { null }
+    }
+
+    private fun readPreview(project: File, relativePath: String): String? = runCatching {
+        val target = File(project, relativePath)
+        if (!target.canonicalPath.startsWith(project.canonicalPath + File.separator)) return@runCatching null
+        if (!target.isFile || target.length() > MAX_PREVIEW_BYTES) return@runCatching null
+        target.readText()
+    }.getOrNull()
+
+    companion object {
+        private const val MAX_FILES = 1_000
+        private const val MAX_PREVIEW_BYTES = 64L * 1024
+    }
+}

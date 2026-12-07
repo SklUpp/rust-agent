@@ -1,0 +1,118 @@
+package dev.aragent.feature.router
+
+import android.annotation.SuppressLint
+import android.net.Uri
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.dp
+import androidx.webkit.WebViewClientCompat
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun RouterScreen(
+    state: RouterUiState,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onRefresh: () -> Unit,
+    onDismissError: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val webView = remember {
+        WebView(context).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            webViewClient = object : WebViewClientCompat() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest,
+                ): Boolean {
+                    val url = request.url.toString()
+                    return when {
+                        RouterUrlGuard.isLoopbackHttp(url) -> false
+                        RouterUrlGuard.isHttps(url) -> {
+                            CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
+                            true
+                        }
+                        else -> true
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(state.panelUrl) {
+        state.panelUrl?.let { url -> webView.loadUrl(url) }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webView.stopLoading()
+            webView.destroy()
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize().padding(12.dp)) {
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text("Router", style = MaterialTheme.typography.titleMedium)
+                Text("Status: ${state.status}")
+                state.baseUrl?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+
+        state.error?.let { message ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(message, color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = onDismissError) { Text("Dismiss") }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(onClick = onStart, enabled = !state.busy) { Text("Start") }
+            Button(onClick = onStop, enabled = !state.busy) { Text("Stop") }
+            TextButton(onClick = onRefresh) { Text("Refresh") }
+        }
+
+        if (state.panelUrl != null) {
+            AndroidView(
+                factory = { webView },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        } else {
+            Text(
+                "Router is not running. Start it to manage providers.",
+                modifier = Modifier.padding(top = 16.dp),
+            )
+        }
+    }
+}

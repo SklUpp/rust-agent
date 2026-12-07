@@ -44,6 +44,11 @@ android {
 
 dependencies {
     implementation(project(":core:native"))
+    implementation(project(":core:data"))
+    implementation(project(":feature:chat"))
+    implementation(project(":feature:projects"))
+    implementation(project(":feature:sessions"))
+    implementation(project(":feature:router"))
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)

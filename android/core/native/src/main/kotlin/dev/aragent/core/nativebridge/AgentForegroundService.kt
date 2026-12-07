@@ -30,23 +30,29 @@ class AgentForegroundService : Service() {
     inner class AgentBinder : Binder() {
         val frames: SharedFlow<String> get() = AragentJni.frames
 
-        fun sendCommand(commandJson: String): String = AragentJni.sendCommand(commandJson)
+        fun sendCommand(commandJson: String): String =
+            if (AragentJni.isLoaded) AragentJni.sendCommand(commandJson) else NOT_READY
 
-        fun getState(): String = AragentJni.getState()
+        fun getState(): String =
+            if (AragentJni.isLoaded) AragentJni.getState() else NOT_READY
 
-        fun getMessages(): String = AragentJni.getMessages()
+        fun getMessages(): String =
+            if (AragentJni.isLoaded) AragentJni.getMessages() else NOT_READY
 
-        fun setForegroundActive(active: Boolean) = AragentJni.setForegroundActive(active)
+        fun setForegroundActive(active: Boolean) {
+            if (AragentJni.isLoaded) AragentJni.setForegroundActive(active)
+        }
 
-        fun cancelTurn(): String = AragentJni.cancelTurn()
+        fun cancelTurn(): String =
+            if (AragentJni.isLoaded) AragentJni.cancelTurn() else NOT_READY
 
         /** Blocking: call from a background thread. Returns the native result JSON. */
-        fun startRuntime(configJson: String): String {
+        fun startRuntime(configJson: String): String = runCatching {
             AragentJni.initialize(this@AgentForegroundService)
             val result = AragentJni.startRuntime(configJson)
             runtimeStarted = runCatching { JSONObject(result).optBoolean("ok") }.getOrDefault(false)
-            return result
-        }
+            result
+        }.getOrElse { NOT_READY }
 
         /** Blocking: call from a background thread. */
         fun startRouter(configJson: String): String =
@@ -219,5 +225,6 @@ class AgentForegroundService : Service() {
         const val EXTRA_ROUTER_CONFIG = "dev.aragent.core.nativebridge.extra.ROUTER_CONFIG"
         private const val CHANNEL_ID = "agent_runtime"
         private const val NOTIFICATION_ID = 1
+        private const val NOT_READY = """{"ok":false,"error":"agent runtime not ready"}"""
     }
 }

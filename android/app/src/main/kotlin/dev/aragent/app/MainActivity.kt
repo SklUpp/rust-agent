@@ -1,39 +1,73 @@
 package dev.aragent.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import dev.aragent.core.data.rpc.AgentRepository
+import dev.aragent.core.data.workspace.WorkspaceSafRepository
 
 class MainActivity : ComponentActivity() {
+
+    private lateinit var connection: AgentConnection
+    private lateinit var factory: AppViewModelFactory
+
+    private val notificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { startAgent() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        connection = AgentConnection(applicationContext)
+        factory = AppViewModelFactory(
+            repository = AgentRepository(connection),
+            workspaces = WorkspaceSafRepository(applicationContext),
+        )
         setContent {
-            MaterialTheme {
-                AgentPlaceholder()
+            AragentTheme {
+                AppNavHost(connection = connection, factory = factory)
             }
         }
+        requestNotificationsOrStart()
     }
-}
 
-@Composable
-private fun AgentPlaceholder() {
-    Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
-        Box(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentAlignment = Alignment.Center,
+    override fun onStart() {
+        super.onStart()
+        connection.setForegroundActive(true)
+        connection.bind()
+        connection.bootstrap(lifecycleScope)
+    }
+
+    override fun onStop() {
+        connection.setForegroundActive(false)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        connection.close()
+        super.onDestroy()
+    }
+
+    private fun requestNotificationsOrStart() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
         ) {
-            Text("Aragent", style = MaterialTheme.typography.headlineMedium)
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            startAgent()
         }
+    }
+
+    private fun startAgent() {
+        connection.startService()
+        connection.bind()
     }
 }
