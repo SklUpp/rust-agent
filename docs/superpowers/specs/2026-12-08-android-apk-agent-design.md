@@ -26,7 +26,7 @@ flowchart LR
     subgraph App["Process: app (Main)"]
         UI["MainActivity (Compose UI)"]
         RWeb["RouterWebViewScreen (WebView 127.0.0.1 only)"]
-        Svc["AgentForegroundService (dataSync)"]
+        Svc["AgentForegroundService (specialUse)"]
         JNI["libaragent.so (crates/aragent-jni)"]
         Core["aragent::rpc::session + pi-agent + russh"]
         UI <--> Svc
@@ -49,13 +49,13 @@ flowchart LR
 ```
 
 ### 2.1 Main Process (`app`)
-- **`AgentForegroundService` (`dataSync`):** Owns the lifetime of the Tokio runtime, `libaragent.so`, `SessionStore`, `Supervisor` subagents, and active turns. Screen rotation or `MainActivity` recreation does not interrupt running turns or drop streams.
+- **`AgentForegroundService` (`specialUse`):** Owns the lifetime of the Tokio runtime, `libaragent.so`, `SessionStore`, `Supervisor` subagents, and active turns. Uses `foregroundServiceType="specialUse"` (with `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`) instead of `dataSync` so Android 15 (`targetSdk 35`) does not kill long sessions after its 6-hour/24h `dataSync` cap. Screen rotation or `MainActivity` recreation does not interrupt running turns or drop streams.
 - **`MainActivity`:** Hosts Jetpack Compose navigation and binds to `AgentForegroundService`. On rebind, requests the current session snapshot + recent transcript tail from `RpcSession`.
 - **`libaragent.so` (`crates/aragent-jni`):** Thin `cdylib` JNI adapter over `crates/aragent/src/rpc/session.rs` (`RpcSession`, `FrameSink`, `ExtensionUiBridge`). No duplicated agent loop or custom protocol: commands enter as RPC JSON frames and events exit via a registered Kotlin `FrameSink` callback.
 
 ### 2.2 Isolated Router Process (`:router`)
 - **`RouterService` (`android:process=":router"`):** Loads `librouter.so` via `System.loadLibrary("router")` without `execve` (compatible with `targetSdk 34+` W^X).
-- **`librouter.so` (Go `-buildmode=c-shared`):** Thin C-exported wrapper (`StartRouter(configJson)`, `StopRouter()`, `RouterStatus()`) around `CLIProxyAPI`.
+- **`librouter.so` (Go `-buildmode=c-shared`):** Thin C-exported wrapper (`StartRouter(configJson)`, `StopRouter()`, `RouterStatus()`) embedding `CLIProxyAPI` via `github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy` (`sdk/api`) rather than `internal/`.
 - **Android isolation:** A crash or restart in `:router` does not bring down `AgentForegroundService`, active `SessionStore` writes, or UI state.
 
 ---
@@ -65,23 +65,23 @@ flowchart LR
 Keep clean crate and Gradle module boundaries so host builds/tests remain fast and decoupled from Android-only glue:
 
 ### 3.1 Rust Workspace (`Cargo.toml`)
-- **`crates/pi-agent`** (existing): Add `russh`-based SSH transport in `crates/pi-agent/src/tools/ssh.rs` (replacing reliance on external `ssh` binary for `ssh://` reads and remote command execution). No Android/JNI imports.
+- **`crates/pi-agent`** (existing): Add `russh` (`default-features = false, features = ["ring"]`) SSH transport in `crates/pi-agent/src/tools/ssh.rs`, reusing the workspace `ring` backend (never `aws-lc-rs`/`cmake`) and replacing external `ssh` binary calls for `ssh://` reads and remote command execution. No Android/JNI imports.
 - **`crates/aragent`** (existing): Headless runtime, `rpc::session`, `dirs`, `session_store`, `auth::known_secrets`. No Android/JNI imports.
 - **`crates/aragent-jni`** (new workspace member, `crate-type = ["cdylib", "rlib"]`):
   - Pure-Rust bridge module (`bridge.rs`) testable on host Linux (`rlib`) without Android JVM.
   - JNI entry points (`jni.rs`, `#[cfg(target_os = "android")]`) exposing `initRuntime`, `sendCommand`, `cancelTurn`, `shutdownRuntime`, and pushing `FrameSink` JSON frames to Kotlin.
 
 ### 3.2 Embedded Go Router (`router-android/`)
-- **`router-android/`**: Minimal Go wrapper module pinned to upstream `CLIProxyAPI` (zero-patch upstream policy where possible), exposing C-ABI lifecycle functions (`StartRouter`, `StopRouter`, `RouterStatus`) and Android Bionic DNS/CA bootstrap.
+- **`router-android/`**: Minimal Go wrapper module pinned to upstream `CLIProxyAPI` v8 `sdk/cliproxy` (zero-patch upstream policy where possible), exposing C-ABI lifecycle functions (`StartRouter`, `StopRouter`, `RouterStatus`), Android Bionic DNS/CA bootstrap, and pre-bundled control-panel HTML (`management.html`).
 
 ### 3.3 Android Gradle Project (`android/`)
-- **`:app`**: Application class, `MainActivity`, navigation host, `res/`, manifest (`dataSync` foreground service, `:router` process declaration, `INTERNET` permission).
+- **`:app`**: Application class, `MainActivity`, navigation host, `res/` (including `network_security_config.xml` permitting cleartext HTTP strictly for `127.0.0.1`/`localhost`), manifest (`specialUse` foreground service + `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, `:router` process declaration, `INTERNET` permission).
 - **`:core:native`**: Kotlin wrappers for `libaragent.so` & `librouter.so` JNI calls, `AgentForegroundService`, `RouterService`, service binding, notification controls (`Stop`).
 - **`:core:data`**: Typed Kotlin DTOs for `aragent` RPC commands/frames (`prompt`, `steer`, `follow_up`, `abort`, `extension_ui_request/response`, `get_state`, `get_messages`), SAF import/export repository, per-install router key generation/storage.
 - **`:feature:chat`**: Compose chat stream (text, thinking blocks, collapsible tool call cards, `approval` and `ask` modal prompts, abort/steer controls).
 - **`:feature:projects`**: Workspace list under `<filesDir>/workspaces/`, Android SAF (`OpenDocumentTree`) import/export, `pi-vcs` git status & diff viewer.
 - **`:feature:sessions`**: SQLite session list, switch/resume, fork, and model/endpoint selector populated from `:router`.
-- **`:feature:router`**: Dedicated `WebView` screen for `http://127.0.0.1:<port>` with loopback-only navigation guard, auth header injection, and Custom Tabs handoff for OAuth URLs.
+- **`:feature:router`**: Dedicated `WebView` screen for `http://127.0.0.1:<port>/management.html` with `shouldOverrideUrlLoading` restricted to `127.0.0.1`/`localhost` (external `https://` OAuth URLs open in Chrome Custom Tabs) and management secret injection.
 
 ---
 
@@ -98,12 +98,16 @@ Project workspaces live under `<filesDir>/workspaces/<project>` so `pi-vcs` (`gi
 ### 4.2 Go Router Bionic Bootstrap (`:router`)
 - **DNS:** Android lacks `/etc/resolv.conf`. Kotlin queries active DNS servers from `ConnectivityManager` (`LinkProperties.dnsServers`) and passes them into `StartRouter` (plus refresh callback on network change) so Go configures a custom `net.DefaultResolver`.
 - **TLS:** Load system CA roots from `/system/etc/security/cacerts` and `/apex/com.android.conscrypt/cacerts` with embedded Mozilla root fallback.
-- **Hardened defaults:** Always bind `127.0.0.1` (never `0.0.0.0`), enforce `request-retry: 0` (single retry owner stays in `pi-agent`), generate a random per-install `api_key` passed to `aragent` and registered in `auth::known_secrets`.
+- **Hardened & offline defaults:**
+  - Bind API & management strictly to `127.0.0.1` (never `0.0.0.0`); enforce `request-retry: 0` (single retry owner stays in `pi-agent`).
+  - Generate both a random per-install client `api_key` (registered in `aragent::auth::known_secrets`) and a non-empty `remote-management.secret-key` (an empty `secret-key` disables `/v0/management` & `/v8/management` with `404`).
+  - Set `remote-management.disable-auto-update-panel: true` and bundle a pinned `management.html` in the APK so `:router` never auto-downloads panel assets from GitHub at runtime.
+  - **OAuth callback ports:** `CLIProxyAPI` providers expect fixed localhost callback ports (`1455` Codex, `8085` Gemini, `54545` Claude, `51121` Antigravity, etc.); `:router` enables loopback `callbackForwarder` on `127.0.0.1` (or v8 `StartSIWCBind` where supported) and verifies no `0.0.0.0` listener exposure (`CLIProxyAPI#3463`).
 
 ### 4.3 Remote Access via `russh`
 - `crates/pi-agent/src/tools/ssh.rs` uses pure-Rust `russh` (`tokio`) instead of spawning `/usr/bin/ssh`, removing any `execve` dependency for remote coding workflows.
 - Private keys and `known_hosts` live in `<filesDir>/aragent/ssh` (`0700`/`0600`).
-- Strict host-key verification against `known_hosts` is preserved (unknown host fails closed unless explicitly trusted by the user).
+- Strict host-key verification uses `russh::keys::known_hosts::{check_known_hosts_path, learn_known_hosts_path}` against `<filesDir>/aragent/ssh/known_hosts` (unknown or changed host keys fail closed unless explicitly trusted by the user).
 
 ---
 
@@ -128,9 +132,9 @@ All Android and host builds/tests run in `.github/workflows/`:
    - `russh` integration tests run against an in-process Rust test SSH server (testing auth, host-key rejection, file read/exec, timeout, cancellation).
    - `aragent-jni` pure-Rust bridge tests validate command dispatch, `FrameSink` backpressure/rebind snapshot, and shutdown cleanup without JVM.
 2. **Android native build (`aarch64-linux-android`):**
-   - NDK `r27c` (`API 24+`) builds `libaragent.so` (`cargo build --profile ci -p aragent-jni --target aarch64-linux-android`).
-   - Go toolchain + NDK `clang` builds `librouter.so` (`CGO_ENABLED=1 GOOS=android GOARCH=arm64 -buildmode=c-shared`).
-   - Both `.so` artifacts placed into `android/core/native/src/main/jniLibs/arm64-v8a/` (owned by `:core:native` and merged into `:app` by Gradle).
+   - NDK `r27c` (`API 24+`) builds `libaragent.so` with 16 KB ELF page alignment (`RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"`, `cargo build --profile ci -p aragent-jni --target aarch64-linux-android`).
+   - Go toolchain (`>= 1.24`, verifying Go `c-shared` `LOAD` alignment per `golang/go#68754`) + NDK `clang` builds `librouter.so` (`CGO_ENABLED=1 GOOS=android GOARCH=arm64 CGO_LDFLAGS="-Wl,-z,max-page-size=16384" -buildmode=c-shared`).
+   - CI runs `llvm-readelf -l` to assert `0x4000` (16 KB) `PT_LOAD` alignment on every `.so` placed into `android/core/native/src/main/jniLibs/arm64-v8a/`.
 3. **Android Gradle build & unit tests:**
    - `./gradlew testDebugUnitTest assembleDebug` (ViewModels, RPC serialization, router URL guard).
    - Upload `app-debug.apk`, `app-debug.apk.sha256`, and `COMMIT_SHA.txt`.
