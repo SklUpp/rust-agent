@@ -920,6 +920,13 @@ impl RpcHost {
 			.clone()
 	}
 
+	/// The shared approval/ask bridge. In-process transports use it to surface
+	/// and cancel dialogs on the same channel as the frame sink.
+	#[must_use]
+	pub fn extension_ui(&self) -> Arc<ExtensionUiBridge> {
+		Arc::clone(&self.ui)
+	}
+
 	fn require_client(&self, client_id: &str) -> std::result::Result<(), Prerequisite> {
 		self.claim_client(client_id)
 	}
