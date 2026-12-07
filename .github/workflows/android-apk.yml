@@ -273,9 +273,9 @@ jobs:
           test -s assets/management.html \
             || { echo "FAIL: bundled router-android/assets/management.html missing"; exit 1; }
           test -f go.sum
-          # JSON stream of every module (direct and transitive) with its Dir.
-          go list -m -json all > "$GITHUB_WORKSPACE/target/about/go-modules.json"
-          test -s "$GITHUB_WORKSPACE/target/about/go-modules.json"
+          # JSON stream of every linked package; the assembler dedupes `.Module`.
+          go list -deps -json . > "$GITHUB_WORKSPACE/target/about/go-packages.json"
+          test -s "$GITHUB_WORKSPACE/target/about/go-packages.json"
       - name: Verify bundled management panel sha256 pin
         run: |
           set -euo pipefail
@@ -328,8 +328,8 @@ jobs:
                   "Generated for the rust-agent Android APK by",
                   "`cargo about generate --locked --workspace --all-features --format json`,",
                   "`cargo deny check` (policy: about.toml / deny.toml), and a Go module",
-                  "license audit of router-android/ (`go list -m -json all` + module",
-                  "LICENSE*/COPYING* files).",
+                  "license audit of router-android/ (`go list -deps -json .` + module",
+                  "LICENCE*/COPYING*/NOTICE*/COPYRIGHT* files).",
               ]
           )
 
@@ -351,28 +351,36 @@ jobs:
           rule("In-tree ctok tokenizer attribution (crates/pi-agent/src/utok/data/LICENSE.ctok)")
           lines.append(read("crates/pi-agent/src/utok/data/LICENSE.ctok"))
 
-          # `go list -m -json all` emits a stream of JSON objects, not an array.
-          modules = []
+          # `go list -deps -json .` emits a stream of package objects, not an
+          # array; every linked module appears as `.Module`, so dedupe by Path.
+          modules = {}
           decoder = json.JSONDecoder()
-          stream = Path("target/about/go-modules.json").read_text(encoding="utf-8")
+          stream = Path("target/about/go-packages.json").read_text(encoding="utf-8")
           i = 0
           while i < len(stream):
               while i < len(stream) and stream[i].isspace():
                   i += 1
               if i >= len(stream):
                   break
-              module, i = decoder.raw_decode(stream, i)
-              modules.append(module)
+              package, i = decoder.raw_decode(stream, i)
+              module = package.get("Module")
+              if not module or not module.get("Path"):
+                  continue  # stdlib packages carry no module
+              modules.setdefault(module["Path"], module)
 
           def license_files(directory):
               base = Path(directory)
               if not base.is_dir():
                   return []
+              # Case-insensitive prefixes: LICENCE (godotenv), LICENSE,
+              # COPYING, NOTICE, COPYRIGHT, UNLICENSE.
               return sorted(
                   f
                   for f in base.iterdir()
                   if f.is_file()
-                  and f.name.upper().startswith(("LICENSE", "COPYING", "NOTICE"))
+                  and f.name.upper().startswith(
+                      ("LICEN", "COPYING", "NOTICE", "COPYRIGHT", "UNLICENSE")
+                  )
               )
 
           # Strict D83 gate: every non-main Go module must ship a license file,
@@ -393,16 +401,26 @@ jobs:
               return ""
 
           rule("Go modules: licenses (router-android/go.mod)")
-          for module in sorted(modules, key=lambda m: m.get("Path", "")):
+          for module in sorted(modules.values(), key=lambda m: m.get("Path", "")):
               if module.get("Main"):
                   continue
+              resolved = module.get("Replace") or module
               path = module.get("Path", "?")
-              version = module.get("Version") or "(no version)"
-              directory = module.get("Dir")
-              files = license_files(directory) if directory else []
+              version = (
+                  resolved.get("Version") or module.get("Version") or "(no version)"
+              )
+              directory = resolved.get("Dir")
               lines.extend(["-" * 78, f"{path} {version}"])
-              if directory:
-                  lines.append(f"Dir: {directory}")
+              if not directory:
+                  lines.append("(no module Dir after go mod download)")
+                  if path in GO_LICENSE_WAIVERS:
+                      lines.append("(explicitly waived)")
+                  else:
+                      lines.append("(MISSING MODULE DIRECTORY)")
+                      missing.append(f"{path} {version}")
+                  continue
+              lines.append(f"Dir: {directory}")
+              files = license_files(directory)
               if not files:
                   if path in GO_LICENSE_WAIVERS:
                       lines.append("(no license file; explicitly waived)")
@@ -419,7 +437,8 @@ jobs:
 
           if missing:
               raise SystemExit(
-                  "FAIL: Go modules ship no LICENSE*/COPYING*/NOTICE* file; "
+                  "FAIL: Go modules ship no LICEN*/COPYING*/NOTICE*/COPYRIGHT*/UNLICENSE* "
+                  "file, or have no module Dir after go mod download; "
                   "review and add an explicit waiver:\n  " + "\n  ".join(missing)
               )
           if copyleft:
@@ -456,8 +475,13 @@ jobs:
                   "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE",
                   "SOFTWARE.",
                   "",
-                  "Bundled frontend dependencies in management.html (all MIT):",
-                  "  React, CodeMirror, marked.",
+                  "Bundled frontend dependencies (upstream package.json / package-lock.json):",
+                  "  react, react-dom, react-router-dom (MIT)",
+                  "  @codemirror/lang-yaml, @codemirror/merge, @uiw/react-codemirror (MIT)",
+                  "  @noble/hashes (MIT), axios (MIT), i18next (MIT), react-i18next (MIT)",
+                  "  motion (MIT), zustand (MIT), yaml (ISC)",
+                  "  plus transitive JavaScript dependencies bundled into assets/management.html",
+                  "  (see upstream Cli-Proxy-API-Management-Center v1.29.5 package-lock.json).",
                   "The panel is served offline from the loopback-only CLIProxyAPI router;",
                   "remote-management.disable-auto-update-panel is enabled.",
                   "The bundled HTML sha256 is verified against the upstream pin in CI.",
@@ -518,11 +542,12 @@ jobs:
           java-version: "21"
       - name: Set up Android SDK 36 / Build Tools 36.0.0
         uses: android-actions/setup-android@v3
-      - name: Accept SDK licenses and install platform 36
+      - name: Accept SDK licenses and install platforms 35/36
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+          sdkmanager --install "platforms;android-35" "platforms;android-36" \
+            "build-tools;36.0.0" "platform-tools"
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
       - name: Download native libs
