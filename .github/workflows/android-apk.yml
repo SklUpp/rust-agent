@@ -158,7 +158,9 @@ jobs:
           export TARGET_CC="$CC_aarch64_linux_android"
           export TARGET_AR="$AR_aarch64_linux_android"
           cargo build --profile ci --locked -p aragent-jni --target aarch64-linux-android
-          BIN="target/aarch64-linux-android/ci/libaragent.so"
+          # The crate cannot be named `aragent` (it depends on it), so cargo emits
+          # libaragent_jni.so; ship it under the JNI name Kotlin loads.
+          BIN="target/aarch64-linux-android/ci/libaragent_jni.so"
           test -s "$BIN"
           mkdir -p dist-native
           cp "$BIN" dist-native/libaragent.so
