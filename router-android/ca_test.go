@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -171,5 +172,41 @@ func TestManagementPanelIsPinnedAndSelfContained(t *testing.T) {
 	}
 	if bytes.Contains(managementHTML, []byte(`src="http`)) || bytes.Contains(managementHTML, []byte(`href="http`)) {
 		t.Fatal("management.html references remote assets; offline panel required")
+	}
+}
+
+func TestManagementPanelSHAFileMatchesEmbedded(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("assets", "management.html.sha256"))
+	if err != nil {
+		t.Fatalf("read pinned hash file: %v", err)
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) < 1 {
+		t.Fatal("pinned hash file is empty")
+	}
+	if fields[0] != managementPanelSHA256 {
+		t.Fatalf("hash file = %s, const = %s", fields[0], managementPanelSHA256)
+	}
+	if got := managementPanelDigest(); got != fields[0] {
+		t.Fatalf("embedded panel digest = %s, pinned = %s", got, fields[0])
+	}
+}
+
+func TestInstallHTTPTransportDoesNotStackDialers(t *testing.T) {
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+
+	_, pristine := pristineDefaultTransport()
+	if pristine == nil {
+		t.Fatal("pristine dialer not captured")
+	}
+	for _, servers := range [][]string{{"1.1.1.1:53"}, {"8.8.8.8:53"}, nil} {
+		if err := installHTTPTransport(x509.NewCertPool(), servers); err != nil {
+			t.Fatalf("installHTTPTransport(%v): %v", servers, err)
+		}
+	}
+	transport := http.DefaultTransport.(*http.Transport)
+	if reflect.ValueOf(transport.DialContext).Pointer() != reflect.ValueOf(pristine).Pointer() {
+		t.Fatal("dialer wrappers accumulated across bootstrap calls")
 	}
 }

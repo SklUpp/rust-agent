@@ -12,6 +12,9 @@ import (
 var androidCertDirs = []string{
 	"/apex/com.android.conscrypt/cacerts",
 	"/system/etc/security/cacerts",
+	// User-installed CAs land here on Android 11+. The loader skips it when the
+	// directory is missing or unreadable (e.g. multi-user or hardened images).
+	"/data/misc/user/0/cacerts-added",
 }
 
 func init() {

@@ -26,10 +26,87 @@ static char *router_jstring_to_c(JNIEnv *env, jstring value) {
     return copy;
 }
 
+// NewStringUTF expects modified UTF-8 (no 4-byte sequences, no NUL). Our JSON is
+// standard UTF-8, so copy 1-3 byte sequences verbatim and replace anything that
+// modified UTF-8 cannot represent (4-byte runes, invalid bytes) with '?'.
+static jstring router_new_jstring(JNIEnv *env, const char *utf8) {
+    if (utf8 == NULL) {
+        utf8 = "";
+    }
+    size_t n = strlen(utf8);
+    char *safe = (char *)malloc(n + 1);
+    if (safe == NULL) {
+        return NULL;
+    }
+    size_t out = 0;
+    for (size_t i = 0; i < n;) {
+        unsigned char b = (unsigned char)utf8[i];
+        if (b < 0x80) {
+            safe[out++] = (char)b;
+            i++;
+            continue;
+        }
+        int len;
+        unsigned int cp;
+        if ((b & 0xE0) == 0xC0) {
+            len = 2;
+            cp = b & 0x1Fu;
+        } else if ((b & 0xF0) == 0xE0) {
+            len = 3;
+            cp = b & 0x0Fu;
+        } else if ((b & 0xF8) == 0xF0) {
+            len = 4;
+            cp = b & 0x07u;
+        } else {
+            safe[out++] = '?';
+            i++;
+            continue;
+        }
+        if (i + (size_t)len > n) {
+            safe[out++] = '?';
+            i++;
+            continue;
+        }
+        int valid = 1;
+        for (int k = 1; k < len; k++) {
+            unsigned char c = (unsigned char)utf8[i + (size_t)k];
+            if ((c & 0xC0) != 0x80) {
+                valid = 0;
+                break;
+            }
+            cp = (cp << 6) | (c & 0x3Fu);
+        }
+        if (!valid || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu) ||
+            (len == 2 && cp < 0x80u) || (len == 3 && cp < 0x800u) || (len == 4 && cp < 0x10000u)) {
+            safe[out++] = '?';
+            i++;
+            continue;
+        }
+        if (len == 4) {
+            safe[out++] = '?';
+            i += 4;
+            continue;
+        }
+        memcpy(safe + out, utf8 + i, (size_t)len);
+        out += (size_t)len;
+        i += (size_t)len;
+    }
+    safe[out] = '\0';
+    jstring result = (*env)->NewStringUTF(env, safe);
+    free(safe);
+    if (result == NULL) {
+        (*env)->ExceptionClear(env);
+        result = (*env)->NewStringUTF(env, "{\"status\":\"error\",\"error\":\"jni encoding failed\"}");
+    }
+    return result;
+}
+
 static jstring router_c_to_jstring(JNIEnv *env, char *value) {
-    const char *text = value != NULL ? value : "{\"status\":\"error\",\"error\":\"empty router result\"}";
-    jstring result = (*env)->NewStringUTF(env, text);
-    if (value != NULL) {
+    jstring result;
+    if (value == NULL) {
+        result = (*env)->NewStringUTF(env, "{\"status\":\"error\",\"error\":\"empty router result\"}");
+    } else {
+        result = router_new_jstring(env, value);
         FreeCString(value);
     }
     return result;

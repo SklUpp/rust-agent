@@ -25,9 +25,15 @@ import (
 var platformBootstrap = func() error { return nil }
 
 var (
-	certPoolOnce sync.Once
-	certPool     *x509.CertPool
-	certPoolInfo CertPoolInfo
+	certPoolOnce  sync.Once
+	certPool      *x509.CertPool
+	certPoolMu    sync.RWMutex
+	certPoolState CertPoolInfo
+
+	transportMu  sync.Mutex
+	pristineOnce sync.Once
+	pristineBase *http.Transport
+	pristineDial dialFunc
 )
 
 // CertPoolInfo reports what the Android trust-store loader found, so callers
@@ -98,9 +104,21 @@ func addFallbackRoots(pool *x509.CertPool) int {
 // verify against the same anchors.
 func systemCertPool(dirs []string) *x509.CertPool {
 	certPoolOnce.Do(func() {
-		certPool, certPoolInfo = certPoolFromDirs(dirs)
+		pool, info := certPoolFromDirs(dirs)
+		certPool = pool
+		certPoolMu.Lock()
+		certPoolState = info
+		certPoolMu.Unlock()
 	})
 	return certPool
+}
+
+// certPoolSnapshot reports the loaded-cert summary without racing a reload of
+// the (once-only) pool.
+func certPoolSnapshot() CertPoolInfo {
+	certPoolMu.RLock()
+	defer certPoolMu.RUnlock()
+	return certPoolState
 }
 
 type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
@@ -182,10 +200,16 @@ func withDefaultPort(address, port string) string {
 // servers. Every CLIProxyAPI client clones http.DefaultTransport, so this is
 // the single injection point; non-*http.Transport values are left alone because
 // upstream refuses to override a custom RoundTripper anyway.
+//
+// Each call clones the transport captured at first use, never the previously
+// installed one, so repeated bootstrap calls cannot stack dialer wrappers.
 func installHTTPTransport(pool *x509.CertPool, fallbackDNS []string) error {
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok || base == nil {
-		return fmt.Errorf("http.DefaultTransport is %T, want *http.Transport", http.DefaultTransport)
+	transportMu.Lock()
+	defer transportMu.Unlock()
+
+	base, dial := pristineDefaultTransport()
+	if base == nil {
+		return fmt.Errorf("http.DefaultTransport is not *http.Transport; cannot install trust pool")
 	}
 	transport := base.Clone()
 	tlsConfig := transport.TLSClientConfig
@@ -196,17 +220,26 @@ func installHTTPTransport(pool *x509.CertPool, fallbackDNS []string) error {
 	}
 	tlsConfig.RootCAs = pool
 	transport.TLSClientConfig = tlsConfig
-
-	if fallback := newFallbackDialer(fallbackDNS); fallback != nil {
-		primary := transport.DialContext
-		if primary == nil {
-			var dialer net.Dialer
-			primary = dialer.DialContext
-		}
-		transport.DialContext = dialWithFallback(primary, fallback)
-	}
+	transport.DialContext = dialWithFallback(dial, newFallbackDialer(fallbackDNS))
 	http.DefaultTransport = transport
 	return nil
+}
+
+// pristineDefaultTransport captures the process transport once, before the first
+// install replaces it. Done channels and stacks rely on this being stable.
+func pristineDefaultTransport() (*http.Transport, dialFunc) {
+	pristineOnce.Do(func() {
+		if transport, ok := http.DefaultTransport.(*http.Transport); ok && transport != nil {
+			pristineBase = transport
+		}
+		if pristineBase != nil && pristineBase.DialContext != nil {
+			pristineDial = pristineBase.DialContext
+			return
+		}
+		var dialer net.Dialer
+		pristineDial = dialer.DialContext
+	})
+	return pristineBase, pristineDial
 }
 
 // parseDNSServers accepts a comma/space separated list of IP addresses or

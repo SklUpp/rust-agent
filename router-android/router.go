@@ -3,19 +3,24 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	sdkapi "github.com/router-for-me/CLIProxyAPI/v8/sdk/api"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	cliproxy "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 	"gopkg.in/yaml.v3"
@@ -31,10 +36,25 @@ const envRouterStateDir = "ROUTER_STATE_DIR"
 const envWritablePath = "WRITABLE_PATH"
 
 const (
-	startReadyTimeout   = 15 * time.Second
-	stopTimeout         = 15 * time.Second
 	maxOAuthBodyBytes   = 1 << 20
 	maxReportedErrorLen = 4096
+)
+
+var (
+	// startReadyTimeout and stopTimeout are variables so tests can shorten the
+	// wait without sleeping for the production values.
+	startReadyTimeout = 15 * time.Second
+	stopTimeout       = 15 * time.Second
+)
+
+// router lifecycle states. Only "running" and "stopped" are steady states;
+// "starting"/"stopping" keep Status and Stop responsive while work is in
+// flight, because neither transition holds router.mu.
+const (
+	stateStopped  = "stopped"
+	stateStarting = "starting"
+	stateRunning  = "running"
+	stateStopping = "stopping"
 )
 
 // oauthCallbackPorts are the fixed localhost ports the upstream providers
@@ -84,7 +104,7 @@ type statusPayload struct {
 }
 
 // runResult carries the Service.Run return value without sharing router.mu,
-// which Start holds while waiting for readiness.
+// which must stay free while Start waits for readiness.
 type runResult struct {
 	mu  sync.Mutex
 	err error
@@ -120,107 +140,168 @@ func (f *oauthForwarder) close() {
 
 type routerRuntime struct {
 	mu       sync.Mutex
-	running  bool
+	state    string
 	rawInput string
 	cancel   context.CancelFunc
 	done     chan struct{}
 	result   *runResult
 	stateDir string
 	port     int
+	nonce    string
 	svc      *cliproxy.Service
 	fwd      []*oauthForwarder
 	cbStatus []callbackPortStatus
 	lastErr  string
 	started  time.Time
+	// orphanDone tracks a timed-out instance whose Run goroutine is still
+	// alive; Start refuses to overlap it until it closes.
+	orphanDone chan struct{}
 }
 
-var router = &routerRuntime{}
+var router = &routerRuntime{state: stateStopped}
 
 // startRouterPayload is the whole StartRouter implementation. It always returns
 // a JSON object (never panics, never returns nil) so the C ABI and JNI layers
 // only need to copy a string.
 func startRouterPayload(rawConfig string) string {
 	router.mu.Lock()
-	defer router.mu.Unlock()
-
-	if router.running {
+	switch router.state {
+	case stateRunning:
 		if router.rawInput == rawConfig {
-			return router.statusLocked()
+			payload := router.statusLocked()
+			router.mu.Unlock()
+			return payload
 		}
+		router.mu.Unlock()
 		return errorPayload(fmt.Errorf("router already running with a different configuration"))
+	case stateStarting, stateStopping:
+		router.mu.Unlock()
+		return errorPayload(fmt.Errorf("router is %s", router.stateSnapshot()))
 	}
+	if router.orphanDone != nil {
+		if !doneClosed(router.orphanDone) {
+			router.mu.Unlock()
+			return errorPayload(fmt.Errorf("previous router instance is still shutting down"))
+		}
+		router.orphanDone = nil
+	}
+	router.state = stateStarting
+	router.rawInput = rawConfig
 	router.lastErr = ""
+	router.mu.Unlock()
 
-	cfg, stateDir, err := parseStartInput(rawConfig)
+	fail := func(err error) string {
+		router.mu.Lock()
+		router.resetStoppedLocked()
+		router.lastErr = truncateString(err.Error(), maxReportedErrorLen)
+		router.mu.Unlock()
+		return errorPayload(err)
+	}
+
+	cfg, stateDir, fallbackDNS, err := parseStartInput(rawConfig)
 	if err != nil {
-		return router.failLocked(err)
+		return fail(err)
 	}
 	if err := prepareStateDir(stateDir); err != nil {
-		return router.failLocked(err)
+		return fail(err)
 	}
 	if err := ensureManagementPanel(stateDir); err != nil {
-		return router.failLocked(fmt.Errorf("write management panel: %w", err))
+		return fail(fmt.Errorf("management panel: %w", err))
 	}
 	if _, err := persistConfig(stateDir, cfg); err != nil {
-		return router.failLocked(fmt.Errorf("write config: %w", err))
+		return fail(fmt.Errorf("write config: %w", err))
 	}
-
-	// Upstream resolves logs, discovery and the management panel via
-	// WRITABLE_PATH; pin it so nothing escapes the app-private state dir.
-	_ = os.Setenv(envWritablePath, stateDir)
+	if err := prepareProcessEnv(stateDir, fallbackDNS); err != nil {
+		return fail(err)
+	}
 
 	warning := ""
 	if err := platformBootstrap(); err != nil {
 		warning = "network bootstrap: " + err.Error()
 	}
 
+	nonce, err := newReadyNonce()
+	if err != nil {
+		return fail(err)
+	}
+
 	svc, err := cliproxy.NewBuilder().
 		WithConfig(cfg).
 		WithConfigPath(filepath.Join(stateDir, "config.yaml")).
-		WithServerOptions(sdkapi.WithMiddleware(stripIsWebUIMiddleware)).
+		WithServerOptions(
+			sdkapi.WithMiddleware(stripIsWebUIMiddleware),
+			sdkapi.WithRouterConfigurator(func(engine *gin.Engine, _ *handlers.BaseAPIHandler, _ *sdkconfig.Config) {
+				engine.GET("/_aragent_ready/"+nonce, func(c *gin.Context) {
+					c.String(http.StatusOK, nonce)
+				})
+			}),
+		).
 		Build()
 	if err != nil {
-		return router.failLocked(fmt.Errorf("build router: %w", err))
+		return fail(fmt.Errorf("build router: %w", err))
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	result := &runResult{}
 	done := make(chan struct{})
-	go func() {
-		result.set(svc.Run(ctx))
-		close(done)
-	}()
 
-	if err := waitForListener(done, result, cfg.Port); err != nil {
+	router.mu.Lock()
+	if router.state != stateStarting {
+		router.mu.Unlock()
 		cancel()
-		waitDone(done)
-		return router.failLocked(err)
+		return errorPayload(fmt.Errorf("router start aborted"))
 	}
-	if err := assertLoopbackOnly(cfg.Port); err != nil {
-		cancel()
-		waitDone(done)
-		return router.failLocked(err)
-	}
-
-	forwarders, cbStatus := startOAuthForwarders(cfg.Port)
-	router.running = true
-	router.rawInput = rawConfig
 	router.cancel = cancel
 	router.done = done
 	router.result = result
+	router.svc = svc
 	router.stateDir = stateDir
 	router.port = cfg.Port
-	router.svc = svc
+	router.nonce = nonce
+	router.mu.Unlock()
+
+	go func() {
+		errRun := svc.Run(ctx)
+		result.set(errRun)
+		close(done)
+		router.reapExitedInstance(done, errRun)
+	}()
+
+	if err := waitForReady(done, result, cfg.Port, nonce); err != nil {
+		cancel()
+		waitDone(done)
+		return fail(err)
+	}
+	if err := verifyLoopbackListeners(cfg.Port); err != nil {
+		cancel()
+		waitDone(done)
+		return fail(err)
+	}
+
+	forwarders, cbStatus := startOAuthForwarders(cfg.Port)
+
+	router.mu.Lock()
+	if router.state != stateStarting {
+		router.mu.Unlock()
+		for _, f := range forwarders {
+			f.close()
+		}
+		cancel()
+		waitDone(done)
+		return errorPayload(fmt.Errorf("router start aborted"))
+	}
+	router.state = stateRunning
 	router.fwd = forwarders
 	router.cbStatus = cbStatus
 	router.started = time.Now()
-
 	payload := router.statusLocked()
+	router.mu.Unlock()
+
 	if warning != "" {
 		var p statusPayload
 		if err := json.Unmarshal([]byte(payload), &p); err == nil {
 			p.Warning = warning
-			if b, err := json.Marshal(p); err == nil {
+			if b, errMarshal := json.Marshal(p); errMarshal == nil {
 				return string(b)
 			}
 		}
@@ -228,55 +309,116 @@ func startRouterPayload(rawConfig string) string {
 	return payload
 }
 
-func (r *routerRuntime) failLocked(err error) string {
-	r.lastErr = truncateString(err.Error(), maxReportedErrorLen)
-	return errorPayload(err)
+// reapExitedInstance updates shared state when Service.Run returns on its own.
+// Stop transitions to stateStopping first, so this never races a deliberate
+// shutdown into a false "stopped with error".
+func (r *routerRuntime) reapExitedInstance(done chan struct{}, errRun error) {
+	var toClose []*oauthForwarder
+	r.mu.Lock()
+	if r.orphanDone == done {
+		r.orphanDone = nil
+	}
+	if r.done == done {
+		toClose = r.fwd
+		r.fwd = nil
+		r.cbStatus = nil
+		if r.state == stateStarting || r.state == stateRunning {
+			r.resetStoppedLocked()
+			if errRun != nil && !errors.Is(errRun, context.Canceled) {
+				r.lastErr = truncateString(errRun.Error(), maxReportedErrorLen)
+			}
+		}
+	}
+	r.mu.Unlock()
+	for _, f := range toClose {
+		f.close()
+	}
+}
+
+func (r *routerRuntime) stateSnapshot() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state
+}
+
+// resetStoppedLocked clears the active instance while preserving lastErr. The
+// caller must hold r.mu unless documented otherwise.
+func (r *routerRuntime) resetStoppedLocked() {
+	r.state = stateStopped
+	r.rawInput = ""
+	r.cancel = nil
+	r.done = nil
+	r.result = nil
+	r.svc = nil
+	r.stateDir = ""
+	r.port = 0
+	r.nonce = ""
+	r.cbStatus = nil
 }
 
 func stopRouterPayload() int {
 	router.mu.Lock()
-	if !router.running {
-		// Idempotent stop also clears a stale start failure so status returns to
-		// "stopped" without restarting the process.
+	if router.state == stateStopped {
 		router.lastErr = ""
 		router.mu.Unlock()
 		return 0
 	}
+	router.state = stateStopping
 	forwarders := router.fwd
+	router.fwd = nil
+	router.cbStatus = nil
 	cancel := router.cancel
-	done := router.done
 	router.mu.Unlock()
 
 	for _, f := range forwarders {
 		f.close()
 	}
-	cancel()
-
-	timedOut := false
-	select {
-	case <-done:
-	case <-time.After(stopTimeout):
-		timedOut = true
+	if cancel != nil {
+		cancel()
 	}
 
-	router.mu.Lock()
-	defer router.mu.Unlock()
-	if timedOut {
-		router.lastErr = "router shutdown timed out"
-		return -1
+	deadline := time.Now().Add(stopTimeout)
+	for {
+		router.mu.Lock()
+		done := router.done
+		state := router.state
+		router.mu.Unlock()
+
+		if done == nil {
+			if state == stateStopped {
+				return 0
+			}
+			if time.Now().After(deadline) {
+				return router.abandonTimedOut(nil)
+			}
+			time.Sleep(20 * time.Millisecond)
+			continue
+		}
+		select {
+		case <-done:
+			router.mu.Lock()
+			router.resetStoppedLocked()
+			router.lastErr = ""
+			router.mu.Unlock()
+			return 0
+		default:
+		}
+		if time.Now().After(deadline) {
+			return router.abandonTimedOut(done)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	router.running = false
-	router.rawInput = ""
-	router.cancel = nil
-	router.done = nil
-	router.result = nil
-	router.svc = nil
-	router.fwd = nil
-	router.cbStatus = nil
-	router.stateDir = ""
-	router.port = 0
-	router.lastErr = ""
-	return 0
+}
+
+// abandonTimedOut marks the instance stopped even though its Run goroutine has
+// not returned, and remembers the channel so a new Start cannot overlap it.
+func (r *routerRuntime) abandonTimedOut(done chan struct{}) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resetStoppedLocked()
+	r.orphanDone = done
+	r.lastErr = "router shutdown timed out"
+	return -1
 }
 
 func routerStatusPayload() string {
@@ -286,9 +428,9 @@ func routerStatusPayload() string {
 }
 
 func (r *routerRuntime) statusLocked() string {
-	payload := statusPayload{Status: "stopped"}
-	if r.running {
-		payload.Status = "running"
+	payload := statusPayload{Status: r.state}
+	switch r.state {
+	case stateRunning:
 		payload.BaseURL = fmt.Sprintf("http://127.0.0.1:%d", r.port)
 		payload.Port = r.port
 		payload.StateDir = r.stateDir
@@ -301,13 +443,15 @@ func (r *routerRuntime) statusLocked() string {
 				payload.Error = truncateString(err.Error(), maxReportedErrorLen)
 			}
 		}
+	case stateStopped:
+		if r.lastErr != "" {
+			payload.Status = "error"
+			payload.Error = r.lastErr
+		}
 	}
-	if certPoolInfo.LoadedCerts > 0 {
-		payload.CertPool = &certPoolStatus{Loaded: certPoolInfo.LoadedCerts, Fallback: certPoolInfo.UsedFallback}
-	}
-	if r.lastErr != "" && payload.Status != "running" {
-		payload.Status = "error"
-		payload.Error = r.lastErr
+	info := certPoolSnapshot()
+	if info.LoadedCerts > 0 {
+		payload.CertPool = &certPoolStatus{Loaded: info.LoadedCerts, Fallback: info.UsedFallback}
 	}
 	return mustJSON(payload)
 }
@@ -325,9 +469,14 @@ func doneClosed(done chan struct{}) bool {
 }
 
 func waitDone(done chan struct{}) {
+	if done == nil {
+		return
+	}
+	timer := time.NewTimer(stopTimeout)
+	defer timer.Stop()
 	select {
 	case <-done:
-	case <-time.After(stopTimeout):
+	case <-timer.C:
 	}
 }
 
@@ -350,30 +499,41 @@ func truncateString(s string, max int) string {
 	return s[:max] + "…"
 }
 
+func newReadyNonce() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate readiness nonce: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
+
 // parseStartInput accepts either the envelope {stateDir,port,fallbackDNS,config}
 // or a bare CLIProxyAPI config (JSON or YAML). Config text is parsed with the
 // SDK parser; YAML accepts JSON, so both wire formats work. The Android
-// hardening contract is applied by enforceConfig before anything is persisted.
-func parseStartInput(raw string) (*sdkconfig.Config, string, error) {
+// hardening contract is applied before anything is persisted or any process
+// environment is changed.
+func parseStartInput(raw string) (*sdkconfig.Config, string, []string, error) {
 	if strings.TrimSpace(raw) == "" {
-		return nil, "", fmt.Errorf("empty router configuration")
+		return nil, "", nil, fmt.Errorf("empty router configuration")
 	}
 
 	configBytes := []byte(raw)
 	stateDir := strings.TrimSpace(os.Getenv(envRouterStateDir))
 	envelopePort := 0
+	var fallbackDNS []string
 
 	var probe map[string]json.RawMessage
 	if json.Unmarshal([]byte(raw), &probe) == nil {
 		if rawCfg, ok := probe["config"]; ok {
 			var env startEnvelope
 			if err := json.Unmarshal([]byte(raw), &env); err != nil {
-				return nil, "", fmt.Errorf("parse router envelope: %w", err)
+				return nil, "", nil, fmt.Errorf("parse router envelope: %w", err)
 			}
 			stateDir = strings.TrimSpace(env.StateDir)
 			envelopePort = env.Port
+			fallbackDNS = append([]string(nil), env.FallbackDNS...)
 			if len(rawCfg) == 0 || string(rawCfg) == "null" {
-				return nil, "", fmt.Errorf("router envelope is missing config")
+				return nil, "", nil, fmt.Errorf("router envelope is missing config")
 			}
 			// A JSON string config carries YAML/JSON text verbatim.
 			var configString string
@@ -382,37 +542,36 @@ func parseStartInput(raw string) (*sdkconfig.Config, string, error) {
 			} else {
 				configBytes = rawCfg
 			}
-			if len(env.FallbackDNS) > 0 {
-				_ = os.Setenv(envAndroidFallbackDNS, strings.Join(env.FallbackDNS, ","))
-			}
 		}
 	}
 
 	cfg, err := sdkconfig.ParseConfigBytes(configBytes)
 	if err != nil {
-		return nil, "", fmt.Errorf("parse router config: %w", err)
+		return nil, "", nil, fmt.Errorf("parse router config: %w", err)
 	}
 	if cfg == nil {
-		return nil, "", fmt.Errorf("router config is empty")
+		return nil, "", nil, fmt.Errorf("router config is empty")
 	}
 	if envelopePort > 0 {
 		cfg.Port = envelopePort
 	}
 
 	if stateDir == "" {
-		return nil, "", fmt.Errorf("stateDir is required (JSON envelope field or %s)", envRouterStateDir)
+		return nil, "", nil, fmt.Errorf("stateDir is required (JSON envelope field or %s)", envRouterStateDir)
 	}
 	if !filepath.IsAbs(stateDir) {
-		return nil, "", fmt.Errorf("stateDir must be absolute, got %q", stateDir)
+		return nil, "", nil, fmt.Errorf("stateDir must be absolute, got %q", stateDir)
 	}
-	if err := enforceConfig(cfg, filepath.Clean(stateDir)); err != nil {
-		return nil, "", err
+	stateDir = filepath.Clean(stateDir)
+	if err := enforceConfig(cfg, stateDir); err != nil {
+		return nil, "", nil, err
 	}
-	return cfg, filepath.Clean(stateDir), nil
+	return cfg, stateDir, fallbackDNS, nil
 }
 
 // enforceConfig applies the Android hardening contract. It rejects anything
-// that would expose the proxy beyond loopback instead of silently rewriting it.
+// that would expose the proxy beyond loopback and disables every optional
+// listener upstream can start on its own.
 func enforceConfig(cfg *sdkconfig.Config, stateDir string) error {
 	host := strings.TrimSpace(cfg.Host)
 	if host != "" && host != "127.0.0.1" {
@@ -430,6 +589,12 @@ func enforceConfig(cfg *sdkconfig.Config, stateDir string) error {
 	cfg.RemoteManagement.DisableAutoUpdatePanel = true
 	cfg.RemoteManagement.DisableControlPanel = false
 
+	// No auxiliary listeners: pprof and HTTPS would open extra sockets, and
+	// mDNS advertises the router on the LAN.
+	cfg.Pprof.Enable = false
+	cfg.TLS.Enable = false
+	cfg.Discovery.Enabled = false
+
 	cfg.RequestRetry = 0
 	cfg.AuthDir = filepath.Join(stateDir, "auth")
 	cfg.LoggingToFile = false
@@ -437,7 +602,12 @@ func enforceConfig(cfg *sdkconfig.Config, stateDir string) error {
 }
 
 func prepareStateDir(stateDir string) error {
-	for _, dir := range []string{stateDir, filepath.Join(stateDir, "static"), filepath.Join(stateDir, "auth")} {
+	for _, dir := range []string{
+		stateDir,
+		filepath.Join(stateDir, "static"),
+		filepath.Join(stateDir, "auth"),
+		filepath.Join(stateDir, "home"),
+	} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create %s: %w", dir, err)
 		}
@@ -445,13 +615,37 @@ func prepareStateDir(stateDir string) error {
 	return nil
 }
 
+// prepareProcessEnv is called only after the configuration passed validation, so
+// an invalid StartRouter call never mutates the process environment.
+func prepareProcessEnv(stateDir string, fallbackDNS []string) error {
+	home := filepath.Join(stateDir, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return fmt.Errorf("create home: %w", err)
+	}
+	_ = os.Setenv("HOME", home)
+	_ = os.Setenv(envWritablePath, stateDir)
+	if len(fallbackDNS) > 0 {
+		_ = os.Setenv(envAndroidFallbackDNS, strings.Join(fallbackDNS, ","))
+	}
+	return nil
+}
+
 func ensureManagementPanel(stateDir string) error {
 	path := filepath.Join(stateDir, "static", "management.html")
-	existing, err := os.ReadFile(path)
-	if err == nil && bytes.Equal(existing, managementHTML) {
-		return nil
+	existing, readErr := os.ReadFile(path)
+	if readErr != nil || !bytes.Equal(existing, managementHTML) {
+		if err := writeFileAtomic(path, managementHTML, 0o600); err != nil {
+			return err
+		}
+		existing, readErr = os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
 	}
-	return writeFileAtomic(path, managementHTML, 0o600)
+	if !bytes.Equal(existing, managementHTML) {
+		return fmt.Errorf("verification failed for %s", path)
+	}
+	return nil
 }
 
 func persistConfig(stateDir string, cfg *sdkconfig.Config) (string, error) {
@@ -505,34 +699,71 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 // 0.0.0.0:<port> (CLIProxyAPI#3463); without the flag the forwarders never
 // start and the 127.0.0.1 ones below own the ports. The OAuth callback routes
 // and the waiting goroutine behave identically without the flag.
+//
+// OAuth-start requests are read fully (chunked or fixed length) and fail closed:
+// if the flag survives in any encoding we answer 400 instead of letting upstream
+// open a wildcard listener.
 func stripIsWebUIMiddleware(c *gin.Context) {
-	if c.Request.URL != nil {
-		if query := c.Request.URL.Query(); query.Has("is_webui") {
-			query.Del("is_webui")
-			c.Request.URL.RawQuery = query.Encode()
-		}
+	if c.Request.URL == nil {
+		c.Next()
+		return
 	}
-	if c.Request.Method == http.MethodPost && c.Request.Body != nil &&
-		c.Request.ContentLength >= 0 && c.Request.ContentLength <= maxOAuthBodyBytes &&
-		isOAuthStartPath(c.Request.URL.Path) {
-		body, err := io.ReadAll(c.Request.Body)
-		_ = c.Request.Body.Close()
-		if err == nil {
-			rewritten := body
-			if bytes.Contains(body, []byte(`"is_webui"`)) {
-				var fields map[string]any
-				if json.Unmarshal(body, &fields) == nil {
-					delete(fields, "is_webui")
-					if encoded, errMarshal := json.Marshal(fields); errMarshal == nil {
-						rewritten = encoded
-					}
-				}
+	if query := c.Request.URL.Query(); query.Has("is_webui") {
+		query.Del("is_webui")
+		c.Request.URL.RawQuery = query.Encode()
+	}
+	if !isOAuthStartPath(c.Request.URL.Path) || c.Request.Body == nil {
+		c.Next()
+		return
+	}
+
+	body, readErr := io.ReadAll(io.LimitReader(c.Request.Body, maxOAuthBodyBytes+1))
+	_ = c.Request.Body.Close()
+	if readErr != nil {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "cannot read oauth request body"})
+		return
+	}
+	if len(body) > maxOAuthBodyBytes {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "oauth request body too large"})
+		return
+	}
+
+	rewritten := body
+	if len(body) > 0 {
+		if isJSONContentType(c.ContentType()) {
+			var fields map[string]any
+			if err := json.Unmarshal(body, &fields); err != nil {
+				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid oauth json body"})
+				return
 			}
-			c.Request.Body = io.NopCloser(bytes.NewReader(rewritten))
-			c.Request.ContentLength = int64(len(rewritten))
+			delete(fields, "is_webui")
+			encoded, errMarshal := json.Marshal(fields)
+			if errMarshal != nil {
+				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid oauth json body"})
+				return
+			}
+			rewritten = encoded
+		} else if bytes.Contains(body, []byte("is_webui")) {
+			// Form, multipart or any other encoding would reach upstream intact.
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "is_webui is not accepted"})
+			return
 		}
 	}
+	if bytes.Contains(rewritten, []byte("is_webui")) {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "is_webui is not accepted"})
+		return
+	}
+
+	c.Request.Body = io.NopCloser(bytes.NewReader(rewritten))
+	c.Request.ContentLength = int64(len(rewritten))
+	c.Request.Header.Set("Content-Length", strconv.Itoa(len(rewritten)))
+	c.Request.TransferEncoding = nil
 	c.Next()
+}
+
+func isJSONContentType(contentType string) bool {
+	mediaType := strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0])
+	return strings.EqualFold(mediaType, "application/json")
 }
 
 func isOAuthStartPath(path string) bool {
@@ -586,10 +817,18 @@ func oauthForwardHandler(targetBase string) http.Handler {
 	})
 }
 
-// waitForListener waits until the API port accepts connections or the service
-// exits. It never blocks longer than startReadyTimeout.
-func waitForListener(done chan struct{}, result *runResult, port int) error {
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
+// waitForReady requires a per-start nonce served by our own route on
+// 127.0.0.1:<port>. A successful HTTP response with the wrong body means another
+// process owns the port, so startup fails instead of trusting a foreign server.
+func waitForReady(done chan struct{}, result *runResult, port int, nonce string) error {
+	url := fmt.Sprintf("http://127.0.0.1:%d/_aragent_ready/%s", port, nonce)
+	client := &http.Client{
+		Timeout: 1 * time.Second,
+		Transport: &http.Transport{
+			Proxy:             nil,
+			DisableKeepAlives: true,
+		},
+	}
 	deadline := time.Now().Add(startReadyTimeout)
 	for {
 		select {
@@ -597,30 +836,59 @@ func waitForListener(done chan struct{}, result *runResult, port int) error {
 			return fmt.Errorf("router exited before listening: %v", result.get())
 		default:
 		}
-		conn, err := net.DialTimeout("tcp", addr, 250*time.Millisecond)
+		response, err := client.Get(url)
 		if err == nil {
-			_ = conn.Close()
-			return nil
+			body, _ := io.ReadAll(io.LimitReader(response.Body, 256))
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK && string(body) == nonce {
+				return nil
+			}
+			return fmt.Errorf("port %d is served by another process (readiness nonce mismatch)", port)
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("router did not start listening on %s within %s", addr, startReadyTimeout)
+			return fmt.Errorf("router did not start listening on 127.0.0.1:%d within %s", port, startReadyTimeout)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 }
 
-// assertLoopbackOnly proves the API port is not reachable through a wildcard
-// listener: if 0.0.0.0:<port> can still be bound, the listener is not
-// loopback-scoped, so startup fails closed.
-func assertLoopbackOnly(port int) error {
-	for _, addr := range []string{
-		fmt.Sprintf("0.0.0.0:%d", port),
-		fmt.Sprintf("[::]:%d", port),
-	} {
-		ln, err := net.Listen("tcp", addr)
-		if err == nil {
-			_ = ln.Close()
-			return fmt.Errorf("port %d can still be bound on %s; loopback-only bind required", port, addr)
+// verifyLoopbackListeners inspects /proc/net/tcp{,6} and rejects any LISTEN
+// socket for port that is not bound to loopback. /proc may be unreadable under
+// SELinux; in that case the nonce probe plus enforced cfg.Host are the evidence
+// and this check passes.
+func verifyLoopbackListeners(port int) error {
+	const (
+		loopbackV4 = "0100007F"
+		loopbackV6 = "00000000000000000000000001000000"
+	)
+	for _, file := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		loopback := loopbackV4
+		if file == "/proc/net/tcp6" {
+			loopback = loopbackV6
+		}
+		for index, line := range strings.Split(string(data), "\n") {
+			if index == 0 || strings.TrimSpace(line) == "" {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 4 || fields[3] != "0A" { // 0A = LISTEN
+				continue
+			}
+			hostHex, portHex, ok := strings.Cut(fields[1], ":")
+			if !ok {
+				continue
+			}
+			listenPort, errParse := strconv.ParseUint(portHex, 16, 16)
+			if errParse != nil || int(listenPort) != port {
+				continue
+			}
+			if !strings.EqualFold(hostHex, loopback) {
+				return fmt.Errorf("port %d has a non-loopback listener bound to %s", port, hostHex)
+			}
 		}
 	}
 	return nil

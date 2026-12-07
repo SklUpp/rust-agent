@@ -106,12 +106,15 @@ func TestEnvelopeRejectsInvalidPort(t *testing.T) {
 
 func TestPersistedConfigEnforcesAndroidDefaults(t *testing.T) {
 	stateDir := t.TempDir()
-	cfg, dir, err := parseStartInput(envelopeJSON(t, stateDir, 18991, "127.0.0.1", "test-secret"))
+	cfg, dir, fallbackDNS, err := parseStartInput(envelopeJSON(t, stateDir, 18991, "127.0.0.1", "test-secret"))
 	if err != nil {
 		t.Fatalf("parseStartInput: %v", err)
 	}
 	if dir != stateDir {
 		t.Fatalf("stateDir = %q, want %q", dir, stateDir)
+	}
+	if len(fallbackDNS) != 0 {
+		t.Fatalf("fallbackDNS = %v, want none", fallbackDNS)
 	}
 	path, err := persistConfig(dir, cfg)
 	if err != nil {
@@ -295,5 +298,197 @@ func TestStripIsWebUIMiddlewareRemovesFlagOnly(t *testing.T) {
 	}
 	if !strings.Contains(seenBody, "anthropic") || !strings.Contains(seenBody, "proxy_url") {
 		t.Fatalf("body fields were lost: %s", seenBody)
+	}
+}
+
+func TestWaitForReadyRejectsForeignListener(t *testing.T) {
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("not-our-nonce"))
+	}))
+	defer foreign.Close()
+	_, portText, err := net.SplitHostPort(strings.TrimPrefix(foreign.URL, "http://"))
+	if err != nil {
+		t.Fatalf("parse foreign server address: %v", err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatalf("parse foreign server port: %v", err)
+	}
+
+	err = waitForReady(make(chan struct{}), &runResult{}, port, "expected-nonce")
+	if err == nil || !strings.Contains(err.Error(), "another process") {
+		t.Fatalf("waitForReady error = %v, want foreign-listener rejection", err)
+	}
+}
+
+func TestVerifyLoopbackListenersRejectsWildcard(t *testing.T) {
+	if _, err := os.ReadFile("/proc/net/tcp"); err != nil {
+		t.Skipf("procfs socket table not readable: %v", err)
+	}
+	loopback, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("bind loopback: %v", err)
+	}
+	loopbackPort := loopback.Addr().(*net.TCPAddr).Port
+	checkErr := verifyLoopbackListeners(loopbackPort)
+	_ = loopback.Close()
+	if checkErr != nil {
+		t.Fatalf("loopback listener rejected: %v", checkErr)
+	}
+
+	wildcard, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("bind wildcard: %v", err)
+	}
+	defer func() { _ = wildcard.Close() }()
+	wildcardPort := wildcard.Addr().(*net.TCPAddr).Port
+	if err := verifyLoopbackListeners(wildcardPort); err == nil {
+		t.Fatal("wildcard listener accepted")
+	}
+}
+
+func TestStopTimeoutMarksStoppedAndBlocksStart(t *testing.T) {
+	router.mu.Lock()
+	router.state = stateRunning
+	done := make(chan struct{})
+	router.done = done
+	router.cancel = func() {}
+	router.port = 15000
+	router.mu.Unlock()
+
+	previousTimeout := stopTimeout
+	stopTimeout = 100 * time.Millisecond
+	t.Cleanup(func() {
+		stopTimeout = previousTimeout
+		router.mu.Lock()
+		router.state = stateStopped
+		router.done = nil
+		router.cancel = nil
+		router.orphanDone = nil
+		router.lastErr = ""
+		router.port = 0
+		router.mu.Unlock()
+	})
+
+	if code := stopRouterPayload(); code != -1 {
+		t.Fatalf("stop code = %d, want -1 on timeout", code)
+	}
+	status := decodeStatus(t, routerStatusPayload())
+	if status.Status != "error" || !strings.Contains(status.Error, "timed out") {
+		t.Fatalf("status after timeout = %+v, want error/timed out", status)
+	}
+
+	blocked := decodeStatus(t, startRouterPayload(`{"stateDir":"/tmp/blocked","port":18993,"config":{"host":"127.0.0.1","port":18993,"remote-management":{"secret-key":"s"}}}`))
+	if !strings.Contains(blocked.Error, "shutting down") {
+		t.Fatalf("start during orphan = %+v, want shutdown refusal", blocked)
+	}
+
+	close(done)
+	afterOrphan := decodeStatus(t, startRouterPayload(`{}`))
+	if strings.Contains(afterOrphan.Error, "shutting down") {
+		t.Fatalf("start after orphan closed still refused: %+v", afterOrphan)
+	}
+}
+
+func TestOAuthGateRejectsEncodedIsWebUI(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(stripIsWebUIMiddleware)
+	engine.POST("/v0/management/oauth/auth-url", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	// JSON bodies are sanitized (the flag is removed) and allowed through,
+	// including chunked ones.
+	allowed := []struct {
+		name    string
+		body    string
+		chunked bool
+	}{
+		{"json", `{"provider":"anthropic","is_webui":true}`, false},
+		{"chunked json", `{"provider":"anthropic","is_webui":true}`, true},
+	}
+	for _, tc := range allowed {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/v0/management/oauth/auth-url", strings.NewReader(tc.body))
+			request.Header.Set("Content-Type", "application/json")
+			if tc.chunked {
+				request.ContentLength = -1
+				request.TransferEncoding = []string{"chunked"}
+			}
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", recorder.Code)
+			}
+		})
+	}
+
+	// Encodings the handler would forward intact must fail closed.
+	rejected := []struct {
+		name      string
+		body      string
+		mediaType string
+	}{
+		{"form", `provider=anthropic&is_webui=true`, "application/x-www-form-urlencoded"},
+		{"multipart", "--b\r\nContent-Disposition: form-data; name=\"is_webui\"\r\n\r\ntrue\r\n--b--\r\n", "multipart/form-data; boundary=b"},
+		{"plain text", `is_webui=true`, "text/plain"},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/v0/management/oauth/auth-url", strings.NewReader(tc.body))
+			request.Header.Set("Content-Type", tc.mediaType)
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", recorder.Code)
+			}
+		})
+	}
+
+	accepted := httptest.NewRequest(http.MethodPost, "/v0/management/oauth/auth-url", strings.NewReader("provider=anthropic"))
+	accepted.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, accepted)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("form without flag status = %d, want 200", recorder.Code)
+	}
+
+	oversize := httptest.NewRequest(http.MethodPost, "/v0/management/oauth/auth-url", strings.NewReader(strings.Repeat("a", maxOAuthBodyBytes+1)))
+	oversize.Header.Set("Content-Type", "text/plain")
+	recorder = httptest.NewRecorder()
+	engine.ServeHTTP(recorder, oversize)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("oversize body status = %d, want 400", recorder.Code)
+	}
+}
+
+func TestConcurrentStartStopDoesNotDeadlock(t *testing.T) {
+	stateDir := t.TempDir()
+	port := freePort(t)
+	raw := envelopeJSON(t, stateDir, port, "127.0.0.1", "test-secret")
+
+	result := make(chan string, 1)
+	go func() {
+		result <- startRouterPayload(raw)
+	}()
+	time.Sleep(80 * time.Millisecond)
+	stopRouterPayload()
+
+	select {
+	case payload := <-result:
+		status := decodeStatus(t, payload)
+		if status.Status == stateStarting || status.Status == stateStopping {
+			t.Fatalf("start returned transitional status %q", status.Status)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("start/stop deadlocked")
+	}
+
+	if code := stopRouterPayload(); code != 0 {
+		t.Fatalf("final stop returned %d", code)
+	}
+	if status := decodeStatus(t, routerStatusPayload()); status.Status != stateStopped {
+		t.Fatalf("final status = %q, want stopped", status.Status)
 	}
 }
