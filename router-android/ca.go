@@ -252,3 +252,15 @@ func parseDNSServer(field string) (string, bool) {
 	}
 	return net.JoinHostPort(addr.String(), port), true
 }
+
+// Environment overrides shared with the C ABI/JNI layer. They are plain strings
+// (not a config surface) so the Kotlin host can set them per launch.
+const (
+	// envAndroidCertDirs overrides the Android trust-anchor directories; tests
+	// and OEM images use it, apps do not.
+	envAndroidCertDirs = "ROUTER_ANDROID_CERT_DIRS"
+	// envAndroidFallbackDNS carries the optional fallback resolver list that the
+	// host app derives from ConnectivityManager/LinkProperties. Empty means
+	// "Bionic netd only", which is the default and preferred configuration.
+	envAndroidFallbackDNS = "ROUTER_ANDROID_FALLBACK_DNS"
+)

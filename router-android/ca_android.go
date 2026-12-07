@@ -9,16 +9,6 @@ import (
 //   - /apex/com.android.conscrypt/cacerts (API 34+, Conscrypt APEX)
 //   - /system/etc/security/cacerts (all API levels; also read by Go's stdlib
 //     root_linux.go, but kept here so both stores feed the same pool)
-//
-// The ROUTER_ANDROID_CERT_DIRS override exists for tests and for OEM images
-// that relocate the store; it is not part of the app contract.
-const envAndroidCertDirs = "ROUTER_ANDROID_CERT_DIRS"
-
-// envAndroidFallbackDNS carries the optional fallback resolver list that the
-// host app derives from ConnectivityManager/LinkProperties. Empty means "trust
-// Bionic netd only", which is the default and preferred configuration.
-const envAndroidFallbackDNS = "ROUTER_ANDROID_FALLBACK_DNS"
-
 var androidCertDirs = []string{
 	"/apex/com.android.conscrypt/cacerts",
 	"/system/etc/security/cacerts",
