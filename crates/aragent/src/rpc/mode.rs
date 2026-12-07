@@ -683,13 +683,79 @@ impl RunControl {
 	}
 }
 
-/// The RPC transport plus the session it drives.
-pub struct RpcMode {
+/// Client id used by the stdin/stdout transport.
+pub const RPC_STDIO_CLIENT: &str = "rpc-stdio";
+
+/// The stdio transport: NDJSON frames in, frames out through [`Output`].
+///
+/// All session state and dispatch live in [`RpcHost`]; this wrapper only wires
+/// the process streams to it, so an in-process transport gets the same command
+/// table, frame ceilings and shutdown semantics.
+pub struct RpcMode;
+
+impl RpcMode {
+	/// Announce the transport bounds, open the session and drive stdin until
+	/// EOF.
+	///
+	/// The `ready` frame is written by [`RpcHost::start`], through the same
+	/// [`Output`] writer as every later frame, so a caller must never write to
+	/// stdout itself: two writers would race the negotiated protocol state and
+	/// frame order.
+	pub fn run(
+		launch: RpcLaunch,
+		mut reader: impl std::io::BufRead,
+		writer: impl std::io::Write + Send + 'static,
+	) -> crate::Result<()> {
+		let output = Arc::new(Output::spawn(writer));
+		let sink: Arc<dyn FrameSink> = output.clone();
+		let mut host = RpcHost::start(launch, sink, RPC_STDIO_CLIENT)?;
+		let read_error = {
+			let mut input = RpcInput::new(&mut reader);
+			loop {
+				match input.next() {
+					Ok(None) => break None,
+					// Upstream logs a malformed line and keeps reading.
+					Ok(Some(Err(error))) => eprintln!("warning: {error}"),
+					Ok(Some(Ok(inbound))) => {
+						// The stdio id is claimed at start; a rejection is impossible.
+						let _ = host.handle_inbound(RPC_STDIO_CLIENT, inbound);
+					},
+					Err(error) => break Some(error),
+				}
+			}
+		};
+		host.finish();
+		let flush_error = output.finish();
+		read_error
+			.map(|error| crate::Error::new(format!("RPC input read failed: {error}")))
+			.or_else(|| flush_error.map(crate::Error::new))
+			.map_or(Ok(()), Err)
+	}
+}
+
+/// One controlling client per session (D56).
+#[derive(Default)]
+struct ClientClaim {
+	owner: Option<String>,
+}
+
+struct AdvisorPump {
+	stop:   Arc<AtomicBool>,
+	handle: Option<thread::JoinHandle<()>>,
+}
+
+/// Transport-neutral RPC pump: the session, credential store, approval/ask
+/// bridge, turn control and every command. No stdin, stdout or JNI knowledge.
+///
+/// In-process transports call [`RpcHost::send_command`] with JSON frames and
+/// receive events on the [`FrameSink`] they supplied at start; [`RpcMode`]
+/// does exactly that with stdin lines.
+pub struct RpcHost {
 	session:  Arc<Mutex<RpcSession>>,
 	/// Process credential store: provider list, login and the resolver the
 	/// session resolves every request key through.
 	auth:     Arc<AuthBridge>,
-	sink:     Arc<Output>,
+	sink:     Arc<dyn FrameSink>,
 	active:   Arc<ActiveTurn>,
 	ui:       Arc<ExtensionUiBridge>,
 	shutdown: ShutdownCoordinator,
@@ -700,22 +766,19 @@ pub struct RpcMode {
 	/// `RunRequest.subagent_observer`; the runner subscribes it once per
 	/// supervisor. Forwards nothing after the registry is detached on close.
 	observer: Arc<dyn SubagentObserver>,
+	client:   Mutex<ClientClaim>,
+	advisor:  AdvisorPump,
 }
 
-impl RpcMode {
-	/// Announce the transport bounds, open the session and drive stdin until
-	/// EOF.
-	///
-	/// The `ready` frame is written here, through the same [`Output`] writer as
-	/// every later frame, so a caller must never write to stdout itself: two
-	/// writers would race the negotiated protocol state and frame order.
-	pub fn run(
+impl RpcHost {
+	/// Open the session and announce the transport bounds. `client_id` becomes
+	/// the single controlling client; a later attach from another id is refused
+	/// by [`Self::claim_client`] (D56).
+	pub fn start(
 		launch: RpcLaunch,
-		mut reader: impl std::io::BufRead,
-		writer: impl std::io::Write + Send + 'static,
-	) -> crate::Result<()> {
-		let output = Arc::new(Output::spawn(writer));
-		let sink: Arc<dyn FrameSink> = output.clone();
+		sink: Arc<dyn FrameSink>,
+		client_id: impl Into<String>,
+	) -> crate::Result<Self> {
 		// The extension-UI bridge exists before the approval surface, so every
 		// permission prompt is an `extension_ui_request` answered by the host
 		// instead of a read of the process terminal.
@@ -751,7 +814,7 @@ impl RpcMode {
 		host_uris.bind(Arc::clone(&internal_urls));
 		let registry = Arc::new(SubagentRegistry::new());
 		let observer = registry.observer(Arc::clone(&sink));
-		let session = RpcSession::open(
+		let mut session = RpcSession::open(
 			launch,
 			approvals,
 			host_tools,
@@ -760,37 +823,25 @@ impl RpcMode {
 			Arc::clone(&observer),
 			auth.resolver(),
 		)?;
+		let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+		session.set_advisor_wake(wake_tx);
+		let session = Arc::new(Mutex::new(session));
 		sink.send(super::types::ready_frame(
 			MAX_RPC_FRAME_BYTES,
 			MAX_RPC_REASSEMBLED_BYTES,
 		));
-		let mut mode = Self {
-			session: Arc::new(Mutex::new(session)),
-			auth,
-			sink: output.clone(),
-			active: Arc::new(ActiveTurn::default()),
-			ui,
-			shutdown: ShutdownCoordinator::new(),
-			control: Arc::new(RunControl::default()),
-			registry,
-			observer,
-		};
-		let read_error = {
-			let (wake_tx, wake_rx) = std::sync::mpsc::channel();
-			{
-				let mut session = mode.lock_session();
-				session.set_advisor_wake(wake_tx);
-			}
-			let pump_stop = Arc::new(AtomicBool::new(false));
-			let pump_stop_thread = Arc::clone(&pump_stop);
-			let pump_session = Arc::clone(&mode.session);
-			let pump_sink = Arc::clone(&sink);
-			let pump = thread::spawn(move || {
+		let stop = Arc::new(AtomicBool::new(false));
+		let pump_stop = Arc::clone(&stop);
+		let pump_session = Arc::clone(&session);
+		let pump_sink = Arc::clone(&sink);
+		let pump = thread::Builder::new()
+			.name("omp-rpc-advisor".to_string())
+			.spawn(move || {
 				loop {
 					match wake_rx.recv_timeout(Duration::from_millis(250)) {
 						Ok(()) => {},
 						Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-							if pump_stop_thread.load(Ordering::SeqCst) {
+							if pump_stop.load(Ordering::SeqCst) {
 								break;
 							}
 							continue;
@@ -813,40 +864,131 @@ impl RpcMode {
 						}
 					}
 				}
-			});
-			let error = mode.event_loop(&mut reader);
-			pump_stop.store(true, Ordering::SeqCst);
-			let _ = pump.join();
-			error
-		};
-		mode.finish();
-		let flush_error = output.finish();
-		read_error
-			.map(|error| crate::Error::new(format!("RPC input read failed: {error}")))
-			.or_else(|| flush_error.map(crate::Error::new))
-			.map_or(Ok(()), Err)
+			})
+			.expect("spawn rpc advisor thread");
+		Ok(Self {
+			session,
+			auth,
+			sink,
+			active: Arc::new(ActiveTurn::default()),
+			ui,
+			shutdown: ShutdownCoordinator::new(),
+			control: Arc::new(RunControl::default()),
+			registry,
+			observer,
+			client: Mutex::new(ClientClaim { owner: Some(client_id.into()) }),
+			advisor: AdvisorPump { stop, handle: Some(pump) },
+		})
 	}
 
-	/// Pump inbound frames until EOF or a fatal stdin error.
-	///
-	/// EOF is a clean shutdown. A read error is fatal: it is returned so the
-	/// caller runs the same teardown as EOF (in-flight turns and bash runs
-	/// aborted, pending host tool/URI calls and approval dialogs failed closed)
-	/// and flushes the writer — never logged and swallowed, never panicked.
-	fn event_loop(&mut self, reader: &mut impl std::io::BufRead) -> Option<std::io::Error> {
-		let mut input = RpcInput::new(reader);
-		loop {
-			match input.next() {
-				Ok(None) => return None,
-				Ok(Some(Err(error))) => {
-					// Upstream logs a malformed line and keeps reading.
-					eprintln!("warning: {error}");
-				},
-				Ok(Some(Ok(Inbound::Control(control)))) => self.handle_control(control),
-				Ok(Some(Ok(Inbound::Command(value)))) => self.handle_value(value),
-				Err(error) => return Some(error),
-			}
+	/// Attach `client_id` as the controlling client. The same id may rebind
+	/// (Android activity/service rebind); a different id is refused while the
+	/// current one is attached.
+	pub fn claim_client(&self, client_id: &str) -> std::result::Result<(), Prerequisite> {
+		let mut claim = self.client.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		match claim.owner.as_deref() {
+			Some(owner) if owner == client_id => Ok(()),
+			Some(_) => Err(Prerequisite::new(
+				"busy",
+				"another client already controls this session",
+			)),
+			None => {
+				claim.owner = Some(client_id.to_string());
+				Ok(())
+			},
 		}
+	}
+
+	/// Detach the controlling client; a different id cannot release it.
+	pub fn release_client(&self, client_id: &str) -> bool {
+		let mut claim = self.client.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		if claim.owner.as_deref() == Some(client_id) {
+			claim.owner = None;
+			true
+		} else {
+			false
+		}
+	}
+
+	/// The attached controlling client, if any.
+	#[must_use]
+	pub fn controlling_client(&self) -> Option<String> {
+		self.client
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.owner
+			.clone()
+	}
+
+	fn require_client(&self, client_id: &str) -> std::result::Result<(), Prerequisite> {
+		self.claim_client(client_id)
+	}
+
+	/// Dispatch one inbound frame (control or command) for the controlling
+	/// client. The response, if synchronous, is written to the sink.
+	pub fn handle_inbound(
+		&mut self,
+		client_id: &str,
+		inbound: Inbound,
+	) -> std::result::Result<(), Prerequisite> {
+		self.require_client(client_id)?;
+		match inbound {
+			Inbound::Control(control) => self.handle_control(control),
+			Inbound::Command(value) => self.handle_value(value),
+		}
+		Ok(())
+	}
+
+	/// Dispatch one in-process JSON command frame (`prompt`, `steer`, `abort`,
+	/// `get_state`, ...) exactly as a stdin line would be dispatched.
+	pub fn send_command(
+		&mut self,
+		client_id: &str,
+		value: Value,
+	) -> std::result::Result<(), Prerequisite> {
+		self.require_client(client_id)?;
+		self.handle_value(value);
+		Ok(())
+	}
+
+	/// `get_state` payload for a rebind: the same value a `get_state` command
+	/// returns, without consuming a command id.
+	pub fn state_json(
+		&self,
+		client_id: &str,
+	) -> std::result::Result<Value, Prerequisite> {
+		self.require_client(client_id)?;
+		let session = self.lock_session();
+		let system_prompt = session.prompts.system.clone().map(|prompt| vec![prompt]);
+		Ok(serde_json::to_value(session.state(system_prompt)).unwrap_or(Value::Null))
+	}
+
+	/// `get_messages` payload for a rebind.
+	pub fn messages_json(
+		&self,
+		client_id: &str,
+	) -> std::result::Result<Value, Prerequisite> {
+		self.require_client(client_id)?;
+		Ok(json!({ "messages": self.lock_session().wire_messages().to_vec() }))
+	}
+
+	/// Abort the live turn and fail every pending approval/ask dialog closed.
+	pub fn cancel_turn(
+		&mut self,
+		client_id: &str,
+	) -> std::result::Result<(), Prerequisite> {
+		self.require_client(client_id)?;
+		self.control.abort();
+		self.auth.cancel_login();
+		self.ui.cancel_all();
+		Ok(())
+	}
+
+	/// Foreground UI state (`3b`). When `false`, every pending and incoming
+	/// approval/ask dialog fails closed immediately; a later `true` only affects
+	/// new requests, never resurrects denied ones.
+	pub fn set_foreground_active(&self, active: bool) {
+		self.ui.set_foreground_active(active);
 	}
 
 	fn handle_control(&mut self, control: RpcControlFrame) {
@@ -893,7 +1035,16 @@ impl RpcMode {
 		Arc::clone(&self.observer)
 	}
 
-	fn finish(&mut self) {
+	/// Sticky transport shutdown: cancel live work, fail dialogs closed, drain
+	/// background threads and close the session scope. Idempotent enough to call
+	/// once at EOF or from `shutdownRuntime`.
+	pub fn finish(&mut self) {
+		// Stop the advisor-card producer first: it writes through the same sink,
+		// so no card may race the teardown frames below.
+		self.advisor.stop.store(true, Ordering::SeqCst);
+		if let Some(handle) = self.advisor.handle.take() {
+			let _ = handle.join();
+		}
 		// Sticky shutdown first: it outranks an `abort_and_prompt` replacement, so
 		// a worker draining the last turn can never start one after EOF.
 		// `close()` is the authoritative stop: it cancels the live token and the
@@ -2445,5 +2596,344 @@ mod negotiate_protocol_tests {
 			let error = negotiate_protocol_data(version).expect_err("unsupported version");
 			assert_eq!(error, format!("Unsupported protocol version: {version}"));
 		}
+	}
+}
+
+#[cfg(test)]
+mod host_tests {
+	use std::{
+		io::BufRead,
+		path::PathBuf,
+		sync::{Arc, Mutex},
+		time::{Duration, Instant},
+	};
+
+	use futures::executor::block_on;
+	use pi_agent::{
+		CancellationToken,
+		supervisor::SubagentObserver,
+		tools::ask::{AskChannel, AskOutcome, AskQuestion},
+	};
+	use serde_json::{Value, json};
+
+	use super::{RpcHost, RPC_STDIO_CLIENT};
+	use crate::{
+		agent::{AgentRunner, EventStream, RunRequest},
+		approve::ApprovalMode,
+		catalog::Catalog,
+		config::Config,
+		prompts::Prompts,
+		rpc::{
+			auth::CredentialResolver,
+			input::{DENIED_UNATTENDED, RpcApprovalInput, RpcAskChannel},
+			session::{FrameSink, RpcLaunch},
+		},
+		session::SessionOptions,
+		skills::{LoadOptions, SkillSnapshot},
+	};
+
+	const CLIENT: &str = RPC_STDIO_CLIENT;
+
+	struct NoopRunner;
+
+	impl AgentRunner for NoopRunner {
+		fn run(&self, _request: &RunRequest) -> crate::Result<EventStream> {
+			Err(crate::Error::new("test runner never streams"))
+		}
+	}
+
+	struct NoopObserver;
+
+	impl SubagentObserver for NoopObserver {
+		fn observe(&self, _event: &pi_agent::supervisor::SubagentEvent) {}
+	}
+
+	struct NoopResolver;
+
+	impl CredentialResolver for NoopResolver {
+		fn api_key(
+			&self,
+			_provider: &str,
+			_session_id: Option<&str>,
+			_cancel: &crate::auth::http::Cancel,
+		) -> std::result::Result<Option<String>, crate::auth::error::AuthError> {
+			Ok(None)
+		}
+
+		fn peek_api_key(
+			&self,
+			_provider: &str,
+		) -> std::result::Result<Option<String>, crate::auth::error::AuthError> {
+			Ok(None)
+		}
+	}
+
+	#[derive(Default)]
+	struct CaptureSink(Mutex<Vec<Value>>);
+
+	impl CaptureSink {
+		fn frames(&self) -> Vec<Value> {
+			self.0.lock().expect("capture sink").clone()
+		}
+
+		fn wait_for(&self, predicate: impl Fn(&Value) -> bool) -> Value {
+			let deadline = Instant::now() + Duration::from_secs(2);
+			loop {
+				if let Some(frame) = self.frames().iter().find(|frame| predicate(frame)) {
+					return frame.clone();
+				}
+				assert!(Instant::now() < deadline, "frame never arrived");
+				std::thread::sleep(Duration::from_millis(10));
+			}
+		}
+	}
+
+	impl FrameSink for CaptureSink {
+		fn send(&self, frame: Value) {
+			self.0.lock().expect("capture sink").push(frame);
+		}
+	}
+
+	fn wait_until(mut condition: impl FnMut() -> bool) {
+		let deadline = Instant::now() + Duration::from_secs(2);
+		while !condition() {
+			assert!(Instant::now() < deadline, "condition never became true");
+			std::thread::sleep(Duration::from_millis(10));
+		}
+	}
+
+	fn test_host() -> (RpcHost, Arc<CaptureSink>, PathBuf) {
+		let dir = std::env::temp_dir().join(format!(
+			"aragent-rpc-host-{}-{}",
+			std::process::id(),
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.unwrap_or_default()
+				.as_nanos()
+		));
+		std::fs::create_dir_all(&dir).expect("temp dir");
+		let sink = Arc::new(CaptureSink::default());
+		let launch = RpcLaunch {
+			runner: Arc::new(NoopRunner),
+			config: Config::default(),
+			cwd: dir.clone(),
+			prompts: Prompts::default(),
+			skill_snapshot: SkillSnapshot::new(),
+			skill_options: LoadOptions::new(dir.clone()),
+			catalog: Arc::new(Catalog::default()),
+			agent_db: dir.join("agent.db"),
+			approval_mode: ApprovalMode::AlwaysAsk,
+			allow: Vec::new(),
+			model: Some("local/mock-model".to_string()),
+			provider: Some("local".to_string()),
+			api_key: Some("sk-test".to_string()),
+			thinking: None,
+			restore_model: false,
+			prewalk: None,
+			plan_yolo: None,
+			max_time: None,
+			max_turns: 4,
+			tools_enabled: true,
+			prompt_cache_key: None,
+			prompt_cache_key_inherited: false,
+			service_tier_explicit: false,
+			provider_session_id: None,
+			store_options: SessionOptions {
+				enabled: false,
+				cwd: dir.clone(),
+				model: None,
+				provider: None,
+				dir: None,
+				id: None,
+				continue_latest: false,
+				parent_session: None,
+				no_title: true,
+			},
+			preopened_store: None,
+			steer: None,
+		};
+		let host = RpcHost::start(launch, sink.clone(), CLIENT).expect("host starts");
+		(host, sink, dir)
+	}
+
+	fn response(sink: &CaptureSink, id: &str) -> Value {
+		sink.wait_for(|frame| frame["type"] == "response" && frame["id"] == id)
+	}
+
+	#[test]
+	fn host_dispatches_commands_and_serves_rebind_snapshots() {
+		let (mut host, sink, dir) = test_host();
+		// The host announces its transport bounds before any command.
+		assert_eq!(sink.frames()[0]["type"], "ready");
+
+		// D56: one controlling client, same-id rebind stays idempotent.
+		assert_eq!(host.controlling_client().as_deref(), Some(CLIENT));
+		assert!(host.claim_client(CLIENT).is_ok());
+		let refusal = host.claim_client("other-client").expect_err("second client refused");
+		assert_eq!(refusal.code, "busy");
+
+		host.send_command(
+			CLIENT,
+			json!({ "type": "negotiate_protocol", "id": "n1", "protocolVersion": 2 }),
+		)
+		.expect("negotiate");
+		let negotiated = response(&sink, "n1");
+		assert_eq!(negotiated["success"], true);
+		assert_eq!(negotiated["data"]["protocolVersion"], 2);
+
+		host.send_command(CLIENT, json!({ "type": "get_state", "id": "s1" }))
+			.expect("get_state");
+		let state = response(&sink, "s1");
+		assert_eq!(state["success"], true);
+		assert_eq!(state["data"]["isStreaming"], false);
+		assert!(state["data"]["sessionId"].is_string());
+
+		host.send_command(CLIENT, json!({ "type": "get_messages", "id": "m1" }))
+			.expect("get_messages");
+		let messages = response(&sink, "m1");
+		assert_eq!(messages["success"], true);
+		assert!(messages["data"]["messages"].is_array());
+
+		// Rebind snapshot helpers return the same payloads without a command id,
+		// and stay gated to the controlling client.
+		let rebound_state = host.state_json(CLIENT).expect("state snapshot");
+		assert_eq!(rebound_state["sessionId"], state["data"]["sessionId"]);
+		let rebound_messages = host.messages_json(CLIENT).expect("messages snapshot");
+		assert_eq!(rebound_messages["messages"], messages["data"]["messages"]);
+		assert_eq!(
+			host.state_json("other-client")
+				.expect_err("foreign snapshot refused")
+				.code,
+			"busy"
+		);
+
+		for (command, id, message) in [
+			("prompt", "p1", "hello"),
+			("steer", "t1", "hello"),
+			("follow_up", "f1", "hello"),
+		] {
+			host.send_command(
+				CLIENT,
+				json!({ "type": command, "id": id, "message": message }),
+			)
+			.expect("prompt entry");
+			// The worker may emit its own error frame for the same id before the
+			// command thread's success response: wait for the acknowledgement.
+			let response = sink.wait_for(|frame| {
+				frame["type"] == "response" && frame["id"] == id && frame["success"] == true
+			});
+			assert_eq!(response["success"], true, "{command} response: {response}");
+			assert_eq!(response["command"], command);
+		}
+
+		host.send_command(CLIENT, json!({ "type": "abort", "id": "a1" }))
+			.expect("abort");
+		assert_eq!(response(&sink, "a1")["success"], true);
+
+		host.finish();
+		drop(host);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn background_transition_denies_dialogs_with_denied_unattended() {
+		let (host, sink, dir) = test_host();
+		let ui = Arc::clone(&host.ui);
+
+		// A dialog already on screen is failed as soon as the UI backgrounds.
+		let pending = {
+			let ui = Arc::clone(&ui);
+			std::thread::spawn(move || {
+				ui.request(
+					json!({ "method": "confirm", "title": "Approve", "message": "go?" }),
+					Some(Duration::from_secs(30)),
+				)
+			})
+		};
+		wait_until(|| ui.pending_dialogs() == 1);
+		let started = Instant::now();
+		host.set_foreground_active(false);
+		assert!(pending.join().expect("dialog thread").is_none());
+		assert!(started.elapsed() < Duration::from_secs(1), "pending dialog denied instantly");
+
+		// The host was told why, with no dialog payload.
+		let denial = sink.wait_for(|frame| {
+			frame["method"] == "cancel" && frame["reason"] == DENIED_UNATTENDED
+		});
+		assert!(denial["targetId"].is_string(), "deny frame names the dialog");
+		assert!(denial.get("title").is_none() && denial.get("options").is_none());
+
+		// An incoming request is denied before a dialog can be shown.
+		let started = Instant::now();
+		assert!(
+			ui.request(json!({ "method": "confirm", "title": "x" }), Some(Duration::from_secs(30)))
+				.is_none()
+		);
+		assert!(started.elapsed() < Duration::from_secs(1), "incoming dialog denied instantly");
+		assert_eq!(ui.pending_dialogs(), 0);
+
+		// The approval gate surfaces the typed reason through the tool error path.
+		let mut approval = RpcApprovalInput::new(Arc::clone(&ui), None);
+		let error = approval.fill_buf().expect_err("approval denied");
+		assert_eq!(error.to_string(), DENIED_UNATTENDED);
+
+		// The ask gate fails closed without emitting a select/editor dialog.
+		let ask = RpcAskChannel::new(Arc::clone(&ui));
+		let question = AskQuestion {
+			id: "q1".to_string(),
+			question: "Ship it?".to_string(),
+			header: None,
+			options: Vec::new(),
+			multi: false,
+			recommended: None,
+		};
+		let outcome = block_on(ask.ask(&[question], CancellationToken::new()));
+		assert_eq!(outcome, AskOutcome::Cancelled);
+		assert!(
+			!sink
+				.frames()
+				.iter()
+				.any(|frame| frame["method"] == "select" || frame["method"] == "editor"),
+			"no ask dialog reaches a backgrounded host"
+		);
+
+		// Foreground again: new dialogs flow, the denied one stays denied.
+		host.set_foreground_active(true);
+		assert!(ui.foreground_active());
+		let answered = {
+			let ui = Arc::clone(&ui);
+			std::thread::spawn(move || {
+				ui.request(json!({ "method": "confirm", "title": "again" }), Some(Duration::from_secs(5)))
+			})
+		};
+		let request = sink.wait_for(|frame| {
+			frame["method"] == "confirm" && frame["title"] == "again"
+		});
+		let id = request["id"].as_str().expect("dialog id").to_string();
+		assert!(ui.handle(crate::rpc::types::RpcExtensionUiResponse {
+			id,
+			value: None,
+			confirmed: Some(true),
+			cancelled: false,
+			timed_out: None,
+		}));
+		assert_eq!(answered.join().expect("dialog thread").expect("answer").confirmed, Some(true));
+
+		host.finish();
+		drop(host);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn writerless_host_still_sends_every_frame_through_the_sink() {
+		// Guards the transport-neutral claim: no stdout handle is involved; the
+		// injected sink receives ready, responses and the denial frame.
+		let (mut host, sink, dir) = test_host();
+		host.set_foreground_active(false);
+		let _ = host.send_command(CLIENT, json!({ "type": "get_state", "id": "z1" }));
+		assert_eq!(response(&sink, "z1")["success"], true);
+		host.finish();
+		drop(host);
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 }

@@ -29,6 +29,6 @@ pub mod session;
 pub mod subagents;
 pub mod types;
 
-pub use mode::RpcMode;
+pub use mode::{RpcHost, RpcMode, RPC_STDIO_CLIENT};
 pub use session::{RpcLaunch, RpcSession};
 pub use types::ready_frame;
