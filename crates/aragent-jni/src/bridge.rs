@@ -26,7 +26,9 @@ use aragent::{
 	prompts,
 	rpc::{
 		RpcHost,
+		input::Inbound,
 		session::{FrameSink, RpcLaunch, SteerFn, SteeringMessage},
+		types::parse_control_frame,
 	},
 	runtime::{self, PiAgentRunner},
 	session::SessionOptions,
@@ -105,20 +107,32 @@ impl Bridge {
 		Ok(())
 	}
 
-	/// Dispatch one command frame. The response (and every event) goes to the
-	/// sink supplied at init; the envelope only reports transport acceptance.
-	pub fn send_command(&self, command_json: &str) -> String {
-		let value: Value = match serde_json::from_str(command_json) {
+	/// Dispatch one inbound frame. Control replies (`extension_ui_response`,
+	/// `host_tool_result`, `host_tool_update`) route through the control path;
+	/// everything else is a command. The response (and every event) goes to the
+	/// sink supplied at init; the envelope only reports acceptance.
+	pub fn send_command(&self, raw: &str) -> String {
+		let value: Value = match serde_json::from_str(raw) {
 			Ok(value) => value,
 			Err(error) => return error_json(format!("invalid command JSON: {error}")),
 		};
+		let is_control = matches!(
+			value.get("type").and_then(Value::as_str),
+			Some("extension_ui_response" | "host_tool_result" | "host_tool_update")
+		);
 		let mut slot = self.host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 		let Some(host) = slot.as_mut() else {
 			return error_json("runtime not initialized");
 		};
-		host
-			.send_command(CLIENT_ID, value)
-			.map_or_else(|error| error_json(error.to_string()), |()| ok_json())
+		let result = if is_control {
+			match parse_control_frame(&value) {
+				Some(control) => host.handle_inbound(CLIENT_ID, Inbound::Control(control)),
+				None => return error_json("invalid control frame"),
+			}
+		} else {
+			host.send_command(CLIENT_ID, value)
+		};
+		result.map_or_else(|error| error_json(error.to_string()), |()| ok_json())
 	}
 
 	/// Rebind snapshot: the `get_state` payload (state JSON, or an error

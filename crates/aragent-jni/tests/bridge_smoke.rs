@@ -226,3 +226,157 @@ fn background_transition_denies_pending_ui_with_denied_unattended() {
 	bridge.shutdown_runtime();
 	let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bridge_routes_extension_ui_response_control_frame() {
+	let dir = temp_dir("control");
+	let sink = Arc::new(Collector::default());
+	let bridge = Bridge::new();
+	assert_eq!(
+		envelope(&bridge.init_runtime(&config(&dir), sink.clone()))["ok"],
+		true
+	);
+	let dialog = bridge.extension_ui().expect("live UI bridge");
+	let handle = {
+		let dialog = Arc::clone(&dialog);
+		std::thread::spawn(move || {
+			dialog.request(json!({ "method": "confirm", "title": "Approve" }), Some(Duration::from_secs(10)))
+		})
+	};
+	let request = sink.wait_for(|frame| frame["method"] == "confirm" && frame["title"] == "Approve");
+	let id = request["id"].as_str().expect("dialog id").to_string();
+
+	// Kotlin answers through the frozen sendCommand JNI method.
+	let ack = envelope(&bridge.send_command(
+		&json!({ "type": "extension_ui_response", "id": id, "confirmed": true }).to_string(),
+	));
+	assert_eq!(ack["ok"], true, "{ack}");
+	let response = handle.join().expect("dialog thread").expect("answer");
+	assert_eq!(response.confirmed, Some(true));
+
+	// Malformed control frames are rejected, never treated as commands.
+	let bad = envelope(
+		&bridge.send_command(&json!({ "type": "extension_ui_response", "confirmed": true }).to_string()),
+	);
+	assert_eq!(bad["ok"], false);
+
+	bridge.shutdown_runtime();
+	let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shutdown_fails_pending_dialogs_immediately() {
+	let dir = temp_dir("shutdown-dialog");
+	let sink = Arc::new(Collector::default());
+	let bridge = Bridge::new();
+	assert_eq!(
+		envelope(&bridge.init_runtime(&config(&dir), sink.clone()))["ok"],
+		true
+	);
+	let dialog = bridge.extension_ui().expect("live UI bridge");
+	let handle = {
+		let dialog = Arc::clone(&dialog);
+		std::thread::spawn(move || {
+			dialog.request(json!({ "method": "confirm", "title": "lingering" }), Some(Duration::from_secs(30)))
+		})
+	};
+	sink.wait_for(|frame| frame["method"] == "confirm" && frame["title"] == "lingering");
+	let started = Instant::now();
+	bridge.shutdown_runtime();
+	assert!(handle.join().expect("dialog thread").is_none());
+	assert!(started.elapsed() < Duration::from_secs(2), "shutdown denied promptly");
+	sink.wait_for(|frame| frame["method"] == "cancel" && frame["reason"] == DENIED_UNATTENDED);
+	let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn background_transition_discards_buffered_approval_answer() {
+	let dir = temp_dir("stale-answer");
+	let sink = Arc::new(Collector::default());
+	let bridge = Bridge::new();
+	assert_eq!(
+		envelope(&bridge.init_runtime(&config(&dir), sink.clone()))["ok"],
+		true
+	);
+	let dialog = bridge.extension_ui().expect("live UI bridge");
+	let mut approval = RpcApprovalInput::new(Arc::clone(&dialog), Some(Duration::from_secs(10)));
+
+	let reader = std::thread::spawn(move || {
+		let answer = approval.fill_buf().map(|bytes| bytes.to_vec());
+		(approval, answer)
+	});
+	let request = sink.wait_for(|frame| frame["method"] == "confirm");
+	let id = request["id"].as_str().expect("dialog id").to_string();
+	assert_eq!(
+		envelope(&bridge.send_command(
+			&json!({ "type": "extension_ui_response", "id": id, "confirmed": true }).to_string(),
+		))["ok"],
+		true
+	);
+	let (mut approval, answer) = reader.join().expect("approval thread");
+	assert_eq!(answer.expect("approved"), b"yes\n");
+
+	// The buffered "yes" is from the previous foreground epoch: after a
+	// background transition it must not be reused for the next tool.
+	bridge.set_foreground_active(false);
+	let error = approval.fill_buf().expect_err("stale answer discarded");
+	assert_eq!(error.to_string(), DENIED_UNATTENDED);
+	bridge.set_foreground_active(true);
+
+	bridge.shutdown_runtime();
+	let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct AsyncProbeSink {
+	inner:  Arc<Collector>,
+	bridge: Arc<Bridge>,
+	fired:  std::sync::atomic::AtomicBool,
+}
+
+impl FrameSink for AsyncProbeSink {
+	fn send(&self, frame: Value) {
+		let trigger = frame["type"] == "response"
+			&& !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst);
+		self.inner.push(frame);
+		if trigger {
+			let bridge = Arc::clone(&self.bridge);
+			let inner = Arc::clone(&self.inner);
+			// Emulates Kotlin calling getState() from inside onFrame: it must
+			// complete while the sendCommand JNI entry still holds the mutex.
+			std::thread::spawn(move || {
+				let state = serde_json::from_str::<Value>(&bridge.get_state())
+					.unwrap_or(Value::Null);
+				inner.push(json!({ "type": "callback_state", "state": state }));
+			});
+		}
+	}
+}
+
+#[test]
+fn frame_callback_can_call_get_state_without_deadlock() {
+	let dir = temp_dir("callback");
+	let collector = Arc::new(Collector::default());
+	let bridge = Arc::new(Bridge::new());
+	let sink = Arc::new(AsyncProbeSink {
+		inner:  Arc::clone(&collector),
+		bridge: Arc::clone(&bridge),
+		fired:  std::sync::atomic::AtomicBool::new(false),
+	});
+	assert_eq!(
+		envelope(&bridge.init_runtime(&config(&dir), sink))["ok"],
+		true
+	);
+	assert_eq!(
+		envelope(&bridge.send_command(
+			&json!({ "type": "negotiate_protocol", "id": "probe", "protocolVersion": 2 }).to_string()
+		))["ok"],
+		true
+	);
+	let callback = collector.wait_for(|frame| frame["type"] == "callback_state");
+	assert!(
+		callback["state"].is_object() || callback["state"].is_null(),
+		"getState returned from the callback: {callback}"
+	);
+	bridge.shutdown_runtime();
+	let _ = std::fs::remove_dir_all(&dir);
+}

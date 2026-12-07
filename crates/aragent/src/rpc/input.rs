@@ -199,6 +199,9 @@ pub struct ExtensionUiBridge {
 	/// Foreground UI client exists (`3b`). `false` denies every approval/ask
 	/// gate immediately instead of waiting for an answer that cannot arrive.
 	foreground: AtomicBool,
+	/// Incremented on every foreground transition so a dialog cannot be shown
+	/// under one UI epoch and answered under another.
+	foreground_epoch: AtomicU64,
 }
 
 impl ExtensionUiBridge {
@@ -209,6 +212,7 @@ impl ExtensionUiBridge {
 			pending: Mutex::new(std::collections::BTreeMap::new()),
 			next_id: AtomicU64::new(1),
 			foreground: AtomicBool::new(true),
+			foreground_epoch: AtomicU64::new(0),
 		}
 	}
 
@@ -216,7 +220,11 @@ impl ExtensionUiBridge {
 	/// later request closed at once with [`DENIED_UNATTENDED`]; `true` only
 	/// affects requests made after it, never resurrects a denied one.
 	pub fn set_foreground_active(&self, active: bool) {
-		self.foreground.store(active, Ordering::SeqCst);
+		let previous = self.foreground.swap(active, Ordering::SeqCst);
+		if previous == active {
+			return;
+		}
+		self.foreground_epoch.fetch_add(1, Ordering::SeqCst);
 		if !active {
 			self.deny_all_unattended();
 		}
@@ -225,6 +233,10 @@ impl ExtensionUiBridge {
 	#[must_use]
 	pub fn foreground_active(&self) -> bool {
 		self.foreground.load(Ordering::SeqCst)
+	}
+
+	fn foreground_epoch(&self) -> u64 {
+		self.foreground_epoch.load(Ordering::SeqCst)
 	}
 
 	/// Resolve every pending dialog as cancelled and tell the host why. No
@@ -311,6 +323,7 @@ impl ExtensionUiBridge {
 			return None;
 		}
 		let id = format!("ui-{}-{}", std::process::id(), self.next_id.fetch_add(1, Ordering::Relaxed));
+		let epoch = self.foreground_epoch();
 		let (tx, rx) = mpsc::channel();
 		self.lock_pending().insert(id.clone(), tx);
 		if cancelled() {
@@ -319,7 +332,7 @@ impl ExtensionUiBridge {
 		}
 		// A background transition may have drained the table between the check
 		// above and this insert: drop the orphan and deny it explicitly.
-		if !self.foreground_active() {
+		if !self.foreground_active() || self.foreground_epoch() != epoch {
 			self.lock_pending().remove(&id);
 			self.deny_frame(Some(&id));
 			return None;
@@ -330,6 +343,15 @@ impl ExtensionUiBridge {
 			frame["timeout"] = serde_json::json!(timeout.as_millis() as u64);
 		}
 		self.sink.send(frame);
+		// The UI may have backgrounded while the request was in flight: no stale
+		// dialog may stay registered after the frame was written.
+		if !self.foreground_active() || self.foreground_epoch() != epoch {
+			let registered = self.lock_pending().remove(&id).is_some();
+			if registered {
+				self.cancel_dialog(&id);
+			}
+			return None;
+		}
 
 		let deadline = timeout.map(|timeout| Instant::now() + timeout);
 		loop {
@@ -433,12 +455,6 @@ impl RpcApprovalInput {
 	pub fn new(ui: Arc<ExtensionUiBridge>, timeout: Option<Duration>) -> Self {
 		Self { ui, timeout, buffer: Vec::new(), served: 0 }
 	}
-
-	/// Foreground state for this approval gate (`3b`); delegates to the shared
-	/// [`ExtensionUiBridge`].
-	pub fn set_foreground_active(&self, active: bool) {
-		self.ui.set_foreground_active(active);
-	}
 }
 
 impl Read for RpcApprovalInput {
@@ -456,6 +472,8 @@ impl BufRead for RpcApprovalInput {
 		// Backgrounded: never prompt, never reuse a buffered answer from before
 		// the transition. The error text is the approval failure the tool sees.
 		if !self.ui.foreground_active() {
+			self.buffer.clear();
+			self.served = 0;
 			self.ui.deny_frame(None);
 			return Err(io::Error::new(io::ErrorKind::PermissionDenied, DENIED_UNATTENDED));
 		}
@@ -874,12 +892,6 @@ const DONE_SELECTING_LABEL: &str = "Done selecting";
 impl RpcAskChannel {
 	pub fn new(ui: Arc<ExtensionUiBridge>) -> Self {
 		Self { ui }
-	}
-
-	/// Foreground state for this ask gate (`3b`); delegates to the shared
-	/// [`ExtensionUiBridge`].
-	pub fn set_foreground_active(&self, active: bool) {
-		self.ui.set_foreground_active(active);
 	}
 
 	/// Wire labels for one question, matching upstream

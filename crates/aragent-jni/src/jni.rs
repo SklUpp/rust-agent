@@ -8,7 +8,8 @@
 
 use std::{
 	panic::{AssertUnwindSafe, catch_unwind},
-	sync::{Arc, LazyLock},
+	sync::{Arc, LazyLock, Mutex, mpsc},
+	thread,
 };
 
 use aragent::{auth::error::redact, rpc::session::FrameSink};
@@ -17,7 +18,8 @@ use jni::{
 	errors::{Result as JniResult, ThrowRuntimeExAndDefault},
 	jni_sig, jni_str,
 	objects::{JObject, JString, JValue},
-	refs::Reference,
+	refs::{Global, Reference},
+	vm::JavaVM,
 };
 
 use crate::bridge::{self, Bridge};
@@ -28,31 +30,86 @@ fn bridge() -> &'static Bridge {
 	&BRIDGE
 }
 
-/// A `FrameSink` that forwards each JSON frame to Kotlin's `onFrame`.
+/// A `FrameSink` that forwards each JSON frame to Kotlin's `onFrame` on one
+/// ordered worker thread.
+///
+/// `onFrame` runs Kotlin code that may call back into `getState`/`sendCommand`;
+/// running it on the caller thread would execute it while the JNI entry holds
+/// `Bridge`'s mutex. The queue makes delivery ordered and reentrancy-safe, and
+/// joins on drop so shutdown drains without losing the tail.
 struct JniFrameSink {
-	vm:   jni::JavaVM,
-	sink: jni::refs::Global<JObject<'static>>,
+	sender: Mutex<Option<mpsc::Sender<String>>>,
+	worker: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl JniFrameSink {
+	fn new(vm: JavaVM, sink: Global<JObject<'static>>) -> Self {
+		let (sender, receiver) = mpsc::channel::<String>();
+		let worker = thread::Builder::new()
+			.name("aragent-jni-frames".to_string())
+			.spawn(move || {
+				while let Ok(json) = receiver.recv() {
+					match catch_unwind(AssertUnwindSafe(|| deliver(&vm, &sink, &json))) {
+						Ok(Ok(())) => {},
+						Ok(Err(error)) => eprintln!(
+							"aragent-jni: frame delivery failed: {}",
+							redact(&error.to_string())
+						),
+						Err(payload) => {
+							eprintln!("aragent-jni: {}", bridge::panic_json(payload.as_ref()));
+						},
+					}
+				}
+			})
+			.expect("spawn aragent-jni frame worker");
+		Self { sender: Mutex::new(Some(sender)), worker: Mutex::new(Some(worker)) }
+	}
+}
+
+fn deliver(vm: &JavaVM, sink: &Global<JObject<'static>>, json: &str) -> JniResult<()> {
+	vm.attach_current_thread(|env| -> JniResult<()> {
+		let text = env.new_string(json)?;
+		env.call_method(
+			sink,
+			jni_str!("onFrame"),
+			jni_sig!("(Ljava/lang/String;)V"),
+			&[JValue::Object(&text)],
+		)?;
+		Ok(())
+	})
 }
 
 impl FrameSink for JniFrameSink {
 	fn send(&self, frame: serde_json::Value) {
 		let json = frame.to_string();
-		let result = catch_unwind(AssertUnwindSafe(|| {
-			self.vm.attach_current_thread(|env| -> JniResult<()> {
-				let text = env.new_string(&json)?;
-				env.call_method(
-					&self.sink,
-					jni_str!("onFrame"),
-					jni_sig!("(Ljava/lang/String;)V"),
-					&[JValue::Object(&text)],
-				)?;
-				Ok(())
-			})
-		}));
-		match result {
-			Ok(Ok(())) => {},
-			Ok(Err(error)) => eprintln!("aragent-jni: frame delivery failed: {}", redact(&error.to_string())),
-			Err(payload) => eprintln!("aragent-jni: {}", bridge::panic_json(payload.as_ref())),
+		let sender = self
+			.sender
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone();
+		if let Some(sender) = sender
+			&& let Err(error) = sender.send(json)
+		{
+			eprintln!("aragent-jni: frame worker stopped: {}", redact(&error.to_string()));
+		}
+	}
+}
+
+impl Drop for JniFrameSink {
+	fn drop(&mut self) {
+		// Close the queue first so the worker can drain and exit, then join.
+		self
+			.sender
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.take();
+		if let Some(worker) = self
+			.worker
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.take()
+		{
+			let _ = worker.join();
 		}
 	}
 }
@@ -107,7 +164,7 @@ pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_initRuntime
 			(Ok(global), Ok(vm)) => (global, vm),
 			(Err(error), _) | (_, Err(error)) => return bridge::error_json(error),
 		};
-		let sink = Arc::new(JniFrameSink { vm, sink: global });
+		let sink = Arc::new(JniFrameSink::new(vm, global));
 		bridge().init_runtime(&config_json, sink)
 	})
 }

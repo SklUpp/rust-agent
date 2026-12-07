@@ -1,12 +1,15 @@
 //! End-to-end agent flow through [`Bridge`] against a loopback OpenAI-compatible
-//! server. The deterministic test runs in CI; the live 9router test is opt-in
+//! server. The deterministic tests run in CI; the live 9router test is opt-in
 //! and ignored by default.
 
 use std::{
 	io::{Read, Write},
 	net::{TcpListener, TcpStream},
 	path::{Path, PathBuf},
-	sync::{Arc, Condvar, Mutex},
+	sync::{
+		Arc, Condvar, Mutex,
+		atomic::{AtomicBool, Ordering},
+	},
 	time::{Duration, Instant},
 };
 
@@ -113,73 +116,97 @@ fn chunk(delta: Value, finish_reason: Option<&str>) -> Value {
 	})
 }
 
-/// Serves two scripted turns: a `read` call, then the final answer.
-fn spawn_mock_model() -> (u16, Arc<Mutex<Vec<Value>>>) {
-	let requests: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-	let recorded = Arc::clone(&requests);
-	let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock model");
-	let port = listener.local_addr().expect("mock addr").port();
-	std::thread::spawn(move || {
-		for index in 0..4 {
-			let Ok((mut stream, _)) = listener.accept() else {
-				return;
-			};
-			let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-			let Some(request) = read_request(&mut stream) else {
-				continue;
-			};
-			if let Some(body) = request_body(&request) {
-				recorded.lock().expect("record requests").push(body);
+fn finish_chunk(reason: &str) -> String {
+	json!({
+		"id": "chatcmpl-e2e",
+		"object": "chat.completion.chunk",
+		"choices": [{
+			"index": 0,
+			"delta": {},
+			"finish_reason": reason
+		}]
+	})
+	.to_string()
+}
+
+/// Scripted loopback model: first turn calls `tool` (when set), every later
+/// turn returns `final_text`. The accept loop is bounded and joined on drop.
+struct MockModel {
+	port:     u16,
+	requests: Arc<Mutex<Vec<Value>>>,
+	stop:     Arc<AtomicBool>,
+	worker:   Option<std::thread::JoinHandle<()>>,
+}
+
+impl MockModel {
+	fn start(tool: Option<(&str, &str)>, final_text: &str) -> Self {
+		let requests: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+		let recorded = Arc::clone(&requests);
+		let stop = Arc::new(AtomicBool::new(false));
+		let worker_stop = Arc::clone(&stop);
+		let tool = tool.map(|(name, arguments)| (name.to_string(), arguments.to_string()));
+		let final_text = final_text.to_string();
+		let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock model");
+		listener.set_nonblocking(true).expect("nonblocking mock");
+		let port = listener.local_addr().expect("mock addr").port();
+		let worker = std::thread::spawn(move || {
+			let mut turn = 0;
+			while !worker_stop.load(Ordering::SeqCst) {
+				let (mut stream, _) = match listener.accept() {
+					Ok(connection) => connection,
+					Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+						std::thread::sleep(Duration::from_millis(5));
+						continue;
+					},
+					Err(_) => break,
+				};
+				let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+				let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+				let Some(request) = read_request(&mut stream) else {
+					continue;
+				};
+				if let Some(body) = request_body(&request) {
+					recorded.lock().expect("record requests").push(body);
+				}
+				if turn == 0
+					&& let Some((name, arguments)) = &tool
+				{
+					let call = chunk(
+						json!({
+							"tool_calls": [{
+								"index": 0,
+								"id": "call_e2e_1",
+								"type": "function",
+								"function": { "name": name, "arguments": arguments }
+							}]
+						}),
+						None,
+					);
+					sse(&mut stream, &[call], &finish_chunk("tool_calls"));
+				} else {
+					let text = chunk(json!({ "content": final_text }), None);
+					sse(&mut stream, &[text], &finish_chunk("stop"));
+				}
+				turn += 1;
 			}
-			if index == 0 {
-				let call = chunk(
-					json!({
-						"tool_calls": [{
-							"index": 0,
-							"id": "call_read_1",
-							"type": "function",
-							"function": {
-								"name": "read",
-								"arguments": "{\"path\":\"hello.txt\"}"
-							}
-						}]
-					}),
-					None,
-				);
-				sse(
-					&mut stream,
-					&[call],
-					&json!({
-						"id": "chatcmpl-e2e",
-						"object": "chat.completion.chunk",
-						"choices": [{
-							"index": 0,
-							"delta": {},
-							"finish_reason": "tool_calls"
-						}]
-					})
-					.to_string(),
-				);
-			} else {
-				let text = chunk(json!({ "content": "hello world" }), None);
-				sse(
-					&mut stream,
-					&[text],
-					&json!({
-						"id": "chatcmpl-e2e",
-						"object": "chat.completion.chunk",
-						"choices": [{
-							"index": 0,
-							"delta": {},
-							"finish_reason": "stop"
-						}]
-					})
-					.to_string(),
-				);
-			}
+		});
+		Self { port, requests, stop, worker: Some(worker) }
+	}
+
+	fn url(&self) -> String {
+		format!("http://127.0.0.1:{}/v1", self.port)
+	}
+}
+
+impl Drop for MockModel {
+	fn drop(&mut self) {
+		self.stop.store(true, Ordering::SeqCst);
+		// Wake a nonblocking accept loop's sleep quickly.
+		let _ = TcpStream::connect(("127.0.0.1", self.port));
+		if let Some(worker) = self.worker.take() {
+			let _ = worker.join();
 		}
-	});
-	(port, requests)
+	}
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -197,12 +224,12 @@ fn temp_dir(tag: &str) -> PathBuf {
 	dir
 }
 
-fn config(dir: &Path, port: u16, model: &str) -> String {
+fn config(dir: &Path, model_url: &str, model: &str) -> String {
 	json!({
 		"workspaceDir": dir.join("workspace"),
 		"configDir": dir.join("config"),
 		"sessionsDir": dir.join("sessions"),
-		"routerBaseUrl": format!("http://127.0.0.1:{port}/v1"),
+		"routerBaseUrl": model_url,
 		"apiKey": "sk-e2e-loopback-key",
 		"model": model,
 		"approvalMode": "always-ask",
@@ -231,15 +258,27 @@ fn session_files(dir: &Path) -> Vec<PathBuf> {
 	files
 }
 
+fn answer_confirmation(bridge: &Bridge, sink: &Collector, title: &str) -> String {
+	let request = sink.wait_for(Duration::from_secs(30), |frame| {
+		frame["method"] == "confirm" && frame["title"] == title
+	});
+	let id = request["id"].as_str().expect("dialog id").to_string();
+	let ack = envelope(&bridge.send_command(
+		&json!({ "type": "extension_ui_response", "id": id, "confirmed": true }).to_string(),
+	));
+	assert_eq!(ack["ok"], true, "{ack}");
+	id
+}
+
 #[test]
 fn bridge_runs_read_tool_end_to_end_and_persists_messages() {
 	let dir = temp_dir("read");
 	std::fs::write(dir.join("workspace/hello.txt"), "hello world").expect("write fixture");
-	let (port, requests) = spawn_mock_model();
+	let mock = MockModel::start(Some(("read", r#"{"path":"hello.txt"}"#)), "hello world");
 	let sink = Arc::new(Collector::default());
 	let bridge = Bridge::new();
 
-	let started = envelope(&bridge.init_runtime(&config(&dir, port, "mock-model"), sink.clone()));
+	let started = envelope(&bridge.init_runtime(&config(&dir, &mock.url(), "mock-model"), sink.clone()));
 	assert_eq!(started["ok"], true, "{started}");
 	sink.wait_for(Duration::from_secs(10), |frame| frame["type"] == "ready");
 
@@ -259,8 +298,7 @@ fn bridge_runs_read_tool_end_to_end_and_persists_messages() {
 		frame["type"] == "tool_execution_end" && frame["toolName"] == "read"
 	});
 	assert!(
-		tool_end["result"].to_string().contains("hello world")
-			|| tool_end.to_string().contains("hello world"),
+		tool_end.to_string().contains("hello world"),
 		"tool result carries the file body: {tool_end}"
 	);
 	assert!(
@@ -274,7 +312,8 @@ fn bridge_runs_read_tool_end_to_end_and_persists_messages() {
 		"streaming message_update emitted"
 	);
 	let end = sink.wait_for(Duration::from_secs(30), |frame| frame["type"] == "agent_end");
-	assert!(end["messages"].is_array() || end.get("messages").is_some() || end.is_object());
+	let end_messages = end["messages"].as_array().expect("agent_end.messages array");
+	assert!(!end_messages.is_empty(), "agent_end carried the conversation");
 
 	// Persisted session is readable through the rebind snapshots.
 	let messages = envelope(&bridge.get_messages());
@@ -293,13 +332,52 @@ fn bridge_runs_read_tool_end_to_end_and_persists_messages() {
 	);
 
 	// Two provider requests: the tool call and the answer that used the result.
-	let requests = requests.lock().expect("requests");
+	let requests = mock.requests.lock().expect("requests");
 	assert_eq!(requests.len(), 2);
 	assert!(
 		requests[1].to_string().contains("hello world"),
 		"second turn includes the tool result: {}",
 		requests[1]
 	);
+	let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bridge_runs_write_tool_after_approval_round_trip() {
+	let dir = temp_dir("write");
+	let mock = MockModel::start(
+		Some((
+			"write",
+			r#"{"path":"created.txt","content":"written by e2e"}"#,
+		)),
+		"done",
+	);
+	let sink = Arc::new(Collector::default());
+	let bridge = Bridge::new();
+
+	let started = envelope(&bridge.init_runtime(&config(&dir, &mock.url(), "mock-model"), sink.clone()));
+	assert_eq!(started["ok"], true, "{started}");
+	let prompt = envelope(&bridge.send_command(
+		&json!({ "type": "prompt", "id": "w1", "message": "write created.txt" }).to_string(),
+	));
+	assert_eq!(prompt["ok"], true, "{prompt}");
+
+	// AlwaysAsk: the write blocks on a dialog that Kotlin answers through the
+	// frozen sendCommand JNI method.
+	let dialog = answer_confirmation(&bridge, &sink, "Approve tool execution");
+	assert!(dialog.starts_with("ui-"), "dialog id: {dialog}");
+
+	sink.wait_for(Duration::from_secs(30), |frame| frame["type"] == "agent_end");
+	assert_eq!(
+		std::fs::read_to_string(dir.join("workspace/created.txt")).expect("written file"),
+		"written by e2e"
+	);
+	let messages = envelope(&bridge.get_messages()).to_string();
+	assert!(messages.contains("written by e2e"), "write persisted: {messages}");
+
+	bridge.shutdown_runtime();
+	let requests = mock.requests.lock().expect("requests");
+	assert_eq!(requests.len(), 2);
 	let _ = std::fs::remove_dir_all(&dir);
 }
 

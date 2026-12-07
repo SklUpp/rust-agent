@@ -899,17 +899,6 @@ impl RpcHost {
 		}
 	}
 
-	/// Detach the controlling client; a different id cannot release it.
-	pub fn release_client(&self, client_id: &str) -> bool {
-		let mut claim = self.client.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-		if claim.owner.as_deref() == Some(client_id) {
-			claim.owner = None;
-			true
-		} else {
-			false
-		}
-	}
-
 	/// The attached controlling client, if any.
 	#[must_use]
 	pub fn controlling_client(&self) -> Option<String> {
@@ -967,7 +956,9 @@ impl RpcHost {
 		self.require_client(client_id)?;
 		let session = self.lock_session();
 		let system_prompt = session.prompts.system.clone().map(|prompt| vec![prompt]);
-		Ok(serde_json::to_value(session.state(system_prompt)).unwrap_or(Value::Null))
+		serde_json::to_value(session.state(system_prompt)).map_err(|error| {
+			Prerequisite::new("internal", format!("cannot serialize session state: {error}"))
+		})
 	}
 
 	/// `get_messages` payload for a rebind.
@@ -1063,6 +1054,9 @@ impl RpcHost {
 		// left with a fired token, never with a pending write.
 		self.auth.cancel_login();
 		let _ = self.auth.shutdown(Duration::from_secs(5));
+		// Background first: pending dialogs fail with `DeniedUnattended` and the
+		// host is told why, then `cancel_all` is a no-op safety net.
+		self.ui.set_foreground_active(false);
 		self.ui.cancel_all();
 		self.active.abort_bash();
 		// Closed: stop forwarding subagent events and drop live snapshots.
