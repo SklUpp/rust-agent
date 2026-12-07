@@ -103,7 +103,7 @@ pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_initRuntime
 		if sink.is_null() {
 			return bridge::error_json("FrameSink must not be null");
 		}
-		let (global, vm) = match (env.new_global_ref(sink), env.get_java_vm()) {
+		let (global, vm) = match (env.new_global_ref(&sink), env.get_java_vm()) {
 			(Ok(global), Ok(vm)) => (global, vm),
 			(Err(error), _) | (_, Err(error)) => return bridge::error_json(error),
 		};
