@@ -10,6 +10,8 @@
 
 ## Актуальный план
 
+> **Временный сдвиг фокуса 2026-12-08 (на ревью):** подготовлена спецификация [Android APK-агента](superpowers/specs/2026-12-08-android-apk-agent-design.md). Закрытые срезы `R0–R8`, `R11` (`SessionStore` v7, `RpcMode`/`RpcSession`, `known_secrets`, `pi-vcs`/`pi-iso`/`pi-shell`) переиспользуются как база; рефакторинг на одну SQLite-БД на сессию, `fastproot`/LKL, R3 kernel sandbox и закрытие `R12` (`v0.2.0`) откладываются до завершения APK-этапа (после утверждения спеки).
+
 Первый сквозной путь закрыт: **9Router → агент → инструмент → SQLite → CLI**. Проверено в CI (`44388709069`, затем `e272f2c`: полный host-набор тестов, persistent shell, CLI против локального OpenAI-compatible фикстура, сборка `aarch64-linux-android`) и вживую на Termux бинарником из CI при живом 9Router: `read` вернул точное содержимое, сессия сохранена (`sessions`/`branches`/`messages`/`executions`), `--resume` без повторного инструмента, SIGINT оставил черновик 2628 символов, следующий ход показал баннер и очистил черновик.
 
 Закрыто в линии `0.1.x`: rmcp stdio+HTTP, единый teardown и epoch-протокол, точный redaction известных секретов, единое окно доставки черновика, версия `0.1.0` со схемой в `README.md`, дефолты `model.requestTimeout`.

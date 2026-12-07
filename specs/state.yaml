@@ -10,6 +10,7 @@ handoff:
     - "R0.4: live Termux filesystem MCP smoke written (cf1e673) behind ARAGENT_LIVE_FILESYSTEM_SMOKE; skipped in CI."
     - "Live device proof of arag artifact on Termux/Android arm64 pending before final 0.2.0 tag (e10/e11 gate)."
     - "fastproot/Linux env, deferred R3 kernel sandbox, macOS/Windows CI matrix, and 9Router supervisor integration excluded/deferred."
+    - "2026-12-08: Pending user review of docs/superpowers/specs/2026-12-08-android-apk-agent-design.md (temporary pivot to Android APK agent; defers per-session SQLite DB refactor until post-APK)."
 next_skill: execute-plan
 next_work:
   - "Push reconciled docs if desired, optional smoke of 46190738377 Android artifact / R0.4 kill -9 reconnect, then tag v0.2.0 release."

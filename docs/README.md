@@ -35,6 +35,7 @@
 | `modular-reuse-blueprint.md` | согласованная матрица модульного переиспользования, Cargo features и лицензий (2026-11-20) |
 | `agent-reuse-and-templates-plan.md` | план унификации обвязки, шаблоны вариаций модулей и дорожная карта волн W1–W3 (2026-11-27) |
 | `agent-cross-os-exec-pipeline.md` | кросс-платформенный пайплайн изоляции/запуска команд (`pi-sys::exec`, Linux/Android/macOS/Windows) (2026-11-27) |
+| `superpowers/specs/2026-12-08-android-apk-agent-design.md` | проект временного разворота на standalone Android APK-агент (Compose + `aragent-jni` + `:router` `CLIProxyAPI`, на ревью 2026-12-08) |
 
 ## Архив исследований
 

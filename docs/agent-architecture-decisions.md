@@ -547,6 +547,16 @@ Headless по умолчанию автоматически возобновля
 - **Pure-Rust `read`/`inspect_image`/`tui` (3.4):** `inspect_image.rs` (`87f1034`) переведён на `image::ImageReader` (`Limits`, `Triangle` downscale, `BMP`/`ICO` → `PNG`), `tui.rs` (`87f1034`) — на подсветку fenced-блоков через `syntect`, `read_doc.rs` + `read.rs` + `eval/output.rs` (`736ecdb`) — на `pdf-inspector`/`roxmltree`/`html-to-markdown-rs` со стримингом и `meta.source = path`, `read_archive.rs` (`0e14764`, `fc07dac`) — на pure-Rust бэкенды (`zip`, `tar`, `flate2`, `bzip2-rs`, `ruzstd`, `lzma-rs`, `sevenz-rust2`) с удалением `read_archive_helper.py` и `python3`.
 - **`crates/aragent/src/security/remediation.rs`:** сохранён как готовый библиотечный API (`pub mod remediation`, `prepare_security_remediation_workspace` поверх `task_isolation` с 5 unit-тестами); намеренно не выведен в `arag security` (`security_cmd.rs`) до отдельного запроса на CLI/coordinator remediation.
 
+### Уточнения 2026-12-08: проект временного разворота на Android APK-агент (предложено на ревью)
+
+Подготовлен проект [спецификации Android APK-агента](superpowers/specs/2026-12-08-android-apk-agent-design.md) — **не утверждён до ревью пользователя**; ниже зафиксирована его стыковка с действующими решениями без переписывания исторических пунктов:
+
+- **Временный сдвиг приоритета (`D02`, `SCOPE_LATEST.yaml`):** Android GUI/APK выносится в ближайший фокус перед доводкой универсального CLI `0.2.0` (`R12`), при сохранении разделения границ: крейты `crates/pi-agent` и `crates/aragent` не получают Android/JNI-зависимостей, а `crates/aragent-jni` является тонким адаптером поверх `RpcMode`/`RpcSession`/`ExtensionUiBridge`.
+- **Встраиваемый router на Android (`D05`, `D30`):** ядро `arag` по-прежнему говорит только по OpenAI-compatible HTTP и само не запускает gateway; запуск `:router` (`CLIProxyAPI` v8 `sdk/cliproxy` через `router-android/` C-ABI) принадлежит Android host-приложению (`RouterService`). Один владелец OAuth-refresh (`:router`, без дублирующих upstream OAuth-грантов в `agent.db`), без автоповторов endpoint (`request-retry: 0`, согласовано с журналом `:77`), с fallback на `SearxngConfig`/`duckduckgo_free` для `web_search`.
+- **Контракт UI и approvals (`D03`, `D37`, `D56`, `D62`, `D04`, `D50`):** Jetpack Compose выступает единственным активным управляющим клиентом через JSON-фреймы `RpcMode`; дефолтный `ApprovalMode` для Android — не `Yolo`, при уходе в фон — уведомление с действиями Approve/Deny и fail-closed `DeniedUnattended` без таймера автоподтверждения.
+- **Границы процесса и секретов (`D20`, `D27`, `D69`, `D83`):** процесс `:router` (`android:process=":router"`) делит UID с `app` и даёт только изоляцию сбоев, а не песочницу D27 (`<filesDir>/router/` отдельно от `agent.db`/`ssh/`, SAF-импорт стартует untrusted, секрет management не светится в DOM/логах WebView). CI `license-notices` расширяется на Go-модули и `management.html`.
+- **Отложено по-прежнему (`D32`, `D97`):** рефакторинг `SessionStore` v7 на одну SQLite-БД на сессию переносится на этап после готовности APK-агента.
+
 ## Отложено
 
 - Детальный VFS API, URI namespaces и организация ресурсов; пользовательское направление общего каталога с проектами принято в D21, предложенный ранее гибрид сервисов ещё не утверждён.
