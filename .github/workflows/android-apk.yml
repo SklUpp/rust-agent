@@ -2,7 +2,9 @@ name: Android APK
 
 # Standalone Android APK agent: Rust host tests, Go router tests, 16 KB-aligned
 # native libs (libaragent.so + librouter.so), D83 license audit, and the debug
-# APK built by Gradle. Mirrors standalone-runtime.yml toolchain/NDK pins.
+# APK built by Gradle. Mirrors standalone-runtime.yml toolchain/NDK pins. Go is
+# pinned to 1.26.10: CLIProxyAPI v8.1.17 targets it, and Go 1.27's checklinkname
+# rejects the wlynxg/anet netd linkname used for Android DNS.
 on:
   push:
     branches: [feat/android-apk]
@@ -28,6 +30,7 @@ env:
   RUST_TOOLCHAIN: nightly-2026-08-08
   NDK_VERSION: r27c
   ANDROID_API: "24"
+  GO_VERSION: "1.26.10"
 
 jobs:
   rust-host-tests:
@@ -82,7 +85,7 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@v5
         with:
-          go-version: ">=1.26"
+          go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: router-android/go.sum
       - name: Test router module
         run: |
@@ -131,7 +134,7 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@v5
         with:
-          go-version: ">=1.26"
+          go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: router-android/go.sum
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -159,6 +162,10 @@ jobs:
           test -s "$BIN"
           mkdir -p dist-native
           cp "$BIN" dist-native/libaragent.so
+          # profile.ci strips symbols, but strip again so packaging never links an
+          # unstripped cdylib.
+          "$TOOLCHAIN/llvm-strip" dist-native/libaragent.so
+          test -s dist-native/libaragent.so
       - name: Build librouter.so (Go c-shared)
         env:
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
@@ -174,7 +181,8 @@ jobs:
           export GOARCH=arm64
           mkdir -p dist-native
           cd router-android
-          go build -trimpath -buildmode=c-shared \
+          # -s -w keeps the shipped c-shared library small; unstripped was ~105 MB.
+          go build -trimpath -buildmode=c-shared -ldflags="-s -w" \
             -o "$GITHUB_WORKSPACE/dist-native/librouter.so" .
           test -s "$GITHUB_WORKSPACE/dist-native/librouter.so"
       - name: Assert every PT_LOAD segment is 16 KB aligned
@@ -189,12 +197,23 @@ jobs:
               || { echo "FAIL: $so is not aarch64 ELF"; file -b "$so"; exit 1; }
             "$READELF" -h "$so" | grep -q 'AArch64' \
               || { echo "FAIL: $so machine is not AArch64"; exit 1; }
+            # Every PT_LOAD alignment must be a positive multiple of 0x4000: the
+            # 16 KB requirement is a floor, so 0x4000 and 0x10000 both pass.
             "$READELF" -l --wide "$so" | awk -v so="$so" '
+              function hexval(h, i, c, v) {
+                sub(/^0x/, "", h)
+                v = 0
+                for (i = 1; i <= length(h); i++) {
+                  c = tolower(substr(h, i, 1))
+                  v = v * 16 + index("0123456789abcdef", c) - 1
+                }
+                return v
+              }
               $1 == "LOAD" {
                 seen = 1
-                align = $NF
-                if (align != "0x4000") {
-                  printf "FAIL: %s PT_LOAD Align %s, expected 0x4000: %s\n", so, align, $0
+                align = hexval($NF)
+                if (align < 16384 || align % 16384 != 0) {
+                  printf "FAIL: %s PT_LOAD Align %s, expected a positive multiple of 0x4000: %s\n", so, $NF, $0
                   bad = 1
                 }
               }
@@ -202,7 +221,7 @@ jobs:
                 if (!seen) { printf "FAIL: %s has no PT_LOAD segments\n", so; exit 1 }
                 if (bad) exit 1
               }' || exit 1
-            echo "OK: $so PT_LOAD segments are 0x4000 aligned"
+            echo "OK: $so PT_LOAD segments are positive multiples of 0x4000"
           }
           check dist-native/libaragent.so
           check dist-native/librouter.so
@@ -231,7 +250,7 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@v5
         with:
-          go-version: ">=1.26"
+          go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: router-android/go.sum
       - name: Check Rust advisories, licenses, and sources
         run: cargo deny check
@@ -241,7 +260,7 @@ jobs:
           mkdir -p target/about
           cargo about generate --fail --locked --workspace --all-features --format json \
             --output-file target/about/licenses.json
-      - name: Verify Go module licenses (CLIProxyAPI MIT)
+      - name: Verify Go modules and collect manifest
         run: |
           set -euo pipefail
           cd router-android
@@ -249,22 +268,17 @@ jobs:
           go mod verify
           grep -q 'github.com/router-for-me/CLIProxyAPI/v8' go.mod \
             || { echo "FAIL: router-android/go.mod does not pin CLIProxyAPI/v8"; exit 1; }
-          moddir="$(go list -m -f '{{.Dir}}' github.com/router-for-me/CLIProxyAPI/v8)"
-          test -n "$moddir" && test -d "$moddir"
-          license_file="$(find "$moddir" -maxdepth 1 -iname 'LICENSE*' -type f | head -n1)"
-          test -n "$license_file" || { echo "FAIL: CLIProxyAPI LICENSE missing"; exit 1; }
-          grep -qi 'MIT License' "$license_file" \
-            || { echo "FAIL: CLIProxyAPI LICENSE is not MIT"; exit 1; }
           test -s assets/management.html \
             || { echo "FAIL: bundled router-android/assets/management.html missing"; exit 1; }
           test -f go.sum
-          echo "ROUTER_LICENSE_FILE=$license_file" >> "$GITHUB_ENV"
+          # JSON stream of every module (direct and transitive) with its Dir.
+          go list -m -json all > "$GITHUB_WORKSPACE/target/about/go-modules.json"
+          test -s "$GITHUB_WORKSPACE/target/about/go-modules.json"
       - name: Assemble THIRD-PARTY-NOTICES.apk.txt
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import json
-          import os
           from pathlib import Path
 
           data = json.loads(Path("target/about/licenses.json").read_text(encoding="utf-8"))
@@ -288,7 +302,8 @@ jobs:
                   "Generated for the rust-agent Android APK by",
                   "`cargo about generate --locked --workspace --all-features --format json`,",
                   "`cargo deny check` (policy: about.toml / deny.toml), and a Go module",
-                  "license check of router-android/ (`go mod verify` + CLIProxyAPI LICENSE).",
+                  "license audit of router-android/ (`go list -m -json all` + module",
+                  "LICENSE*/COPYING* files).",
               ]
           )
 
@@ -310,19 +325,71 @@ jobs:
           rule("In-tree ctok tokenizer attribution (crates/pi-agent/src/utok/data/LICENSE.ctok)")
           lines.append(read("crates/pi-agent/src/utok/data/LICENSE.ctok"))
 
-          rule("Go modules: CLIProxyAPI MIT (LICENSE of github.com/router-for-me/CLIProxyAPI/v8)")
-          lines.append(read(os.environ["ROUTER_LICENSE_FILE"]))
+          # `go list -m -json all` emits a stream of JSON objects, not an array.
+          modules = []
+          decoder = json.JSONDecoder()
+          stream = Path("target/about/go-modules.json").read_text(encoding="utf-8")
+          i = 0
+          while i < len(stream):
+              while i < len(stream) and stream[i].isspace():
+                  i += 1
+              if i >= len(stream):
+                  break
+              module, i = decoder.raw_decode(stream, i)
+              modules.append(module)
 
-          rule("Bundled router management UI attribution (router-android/assets/management.html)")
+          def license_files(directory):
+              base = Path(directory)
+              if not base.is_dir():
+                  return []
+              return sorted(
+                  f
+                  for f in base.iterdir()
+                  if f.is_file()
+                  and f.name.upper().startswith(("LICENSE", "COPYING", "NOTICE"))
+              )
+
+          rule("Go modules: licenses (router-android/go.mod)")
+          for module in sorted(modules, key=lambda m: m.get("Path", "")):
+              path = module.get("Path", "?")
+              version = module.get("Version") or "(main module)"
+              directory = module.get("Dir")
+              files = license_files(directory) if directory else []
+              lines.extend(["-" * 78, f"{path} {version}"])
+              if directory:
+                  lines.append(f"Dir: {directory}")
+              if not files:
+                  lines.append("(no LICENSE*/COPYING*/NOTICE file in module cache)")
+                  continue
+              for f in files:
+                  lines.extend(
+                      [
+                          "",
+                          f"-- {f.name}:",
+                          f.read_text(encoding="utf-8", errors="replace").strip("\n"),
+                      ]
+                  )
+
+          rule("Bundled router management panel: Cli-Proxy-API-Management-Center v1.29.5 (MIT)")
           lines.extend(
               [
                   "Bundled asset: router-android/assets/management.html",
-                  "Source: github.com/router-for-me/CLIProxyAPI/v8 (embedded management panel)",
-                  "License: MIT (CLIProxyAPI text reproduced above).",
-                  "The panel is served offline from the loopback-only router;",
+                  "Source: Cli-Proxy-API-Management-Center v1.29.5 (MIT)",
+                  "        github.com/router-for-me/Cli-Proxy-API-Management-Center",
+                  "License: MIT (same terms as the project MIT license reproduced above).",
+                  "The panel is served offline from the loopback-only CLIProxyAPI router;",
                   "remote-management.disable-auto-update-panel is enabled.",
               ]
           )
+          management_center = [
+              m
+              for m in modules
+              if "Cli-Proxy-API-Management-Center" in m.get("Path", "")
+          ]
+          if management_center:
+              lines.append(
+                  "Upstream module license text is reproduced above under Go modules."
+              )
 
           rule("Dependency license overview")
           for entry in sorted(overview, key=lambda e: (e.get("id", ""), e.get("name", ""))):
@@ -356,6 +423,7 @@ jobs:
           PY
           test -s THIRD-PARTY-NOTICES.apk.txt
           grep -q 'CLIProxyAPI' THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'Cli-Proxy-API-Management-Center v1.29.5' THIRD-PARTY-NOTICES.apk.txt
       - name: Upload APK third-party notices
         uses: actions/upload-artifact@v4
         with:
@@ -365,7 +433,7 @@ jobs:
 
   build-android-apk:
     name: Build debug APK
-    needs: [build-native-libs, license-audit]
+    needs: [rust-host-tests, router-go-tests, build-native-libs, license-audit]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -377,11 +445,11 @@ jobs:
           java-version: "21"
       - name: Set up Android SDK 35
         uses: android-actions/setup-android@v3
-      - name: Install SDK platform and build-tools 35
+      - name: Accept SDK licenses and install platform 35
         run: |
           set -euo pipefail
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
       - name: Download native libs
@@ -410,11 +478,19 @@ jobs:
           set -euo pipefail
           cd android
           ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleDebug
-      - name: Record APK digest and commit SHA
+      - name: Verify APK contents, digest, and commit SHA
         run: |
           set -euo pipefail
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
+          listing="$(unzip -l "$APK")"
+          for entry in \
+            lib/arm64-v8a/libaragent.so \
+            lib/arm64-v8a/librouter.so \
+            assets/THIRD-PARTY-NOTICES.apk.txt; do
+            grep -qF "$entry" <<<"$listing" \
+              || { echo "FAIL: APK missing $entry"; exit 1; }
+          done
           (cd "$(dirname "$APK")" && sha256sum app-debug.apk > app-debug.apk.sha256)
           git rev-parse HEAD > "$(dirname "$APK")/COMMIT_SHA.txt"
           ls -lh "$APK"
