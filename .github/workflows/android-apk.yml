@@ -1,0 +1,429 @@
+name: Android APK
+
+# Standalone Android APK agent: Rust host tests, Go router tests, 16 KB-aligned
+# native libs (libaragent.so + librouter.so), D83 license audit, and the debug
+# APK built by Gradle. Mirrors standalone-runtime.yml toolchain/NDK pins.
+on:
+  push:
+    branches: [feat/android-apk]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+  pull_request:
+    branches: [feat/android-apk]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+  workflow_dispatch:
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: nightly-2026-08-08
+  NDK_VERSION: r27c
+  ANDROID_API: "24"
+
+jobs:
+  rust-host-tests:
+    name: Rust host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-x86_64-v1
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
+            . "$HOME/.cargo/env"
+          fi
+          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          fi
+          rustup default "$RUST_TOOLCHAIN"
+          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
+          echo "$toolchain_bin" >> "$GITHUB_PATH"
+          echo "Using Rust toolchain: $(rustc +"$RUST_TOOLCHAIN" --version)"
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-apk-host
+          cache-on-failure: true
+      - name: Test workspace crates
+        run: |
+          cargo nextest run --no-fail-fast --locked \
+            -p pi-builtins -p pi-agent -p aragent -p aragent-jni -p pi-vcs -p pi-iso
+
+  router-go-tests:
+    name: Go router tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ">=1.26"
+          cache-dependency-path: router-android/go.sum
+      - name: Test router module
+        run: |
+          set -euo pipefail
+          cd router-android
+          go test ./...
+
+  build-native-libs:
+    name: Build 16 KB-aligned native libs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust toolchain with Android target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-android-v1
+      - name: Install pinned Rust toolchain with Android target
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
+            . "$HOME/.cargo/env"
+          fi
+          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          fi
+          rustup default "$RUST_TOOLCHAIN"
+          if ! rustup target list --toolchain "$RUST_TOOLCHAIN" --installed \
+            | grep -qx aarch64-linux-android; then
+            rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
+          fi
+          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
+          echo "$toolchain_bin" >> "$GITHUB_PATH"
+          echo "Using Rust toolchain: $(rustc +"$RUST_TOOLCHAIN" --version)"
+      - name: Install NDK ${{ env.NDK_VERSION }}
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ">=1.26"
+          cache-dependency-path: router-android/go.sum
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-apk-native
+          cache-on-failure: true
+      - name: Build libaragent.so for aarch64-linux-android
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          # 16 KB page size is mandatory for Android 15+ devices (D71/D83).
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+        run: |
+          set -euo pipefail
+          API="$ANDROID_API"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
+          # ring and other cc-rs consumers read the unprefixed target vars.
+          export TARGET_CC="$CC_aarch64_linux_android"
+          export TARGET_AR="$AR_aarch64_linux_android"
+          cargo build --profile ci --locked -p aragent-jni --target aarch64-linux-android
+          BIN="target/aarch64-linux-android/ci/libaragent.so"
+          test -s "$BIN"
+          mkdir -p dist-native
+          cp "$BIN" dist-native/libaragent.so
+      - name: Build librouter.so (Go c-shared)
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          CGO_LDFLAGS: "-Wl,-z,max-page-size=16384"
+        run: |
+          set -euo pipefail
+          API="$ANDROID_API"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC="$TOOLCHAIN/aarch64-linux-android${API}-clang"
+          export CXX="$TOOLCHAIN/aarch64-linux-android${API}-clang++"
+          export CGO_ENABLED=1
+          export GOOS=android
+          export GOARCH=arm64
+          mkdir -p dist-native
+          cd router-android
+          go build -trimpath -buildmode=c-shared \
+            -o "$GITHUB_WORKSPACE/dist-native/librouter.so" .
+          test -s "$GITHUB_WORKSPACE/dist-native/librouter.so"
+      - name: Assert every PT_LOAD segment is 16 KB aligned
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          READELF="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          check() {
+            local so="$1"
+            file -b "$so" | grep -q 'ELF 64-bit.*aarch64' \
+              || { echo "FAIL: $so is not aarch64 ELF"; file -b "$so"; exit 1; }
+            "$READELF" -h "$so" | grep -q 'AArch64' \
+              || { echo "FAIL: $so machine is not AArch64"; exit 1; }
+            "$READELF" -l --wide "$so" | awk -v so="$so" '
+              $1 == "LOAD" {
+                seen = 1
+                align = $NF
+                if (align != "0x4000") {
+                  printf "FAIL: %s PT_LOAD Align %s, expected 0x4000: %s\n", so, align, $0
+                  bad = 1
+                }
+              }
+              END {
+                if (!seen) { printf "FAIL: %s has no PT_LOAD segments\n", so; exit 1 }
+                if (bad) exit 1
+              }' || exit 1
+            echo "OK: $so PT_LOAD segments are 0x4000 aligned"
+          }
+          check dist-native/libaragent.so
+          check dist-native/librouter.so
+          "$READELF" -l --wide dist-native/libaragent.so | grep 'LOAD' >&2
+          "$READELF" -l --wide dist-native/librouter.so | grep 'LOAD' >&2
+      - name: Upload native libs
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-native-libs
+          path: dist-native/*.so
+          if-no-files-found: error
+
+  license-audit:
+    name: License policy and APK notices (D83)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Metadata-only cargo run: keep rustup from installing the pinned nightly.
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cargo-deny and cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2,cargo-about@0.8.2
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ">=1.26"
+          cache-dependency-path: router-android/go.sum
+      - name: Check Rust advisories, licenses, and sources
+        run: cargo deny check
+      - name: Generate Rust dependency license data
+        run: |
+          set -euo pipefail
+          mkdir -p target/about
+          cargo about generate --fail --locked --workspace --all-features --format json \
+            --output-file target/about/licenses.json
+      - name: Verify Go module licenses (CLIProxyAPI MIT)
+        run: |
+          set -euo pipefail
+          cd router-android
+          go mod download
+          go mod verify
+          grep -q 'github.com/router-for-me/CLIProxyAPI/v8' go.mod \
+            || { echo "FAIL: router-android/go.mod does not pin CLIProxyAPI/v8"; exit 1; }
+          moddir="$(go list -m -f '{{.Dir}}' github.com/router-for-me/CLIProxyAPI/v8)"
+          test -n "$moddir" && test -d "$moddir"
+          license_file="$(find "$moddir" -maxdepth 1 -iname 'LICENSE*' -type f | head -n1)"
+          test -n "$license_file" || { echo "FAIL: CLIProxyAPI LICENSE missing"; exit 1; }
+          grep -qi 'MIT License' "$license_file" \
+            || { echo "FAIL: CLIProxyAPI LICENSE is not MIT"; exit 1; }
+          test -s assets/management.html \
+            || { echo "FAIL: bundled router-android/assets/management.html missing"; exit 1; }
+          test -f go.sum
+          echo "ROUTER_LICENSE_FILE=$license_file" >> "$GITHUB_ENV"
+      - name: Assemble THIRD-PARTY-NOTICES.apk.txt
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          data = json.loads(Path("target/about/licenses.json").read_text(encoding="utf-8"))
+          out = Path("THIRD-PARTY-NOTICES.apk.txt")
+          overview = data.get("overview", [])
+          licenses = data.get("licenses", [])
+
+          lines = []
+
+          def rule(title):
+              lines.extend(["", "=" * 78, title, "=" * 78, ""])
+
+          def read(path):
+              return Path(path).read_text(encoding="utf-8").strip("\n")
+
+          lines.extend(
+              [
+                  "THIRD-PARTY NOTICES (Android APK)",
+                  "=================================",
+                  "",
+                  "Generated for the rust-agent Android APK by",
+                  "`cargo about generate --locked --workspace --all-features --format json`,",
+                  "`cargo deny check` (policy: about.toml / deny.toml), and a Go module",
+                  "license check of router-android/ (`go mod verify` + CLIProxyAPI LICENSE).",
+              ]
+          )
+
+          rule("Project license: MIT (LICENSE)")
+          lines.append(read("LICENSE"))
+
+          rule("Vendored rmcp 3.9.0: Apache-2.0 (crates/vendor/rmcp/LICENSE)")
+          lines.append(read("crates/vendor/rmcp/LICENSE"))
+
+          rule("Vendored brush-core 0.5.0: MIT (crates/vendor/brush-core/LICENSE)")
+          lines.append(read("crates/vendor/brush-core/LICENSE"))
+
+          rule("In-tree third-party builtins attribution (crates/pi-builtins/LICENSE)")
+          lines.append(read("crates/pi-builtins/LICENSE"))
+
+          rule("In-tree shell minimizer attribution (crates/pi-shell/NOTICE)")
+          lines.append(read("crates/pi-shell/NOTICE"))
+
+          rule("In-tree ctok tokenizer attribution (crates/pi-agent/src/utok/data/LICENSE.ctok)")
+          lines.append(read("crates/pi-agent/src/utok/data/LICENSE.ctok"))
+
+          rule("Go modules: CLIProxyAPI MIT (LICENSE of github.com/router-for-me/CLIProxyAPI/v8)")
+          lines.append(read(os.environ["ROUTER_LICENSE_FILE"]))
+
+          rule("Bundled router management UI attribution (router-android/assets/management.html)")
+          lines.extend(
+              [
+                  "Bundled asset: router-android/assets/management.html",
+                  "Source: github.com/router-for-me/CLIProxyAPI/v8 (embedded management panel)",
+                  "License: MIT (CLIProxyAPI text reproduced above).",
+                  "The panel is served offline from the loopback-only router;",
+                  "remote-management.disable-auto-update-panel is enabled.",
+              ]
+          )
+
+          rule("Dependency license overview")
+          for entry in sorted(overview, key=lambda e: (e.get("id", ""), e.get("name", ""))):
+              lines.append(
+                  f"  {entry.get('id', '?')} ({entry.get('name', '?')}): "
+                  f"{entry.get('count', 0)} crate(s)"
+              )
+
+          rule("License texts and attribution")
+          for item in licenses:
+              used_by = sorted(
+                  {
+                      f"{(u.get('crate') or {}).get('name', '?')} "
+                      f"{(u.get('crate') or {}).get('version', '?')}"
+                      for u in item.get("used_by", [])
+                      if u.get("crate")
+                  }
+              )
+              lines.extend(
+                  [
+                      "-" * 78,
+                      f"{item.get('id', '?')}: {item.get('name', '?')}",
+                  ]
+              )
+              if item.get("source_path"):
+                  lines.append(f"Source: {item['source_path']}")
+              lines.append(f"Used by ({len(used_by)}): {', '.join(used_by)}")
+              lines.extend(["", (item.get("text") or "").strip("\n"), ""])
+
+          out.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+          PY
+          test -s THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'CLIProxyAPI' THIRD-PARTY-NOTICES.apk.txt
+      - name: Upload APK third-party notices
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk-notices
+          path: THIRD-PARTY-NOTICES.apk.txt
+          if-no-files-found: error
+
+  build-android-apk:
+    name: Build debug APK
+    needs: [build-native-libs, license-audit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Set up Android SDK 35
+        uses: android-actions/setup-android@v3
+      - name: Install SDK platform and build-tools 35
+        run: |
+          set -euo pipefail
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Download native libs
+        uses: actions/download-artifact@v4
+        with:
+          name: android-native-libs
+          path: native-libs
+      - name: Download APK third-party notices
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk-notices
+          path: apk-notices
+      - name: Stage JNI libs and notices
+        run: |
+          set -euo pipefail
+          jnilibs="android/core/native/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$jnilibs" android/app/src/main/assets
+          cp native-libs/libaragent.so "$jnilibs/libaragent.so"
+          cp native-libs/librouter.so "$jnilibs/librouter.so"
+          cp apk-notices/THIRD-PARTY-NOTICES.apk.txt \
+            android/app/src/main/assets/THIRD-PARTY-NOTICES.apk.txt
+          chmod +x android/gradlew
+          ls -l "$jnilibs"
+      - name: Unit tests and assemble debug APK
+        run: |
+          set -euo pipefail
+          cd android
+          ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleDebug
+      - name: Record APK digest and commit SHA
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          (cd "$(dirname "$APK")" && sha256sum app-debug.apk > app-debug.apk.sha256)
+          git rev-parse HEAD > "$(dirname "$APK")/COMMIT_SHA.txt"
+          ls -lh "$APK"
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: aragent-android-debug-apk
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/app-debug.apk.sha256
+            android/app/build/outputs/apk/debug/COMMIT_SHA.txt
+          if-no-files-found: error
