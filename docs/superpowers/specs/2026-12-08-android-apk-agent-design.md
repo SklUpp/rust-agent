@@ -1,7 +1,7 @@
 # Android APK Agent Design Spec
 
 **Date:** 2026-12-08  
-**Status:** Proposed for review (non-normative proposal per [`docs/README.md`](../../README.md) until decisions are ratified in [`docs/agent-architecture-decisions.md`](../../agent-architecture-decisions.md))
+**Status:** Approved for planning (ratified in [`docs/agent-architecture-decisions.md`](../../agent-architecture-decisions.md) as temporary priority pivot; [`specs/product/SCOPE_LATEST.yaml`](../../../specs/product/SCOPE_LATEST.yaml) & [`specs/release-plan.yaml`](../../../specs/release-plan.yaml) updated)
 **Target:** Android (`arm64-v8a`, `minSdk 26`, `targetSdk 34+`), built in GitHub Actions CI  
 
 ## 0. Document Relationships & Normative Mapping
@@ -9,13 +9,13 @@
 This specification defines a **temporary product-focus pivot** onto a standalone Android APK agent while keeping the core `aragent` Rust runtime (`R0–R8`, `R11`) intact:
 
 - **Normative docs & scope alignment:**
-  - **D02 & [`specs/product/SCOPE_LATEST.yaml`](../../../specs/product/SCOPE_LATEST.yaml) (`out_of_scope: Android Native GUI Application`):** Proposes temporarily prioritizing Android GUI/APK delivery ahead of universal multi-platform polish, while keeping core crates free of Android/JNI coupling so Linux/Termux CLI/TUI/headless stay valid.
-  - **D05 & D30 (OpenAI-compatible API, external gateway):** `crates/aragent` core still speaks only OpenAI-compatible HTTP and never launches a gateway itself; the **Android host app** starts `:router` (`CLIProxyAPI` behind `router-android/` C-ABI) as a separate OS process.
+  - **D02 & [`specs/product/SCOPE_LATEST.yaml`](../../../specs/product/SCOPE_LATEST.yaml) (`ANDROID-APK` temporary priority):** Ratified temporary pivot prioritizing Android GUI/APK delivery ahead of universal multi-platform polish, while keeping core crates free of Android/JNI coupling so Linux/Termux CLI/TUI/headless stay valid.
+  - **D05 & D30 (OpenAI-compatible API, external gateway):** `crates/aragent` core still speaks only OpenAI-compatible HTTP and never launches a gateway itself; the **Android host app** starts `:router` (`CLIProxyAPI` behind `router-android/` C-ABI) as a separate OS process bound with `BIND_IMPORTANT` to `AgentForegroundService`.
   - **D03, D37, D56, D62 (Single contract & single active client):** Compose UI talks to the runtime exclusively via `RpcMode`/`RpcSession` JSON frames with one controlling client per session.
-  - **D04 & D50 (Fail-closed approvals & unattended policy):** Android must not silently inherit `ApprovalMode::Yolo`; unattended/backgrounded approval gates must fail closed (`DeniedUnattended`) without an auto-approve timer unless an explicit user response arrives via notification or UI.
+  - **D04 & D50 (Fail-closed approvals & strict background denial):** Android sets default `ApprovalMode` to `Ask` (never `Yolo`); as soon as `MainActivity` moves to the background (no active foreground UI client), approval gates immediately fail closed (`DeniedUnattended`, no notification buttons and no auto-approve timer).
   - **D20, D27, D69 (Trust, secret boundary & redaction):** SAF-imported folders start untrusted (D20); `:router` shares the app UID so process separation is fault isolation, not a D27 OS sandbox; WebView must never display or log management secrets (D69).
   - **D32 & D97 (SQLite `SessionStore` v7):** Uses existing `SessionStore` v7 (`sessions.db`) unchanged; per-session SQLite DB refactor waits until post-APK.
-  - **D71 & D83 (Packaging & licenses):** Adds `.so` + APK artifacts alongside existing Termux/Linux binaries and extends `cargo-deny`/`cargo-about` CI to audit Go modules and bundled `management.html`.
+  - **D71 & D83 (Packaging & licenses):** Adds `.so` + APK artifacts alongside existing Termux/Linux binaries and extends `cargo-deny`/`cargo-about` CI to audit MIT-licensed `CLIProxyAPI`, Go modules, and bundled `management.html`.
   - **Journal [`docs/agent-omp-discussion-2026-11-29.md`](../../agent-omp-discussion-2026-11-29.md):** Aligns with no automatic endpoint retry (`:77`, single retry only after confirmed overflow compaction), no auto-run on startup (`:101`), explicit `PI_CONFIG_DIR` (no automatic personal `~/.omp` import), and scopes `russh` v1 to read/exec with SFTP/mount as follow-up (`:136`).
 - **Plan & state links:** [`docs/agent-preliminary-implementation-plan.md`](../../agent-preliminary-implementation-plan.md), [`docs/agent-work-handoff.md`](../../agent-work-handoff.md), [`specs/release-plan.yaml`](../../../specs/release-plan.yaml), [`specs/state.yaml`](../../../specs/state.yaml).
 - **Research foundations (historical evidence, not rewritten):** [`04-android-sdk-kernel`](../../research-2026-11-27-04-android-sdk-kernel.md), [`06-9router-fork-sync`](../../research-2026-11-27-06-9router-fork-sync.md), [`9router-integration`](../../9router-integration-research-2026-11-05.md), [`13-unified-domain3-providers-sec`](../../research-2026-11-27-13-unified-domain3-providers-sec.md), [`15-unified-domain5-frontends-ops`](../../research-2026-11-27-15-unified-domain5-frontends-ops.md), [`16-unified-domain6-platform-pkg`](../../research-2026-11-27-16-unified-domain6-platform-pkg.md), [`22-multi-os-containment`](../../research-2026-11-27-22-multi-os-containment.md), [`23-agent-containment-architecture`](../../research-2026-11-27-23-agent-containment-architecture.md).
@@ -70,7 +70,7 @@ flowchart LR
 - **`libaragent.so` (`crates/aragent-jni`):** Thin `cdylib` JNI adapter over `crates/aragent/src/rpc/{mode.rs,session.rs,input.rs,frame.rs}` (`RpcMode` command dispatch extracted into a transport-neutral `RpcHost`/channel pump, `RpcSession`, `FrameSink`, `ExtensionUiBridge` in `rpc/input.rs`, and `rpc/frame.rs` chunking/size ceilings). No duplicated agent loop or command `match` table: commands enter as RPC JSON frames and events exit via a non-blocking Kotlin `FrameSink` callback. Every JNI boundary wraps calls in `std::panic::catch_unwind` and routes native errors/panics through `auth::error::redact` (D72), since `crates/aragent/src/crash_handler.rs` is disabled on Android.
 
 ### 2.2 Isolated Router Process (`:router`)
-- **`RouterService` (`android:process=":router"`, `android:exported="false"`):** Loads `librouter.so` via `System.loadLibrary("router")` without `execve` (compatible with `targetSdk 34+` W^X).
+- **`RouterService` (`android:process=":router"`, `android:exported="false"`):** Bound from `AgentForegroundService` with `BIND_IMPORTANT` (preventing Android from killing `:router` while Chrome Custom Tabs is in the foreground during OAuth), loading `librouter.so` via `System.loadLibrary("router")` without `execve` (compatible with `targetSdk 34+` W^X).
 - **`librouter.so` (Go `-buildmode=c-shared`):** Thin C-exported wrapper (`StartRouter(configJson)`, `StopRouter()`, `RouterStatus()`) embedding `CLIProxyAPI` via `github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy` (`sdk/api`) rather than `internal/`.
 - **Fault isolation (not a D27 security sandbox):** A crash or restart in `:router` does not bring down `AgentForegroundService`, active `SessionStore` writes, or UI state. Because `android:isolatedProcess` has no network or disk access, `:router` runs under the same UID; therefore `:router` stores its own state strictly in `<filesDir>/router/`, never opens `sessions.db`/`agent.db`, and must be treated as fault/crash isolation only.
 
@@ -81,7 +81,7 @@ flowchart LR
 Keep clean crate and Gradle module boundaries so host builds/tests remain fast and decoupled from Android-only glue:
 
 ### 3.1 Rust Workspace (`Cargo.toml`)
-- **`crates/pi-agent`** (existing): Add `russh` (`default-features = false, features = ["ring"]`) SSH transport in `crates/pi-agent/src/tools/ssh.rs`, reusing the workspace `ring` backend (never `aws-lc-rs`/`cmake`) and replacing external `ssh` binary calls for `ssh://` reads and remote command execution. Under `targetSdk 34+` W^X, external `$SHELL`/`sh` and `git` CLI fallbacks (`tools/mod.rs` background `bash`, `hooks.rs`, `pi-vcs` clone/fetch/push/reftable, `pi-iso` `Rcopy` dirty-seeding) fail closed with typed `unavailable` errors unless static binaries are explicitly packaged in `nativeLibraryDir` (`jniLibs/arm64-v8a/lib*.so`); interactive shell uses in-process `brush-core` + `pi-builtins` (`crates/pi-shell`). No Android/JNI imports.
+- **`crates/pi-agent` & `crates/pi-builtins`** (existing): Add `russh` (`default-features = false, features = ["ring"]`) SSH transport in `crates/pi-agent/src/tools/ssh.rs`, reusing the workspace `ring` backend (never `aws-lc-rs`/`cmake`) and replacing external `ssh` binary calls for `ssh://` reads and remote command execution. Under `targetSdk 34+` W^X and **pure-Rust APK v1 (`useLegacyPackaging = false`)**, external `$SHELL`/`sh` and `git` CLI fallbacks (`tools/mod.rs` background `bash`, `hooks.rs`, `pi-vcs` clone/fetch/push/reftable, `pi-iso` `Rcopy` dirty-seeding) fail closed with typed `unavailable` errors; interactive shell uses in-process `brush-core` + `pi-builtins` (`crates/pi-shell`), and `pi-builtins/src/grep.rs` disables PCRE2 JIT on `target_os = "android"` to avoid hardened `execmem`/DCL crashes. No Android/JNI imports.
 - **`crates/aragent`** (existing): Headless runtime, `rpc::{mode,session,input,frame}`, `dirs`, `session_store`, `auth::known_secrets`, `trust`. Extract a channel-backed `RpcHost` pump from `RpcMode` (`rpc/mode.rs`) without duplicating dispatch. No Android/JNI imports.
 - **`crates/aragent-jni`** (new workspace member, `crate-type = ["cdylib", "rlib"]`):
   - Pure-Rust bridge module (`bridge.rs`) testable on host Linux (`rlib`) without Android JVM.
@@ -91,7 +91,7 @@ Keep clean crate and Gradle module boundaries so host builds/tests remain fast a
 - **`router-android/`**: Minimal Go wrapper module pinned to upstream `CLIProxyAPI` v8 `sdk/cliproxy` (zero-patch upstream policy where possible), exposing C-ABI lifecycle functions (`StartRouter`, `StopRouter`, `RouterStatus`), Android Bionic DNS/CA bootstrap, and pre-bundled control-panel HTML (`management.html`).
 
 ### 3.3 Android Gradle Project (`android/`)
-- **`:app`**: Application class, `MainActivity`, navigation host, `res/` (including `network_security_config.xml` permitting cleartext HTTP strictly for `127.0.0.1`/`localhost`), manifest (`specialUse` foreground service + `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, `:router` process declaration, `INTERNET` permission).
+- **`:app`**: Application class, `MainActivity`, navigation host, `packaging.jniLibs.useLegacyPackaging = false` (no external binaries extracted for `execve`), `res/` (including `network_security_config.xml` permitting cleartext HTTP strictly for `127.0.0.1`/`localhost`), manifest (`specialUse` foreground service + `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, `:router` process declaration, `INTERNET` permission).
 - **`:core:native`**: Kotlin wrappers for `libaragent.so` & `librouter.so` JNI calls, `AgentForegroundService`, `RouterService`, service binding, notification controls (`Stop`).
 - **`:core:data`**: Typed Kotlin DTOs for `aragent` RPC commands/frames (`prompt`, `steer`, `follow_up`, `abort`, `extension_ui_request/response`, `get_state`, `get_messages`), SAF import/export repository, per-install router key generation/storage.
 - **`:feature:chat`**: Compose chat stream (text, thinking blocks, collapsible tool call cards, `approval` and `ask` modal prompts, abort/steer controls).
@@ -115,8 +115,8 @@ Project workspaces live under `<filesDir>/workspaces/<project>` so `pi-vcs` (`gi
 - **Phantom Process Killer Budget:** Bound concurrent spawned child processes (LSP, MCP stdio, background tasks) via `SpawnRegistry` and process-group reaping (`pgid` kill) so total app-UID processes remain safely below Android's ~32-process limit.
 
 ### 4.2 Go Router Bionic Bootstrap (`:router`)
-- **DNS:** With `CGO_ENABLED=1`, prefer Go's cgo resolver so queries route through Bionic `netd` (honoring Android Private DNS and VPN). Querying `ConnectivityManager` (`LinkProperties.dnsServers`) serves only as an explicit fallback if `cgo` DNS fails, rather than overriding Private DNS/VPN.
-- **TLS:** Load system CA roots from `/system/etc/security/cacerts` and `/apex/com.android.conscrypt/cacerts` (API 34+) with embedded Mozilla root fallback. Direct Rust HTTP (`fetch`/`web_search` via `crates/pi-agent/src/tls.rs`) currently uses `webpki-roots` only; corporate/user CAs apply to `:router` inference traffic unless Rust TLS is extended later.
+- **DNS:** With `CGO_ENABLED=1`, Go's `GOOS=android` stdlib (`net/conf.go`) already routes DNS through Bionic `getaddrinfo` / `netd` (honoring Android Private DNS and VPN). Keep the default cgo resolver as primary; `ConnectivityManager` (`LinkProperties.dnsServers`) serves only as an optional fallback if `cgo` DNS ever fails.
+- **TLS:** Go `:router` loads system/user CA roots from `/system/etc/security/cacerts` and `/apex/com.android.conscrypt/cacerts` (API 34+) with embedded Mozilla root fallback. Direct Rust HTTP (`fetch`/`web_search` via `crates/pi-agent/src/tls.rs`) stays on `webpki-roots` in v1 without a JNI `X509TrustManager` verifier.
 - **Hardened & offline defaults:**
   - Bind API & management strictly to `127.0.0.1` (never `0.0.0.0`).
   - **Retry alignment (`discussion:77`):** Enforce `request-retry: 0` in `:router` and disable automatic endpoint retry in `aragent`/`pi-agent` (`model.requestTimeout.maxRetries = 0` and HTTP transport retries = 0 for router endpoints), keeping only the single automatic retry after confirmed overflow compaction plus manual user retry.
@@ -133,9 +133,9 @@ Project workspaces live under `<filesDir>/workspaces/<project>` so `pi-vcs` (`gi
 
 ## 5. Data Flow & Error Handling
 
-1. **Startup:** `MainActivity` starts `RouterService` (`:router`) and `AgentForegroundService` (`app`). Once `:router` reports `RouterStatus::Ready(port)` and `libaragent.so` initializes `RpcSession` pointing at `http://127.0.0.1:<port>/v1`, UI enables chat and model selection.
+1. **Startup:** `MainActivity` starts `AgentForegroundService` (`app`), which binds `RouterService` (`:router`) with `BIND_IMPORTANT`. Once `:router` reports `RouterStatus::Ready(port)` and `libaragent.so` initializes `RpcSession` pointing at `http://127.0.0.1:<port>/v1`, UI enables chat and model selection.
 2. **Turn execution:** Compose sends `prompt` JSON → Kotlin JNI → `RpcSession` → `PiAgentRunner` → `:router` (`127.0.0.1`) → upstream provider. Streamed frames (`message_update`, `tool_execution_*`) flow back via `FrameSink` JNI callback → Kotlin `SharedFlow` → Compose `StateFlow`.
-3. **Interactive gates & Android default policy:** Android must explicitly set a non-`Yolo` interactive default (`Ask` / policy-gated, overriding `ApprovalMode::default() == Yolo` in `crates/aragent/src/approve.rs`). `Approvals`/`RpcApprovalInput` and `RpcAskChannel` emit `extension_ui_request` via `ExtensionUiBridge` → Compose renders modal dialog → user choice returns `extension_ui_response` via JNI. When `MainActivity` is backgrounded, `AgentForegroundService` posts a notification with explicit Approve/Deny actions; if no managing UI/client can respond (unattended turn), the gate fails closed (`DeniedUnattended`, no auto-approve timer, per **D04/D50**).
+3. **Interactive gates & Android default policy:** Android explicitly sets `ApprovalMode` default to `Ask` (overriding `ApprovalMode::default() == Yolo` in `crates/aragent/src/approve.rs`). `Approvals`/`RpcApprovalInput` and `RpcAskChannel` emit `extension_ui_request` via `ExtensionUiBridge` → Compose renders modal dialog → user choice returns `extension_ui_response` via JNI. As soon as `MainActivity` is backgrounded (no active foreground UI client), approval requests fail closed immediately with `DeniedUnattended` (no notification action buttons and no auto-approve timer, per **D04/D50**).
 4. **Error isolation:**
    - `:router` crash/unreachable → `aragent` surfaces explicit endpoint error without corrupting SQLite; UI shows `:router` status & restart action.
    - Network/OAuth failure → `:router` returns structured HTTP error; no automatic blind retry at router layer.
@@ -153,12 +153,12 @@ All Android and host builds/tests run in `.github/workflows/`:
    - `aragent-jni` pure-Rust bridge tests validate command dispatch, `FrameSink` backpressure/rebind snapshot, and shutdown cleanup without JVM.
 2. **Android native build (`aarch64-linux-android`):**
    - NDK `r27c` (`API 24+`) builds `libaragent.so` with 16 KB ELF page alignment (`RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"`, `cargo build --profile ci -p aragent-jni --target aarch64-linux-android`).
-   - Go toolchain (`>= 1.24`, verifying Go `c-shared` `LOAD` alignment per `golang/go#68754`) + NDK `clang` builds `librouter.so` (`CGO_ENABLED=1 GOOS=android GOARCH=arm64 CGO_LDFLAGS="-Wl,-z,max-page-size=16384" -buildmode=c-shared`).
+   - Go toolchain (`>= 1.26`, required by `CLIProxyAPI` v8 `go.mod`, verifying Go `c-shared` `LOAD` alignment per `golang/go#68754`) + NDK `clang` builds `librouter.so` (`CGO_ENABLED=1 GOOS=android GOARCH=arm64 CGO_LDFLAGS="-Wl,-z,max-page-size=16384" -buildmode=c-shared`).
    - CI runs `llvm-readelf -l` to assert `0x4000` (16 KB) `PT_LOAD` alignment on every `.so` placed into `android/core/native/src/main/jniLibs/arm64-v8a/`.
-3. **Android Gradle build & unit tests:**
+3. **Android Gradle build, license gate (D83) & unit tests:**
    - `./gradlew testDebugUnitTest assembleDebug` (ViewModels, RPC serialization, router URL guard).
-   - Extend `.github/workflows/standalone-runtime.yml` `license-notices` (`cargo-deny` + `cargo-about`) to audit Go module licenses (`CLIProxyAPI` + Go stdlib) and bundled `management.html`, verify `THIRD-PARTY-NOTICES.txt` parity, and package `LICENSE`/`THIRD-PARTY-NOTICES.txt` into APK assets.
-   - Verify Android-specific inherited checks on device/emulator: PCRE2 JIT W^X (`pi-builtins/src/grep.rs`), `find -newerB` (`pi-builtins/src/find.rs`), FGS `specialUse` manifest/API branch, and 16 KB page-size load.
+   - Extend `.github/workflows/standalone-runtime.yml` `license-notices` (`cargo-deny` + `cargo-about`) to audit MIT-licensed `CLIProxyAPI` + Go stdlib and bundled `management.html`, verify `THIRD-PARTY-NOTICES.txt` parity, and package `LICENSE`/`THIRD-PARTY-NOTICES.txt` into APK assets.
+   - Verify Android-specific inherited checks on device/emulator: disabled PCRE2 JIT (`pi-builtins/src/grep.rs`), `find -newerB` (`pi-builtins/src/find.rs`), FGS `specialUse` manifest/API branch, `BIND_IMPORTANT` `:router` survival during Chrome Custom Tabs OAuth, and 16 KB page-size load.
    - Upload `app-debug.apk`, `app-debug.apk.sha256`, and `COMMIT_SHA.txt`.
 
 ---

@@ -185,6 +185,20 @@ in_scope:
     dependencies: []
     epic: "epic-12-release-qualification"
 
+  - id: ANDROID-APK
+    name: "Standalone Android APK Coding Agent (Temporary Priority Pivot)"
+    summary: >
+      Temporary priority shift ahead of universal 0.2.0 CLI release closure (R12):
+      deliver standalone Android arm64 APK (minSdk 26, targetSdk 34+) with native
+      Kotlin/Jetpack Compose UI, AgentForegroundService (specialUse on API 34+,
+      Ask default with instant DeniedUnattended when backgrounded), crates/aragent-jni
+      over RpcMode/RpcSession, pure-Rust tools + russh (no external git/sh execve,
+      useLegacyPackaging=false, PCRE2 JIT disabled on Android), and isolated :router
+      process embedding MIT CLIProxyAPI v8 (Go 1.26+, CGO netd DNS, system CAs,
+      BIND_IMPORTANT, 16 KB ELF alignment, D83 Go/HTML license audit).
+    dependencies: ["R0", "R1", "R2", "R3", "R4", "R5", "R7", "R11"]
+    epic: "epic-15-android-apk-agent"
+
 out_of_scope:
   - item: "Unapproved Git Pushes and Automated Releases"
     reason: >
@@ -212,9 +226,11 @@ out_of_scope:
   - item: "Multi-Tenant Server Architecture"
     reason: >
       Single-user runtime design per architecture decision D02.
-  - item: "Android Native GUI Application"
+  - item: "Bundled External git/sh Executables in APK v1"
     reason: >
-      Future goal out of current CLI/TUI/headless scope per D02.
+      Decision 2a (2026-12-08): Android APK v1 remains pure-Rust/in-process
+      (useLegacyPackaging=false, brush-core + gix + russh) without shipping
+      external git/sh binaries in nativeLibraryDir.
   - item: "Automatic Replay of Unconfirmed Tool Effects"
     reason: >
       Safety invariant (D33, D34). Ambiguous tool outcomes require manual user confirmation.
@@ -228,7 +244,7 @@ out_of_scope:
       Session export/import must never include credentials or secret tokens.
 
 constraints:
-  - "Target OS: Linux (glibc/musl) and Android Termux (Bionic arm64)."
+  - "Target OS: Linux (glibc/musl), Android Termux (Bionic arm64), and standalone Android APK (arm64-v8a, minSdk 26, targetSdk 34+, 16 KB ELF alignment)."
   - "Workspace: Donor repository at ~/omp-work is strictly read-only."
   - "Process Safety: No pidfd on Android (avoids SIGSYS); Landlock/bwrap (Linux-only) and seccomp-BPF deferred post-R8."
   - "Persistence: SQLite single-writer task, WAL mode, synchronous=NORMAL, fail-closed on persistence failure."
@@ -249,3 +265,4 @@ references:
   - "docs/agent-preliminary-implementation-plan.md"
   - "docs/agent-architecture-decisions.md"
   - "docs/modular-reuse-blueprint.md"
+  - "docs/superpowers/specs/2026-12-08-android-apk-agent-design.md"

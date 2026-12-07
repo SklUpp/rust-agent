@@ -132,3 +132,11 @@ epics:
     status: in_progress
     dependencies: ["e01", "e02", "e03", "e04", "e05", "e06", "e07", "e08", "e09", "e10", "e11", "e12", "e13"]
     note: "0.2.0-dev.1 bump, profile.ci, COMMIT_SHA.txt, THIRD-PARTY-NOTICES.generated.txt, and tagged GitHub Release job wired; awaiting green CI + live device proof before v0.2.0 tag."
+  - id: e15
+    title: "Standalone Android APK Coding Agent (ANDROID-APK)"
+    scope_ref: ANDROID-APK
+    wsjf: 6.0
+    capsule_dir: epics/e15-android-apk-agent
+    status: in_progress
+    dependencies: ["e02", "e03", "e04", "e05", "e06", "e08", "e12"]
+    note: "Approved 2026-12-08 (decisions 1a, 2a, 3b, 4a) as temporary priority focus before universal v0.2.0 closure (e14): pure-Rust + russh, aragent-jni, Go 1.26+ CLIProxyAPI :router, Compose UI; per-session SQLite DB refactor deferred post-APK."
