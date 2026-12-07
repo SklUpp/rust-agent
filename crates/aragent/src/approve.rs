@@ -10,9 +10,12 @@
 //! approver cannot override, and `Prompt` forces an ask even when the matrix
 //! would auto-approve.
 
-use std::collections::BTreeSet;
-use std::io::{BufRead, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+	collections::BTreeSet,
+	io::{BufRead, Write},
+	path::{Path, PathBuf},
+	sync::atomic::{AtomicBool, Ordering},
+};
 
 use async_trait::async_trait;
 use clap::ValueEnum;
@@ -63,6 +66,20 @@ impl ApprovalMode {
 			Self::AlwaysAsk => 0,
 			Self::Write => 1,
 			Self::Yolo => 2,
+		}
+	}
+
+	/// Launch default when neither the CLI nor config selects a mode.
+	///
+	/// Desktop keeps the historical `Default::default()` (`Yolo`); Android
+	/// must never silently inherit that, so its host default is `AlwaysAsk`
+	/// (D04: ask, never silent Yolo, and fail closed when backgrounded).
+	#[must_use]
+	pub fn host_default() -> Self {
+		if cfg!(target_os = "android") {
+			Self::AlwaysAsk
+		} else {
+			Self::default()
 		}
 	}
 }
@@ -290,6 +307,13 @@ pub struct Approvals {
 	/// Trusted subprocess hooks; only `PermissionRequest` is consulted here,
 	/// after the bash policy has already rejected forbidden commands.
 	hooks: Option<std::sync::Arc<pi_agent::hooks::HookEngine>>,
+	/// Android `:router` state directory (`<filesDir>/router/`), denied to
+	/// tools so the agent process never opens the router's OAuth store (D27).
+	router_state_dir: Option<PathBuf>,
+	/// Tool-call cwd for resolving relative path arguments in the denylist.
+	path_cwd: Option<PathBuf>,
+	/// Extra protected paths (tests/embedders); canonicalized on use.
+	extra_denied_paths: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for Approvals {
@@ -304,6 +328,8 @@ impl std::fmt::Debug for Approvals {
 			.field("has_approver", &self.approver.is_some())
 			.field("bash_policy_rules", &self.bash_policy.rules().len())
 			.field("has_hooks", &self.hooks.is_some())
+			.field("router_state_dir", &self.router_state_dir)
+			.field("denied_paths", &self.extra_denied_paths.len())
 			.finish()
 	}
 }
@@ -321,7 +347,26 @@ impl Approvals {
 			approver: None,
 			bash_policy: BashPolicy::default(),
 			hooks: None,
+			router_state_dir: None,
+			path_cwd: None,
+			extra_denied_paths: Vec::new(),
 		}
+	}
+
+	/// Protect the Android `:router` state directory from tool file access
+	/// (D27). The path is canonicalized at check time; `None` leaves it out.
+	#[must_use]
+	pub fn with_router_state_dir(mut self, dir: Option<PathBuf>) -> Self {
+		self.router_state_dir = dir;
+		self
+	}
+
+	/// Cwd used to resolve relative tool path arguments for the D27 denylist.
+	/// Defaults to the process cwd when unset.
+	#[must_use]
+	pub fn with_path_cwd(mut self, cwd: Option<PathBuf>) -> Self {
+		self.path_cwd = cwd;
+		self
 	}
 
 	/// Install the bash command policy. [`Approvals::new`] already enables the
@@ -642,6 +687,12 @@ impl pi_agent::ToolApprover for Approvals {
 		{
 			return Err(format!("tool `{name}` denied by tools.deny policy"));
 		}
+		// D27: internal agent/router state is never readable or writable through
+		// file tools, even under Yolo or an `--allow` entry. Canonical paths make
+		// symlinks and `..` unable to escape the check.
+		if let Some(reason) = self.internal_path_denial(args) {
+			return Err(reason);
+		}
 		let tier = classify_tool(name, args);
 		// Policy runs before the matrix and before an alternate approver:
 		// `Forbidden` is a hard deny (yolo/`--allow bash`/ACP cannot override),
@@ -749,6 +800,119 @@ impl pi_agent::ToolApprover for Approvals {
 			},
 		}
 	}
+
+	fn internal_path_denial(&self, args: &serde_json::Value) -> Option<String> {
+		let paths = argument_paths(args);
+		if paths.is_empty() {
+			return None;
+		}
+		let cwd = self
+			.path_cwd
+			.clone()
+			.or_else(|| std::env::current_dir().ok())
+			.unwrap_or_else(|| PathBuf::from("."));
+		let agent_db = crate::dirs::agent_dir().join("agent.db");
+		let protected_files = vec![
+			canonical_for_denial(agent_db.clone()),
+			canonical_for_denial(with_suffix(&agent_db, "-wal")),
+			canonical_for_denial(with_suffix(&agent_db, "-shm")),
+		];
+		let mut protected_dirs = vec![canonical_for_denial(
+			crate::dirs::base_config_root().join("ssh"),
+		)];
+		if let Some(dir) = &self.router_state_dir {
+			protected_dirs.push(canonical_for_denial(dir.clone()));
+		}
+		for path in &self.extra_denied_paths {
+			protected_dirs.push(canonical_for_denial(path.clone()));
+		}
+		let mut session_roots = vec![canonical_for_denial(crate::dirs::agent_subdir(
+			crate::session::SESSIONS_SUBDIR,
+			crate::dirs::AgentDirCategory::Data,
+		))];
+		if let Some(root) = crate::dirs::legacy_agent_subdir(
+			crate::session::SESSIONS_SUBDIR,
+			crate::dirs::AgentDirCategory::Data,
+		) {
+			session_roots.push(canonical_for_denial(root));
+		}
+		for raw in paths {
+			let candidate = canonical_for_denial(crate::dirs::absolute(&cwd, Path::new(raw)));
+			let name = candidate.file_name().and_then(std::ffi::OsStr::to_str);
+			let named_session_db = name.is_some_and(|name| SESSION_DB_NAMES.contains(&name))
+				&& session_roots.iter().any(|root| candidate.starts_with(root));
+			if protected_files.iter().any(|file| &candidate == file)
+				|| protected_dirs
+					.iter()
+					.any(|dir| candidate == *dir || candidate.starts_with(dir))
+				|| named_session_db
+			{
+				return Some(format!(
+					"path `{raw}` is protected agent/router state (D27 denylist); tools may not read or \
+					 write agent.db, sessions.db (+wal/shm), SSH state, or the router state directory"
+				));
+			}
+		}
+		None
+	}
+}
+
+/// File names of the session store and its WAL sidecars.
+const SESSION_DB_NAMES: [&str; 3] = ["sessions.db", "sessions.db-wal", "sessions.db-shm"];
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+	let mut value = path.as_os_str().to_os_string();
+	value.push(suffix);
+	PathBuf::from(value)
+}
+
+/// Path arguments that can name a concrete local file. Internal URLs and
+/// non-string values are ignored; unknown tools simply yield none.
+fn argument_paths(args: &serde_json::Value) -> Vec<&str> {
+	let mut paths = Vec::new();
+	for key in ["path", "file"] {
+		if let Some(value) = args.get(key).and_then(serde_json::Value::as_str) {
+			paths.push(value);
+		}
+	}
+	for key in ["paths", "files"] {
+		if let Some(values) = args.get(key).and_then(serde_json::Value::as_array) {
+			paths.extend(values.iter().filter_map(serde_json::Value::as_str));
+		}
+	}
+	paths
+		.into_iter()
+		.filter(|path| {
+			let path = path.trim();
+			!path.is_empty() && !path.contains("://")
+		})
+		.collect()
+}
+
+/// Canonicalize an existing path, or the nearest existing ancestor plus the
+/// missing tail, so nonexistent writes and symlinked parents still compare.
+fn canonical_for_denial(path: PathBuf) -> PathBuf {
+	let path = crate::config::normalize_lexically(&path);
+	if let Ok(canonical) = std::fs::canonicalize(&path) {
+		return canonical;
+	}
+	let mut tail = Vec::new();
+	let mut cursor = path.as_path();
+	loop {
+		let Some(parent) = cursor.parent() else {
+			return path;
+		};
+		if let Some(name) = cursor.file_name() {
+			tail.push(name.to_os_string());
+		}
+		cursor = parent;
+		if let Ok(mut canonical) = std::fs::canonicalize(cursor) {
+			for part in tail.iter().rev() {
+				canonical.push(part);
+			}
+			return canonical;
+		}
+	}
 }
 
 fn approval_prompt(tool: &str, detail: Option<&str>) -> String {
@@ -807,6 +971,74 @@ mod tests {
 
 	fn approvals(mode: ApprovalMode, allow: &[&str]) -> Approvals {
 		Approvals::new(mode, allow.iter().map(ToString::to_string))
+	}
+
+	#[test]
+	fn d27_denies_internal_state_paths_canonically() {
+		let root = std::env::temp_dir().join(format!("omp-approve-d27-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&root);
+		std::fs::create_dir_all(root.join("state").join("ssh")).expect("state dir");
+		let key = root.join("state").join("ssh").join("id_ed25519");
+		std::fs::write(&key, b"secret").expect("key");
+		std::fs::write(root.join("plain.txt"), b"ok").expect("plain");
+
+		let mut policy = approvals(ApprovalMode::Yolo, &[]);
+		policy.path_cwd = Some(root.clone());
+		policy.extra_denied_paths = vec![root.join("state").join("ssh")];
+
+		assert!(
+			policy
+				.internal_path_denial(&serde_json::json!({"path": "state/ssh/id_ed25519"}))
+				.is_some(),
+			"relative path inside a denied dir"
+		);
+		assert!(
+			policy
+				.internal_path_denial(&serde_json::json!({"paths": [key.to_string_lossy()]}))
+				.is_some(),
+			"absolute path inside a denied dir"
+		);
+		assert!(
+			policy
+				.internal_path_denial(&serde_json::json!({
+					"path": crate::dirs::agent_dir().join("agent.db").to_string_lossy()
+				}))
+				.is_some(),
+			"agent.db is always denied"
+		);
+		assert!(
+			policy
+				.internal_path_denial(&serde_json::json!({
+					"path": crate::dirs::agent_subdir(
+						crate::session::SESSIONS_SUBDIR,
+						crate::dirs::AgentDirCategory::Data,
+					)
+					.join("project")
+					.join("sessions.db-wal")
+					.to_string_lossy()
+				}))
+				.is_some(),
+			"sessions.db sidecar is denied"
+		);
+		assert!(
+			policy
+				.internal_path_denial(&serde_json::json!({"path": "plain.txt"}))
+				.is_none(),
+			"ordinary workspace paths stay allowed"
+		);
+
+		#[cfg(unix)]
+		{
+			let link = root.join("key-link");
+			std::os::unix::fs::symlink(&key, &link).expect("symlink");
+			assert!(
+				policy
+					.internal_path_denial(&serde_json::json!({"file": link.to_string_lossy()}))
+					.is_some(),
+				"symlink to a protected file"
+			);
+		}
+		let _ = std::fs::remove_dir_all(&root);
 	}
 
 	struct RecordingAlternate {

@@ -102,6 +102,16 @@ pub enum Error {
 		operation: String,
 	},
 
+	/// The host cannot run a required external capability (for example the
+	/// `git` CLI is absent on a pure-Rust Android build). Distinct from
+	/// [`Self::Unsupported`]: retrying the same operation cannot help until
+	/// the capability is provided.
+	#[error("unavailable: {feature}")]
+	Unavailable {
+		/// Missing capability or binary.
+		feature: String,
+	},
+
 	/// The operation was canceled via its interrupt flag.
 	#[error("operation canceled")]
 	Canceled,
@@ -128,6 +138,7 @@ impl Error {
 			Self::Io(_) => "Io",
 			Self::Backend { .. } => "Backend",
 			Self::Unsupported { .. } => "Unsupported",
+			Self::Unavailable { .. } => "Unavailable",
 			Self::Canceled => "Canceled",
 		}
 	}

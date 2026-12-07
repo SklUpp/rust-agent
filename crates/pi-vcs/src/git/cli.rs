@@ -316,12 +316,16 @@ fn spawn_error(cwd: &Path, err: std::io::Error) -> Error {
 	if err.kind() == std::io::ErrorKind::NotFound {
 		// A deleted cwd also surfaces as spawn ENOENT; only blame the binary
 		// when the working directory actually exists.
-		let message = if cwd.exists() {
-			"git is not installed.".to_owned()
-		} else {
-			format!("working directory does not exist: {}", cwd.display())
-		};
-		return Error::backend("git spawn", message);
+		if cwd.exists() {
+			return Error::Unavailable {
+				feature: "`git` CLI not found on PATH; this operation needs the external git binary"
+					.to_owned(),
+			};
+		}
+		return Error::backend(
+			"git spawn",
+			format!("working directory does not exist: {}", cwd.display()),
+		);
 	}
 	Error::Io(err)
 }

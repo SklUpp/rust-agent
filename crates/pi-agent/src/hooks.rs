@@ -645,6 +645,24 @@ impl HookEngine {
 				command
 			},
 		};
+		// Android and minimal hosts may have no external shell/program. Reject
+		// before spawning so the failure is explicit and typed, not a raw ENOENT.
+		let program = match &rule.invocation {
+			HookInvocation::Argv(argv) => argv[0].as_str(),
+			HookInvocation::Shell(_) => {
+				if cfg!(unix) {
+					"sh"
+				} else {
+					"cmd"
+				}
+			},
+		};
+		if !crate::program_on_path(program) {
+			return RuleRun::failed(
+				rule,
+				format!("hook unavailable: `{program}` was not found on PATH"),
+			);
+		}
 		// Hooks inherit only the platform allowlist: provider keys, `PI_*`
 		// knobs, and agent sockets must not leak into arbitrary hook scripts.
 		pi_sys::EnvProfile::StrictAllowlist.apply_tokio(&mut command);

@@ -3690,8 +3690,15 @@ fn wire_provider(
 					request_timeout.timeout = Some(floor);
 				}
 			}
-			let provider = OpenAiCompatibleProvider::new(target.base_url, target.api_key, target.model)
-				.map_err(setup)?
+			let mut provider = OpenAiCompatibleProvider::new(target.base_url, target.api_key, target.model)
+				.map_err(setup)?;
+			// Retry alignment for router-backed endpoints: `maxRetries = 0`
+			// disables both the timeout provider and the HTTP transport retries,
+			// leaving only the single overflow-compaction retry.
+			if config.model_request_timeout.max_retries() == 0 {
+				provider = provider.with_max_retries(0);
+			}
+			let provider = provider
 				.with_effort(target.effort.map(str::to_string))
 				.with_images(target.supports_images)
 				.with_prompt_cache_enabled(target.provider == "kimi-code")

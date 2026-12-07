@@ -736,6 +736,8 @@ impl RpcMode {
 			launch.allow.iter().cloned(),
 		)
 		.with_bash_policy(launch.config.bash_policy())
+		.with_router_state_dir(launch.config.router_state_dir.clone())
+		.with_path_cwd(Some(launch.cwd.clone()))
 		.with_input(Some(approval_input));
 		approvals.set_ask(Some(Arc::new(super::input::RpcAskChannel::new(
 			Arc::clone(&ui),

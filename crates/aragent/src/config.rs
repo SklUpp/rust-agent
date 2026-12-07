@@ -1436,6 +1436,9 @@ pub struct Config {
 	pub task_isolation_commits: Option<IsolationCommitStyle>,
 	/// Root `worktree.base`; relative paths are ignored, matching the schema.
 	pub worktree_base: Option<PathBuf>,
+	/// Root `routerStateDir`: the Android `:router` process state directory
+	/// (`<filesDir>/router/`). Tools must never read or write it (D27).
+	pub router_state_dir: Option<PathBuf>,
 	/// `tools.maxTimeout` in seconds; `0` means no global cap.
 	pub max_tool_timeout_secs: Option<u64>,
 	/// `readLineNumbers` (root schema key, not a `read` group leaf); absent
@@ -1810,6 +1813,9 @@ impl Config {
 		}
 		if overlay.worktree_base.is_some() {
 			self.worktree_base = overlay.worktree_base;
+		}
+		if overlay.router_state_dir.is_some() {
+			self.router_state_dir = overlay.router_state_dir;
 		}
 		if overlay.max_tool_timeout_secs.is_some() {
 			self.max_tool_timeout_secs = overlay.max_tool_timeout_secs;
@@ -2300,6 +2306,11 @@ impl Config {
 					config.cwd = expect_text(item, key, path)?.map(PathBuf::from);
 				},
 				"approvalMode" => config.approval_mode = parse_approval(item, key, path)?,
+				"routerStateDir" => {
+					config.router_state_dir = expect_text(item, key, path)?
+						.filter(|value| !value.trim().is_empty())
+						.map(PathBuf::from);
+				},
 				"allow" => config.allow = expect_list_of_text(item, key, path)?,
 				"tools" => config.tools = expect_tools(item, key, path)?,
 				"providers" => config.providers = parse_providers(item, path)?,
@@ -2331,6 +2342,11 @@ impl Config {
 				path.display()
 			)));
 		};
+		if let Some(dir) = value.get("routerStateDir") {
+			config.router_state_dir = expect_text(dir, "routerStateDir", path)?
+				.filter(|value| !value.trim().is_empty())
+				.map(PathBuf::from);
+		}
 		apply_nested_settings(&mut config, value, path)?;
 		config.sources.push(path.to_path_buf());
 		Ok(config)

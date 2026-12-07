@@ -182,7 +182,15 @@ fn git_worktree_remove_cli(merged: &Path) -> IsoResult<()> {
 		.stdout(std::process::Stdio::piped())
 		.stderr(std::process::Stdio::piped())
 		.output()
-		.map_err(|err| IsoError::other(format!("spawn git worktree remove: {err}")))?;
+		.map_err(|err| {
+			if err.kind() == std::io::ErrorKind::NotFound {
+				IsoError::unavailable(
+					"`git` not on PATH; rcopy cannot unregister a worktree from a git source",
+				)
+			} else {
+				IsoError::other(format!("spawn git worktree remove: {err}"))
+			}
+		})?;
 	if output.status.success() {
 		return Ok(());
 	}

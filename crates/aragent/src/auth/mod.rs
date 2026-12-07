@@ -52,6 +52,17 @@ use store::{
 	Credential, CredentialStore, OAuthCredentials, REFRESH_LEASE_TTL_MS, StoredCredential,
 };
 
+/// Providers served by the Android app-local 9Router loopback.
+///
+/// Their `agent.db` credential is the per-install loopback `api_key`; upstream
+/// OAuth refresh is owned exclusively by the `:router` process, so persisting
+/// an OAuth grant under these ids here would create the one-time refresh-token
+/// race D27 forbids. Login is not offered for them.
+#[must_use]
+pub fn is_router_backed_provider(provider: &str) -> bool {
+	matches!(provider, "9router" | "ninerouter")
+}
+
 /// `onAuth` payload: the URL the host should open, an optional loopback-only
 /// shortcut, and provider instructions (never secret).
 #[derive(Debug, Clone)]

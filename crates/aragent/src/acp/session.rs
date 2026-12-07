@@ -380,7 +380,9 @@ impl AcpRuntime {
 					self.recipe.deny.iter().cloned(),
 					self.recipe.prompt_tools.iter().cloned(),
 				)
-				.with_bash_policy(launch.config.bash_policy());
+				.with_bash_policy(launch.config.bash_policy())
+				.with_router_state_dir(launch.config.router_state_dir.clone())
+				.with_path_cwd(Some(cwd.clone()));
 		let permission = Arc::new(AcpPermissionBroker {
 			session_id: Arc::clone(&session_id_slot),
 			reverse: self.reverse.clone(),

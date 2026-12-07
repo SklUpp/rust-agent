@@ -797,6 +797,12 @@ impl BashTool {
 			.filter(|shell| !shell.trim().is_empty())
 			.unwrap_or("sh")
 			.to_string();
+		if !crate::program_on_path(&shell) {
+			return Err(ToolError::Unavailable(format!(
+				"background bash unavailable: shell `{shell}` was not found on PATH; install a POSIX \
+				 shell or set SHELL to its absolute path"
+			)));
+		}
 		let name = processes.next_background_name();
 		let spec = ProcessSpec {
 			name: name.clone(),

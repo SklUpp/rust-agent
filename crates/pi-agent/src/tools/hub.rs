@@ -957,6 +957,12 @@ impl HubTool {
 			.map(str::trim)
 			.filter(|application| !application.is_empty())
 			.ok_or_else(|| process_invalid("start requires application"))?;
+		if !crate::program_on_path(application) {
+			return Err(ToolError::Unavailable(format!(
+				"hub start unavailable: `{application}` was not found on PATH; pass an absolute path or \
+				 install the executable"
+			)));
+		}
 		let cwd_arg = match obj.get("cwd") {
 			None | Some(Value::Null) => None,
 			Some(Value::String(cwd)) => Some(cwd.as_str()),

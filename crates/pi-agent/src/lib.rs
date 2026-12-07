@@ -28,6 +28,21 @@ pub mod utok;
 pub mod workspace_writer;
 pub mod tls;
 
+/// Resolve `program` the way `execvp` would: a path with a separator is used
+/// as-is, otherwise each `PATH` entry is probed. Hosts without an external
+/// shell (or without `git`) use this to fail closed with a typed unavailable
+/// error instead of spawning and surfacing a raw ENOENT.
+pub(crate) fn program_on_path(program: &str) -> bool {
+	let path = std::path::Path::new(program);
+	if path.is_absolute() || program.contains(std::path::MAIN_SEPARATOR) || program.contains('/') {
+		return path.is_file();
+	}
+	let Some(search) = std::env::var_os("PATH") else {
+		return false;
+	};
+	std::env::split_paths(&search).any(|dir| dir.join(program).is_file())
+}
+
 pub use compaction::{CompactionReport, Compactor};
 // Aragent consumes these without a direct `pi-shell` dependency (its
 // `Cargo.toml` stays pinned): the shell policy used by the approval gate and

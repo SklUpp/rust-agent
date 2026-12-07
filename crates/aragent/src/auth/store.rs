@@ -362,6 +362,19 @@ impl CredentialStore {
 	/// rows have no identity, so they match on the stored key value only — a new
 	/// key is a new row, exactly like `matchesReplacementCredential`.
 	pub fn upsert(&self, provider: &str, credential: &Credential) -> Result<i64, AuthError> {
+		// D27: the `:router` process is the single OAuth refresh owner. Keep
+		// `agent.db` free of upstream grants for router-backed providers so the
+		// app process can never race a refresh token; only the loopback api_key
+		// belongs here.
+		if matches!(credential, Credential::OAuth(_))
+			&& crate::auth::is_router_backed_provider(provider)
+		{
+			return Err(AuthError::config(
+				provider,
+				"router-backed providers store the loopback api_key only; OAuth grants are owned by \
+				 the router process",
+			));
+		}
 		let data = credential.data_json()?;
 		let identity_key = identity_key(provider, credential);
 		let existing = {
@@ -1232,6 +1245,29 @@ mod tests {
 			},
 			other => panic!("wrong credential: {other:?}"),
 		}
+	}
+
+	#[test]
+	fn router_backed_providers_reject_upstream_oauth_rows() {
+		let store = CredentialStore::in_memory().expect("store");
+		let error = store
+			.upsert("9router", &oauth("a1", "r1", "acct"))
+			.expect_err("OAuth must not be stored for the router");
+		assert!(error.to_string().contains("router process"), "{error}");
+		assert!(
+			store
+				.list_providers()
+				.expect("providers")
+				.is_empty(),
+			"no upstream OAuth row may reach agent.db"
+		);
+		store
+			.upsert(
+				"9router",
+				&Credential::ApiKey { key: "sk-loopback".to_string(), source_login: false },
+			)
+			.expect("the loopback api_key is allowed");
+		assert_eq!(store.list_providers().expect("providers"), vec!["9router"]);
 	}
 
 	#[test]
