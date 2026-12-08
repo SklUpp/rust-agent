@@ -269,6 +269,18 @@ fun AppNavHost(
                                 onExportHtml = { chatVm.exportHtml() },
                                 onClearStats = chatVm::clearStats,
                                 onSetSubagentSubscription = chatVm::setSubagentSubscription,
+                                onSetFastMode = chatVm::setFastMode,
+                                onSetAutoRetry = chatVm::setAutoRetry,
+                                onAbortRetry = chatVm::abortRetry,
+                                onSetSteeringMode = chatVm::setSteeringMode,
+                                onSetFollowUpMode = chatVm::setFollowUpMode,
+                                onSetInterruptMode = chatVm::setInterruptMode,
+                                onLoadAdvisorStatus = chatVm::loadAdvisorStatus,
+                                onLoadBranchMessages = chatVm::loadBranchMessages,
+                                onBranchTo = chatVm::branchTo,
+                                onOpenSubagentTranscript = chatVm::openSubagentTranscript,
+                                onCloseSubagentTranscript = chatVm::closeSubagentTranscript,
+                                onDismissOpenUrl = chatVm::dismissOpenUrl,
                             )
                         }
                         composable(Route.Projects.route) {
@@ -302,9 +314,11 @@ fun AppNavHost(
                                 onSelectSession = sessionsVm::selectSession,
                                 onResumeSelected = sessionsVm::resumeSelectedSession,
                                 onForkSelected = sessionsVm::forkSelectedSession,
-                                onOpenChat = { navigateTo(Route.Chat) },
+                                onOpenChat = {
+                                    chatVm.refresh()
+                                    navigateTo(Route.Chat)
+                                },
                                 onDismissError = sessionsVm::dismissError,
-                                onDismissStatus = sessionsVm::dismissStatus,
                                 onRenameSession = sessionsVm::renameSession,
                                 onDeleteSession = sessionsVm::deleteSession,
                                 onExportHtml = { sessionsVm.exportHtml() },
