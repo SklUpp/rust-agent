@@ -6,11 +6,11 @@
 //! `catch_unwind`.
 
 use std::{
-	collections::BTreeMap,
+	collections::{BTreeMap, VecDeque},
 	panic::{AssertUnwindSafe, catch_unwind},
 	path::PathBuf,
 	sync::{
-		Arc, Mutex, mpsc, thread,
+		Arc, Condvar, Mutex, thread,
 		atomic::{AtomicBool, Ordering},
 	},
 	time::Duration,
@@ -419,80 +419,147 @@ pub fn catch_envelope(f: impl FnOnce() -> String) -> String {
 		.unwrap_or_else(|payload| panic_json(payload.as_ref()))
 }
 
-/// Ordered, bounded `FrameSink` delivery off the caller thread.
+/// Ordered `FrameSink` delivery off the caller thread with a protocol-safe
+/// priority queue.
 ///
 /// Transports use this so a host write never runs a consumer callback inline:
 /// a callback may call back into [`Bridge`] (for example `getState` or
 /// `shutdownRuntime`), including while a JNI entry still holds the bridge lock.
-/// When a callback shuts the runtime down, the last sink reference can drop on
-/// the worker itself, so `Drop` must not join itself.
+///
+/// `message_update` / `tool_execution_update` deltas are droppable UI traffic
+/// and live in a bounded deque (oldest dropped first on overflow). Every other
+/// frame — `ready`, `response`, `agent_end`, dialogs, tool boundaries, errors —
+/// is critical, unbounded, and always drained before updates. When a callback
+/// shuts the runtime down, the last sink reference can drop on the worker
+/// itself, so `Drop` must not join itself.
 pub struct QueuedFrameSink {
-	sender:  Mutex<Option<mpsc::SyncSender<String>>>,
-	worker:  Mutex<Option<thread::JoinHandle<()>>>,
-	dropped: AtomicBool,
+	shared: Arc<QueueShared>,
+	worker: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+struct QueueShared {
+	state:   Mutex<QueueState>,
+	wake:    Condvar,
+	stopped: AtomicBool,
+}
+
+struct QueueState {
+	critical: VecDeque<String>,
+	updates:  VecDeque<String>,
+	/// One log per overflow burst; cleared once the update queue drains.
+	dropped:  bool,
 }
 
 impl QueuedFrameSink {
-	/// Bounded queue. A slow consumer drops new frames instead of growing
-	/// without limit, and logs the first drop; the final frames for a turn are
-	/// still delivered after deltas fall behind only if the consumer catches up.
-	pub const CAPACITY: usize = 4096;
+	/// Cap for droppable update frames only.
+	pub const UPDATE_CAPACITY: usize = 4096;
 
-	/// Start a worker that delivers each queued frame JSON in order.
+	/// Start a worker that delivers critical frames first, then updates, each
+	/// queue in order.
 	pub fn new(mut deliver: impl FnMut(String) + Send + 'static) -> Self {
-		let (sender, receiver) = mpsc::sync_channel::<String>(Self::CAPACITY);
+		let shared = Arc::new(QueueShared {
+			state: Mutex::new(QueueState {
+				critical: VecDeque::new(),
+				updates: VecDeque::new(),
+				dropped: false,
+			}),
+			wake: Condvar::new(),
+			stopped: AtomicBool::new(false),
+		});
+		let worker_shared = Arc::clone(&shared);
 		let worker = thread::Builder::new()
 			.name("aragent-frame-sink".to_string())
-			.spawn(move || {
-				while let Ok(json) = receiver.recv() {
-					deliver(json);
-				}
-			})
+			.spawn(move || run_frame_worker(&worker_shared, &mut deliver))
 			.expect("spawn aragent frame sink worker");
-		Self {
-			sender: Mutex::new(Some(sender)),
-			worker: Mutex::new(Some(worker)),
-			dropped: AtomicBool::new(false),
+		Self { shared, worker: Mutex::new(Some(worker)) }
+	}
+
+	fn is_update(frame: &serde_json::Value) -> bool {
+		matches!(
+			frame.get("type").and_then(serde_json::Value::as_str),
+			Some("message_update" | "tool_execution_update")
+		)
+	}
+}
+
+fn run_frame_worker(shared: &QueueShared, deliver: &mut impl FnMut(String)) {
+	loop {
+		let next = {
+			let mut state = shared
+				.state
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			loop {
+				if shared.stopped.load(Ordering::Acquire) {
+					return;
+				}
+				if let Some(frame) = state.critical.pop_front() {
+					break frame;
+				}
+				if let Some(frame) = state.updates.pop_front() {
+					if state.updates.len() < QueuedFrameSink::UPDATE_CAPACITY {
+						state.dropped = false;
+					}
+					break frame;
+				}
+				if shared.stopped.load(Ordering::Acquire) {
+					return;
+				}
+				state = shared
+					.wake
+					.wait(state)
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+			}
+		};
+		// Shutdown from inside `on_frame` must stop the queued tail immediately.
+		if shared.stopped.load(Ordering::Acquire) {
+			return;
 		}
+		deliver(next);
 	}
 }
 
 impl aragent::rpc::session::FrameSink for QueuedFrameSink {
 	fn send(&self, frame: serde_json::Value) {
+		let update = Self::is_update(&frame);
 		let json = frame.to_string();
-		let sender = self
-			.sender
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.clone();
-		let Some(sender) = sender else {
-			return;
-		};
-		match sender.try_send(json) {
-			Ok(()) => {},
-			Err(mpsc::TrySendError::Full(_)) => {
-				if !self.dropped.swap(true, Ordering::Relaxed) {
-					eprintln!(
-						"aragent-jni: frame queue full ({} frames), dropping updates",
-						Self::CAPACITY
-					);
+		let log_drop = {
+			let mut state = self
+				.shared
+				.state
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			let mut log_drop = false;
+			if update {
+				if state.updates.len() >= Self::UPDATE_CAPACITY {
+					state.updates.pop_front();
+					if !state.dropped {
+						state.dropped = true;
+						log_drop = true;
+					}
 				}
-			},
-			Err(mpsc::TrySendError::Disconnected(_)) => {
-				eprintln!("aragent-jni: frame worker stopped");
-			},
+				state.updates.push_back(json);
+			} else {
+				state.critical.push_back(json);
+			}
+			log_drop
+		};
+		if log_drop {
+			eprintln!(
+				"aragent-jni: update queue full ({} frames), dropping oldest deltas",
+				Self::UPDATE_CAPACITY
+			);
 		}
+		self.shared.wake.notify_one();
 	}
 }
 
 impl Drop for QueuedFrameSink {
 	fn drop(&mut self) {
-		// Close the queue first so the worker can drain and exit.
-		self
-			.sender
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.take();
+		// Stop delivery before waking: a shutdown from `on_frame` must not drain
+		// the tail afterwards.
+		self.shared.stopped.store(true, Ordering::SeqCst);
+		self.shared.wake.notify_all();
 		if let Some(worker) = self
 			.worker
 			.lock()

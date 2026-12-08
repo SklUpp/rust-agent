@@ -453,3 +453,67 @@ fn queued_frame_sink_shutdown_inside_on_frame_does_not_self_join() {
 	assert_eq!(off["ok"], false, "runtime shut down from the callback");
 	let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn queued_frame_sink_never_drops_critical_frames() {
+	let collected: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+	let gate: Arc<(Mutex<bool>, Condvar)> = Arc::new((Mutex::new(false), Condvar::new()));
+	let entered: Arc<(Mutex<bool>, Condvar)> = Arc::new((Mutex::new(false), Condvar::new()));
+	let sink = {
+		let collected = Arc::clone(&collected);
+		let gate = Arc::clone(&gate);
+		let entered = Arc::clone(&entered);
+		Arc::new(QueuedFrameSink::new(move |json: String| {
+			{
+				let (blocked, wake) = &*entered;
+				*blocked.lock().expect("entered") = true;
+				wake.notify_all();
+			}
+			{
+				let (released, wake) = &*gate;
+				let mut released = released.lock().expect("gate");
+				while !*released {
+					released = wake.wait(released).expect("gate wait");
+				}
+			}
+			collected
+				.lock()
+				.expect("collected")
+				.push(serde_json::from_str(&json).expect("frame json"));
+		}))
+	};
+
+	// Block the worker on one update, then overflow the droppable queue.
+	sink.send(json!({ "type": "message_update", "n": 0 }));
+	{
+		let (blocked, wake) = &*entered;
+		let mut blocked = blocked.lock().expect("entered");
+		while !*blocked {
+			blocked = wake.wait(blocked).expect("entered wait");
+		}
+	}
+	for n in 0..(QueuedFrameSink::UPDATE_CAPACITY + 1024) {
+		sink.send(json!({ "type": "message_update", "n": n }));
+	}
+	// Protocol-critical frames must survive behind thousands of dropped deltas.
+	sink.send(json!({ "type": "response", "id": "r1" }));
+	sink.send(json!({ "type": "agent_end", "messages": [] }));
+
+	{
+		let (released, wake) = &*gate;
+		*released.lock().expect("gate") = true;
+		wake.notify_all();
+	}
+
+	let deadline = Instant::now() + Duration::from_secs(5);
+	loop {
+		let frames = collected.lock().expect("collected").clone();
+		let response = frames.iter().any(|frame| frame["type"] == "response");
+		let end = frames.iter().any(|frame| frame["type"] == "agent_end");
+		if response && end {
+			break;
+		}
+		assert!(Instant::now() < deadline, "critical frames were dropped: {frames:?}");
+		std::thread::sleep(Duration::from_millis(10));
+	}
+}
