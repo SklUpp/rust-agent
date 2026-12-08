@@ -304,7 +304,8 @@ impl ReadTool {
 					ToolError::Rejected(message)
 					| ToolError::ExecutionFailed(message)
 					| ToolError::InvalidArguments(message)
-					| ToolError::Aborted(message) => message,
+					| ToolError::Aborted(message)
+					| ToolError::Unavailable(message) => message,
 				};
 				let mut result = unsupported(message, target);
 				attach_suffix_details(&mut result.details, suffix_resolution);

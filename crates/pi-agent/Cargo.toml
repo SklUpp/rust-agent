@@ -64,7 +64,7 @@ direct-providers = []
 [dev-dependencies]
 fancy-regex = "0.17" # utok scanner differential oracle
 rand = "0.10" # in-process russh server fixture keys
-ssh-key = { version = "=0.7.0-rc.11", features = ["rand_core"] } # PrivateKey::random for the fixture
+ssh-key = { version = "=0.7.0-rc.13", features = ["rand_core"] } # PrivateKey::random for the fixture
 tokio = { workspace = true, features = ["full"] }
 futures = { workspace = true }
 async-trait = { workspace = true }
