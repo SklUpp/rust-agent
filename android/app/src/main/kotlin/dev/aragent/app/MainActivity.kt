@@ -1,0 +1,83 @@
+package dev.aragent.app
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import dev.aragent.core.data.workspace.WorkspaceSafRepository
+
+class MainActivity : ComponentActivity() {
+
+    private lateinit var connection: AgentConnection
+    private lateinit var factory: AppViewModelFactory
+
+    private val notificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        startAgent()
+        connection.bootstrap()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val app = application as AragentApplication
+        connection = app.connection
+        factory = AppViewModelFactory(
+            repository = app.repository,
+            workspaces = WorkspaceSafRepository(applicationContext),
+            connection = connection,
+            sessionsDir = connection.sessionsDir,
+        )
+        setContent {
+            AragentTheme {
+                AppNavHost(connection = connection, factory = factory)
+            }
+        }
+        requestNotificationsOrStart()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        connection.setForegroundActive(true)
+        connection.bind()
+        connection.bootstrap()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        connection.setForegroundActive(true)
+    }
+
+    override fun onPause() {
+        if (!isChangingConfigurations) connection.setForegroundActive(false)
+        super.onPause()
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations) connection.setForegroundActive(false)
+        super.onStop()
+    }
+
+    private fun requestNotificationsOrStart() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            startAgent()
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            startAgent()
+        }
+    }
+
+    private fun startAgent() {
+        connection.startService()
+        connection.bind()
+    }
+}

@@ -1,0 +1,143 @@
+package dev.aragent.core.nativebridge
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.RemoteException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Synchronous client for [RouterService]'s Messenger IPC. Each call blocks the
+ * caller until the `:router` process replies (or times out); call only from a
+ * worker thread.
+ */
+class RouterClient(private val context: Context) {
+
+    private class Pending {
+        val result = CompletableDeferred<Bundle>()
+    }
+
+    private val pending = ConcurrentHashMap<Int, Pending>()
+    private val nextId = AtomicInteger(1)
+
+    @Volatile
+    private var messenger: Messenger? = null
+
+    private var connection: ServiceConnection? = null
+
+    var onConnected: (() -> Unit)? = null
+
+    val isConnected: Boolean get() = messenger != null
+
+    private val replyHandler = Handler(Looper.getMainLooper()) { message ->
+        pending.remove(message.arg1)?.result?.complete(message.data ?: Bundle())
+        true
+    }
+    private val replyMessenger = Messenger(replyHandler)
+
+    fun bind() {
+        if (connection != null) return
+        val serviceConnection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                messenger = Messenger(service)
+                onConnected?.invoke()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                messenger = null
+                failPending()
+            }
+        }
+        connection = serviceConnection
+        val bound = context.bindService(
+            Intent(context, RouterService::class.java),
+            serviceConnection,
+            Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
+        )
+        if (!bound) {
+            connection = null
+            failPending()
+        }
+    }
+
+    fun unbind() {
+        connection?.let { runCatching { context.unbindService(it) } }
+        connection = null
+        messenger = null
+        failPending()
+    }
+
+    fun start(configJson: String): String =
+        request(RouterIpc.MSG_START_ROUTER, configJson, START_TIMEOUT_MS)
+            ?.getString(RouterIpc.KEY_RESULT)
+            ?: RouterIpc.ERROR_DISCONNECTED
+
+    fun stop(): Int =
+        request(RouterIpc.MSG_STOP_ROUTER, null, STOP_TIMEOUT_MS)
+            ?.getInt(RouterIpc.KEY_RESULT_INT, -1)
+            ?: -1
+
+    fun status(): String =
+        request(RouterIpc.MSG_ROUTER_STATUS, null, STATUS_TIMEOUT_MS)
+            ?.getString(RouterIpc.KEY_RESULT)
+            ?: RouterIpc.ERROR_DISCONNECTED
+
+    private fun request(what: Int, configJson: String?, timeoutMs: Long): Bundle? {
+        val service = messenger ?: return null
+        val id = nextId.getAndIncrement()
+        val request = Pending()
+        pending[id] = request
+        val message = Message.obtain(null, what).apply {
+            arg1 = id
+            replyTo = replyMessenger
+            data = Bundle().apply {
+                configJson?.let { putString(RouterIpc.KEY_CONFIG, it) }
+            }
+        }
+        try {
+            service.send(message)
+        } catch (_: RemoteException) {
+            pending.remove(id)
+            return null
+        }
+        return runBlocking {
+            withTimeoutOrNull(timeoutMs) { request.result.await() }
+        } ?: run {
+            pending.remove(id)
+            Bundle().apply {
+                putString(RouterIpc.KEY_RESULT, RouterIpc.ERROR_TIMEOUT)
+                putInt(RouterIpc.KEY_RESULT_INT, -1)
+            }
+        }
+    }
+
+    private fun failPending() {
+        val error = Bundle().apply {
+            putString(RouterIpc.KEY_RESULT, RouterIpc.ERROR_DISCONNECTED)
+            putInt(RouterIpc.KEY_RESULT_INT, -1)
+        }
+        val iterator = pending.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            iterator.remove()
+            entry.value.result.complete(error)
+        }
+    }
+
+    private companion object {
+        const val START_TIMEOUT_MS = 90_000L
+        const val STOP_TIMEOUT_MS = 30_000L
+        const val STATUS_TIMEOUT_MS = 10_000L
+    }
+}

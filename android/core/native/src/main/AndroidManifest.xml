@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+
+        <service
+            android:name="dev.aragent.core.nativebridge.AgentForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="local_ai_coding_agent" />
+        </service>
+
+        <service
+            android:name="dev.aragent.core.nativebridge.RouterService"
+            android:exported="false"
+            android:process=":router" />
+    </application>
+</manifest>
