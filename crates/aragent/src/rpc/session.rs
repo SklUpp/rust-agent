@@ -761,6 +761,7 @@ impl RpcSession {
 			"provider": provider,
 			"baseUrl": base_url,
 			"reasoning": info.is_some_and(|i| i.reasoning),
+			"input": info
 				.and_then(|i| i.input.clone())
 				.unwrap_or_else(|| vec!["text".to_string()]),
 			"cost": info
