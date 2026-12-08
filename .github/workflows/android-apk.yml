@@ -69,15 +69,16 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: android-apk-host
+          key: android-apk-host-v2
+          cache-workspace-crates: true
           cache-on-failure: true
       - name: Test workspace crates
         run: |
           cargo nextest run --no-fail-fast --locked \
             -p pi-builtins -p pi-agent -p aragent -p aragent-jni -p pi-vcs -p pi-iso
 
-  router-go-tests:
-    name: Go router tests
+  router-android:
+    name: Go router tests & 16 KB librouter.so
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -87,14 +88,51 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: router-android/go.sum
+      - name: Install NDK ${{ env.NDK_VERSION }}
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
       - name: Test router module
         run: |
           set -euo pipefail
           cd router-android
           go test ./...
+      - name: Build librouter.so (Go c-shared)
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          CGO_LDFLAGS: "-Wl,-z,max-page-size=16384"
+        run: |
+          set -euo pipefail
+          API="$ANDROID_API"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC="$TOOLCHAIN/aarch64-linux-android${API}-clang"
+          export CXX="$TOOLCHAIN/aarch64-linux-android${API}-clang++"
+          export CGO_ENABLED=1
+          export GOOS=android
+          export GOARCH=arm64
+          mkdir -p dist-native
+          cd router-android
+          # -s -w keeps the shipped c-shared library small; unstripped was ~105 MB.
+          # -checklinkname=0 is required on Go 1.23+ for wlynxg/anet's Android net.zoneCache linkname.
+          go build -trimpath -buildmode=c-shared -ldflags="-s -w -checklinkname=0" \
+            -o "$GITHUB_WORKSPACE/dist-native/librouter.so" .
+      - name: Assert librouter.so PT_LOAD alignment (16 KB)
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          .github/scripts/check-16kb-elf.sh \
+            "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
+            dist-native/librouter.so
+      - name: Upload librouter.so
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-router-lib
+          path: dist-native/librouter.so
+          if-no-files-found: error
 
-  build-native-libs:
-    name: Build 16 KB-aligned native libs
+  build-aragent-lib:
+    name: Build 16 KB libaragent.so
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -131,15 +169,11 @@ jobs:
         id: setup-ndk
         with:
           ndk-version: ${{ env.NDK_VERSION }}
-      - name: Install Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: router-android/go.sum
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: android-apk-native
+          key: android-apk-native-v2
+          cache-workspace-crates: true
           cache-on-failure: true
       - name: Build libaragent.so for aarch64-linux-android
         env:
@@ -168,74 +202,19 @@ jobs:
           # unstripped cdylib.
           "$TOOLCHAIN/llvm-strip" dist-native/libaragent.so
           test -s dist-native/libaragent.so
-      - name: Build librouter.so (Go c-shared)
-        env:
-          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-          CGO_LDFLAGS: "-Wl,-z,max-page-size=16384"
-        run: |
-          set -euo pipefail
-          API="$ANDROID_API"
-          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC="$TOOLCHAIN/aarch64-linux-android${API}-clang"
-          export CXX="$TOOLCHAIN/aarch64-linux-android${API}-clang++"
-          export CGO_ENABLED=1
-          export GOOS=android
-          export GOARCH=arm64
-          mkdir -p dist-native
-          cd router-android
-          # -s -w keeps the shipped c-shared library small; unstripped was ~105 MB.
-          # -checklinkname=0 is required on Go 1.23+ for wlynxg/anet's Android net.zoneCache linkname.
-          go build -trimpath -buildmode=c-shared -ldflags="-s -w -checklinkname=0" \
-            -o "$GITHUB_WORKSPACE/dist-native/librouter.so" .
-      - name: Assert every PT_LOAD segment is 16 KB aligned
+      - name: Assert libaragent.so PT_LOAD alignment (16 KB)
         env:
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
-          set -euo pipefail
-          READELF="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          check() {
-            local so="$1"
-            file -b "$so" | grep -q 'ELF 64-bit.*aarch64' \
-              || { echo "FAIL: $so is not aarch64 ELF"; file -b "$so"; exit 1; }
-            "$READELF" -h "$so" | grep -q 'AArch64' \
-              || { echo "FAIL: $so machine is not AArch64"; exit 1; }
-            # Every PT_LOAD alignment must be a positive multiple of 0x4000: the
-            # 16 KB requirement is a floor, so 0x4000 and 0x10000 both pass.
-            "$READELF" -l --wide "$so" | awk -v so="$so" '
-              function hexval(h, i, c, v) {
-                sub(/^0x/, "", h)
-                v = 0
-                for (i = 1; i <= length(h); i++) {
-                  c = tolower(substr(h, i, 1))
-                  v = v * 16 + index("0123456789abcdef", c) - 1
-                }
-                return v
-              }
-              $1 == "LOAD" {
-                seen = 1
-                align = hexval($NF)
-                if (align < 16384 || align % 16384 != 0) {
-                  printf "FAIL: %s PT_LOAD Align %s, expected a positive multiple of 0x4000: %s\n", so, $NF, $0
-                  bad = 1
-                }
-              }
-              END {
-                if (!seen) { printf "FAIL: %s has no PT_LOAD segments\n", so; exit 1 }
-                if (bad) exit 1
-              }' || exit 1
-            echo "OK: $so PT_LOAD segments are positive multiples of 0x4000"
-          }
-          check dist-native/libaragent.so
-          check dist-native/librouter.so
-          "$READELF" -l --wide dist-native/libaragent.so | grep 'LOAD' >&2
-          "$READELF" -l --wide dist-native/librouter.so | grep 'LOAD' >&2
-      - name: Upload native libs
+          .github/scripts/check-16kb-elf.sh \
+            "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
+            dist-native/libaragent.so
+      - name: Upload libaragent.so
         uses: actions/upload-artifact@v4
         with:
-          name: android-native-libs
-          path: dist-native/*.so
+          name: android-aragent-lib
+          path: dist-native/libaragent.so
           if-no-files-found: error
-
   license-audit:
     name: License policy and APK notices (D83)
     runs-on: ubuntu-24.04
@@ -540,7 +519,7 @@ jobs:
 
   build-android-apk:
     name: Build debug APK
-    needs: [rust-host-tests, router-go-tests, build-native-libs, license-audit]
+    needs: [rust-host-tests, router-android, build-aragent-lib, license-audit]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -561,21 +540,36 @@ jobs:
             ${{ env.ANDROID_HOME }}/platforms/android-37.1
             ${{ env.ANDROID_HOME }}/build-tools/37.0.0
             ${{ env.ANDROID_HOME }}/licenses
-          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v1
+          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v2
       - name: Accept SDK licenses and install platform 37.1
-        if: steps.cache-android-sdk.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          if [ -d "$ANDROID_HOME/platforms/android-37.1" ] && [ -d "$ANDROID_HOME/build-tools/37.0.0" ]; then
+            echo "Android SDK 37.1 and build-tools 37.0.0 already present"
+            exit 0
+          fi
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | sort -V | tail -n 1)"
           test -n "$SDKMANAGER"
           yes 2>/dev/null | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" --install "platforms;android-37.1" "build-tools;37.0.0"
+          sudo chown -R "$(id -u):$(id -g)" \
+            "$ANDROID_HOME/platforms/android-37.1" \
+            "$ANDROID_HOME/build-tools/37.0.0" \
+            "$ANDROID_HOME/licenses" || true
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-      - name: Download native libs
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          cache-cleanup: on-success
+      - name: Download libaragent.so
         uses: actions/download-artifact@v4
         with:
-          name: android-native-libs
+          name: android-aragent-lib
+          path: native-libs
+      - name: Download librouter.so
+        uses: actions/download-artifact@v4
+        with:
+          name: android-router-lib
           path: native-libs
       - name: Download APK third-party notices
         uses: actions/download-artifact@v4
