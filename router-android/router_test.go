@@ -568,28 +568,30 @@ func TestPanelSessionCookieExchange(t *testing.T) {
 		t.Fatalf("expected HttpOnly SameSite=Strict %s cookie, got %+v", panelSessionCookieName, sessionCookie)
 	}
 
-	// 2. Without cookie + wrong Bearer -> 401.
-	reqUnauth, _ := http.NewRequest(http.MethodGet, base+"/v0/management/config", nil)
-	reqUnauth.Header.Set("Authorization", "Bearer aragent-cookie-session")
-	respUnauth, err := client.Do(reqUnauth)
-	if err != nil {
-		t.Fatalf("unauth GET /v0/management/config: %v", err)
-	}
-	_ = respUnauth.Body.Close()
-	if respUnauth.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("unauth status = %d, want 401", respUnauth.StatusCode)
-	}
+	// 2. Without cookie + wrong Bearer -> 401 on both /v0/management and /v8/management.
+	for _, mgmtPath := range []string{"/v0/management/config", "/v8/management/config"} {
+		reqUnauth, _ := http.NewRequest(http.MethodGet, base+mgmtPath, nil)
+		reqUnauth.Header.Set("Authorization", "Bearer aragent-cookie-session")
+		respUnauth, err := client.Do(reqUnauth)
+		if err != nil {
+			t.Fatalf("unauth GET %s: %v", mgmtPath, err)
+		}
+		_ = respUnauth.Body.Close()
+		if respUnauth.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauth %s status = %d, want 401", mgmtPath, respUnauth.StatusCode)
+		}
 
-	// 3. With HttpOnly cookie + dummy marker -> 200.
-	reqAuth, _ := http.NewRequest(http.MethodGet, base+"/v0/management/config", nil)
-	reqAuth.Header.Set("Authorization", "Bearer aragent-cookie-session")
-	reqAuth.AddCookie(sessionCookie)
-	respAuth, err := client.Do(reqAuth)
-	if err != nil {
-		t.Fatalf("cookie GET /v0/management/config: %v", err)
-	}
-	_ = respAuth.Body.Close()
-	if respAuth.StatusCode != http.StatusOK {
-		t.Fatalf("cookie-authenticated status = %d, want 200", respAuth.StatusCode)
+		// 3. With HttpOnly cookie + dummy marker -> 200.
+		reqAuth, _ := http.NewRequest(http.MethodGet, base+mgmtPath, nil)
+		reqAuth.Header.Set("Authorization", "Bearer aragent-cookie-session")
+		reqAuth.AddCookie(sessionCookie)
+		respAuth, err := client.Do(reqAuth)
+		if err != nil {
+			t.Fatalf("cookie GET %s: %v", mgmtPath, err)
+		}
+		_ = respAuth.Body.Close()
+		if respAuth.StatusCode != http.StatusOK {
+			t.Fatalf("cookie-authenticated %s status = %d, want 200", mgmtPath, respAuth.StatusCode)
+		}
 	}
 }
