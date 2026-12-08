@@ -193,12 +193,14 @@ class AgentConnection(private val context: Context) : AgentBackend {
                     AragentLog.i(AragentLog.TAG_APP, "switchWorkspace skipped: runtime already active in ${workspace.name}")
                     return@withLock
                 }
+                clearActiveRuntime()
                 if (snap.path != null) {
                     runCatching { agent.getState() }.getOrNull()?.let { prevState ->
-                        recordSessionId(snap.path, snap.generation, expectedEpoch = null, prevState)
+                        extractSessionId(prevState)?.let { prevId ->
+                            sessionIdsByWorkspace[snap.path] = prevId
+                        }
                     }
                 }
-                clearActiveRuntime()
                 runCatching { agent.shutdownRuntime() }
                 delay(300)
                 startRuntimeFor(agent, workspace)
@@ -374,10 +376,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         expectedEpoch: Long?,
         stateJson: String,
     ) {
-        val state = runCatching { JSONObject(stateJson) }.getOrNull() ?: return
-        if (!state.optBoolean("ok", true)) return
-        val sessionId = state.optString("sessionId").trim()
-        if (sessionId.isEmpty()) return
+        val sessionId = extractSessionId(stateJson) ?: return
         synchronized(sessionLock) {
             if (runtimeGeneration == expectedGen &&
                 activeRuntimePath == workspacePath &&
@@ -391,6 +390,11 @@ class AgentConnection(private val context: Context) : AgentBackend {
         }
     }
 
+    private fun extractSessionId(stateJson: String): String? {
+        val state = runCatching { JSONObject(stateJson) }.getOrNull() ?: return null
+        if (!state.optBoolean("ok", true)) return null
+        return state.optString("sessionId").trim().takeIf { it.isNotEmpty() }
+    }
     override fun getState(): String {
         val snap = snapshotRuntime()
         val raw = serviceBinder.value?.getState() ?: return NOT_BOUND
