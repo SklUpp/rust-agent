@@ -14,17 +14,45 @@ data class ToolRun(
     val id: String,
     val name: String,
     val args: String,
+    val argsSummary: String = "",
     val output: String = "",
     val running: Boolean = true,
     val isError: Boolean = false,
 )
 
+data class ChatModelOption(
+    val provider: String,
+    val modelId: String,
+) {
+    val label: String get() = "$provider/$modelId"
+}
+
+sealed interface ChatTimelineItem {
+    val key: String
+
+    data class Message(val message: ChatMessage) : ChatTimelineItem {
+        override val key: String get() = message.id
+    }
+
+    data class Tool(val tool: ToolRun) : ChatTimelineItem {
+        override val key: String get() = "tool-${tool.id}"
+    }
+}
+
 data class ChatUiState(
-    val messages: List<ChatMessage> = emptyList(),
-    val tools: List<ToolRun> = emptyList(),
+    val timeline: List<ChatTimelineItem> = emptyList(),
     val dialog: ExtensionUiRequest? = null,
     val streaming: Boolean = false,
     val ready: Boolean = false,
+    val currentModel: String? = null,
+    val thinkingLevel: String? = null,
+    val availableModels: List<ChatModelOption> = emptyList(),
     val error: String? = null,
     val notice: String? = null,
-)
+) {
+    val messages: List<ChatMessage>
+        get() = timeline.mapNotNull { (it as? ChatTimelineItem.Message)?.message }
+
+    val tools: List<ToolRun>
+        get() = timeline.mapNotNull { (it as? ChatTimelineItem.Tool)?.tool }
+}

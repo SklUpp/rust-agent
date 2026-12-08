@@ -12,6 +12,8 @@ import dev.aragent.core.data.rpc.RpcFrameTypes
 import dev.aragent.core.data.rpc.delta
 import dev.aragent.core.data.rpc.textContent
 import dev.aragent.core.data.rpc.thinkingContent
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,8 +26,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 
 class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
@@ -64,10 +64,12 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         AragentLog.i(AragentLog.TAG_UI, "ChatViewModel.sendPrompt chars=${message.length}")
         _state.update { current ->
             current.copy(
-                messages = current.messages + ChatMessage(
-                    id = "local-${localEchoSeq++}",
-                    role = "user",
-                    text = message,
+                timeline = current.timeline + ChatTimelineItem.Message(
+                    ChatMessage(
+                        id = "local-${localEchoSeq++}",
+                        role = "user",
+                        text = message,
+                    ),
                 ),
                 streaming = true,
                 error = null,
@@ -91,6 +93,32 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         if (message.isEmpty()) return
         viewModelScope.launch {
             repository.send(RpcCommand.FollowUp(message = message)).onFailure(::fail)
+        }
+    }
+
+    fun selectModel(provider: String, modelId: String) {
+        if (provider.isBlank() || modelId.isBlank()) return
+        AragentLog.i(AragentLog.TAG_UI, "ChatViewModel.selectModel $provider/$modelId")
+        viewModelScope.launch {
+            repository.send(RpcCommand.SetModel(provider = provider, modelId = modelId))
+                .onSuccess {
+                    runtimeHasModel = true
+                    _state.update {
+                        it.copy(
+                            currentModel = "$provider/$modelId",
+                            notice = "Model set to $provider/$modelId",
+                            error = null,
+                        )
+                    }
+                    refresh()
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    fun loadModels() {
+        viewModelScope.launch {
+            repository.send(RpcCommand.GetAvailableModels()).onFailure(::fail)
         }
     }
 
@@ -153,6 +181,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 if (frame.success == false) {
                     failMessage(frame.error ?: "command failed")
                 } else if (frame.command == "get_available_models") {
+                    applyAvailableModels(frame.data)
                     selectDefaultModel(frame.data)
                 }
             }
@@ -167,26 +196,44 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         }
     }
 
+    private fun applyAvailableModels(data: JsonElement?) {
+        val models = parseModelOptions(data)
+        if (models.isNotEmpty()) {
+            _state.update { it.copy(availableModels = models) }
+        }
+    }
+
     /** Uses the first advertised model when the runtime started without one. */
     private fun selectDefaultModel(data: JsonElement?) {
         if (autoModelRequested || runtimeHasModel) return
-        val models = when (val payload = data) {
-            is JsonArray -> payload
-            is JsonObject -> payload["models"] as? JsonArray
-            else -> null
-        } ?: return
-        val first = models.firstOrNull() as? JsonObject ?: return
-        val provider = first["provider"]?.jsonPrimitive?.contentOrNull ?: return
-        val modelId = first["id"]?.jsonPrimitive?.contentOrNull
-            ?: first["modelId"]?.jsonPrimitive?.contentOrNull
-            ?: return
+        val first = parseModelOptions(data).firstOrNull() ?: return
         autoModelRequested = true
         viewModelScope.launch {
-            repository.send(RpcCommand.SetModel(provider = provider, modelId = modelId))
+            repository.send(RpcCommand.SetModel(provider = first.provider, modelId = first.modelId))
+                .onSuccess {
+                    runtimeHasModel = true
+                    _state.update { it.copy(currentModel = first.label) }
+                }
                 .onFailure { error ->
                     autoModelRequested = false
                     fail(error)
                 }
+        }
+    }
+
+    private fun parseModelOptions(data: JsonElement?): List<ChatModelOption> {
+        val array = when (data) {
+            is JsonArray -> data
+            is JsonObject -> data["models"] as? JsonArray
+            else -> null
+        } ?: return emptyList()
+        return array.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val provider = obj["provider"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull
+                ?: obj["modelId"]?.jsonPrimitive?.contentOrNull
+                ?: return@mapNotNull null
+            ChatModelOption(provider = provider, modelId = id)
         }
     }
 
@@ -240,70 +287,140 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private fun appendDelta(text: String, thinking: Boolean) {
         _state.update { current ->
-            val messages = current.messages.toMutableList()
-            val index = messages.indexOfLast { it.streaming }
+            val timeline = current.timeline.toMutableList()
+            val index = timeline.indexOfLast { it is ChatTimelineItem.Message && it.message.streaming }
             if (index >= 0) {
-                val existing = messages[index]
-                messages[index] = if (thinking) {
+                val existing = (timeline[index] as ChatTimelineItem.Message).message
+                val updated = if (thinking) {
                     existing.copy(thinking = existing.thinking + text)
                 } else {
                     existing.copy(text = existing.text + text)
                 }
+                timeline[index] = ChatTimelineItem.Message(updated)
             } else {
-                messages += ChatMessage(
-                    id = "streaming-assistant",
-                    role = "assistant",
-                    text = if (thinking) "" else text,
-                    thinking = if (thinking) text else "",
-                    streaming = true,
+                timeline += ChatTimelineItem.Message(
+                    ChatMessage(
+                        id = "streaming-assistant-${timeline.size}",
+                        role = "assistant",
+                        text = if (thinking) "" else text,
+                        thinking = if (thinking) text else "",
+                        streaming = true,
+                    ),
                 )
             }
-            current.copy(messages = messages, streaming = true)
+            current.copy(timeline = timeline, streaming = true)
         }
     }
 
     private fun upsertMessage(element: JsonElement, streaming: Boolean) {
-        val message = toMessage(element) ?: return
+        val parsed = toMessageWithTools(element) ?: return
+        if (parsed.role == "toolResult") {
+            applyToolResultMessage(element)
+            return
+        }
         _state.update { current ->
-            val messages = current.messages.toMutableList()
-            if (message.role == "user") {
-                val echo = messages.indexOfLast {
-                    it.role == "user" && it.id.startsWith("local-") && it.text == message.text
+            val timeline = current.timeline.toMutableList()
+            if (parsed.role == "user") {
+                val echo = timeline.indexOfLast {
+                    it is ChatTimelineItem.Message &&
+                        it.message.role == "user" &&
+                        it.message.id.startsWith("local-") &&
+                        it.message.text == parsed.text
                 }
-                if (echo >= 0) messages.removeAt(echo)
+                if (echo >= 0) timeline.removeAt(echo)
             }
-            val streamingIndex = messages.indexOfLast { it.streaming }
+            val message = ChatMessage(
+                id = parsed.id,
+                role = parsed.role,
+                text = parsed.text,
+                thinking = parsed.thinking,
+                streaming = streaming,
+            )
+            val streamingIndex = timeline.indexOfLast {
+                it is ChatTimelineItem.Message && it.message.streaming
+            }
+            val shouldRenderMessage = message.text.isNotEmpty() || message.thinking.isNotEmpty() || streaming
             when {
-                streamingIndex >= 0 && message.role == "assistant" ->
-                    messages[streamingIndex] = message.copy(streaming = streaming)
-                messages.none { it.id == message.id } ->
-                    messages += message.copy(streaming = streaming)
-                else -> {
-                    val existing = messages.indexOfFirst { it.id == message.id }
-                    if (existing >= 0) messages[existing] = message.copy(streaming = streaming)
+                streamingIndex >= 0 && message.role == "assistant" -> {
+                    if (shouldRenderMessage) {
+                        timeline[streamingIndex] = ChatTimelineItem.Message(message)
+                    } else {
+                        timeline.removeAt(streamingIndex)
+                    }
+                }
+                shouldRenderMessage -> {
+                    val existing = timeline.indexOfFirst {
+                        it is ChatTimelineItem.Message && it.message.id == message.id
+                    }
+                    if (existing >= 0) {
+                        timeline[existing] = ChatTimelineItem.Message(message)
+                    } else {
+                        timeline += ChatTimelineItem.Message(message)
+                    }
                 }
             }
-            current.copy(messages = messages, streaming = streaming && message.role == "assistant")
+            current.copy(
+                timeline = timeline,
+                streaming = streaming && message.role == "assistant",
+            )
+        }
+    }
+
+    private fun applyToolResultMessage(element: JsonElement) {
+        val obj = element as? JsonObject ?: return
+        val callId = obj["toolCallId"]?.jsonPrimitive?.contentOrNull ?: return
+        val output = obj["content"]?.textContent().orEmpty()
+        val isError = obj["isError"]?.jsonPrimitive?.booleanOrNull ?: false
+        _state.update { current ->
+            current.copy(
+                timeline = current.timeline.map { item ->
+                    if (item is ChatTimelineItem.Tool && item.tool.id == callId) {
+                        ChatTimelineItem.Tool(
+                            item.tool.copy(output = output, running = false, isError = isError),
+                        )
+                    } else {
+                        item
+                    }
+                },
+            )
         }
     }
 
     private fun startTool(frame: RpcFrame) {
         val id = frame.toolCallId ?: return
+        val name = frame.toolName ?: "tool"
+        val argsRaw = frame.args?.toString().orEmpty()
         val tool = ToolRun(
             id = id,
-            name = frame.toolName ?: "tool",
-            args = frame.args?.toString().orEmpty(),
+            name = name,
+            args = argsRaw,
+            argsSummary = summarizeToolArgs(name, frame.args),
         )
-        _state.update { current -> current.copy(tools = current.tools + tool) }
+        _state.update { current ->
+            val timeline = current.timeline.toMutableList()
+            val existing = timeline.indexOfFirst { it is ChatTimelineItem.Tool && it.tool.id == id }
+            if (existing >= 0) {
+                timeline[existing] = ChatTimelineItem.Tool(tool)
+            } else {
+                timeline += ChatTimelineItem.Tool(tool)
+            }
+            current.copy(timeline = timeline)
+        }
     }
 
     private fun updateTool(frame: RpcFrame) {
         val id = frame.toolCallId ?: return
-        val output = frame.partialResult?.toString() ?: return
+        val output = (frame.partialResult as? JsonObject)?.get("content")?.textContent()
+            ?: frame.partialResult?.toString()
+            ?: return
         _state.update { current ->
             current.copy(
-                tools = current.tools.map { tool ->
-                    if (tool.id == id) tool.copy(output = output) else tool
+                timeline = current.timeline.map { item ->
+                    if (item is ChatTimelineItem.Tool && item.tool.id == id) {
+                        ChatTimelineItem.Tool(item.tool.copy(output = output))
+                    } else {
+                        item
+                    }
                 },
             )
         }
@@ -316,11 +433,13 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             ?: result?.toString().orEmpty()
         _state.update { current ->
             current.copy(
-                tools = current.tools.map { tool ->
-                    if (tool.id == id) {
-                        tool.copy(output = output, running = false, isError = frame.isError)
+                timeline = current.timeline.map { item ->
+                    if (item is ChatTimelineItem.Tool && item.tool.id == id) {
+                        ChatTimelineItem.Tool(
+                            item.tool.copy(output = output, running = false, isError = frame.isError),
+                        )
                     } else {
-                        tool
+                        item
                     }
                 },
             )
@@ -334,18 +453,72 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 ?: ((element["data"] as? JsonObject)?.get("messages") as? JsonArray)
             else -> null
         } ?: return
-        val messages = array.mapNotNull(::toMessage)
-        _state.update { it.copy(messages = messages) }
+
+        val rebuilt = mutableListOf<ChatTimelineItem>()
+        for (raw in array) {
+            val obj = raw as? JsonObject ?: continue
+            val role = obj["role"]?.jsonPrimitive?.contentOrNull ?: continue
+            if (role == "toolResult") {
+                val callId = obj["toolCallId"]?.jsonPrimitive?.contentOrNull ?: continue
+                val output = obj["content"]?.textContent().orEmpty()
+                val isError = obj["isError"]?.jsonPrimitive?.booleanOrNull ?: false
+                val idx = rebuilt.indexOfLast { it is ChatTimelineItem.Tool && it.tool.id == callId }
+                if (idx >= 0) {
+                    val existing = (rebuilt[idx] as ChatTimelineItem.Tool).tool
+                    rebuilt[idx] = ChatTimelineItem.Tool(
+                        existing.copy(output = output, running = false, isError = isError),
+                    )
+                }
+                continue
+            }
+            val parsed = toMessageWithTools(obj) ?: continue
+            if (parsed.text.isNotEmpty() || parsed.thinking.isNotEmpty()) {
+                rebuilt += ChatTimelineItem.Message(
+                    ChatMessage(
+                        id = parsed.id,
+                        role = parsed.role,
+                        text = parsed.text,
+                        thinking = parsed.thinking,
+                    ),
+                )
+            }
+            for (tool in parsed.toolCalls) {
+                rebuilt += ChatTimelineItem.Tool(tool)
+            }
+        }
+        _state.update { it.copy(timeline = rebuilt) }
     }
 
     private fun applyStateSnapshot(element: JsonElement) {
         val objectValue = element as? JsonObject ?: return
-        runtimeHasModel = objectValue["model"] is JsonObject
+        val modelObj = objectValue["model"] as? JsonObject
+        runtimeHasModel = modelObj != null
+        val modelLabel = modelObj?.let {
+            val provider = it["provider"]?.jsonPrimitive?.contentOrNull
+            val id = it["id"]?.jsonPrimitive?.contentOrNull
+                ?: it["modelId"]?.jsonPrimitive?.contentOrNull
+            if (provider != null && id != null) "$provider/$id" else null
+        }
+        val thinkingLevel = objectValue["thinkingLevel"]?.jsonPrimitive?.contentOrNull
         val streaming = objectValue["isStreaming"]?.jsonPrimitive?.booleanOrNull ?: false
-        _state.update { it.copy(streaming = streaming) }
+        _state.update {
+            it.copy(
+                streaming = streaming,
+                currentModel = modelLabel ?: it.currentModel,
+                thinkingLevel = thinkingLevel ?: it.thinkingLevel,
+            )
+        }
     }
 
-    private fun toMessage(element: JsonElement): ChatMessage? {
+    private data class ParsedMessage(
+        val id: String,
+        val role: String,
+        val text: String,
+        val thinking: String,
+        val toolCalls: List<ToolRun>,
+    )
+
+    private fun toMessageWithTools(element: JsonElement): ParsedMessage? {
         val objectValue = element as? JsonObject ?: return null
         val role = objectValue["role"]?.jsonPrimitive?.contentOrNull ?: return null
         val content = objectValue["content"]
@@ -353,8 +526,45 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val thinking = content?.thinkingContent().orEmpty()
         val timestamp = objectValue["timestamp"]?.jsonPrimitive?.contentOrNull
         val id = objectValue["id"]?.jsonPrimitive?.contentOrNull
-            ?: "message-$role-${timestamp ?: text.hashCode()}"
-        return ChatMessage(id = id, role = role, text = text, thinking = thinking)
+            ?: "message-$role-${timestamp ?: (text + thinking).hashCode()}"
+        val toolCalls = (content as? JsonArray)?.mapNotNull { block ->
+            val blockObj = block as? JsonObject ?: return@mapNotNull null
+            if (blockObj["type"]?.jsonPrimitive?.contentOrNull != "toolCall") return@mapNotNull null
+            val callId = blockObj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val name = blockObj["name"]?.jsonPrimitive?.contentOrNull ?: "tool"
+            val argsElem = blockObj["arguments"]
+            ToolRun(
+                id = callId,
+                name = name,
+                args = argsElem?.toString().orEmpty(),
+                argsSummary = summarizeToolArgs(name, argsElem),
+                running = false,
+            )
+        }.orEmpty()
+        return ParsedMessage(id = id, role = role, text = text, thinking = thinking, toolCalls = toolCalls)
+    }
+
+    private fun summarizeToolArgs(toolName: String, args: JsonElement?): String {
+        val obj = args as? JsonObject ?: return args?.toString()?.take(64).orEmpty()
+        val preferredKeys = when (toolName.lowercase()) {
+            "read", "write", "edit" -> listOf("path", "file", "filePath")
+            "bash", "shell" -> listOf("command", "cmd")
+            "grep", "glob" -> listOf("pattern", "path", "query")
+            "eval" -> listOf("language", "title")
+            "web_search" -> listOf("query")
+            "web_fetch" -> listOf("url")
+            else -> listOf("path", "command", "pattern", "query", "title", "url")
+        }
+        for (key in preferredKeys) {
+            val value = (obj[key] as? JsonPrimitive)?.contentOrNull?.trim()
+            if (!value.isNullOrEmpty()) {
+                return value.lineSequence().firstOrNull().orEmpty().take(72)
+            }
+        }
+        return obj.entries.firstOrNull()?.let { (k, v) ->
+            val str = (v as? JsonPrimitive)?.contentOrNull ?: v.toString()
+            "$k: ${str.lineSequence().firstOrNull().orEmpty().take(56)}"
+        }.orEmpty()
     }
 
     private fun fail(error: Throwable) {
@@ -364,6 +574,11 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private fun failMessage(message: String) {
         AragentLog.w(AragentLog.TAG_UI, "ChatViewModel error: $message")
-        _state.update { it.copy(error = message) }
+        _state.update {
+            it.copy(
+                streaming = false,
+                error = message,
+            )
+        }
     }
 }

@@ -19,12 +19,12 @@ data class ProjectUiState(
     val selected: File? = null,
     val branch: String? = null,
     val files: List<String> = emptyList(),
+    val selectedFile: String? = null,
     val preview: String = "",
     val busy: Boolean = false,
     val status: String? = null,
     val error: String? = null,
 )
-
 class ProjectsViewModel(
     private val workspaces: WorkspaceSafRepository,
     private val onWorkspaceSelected: (File) -> Unit = {},
@@ -94,6 +94,7 @@ class ProjectsViewModel(
                     busy = false,
                     branch = snapshot.branch,
                     files = snapshot.files,
+                    selectedFile = null,
                     preview = "",
                 )
             }
@@ -106,11 +107,16 @@ class ProjectsViewModel(
             val text = withContext(Dispatchers.IO) { readPreview(project, relativePath) }
             _state.update {
                 it.copy(
+                    selectedFile = relativePath,
                     preview = text ?: "Binary or unreadable file",
                     error = if (text == null) "Could not preview $relativePath" else null,
                 )
             }
         }
+    }
+
+    fun clearPreview() {
+        _state.update { it.copy(selectedFile = null, preview = "") }
     }
 
     fun exportPreview(treeUri: Uri) {
@@ -129,9 +135,12 @@ class ProjectsViewModel(
             }
         }
     }
-
     fun dismissError() {
         _state.update { it.copy(error = null) }
+    }
+
+    fun dismissStatus() {
+        _state.update { it.copy(status = null) }
     }
 
     private data class ProjectSnapshot(val branch: String?, val files: List<String>)

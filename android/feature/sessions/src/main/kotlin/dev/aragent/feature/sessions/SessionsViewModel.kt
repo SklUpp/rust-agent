@@ -229,11 +229,17 @@ class SessionsViewModel(
             ModelOption(provider = provider, modelId = id)
         }
     }
+    fun dismissError() {
+        _state.update { it.copy(error = null) }
+    }
+
+    fun dismissStatus() {
+        _state.update { it.copy(status = null) }
+    }
 
     private fun fail(error: Throwable) {
         _state.update { it.copy(error = error.message ?: "session command failed") }
     }
-
     private companion object {
         const val MAX_SESSIONS = 200
     }

@@ -1,38 +1,53 @@
 package dev.aragent.app
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Router
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import dev.aragent.core.ui.ErrorBannerCard
+import dev.aragent.core.ui.StatusPill
+import dev.aragent.core.ui.StatusTone
 import dev.aragent.feature.chat.ChatScreen
 import dev.aragent.feature.chat.ChatViewModel
 import dev.aragent.feature.projects.ProjectsScreen
@@ -42,21 +57,19 @@ import dev.aragent.feature.router.RouterViewModel
 import dev.aragent.feature.sessions.SessionsScreen
 import dev.aragent.feature.sessions.SessionsViewModel
 
-private object Routes {
-    const val CHAT = "chat"
-    const val PROJECTS = "projects"
-    const val SESSIONS = "sessions"
-    const val ROUTER = "router"
+sealed class Route(
+    val route: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+) {
+    data object Chat : Route("chat", "Chat", Icons.AutoMirrored.Filled.Chat, Icons.AutoMirrored.Outlined.Chat)
+    data object Projects : Route("projects", "Projects", Icons.Filled.Folder, Icons.Outlined.Folder)
+    data object Sessions : Route("sessions", "Sessions", Icons.Filled.History, Icons.Outlined.History)
+    data object Router : Route("router", "Router", Icons.Filled.Router, Icons.Outlined.Router)
 }
 
-private data class Destination(val route: String, val label: String, val icon: ImageVector)
-
-private val destinations = listOf(
-    Destination(Routes.CHAT, "Chat", Icons.Default.Chat),
-    Destination(Routes.PROJECTS, "Projects", Icons.Default.Folder),
-    Destination(Routes.SESSIONS, "Sessions", Icons.Default.List),
-    Destination(Routes.ROUTER, "Router", Icons.Default.Settings),
-)
+private val routes = listOf(Route.Chat, Route.Projects, Route.Sessions, Route.Router)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,138 +78,242 @@ fun AppNavHost(
     factory: AppViewModelFactory,
 ) {
     val navController = rememberNavController()
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: Routes.CHAT
-    val bootstrapError by connection.bootstrapError.collectAsStateWithLifecycle()
-    val managementKey = remember { connection.managementSecret() }
+    val backStack by navController.currentBackStackEntryAsState()
+    val destination = backStack?.destination
+    val currentRoute = routes.firstOrNull { route ->
+        destination?.hierarchy?.any { it.route == route.route } == true
+    } ?: Route.Chat
 
-    fun navigateTo(route: String) {
-        navController.navigate(route) {
+    val bootstrapError by connection.bootstrapError.collectAsState()
+    val activeWorkspace by connection.activeWorkspace.collectAsState()
+    val serviceConnected by connection.serviceConnected.collectAsState()
+
+    val chatVm: ChatViewModel = viewModel(factory = factory)
+    val projectsVm: ProjectsViewModel = viewModel(factory = factory)
+    val sessionsVm: SessionsViewModel = viewModel(factory = factory)
+    val routerVm: RouterViewModel = viewModel(factory = factory)
+
+    val chatState by chatVm.state.collectAsState()
+    val routerState by routerVm.state.collectAsState()
+
+    fun navigateTo(route: Route) {
+        navController.navigate(route.route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
             restoreState = true
-            popUpTo(Routes.CHAT) { saveState = true }
         }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val expanded = maxWidth >= 600.dp
+        val compact = maxWidth < 600.dp
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text("Aragent") },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ),
+                    title = {
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = currentRoute.label,
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Text(
+                                text = buildString {
+                                    append(activeWorkspace.name)
+                                    chatState.currentModel?.let {
+                                        append(" · ")
+                                        append(it.substringAfter('/'))
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
                     actions = {
-                        TextButton(onClick = connection::stopAgent) { Text("Stop agent") }
+                        StatusPill(
+                            label = if (serviceConnected) "Online" else "Stopped",
+                            tone = if (serviceConnected) StatusTone.Success else StatusTone.Neutral,
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                if (serviceConnected) connection.stopAgent() else connection.startOrRestartAgent()
+                            },
+                            modifier = Modifier.padding(end = 8.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (serviceConnected) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (serviceConnected) "Stop" else "Start")
+                        }
                     },
                 )
             },
             bottomBar = {
-                if (!expanded) {
+                if (compact) {
                     NavigationBar {
-                        destinations.forEach { destination ->
+                        routes.forEach { route ->
+                            val selected = currentRoute == route
                             NavigationBarItem(
-                                selected = currentRoute == destination.route,
-                                onClick = { navigateTo(destination.route) },
-                                icon = { Icon(destination.icon, contentDescription = destination.label) },
-                                label = { Text(destination.label) },
+                                selected = selected,
+                                onClick = { navigateTo(route) },
+                                icon = {
+                                    RouteNavIcon(
+                                        route = route,
+                                        selected = selected,
+                                        chatStreaming = chatState.streaming,
+                                        routerRunning = routerState.running,
+                                        routerError = routerState.error != null,
+                                    )
+                                },
+                                label = { Text(route.label) },
                             )
                         }
                     }
                 }
             },
         ) { padding ->
-            Column(modifier = Modifier.padding(padding).fillMaxSize()) {
-                bootstrapError?.let { message ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = message,
-                            color = androidx.compose.material3.MaterialTheme.colorScheme.error,
-                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
-                        )
-                        TextButton(onClick = connection::dismissBootstrapError) { Text("Dismiss") }
-                    }
-                }
-                Row(modifier = Modifier.weight(1f).fillMaxSize()) {
-                if (expanded) {
-                    NavigationRail {
-                        destinations.forEach { destination ->
+            Row(modifier = Modifier.padding(padding).fillMaxSize()) {
+                if (!compact) {
+                    NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                        routes.forEach { route ->
+                            val selected = currentRoute == route
                             NavigationRailItem(
-                                selected = currentRoute == destination.route,
-                                onClick = { navigateTo(destination.route) },
-                                icon = { Icon(destination.icon, contentDescription = destination.label) },
-                                label = { Text(destination.label) },
+                                selected = selected,
+                                onClick = { navigateTo(route) },
+                                icon = {
+                                    RouteNavIcon(
+                                        route = route,
+                                        selected = selected,
+                                        chatStreaming = chatState.streaming,
+                                        routerRunning = routerState.running,
+                                        routerError = routerState.error != null,
+                                    )
+                                },
+                                label = { Text(route.label) },
                             )
                         }
                     }
                 }
-                NavHost(
-                    navController = navController,
-                    startDestination = Routes.CHAT,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    composable(Routes.CHAT) {
-                        val viewModel: ChatViewModel = viewModel(factory = factory)
-                        val state by viewModel.state.collectAsStateWithLifecycle()
-                        ChatScreen(
-                            state = state,
-                            onSend = viewModel::sendPrompt,
-                            onSteer = viewModel::steer,
-                            onAbort = viewModel::abort,
-                            onAnswerConfirmed = viewModel::answerDialog,
-                            onAnswerValue = viewModel::answerDialogValue,
-                            onCancelDialog = viewModel::cancelDialog,
-                            onDismissError = viewModel::dismissError,
-                            onDismissNotice = viewModel::dismissNotice,
+                Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    bootstrapError?.let { error ->
+                        ErrorBannerCard(
+                            errorText = error,
+                            onDismiss = { connection.clearBootstrapError() },
+                            actionLabel = "Open Router",
+                            onAction = { navigateTo(Route.Router) },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
-                    composable(Routes.PROJECTS) {
-                        val viewModel: ProjectsViewModel = viewModel(factory = factory)
-                        val state by viewModel.state.collectAsStateWithLifecycle()
-                        ProjectsScreen(
-                            state = state,
-                            onImport = viewModel::importTree,
-                            onSelect = viewModel::select,
-                            onOpenFile = viewModel::openFile,
-                            onExport = viewModel::exportPreview,
-                            onRefresh = viewModel::refresh,
-                            onDismissError = viewModel::dismissError,
-                        )
+                    NavHost(
+                        navController = navController,
+                        startDestination = Route.Chat.route,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        composable(Route.Chat.route) {
+                            ChatScreen(
+                                state = chatState,
+                                workspaceName = activeWorkspace.name,
+                                onSend = chatVm::sendPrompt,
+                                onSteer = chatVm::steer,
+                                onAbort = chatVm::abort,
+                                onSelectModel = chatVm::selectModel,
+                                onRefreshModels = chatVm::loadModels,
+                                onOpenProjects = { navigateTo(Route.Projects) },
+                                onOpenRouter = { navigateTo(Route.Router) },
+                                onAnswerConfirmed = chatVm::answerDialog,
+                                onAnswerValue = chatVm::answerDialogValue,
+                                onCancelDialog = chatVm::cancelDialog,
+                                onDismissError = chatVm::dismissError,
+                                onDismissNotice = chatVm::dismissNotice,
+                            )
+                        }
+                        composable(Route.Projects.route) {
+                            val projectsState by projectsVm.state.collectAsState()
+                            ProjectsScreen(
+                                state = projectsState,
+                                activeWorkspace = activeWorkspace,
+                                onImport = projectsVm::importProject,
+                                onSelect = projectsVm::selectProject,
+                                onOpenFile = projectsVm::openFile,
+                                onClearPreview = projectsVm::clearPreview,
+                                onExport = projectsVm::exportPreview,
+                                onRefresh = projectsVm::refresh,
+                                onOpenChat = { navigateTo(Route.Chat) },
+                                onDismissError = projectsVm::dismissError,
+                                onDismissStatus = projectsVm::dismissStatus,
+                            )
+                        }
+                        composable(Route.Sessions.route) {
+                            val sessionsState by sessionsVm.state.collectAsState()
+                            SessionsScreen(
+                                state = sessionsState,
+                                onNewSession = sessionsVm::newSession,
+                                onSwitchSession = sessionsVm::switchSession,
+                                onSetModel = sessionsVm::setModel,
+                                onBranch = sessionsVm::branch,
+                                onRefresh = sessionsVm::refresh,
+                                onLoadModels = sessionsVm::loadModels,
+                                onSelectSession = sessionsVm::selectSession,
+                                onResumeSelected = sessionsVm::resumeSelected,
+                                onForkSelected = sessionsVm::forkSelected,
+                                onOpenChat = { navigateTo(Route.Chat) },
+                                onDismissError = sessionsVm::dismissError,
+                                onDismissStatus = sessionsVm::dismissStatus,
+                            )
+                        }
+                        composable(Route.Router.route) {
+                            RouterScreen(
+                                state = routerState,
+                                managementKey = routerVm.managementKey(),
+                                onStart = routerVm::start,
+                                onStop = routerVm::stop,
+                                onRefresh = routerVm::refresh,
+                                onDismissError = routerVm::dismissError,
+                            )
+                        }
                     }
-                    composable(Routes.SESSIONS) {
-                        val viewModel: SessionsViewModel = viewModel(factory = factory)
-                        val state by viewModel.state.collectAsStateWithLifecycle()
-                        SessionsScreen(
-                            state = state,
-                            onNewSession = viewModel::newSession,
-                            onSwitchSession = viewModel::switchSession,
-                            onSetModel = viewModel::setModel,
-                            onBranch = viewModel::branch,
-                            onRefresh = viewModel::refresh,
-                            onLoadModels = viewModel::loadModels,
-                            onSelectSession = viewModel::selectSession,
-                            onResumeSelected = viewModel::resumeSelectedSession,
-                            onForkSelected = viewModel::forkSelectedSession,
-                            onDismissError = viewModel::dismissError,
-                        )
-                    }
-                    composable(Routes.ROUTER) {
-                        val viewModel: RouterViewModel = viewModel(factory = factory)
-                        val state by viewModel.state.collectAsStateWithLifecycle()
-                        RouterScreen(
-                            state = state,
-                            managementKey = managementKey,
-                            onStart = { viewModel.start(connection.routerConfigJson()) },
-                            onStop = viewModel::stop,
-                            onRefresh = viewModel::refresh,
-                            onDismissError = viewModel::dismissError,
-                        )
-                    }
-                }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun RouteNavIcon(
+    route: Route,
+    selected: Boolean,
+    chatStreaming: Boolean,
+    routerRunning: Boolean,
+    routerError: Boolean,
+) {
+    val icon = if (selected) route.selectedIcon else route.unselectedIcon
+    val showBadge = when (route) {
+        Route.Chat -> chatStreaming
+        Route.Router -> routerError || routerRunning
+        else -> false
+    }
+    if (showBadge) {
+        BadgedBox(
+            badge = {
+                Badge(
+                    containerColor = when {
+                        route == Route.Router && routerError -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.primary
+                    },
+                )
+            },
+        ) {
+            Icon(imageVector = icon, contentDescription = route.label)
+        }
+    } else {
+        Icon(imageVector = icon, contentDescription = route.label)
     }
 }

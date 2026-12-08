@@ -50,8 +50,8 @@ android {
 dependencies {
     implementation(project(":core:native"))
     implementation(project(":core:data"))
+    implementation(project(":core:ui"))
     implementation(project(":feature:chat"))
-    implementation(project(":feature:projects"))
     implementation(project(":feature:sessions"))
     implementation(project(":feature:router"))
 

@@ -61,6 +61,8 @@ class AgentConnection(private val context: Context) : AgentBackend {
     val sessionsDir: File get() = File(configDir, "sessions")
     private val _activeWorkspace = MutableStateFlow(defaultWorkspace)
     val activeWorkspace: StateFlow<File> = _activeWorkspace.asStateFlow()
+    private val _serviceConnected = MutableStateFlow(false)
+    val serviceConnected: StateFlow<Boolean> = _serviceConnected.asStateFlow()
 
     private var frameJob: Job? = null
     private var bound = false
@@ -74,6 +76,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             val agent = service as? AgentForegroundService.AgentBinder ?: return
             AragentLog.i(AragentLog.TAG_APP, "AgentConnection.onServiceConnected")
             serviceBinder.value = agent
+            _serviceConnected.value = true
             frameJob?.cancel()
             frameJob = scope.launch {
                 agent.frames.collect { frame -> proxyFrames.emit(frame) }
@@ -85,11 +88,11 @@ class AgentConnection(private val context: Context) : AgentBackend {
         override fun onServiceDisconnected(name: ComponentName) {
             AragentLog.w(AragentLog.TAG_APP, "AgentConnection.onServiceDisconnected")
             bound = false
+            _serviceConnected.value = false
             serviceBinder.value = null
             frameJob?.cancel()
         }
     }
-
     fun startService() {
         AragentLog.i(AragentLog.TAG_APP, "AgentConnection.startService")
         ContextCompat.startForegroundService(
@@ -100,12 +103,23 @@ class AgentConnection(private val context: Context) : AgentBackend {
 
     fun stopAgent() {
         AragentLog.i(AragentLog.TAG_APP, "AgentConnection.stopAgent")
+        _serviceConnected.value = false
+        bound = false
+        serviceBinder.value = null
+        frameJob?.cancel()
         context.startService(
             Intent(context, AgentForegroundService::class.java)
                 .setAction(AgentForegroundService.ACTION_STOP),
         )
     }
 
+    fun startOrRestartAgent() {
+        AragentLog.i(AragentLog.TAG_APP, "AgentConnection.startOrRestartAgent")
+        _bootstrapError.value = null
+        startService()
+        bind()
+        bootstrap()
+    }
     fun bind() {
         if (bound) return
         AragentLog.i(AragentLog.TAG_APP, "AgentConnection.bind")

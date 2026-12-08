@@ -3,9 +3,9 @@ active_epic_id: e15
 active_story_id: e15s05
 git:
   branch: feat/android-apk
-  head: 237c9f9f34
+  head: 32286b244c
 handoff:
-  last_step_completed: "Implemented P1-P5, restored Yolo host_default() (DeniedUnattended on backgrounded prompts), passed full CI 47980763917 (513ad615da), and added end-to-end logcat instrumentation across Kotlin, Rust JNI/RPC (liblog + panic hook), and Go router (-llog + logrus/gin hook) in 637b6dfe4a/237c9f9f34."
+  last_step_completed: "Delivered P1-P5, end-to-end logcat across Kotlin/Rust/Go (Aragent* tags + panic hooks + secret redaction), and parallelized/cached CI in .github/workflows/android-apk.yml; CI run 47993369616 (32286b244c) green across all 5 jobs; debug APK verified and saved to /sdcard/Download/aragent-debug-32286b244c.apk."
   open_decisions:
     - "R0.4: live Termux filesystem MCP smoke written (cf1e673) behind ARAGENT_LIVE_FILESYSTEM_SMOKE; skipped in CI."
     - "Live device proof of arag artifact on Termux/Android arm64 and Android debug APK smoke pending."
@@ -13,4 +13,4 @@ handoff:
     - "2026-12-08: Android APK spec approved (1a, 2a, 3b updated to standard Yolo default with DeniedUnattended on backgrounded prompts, 4a) as temporary priority focus (e15); per-session SQLite DB refactor and universal v0.2.0 closure (e14) deferred until post-APK."
 next_skill: verify-work
 next_work:
-  - "Confirm green android-apk.yml run 47986609903 on 237c9f9f34, refresh downloaded APK artifact, and optionally run live device APK smoke."
+  - "Await user approval to install /sdcard/Download/aragent-debug-32286b244c.apk and capture Aragent* logcat on device."

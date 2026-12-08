@@ -46,8 +46,13 @@ class RouterClient(private val context: Context) {
     }
     private val replyMessenger = Messenger(replyHandler)
 
+    @Synchronized
     fun bind() {
-        if (connection != null) return
+        if (connection != null && messenger != null) return
+        if (connection != null) {
+            runCatching { context.unbindService(connection!!) }
+            connection = null
+        }
         NativeLog.i("RouterClient.bind")
         val serviceConnection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
@@ -58,6 +63,14 @@ class RouterClient(private val context: Context) {
 
             override fun onServiceDisconnected(name: ComponentName) {
                 NativeLog.w("RouterClient.onServiceDisconnected")
+                connection = null
+                messenger = null
+                failPending()
+            }
+
+            override fun onBindingDied(name: ComponentName) {
+                NativeLog.w("RouterClient.onBindingDied")
+                connection = null
                 messenger = null
                 failPending()
             }
@@ -99,9 +112,22 @@ class RouterClient(private val context: Context) {
             ?: RouterIpc.ERROR_DISCONNECTED
 
     private fun request(what: Int, configJson: String?, timeoutMs: Long): Bundle? {
-        val service = messenger ?: run {
-            NativeLog.w("RouterClient request what=$what skipped: not connected")
-            return null
+        var service = messenger
+        if (service == null) {
+            bind()
+            val deadline = System.currentTimeMillis() + REBIND_WAIT_MS
+            while (messenger == null && System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(50)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+            service = messenger ?: run {
+                NativeLog.w("RouterClient request what=$what skipped: not connected")
+                return null
+            }
         }
         val id = nextId.getAndIncrement()
         val request = Pending()
@@ -149,5 +175,6 @@ class RouterClient(private val context: Context) {
         const val START_TIMEOUT_MS = 90_000L
         const val STOP_TIMEOUT_MS = 30_000L
         const val STATUS_TIMEOUT_MS = 10_000L
+        const val REBIND_WAIT_MS = 2_000L
     }
 }

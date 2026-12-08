@@ -186,4 +186,33 @@ class ChatViewModelTest {
         assertEquals("new workspace", viewModel.state.value.messages.single().text)
         assertEquals(false, backend.sent.any { it.contains("\"set_model\"") })
     }
+
+    @Test
+    fun snapshotRebuildsChronologicalTimelineWithToolCallsAndResults() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        backend.messagesResult = """
+            {"messages":[
+                {"role":"user","content":"read Cargo.toml"},
+                {"role":"assistant","content":[
+                    {"type":"text","text":"Checking file."},
+                    {"type":"toolCall","id":"call-1","name":"read","arguments":{"path":"Cargo.toml"}}
+                ]},
+                {"role":"toolResult","toolCallId":"call-1","toolName":"read","content":"[package]","isError":false},
+                {"role":"assistant","content":[{"type":"text","text":"Done."}]}
+            ]}
+        """.trimIndent()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        val timeline = viewModel.state.value.timeline
+        assertEquals(4, timeline.size)
+        assertEquals(true, timeline[0] is ChatTimelineItem.Message)
+        assertEquals(true, timeline[1] is ChatTimelineItem.Message)
+        val tool = (timeline[2] as ChatTimelineItem.Tool).tool
+        assertEquals("read", tool.name)
+        assertEquals("Cargo.toml", tool.argsSummary)
+        assertEquals("[package]", tool.output)
+        assertEquals(false, tool.running)
+        assertEquals("Done.", (timeline[3] as ChatTimelineItem.Message).message.text)
+    }
 }

@@ -24,6 +24,7 @@ rootProject.name = "aragent-android"
 include(":app")
 include(":core:native")
 include(":core:data")
+include(":core:ui")
 include(":feature:chat")
 include(":feature:projects")
 include(":feature:sessions")
