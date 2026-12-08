@@ -797,10 +797,18 @@ impl BashTool {
 			.filter(|shell| !shell.trim().is_empty())
 			.unwrap_or("sh")
 			.to_string();
-		if !crate::program_on_path(&shell) {
+		let path_owned = env
+			.get("PATH")
+			.cloned()
+			.or_else(|| std::env::var("PATH").ok());
+		if !crate::program_available(
+			&shell,
+			Some(&cwd),
+			path_owned.as_deref().map(std::ffi::OsStr::new),
+		) {
 			return Err(ToolError::Unavailable(format!(
-				"background bash unavailable: shell `{shell}` was not found on PATH; install a POSIX \
-				 shell or set SHELL to its absolute path"
+				"background bash unavailable: shell `{shell}` was not found or is not executable in \
+				 the session PATH; install a POSIX shell or set SHELL to its absolute path"
 			)));
 		}
 		let name = processes.next_background_name();
@@ -957,9 +965,22 @@ impl Default for BashTool {
 fn process_tool_error(error: ProcessError) -> ToolError {
 	match error {
 		ProcessError::Invalid(message) => ToolError::InvalidArguments(message),
+		ProcessError::Failed(message) if exec_unavailable_message(&message) => {
+			ToolError::Unavailable(message)
+		},
 		ProcessError::Failed(message) => ToolError::ExecutionFailed(message),
 		error @ ProcessError::UnknownOutcome(_) => ToolError::ExecutionFailed(error.to_string()),
 	}
+}
+
+/// Spawn failures that mean the host cannot execute the program (missing,
+/// non-executable under Android W^X, or a bad interpreter) rather than the
+/// program running and failing.
+fn exec_unavailable_message(message: &str) -> bool {
+	message.contains("Permission denied")
+		|| message.contains("Exec format error")
+		|| message.contains("os error 13")
+		|| message.contains("os error 8")
 }
 
 #[async_trait]
@@ -3596,6 +3617,88 @@ fn edit_variant_targets(
 		}
 	}
 	targets
+}
+
+/// Raw local paths a tool call may read or write, for approval denylists.
+///
+/// Covers the documented `path`/`file`/`paths`/`files` shapes (including
+/// bracket-encoded JSON arrays used by `grep`/`glob`/`ast_grep`), every
+/// edit-family variant (hashline sections, `apply_patch` headers, rename
+/// destinations, sloppy sections), and `grep`'s `;`-separated target lists.
+/// Internal URLs are intentionally returned as-is; the approval layer ignores
+/// them because they do not name a local file.
+#[must_use]
+pub fn approval_path_arguments(tool: &str, args: &Value) -> Vec<String> {
+	let mut out = Vec::new();
+	for key in ["path", "file", "paths", "files"] {
+		let Some(value) = args.get(key) else {
+			continue;
+		};
+		match value {
+			Value::String(raw) => push_approval_path(&mut out, tool, raw),
+			Value::Array(values) => {
+				for raw in values.iter().filter_map(Value::as_str) {
+					push_approval_path(&mut out, tool, raw);
+				}
+			},
+			_ => {},
+		}
+	}
+	match tool {
+		"apply_patch" => {
+			for (path, _, rename_to) in
+				edit_variant_targets(edit_variants::EditMode::ApplyPatch, args)
+			{
+				push_approval_target(&mut out, &path, rename_to.as_deref());
+			}
+		},
+		"edit" => {
+			for mode in [edit_variants::EditMode::ApplyPatch, edit_variants::EditMode::Sloppy] {
+				for (path, _, rename_to) in edit_variant_targets(mode, args) {
+					push_approval_target(&mut out, &path, rename_to.as_deref());
+				}
+			}
+			if let Some(input) = args.get("input").and_then(Value::as_str) {
+				if let Ok(sections) = hashline::parser::split_patch_sections(input, None) {
+					out.extend(sections.into_iter().map(|section| section.path));
+				}
+				out.extend(
+					edit_variants::sloppy::split_sections(input)
+						.into_iter()
+						.map(|section| section.path),
+				);
+			}
+		},
+		_ => {},
+	}
+	out
+}
+
+fn push_approval_path(out: &mut Vec<String>, tool: &str, raw: &str) {
+	let trimmed = raw.trim();
+	if trimmed.is_empty() {
+		return;
+	}
+	if trimmed.starts_with('[') && trimmed.ends_with(']')
+		&& let Ok(parsed) = serde_json::from_str::<Vec<String>>(trimmed)
+	{
+		out.extend(parsed);
+		return;
+	}
+	if matches!(tool, "grep" | "glob" | "ast_grep") {
+		out.extend(split_top_level_delimited(trimmed));
+	} else {
+		out.push(trimmed.to_string());
+	}
+}
+
+fn push_approval_target(out: &mut Vec<String>, path: &str, rename_to: Option<&str>) {
+	if !path.trim().is_empty() {
+		out.push(path.to_string());
+	}
+	if let Some(dest) = rename_to.filter(|dest| !dest.trim().is_empty()) {
+		out.push(dest.to_string());
+	}
 }
 
 fn normalize_path_like_input(input: &str) -> String {

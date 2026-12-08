@@ -737,6 +737,9 @@ impl RpcMode {
 		)
 		.with_bash_policy(launch.config.bash_policy())
 		.with_router_state_dir(launch.config.router_state_dir.clone())
+		.with_agent_db(Some(launch.agent_db.clone()))
+		.with_sessions_root(launch.store_options.dir.clone())
+		.with_home(std::env::var_os("HOME").map(std::path::PathBuf::from))
 		.with_path_cwd(Some(launch.cwd.clone()))
 		.with_input(Some(approval_input));
 		approvals.set_ask(Some(Arc::new(super::input::RpcAskChannel::new(

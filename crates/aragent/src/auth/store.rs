@@ -1250,10 +1250,12 @@ mod tests {
 	#[test]
 	fn router_backed_providers_reject_upstream_oauth_rows() {
 		let store = CredentialStore::in_memory().expect("store");
-		let error = store
-			.upsert("9router", &oauth("a1", "r1", "acct"))
-			.expect_err("OAuth must not be stored for the router");
-		assert!(error.to_string().contains("router process"), "{error}");
+		for provider in ["9router", "9Router", "ninerouter", "ROUTER", "Router/prod"] {
+			let error = store
+				.upsert(provider, &oauth("a1", "r1", "acct"))
+				.expect_err("OAuth must not be stored for the router");
+			assert!(error.to_string().contains("router process"), "{provider}: {error}");
+		}
 		assert!(
 			store
 				.list_providers()

@@ -28,19 +28,52 @@ pub mod utok;
 pub mod workspace_writer;
 pub mod tls;
 
-/// Resolve `program` the way `execvp` would: a path with a separator is used
-/// as-is, otherwise each `PATH` entry is probed. Hosts without an external
-/// shell (or without `git`) use this to fail closed with a typed unavailable
-/// error instead of spawning and surfacing a raw ENOENT.
-pub(crate) fn program_on_path(program: &str) -> bool {
-	let path = std::path::Path::new(program);
-	if path.is_absolute() || program.contains(std::path::MAIN_SEPARATOR) || program.contains('/') {
-		return path.is_file();
+/// Resolve a program against an explicit cwd and `PATH` environment. Relative
+/// path-like programs (`./hook.sh`, `scripts/hook`) are resolved against the
+/// caller's cwd before the executable check, matching how the child spawn would
+/// resolve them. Android W^X hosts report a missing execute bit as EACCES, so
+/// the preflight requires the executable bit and fails closed before spawn.
+pub(crate) fn program_available(
+	program: &str,
+	cwd: Option<&std::path::Path>,
+	path_env: Option<&std::ffi::OsStr>,
+) -> bool {
+	if program.is_empty() {
+		return false;
 	}
-	let Some(search) = std::env::var_os("PATH") else {
+	let path = std::path::Path::new(program);
+	if path.is_absolute() || program.contains(std::path::MAIN_SEPARATOR) || program.contains('/')
+	{
+		let resolved = match cwd {
+			Some(cwd) if path.is_relative() => cwd.join(path),
+			_ => path.to_path_buf(),
+		};
+		return is_executable(&resolved);
+	}
+	let Some(search) = path_env else {
 		return false;
 	};
-	std::env::split_paths(&search).any(|dir| dir.join(program).is_file())
+	std::env::split_paths(search).any(|dir| is_executable(&dir.join(program)))
+}
+
+/// An existing non-directory file with at least one execute bit (Unix). On
+/// non-Unix targets the executable-bit concept does not apply.
+pub(crate) fn is_executable(path: &std::path::Path) -> bool {
+	let Ok(metadata) = std::fs::metadata(path) else {
+		return false;
+	};
+	if !metadata.is_file() {
+		return false;
+	}
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt as _;
+		metadata.permissions().mode() & 0o111 != 0
+	}
+	#[cfg(not(unix))]
+	{
+		true
+	}
 }
 
 pub use compaction::{CompactionReport, Compactor};
@@ -99,3 +132,38 @@ pub use tools::{
 	ThinkTool, TodoTool, VisionImage, VisionModelCaller, VisionResponse, WriteTool, YieldTool,
 	registry::ToolRegistry, scheduler::ToolScheduler,
 };
+
+#[cfg(test)]
+mod tests {
+	use std::path::Path;
+
+	use super::{is_executable, program_available};
+
+	#[test]
+	fn preflight_rejects_missing_and_non_executable_programs() {
+		let dir = std::env::temp_dir().join(format!(
+			"omp-program-{}-{}",
+			std::process::id(),
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.expect("clock")
+				.as_nanos()
+		));
+		std::fs::create_dir_all(&dir).expect("temp dir");
+		let script = dir.join("hook.sh");
+		std::fs::write(&script, b"#!/bin/sh\n").expect("script");
+		if cfg!(unix) {
+			assert!(!is_executable(&script), "no execute bit");
+			assert!(!program_available("./hook.sh", Some(&dir), None));
+		}
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt as _;
+			std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+				.expect("chmod");
+			assert!(program_available("./hook.sh", Some(&dir), None));
+		}
+		assert!(!program_available("definitely-missing-omp-binary", Some(Path::new("/")), None));
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+}

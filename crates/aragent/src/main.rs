@@ -1142,7 +1142,7 @@ fn run() -> std::result::Result<(), CliError> {
 		.clone()
 		.unwrap_or_else(dirs::agent_dir);
 	let catalog = Arc::new(Catalog::load(&cwd)?);
-	let approvals = Approvals::new(
+	let mut approvals = Approvals::new(
 		config.approval_mode.unwrap_or_else(ApprovalMode::host_default),
 		config.allow.iter().chain(config.tools_allow.iter()).cloned(),
 	)
@@ -1201,6 +1201,14 @@ fn run() -> std::result::Result<(), CliError> {
 		.session_dir
 		.as_ref()
 		.map(|dir| dirs::absolute(&cwd, dir));
+	approvals = approvals
+		.with_agent_db(Some(dirs::agent_dir().join("agent.db")))
+		.with_sessions_root(Some(
+			session_dir
+				.clone()
+				.unwrap_or_else(SessionOptions::default_sessions_root),
+		))
+		.with_home(std::env::var_os("HOME").map(PathBuf::from));
 
 	// TS `main.ts:1234-1264`: prewalk conflicts fail startup; an optional target
 	// that cannot be resolved or has no configured auth only warns and leaves

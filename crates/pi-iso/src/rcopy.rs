@@ -140,9 +140,9 @@ fn git_worktree_add_cli(lower: &Path, merged: &Path) -> IsoResult<()> {
 		.stderr(std::process::Stdio::piped())
 		.output()
 		.map_err(|err| {
-			if err.kind() == std::io::ErrorKind::NotFound {
+			if git_spawn_unavailable(&err) {
 				IsoError::unavailable(
-					"`git` not on PATH; rcopy cannot materialise a worktree from a git source",
+					"`git` cannot be executed; rcopy cannot materialise a worktree from a git source",
 				)
 			} else {
 				IsoError::other(format!("spawn git worktree add: {err}"))
@@ -183,9 +183,9 @@ fn git_worktree_remove_cli(merged: &Path) -> IsoResult<()> {
 		.stderr(std::process::Stdio::piped())
 		.output()
 		.map_err(|err| {
-			if err.kind() == std::io::ErrorKind::NotFound {
+			if git_spawn_unavailable(&err) {
 				IsoError::unavailable(
-					"`git` not on PATH; rcopy cannot unregister a worktree from a git source",
+					"`git` cannot be executed; rcopy cannot unregister a worktree from a git source",
 				)
 			} else {
 				IsoError::other(format!("spawn git worktree remove: {err}"))
@@ -244,6 +244,16 @@ fn seed_dirty_state(lower: &Path, merged: &Path) -> IsoResult<()> {
 	Ok(())
 }
 
+/// Spawn failures that mean the external git CLI cannot be executed at all:
+/// missing, non-executable (Android W^X EACCES), or an invalid interpreter
+/// (ENOEXEC = 8). Retrying the same operation cannot succeed.
+fn git_spawn_unavailable(err: &std::io::Error) -> bool {
+	matches!(
+		err.kind(),
+		std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+	) || (cfg!(unix) && err.raw_os_error() == Some(8))
+}
+
 fn git_capture(cwd: &Path, args: &[&str]) -> IsoResult<Vec<u8>> {
 	let output = crate::git_command()
 		.arg("-C")
@@ -254,9 +264,9 @@ fn git_capture(cwd: &Path, args: &[&str]) -> IsoResult<Vec<u8>> {
 		.stderr(std::process::Stdio::piped())
 		.output()
 		.map_err(|err| {
-			if err.kind() == std::io::ErrorKind::NotFound {
+			if git_spawn_unavailable(&err) {
 				IsoError::unavailable(
-					"`git` not on PATH; rcopy cannot seed dirty state from a git source",
+					"`git` cannot be executed; rcopy cannot seed dirty state from a git source",
 				)
 			} else {
 				IsoError::other(format!("spawn git {}: {err}", args.first().unwrap_or(&"<args>")))
@@ -312,9 +322,9 @@ fn git_apply_with_program(
 		.stderr(std::process::Stdio::piped())
 		.spawn()
 		.map_err(|err| {
-			if err.kind() == std::io::ErrorKind::NotFound {
+			if git_spawn_unavailable(&err) {
 				IsoError::unavailable(
-					"`git` not on PATH; rcopy cannot seed dirty state from a git source",
+					"`git` cannot be executed; rcopy cannot seed dirty state from a git source",
 				)
 			} else {
 				IsoError::other(format!("spawn git apply: {err}"))

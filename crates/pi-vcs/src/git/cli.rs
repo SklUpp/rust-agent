@@ -327,6 +327,20 @@ fn spawn_error(cwd: &Path, err: std::io::Error) -> Error {
 			format!("working directory does not exist: {}", cwd.display()),
 		);
 	}
+	// Android W^X / restrictive storage reports a non-executable binary as
+	// EACCES, and a bad interpreter as ENOEXEC (8). Retrying cannot help, so
+	// the caller sees the same typed unavailable error as a missing binary.
+	if err.kind() == std::io::ErrorKind::PermissionDenied
+		|| (cfg!(unix) && err.raw_os_error() == Some(8))
+	{
+		return Error::Unavailable {
+			feature: format!(
+				"`git` CLI cannot be executed ({}); this operation needs an executable external git \
+				 binary",
+				err
+			),
+		};
+	}
 	Error::Io(err)
 }
 

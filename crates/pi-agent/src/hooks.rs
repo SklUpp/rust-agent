@@ -625,8 +625,14 @@ impl HookEngine {
 		};
 		let mut command = match &rule.invocation {
 			HookInvocation::Argv(argv) => {
-				let mut command = Command::new(&argv[0]);
-				command.args(&argv[1..]);
+				let Some((program, program_args)) = argv.split_first() else {
+					return RuleRun::failed(
+						rule,
+						"hook unavailable: argv must name an executable".to_string(),
+					);
+				};
+				let mut command = Command::new(program);
+				command.args(program_args);
 				command
 			},
 			HookInvocation::Shell(script) => {
@@ -648,7 +654,9 @@ impl HookEngine {
 		// Android and minimal hosts may have no external shell/program. Reject
 		// before spawning so the failure is explicit and typed, not a raw ENOENT.
 		let program = match &rule.invocation {
-			HookInvocation::Argv(argv) => argv[0].as_str(),
+			HookInvocation::Argv(argv) => argv
+				.first()
+				.map_or("<empty argv>", std::string::String::as_str),
 			HookInvocation::Shell(_) => {
 				if cfg!(unix) {
 					"sh"
@@ -657,10 +665,14 @@ impl HookEngine {
 				}
 			},
 		};
-		if !crate::program_on_path(program) {
+		if !crate::program_available(
+			program,
+			Some(&self.cwd),
+			std::env::var_os("PATH").as_deref(),
+		) {
 			return RuleRun::failed(
 				rule,
-				format!("hook unavailable: `{program}` was not found on PATH"),
+				format!("hook unavailable: `{program}` was not found or is not executable"),
 			);
 		}
 		// Hooks inherit only the platform allowlist: provider keys, `PI_*`
@@ -1148,6 +1160,23 @@ mod tests {
 			fail_closed: false,
 		}]);
 		assert_eq!(engine(config).session_start().await.additional_context, ["argv ok"]);
+	}
+
+	#[tokio::test]
+	async fn empty_argv_reports_unavailable_without_panicking() {
+		let rule = HookRule {
+			event: HookEvent::SessionStart,
+			matcher: None,
+			invocation: HookInvocation::Argv(Vec::new()),
+			timeout_ms: 2_000,
+			fail_closed: false,
+		};
+		let engine = engine(HookConfig::new(vec![rule.clone()]));
+		let run = engine.run_rule(&rule, &json!({})).await;
+		assert!(
+			run.failure_reason().is_some_and(|reason| reason.contains("argv")),
+			"empty argv must report unavailable, not panic"
+		);
 	}
 
 	#[tokio::test]

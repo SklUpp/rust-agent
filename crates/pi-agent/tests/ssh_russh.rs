@@ -21,7 +21,7 @@ use std::{
 use pi_agent::{
 	CancellationToken,
 	tools::{
-		internal_urls::{InternalUrl, UrlScope},
+		internal_urls::{InternalUrl, ProtocolHandler, UrlScope},
 		ssh::{SshProtocolHandler, SshTarget},
 	},
 };
@@ -153,6 +153,8 @@ impl Fixture {
 	fn handler(&self, dir: &Path) -> SshProtocolHandler {
 		SshProtocolHandler::new()
 			.with_ssh_dir(dir)
+			// Never read the developer/CI `~/.ssh/config` for alias expansion.
+			.with_ssh_config_path(dir.join("ssh_config"))
 			.with_timeout(Duration::from_secs(5))
 	}
 }

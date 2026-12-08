@@ -538,6 +538,9 @@ pub struct SshProtocolHandler {
 	/// Override for `<PI_CONFIG_DIR>/ssh` (keys + known_hosts); Android hosts
 	/// point this at app-private storage.
 	ssh_dir:             Option<PathBuf>,
+	/// Override for `~/.ssh/config` alias expansion. Tests pin this so a
+	/// developer/CI home config never changes name resolution.
+	ssh_config_path:     Option<PathBuf>,
 	/// Explicit opt-in for recording an unknown host key on first use.
 	learn_unknown_hosts: bool,
 	timeout:             Duration,
@@ -559,6 +562,7 @@ impl SshProtocolHandler {
 		Self {
 			probes:              Mutex::new(BTreeSet::new()),
 			ssh_dir:             None,
+			ssh_config_path:     None,
 			learn_unknown_hosts: false,
 			timeout:             SSH_TIMEOUT,
 			// Fail closed: project `ssh.json` files are opt-in, and the policy
@@ -595,6 +599,22 @@ impl SshProtocolHandler {
 	pub fn with_ssh_dir(mut self, dir: impl Into<PathBuf>) -> Self {
 		self.ssh_dir = Some(dir.into());
 		self
+	}
+
+	/// Override the `~/.ssh/config` file used for bare-host alias expansion.
+	/// Production leaves this unset; tests pin an empty file so the ambient
+	/// developer/CI SSH config cannot change resolution.
+	#[must_use]
+	pub fn with_ssh_config_path(mut self, path: impl Into<PathBuf>) -> Self {
+		self.ssh_config_path = Some(path.into());
+		self
+	}
+
+	fn ssh_config(&self) -> Vec<SshConfigHost> {
+		match &self.ssh_config_path {
+			Some(path) => read_ssh_config(path),
+			None => ssh_config_hosts(),
+		}
 	}
 
 	/// Record an unknown host key on first use instead of failing closed. A
@@ -691,7 +711,7 @@ impl SshProtocolHandler {
 		let allow_project_config = (self.trust_policy)(cwd);
 		let configured = load_configured_hosts(cwd, allow_project_config);
 		let content = if configured.is_empty() {
-			format_host_index(&ssh_config_hosts())
+			format_host_index(&self.ssh_config())
 		} else {
 			format_configured_index(&configured)
 		};
@@ -725,7 +745,12 @@ impl ProtocolHandler for SshProtocolHandler {
 			return Ok(self.host_index(url, &context.cwd).await);
 		}
 		let allow_project_config = (self.trust_policy)(&context.cwd);
-		let target = resolve_target(&url.host, &context.cwd, allow_project_config)?;
+		let target = resolve_target_with(
+			&url.host,
+			&context.cwd,
+			allow_project_config,
+			&self.ssh_config(),
+		)?;
 		let remote_path = remote_path_from_url(url)?;
 		let transport = self.transport(&target)?;
 		self.ensure_posix(&transport, &context.signal).await?;
@@ -968,14 +993,16 @@ fn percent_decode(input: &str) -> Result<String, String> {
 	String::from_utf8(out).map_err(|_| "ssh://: percent-escapes are not valid UTF-8".to_string())
 }
 
-/// Resolve the raw authority (`[user@]host[:port]`) to a target, rejecting
-/// everything OpenSSH would otherwise interpret as an option or password.
-fn resolve_target(
+/// Resolve the raw authority (`[user@]host[:port]`) to a target with an
+/// explicit `~/.ssh/config` alias set, rejecting everything OpenSSH would
+/// otherwise interpret as an option or password.
+fn resolve_target_with(
 	authority: &str,
 	cwd: &Path,
 	allow_project_config: bool,
+	ssh_config: &[SshConfigHost],
 ) -> Result<SshTarget, String> {
-	let target = resolve_authority(authority, cwd, allow_project_config)?;
+	let target = resolve_authority(authority, cwd, allow_project_config, ssh_config)?;
 	// Validate the FINAL destination, configured `ssh.json` entries included, with
 	// the same rules the URI path uses. Configured values never pass through the
 	// URI parsing above, so without this an `ssh.json` host of `user@host` or an
@@ -1002,6 +1029,7 @@ fn resolve_authority(
 	authority: &str,
 	cwd: &Path,
 	allow_project_config: bool,
+	ssh_config: &[SshConfigHost],
 ) -> Result<SshTarget, String> {
 	let (userinfo, host_port) = match authority.split_once('@') {
 		Some((user, rest)) if !rest.contains('@') => (Some(user), rest),
@@ -1070,17 +1098,17 @@ fn resolve_authority(
 	let mut username = username;
 	let mut port = port;
 	let mut key_path = None;
-	if let Some(alias) = ssh_config_hosts().into_iter().find(|alias| alias.name == host) {
-		if let Some(hostname) = alias.hostname {
+	if let Some(alias) = ssh_config.iter().find(|alias| alias.name == host) {
+		if let Some(hostname) = alias.hostname.clone() {
 			host = hostname;
 		}
 		if username.is_none() {
-			username = alias.user;
+			username = alias.user.clone();
 		}
 		if port.is_none() {
 			port = alias.port;
 		}
-		key_path = alias.identity;
+		key_path = alias.identity.clone();
 	}
 	Ok(SshTarget { host, username, port, key_path })
 }
@@ -1333,7 +1361,11 @@ fn ssh_config_hosts() -> Vec<SshConfigHost> {
 	let Some(home) = home_dir() else {
 		return Vec::new();
 	};
-	let Ok(text) = std::fs::read_to_string(home.join(".ssh").join("config")) else {
+	read_ssh_config(&home.join(".ssh").join("config"))
+}
+
+fn read_ssh_config(path: &Path) -> Vec<SshConfigHost> {
+	let Ok(text) = std::fs::read_to_string(path) else {
 		return Vec::new();
 	};
 	parse_ssh_config(&text)
@@ -1510,6 +1542,15 @@ mod tests {
 		fn drop(&mut self) {
 			let _ = fs::remove_dir_all(&self.0);
 		}
+	}
+
+	/// Resolve without touching the developer/CI `~/.ssh/config`.
+	fn resolve_target(
+		authority: &str,
+		cwd: &Path,
+		allow_project_config: bool,
+	) -> Result<SshTarget, String> {
+		super::resolve_target_with(authority, cwd, allow_project_config, &[])
 	}
 
 	fn runtime() -> tokio::runtime::Runtime {

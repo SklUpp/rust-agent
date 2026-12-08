@@ -60,7 +60,11 @@ use store::{
 /// race D27 forbids. Login is not offered for them.
 #[must_use]
 pub fn is_router_backed_provider(provider: &str) -> bool {
-	matches!(provider, "9router" | "ninerouter")
+	let provider = provider.trim();
+	let provider = provider.split('/').next().unwrap_or(provider);
+	["router", "9router", "ninerouter"]
+		.iter()
+		.any(|name| provider.eq_ignore_ascii_case(name))
 }
 
 /// `onAuth` payload: the URL the host should open, an optional loopback-only
