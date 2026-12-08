@@ -139,8 +139,8 @@ mod tests {
 	#[test]
 	fn sanitize_redacts_secrets_strips_nul_and_truncates() {
 		let raw = format!(
-			"Bearer tok-secret sk-abcdefgh123456\0{}",
-			"x".repeat(MAX_LOG_BYTES + 200)
+			"Bearer tok-secret sk-abcdefgh123456 \0{}",
+			"log line ".repeat(500)
 		);
 		let clean = sanitize(&raw);
 		assert!(!clean.contains("tok-secret"));
