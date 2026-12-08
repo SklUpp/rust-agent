@@ -28,6 +28,19 @@ data class RpcImage(
     val data: String,
 )
 
+@Serializable
+data class RpcTodoItem(
+    val content: String,
+    val status: String = "pending",
+    val blocker: String? = null,
+)
+
+@Serializable
+data class RpcTodoPhase(
+    val name: String,
+    val tasks: List<RpcTodoItem> = emptyList(),
+)
+
 /**
  * Commands accepted by `RpcHost` on the native side. The sealed discriminator
  * is the wire `type` field; null fields are omitted.
@@ -64,9 +77,16 @@ sealed interface RpcCommand {
     data class Abort(val id: String? = null) : RpcCommand
 
     @Serializable
+    @SerialName("abort_and_prompt")
+    data class AbortAndPrompt(
+        val id: String? = null,
+        val message: String,
+        val images: List<RpcImage>? = null,
+    ) : RpcCommand
+
+    @Serializable
     @SerialName("get_state")
     data class GetState(val id: String? = null) : RpcCommand
-
     @Serializable
     @SerialName("get_messages")
     data class GetMessages(val id: String? = null) : RpcCommand
@@ -175,8 +195,101 @@ sealed interface RpcCommand {
         val id: String? = null,
         val customInstructions: String? = null,
     ) : RpcCommand
-}
 
+    @Serializable
+    @SerialName("set_fast_mode")
+    data class SetFastMode(
+        val id: String? = null,
+        val enabled: Boolean,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("cycle_model")
+    data class CycleModel(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("cycle_thinking_level")
+    data class CycleThinkingLevel(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("set_steering_mode")
+    data class SetSteeringMode(
+        val id: String? = null,
+        val mode: String,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("set_follow_up_mode")
+    data class SetFollowUpMode(
+        val id: String? = null,
+        val mode: String,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("set_interrupt_mode")
+    data class SetInterruptMode(
+        val id: String? = null,
+        val mode: String,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("set_auto_retry")
+    data class SetAutoRetry(
+        val id: String? = null,
+        val enabled: Boolean,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("abort_retry")
+    data class AbortRetry(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("get_subagent_messages")
+    data class GetSubagentMessages(
+        val id: String? = null,
+        val subagentId: String? = null,
+        val sessionFile: String? = null,
+        val fromByte: Long? = null,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("get_branch_messages")
+    data class GetBranchMessages(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("get_advisor_status")
+    data class GetAdvisorStatus(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("get_last_assistant_text")
+    data class GetLastAssistantText(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("get_messages_page")
+    data class GetMessagesPage(
+        val id: String? = null,
+        val cursor: String? = null,
+        val limit: Int? = null,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("get_login_providers")
+    data class GetLoginProviders(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("login")
+    data class Login(
+        val id: String? = null,
+        val providerId: String,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("set_todos")
+    data class SetTodos(
+        val id: String? = null,
+        val phases: List<RpcTodoPhase>,
+    ) : RpcCommand
+}
 fun RpcCommand.toJson(): String = RpcJson.encodeToString(RpcCommand.serializer(), this)
 
 /** One decoded JSON frame from the runtime; unknown fields are ignored. */
@@ -206,10 +319,17 @@ data class RpcFrame(
     val cancelled: Boolean? = null,
     val aborted: Boolean? = null,
     val payload: JsonElement? = null,
+    val url: String? = null,
+    val launchUrl: String? = null,
+    val instructions: String? = null,
+    val attempt: Int? = null,
+    val maxAttempts: Int? = null,
+    val delayMs: Long? = null,
+    val customType: String? = null,
+    val details: JsonElement? = null,
     val assistantMessageEvent: JsonElement? = null,
     val messages: JsonElement? = null,
 )
-
 object RpcFrameTypes {
     const val READY = "ready"
     const val RESPONSE = "response"
