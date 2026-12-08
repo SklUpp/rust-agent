@@ -190,6 +190,11 @@ class AgentConnection(private val context: Context) : AgentBackend {
                     AragentLog.i(AragentLog.TAG_APP, "switchWorkspace skipped: runtime already active in ${workspace.name}")
                     return@withLock
                 }
+                activeRuntimePath?.let { prevPath ->
+                    runCatching { agent.getState() }.getOrNull()?.let { prevState ->
+                        recordSessionIdFromStateJson(prevPath, prevState)
+                    }
+                }
                 runCatching { agent.shutdownRuntime() }
                 activeRuntimePath = null
                 delay(300)
@@ -265,6 +270,9 @@ class AgentConnection(private val context: Context) : AgentBackend {
         } else {
             AragentLog.i(AragentLog.TAG_APP, "startRuntimeFor ready router=$resolved")
             activeRuntimePath = targetPath
+            runCatching { agent.getState() }.getOrNull()?.let { stateJson ->
+                recordSessionIdFromStateJson(targetPath, stateJson)
+            }
             _bootstrapError.value = null
             proxyFrames.tryEmit("""{"type":"ready"}""")
         }
@@ -314,18 +322,36 @@ class AgentConnection(private val context: Context) : AgentBackend {
                         .apply()
                 }
             }
-            val workspacePath = activeRuntimePath ?: canonicalPathOf(_activeWorkspace.value)
-            if (command in setOf("get_state", "switch_session", "new_session", "fork", "branch") && data != null) {
-                val sessionId = data.optString("sessionId").trim()
-                if (sessionId.isNotEmpty()) {
-                    sessionIdsByWorkspace[workspacePath] = sessionId
+            val workspacePath = activeRuntimePath ?: return
+            if (command in setOf("get_state", "switch_session", "new_session", "fork", "branch")) {
+                val fromData = data?.optString("sessionId")?.trim().orEmpty()
+                if (fromData.isNotEmpty()) {
+                    sessionIdsByWorkspace[workspacePath] = fromData
+                } else {
+                    serviceBinder.value?.getState()?.let { stateJson ->
+                        recordSessionIdFromStateJson(workspacePath, stateJson)
+                    }
                 }
             }
         }
     }
 
-    override fun getState(): String = serviceBinder.value?.getState() ?: NOT_BOUND
+    private fun recordSessionIdFromStateJson(workspacePath: String, stateJson: String) {
+        runCatching {
+            val state = JSONObject(stateJson)
+            if (!state.optBoolean("ok", true)) return
+            val sessionId = state.optString("sessionId").trim()
+            if (sessionId.isNotEmpty()) {
+                sessionIdsByWorkspace[workspacePath] = sessionId
+            }
+        }
+    }
 
+    override fun getState(): String {
+        val raw = serviceBinder.value?.getState() ?: return NOT_BOUND
+        activeRuntimePath?.let { recordSessionIdFromStateJson(it, raw) }
+        return raw
+    }
     override fun getMessages(): String = serviceBinder.value?.getMessages() ?: NOT_BOUND
 
     override fun cancelTurn(): String = serviceBinder.value?.cancelTurn() ?: NOT_BOUND
