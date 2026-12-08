@@ -184,6 +184,9 @@ impl Tool for InspectImageTool {
 		}
 
 		let target = super::read::resolve_path(ctx, &expand_tilde(raw_path, ctx));
+		if super::approver_protects_path(ctx, &target) {
+			return Err(super::protected_path_error(&target));
+		}
 		let prepared = load_prepared_image(&target).await?;
 
 		let vision = self.vision.as_ref().ok_or_else(|| {

@@ -1610,6 +1610,14 @@ pub trait ToolApprover: Send + Sync {
 		false
 	}
 
+	/// Whether `path` is protected host state that tools must never walk,
+	/// open, or modify (D27 denylist). The default trusts every path;
+	/// approvers that own protected state override this so walkers can prune
+	/// and file tools can refuse even after canonicalization.
+	fn is_path_protected(&self, _path: &std::path::Path) -> bool {
+		false
+	}
+
 	/// Interactive frontend exposed to the `ask` tool, when this approver is
 	/// backed by one. Children receive a stripped approver, so delegated runs
 	/// stay headless.

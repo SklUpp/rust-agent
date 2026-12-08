@@ -697,6 +697,15 @@ fn shell_quote_token(token: &str) -> String {
 
 #[async_trait]
 impl pi_agent::ToolApprover for Approvals {
+	fn is_path_protected(&self, path: &Path) -> bool {
+		let (protected_files, protected_dirs) = self.protected_state();
+		// Canonicalization failure for an existing path is treated as
+		// protected: containment cannot be proven.
+		canonical_for_denial(path.to_path_buf()).map_or(true, |candidate| {
+			path_is_protected(&candidate, &protected_files, &protected_dirs)
+		})
+	}
+
 	fn ask_channel(&self) -> Option<std::sync::Arc<dyn pi_agent::tools::ask::AskChannel>> {
 		Approvals::ask_channel(self)
 	}
@@ -840,20 +849,7 @@ impl pi_agent::ToolApprover for Approvals {
 }
 
 impl Approvals {
-	fn internal_path_denial(&self, tool: &str, args: &serde_json::Value) -> Option<String> {
-		let raw_paths = pi_agent::tools::approval_path_arguments(tool, args);
-		if raw_paths.is_empty() {
-			return None;
-		}
-		let cwd = self
-			.path_cwd
-			.clone()
-			.or_else(|| std::env::current_dir().ok())
-			.unwrap_or_else(|| PathBuf::from("."));
-		let home = self
-			.home
-			.clone()
-			.or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+	fn protected_state(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
 		let agent_db = self
 			.agent_db
 			.clone()
@@ -893,6 +889,24 @@ impl Approvals {
 				protected_files.push(protected_canonical(root.join(name)));
 			}
 		}
+		(protected_files, protected_dirs)
+	}
+
+	fn internal_path_denial(&self, tool: &str, args: &serde_json::Value) -> Option<String> {
+		let raw_paths = pi_agent::tools::approval_path_arguments(tool, args);
+		if raw_paths.is_empty() {
+			return None;
+		}
+		let cwd = self
+			.path_cwd
+			.clone()
+			.or_else(|| std::env::current_dir().ok())
+			.unwrap_or_else(|| PathBuf::from("."));
+		let home = self
+			.home
+			.clone()
+			.or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+		let (protected_files, protected_dirs) = self.protected_state();
 		let recursive = pi_agent::tools::is_recursive_path_tool(tool);
 		for raw in raw_paths {
 			let raw = raw.trim();
@@ -1052,11 +1066,14 @@ fn search_root_contains_protected(
 }
 
 /// True when a glob can match protected state. It must actually match a
-/// protected file, a protected directory, a synthetic descendant marker, or an
-/// ancestor directory under `cwd` (recursive tools walk matches). Benign
-/// extension-filtered globs such as `**/*.rs` therefore stay allowed, while
-/// `**`, `**/*.db`, `ssh/*`, and `router/*` are denied. Invalid globs fail
-/// closed.
+/// protected file, a protected directory, a known state name (`id_ed25519`,
+/// `known_hosts`, `*.json`, `*.pem`, `*.key`, `*.yaml`, `*.db`), an actual
+/// entry inside an existing protected directory, or an ancestor directory
+/// below `cwd` (recursive tools walk matches). Benign extension-filtered globs
+/// such as `**/*.rs` therefore stay allowed, while `**`, `**/*.json`,
+/// `**/*.db`, `**/id_ed25519`, `ssh/*`, and `router/*` are denied. Invalid
+/// globs fail closed. Runtime walkers additionally prune protected paths via
+/// the approver's `is_path_protected` predicate.
 fn glob_overlaps_protected(
 	pattern: &str,
 	cwd: &Path,
@@ -1110,13 +1127,45 @@ fn glob_overlaps_protected(
 }
 
 fn glob_matches_dir_marker(matcher: &globset::GlobMatcher, dir: &Path) -> bool {
-	["D27_PROTECTED", "D27_PROTECTED.json", "D27_PROTECTED.db"]
-		.into_iter()
-		.any(|name| {
-			matcher.is_match(dir.join(name))
-				|| matcher.is_match(dir.join("nested").join(name))
-				|| matcher.is_match(dir.join("nested").join("nested2").join(name))
-		})
+	const MARKERS: [&str; 16] = [
+		"D27_PROTECTED",
+		"D27_PROTECTED.json",
+		"D27_PROTECTED.db",
+		"D27_PROTECTED.yaml",
+		"D27_PROTECTED.pem",
+		"D27_PROTECTED.key",
+		"id_ed25519",
+		"id_ecdsa",
+		"id_rsa",
+		"known_hosts",
+		"config.yaml",
+		"auth.json",
+		"state.json",
+		"router.db",
+		"credentials.json",
+		"sessions.db",
+	];
+	for name in MARKERS {
+		if matcher.is_match(dir.join(name))
+			|| matcher.is_match(dir.join("nested").join(name))
+			|| matcher.is_match(dir.join("nested").join("nested2").join(name))
+		{
+			return true;
+		}
+	}
+	// Real state inside an existing protected directory is authoritative: a
+	// glob that names any actual entry must not be treated as benign.
+	if let Ok(entries) = std::fs::read_dir(dir) {
+		for entry in entries.take(256).flatten() {
+			let path = dir.join(entry.file_name());
+			if matcher.is_match(&path)
+				|| matcher.is_match(dir.join("nested").join(entry.file_name()))
+			{
+				return true;
+			}
+		}
+	}
+	false
 }
 
 /// Ancestors of protected paths that lie strictly below `cwd`. Matching one of
@@ -1323,6 +1372,12 @@ mod tests {
 				.is_some(),
 			"root-recursive glob overlapping a protected file"
 		);
+		assert!(
+			policy
+				.internal_path_denial("glob", &serde_json::json!({"path": "**/*.json"}))
+				.is_some(),
+			"root-recursive json glob overlapping router/ssh state"
+		);
 		// Edit-family targets: `apply_patch` headers and rename destinations.
 		assert!(
 			policy
@@ -1369,6 +1424,8 @@ mod tests {
 				.is_some(),
 			"routerStateDir contents are denied"
 		);
+		assert!(policy.is_path_protected(&root.join("state/ssh/id_ed25519")));
+		assert!(!policy.is_path_protected(&root.join("visible.rs")));
 		// Recursive/listing tools must not walk an ancestor of protected state,
 		// including the implicit cwd when `path` is omitted.
 		assert!(

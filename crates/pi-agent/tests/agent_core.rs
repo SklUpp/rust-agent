@@ -1840,6 +1840,61 @@ async fn glob_literal_paths_with_metacharacters() {
 	assert_eq!(res_dir_pattern.content, "[id]/page.tsx");
 }
 
+#[tokio::test]
+async fn walkers_skip_approver_protected_paths() {
+	use pi_agent::{AgentContext, ToolApprover};
+
+	struct ProtectedApprover {
+		root: std::path::PathBuf,
+	}
+
+	#[async_trait]
+	impl ToolApprover for ProtectedApprover {
+		async fn approve(&self, _name: &str, _args: &serde_json::Value) -> Result<(), String> {
+			Ok(())
+		}
+
+		fn is_path_protected(&self, path: &std::path::Path) -> bool {
+			path.starts_with(&self.root)
+		}
+	}
+
+	let dir = TempDir::new("walker-exclusion");
+	let state = dir.path.join("state/ssh");
+	std::fs::create_dir_all(&state).expect("mkdir state/ssh");
+	std::fs::write(state.join("id_ed25519"), "TOP_SECRET_PRIVATE_KEY").expect("write key");
+	std::fs::write(dir.path.join("visible.rs"), "fn visible() {}\n").expect("write source");
+
+	let ctx = AgentContext::with_approver(
+		dir.path.clone(),
+		pi_agent::CancellationToken::new(),
+		Some(Arc::new(ProtectedApprover { root: state.clone() })),
+	);
+
+	let grep = GrepTool
+		.execute(&json!({"pattern": "TOP_SECRET", "path": "."}), &ctx)
+		.await
+		.expect("grep");
+	assert!(!grep.is_error);
+	assert!(!grep.content.contains("TOP_SECRET"), "walker must prune the protected dir: {}", grep.content);
+
+	// A broad glob is allowed to walk the ancestor, but the protected file is
+	// pruned, so its name never appears in the result.
+	let glob = GlobTool
+		.execute(&json!({"path": "**/*"}), &ctx)
+		.await
+		.expect("glob");
+	assert!(!glob.is_error);
+	assert!(!glob.content.contains("id_ed25519"), "glob: {}", glob.content);
+	assert!(glob.content.contains("visible.rs"), "glob: {}", glob.content);
+
+	// A direct protected root is rejected, not silently searched.
+	let direct = GrepTool
+		.execute(&json!({"pattern": "TOP_SECRET", "path": "state/ssh"}), &ctx)
+		.await;
+	assert!(direct.is_err(), "direct protected grep root must be refused");
+}
+
 #[test]
 fn sse_lines_parse_into_chunks_and_done() {
 	assert!(parse_sse_line(": keep-alive").is_none());

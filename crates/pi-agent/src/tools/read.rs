@@ -773,6 +773,9 @@ impl Tool for ReadTool {
 		};
 
 		let mut target = resolve_path(ctx, &path_part);
+		if super::approver_protects_path(ctx, &target) {
+			return Err(super::protected_path_error(&target));
+		}
 		// `:map` is handled before generic selector parsing so the `Sel` enum
 		// (and archive/sqlite readers that match on it exhaustively) stays
 		// unchanged. Literal `dir:map` names win above, as for every selector.
