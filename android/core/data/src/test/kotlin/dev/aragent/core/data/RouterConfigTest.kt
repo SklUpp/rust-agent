@@ -2,6 +2,7 @@ package dev.aragent.core.data
 
 import dev.aragent.core.data.router.RouterConfigFactory
 import dev.aragent.core.data.router.RouterKeyStore
+import dev.aragent.core.data.router.routerBaseUrl
 import dev.aragent.core.data.router.RuntimeConfig
 import dev.aragent.core.data.router.openAiBaseUrl
 import dev.aragent.core.data.rpc.RpcJson
@@ -13,6 +14,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -62,6 +64,26 @@ class RouterConfigTest {
         assertEquals("always-ask", objectValue["approvalMode"]?.jsonPrimitive?.contentOrNull)
         assertTrue(objectValue["model"] == null)
         assertEquals("/files/workspaces/demo", objectValue["workspaceDir"]?.jsonPrimitive?.contentOrNull)
+    }
+
+    @Test
+    fun baseUrlRequiresRunningStatus() {
+        assertNull(
+            routerBaseUrl(
+                """{"status":"starting","baseUrl":"http://127.0.0.1:8199"}""",
+            ),
+        )
+        assertNull(
+            routerBaseUrl(
+                """{"status":"error","baseUrl":"http://127.0.0.1:8199"}""",
+            ),
+        )
+        assertEquals(
+            "http://127.0.0.1:8199",
+            routerBaseUrl(
+                """{"status":"running","baseUrl":"http://127.0.0.1:8199"}""",
+            ),
+        )
     }
 
     @Test

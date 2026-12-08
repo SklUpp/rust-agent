@@ -9,7 +9,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
 import dev.aragent.core.data.workspace.WorkspaceSafRepository
 
 class MainActivity : ComponentActivity() {
@@ -19,7 +18,10 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { startAgent() }
+    ) {
+        startAgent()
+        connection.bootstrap()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,16 +46,21 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         connection.setForegroundActive(true)
         connection.bind()
-        connection.bootstrap(lifecycleScope)
+        connection.bootstrap()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        connection.setForegroundActive(true)
     }
 
     override fun onPause() {
-        connection.setForegroundActive(false)
+        if (!isChangingConfigurations) connection.setForegroundActive(false)
         super.onPause()
     }
 
     override fun onStop() {
-        connection.setForegroundActive(false)
+        if (!isChangingConfigurations) connection.setForegroundActive(false)
         super.onStop()
     }
 
@@ -62,6 +69,7 @@ class MainActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
+            startAgent()
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             startAgent()

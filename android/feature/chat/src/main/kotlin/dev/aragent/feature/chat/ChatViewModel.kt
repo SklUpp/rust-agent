@@ -33,6 +33,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private var localEchoSeq = 0
     private var dialogTimeoutJob: Job? = null
+    private var autoModelRequested = false
 
     init {
         viewModelScope.launch { repository.frames.collect(::handleFrame) }
@@ -141,7 +142,11 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 }
             }
             RpcFrameTypes.RESPONSE -> {
-                if (frame.success == false) failMessage(frame.error ?: "command failed")
+                if (frame.success == false) {
+                    failMessage(frame.error ?: "command failed")
+                } else if (frame.command == "get_available_models") {
+                    selectDefaultModel(frame.data)
+                }
             }
             RpcFrameTypes.MESSAGE_START -> frame.message?.let { upsertMessage(it, streaming = true) }
             RpcFrameTypes.MESSAGE_UPDATE -> handleMessageUpdate(frame)
@@ -151,6 +156,29 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             RpcFrameTypes.TOOL_UPDATE -> updateTool(frame)
             RpcFrameTypes.TOOL_END -> endTool(frame)
             RpcFrameTypes.EXTENSION_UI_REQUEST -> handleUiFrame(frame)
+        }
+    }
+
+    /** Uses the first advertised model when the runtime started without one. */
+    private fun selectDefaultModel(data: JsonElement?) {
+        if (autoModelRequested) return
+        val models = when (val payload = data) {
+            is JsonArray -> payload
+            is JsonObject -> payload["models"] as? JsonArray
+            else -> null
+        } ?: return
+        val first = models.firstOrNull() as? JsonObject ?: return
+        val provider = first["provider"]?.jsonPrimitive?.contentOrNull ?: return
+        val modelId = first["id"]?.jsonPrimitive?.contentOrNull
+            ?: first["modelId"]?.jsonPrimitive?.contentOrNull
+            ?: return
+        autoModelRequested = true
+        viewModelScope.launch {
+            repository.send(RpcCommand.SetModel(provider = provider, modelId = modelId))
+                .onFailure { error ->
+                    autoModelRequested = false
+                    fail(error)
+                }
         }
     }
 

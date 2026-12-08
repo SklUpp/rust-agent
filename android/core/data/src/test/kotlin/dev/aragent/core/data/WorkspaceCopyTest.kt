@@ -65,6 +65,49 @@ class WorkspaceCopyTest {
     }
 
     @Test
+    fun failedRestorePreservesBackupPath() {
+        val root = Files.createTempDirectory("workspaces").toFile()
+        val existing = File(root, "demo").apply { mkdirs() }
+        File(existing, "keep.txt").writeText("keep me")
+        val transaction = WorkspaceTransaction(root, "demo") { from, to ->
+            when {
+                to.name == "demo" && from.name.startsWith(".import-") -> false
+                to.name == "demo" && from.name.startsWith(".backup-") -> false
+                else -> from.renameTo(to)
+            }
+        }
+        File(transaction.start(), "new.txt").writeText("new")
+
+        val failure = assertThrows(IllegalStateException::class.java) {
+            transaction.commit()
+        }
+        val backup = root.listFiles().orEmpty().single { it.name.startsWith(".backup-demo-") }
+
+        assertTrue(failure.message.orEmpty().contains(backup.absolutePath))
+        assertEquals("keep me", File(backup, "keep.txt").readText())
+        assertFalse(transaction.destination.exists())
+        transaction.abort()
+    }
+
+    @Test
+    fun interruptedSwapRestoresNewestBackup() {
+        val root = Files.createTempDirectory("workspaces").toFile()
+        val older = File(root, ".backup-demo-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        val newer = File(root, ".backup-demo-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        File(older, "old.txt").writeText("old")
+        File(newer, "new.txt").writeText("new")
+        older.setLastModified(1_000L)
+        newer.setLastModified(2_000L)
+
+        assertTrue(WorkspaceTransaction.recoverInterruptedSwap(File(root, "demo")))
+
+        val destination = File(root, "demo")
+        assertEquals("new", File(destination, "new.txt").readText())
+        assertTrue(newer.exists() == false)
+        assertTrue(older.exists())
+    }
+
+    @Test
     fun successfulCopyHonorsBudget() {
         val output = ByteArrayOutputStream()
         val budget = WorkspaceCopy.Budget(maxBytes = 1024)

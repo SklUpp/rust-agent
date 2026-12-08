@@ -85,8 +85,9 @@ data class RuntimeConfig(
 /** Appends the OpenAI-compatible path to the router's advertised base URL. */
 fun openAiBaseUrl(routerBaseUrl: String): String = routerBaseUrl.trimEnd('/') + "/v1"
 
-/** Extracts `baseUrl` from a `RouterStatus` JSON payload, or null when absent. */
+/** Extracts `baseUrl` only when the router reports `status: running`. */
 fun routerBaseUrl(statusJson: String): String? = runCatching {
     val objectValue = RpcJson.parseToJsonElement(statusJson) as? JsonObject ?: return@runCatching null
-    objectValue["baseUrl"]?.jsonPrimitive?.contentOrNull
+    if (objectValue["status"]?.jsonPrimitive?.contentOrNull != "running") return@runCatching null
+    objectValue["baseUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
 }.getOrNull()

@@ -41,7 +41,8 @@ fun RouterScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val webView = remember {
+    val expectedPort = state.expectedPort
+    val webView = remember(expectedPort) {
         WebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -56,7 +57,7 @@ fun RouterScreen(
                     if (!request.isForMainFrame) return false
                     val url = request.url.toString()
                     return when {
-                        RouterUrlGuard.isLoopback(url) -> false
+                        RouterUrlGuard.isAllowedPanelUrl(url, expectedPort) -> false
                         RouterUrlGuard.isExternalHttps(url) -> {
                             CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
                             true
@@ -64,14 +65,20 @@ fun RouterScreen(
                         else -> true
                     }
                 }
+
+                override fun onPageFinished(view: WebView, url: String?) {
+                    val current = view.url
+                    if (current != null && RouterUrlGuard.isAllowedPanelUrl(current, expectedPort)) {
+                        view.evaluateJavascript(AUTO_SUBMIT_PANEL_JS, null)
+                    }
+                }
             }
         }
     }
 
-    LaunchedEffect(state.panelUrl, state.baseUrl, managementKey) {
-        val baseUrl = state.baseUrl ?: return@LaunchedEffect
+    LaunchedEffect(state.panelUrl, expectedPort, managementKey) {
         val panel = state.panelUrl ?: return@LaunchedEffect
-        if (RouterUrlGuard.isAllowedPanelUrl(panel, baseUrl)) {
+        if (RouterUrlGuard.isAllowedPanelUrl(panel, expectedPort)) {
             webView.loadUrl(panel, mapOf(HEADER_AUTHORIZATION to "Bearer $managementKey"))
         }
     }
@@ -83,6 +90,7 @@ fun RouterScreen(
             WebStorage.getInstance().deleteAllData()
             webView.clearCache(true)
             webView.clearFormData()
+            webView.clearHistory()
             webView.destroy()
         }
     }
@@ -130,3 +138,33 @@ fun RouterScreen(
 }
 
 private const val HEADER_AUTHORIZATION = "Authorization"
+
+/**
+ * The router converts the Authorization header into an HttpOnly session
+ * cookie. The panel still renders its key form in some builds, so submit it
+ * with a non-secret placeholder; the server upgrades the cookie session and
+ * no real secret ever enters the DOM, storage, JS or a URL.
+ */
+private const val AUTO_SUBMIT_PANEL_JS = """
+(function () {
+  var attempts = 0;
+  function unlock() {
+    var input = document.querySelector('input[name="cpa-management-key"]');
+    if (!input) {
+      if (++attempts < 20) setTimeout(unlock, 100);
+      return;
+    }
+    var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, 'aragent-cookie-session');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    requestAnimationFrame(function () {
+      var form = input.form;
+      if (!form) return;
+      if (typeof form.requestSubmit === 'function') form.requestSubmit();
+      else form.submit();
+    });
+  }
+  unlock();
+})();
+"""

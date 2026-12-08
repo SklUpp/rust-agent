@@ -40,7 +40,12 @@ class ChatViewModelTest {
         override val frames = MutableSharedFlow<String>(replay = 32, extraBufferCapacity = 32)
         var messagesResult = """{"messages":[]}"""
 
-        override fun sendCommand(commandJson: String): String = """{"ok":true}"""
+        val sent = mutableListOf<String>()
+
+        override fun sendCommand(commandJson: String): String {
+            sent += commandJson
+            return """{"ok":true}"""
+        }
         override fun getState(): String = """{"isStreaming":false}"""
         override fun getMessages(): String = messagesResult
         override fun setForegroundActive(active: Boolean) = Unit
@@ -103,6 +108,25 @@ class ChatViewModelTest {
         assertEquals(1, userMessages.size)
         assertEquals("native-1", userMessages.single().id)
         assertEquals("hello", userMessages.single().text)
+    }
+
+    @Test
+    fun firstAvailableModelIsAutoSelected() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        backend.frames.emit(
+            """{"type":"response","command":"get_available_models","success":true,""" +
+                """"data":{"models":[{"provider":"openai","id":"gpt-5"}]}}""",
+        )
+        advanceUntilIdle()
+
+        val selection = backend.sent.lastOrNull { it.contains("\"set_model\"") }
+        assertNotNull(selection)
+        assertEquals(true, selection!!.contains("openai"))
+        assertEquals(true, selection.contains("gpt-5"))
+        assertEquals(false, viewModel.state.value.error != null)
     }
 
     @Test

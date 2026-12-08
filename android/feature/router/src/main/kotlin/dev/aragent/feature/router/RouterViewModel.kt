@@ -2,6 +2,7 @@ package dev.aragent.feature.router
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.aragent.core.data.router.RouterConfigFactory
 import dev.aragent.core.data.rpc.AgentRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +16,7 @@ import kotlinx.serialization.json.jsonPrimitive
 
 data class RouterUiState(
     val status: String = "stopped",
+    val expectedPort: Int = RouterConfigFactory.DEFAULT_PORT,
     val baseUrl: String? = null,
     val panelUrl: String? = null,
     val callbackPorts: String = "",
@@ -37,7 +39,13 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
                 .onSuccess(::applyStatus)
                 .onFailure { error ->
                     _state.update {
-                        it.copy(status = "stopped", error = error.message ?: "router unavailable")
+                        it.copy(
+                            status = "stopped",
+                            baseUrl = null,
+                            panelUrl = null,
+                            busy = false,
+                            error = error.message ?: "router unavailable",
+                        )
                     }
                 }
         }
@@ -53,7 +61,8 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
             repository.startRouter(configJson)
                 .onSuccess { status ->
                     applyStatus(status)
-                    if (status["status"]?.jsonPrimitive?.contentOrNull == "running") {
+                    val ready = _state.value.status == "running" && _state.value.baseUrl != null
+                    if (ready) {
                         _state.update { it.copy(busy = false) }
                     } else {
                         pollUntilRunning(attempt = 0)
@@ -69,7 +78,9 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private fun pollUntilRunning(attempt: Int) {
         if (attempt >= MAX_POLLS) {
-            _state.update { it.copy(busy = false, error = "router did not reach running") }
+            _state.update {
+                it.copy(busy = false, error = "router did not report a running base URL")
+            }
             return
         }
         viewModelScope.launch {
@@ -77,8 +88,8 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
             repository.routerStatus()
                 .onSuccess { status ->
                     applyStatus(status)
-                    val running = (status as? JsonObject)?.get("status")
-                        ?.jsonPrimitive?.contentOrNull == "running"
+                    val running = _state.value.status == "running" &&
+                        _state.value.baseUrl != null
                     if (running) {
                         _state.update { it.copy(busy = false) }
                     } else {
@@ -109,12 +120,16 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
     private fun applyStatus(element: JsonElement) {
         val objectValue = element as? JsonObject ?: return
         val status = objectValue["status"]?.jsonPrimitive?.contentOrNull ?: "unknown"
-        val baseUrl = objectValue["baseUrl"]?.jsonPrimitive?.contentOrNull
+        val baseUrl = if (status == "running") {
+            objectValue["baseUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
         _state.update {
             it.copy(
                 status = status,
                 baseUrl = baseUrl,
-                panelUrl = baseUrl?.let(RouterUrlGuard::panelUrl),
+                panelUrl = baseUrl?.let { url -> RouterUrlGuard.panelUrl(url, it.expectedPort) },
                 callbackPorts = objectValue["callbackPorts"]?.toString().orEmpty(),
             )
         }

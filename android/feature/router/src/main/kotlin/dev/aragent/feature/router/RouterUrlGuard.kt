@@ -1,5 +1,6 @@
 package dev.aragent.feature.router
 
+import dev.aragent.core.data.router.RouterConfigFactory
 import java.net.URI
 import java.util.Locale
 
@@ -23,23 +24,41 @@ object RouterUrlGuard {
     }.getOrDefault(false)
 
     /**
-     * Pins the panel to the router's loopback host, port and management path.
-     * Returns null when [baseUrl] is not a loopback http URL.
+     * Pins the panel to the router's loopback host, expected port and fixed
+     * management path. Returns null for anything else, including a mismatched
+     * advertised port.
      */
-    fun panelUrl(baseUrl: String): String? = runCatching {
+    fun panelUrl(
+        baseUrl: String,
+        expectedPort: Int = RouterConfigFactory.DEFAULT_PORT,
+    ): String? = runCatching {
         val uri = URI(baseUrl.trimEnd('/'))
         if (!uri.scheme.equals("http", ignoreCase = true)) return@runCatching null
+        if (uri.port != expectedPort) return@runCatching null
         val host = uri.host?.lowercase(Locale.ROOT) ?: return@runCatching null
         if (host !in LOOPBACK_HOSTS) return@runCatching null
         val authorityHost = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
-        val port = if (uri.port >= 0) ":${uri.port}" else ""
-        "http://$authorityHost$port/management.html"
+        "http://$authorityHost:$expectedPort/management.html"
     }.getOrNull()
 
-    /** True only for the exact panel URL derived from [baseUrl]. */
-    fun isAllowedPanelUrl(url: String, baseUrl: String): Boolean {
-        val expected = panelUrl(baseUrl) ?: return false
-        val actual = runCatching { URI(url).normalize().toString() }.getOrNull() ?: return false
-        return actual == expected
-    }
+    /**
+     * True only for `http://<loopback>:<expectedPort>/management.html` with no
+     * query, fragment or user info. Used before loading the panel and for every
+     * main-frame navigation.
+     */
+    fun isAllowedPanelUrl(
+        url: String,
+        expectedPort: Int = RouterConfigFactory.DEFAULT_PORT,
+    ): Boolean = runCatching {
+        val uri = URI(url)
+        if (!uri.scheme.equals("http", ignoreCase = true)) return@runCatching false
+        if (uri.port != expectedPort) return@runCatching false
+        if (uri.rawPath != PANEL_PATH) return@runCatching false
+        if (uri.rawQuery != null || uri.rawFragment != null || uri.userInfo != null) {
+            return@runCatching false
+        }
+        uri.host?.lowercase(Locale.ROOT)?.let { it in LOOPBACK_HOSTS } == true
+    }.getOrDefault(false)
+
+    private const val PANEL_PATH = "/management.html"
 }
