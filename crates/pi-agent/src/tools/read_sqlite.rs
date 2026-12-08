@@ -246,6 +246,9 @@ pub(super) async fn resolve_sqlite_read_path(
 ) -> Result<Option<ResolvedSqlitePath>, String> {
 	for candidate in parse_path_candidates(raw) {
 		let mut target = resolve_path(ctx, &candidate.sqlite_path);
+		if super::approver_protects_path(ctx, &target) {
+			return Err(super::protected_path_error(&target).to_string());
+		}
 		let mut suffix_resolution = None;
 		match tokio::fs::metadata(&target).await {
 			Ok(meta) => {
