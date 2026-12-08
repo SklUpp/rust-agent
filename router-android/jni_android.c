@@ -26,6 +26,15 @@ static char *router_jstring_to_c(JNIEnv *env, jstring value) {
     return copy;
 }
 
+static jstring router_oom_jstring(JNIEnv *env) {
+    jstring result = (*env)->NewStringUTF(env, "{\"status\":\"error\",\"error\":\"out of memory\"}");
+    if (result == NULL) {
+        (*env)->ExceptionClear(env);
+        result = (*env)->NewStringUTF(env, "{}");
+    }
+    return result;
+}
+
 // NewStringUTF expects modified UTF-8 (no 4-byte sequences, no NUL). Our JSON is
 // standard UTF-8, so copy 1-3 byte sequences verbatim and replace anything that
 // modified UTF-8 cannot represent (4-byte runes, invalid bytes) with '?'.
@@ -36,7 +45,7 @@ static jstring router_new_jstring(JNIEnv *env, const char *utf8) {
     size_t n = strlen(utf8);
     char *safe = (char *)malloc(n + 1);
     if (safe == NULL) {
-        return (*env)->NewStringUTF(env, "{\"status\":\"error\",\"error\":\"out of memory\"}");
+        return router_oom_jstring(env);
     }
     size_t out = 0;
     for (size_t i = 0; i < n;) {
@@ -96,7 +105,7 @@ static jstring router_new_jstring(JNIEnv *env, const char *utf8) {
     free(safe);
     if (result == NULL) {
         (*env)->ExceptionClear(env);
-        result = (*env)->NewStringUTF(env, "{\"status\":\"error\",\"error\":\"jni encoding failed\"}");
+        result = router_oom_jstring(env);
     }
     return result;
 }

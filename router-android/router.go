@@ -139,20 +139,21 @@ func (f *oauthForwarder) close() {
 }
 
 type routerRuntime struct {
-	mu       sync.Mutex
-	state    string
-	rawInput string
-	cancel   context.CancelFunc
-	done     chan struct{}
-	result   *runResult
-	stateDir string
-	port     int
-	nonce    string
-	svc      *cliproxy.Service
-	fwd      []*oauthForwarder
-	cbStatus []callbackPortStatus
-	lastErr  string
-	started  time.Time
+	mu         sync.Mutex
+	state      string
+	rawInput   string
+	cancel     context.CancelFunc
+	done       chan struct{}
+	result     *runResult
+	stateDir   string
+	port       int
+	nonce      string
+	svc        *cliproxy.Service
+	fwd        []*oauthForwarder
+	cbStatus   []callbackPortStatus
+	lastErr    string
+	started    time.Time
+	generation uint64
 	// orphanDone tracks a timed-out instance whose Run goroutine is still
 	// alive; Start refuses to overlap it until it closes.
 	orphanDone chan struct{}
@@ -185,6 +186,8 @@ func startRouterPayload(rawConfig string) string {
 		}
 		router.orphanDone = nil
 	}
+	router.generation++
+	generation := router.generation
 	router.state = stateStarting
 	router.rawInput = rawConfig
 	router.lastErr = ""
@@ -246,10 +249,10 @@ func startRouterPayload(rawConfig string) string {
 	done := make(chan struct{})
 
 	router.mu.Lock()
-	if router.state != stateStarting {
+	if router.state != stateStarting || router.generation != generation {
 		router.mu.Unlock()
 		cancel()
-		router.finishAbortedStart()
+		router.finishAbortedStart(generation)
 		return errorPayload(fmt.Errorf("router start aborted"))
 	}
 	router.cancel = cancel
@@ -282,14 +285,14 @@ func startRouterPayload(rawConfig string) string {
 	forwarders, cbStatus := startOAuthForwarders(cfg.Port)
 
 	router.mu.Lock()
-	if router.state != stateStarting {
+	if router.state != stateStarting || router.generation != generation {
 		router.mu.Unlock()
 		for _, f := range forwarders {
 			f.close()
 		}
 		cancel()
 		waitDone(done)
-		router.finishAbortedStart()
+		router.finishAbortedStart(generation)
 		return errorPayload(fmt.Errorf("router start aborted"))
 	}
 	router.state = stateRunning
@@ -346,9 +349,9 @@ func (r *routerRuntime) stateSnapshot() string {
 // finishAbortedStart returns a start that lost the race with Stop to "stopped".
 // Stop marks the router stopping and then waits for that state to clear; without
 // this the wait would only end at its timeout.
-func (r *routerRuntime) finishAbortedStart() {
+func (r *routerRuntime) finishAbortedStart(generation uint64) {
 	r.mu.Lock()
-	if r.state == stateStopping {
+	if r.generation == generation && r.state == stateStopping {
 		r.resetStoppedLocked()
 		r.lastErr = ""
 	}

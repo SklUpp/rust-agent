@@ -468,15 +468,15 @@ func TestConcurrentStartStopDoesNotDeadlock(t *testing.T) {
 	port := freePort(t)
 	raw := envelopeJSON(t, stateDir, port, "127.0.0.1", "test-secret")
 
+	previousTimeout := stopTimeout
+	stopTimeout = 2 * time.Second
+	t.Cleanup(func() { stopTimeout = previousTimeout })
+
 	result := make(chan string, 1)
 	go func() {
 		result <- startRouterPayload(raw)
 	}()
 	time.Sleep(80 * time.Millisecond)
-
-	previousTimeout := stopTimeout
-	stopTimeout = 2 * time.Second
-	t.Cleanup(func() { stopTimeout = previousTimeout })
 
 	stopStarted := time.Now()
 	if code := stopRouterPayload(); code != 0 {
@@ -501,5 +501,29 @@ func TestConcurrentStartStopDoesNotDeadlock(t *testing.T) {
 	}
 	if status := decodeStatus(t, routerStatusPayload()); status.Status != stateStopped {
 		t.Fatalf("final status = %q, want stopped", status.Status)
+	}
+}
+
+func TestFinishAbortedStartIgnoresStaleGeneration(t *testing.T) {
+	router.mu.Lock()
+	router.state = stateStopping
+	router.generation = 7
+	router.mu.Unlock()
+	t.Cleanup(func() {
+		router.mu.Lock()
+		router.state = stateStopped
+		router.generation = 0
+		router.lastErr = ""
+		router.mu.Unlock()
+	})
+
+	router.finishAbortedStart(6)
+	if state := router.stateSnapshot(); state != stateStopping {
+		t.Fatalf("stale generation reset state to %q, want stopping", state)
+	}
+
+	router.finishAbortedStart(7)
+	if state := router.stateSnapshot(); state != stateStopped {
+		t.Fatalf("matching generation state = %q, want stopped", state)
 	}
 }
