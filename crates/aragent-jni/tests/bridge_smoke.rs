@@ -10,7 +10,7 @@ use aragent::rpc::{
 	input::{DENIED_UNATTENDED, RpcApprovalInput},
 	session::FrameSink,
 };
-use aragent_jni::Bridge;
+use aragent_jni::{Bridge, bridge::QueuedFrameSink};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -378,5 +378,78 @@ fn frame_callback_can_call_get_state_without_deadlock() {
 		"getState returned from the callback: {callback}"
 	);
 	bridge.shutdown_runtime();
+	let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[test]
+fn queued_frame_sink_runs_reentrant_get_state() {
+	let dir = temp_dir("queued-state");
+	let collector = Arc::new(Collector::default());
+	let bridge = Arc::new(Bridge::new());
+	let callback_bridge = Arc::clone(&bridge);
+	let callback_frames = Arc::clone(&collector);
+	let mut fired = false;
+	let sink = Arc::new(QueuedFrameSink::new(move |json: String| {
+		let frame = serde_json::from_str::<Value>(&json).unwrap_or(Value::Null);
+		let response = frame["type"] == "response";
+		callback_frames.push(frame);
+		if response && !fired {
+			fired = true;
+			let state = serde_json::from_str::<Value>(&callback_bridge.get_state())
+				.unwrap_or(Value::Null);
+			callback_frames.push(json!({ "type": "callback_state", "state": state }));
+		}
+	}));
+	assert_eq!(
+		envelope(&bridge.init_runtime(&config(&dir), sink))["ok"],
+		true
+	);
+	assert_eq!(
+		envelope(&bridge.send_command(
+			&json!({ "type": "negotiate_protocol", "id": "probe", "protocolVersion": 2 }).to_string()
+		))["ok"],
+		true
+	);
+	let callback = collector.wait_for(|frame| frame["type"] == "callback_state");
+	assert!(callback["state"]["sessionId"].is_string(), "{callback}");
+	bridge.shutdown_runtime();
+	let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn queued_frame_sink_shutdown_inside_on_frame_does_not_self_join() {
+	let dir = temp_dir("queued-shutdown");
+	let collector = Arc::new(Collector::default());
+	let bridge = Arc::new(Bridge::new());
+	let callback_bridge = Arc::clone(&bridge);
+	let callback_frames = Arc::clone(&collector);
+	let mut fired = false;
+	let sink = Arc::new(QueuedFrameSink::new(move |json: String| {
+		let frame = serde_json::from_str::<Value>(&json).unwrap_or(Value::Null);
+		let response = frame["type"] == "response";
+		callback_frames.push(frame);
+		if response && !fired {
+			fired = true;
+			callback_frames.push(json!({ "type": "shutdown_started" }));
+			// Kotlin may call shutdownRuntime directly from FrameSink.onFrame.
+			// The host (and this sink) drop on the worker thread here.
+			callback_bridge.shutdown_runtime();
+			callback_frames.push(json!({ "type": "shutdown_done" }));
+		}
+	}));
+	assert_eq!(
+		envelope(&bridge.init_runtime(&config(&dir), sink))["ok"],
+		true
+	);
+	assert_eq!(
+		envelope(&bridge.send_command(
+			&json!({ "type": "negotiate_protocol", "id": "bye", "protocolVersion": 2 }).to_string()
+		))["ok"],
+		true
+	);
+	collector.wait_for(|frame| frame["type"] == "shutdown_done");
+	let off = envelope(&bridge.get_state());
+	assert_eq!(off["ok"], false, "runtime shut down from the callback");
 	let _ = std::fs::remove_dir_all(&dir);
 }

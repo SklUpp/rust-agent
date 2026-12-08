@@ -160,6 +160,11 @@ impl MockModel {
 					},
 					Err(_) => break,
 				};
+				// Drop's wake connection must return without waiting for the read
+				// timeout just to discover that shutdown started.
+				if worker_stop.load(Ordering::Acquire) {
+					break;
+				}
 				let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
 				let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 				let Some(request) = read_request(&mut stream) else {

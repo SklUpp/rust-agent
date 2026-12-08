@@ -10,7 +10,7 @@ use std::{
 	panic::{AssertUnwindSafe, catch_unwind},
 	path::PathBuf,
 	sync::{
-		Arc, Mutex,
+		Arc, Mutex, mpsc, thread,
 		atomic::{AtomicBool, Ordering},
 	},
 	time::Duration,
@@ -417,4 +417,93 @@ pub fn panic_json(payload: &(dyn std::any::Any + Send)) -> String {
 pub fn catch_envelope(f: impl FnOnce() -> String) -> String {
 	catch_unwind(AssertUnwindSafe(f))
 		.unwrap_or_else(|payload| panic_json(payload.as_ref()))
+}
+
+/// Ordered, bounded `FrameSink` delivery off the caller thread.
+///
+/// Transports use this so a host write never runs a consumer callback inline:
+/// a callback may call back into [`Bridge`] (for example `getState` or
+/// `shutdownRuntime`), including while a JNI entry still holds the bridge lock.
+/// When a callback shuts the runtime down, the last sink reference can drop on
+/// the worker itself, so `Drop` must not join itself.
+pub struct QueuedFrameSink {
+	sender:  Mutex<Option<mpsc::SyncSender<String>>>,
+	worker:  Mutex<Option<thread::JoinHandle<()>>>,
+	dropped: AtomicBool,
+}
+
+impl QueuedFrameSink {
+	/// Bounded queue. A slow consumer drops new frames instead of growing
+	/// without limit, and logs the first drop; the final frames for a turn are
+	/// still delivered after deltas fall behind only if the consumer catches up.
+	pub const CAPACITY: usize = 4096;
+
+	/// Start a worker that delivers each queued frame JSON in order.
+	pub fn new(mut deliver: impl FnMut(String) + Send + 'static) -> Self {
+		let (sender, receiver) = mpsc::sync_channel::<String>(Self::CAPACITY);
+		let worker = thread::Builder::new()
+			.name("aragent-frame-sink".to_string())
+			.spawn(move || {
+				while let Ok(json) = receiver.recv() {
+					deliver(json);
+				}
+			})
+			.expect("spawn aragent frame sink worker");
+		Self {
+			sender: Mutex::new(Some(sender)),
+			worker: Mutex::new(Some(worker)),
+			dropped: AtomicBool::new(false),
+		}
+	}
+}
+
+impl aragent::rpc::session::FrameSink for QueuedFrameSink {
+	fn send(&self, frame: serde_json::Value) {
+		let json = frame.to_string();
+		let sender = self
+			.sender
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone();
+		let Some(sender) = sender else {
+			return;
+		};
+		match sender.try_send(json) {
+			Ok(()) => {},
+			Err(mpsc::TrySendError::Full(_)) => {
+				if !self.dropped.swap(true, Ordering::Relaxed) {
+					eprintln!(
+						"aragent-jni: frame queue full ({} frames), dropping updates",
+						Self::CAPACITY
+					);
+				}
+			},
+			Err(mpsc::TrySendError::Disconnected(_)) => {
+				eprintln!("aragent-jni: frame worker stopped");
+			},
+		}
+	}
+}
+
+impl Drop for QueuedFrameSink {
+	fn drop(&mut self) {
+		// Close the queue first so the worker can drain and exit.
+		self
+			.sender
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.take();
+		if let Some(worker) = self
+			.worker
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.take()
+		{
+			// A callback may shut the runtime down from inside delivery, making
+			// this drop run on the worker thread. Joining itself would panic.
+			if worker.thread().id() != thread::current().id() {
+				let _ = worker.join();
+			}
+		}
+	}
 }
