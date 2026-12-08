@@ -419,19 +419,18 @@ pub fn catch_envelope(f: impl FnOnce() -> String) -> String {
 		.unwrap_or_else(|payload| panic_json(payload.as_ref()))
 }
 
-/// Ordered `FrameSink` delivery off the caller thread with a protocol-safe
-/// priority queue.
+/// Ordered `FrameSink` delivery off the caller thread.
 ///
 /// Transports use this so a host write never runs a consumer callback inline:
 /// a callback may call back into [`Bridge`] (for example `getState` or
 /// `shutdownRuntime`), including while a JNI entry still holds the bridge lock.
 ///
-/// `message_update` / `tool_execution_update` deltas are droppable UI traffic
-/// and live in a bounded deque (oldest dropped first on overflow). Every other
-/// frame — `ready`, `response`, `agent_end`, dialogs, tool boundaries, errors —
-/// is critical, unbounded, and always drained before updates. When a callback
-/// shuts the runtime down, the last sink reference can drop on the worker
-/// itself, so `Drop` must not join itself.
+/// Frames live in one FIFO queue, so `message_start` -> `message_update`* ->
+/// `message_end` -> `agent_end` is preserved exactly. Only
+/// `message_update` / `tool_execution_update` deltas are droppable: at
+/// [`Self::UPDATE_CAPACITY`] the oldest update is removed, never a critical
+/// frame and never by reordering. Normal shutdown drains the queue; a shutdown
+/// from inside `on_frame` runs on the worker and stops the tail immediately.
 pub struct QueuedFrameSink {
 	shared: Arc<QueueShared>,
 	worker: Mutex<Option<thread::JoinHandle<()>>>,
@@ -440,28 +439,36 @@ pub struct QueuedFrameSink {
 struct QueueShared {
 	state:   Mutex<QueueState>,
 	wake:    Condvar,
+	/// Set when drop happens on the delivery worker; the queued tail is abandoned.
 	stopped: AtomicBool,
 }
 
 struct QueueState {
-	critical: VecDeque<String>,
-	updates:  VecDeque<String>,
-	/// One log per overflow burst; cleared once the update queue drains.
-	dropped:  bool,
+	frames:       VecDeque<QueueEntry>,
+	update_count: usize,
+	/// One log per overflow burst; cleared once updates fall below the cap.
+	dropped:      bool,
+	/// No more sends; the worker drains the remaining frames and exits.
+	closed:       bool,
+}
+
+struct QueueEntry {
+	json:      String,
+	is_update: bool,
 }
 
 impl QueuedFrameSink {
 	/// Cap for droppable update frames only.
 	pub const UPDATE_CAPACITY: usize = 4096;
 
-	/// Start a worker that delivers critical frames first, then updates, each
-	/// queue in order.
+	/// Start a worker that delivers queued frames in FIFO order.
 	pub fn new(mut deliver: impl FnMut(String) + Send + 'static) -> Self {
 		let shared = Arc::new(QueueShared {
 			state: Mutex::new(QueueState {
-				critical: VecDeque::new(),
-				updates: VecDeque::new(),
+				frames: VecDeque::new(),
+				update_count: 0,
 				dropped: false,
+				closed: false,
 			}),
 			wake: Condvar::new(),
 			stopped: AtomicBool::new(false),
@@ -484,7 +491,7 @@ impl QueuedFrameSink {
 
 fn run_frame_worker(shared: &QueueShared, deliver: &mut impl FnMut(String)) {
 	loop {
-		let next = {
+		let entry = {
 			let mut state = shared
 				.state
 				.lock()
@@ -493,16 +500,16 @@ fn run_frame_worker(shared: &QueueShared, deliver: &mut impl FnMut(String)) {
 				if shared.stopped.load(Ordering::Acquire) {
 					return;
 				}
-				if let Some(frame) = state.critical.pop_front() {
-					break frame;
-				}
-				if let Some(frame) = state.updates.pop_front() {
-					if state.updates.len() < QueuedFrameSink::UPDATE_CAPACITY {
-						state.dropped = false;
+				if let Some(entry) = state.frames.pop_front() {
+					if entry.is_update {
+						state.update_count -= 1;
+						if state.update_count < QueuedFrameSink::UPDATE_CAPACITY {
+							state.dropped = false;
+						}
 					}
-					break frame;
+					break entry;
 				}
-				if shared.stopped.load(Ordering::Acquire) {
+				if state.closed {
 					return;
 				}
 				state = shared
@@ -515,14 +522,16 @@ fn run_frame_worker(shared: &QueueShared, deliver: &mut impl FnMut(String)) {
 		if shared.stopped.load(Ordering::Acquire) {
 			return;
 		}
-		deliver(next);
+		deliver(entry.json);
 	}
 }
 
 impl aragent::rpc::session::FrameSink for QueuedFrameSink {
 	fn send(&self, frame: serde_json::Value) {
-		let update = Self::is_update(&frame);
-		let json = frame.to_string();
+		let entry = QueueEntry {
+			json:      frame.to_string(),
+			is_update: Self::is_update(&frame),
+		};
 		let log_drop = {
 			let mut state = self
 				.shared
@@ -530,18 +539,20 @@ impl aragent::rpc::session::FrameSink for QueuedFrameSink {
 				.lock()
 				.unwrap_or_else(std::sync::PoisonError::into_inner);
 			let mut log_drop = false;
-			if update {
-				if state.updates.len() >= Self::UPDATE_CAPACITY {
-					state.updates.pop_front();
+			if entry.is_update && state.update_count >= Self::UPDATE_CAPACITY {
+				if let Some(index) = state.frames.iter().position(|queued| queued.is_update) {
+					state.frames.remove(index);
+					state.update_count -= 1;
 					if !state.dropped {
 						state.dropped = true;
 						log_drop = true;
 					}
 				}
-				state.updates.push_back(json);
-			} else {
-				state.critical.push_back(json);
 			}
+			if entry.is_update {
+				state.update_count += 1;
+			}
+			state.frames.push_back(entry);
 			log_drop
 		};
 		if log_drop {
@@ -556,9 +567,14 @@ impl aragent::rpc::session::FrameSink for QueuedFrameSink {
 
 impl Drop for QueuedFrameSink {
 	fn drop(&mut self) {
-		// Stop delivery before waking: a shutdown from `on_frame` must not drain
-		// the tail afterwards.
-		self.shared.stopped.store(true, Ordering::SeqCst);
+		{
+			let mut state = self
+				.shared
+				.state
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			state.closed = true;
+		}
 		self.shared.wake.notify_all();
 		if let Some(worker) = self
 			.worker
@@ -567,8 +583,12 @@ impl Drop for QueuedFrameSink {
 			.take()
 		{
 			// A callback may shut the runtime down from inside delivery, making
-			// this drop run on the worker thread. Joining itself would panic.
-			if worker.thread().id() != thread::current().id() {
+			// this drop run on the worker thread. Make the worker exit at its next
+			// check and detach: joining itself would panic. Otherwise keep the
+			// worker alive until it drains the queued tail.
+			if worker.thread().id() == thread::current().id() {
+				self.shared.stopped.store(true, Ordering::SeqCst);
+			} else {
 				let _ = worker.join();
 			}
 		}

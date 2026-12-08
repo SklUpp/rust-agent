@@ -483,8 +483,8 @@ fn queued_frame_sink_never_drops_critical_frames() {
 		}))
 	};
 
-	// Block the worker on one update, then overflow the droppable queue.
-	sink.send(json!({ "type": "message_update", "n": 0 }));
+	// Block the worker on the opening frame, then overflow the droppable queue.
+	sink.send(json!({ "type": "message_start" }));
 	{
 		let (blocked, wake) = &*entered;
 		let mut blocked = blocked.lock().expect("entered");
@@ -492,10 +492,12 @@ fn queued_frame_sink_never_drops_critical_frames() {
 			blocked = wake.wait(blocked).expect("entered wait");
 		}
 	}
-	for n in 0..(QueuedFrameSink::UPDATE_CAPACITY + 1024) {
+	let updates = QueuedFrameSink::UPDATE_CAPACITY + 1024;
+	for n in 0..updates {
 		sink.send(json!({ "type": "message_update", "n": n }));
 	}
-	// Protocol-critical frames must survive behind thousands of dropped deltas.
+	// Critical frames queued behind the updates must survive, in order.
+	sink.send(json!({ "type": "message_end" }));
 	sink.send(json!({ "type": "response", "id": "r1" }));
 	sink.send(json!({ "type": "agent_end", "messages": [] }));
 
@@ -505,15 +507,39 @@ fn queued_frame_sink_never_drops_critical_frames() {
 		wake.notify_all();
 	}
 
+	let expected = 1 + QueuedFrameSink::UPDATE_CAPACITY + 3;
 	let deadline = Instant::now() + Duration::from_secs(5);
 	loop {
-		let frames = collected.lock().expect("collected").clone();
-		let response = frames.iter().any(|frame| frame["type"] == "response");
-		let end = frames.iter().any(|frame| frame["type"] == "agent_end");
-		if response && end {
+		let len = collected.lock().expect("collected").len();
+		if len >= expected {
+			assert_eq!(len, expected, "unexpected extra frames");
 			break;
 		}
-		assert!(Instant::now() < deadline, "critical frames were dropped: {frames:?}");
+		assert!(
+			Instant::now() < deadline,
+			"worker did not finish; got {len} of {expected} frames"
+		);
 		std::thread::sleep(Duration::from_millis(10));
 	}
+
+	let frames = collected.lock().expect("collected").clone();
+	assert_eq!(frames[0]["type"], "message_start");
+	// Only the oldest 1024 updates were dropped; survivors keep strict FIFO.
+	let first_survivor = updates - QueuedFrameSink::UPDATE_CAPACITY;
+	for (offset, frame) in frames[1..1 + QueuedFrameSink::UPDATE_CAPACITY].iter().enumerate() {
+		assert_eq!(frame["type"], "message_update");
+		assert_eq!(
+			frame["n"].as_u64(),
+			Some((first_survivor + offset) as u64),
+			"updates lost FIFO order at survivor {offset}"
+		);
+	}
+	let tail = &frames[1 + QueuedFrameSink::UPDATE_CAPACITY..];
+	assert_eq!(
+		tail
+			.iter()
+			.map(|frame| frame["type"].as_str().expect("frame type"))
+			.collect::<Vec<_>>(),
+		["message_end", "response", "agent_end"]
+	);
 }
