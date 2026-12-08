@@ -79,6 +79,7 @@ data class RuntimeConfig(
     val maxTurns: Int = 0,
     val maxTimeMs: Long = 0,
     val noSession: Boolean = false,
+    val sessionId: String? = null,
 ) {
     fun toJson(): String = RpcJson.encodeToString(serializer(), this)
 }

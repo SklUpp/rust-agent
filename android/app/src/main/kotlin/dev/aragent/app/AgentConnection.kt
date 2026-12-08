@@ -33,8 +33,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-
 /**
  * Process-scoped binding to `AgentForegroundService`. Owned by
  * [AragentApplication] so rotation never tears down frames or ViewModels.
@@ -72,10 +72,12 @@ class AgentConnection(private val context: Context) : AgentBackend {
     private var frameJob: Job? = null
     private var bound = false
     private val bootstrapStarted = AtomicBoolean(false)
+    @Volatile
+    private var activeRuntimePath: String? = null
+    private val sessionIdsByWorkspace = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var foregroundActive = false
-
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
             val agent = service as? AgentForegroundService.AgentBinder ?: return
@@ -85,7 +87,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             frameJob?.cancel()
             frameJob = scope.launch {
                 agent.frames.collect { frame ->
-                    persistValidatedModelFromFrame(frame)
+                    trackFrameState(frame)
                     proxyFrames.emit(frame)
                 }
             }
@@ -98,6 +100,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             bound = false
             _serviceConnected.value = false
             serviceBinder.value = null
+            activeRuntimePath = null
             frameJob?.cancel()
         }
     }
@@ -114,6 +117,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         _serviceConnected.value = false
         bound = false
         serviceBinder.value = null
+        activeRuntimePath = null
         frameJob?.cancel()
         context.startService(
             Intent(context, AgentForegroundService::class.java)
@@ -174,19 +178,28 @@ class AgentConnection(private val context: Context) : AgentBackend {
      * Re-initializes the runtime for a selected workspace. Serialized with
      * [bootstrap] so a workspace switch cannot race the initial startup.
      */
-    fun switchWorkspace(workspace: File) {
+    fun switchWorkspace(workspace: File, forceRestart: Boolean = false) {
         AragentLog.i(AragentLog.TAG_APP, "AgentConnection.switchWorkspace -> ${workspace.name}")
         _activeWorkspace.value = workspace
         workspace.mkdirs()
+        val targetPath = canonicalPathOf(workspace)
         scope.launch(Dispatchers.IO) {
             lifecycleMutex.withLock {
                 val agent = serviceBinder.value ?: awaitBinder() ?: return@withLock
+                if (!forceRestart && activeRuntimePath == targetPath) {
+                    AragentLog.i(AragentLog.TAG_APP, "switchWorkspace skipped: runtime already active in ${workspace.name}")
+                    return@withLock
+                }
                 runCatching { agent.shutdownRuntime() }
+                activeRuntimePath = null
                 delay(300)
                 startRuntimeFor(agent, workspace)
             }
         }
     }
+
+    private fun canonicalPathOf(dir: File): String =
+        runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
 
     private suspend fun awaitBinder(): AgentForegroundService.AgentBinder? =
         withTimeoutOrNull(20_000) {
@@ -221,6 +234,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             return
         }
 
+        val targetPath = canonicalPathOf(workspace)
         val savedProvider = uiPrefs.getString(PREF_MODEL_PROVIDER, null)?.takeIf { it.isNotBlank() }
         val savedModel = uiPrefs.getString(PREF_MODEL_ID, null)?.takeIf { it.isNotBlank() }
         val config = RuntimeConfig(
@@ -235,6 +249,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             model = savedModel,
             provider = savedProvider,
             approvalMode = _approvalMode.value,
+            sessionId = sessionIdsByWorkspace[targetPath],
         )
         val result = runCatching { agent.startRuntime(config.toJson()) }.getOrElse { t ->
             AragentLog.e(AragentLog.TAG_APP, "startRuntime threw", t)
@@ -249,6 +264,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             _bootstrapError.value = "Agent runtime failed: $message"
         } else {
             AragentLog.i(AragentLog.TAG_APP, "startRuntimeFor ready router=$resolved")
+            activeRuntimePath = targetPath
             _bootstrapError.value = null
             proxyFrames.tryEmit("""{"type":"ready"}""")
         }
@@ -267,7 +283,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         uiPrefs.edit().putString(PREF_APPROVAL_MODE, mode).apply()
         AragentLog.i(AragentLog.TAG_APP, "setApprovalMode=$mode")
         if (serviceBinder.value != null) {
-            switchWorkspace(_activeWorkspace.value)
+            switchWorkspace(_activeWorkspace.value, forceRestart = true)
         }
     }
 
@@ -281,20 +297,29 @@ class AgentConnection(private val context: Context) : AgentBackend {
         "sessionsDir" to sessionsDir.absolutePath,
         "PATH" to (android.system.Os.getenv("PATH") ?: "<unset until runtime starts>"),
     )
-    private fun persistValidatedModelFromFrame(frameJson: String) {
+    private fun trackFrameState(frameJson: String) {
         runCatching {
             val frame = JSONObject(frameJson)
             if (frame.optString("type") != "response") return
-            if (frame.optString("command") != "set_model") return
             if (!frame.optBoolean("success", false)) return
-            val data = frame.optJSONObject("data") ?: return
-            val provider = data.optString("provider").trim()
-            val modelId = data.optString("id").ifBlank { data.optString("modelId") }.trim()
-            if (provider.isNotEmpty() && modelId.isNotEmpty()) {
-                uiPrefs.edit()
-                    .putString(PREF_MODEL_PROVIDER, provider)
-                    .putString(PREF_MODEL_ID, modelId)
-                    .apply()
+            val command = frame.optString("command")
+            val data = frame.optJSONObject("data")
+            if (command == "set_model" && data != null) {
+                val provider = data.optString("provider").trim()
+                val modelId = data.optString("id").ifBlank { data.optString("modelId") }.trim()
+                if (provider.isNotEmpty() && modelId.isNotEmpty()) {
+                    uiPrefs.edit()
+                        .putString(PREF_MODEL_PROVIDER, provider)
+                        .putString(PREF_MODEL_ID, modelId)
+                        .apply()
+                }
+            }
+            val workspacePath = activeRuntimePath ?: canonicalPathOf(_activeWorkspace.value)
+            if (command in setOf("get_state", "switch_session", "new_session", "fork", "branch") && data != null) {
+                val sessionId = data.optString("sessionId").trim()
+                if (sessionId.isNotEmpty()) {
+                    sessionIdsByWorkspace[workspacePath] = sessionId
+                }
             }
         }
     }
@@ -308,11 +333,13 @@ class AgentConnection(private val context: Context) : AgentBackend {
     override fun listSessions(sessionsDir: String): String =
         serviceBinder.value?.listSessions(sessionsDir) ?: NOT_BOUND
 
-    override fun deleteSession(sessionsDir: String, sessionId: String): String =
-        serviceBinder.value?.deleteSession(sessionsDir, sessionId) ?: NOT_BOUND
+    override fun deleteSession(sessionsDir: String, sessionId: String): String {
+        sessionIdsByWorkspace.entries.removeIf { it.value == sessionId }
+        return serviceBinder.value?.deleteSession(sessionsDir, sessionId) ?: NOT_BOUND
+    }
+
     override fun startRuntime(configJson: String): String =
         serviceBinder.value?.startRuntime(configJson) ?: NOT_BOUND
-
     override fun routerStatus(): String =
         serviceBinder.value?.routerStatus() ?: """{"status":"stopped","error":"service not bound"}"""
 

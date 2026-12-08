@@ -74,6 +74,8 @@ struct RuntimeConfig {
 	max_time_ms:  Option<u64>,
 	#[serde(default)]
 	no_session:   Option<bool>,
+	#[serde(default)]
+	session_id:   Option<String>,
 }
 
 /// In-process command bridge used by JNI and host tests.
@@ -490,13 +492,23 @@ impl RuntimeConfig {
 			.max_turns
 			.filter(|turns| *turns > 0)
 			.unwrap_or(runtime::DEFAULT_MAX_TURNS);
+		let resume_session_id = self
+			.session_id
+			.as_deref()
+			.map(str::trim)
+			.filter(|id| !id.is_empty())
+			.filter(|id| {
+				let db_path = aragent::durable_session::database_path(&sessions_dir);
+				aragent::durable_session::session_exists(&db_path, id).unwrap_or(false)
+			})
+			.map(str::to_string);
 		let store_options = SessionOptions {
 			enabled: !self.no_session.unwrap_or(false),
 			cwd: cwd.clone(),
 			model: model.clone(),
 			provider: provider.clone(),
 			dir: Some(sessions_dir),
-			id: None,
+			id: resume_session_id,
 			continue_latest: false,
 			parent_session: None,
 			no_title: false,

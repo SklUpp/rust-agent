@@ -319,6 +319,7 @@ fun AppNavHost(
                                     navigateTo(Route.Chat)
                                 },
                                 onDismissError = sessionsVm::dismissError,
+                                onDismissStatus = sessionsVm::dismissStatus,
                                 onRenameSession = sessionsVm::renameSession,
                                 onDeleteSession = sessionsVm::deleteSession,
                                 onExportHtml = { sessionsVm.exportHtml() },

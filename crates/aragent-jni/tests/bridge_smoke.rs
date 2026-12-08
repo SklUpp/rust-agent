@@ -591,3 +591,53 @@ fn list_sessions_and_delete_session_manage_durable_and_legacy() {
 
 	let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn init_runtime_resumes_existing_session_id_and_skips_missing() {
+	let dir = temp_dir("resume_id");
+	let sessions_dir = dir.join("sessions");
+	std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+
+	let sink = Arc::new(Collector::default());
+	let bridge = Bridge::new();
+	let base_cfg = json!({
+		"workspaceDir": dir.join("workspace"),
+		"configDir": dir.join("config"),
+		"sessionsDir": sessions_dir,
+		"approvalMode": "always-ask",
+		"noSession": false
+	});
+	assert_eq!(envelope(&bridge.init_runtime(&base_cfg.to_string(), sink.clone()))["ok"], true);
+	assert_eq!(sink.wait_for(|frame| frame["type"] == "ready")["type"], "ready");
+	let first_id = serde_json::from_str::<Value>(&bridge.get_state())
+		.expect("state JSON")["sessionId"]
+		.as_str()
+		.expect("sessionId")
+		.to_string();
+	bridge.shutdown_runtime();
+
+	let mut resume_cfg = base_cfg.clone();
+	resume_cfg["sessionId"] = json!(first_id);
+	assert_eq!(envelope(&bridge.init_runtime(&resume_cfg.to_string(), sink.clone()))["ok"], true);
+	let resumed_id = serde_json::from_str::<Value>(&bridge.get_state())
+		.expect("resumed state")["sessionId"]
+		.as_str()
+		.expect("sessionId")
+		.to_string();
+	assert_eq!(resumed_id, first_id);
+	bridge.shutdown_runtime();
+
+	let mut missing_cfg = base_cfg;
+	missing_cfg["sessionId"] = json!("nonexistent-session-id");
+	assert_eq!(envelope(&bridge.init_runtime(&missing_cfg.to_string(), sink))["ok"], true);
+	let fresh_id = serde_json::from_str::<Value>(&bridge.get_state())
+		.expect("fresh state")["sessionId"]
+		.as_str()
+		.expect("sessionId")
+		.to_string();
+	assert_ne!(fresh_id, "nonexistent-session-id");
+	assert_ne!(fresh_id, first_id);
+	bridge.shutdown_runtime();
+
+	let _ = std::fs::remove_dir_all(&dir);
+}
