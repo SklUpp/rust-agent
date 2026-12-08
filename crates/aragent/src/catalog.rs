@@ -748,6 +748,16 @@ impl Catalog {
 		Self::load_from(&json_paths, &yml_path)
 	}
 
+	/// Load models when a catalog file exists; return an empty catalog when
+	/// neither `models.json` nor `models.yml` is present (e.g. Android APK
+	/// hosts that discover models from a loopback router at runtime).
+	pub fn load_optional(cwd: &Path) -> Result<Self> {
+		let (json_paths, yml_path) = Self::paths(cwd);
+		if !json_paths.iter().any(|path| path.is_file()) && !yml_path.is_file() {
+			return Ok(Self::default());
+		}
+		Self::load_from(&json_paths, &yml_path)
+	}
 	/// Listing loader for `arag models`: a malformed `models.yml` disables custom
 	/// providers but must not erase a valid `models.json` (upstream
 	/// `models-cli` `configError`). The warning is returned for the caller to

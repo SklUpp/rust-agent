@@ -317,7 +317,7 @@ pub struct Approvals {
 	extra_denied_paths: Vec<PathBuf>,
 	/// Lazily computed protected set for the walker/file-open predicate so a
 	/// scan does not canonicalize the same host paths for every entry.
-	protected_cache: std::sync::OnceLock<(Vec<PathBuf>, Vec<PathBuf>)>,
+	protected_cache: std::sync::OnceLock<(Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>)>,
 }
 
 impl std::fmt::Debug for Approvals {
@@ -694,11 +694,17 @@ fn shell_quote_token(token: &str) -> String {
 #[async_trait]
 impl pi_agent::ToolApprover for Approvals {
 	fn is_path_protected(&self, path: &Path) -> bool {
-		let (protected_files, protected_dirs) = self.walker_protected_state();
+		let (protected_files, protected_dirs, protected_session_roots) =
+			self.walker_protected_state();
 		// Canonicalization failure for an existing path is treated as
 		// protected: containment cannot be proven.
 		canonical_for_denial(path.to_path_buf()).map_or(true, |candidate| {
-			path_is_protected(&candidate, &protected_files, &protected_dirs)
+			path_is_protected(
+				&candidate,
+				protected_files,
+				protected_dirs,
+				protected_session_roots,
+			)
 		})
 	}
 
@@ -845,7 +851,7 @@ impl pi_agent::ToolApprover for Approvals {
 }
 
 impl Approvals {
-	fn compute_protected_state(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+	fn compute_protected_state(&self) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
 		let agent_db = self
 			.agent_db
 			.clone()
@@ -880,15 +886,17 @@ impl Approvals {
 		) {
 			session_roots.push(root);
 		}
+		let mut protected_session_roots = Vec::with_capacity(session_roots.len());
 		for root in &session_roots {
+			protected_session_roots.push(protected_canonical(root.clone()));
 			for name in SESSION_DB_NAMES {
 				protected_files.push(protected_canonical(root.join(name)));
 			}
 		}
-		(protected_files, protected_dirs)
+		(protected_files, protected_dirs, protected_session_roots)
 	}
 
-	fn walker_protected_state(&self) -> &(Vec<PathBuf>, Vec<PathBuf>) {
+	fn walker_protected_state(&self) -> &(Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
 		self.protected_cache.get_or_init(|| self.compute_protected_state())
 	}
 
@@ -906,7 +914,8 @@ impl Approvals {
 			.home
 			.clone()
 			.or_else(|| std::env::var_os("HOME").map(PathBuf::from));
-		let (protected_files, protected_dirs) = self.compute_protected_state();
+		let (protected_files, protected_dirs, protected_session_roots) =
+			self.compute_protected_state();
 		let recursive = pi_agent::tools::is_recursive_path_tool(tool);
 		for raw in raw_paths {
 			let raw = raw.trim();
@@ -925,14 +934,25 @@ impl Approvals {
 			};
 			let denied = if has_glob_meta(cleaned) {
 				let pattern = absolute.to_string_lossy().replace('\\', "/");
-				glob_overlaps_protected(&pattern, &cwd, &protected_files, &protected_dirs)
+				glob_overlaps_protected(
+					&pattern,
+					&cwd,
+					&protected_files,
+					&protected_dirs,
+					&protected_session_roots,
+				)
 			} else {
 				let Some(candidate) = canonical_for_denial(absolute) else {
 					// Canonicalization failure must deny: containment cannot be
 					// proven for a path whose real target is unknown.
 					return Some(protected_state_message(raw));
 				};
-				path_is_protected(&candidate, &protected_files, &protected_dirs)
+				path_is_protected(
+					&candidate,
+					&protected_files,
+					&protected_dirs,
+					&protected_session_roots,
+				)
 					|| (recursive
 						&& search_root_contains_protected(
 							&candidate,
@@ -1043,11 +1063,19 @@ fn path_is_protected(
 	candidate: &Path,
 	protected_files: &[PathBuf],
 	protected_dirs: &[PathBuf],
+	protected_session_roots: &[PathBuf],
 ) -> bool {
 	protected_files.iter().any(|file| candidate == file)
 		|| protected_dirs
 			.iter()
 			.any(|dir| candidate == dir || candidate.starts_with(dir))
+		|| (candidate
+			.file_name()
+			.and_then(|name| name.to_str())
+			.is_some_and(|name| SESSION_DB_NAMES.contains(&name))
+			&& protected_session_roots
+				.iter()
+				.any(|root| candidate.starts_with(root)))
 }
 
 /// A recursive/listing root is denied when it is a strict ancestor of any
@@ -1079,6 +1107,7 @@ fn glob_overlaps_protected(
 	cwd: &Path,
 	protected_files: &[PathBuf],
 	protected_dirs: &[PathBuf],
+	protected_session_roots: &[PathBuf],
 ) -> bool {
 	let Ok(glob) = globset::GlobBuilder::new(pattern)
 		.literal_separator(true)
@@ -1093,6 +1122,12 @@ fn glob_overlaps_protected(
 	if protected_dirs
 		.iter()
 		.any(|dir| matcher.is_match(dir) || glob_matches_dir_marker(&matcher, dir))
+	{
+		return true;
+	}
+	if protected_session_roots
+		.iter()
+		.any(|root| glob_matches_dir_marker(&matcher, root))
 	{
 		return true;
 	}

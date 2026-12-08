@@ -307,7 +307,7 @@ impl RuntimeConfig {
 			eprintln!("warning: {warning:?}");
 		}
 		skill_snapshot.set(loaded.entries);
-		let catalog = Arc::new(Catalog::load(&cwd)?);
+		let catalog = Arc::new(Catalog::load_optional(&cwd)?);
 
 		let native_runner = Arc::new(PiAgentRunner::new()?);
 		let steer_runner = Arc::clone(&native_runner);

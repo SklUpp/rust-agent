@@ -2756,7 +2756,7 @@ mod host_tests {
 				no_title: true,
 			},
 			preopened_store: None,
-			steer: None,
+			steer: Some(Arc::new(|_| true)),
 		};
 		let host = RpcHost::start(launch, sink.clone(), CLIENT).expect("host starts");
 		(host, sink, dir)
