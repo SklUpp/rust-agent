@@ -739,16 +739,28 @@ impl RpcSession {
 			.or_else(|| self.catalog.provider_of(base).map(str::to_string))?;
 		let info = self.catalog.providers.get(&provider).and_then(|models| models.get(base));
 		let connection = self.catalog.connections.get(&provider);
+		let provider_cfg = self.config.providers.get(&provider);
+		let api = connection
+			.and_then(|c| c.api.clone())
+			.or_else(|| provider_cfg.and_then(|p| p.api.clone()))
+			.unwrap_or_else(|| {
+				if provider_cfg.and_then(|p| p.base_url.as_deref()).is_some() {
+					"openai-completions".to_string()
+				} else {
+					String::new()
+				}
+			});
+		let base_url = connection
+			.and_then(|c| c.base_url.clone())
+			.or_else(|| provider_cfg.and_then(|p| p.base_url.clone()))
+			.unwrap_or_default();
 		let mut model = json!({
 			"id": base,
 			"name": info.and_then(|i| i.name.clone()).unwrap_or_else(|| base.to_string()),
-			"api": connection.and_then(|c| c.api.clone()).unwrap_or_default(),
+			"api": api,
 			"provider": provider,
-			"baseUrl": connection
-				.and_then(|c| c.base_url.clone())
-				.unwrap_or_default(),
+			"baseUrl": base_url,
 			"reasoning": info.is_some_and(|i| i.reasoning),
-			"input": info
 				.and_then(|i| i.input.clone())
 				.unwrap_or_else(|| vec!["text".to_string()]),
 			"cost": info
@@ -787,6 +799,40 @@ impl RpcSession {
 					model["thinking"] = json!({ "efforts": efforts });
 				}
 				models.push(model);
+			}
+		}
+		for (provider, provider_cfg) in &self.config.providers {
+			let Some(base_url) = provider_cfg.base_url.as_deref() else {
+				continue;
+			};
+			if !is_loopback_router_provider(provider, base_url) {
+				continue;
+			}
+			let api_key = self
+				.config
+				.resolve_api_key(provider)
+				.or_else(|| provider_cfg.api_key.clone());
+			for id in fetch_loopback_provider_models(base_url, api_key.as_deref()) {
+				let already_present = self
+					.catalog
+					.providers
+					.get(provider)
+					.is_some_and(|entries| entries.contains_key(&id));
+				if already_present {
+					continue;
+				}
+				models.push(json!({
+					"id": id,
+					"name": id,
+					"api": provider_cfg.api.clone().unwrap_or_else(|| "openai-completions".to_string()),
+					"provider": provider,
+					"baseUrl": base_url,
+					"reasoning": false,
+					"input": ["text"],
+					"cost": {},
+					"contextWindow": 0,
+					"maxTokens": 0,
+				}));
 			}
 		}
 		models
@@ -1265,13 +1311,32 @@ impl RpcSession {
 
 	/// Set the active model by provider id and model id.
 	pub fn set_model(&mut self, provider: &str, model_id: &str) -> Result<()> {
-		let Some(models) = self.catalog.providers.get(provider) else {
-			return Err(Error::new(format!("Unknown provider: {provider}")));
-		};
-		if !models.contains_key(model_id) {
-			return Err(Error::new(format!("Unknown model for provider {provider}: {model_id}")));
+		let catalog_has = self
+			.catalog
+			.providers
+			.get(provider)
+			.is_some_and(|models| models.contains_key(model_id));
+		if !catalog_has {
+			let has_custom_endpoint = self
+				.config
+				.providers
+				.get(provider)
+				.and_then(|p| p.base_url.as_deref())
+				.is_some();
+			if !has_custom_endpoint {
+				if self.catalog.providers.contains_key(provider) {
+					return Err(Error::new(format!(
+						"Unknown model for provider {provider}: {model_id}"
+					)));
+				}
+				return Err(Error::new(format!("Unknown provider: {provider}")));
+			}
+			if model_id.trim().is_empty() || model_id.chars().any(char::is_control) {
+				return Err(Error::new(format!(
+					"Invalid model id for provider {provider}: {model_id}"
+				)));
+			}
 		}
-		// An inherited prompt-cache key dies on a model switch, exactly like the
 		// one-shot CLI path.
 		let provider_changed = self.provider.as_deref() != Some(provider)
 			|| self.model.as_deref() != Some(model_id);
@@ -3920,10 +3985,63 @@ fn render_html(session: &RpcSession) -> String {
 	)
 }
 
+fn is_loopback_router_provider(_provider: &str, base_url: &str) -> bool {
+	let Ok(url) = reqwest::Url::parse(base_url) else {
+		return false;
+	};
+	matches!(url.scheme(), "http" | "https")
+		&& matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1" | "[::1]"))
+}
+
+fn fetch_loopback_provider_models(base_url: &str, api_key: Option<&str>) -> Vec<String> {
+	let endpoint = format!("{}/models", base_url.trim_end_matches('/'));
+	let api_key = api_key.map(str::to_string);
+	let handle = std::thread::spawn(move || -> Vec<String> {
+		let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+			return Vec::new();
+		};
+		rt.block_on(async move {
+			let Ok(client) = pi_agent::http_client_builder()
+				.no_proxy()
+				.timeout(Duration::from_millis(1500))
+				.build()
+			else {
+				return Vec::new();
+			};
+			let mut req = client.get(&endpoint);
+			if let Some(key) = api_key.as_deref().filter(|k| !k.is_empty()) {
+				req = req.bearer_auth(key);
+			}
+			let Ok(resp) = req.send().await else {
+				return Vec::new();
+			};
+			if !resp.status().is_success() {
+				return Vec::new();
+			}
+			let Ok(body) = resp.json::<Value>().await else {
+				return Vec::new();
+			};
+			let mut ids: Vec<String> = body
+				.get("data")
+				.and_then(Value::as_array)
+				.into_iter()
+				.flatten()
+				.filter_map(|item| item.get("id").and_then(Value::as_str))
+				.map(str::trim)
+				.filter(|id| !id.is_empty())
+				.map(str::to_string)
+				.collect();
+			ids.sort();
+			ids.dedup();
+			ids
+		})
+	});
+	handle.join().unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
-
 	struct NoopRunner;
 
 	impl AgentRunner for NoopRunner {
@@ -4881,6 +4999,109 @@ mod tests {
 			session.in_memory_messages.as_ref().unwrap()[0].content,
 			"In-memory summary"
 		);
+	}
+
+	#[tokio::test]
+	async fn loopback_router_provider_discovers_models_and_allows_set_model() {
+		use std::io::{Read, Write};
+		use std::net::TcpListener;
+
+		let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+		let addr = listener.local_addr().expect("local_addr");
+		let server = std::thread::spawn(move || {
+			if let Ok((mut stream, _)) = listener.accept() {
+				let mut buf = [0u8; 1024];
+				let _ = stream.read(&mut buf);
+				let body = r#"{"data":[{"id":"claude-sonnet-4"},{"id":"deepseek-v4.1-flash"}]}"#;
+				let resp = format!(
+					"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+					body.len(),
+					body
+				);
+				let _ = stream.write_all(resp.as_bytes());
+			}
+		});
+
+		let cwd = std::env::temp_dir().join(format!("aragent-router-models-{}", std::process::id()));
+		std::fs::create_dir_all(&cwd).expect("mkdir");
+		let sink = Arc::new(RecordingSink::default());
+		let mut config = Config::default();
+		config.providers.insert(
+			"router".to_string(),
+			crate::config::ProviderConfig {
+				base_url: Some(format!("http://{addr}/v1")),
+				api_key: Some("test-router-key".to_string()),
+				api: None,
+				auth: Some("apiKey".to_string()),
+				headers: std::collections::BTreeMap::new(),
+			},
+		);
+		let launch = RpcLaunch {
+			runner: Arc::new(NoopRunner),
+			config,
+			cwd: cwd.clone(),
+			prompts: Prompts::default(),
+			skill_snapshot: SkillSnapshot::new(),
+			skill_options: LoadOptions::new(cwd.clone()),
+			catalog: Arc::new(Catalog::default()),
+			agent_db: cwd.join("agent.db"),
+			approval_mode: ApprovalMode::AlwaysAsk,
+			allow: Vec::new(),
+			model: None,
+			provider: None,
+			api_key: None,
+			thinking: None,
+			restore_model: false,
+			prewalk: None,
+			plan_yolo: None,
+			max_time: None,
+			max_turns: 4,
+			tools_enabled: false,
+			prompt_cache_key: None,
+			prompt_cache_key_inherited: false,
+			service_tier_explicit: false,
+			provider_session_id: None,
+			store_options: SessionOptions {
+				enabled: false,
+				cwd: cwd.clone(),
+				model: None,
+				provider: None,
+				dir: None,
+				id: None,
+				continue_latest: false,
+				parent_session: None,
+				no_title: true,
+			},
+			preopened_store: None,
+			steer: None,
+		};
+
+		let mut session = RpcSession::open(
+			launch,
+			Approvals::new(ApprovalMode::AlwaysAsk, Vec::new()),
+			Arc::new(HostToolBridge::new(Arc::clone(&sink))),
+			Arc::new(HostUriBridge::new(Arc::clone(&sink))),
+			Arc::new(InternalUrlRouter::new()),
+			Arc::new(NoopObserver),
+			Arc::new(NoopResolver),
+		)
+		.expect("open session");
+
+		let models = session.available_models();
+		let ids: Vec<_> = models
+			.iter()
+			.filter_map(|m| m.get("id").and_then(Value::as_str))
+			.collect();
+		assert_eq!(ids, vec!["claude-sonnet-4", "deepseek-v4.1-flash"]);
+
+		session.set_model("router", "deepseek-v4.1-flash").expect("set dynamic router model");
+		let obj = session.model_object().expect("model_object");
+		assert_eq!(obj["id"].as_str(), Some("deepseek-v4.1-flash"));
+		assert_eq!(obj["provider"].as_str(), Some("router"));
+		assert_eq!(obj["api"].as_str(), Some("openai-completions"));
+
+		let _ = server.join();
+		let _ = std::fs::remove_dir_all(&cwd);
 	}
 }
 

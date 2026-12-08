@@ -1509,7 +1509,7 @@ pub(super) async fn find_unique_workspace_suffix(
 		.gitignore(false)
 		.skip_git(true)
 		.filter(WalkFilter::all().glob(glob))
-		.limit(2);
+		.limit(16);
 	let outcome = request
 		.collect_with_heartbeat(|| {
 			if is_cancelled(ctx) {
@@ -1525,6 +1525,7 @@ pub(super) async fn find_unique_workspace_suffix(
 		.entries
 		.iter()
 		.filter(|entry| !approver_protects_path(ctx, &entry.absolute_path(&ctx.cwd)))
+		.take(2)
 		.collect();
 	if eligible.len() != 1 {
 		return None;

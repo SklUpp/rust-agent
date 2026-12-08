@@ -130,10 +130,10 @@ pub(super) async fn read_directory_map(target: &Path, ctx: &AgentContext) -> Too
 	result_with_details(built.rendered, details, false)
 }
 
+#[cfg(test)]
 fn build_map(root: &Path, token: &CancellationToken, limits: MapLimits) -> io::Result<MapReport> {
 	build_map_with_approver(root, token, limits, None)
 }
-
 fn build_map_with_approver(
 	root: &Path,
 	token: &CancellationToken,

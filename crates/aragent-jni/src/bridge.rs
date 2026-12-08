@@ -54,8 +54,9 @@ struct RuntimeConfig {
 	#[serde(default)]
 	sessions_dir:  Option<PathBuf>,
 	#[serde(default)]
-	router_base_url: Option<String>,
+	router_state_dir: Option<PathBuf>,
 	#[serde(default)]
+	router_base_url: Option<String>,
 	api_key:          Option<String>,
 	#[serde(default)]
 	management_secret: Option<String>,
@@ -261,9 +262,13 @@ impl RuntimeConfig {
 		// Android v1: nothing runs unattended; approval is always required for
 		// write/exec. 3b decision.
 		config.approval_mode = Some(ApprovalMode::AlwaysAsk);
+		if self.router_state_dir.is_some() {
+			config.router_state_dir = self.router_state_dir.clone();
+		}
 
 		let (provider, model) = match (&self.router_base_url, &self.api_key) {
 			(Some(base_url), Some(api_key)) => {
+				config.model_request_timeout.max_retries = Some(0);
 				let (provider, model) = self.model_selector();
 				config.providers.insert(
 					provider.clone(),
