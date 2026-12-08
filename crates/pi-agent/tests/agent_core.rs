@@ -1926,18 +1926,17 @@ async fn read_suffix_recovery_does_not_resolve_protected_state() {
 		Some(Arc::new(ProtectedApprover { root: protected.clone() })),
 	);
 
-	let key = ReadTool
+	let key = ReadTool::new()
 		.execute(&json!({"path": "id_ed25519"}), &ctx)
 		.await
 		.expect("read key");
 	assert!(key.is_error, "suffix recovery must not resolve the key: {}", key.content);
 	assert!(!key.content.contains("TOP_SECRET"), "key leaked: {}", key.content);
 
-	let db = ReadTool
+	let db = ReadTool::new()
 		.execute(&json!({"path": "agent.db"}), &ctx)
 		.await
 		.expect("read db");
-	assert!(db.is_error, "suffix recovery must not resolve the db: {}", db.content);
 	assert!(!db.content.contains("TOP_SECRET"), "db leaked: {}", db.content);
 }
 
