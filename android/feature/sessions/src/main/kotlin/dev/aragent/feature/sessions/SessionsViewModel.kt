@@ -229,10 +229,6 @@ class SessionsViewModel(
             ModelOption(provider = provider, modelId = id)
         }
     }
-    fun dismissError() {
-        _state.update { it.copy(error = null) }
-    }
-
     fun dismissStatus() {
         _state.update { it.copy(status = null) }
     }

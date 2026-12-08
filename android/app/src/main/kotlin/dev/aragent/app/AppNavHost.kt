@@ -38,6 +38,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -206,7 +211,7 @@ fun AppNavHost(
                     bootstrapError?.let { error ->
                         ErrorBannerCard(
                             errorText = error,
-                            onDismiss = { connection.clearBootstrapError() },
+                            onDismiss = { connection.dismissBootstrapError() },
                             actionLabel = "Open Router",
                             onAction = { navigateTo(Route.Router) },
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -240,8 +245,8 @@ fun AppNavHost(
                             ProjectsScreen(
                                 state = projectsState,
                                 activeWorkspace = activeWorkspace,
-                                onImport = projectsVm::importProject,
-                                onSelect = projectsVm::selectProject,
+                                onImport = projectsVm::importTree,
+                                onSelect = projectsVm::select,
                                 onOpenFile = projectsVm::openFile,
                                 onClearPreview = projectsVm::clearPreview,
                                 onExport = projectsVm::exportPreview,
@@ -270,10 +275,11 @@ fun AppNavHost(
                             )
                         }
                         composable(Route.Router.route) {
+                            val managementKey = remember { connection.managementSecret() }
                             RouterScreen(
                                 state = routerState,
-                                managementKey = routerVm.managementKey(),
-                                onStart = routerVm::start,
+                                managementKey = managementKey,
+                                onStart = { routerVm.start(connection.routerConfigJson()) },
                                 onStop = routerVm::stop,
                                 onRefresh = routerVm::refresh,
                                 onDismissError = routerVm::dismissError,

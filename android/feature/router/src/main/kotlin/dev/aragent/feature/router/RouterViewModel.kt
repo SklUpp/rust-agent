@@ -23,7 +23,9 @@ data class RouterUiState(
     val callbackPorts: String = "",
     val busy: Boolean = false,
     val error: String? = null,
-)
+) {
+    val running: Boolean get() = status == "running"
+}
 
 class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
 

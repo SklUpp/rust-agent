@@ -38,7 +38,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -90,6 +90,7 @@ fun SessionsScreen(
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     val selectedModel = state.models.firstOrNull { it.label == state.currentModel }
         ?: state.models.firstOrNull()
+    val dateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -174,7 +175,7 @@ fun SessionsScreen(
                                 ExposedDropdownMenuDefaults.TrailingIcon(expanded = modelMenuExpanded)
                             },
                             modifier = Modifier
-                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                                 .fillMaxWidth(),
                         )
                         ExposedDropdownMenu(

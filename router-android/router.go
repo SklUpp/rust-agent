@@ -214,6 +214,7 @@ func startRouterPayload(rawConfig string) string {
 	if err := ensureManagementPanel(stateDir); err != nil {
 		return fail(fmt.Errorf("management panel: %w", err))
 	}
+	cfg = mergeExistingConfig(stateDir, cfg)
 	if _, err := persistConfig(stateDir, cfg); err != nil {
 		return fail(fmt.Errorf("write config: %w", err))
 	}
@@ -694,6 +695,55 @@ func ensureManagementPanel(stateDir string) error {
 	return nil
 }
 
+// mergeExistingConfig preserves user-configured providers, aliases, and extra
+// API keys stored in <stateDir>/config.yaml across router restarts while
+// re-applying the host/port/management secret and Android hardening contract.
+func mergeExistingConfig(stateDir string, incoming *sdkconfig.Config) *sdkconfig.Config {
+	configPath := filepath.Join(stateDir, "config.yaml")
+	rawDisk, err := os.ReadFile(configPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			routerWarn("read existing config %s failed: %v; using fresh config", configPath, err)
+		}
+		return incoming
+	}
+	if len(bytes.TrimSpace(rawDisk)) == 0 {
+		return incoming
+	}
+	existing, err := sdkconfig.ParseConfigBytes(rawDisk)
+	if err != nil || existing == nil {
+		routerWarn("parse existing config %s failed: %v; using fresh config", configPath, err)
+		return incoming
+	}
+	existing.Host = incoming.Host
+	existing.Port = incoming.Port
+	existing.RemoteManagement.SecretKey = incoming.RemoteManagement.SecretKey
+	existing.APIKeys = mergeAPIKeys(incoming.APIKeys, existing.APIKeys)
+	if err := enforceConfig(existing, stateDir); err != nil {
+		routerWarn("enforce merged config failed: %v; using fresh config", err)
+		return incoming
+	}
+	return existing
+}
+
+func mergeAPIKeys(required, existing []string) []string {
+	seen := make(map[string]struct{}, len(required)+len(existing))
+	out := make([]string, 0, len(required)+len(existing))
+	for _, list := range [][]string{required, existing} {
+		for _, raw := range list {
+			k := strings.TrimSpace(raw)
+			if k == "" {
+				continue
+			}
+			if _, ok := seen[k]; ok {
+				continue
+			}
+			seen[k] = struct{}{}
+			out = append(out, k)
+		}
+	}
+	return out
+}
 func persistConfig(stateDir string, cfg *sdkconfig.Config) (string, error) {
 	data, err := yaml.Marshal(cfg)
 	if err != nil {

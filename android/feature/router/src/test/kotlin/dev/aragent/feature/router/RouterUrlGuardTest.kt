@@ -65,4 +65,19 @@ class RouterUrlGuardTest {
         assertFalse(RouterUrlGuard.isAllowedPanelUrl("http://127.0.0.1:9000/", 8199))
         assertFalse(RouterUrlGuard.isAllowedPanelUrl("http://127.0.0.1:8199/other.html", 8199))
     }
+    @Test
+    fun localManagementNavigationPermitsHashFragmentsOnly() {
+        assertTrue(
+            RouterUrlGuard.isLocalManagementNavigation("http://127.0.0.1:8199/management.html#/oauth", 8199),
+        )
+        assertTrue(
+            RouterUrlGuard.isLocalManagementNavigation("http://127.0.0.1:8199/management.html", 8199),
+        )
+        assertFalse(
+            RouterUrlGuard.isLocalManagementNavigation("http://127.0.0.1:8199/other.html#/oauth", 8199),
+        )
+        assertFalse(
+            RouterUrlGuard.isLocalManagementNavigation("http://127.0.0.1:9000/management.html#/oauth", 8199),
+        )
+    }
 }

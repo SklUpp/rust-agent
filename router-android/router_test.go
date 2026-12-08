@@ -605,3 +605,67 @@ func TestRedactRouterLog(t *testing.T) {
 		}
 	}
 }
+func TestMergeExistingConfigPreservesProvidersAndEnforcesDefaults(t *testing.T) {
+	stateDir := t.TempDir()
+	port := freePort(t)
+	existingYAML := `
+host: 0.0.0.0
+port: 9999
+api-keys:
+  - user-extra-key
+  - test-api-key
+remote-management:
+  allow-remote: true
+  secret-key: old-secret
+tls:
+  enable: true
+gemini-api-key:
+  - api-key: gm-key-1234567890
+claude-api-key:
+  - api-key: claude-key-1234567890
+openai-compatibility:
+  - name: custom-openai
+    base-url: https://api.example.com/v1
+    api-key-entries:
+      - api-key: sk-custom-1234567890
+oauth-excluded-models:
+  codex:
+    - deprecated-model
+`
+	if err := os.WriteFile(filepath.Join(stateDir, "config.yaml"), []byte(existingYAML), 0o600); err != nil {
+		t.Fatalf("write existing config: %v", err)
+	}
+
+	raw := envelopeJSON(t, stateDir, port, "127.0.0.1", "fresh-secret")
+	status := decodeStatus(t, startRouterPayload(raw))
+	if status.Status != stateRunning {
+		t.Fatalf("start status = %q, err=%q", status.Status, status.Error)
+	}
+	t.Cleanup(func() { _ = stopRouterPayload() })
+
+	loaded, err := sdkconfig.LoadConfig(filepath.Join(stateDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("reload config: %v", err)
+	}
+	if loaded.Host != "127.0.0.1" || loaded.Port != port {
+		t.Fatalf("host:port = %s:%d, want 127.0.0.1:%d", loaded.Host, loaded.Port, port)
+	}
+	if loaded.RemoteManagement.AllowRemote || loaded.TLS.Enable {
+		t.Fatalf("hardening overridden: allowRemote=%v tls=%v", loaded.RemoteManagement.AllowRemote, loaded.TLS.Enable)
+	}
+	if len(loaded.GeminiKey) != 1 || loaded.GeminiKey[0].APIKey != "gm-key-1234567890" {
+		t.Fatalf("gemini-api-key lost: %+v", loaded.GeminiKey)
+	}
+	if len(loaded.ClaudeKey) != 1 || loaded.ClaudeKey[0].APIKey != "claude-key-1234567890" {
+		t.Fatalf("claude-api-key lost: %+v", loaded.ClaudeKey)
+	}
+	if len(loaded.OpenAICompatibility) != 1 || loaded.OpenAICompatibility[0].Name != "custom-openai" {
+		t.Fatalf("openai-compatibility lost: %+v", loaded.OpenAICompatibility)
+	}
+	if len(loaded.OAuthExcludedModels["codex"]) != 1 || loaded.OAuthExcludedModels["codex"][0] != "deprecated-model" {
+		t.Fatalf("oauth-excluded-models lost: %+v", loaded.OAuthExcludedModels)
+	}
+	if len(loaded.APIKeys) != 2 || loaded.APIKeys[0] != "test-api-key" || loaded.APIKeys[1] != "user-extra-key" {
+		t.Fatalf("api-keys = %+v, want [test-api-key user-extra-key]", loaded.APIKeys)
+	}
+}
