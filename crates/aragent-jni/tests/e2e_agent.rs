@@ -306,6 +306,9 @@ fn bridge_runs_read_tool_end_to_end_and_persists_messages() {
 		tool_end.to_string().contains("hello world"),
 		"tool result carries the file body: {tool_end}"
 	);
+	let end = sink.wait_for(Duration::from_secs(30), |frame| frame["type"] == "agent_end");
+	let end_messages = end["messages"].as_array().expect("agent_end.messages array");
+	assert!(!end_messages.is_empty(), "agent_end carried the conversation");
 	assert!(
 		sink.frames()
 			.iter()
@@ -316,9 +319,6 @@ fn bridge_runs_read_tool_end_to_end_and_persists_messages() {
 		sink.frames().iter().any(|frame| frame["type"] == "message_update"),
 		"streaming message_update emitted"
 	);
-	let end = sink.wait_for(Duration::from_secs(30), |frame| frame["type"] == "agent_end");
-	let end_messages = end["messages"].as_array().expect("agent_end.messages array");
-	assert!(!end_messages.is_empty(), "agent_end carried the conversation");
 
 	// Persisted session is readable through the rebind snapshots.
 	let messages = envelope(&bridge.get_messages());
