@@ -112,21 +112,23 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun firstAvailableModelIsAutoSelected() = runTest(mainDispatcherRule.dispatcher) {
+    fun availableModelsArePopulatedWithoutAutoSelection() = runTest(mainDispatcherRule.dispatcher) {
         val backend = FakeBackend()
         val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
         advanceUntilIdle()
 
         backend.frames.emit(
-            """{"type":"response","command":"get_available_models","success":true,""" +
-                """"data":{"models":[{"provider":"openai","id":"gpt-5"}]}}""",
+            """{"type":"response","command":"get_available_models","success":true,"data":{"models":[""" +
+                """{"provider":"router","id":"model-a"},""" +
+                """{"provider":"openai","id":"gpt-5"}""" +
+                """]}}""",
         )
         advanceUntilIdle()
 
-        val selection = backend.sent.lastOrNull { it.contains("\"set_model\"") }
-        assertNotNull(selection)
-        assertEquals(true, selection!!.contains("openai"))
-        assertEquals(true, selection.contains("gpt-5"))
+        assertEquals(2, viewModel.state.value.availableModels.size)
+        assertEquals("router/model-a", viewModel.state.value.availableModels[0].label)
+        assertEquals("openai/gpt-5", viewModel.state.value.availableModels[1].label)
+        assertEquals(false, backend.sent.any { it.contains("\"set_model\"") })
         assertEquals(false, viewModel.state.value.error != null)
     }
 

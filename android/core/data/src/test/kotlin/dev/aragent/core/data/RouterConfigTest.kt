@@ -36,6 +36,8 @@ class RouterConfigTest {
         assertEquals("127.0.0.1", config["host"]?.jsonPrimitive?.contentOrNull)
         assertEquals(0, config["request-retry"]?.jsonPrimitive?.contentOrNull?.toInt())
         assertEquals("api-key", config["api-keys"]!!.jsonArray[0].jsonPrimitive.contentOrNull)
+        assertEquals("true", config["logging-to-file"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(5, config["logs-max-total-size-mb"]?.jsonPrimitive?.contentOrNull?.toInt())
         assertEquals("management-secret", management["secret-key"]?.jsonPrimitive?.contentOrNull)
         assertTrue(management["disable-auto-update-panel"]?.jsonPrimitive?.contentOrNull == "true")
         assertTrue(management["allow-remote"]?.jsonPrimitive?.contentOrNull == "false")

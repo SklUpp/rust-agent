@@ -64,10 +64,10 @@ class SessionsViewModel(
         val entries = runCatching {
             sessionsDir.listFiles()
                 ?.asSequence()
-                ?.filter { it.isFile && !it.name.startsWith(".") }
+                ?.filter { it.isFile && it.name.endsWith(".jsonl") }
                 ?.sortedByDescending { it.lastModified() }
                 ?.take(MAX_SESSIONS)
-                ?.map { SessionEntry(it.name, it.absolutePath, it.lastModified()) }
+                ?.map { SessionEntry(formatSessionTitle(it.name), it.absolutePath, it.lastModified()) }
                 ?.toList()
                 .orEmpty()
         }.getOrDefault(emptyList())
@@ -184,9 +184,6 @@ class SessionsViewModel(
                 frame.success == true -> {
                 val models = parseModels(frame.data)
                 _state.update { it.copy(models = models) }
-                if (_state.value.currentModel == null && models.isNotEmpty()) {
-                    setModel(models.first().provider, models.first().modelId)
-                }
             }
             frame.type == RpcFrameTypes.RESPONSE && frame.success == false ->
                 fail(IllegalStateException(frame.error ?: "command failed"))
@@ -237,6 +234,17 @@ class SessionsViewModel(
         _state.update { it.copy(error = error.message ?: "session command failed") }
     }
     private companion object {
+        private fun formatSessionTitle(filename: String): String {
+            val stem = filename.removeSuffix(".jsonl")
+            val parts = stem.split('_', limit = 2)
+            if (parts.size == 2 && parts[0].contains('T')) {
+                val compactTime = parts[0].replace('T', ' ').take(16)
+                val shortId = parts[1].take(8)
+                return "$compactTime · $shortId"
+            }
+            return stem
+        }
+
         const val MAX_SESSIONS = 200
     }
 }

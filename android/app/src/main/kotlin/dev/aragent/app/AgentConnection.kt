@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class AgentConnection(private val context: Context) : AgentBackend {
 
     private val keys = RouterKeyStore.from(context)
+    private val uiPrefs = context.getSharedPreferences("aragent_ui_prefs", Context.MODE_PRIVATE)
     private val serviceBinder = MutableStateFlow<AgentForegroundService.AgentBinder?>(null)
     val binder: StateFlow<AgentForegroundService.AgentBinder?> = serviceBinder.asStateFlow()
 
@@ -213,6 +214,8 @@ class AgentConnection(private val context: Context) : AgentBackend {
             return
         }
 
+        val savedProvider = uiPrefs.getString(PREF_MODEL_PROVIDER, null)?.takeIf { it.isNotBlank() }
+        val savedModel = uiPrefs.getString(PREF_MODEL_ID, null)?.takeIf { it.isNotBlank() }
         val config = RuntimeConfig(
             workspaceDir = workspace.apply { mkdirs() }.absolutePath,
             configDir = configDir.apply { mkdirs() }.absolutePath,
@@ -222,6 +225,8 @@ class AgentConnection(private val context: Context) : AgentBackend {
             apiKey = keys.apiKey,
             managementSecret = keys.managementSecret,
             routerStateDir = File(context.filesDir, "router").absolutePath,
+            model = savedModel,
+            provider = savedProvider,
         )
         val result = runCatching { agent.startRuntime(config.toJson()) }.getOrElse { t ->
             AragentLog.e(AragentLog.TAG_APP, "startRuntime threw", t)
@@ -245,8 +250,28 @@ class AgentConnection(private val context: Context) : AgentBackend {
         runCatching { JSONObject(statusJson).optString("status").takeIf { it.isNotBlank() } }
             .getOrNull()
 
-    override fun sendCommand(commandJson: String): String =
-        serviceBinder.value?.sendCommand(commandJson) ?: NOT_BOUND
+    override fun sendCommand(commandJson: String): String {
+        val result = serviceBinder.value?.sendCommand(commandJson) ?: return NOT_BOUND
+        persistSelectedModelIfSet(commandJson, result)
+        return result
+    }
+
+    private fun persistSelectedModelIfSet(commandJson: String, resultJson: String) {
+        runCatching {
+            val cmd = JSONObject(commandJson)
+            if (cmd.optString("type") != "set_model") return
+            val res = JSONObject(resultJson)
+            if (res.has("ok") && !res.optBoolean("ok", true)) return
+            val provider = cmd.optString("provider").trim()
+            val modelId = cmd.optString("modelId").trim()
+            if (provider.isNotEmpty() && modelId.isNotEmpty()) {
+                uiPrefs.edit()
+                    .putString(PREF_MODEL_PROVIDER, provider)
+                    .putString(PREF_MODEL_ID, modelId)
+                    .apply()
+            }
+        }
+    }
 
     override fun getState(): String = serviceBinder.value?.getState() ?: NOT_BOUND
 
@@ -269,5 +294,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
     private companion object {
         const val NOT_BOUND = """{"ok":false,"error":"agent service not bound"}"""
         const val ROUTER_RETRIES = 20
+        const val PREF_MODEL_PROVIDER = "selected_model_provider"
+        const val PREF_MODEL_ID = "selected_model_id"
     }
 }

@@ -10,17 +10,27 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+
+data class OAuthCallbackPort(
+    val provider: String,
+    val port: Int,
+    val bound: Boolean,
+    val error: String? = null,
+)
 
 data class RouterUiState(
     val status: String = "stopped",
     val expectedPort: Int = RouterConfigFactory.DEFAULT_PORT,
     val baseUrl: String? = null,
     val panelUrl: String? = null,
-    val callbackPorts: String = "",
+    val callbackPorts: List<OAuthCallbackPort> = emptyList(),
     val busy: Boolean = false,
     val error: String? = null,
 ) {
@@ -134,12 +144,20 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
         } else {
             null
         }
+        val ports = (objectValue["callbackPorts"] as? JsonArray)?.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val provider = obj["provider"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val port = obj["port"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+            val bound = obj["bound"]?.jsonPrimitive?.booleanOrNull == true
+            val error = obj["error"]?.jsonPrimitive?.contentOrNull
+            OAuthCallbackPort(provider = provider, port = port, bound = bound, error = error)
+        }.orEmpty()
         _state.update {
             it.copy(
                 status = status,
                 baseUrl = baseUrl,
                 panelUrl = baseUrl?.let { url -> RouterUrlGuard.panelUrl(url, it.expectedPort) },
-                callbackPorts = objectValue["callbackPorts"]?.toString().orEmpty(),
+                callbackPorts = ports,
             )
         }
     }

@@ -1,16 +1,21 @@
 package dev.aragent.feature.chat
 
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -24,7 +29,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Build
@@ -81,10 +85,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.data.rpc.ExtensionUiRequest
 import dev.aragent.core.ui.CodeBlockCard
@@ -116,6 +122,11 @@ fun ChatScreen(
     onDismissNotice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("aragent_ui_prefs", Context.MODE_PRIVATE) }
+    var terminalMode by rememberSaveable {
+        mutableStateOf(prefs.getBoolean("chat_terminal_mode", false))
+    }
     var draft by rememberSaveable { mutableStateOf("") }
     var showModelSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -142,6 +153,12 @@ fun ChatScreen(
             modelLabel = state.currentModel,
             streaming = state.streaming,
             ready = state.ready,
+            terminalMode = terminalMode,
+            onToggleTerminalMode = {
+                val next = !terminalMode
+                terminalMode = next
+                prefs.edit().putBoolean("chat_terminal_mode", next).apply()
+            },
             onWorkspaceClick = onOpenProjects,
             onModelClick = {
                 onRefreshModels()
@@ -219,23 +236,40 @@ fun ChatScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = if (terminalMode) {
+                        PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    } else {
+                        PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                    },
+                    verticalArrangement = Arrangement.spacedBy(if (terminalMode) 4.dp else 10.dp),
                 ) {
                     items(state.timeline, key = { it.key }) { item ->
                         when (item) {
                             is ChatTimelineItem.Message -> {
                                 if (item.message.role == "user") {
-                                    UserMessageBubble(item.message)
+                                    if (terminalMode) {
+                                        TerminalUserLine(item.message)
+                                    } else {
+                                        UserMessageBubble(item.message)
+                                    }
                                 } else {
-                                    AssistantMessageCard(item.message)
+                                    if (terminalMode) {
+                                        TerminalAssistantBlock(item.message)
+                                    } else {
+                                        AssistantMessageCard(item.message)
+                                    }
                                 }
                             }
-                            is ChatTimelineItem.Tool -> ToolExecutionCard(item.tool)
+                            is ChatTimelineItem.Tool -> {
+                                if (terminalMode) {
+                                    TerminalToolLine(item.tool)
+                                } else {
+                                    ToolExecutionCard(item.tool)
+                                }
+                            }
                         }
                     }
                 }
-
                 if (!isNearBottom && state.timeline.isNotEmpty()) {
                     SmallFloatingActionButton(
                         onClick = {
@@ -259,6 +293,7 @@ fun ChatScreen(
         ChatComposerDock(
             draft = draft,
             streaming = state.streaming,
+            terminalMode = terminalMode,
             onDraftChange = { draft = it },
             onSend = {
                 if (draft.isNotBlank()) {
@@ -309,6 +344,8 @@ private fun ChatContextBar(
     modelLabel: String?,
     streaming: Boolean,
     ready: Boolean,
+    terminalMode: Boolean,
+    onToggleTerminalMode: () -> Unit,
     onWorkspaceClick: () -> Unit,
     onModelClick: () -> Unit,
 ) {
@@ -316,8 +353,8 @@ private fun ChatContextBar(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StatusPill(
@@ -333,6 +370,18 @@ private fun ChatContextBar(
             },
             loading = streaming,
         )
+        FilterChip(
+            selected = terminalMode,
+            onClick = onToggleTerminalMode,
+            label = { Text(if (terminalMode) "Terminal" else "Cards") },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Terminal,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                )
+            },
+        )
         AssistChip(
             onClick = onWorkspaceClick,
             label = {
@@ -346,7 +395,7 @@ private fun ChatContextBar(
                 Icon(
                     imageVector = Icons.Outlined.Folder,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
             },
         )
@@ -363,10 +412,207 @@ private fun ChatContextBar(
                 Icon(
                     imageVector = Icons.Outlined.AutoAwesome,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
             },
         )
+    }
+}
+
+@Composable
+private fun TerminalUserLine(message: ChatMessage) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.primary),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = ">",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                SelectionContainer(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TerminalAssistantBlock(message: ChatMessage) {
+    var showThinking by rememberSaveable(message.id) { mutableStateOf(false) }
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .padding(vertical = 2.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.outlineVariant),
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = if (message.streaming) "agent …" else "agent:",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (message.thinking.isNotEmpty()) {
+                    Text(
+                        text = if (showThinking) "[-think ${message.thinking.length}c]" else "[+think ${message.thinking.length}c]",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.clickable { showThinking = !showThinking },
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (message.text.isNotEmpty()) {
+                    IconButton(
+                        onClick = { clipboard.setText(AnnotatedString(message.text)) },
+                        modifier = Modifier.size(22.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = "Copy response",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+            }
+            if (showThinking && message.thinking.isNotEmpty()) {
+                SelectionContainer {
+                    Text(
+                        text = message.thinking,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (message.text.isNotEmpty()) {
+                SelectionContainer {
+                    MarkdownText(
+                        text = message.text,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TerminalToolLine(tool: ToolRun) {
+    var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
+    val statusColors = LocalStatusColors.current
+    Surface(
+        color = if (tool.isError) {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        },
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "$ ${tool.name}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (tool.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = tool.argsSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = when {
+                        tool.running -> "…"
+                        tool.isError -> "ERR"
+                        else -> "OK"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = when {
+                        tool.running -> MaterialTheme.colorScheme.primary
+                        tool.isError -> MaterialTheme.colorScheme.error
+                        else -> statusColors.success
+                    },
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (tool.args.isNotBlank()) {
+                        CodeBlockCard(code = tool.args, language = "args")
+                    }
+                    if (tool.output.isNotBlank()) {
+                        CodeBlockCard(
+                            code = tool.output,
+                            language = if (tool.isError) "stderr" else "output",
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -609,6 +855,7 @@ private fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
 private fun ChatComposerDock(
     draft: String,
     streaming: Boolean,
+    terminalMode: Boolean,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
     onSteer: () -> Unit,
@@ -622,24 +869,49 @@ private fun ChatComposerDock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(
+                    horizontal = if (terminalMode) 8.dp else 12.dp,
+                    vertical = if (terminalMode) 5.dp else 8.dp,
+                ),
             verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             OutlinedTextField(
                 value = draft,
                 onValueChange = onDraftChange,
                 modifier = Modifier.weight(1f),
-                placeholder = {
-                    Text(if (streaming) "Steer running agent…" else "Ask agent to inspect, edit, or run…")
+                textStyle = if (terminalMode) {
+                    MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                } else {
+                    MaterialTheme.typography.bodyMedium
                 },
-                shape = RoundedCornerShape(24.dp),
+                prefix = if (terminalMode) {
+                    {
+                        Text(
+                            text = "> ",
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                } else {
+                    null
+                },
+                placeholder = {
+                    Text(
+                        text = when {
+                            streaming -> "Steer running agent…"
+                            terminalMode -> "command or prompt…"
+                            else -> "Ask agent to inspect, edit, or run…"
+                        },
+                    )
+                },
+                shape = RoundedCornerShape(if (terminalMode) 10.dp else 24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     unfocusedBorderColor = Color.Transparent,
                 ),
-                maxLines = 5,
+                maxLines = if (terminalMode) 4 else 5,
                 trailingIcon = if (draft.isNotEmpty()) {
                     {
                         IconButton(onClick = { onDraftChange("") }) {
@@ -650,7 +922,6 @@ private fun ChatComposerDock(
                     null
                 },
             )
-
             if (streaming) {
                 FilledIconButton(
                     onClick = onAbort,
@@ -689,6 +960,19 @@ private fun ModelPickerSheet(
     onOpenRouter: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val filteredModels = remember(models, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) {
+            models
+        } else {
+            models.filter { model ->
+                model.modelId.lowercase().contains(q) ||
+                    model.provider.lowercase().contains(q)
+            }
+        }
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -703,7 +987,10 @@ private fun ModelPickerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Select model", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     IconButton(onClick = onRefresh) {
                         Icon(Icons.Outlined.Refresh, contentDescription = "Refresh models")
                     }
@@ -711,6 +998,27 @@ private fun ModelPickerSheet(
                         Text("Router")
                     }
                 }
+            }
+            if (models.isNotEmpty()) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search model or provider…") },
+                    singleLine = true,
+                    leadingIcon = {
+                        Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
             if (models.isEmpty()) {
                 Text(
@@ -721,12 +1029,18 @@ private fun ModelPickerSheet(
                 FilledTonalButton(onClick = onOpenRouter) {
                     Text("Open Router panel")
                 }
+            } else if (filteredModels.isEmpty()) {
+                Text(
+                    text = "No matching models.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             } else {
                 LazyColumn(
                     modifier = Modifier.heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(models, key = { it.label }) { model ->
+                    items(filteredModels, key = { it.label }) { model ->
                         val selected = model.label == currentModel
                         Surface(
                             color = if (selected) {

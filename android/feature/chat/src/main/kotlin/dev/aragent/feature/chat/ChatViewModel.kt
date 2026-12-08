@@ -34,8 +34,6 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private var localEchoSeq = 0
     private var dialogTimeoutJob: Job? = null
-    private var autoModelRequested = false
-    private var runtimeHasModel = false
 
     init {
         viewModelScope.launch { repository.frames.collect(::handleFrame) }
@@ -102,7 +100,6 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         viewModelScope.launch {
             repository.send(RpcCommand.SetModel(provider = provider, modelId = modelId))
                 .onSuccess {
-                    runtimeHasModel = true
                     _state.update {
                         it.copy(
                             currentModel = "$provider/$modelId",
@@ -170,7 +167,6 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     private fun handleFrame(frame: RpcFrame) {
         when (frame.type) {
             RpcFrameTypes.READY -> {
-                autoModelRequested = false
                 _state.update { it.copy(ready = true, error = null) }
                 refresh()
                 viewModelScope.launch {
@@ -182,7 +178,6 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     failMessage(frame.error ?: "command failed")
                 } else if (frame.command == "get_available_models") {
                     applyAvailableModels(frame.data)
-                    selectDefaultModel(frame.data)
                 }
             }
             RpcFrameTypes.MESSAGE_START -> frame.message?.let { upsertMessage(it, streaming = true) }
@@ -200,24 +195,6 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val models = parseModelOptions(data)
         if (models.isNotEmpty()) {
             _state.update { it.copy(availableModels = models) }
-        }
-    }
-
-    /** Uses the first advertised model when the runtime started without one. */
-    private fun selectDefaultModel(data: JsonElement?) {
-        if (autoModelRequested || runtimeHasModel) return
-        val first = parseModelOptions(data).firstOrNull() ?: return
-        autoModelRequested = true
-        viewModelScope.launch {
-            repository.send(RpcCommand.SetModel(provider = first.provider, modelId = first.modelId))
-                .onSuccess {
-                    runtimeHasModel = true
-                    _state.update { it.copy(currentModel = first.label) }
-                }
-                .onFailure { error ->
-                    autoModelRequested = false
-                    fail(error)
-                }
         }
     }
 
@@ -492,7 +469,6 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     private fun applyStateSnapshot(element: JsonElement) {
         val objectValue = element as? JsonObject ?: return
         val modelObj = objectValue["model"] as? JsonObject
-        runtimeHasModel = modelObj != null
         val modelLabel = modelObj?.let {
             val provider = it["provider"]?.jsonPrimitive?.contentOrNull
             val id = it["id"]?.jsonPrimitive?.contentOrNull

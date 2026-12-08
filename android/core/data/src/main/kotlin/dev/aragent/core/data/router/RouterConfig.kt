@@ -41,7 +41,8 @@ object RouterConfigFactory {
             put("port", port)
             putJsonArray("api-keys") { add(apiKey) }
             put("request-retry", 0)
-            put("logging-to-file", false)
+            put("logging-to-file", true)
+            put("logs-max-total-size-mb", 5)
             putJsonObject("remote-management") {
                 put("secret-key", managementSecret)
                 put("allow-remote", false)

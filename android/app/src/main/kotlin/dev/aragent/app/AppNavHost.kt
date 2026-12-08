@@ -4,10 +4,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -142,18 +144,21 @@ fun AppNavHost(
                         StatusPill(
                             label = if (serviceConnected) "Online" else "Stopped",
                             tone = if (serviceConnected) StatusTone.Success else StatusTone.Neutral,
-                            modifier = Modifier.padding(end = 8.dp),
+                            modifier = Modifier.padding(end = 6.dp),
                         )
                         FilledTonalButton(
                             onClick = {
                                 if (serviceConnected) connection.stopAgent() else connection.startOrRestartAgent()
                             },
-                            modifier = Modifier.padding(end = 8.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .heightIn(min = 34.dp),
                         ) {
                             Icon(
                                 imageVector = if (serviceConnected) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(15.dp),
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(if (serviceConnected) "Stop" else "Start")

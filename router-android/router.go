@@ -124,18 +124,24 @@ func (r *runResult) get() error {
 }
 
 type oauthForwarder struct {
-	port   int
-	server *http.Server
-	ln     net.Listener
+	port    int
+	servers []*http.Server
+	lns     []net.Listener
 }
 
 func (f *oauthForwarder) close() {
-	if f == nil || f.server == nil {
+	if f == nil {
 		return
 	}
-	_ = f.server.Close()
-	if f.ln != nil {
-		_ = f.ln.Close()
+	for _, srv := range f.servers {
+		if srv != nil {
+			_ = srv.Close()
+		}
+	}
+	for _, ln := range f.lns {
+		if ln != nil {
+			_ = ln.Close()
+		}
 	}
 }
 
@@ -641,7 +647,10 @@ func enforceConfig(cfg *sdkconfig.Config, stateDir string) error {
 
 	cfg.RequestRetry = 0
 	cfg.AuthDir = filepath.Join(stateDir, "auth")
-	cfg.LoggingToFile = false
+	cfg.LoggingToFile = true
+	if cfg.LogsMaxTotalSizeMB <= 0 || cfg.LogsMaxTotalSizeMB > 5 {
+		cfg.LogsMaxTotalSizeMB = 5
+	}
 	return nil
 }
 
@@ -650,6 +659,7 @@ func prepareStateDir(stateDir string) error {
 		stateDir,
 		filepath.Join(stateDir, "static"),
 		filepath.Join(stateDir, "auth"),
+		filepath.Join(stateDir, "logs"),
 		filepath.Join(stateDir, "home"),
 	} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -947,14 +957,32 @@ func startOAuthForwarders(apiPort int) ([]*oauthForwarder, []callbackPortStatus)
 		if err != nil {
 			status.Error = truncateString(err.Error(), 200)
 		} else {
+			handler := oauthForwardHandler(apiBase + spec.target)
 			server := &http.Server{
-				Handler:           oauthForwardHandler(apiBase + spec.target),
+				Handler:           handler,
 				ReadHeaderTimeout: 30 * time.Second,
 			}
 			go func() {
 				_ = server.Serve(ln)
 			}()
-			forwarders = append(forwarders, &oauthForwarder{port: spec.port, server: server, ln: ln})
+			fwd := &oauthForwarder{
+				port:    spec.port,
+				servers: []*http.Server{server},
+				lns:     []net.Listener{ln},
+			}
+			// Best-effort IPv6 loopback listener so localhost resolving to ::1 still hits the forwarder.
+			if ln6, err6 := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", spec.port)); err6 == nil {
+				server6 := &http.Server{
+					Handler:           handler,
+					ReadHeaderTimeout: 30 * time.Second,
+				}
+				go func() {
+					_ = server6.Serve(ln6)
+				}()
+				fwd.servers = append(fwd.servers, server6)
+				fwd.lns = append(fwd.lns, ln6)
+			}
+			forwarders = append(forwarders, fwd)
 			status.Bound = true
 		}
 		statuses = append(statuses, status)

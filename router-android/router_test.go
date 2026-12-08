@@ -141,6 +141,12 @@ func TestPersistedConfigEnforcesAndroidDefaults(t *testing.T) {
 	if loaded.RequestRetry != 0 {
 		t.Fatalf("request-retry = %d, want 0", loaded.RequestRetry)
 	}
+	if !loaded.LoggingToFile {
+		t.Fatalf("logging-to-file = false, want true")
+	}
+	if loaded.LogsMaxTotalSizeMB != 5 {
+		t.Fatalf("logs-max-total-size-mb = %d, want 5", loaded.LogsMaxTotalSizeMB)
+	}
 	// Upstream bcrypt-hashes plaintext management secrets while parsing, so the
 	// reloaded value is the hash of the secret we supplied, not the plaintext.
 	if !strings.HasPrefix(loaded.RemoteManagement.SecretKey, "$2") {
