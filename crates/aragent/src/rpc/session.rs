@@ -5031,8 +5031,8 @@ mod tests {
 		let cwd = std::env::temp_dir().join(format!("aragent-router-models-{}", std::process::id()));
 		std::fs::create_dir_all(&cwd).expect("mkdir");
 		let sink: Arc<dyn FrameSink> = Arc::new(NullSink);
+		let mut config = Config::default();
 		config.providers.insert(
-			"router".to_string(),
 			crate::config::ProviderConfig {
 				base_url: Some(format!("http://{addr}/v1")),
 				api_key: Some("test-router-key".to_string()),

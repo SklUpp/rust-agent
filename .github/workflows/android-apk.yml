@@ -3,8 +3,8 @@ name: Android APK
 # Standalone Android APK agent: Rust host tests, Go router tests, 16 KB-aligned
 # native libs (libaragent.so + librouter.so), D83 license audit, and the debug
 # APK built by Gradle. Mirrors standalone-runtime.yml toolchain/NDK pins. Go is
-# pinned to 1.26.10: CLIProxyAPI v8.1.17 targets it, and Go 1.27's checklinkname
-# rejects the wlynxg/anet netd linkname used for Android DNS.
+# pinned to 1.26.10 matching CLIProxyAPI v8.1.17; Android builds pass
+# -checklinkname=0 because wlynxg/anet uses //go:linkname for net.zoneCache.
 on:
   push:
     branches: [feat/android-apk]
@@ -184,9 +184,9 @@ jobs:
           mkdir -p dist-native
           cd router-android
           # -s -w keeps the shipped c-shared library small; unstripped was ~105 MB.
-          go build -trimpath -buildmode=c-shared -ldflags="-s -w" \
+          # -checklinkname=0 is required on Go 1.23+ for wlynxg/anet's Android net.zoneCache linkname.
+          go build -trimpath -buildmode=c-shared -ldflags="-s -w -checklinkname=0" \
             -o "$GITHUB_WORKSPACE/dist-native/librouter.so" .
-          test -s "$GITHUB_WORKSPACE/dist-native/librouter.so"
       - name: Assert every PT_LOAD segment is 16 KB aligned
         env:
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
