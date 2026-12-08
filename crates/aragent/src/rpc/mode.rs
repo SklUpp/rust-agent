@@ -2843,9 +2843,8 @@ mod host_tests {
 
 	#[test]
 	fn background_transition_denies_dialogs_with_denied_unattended() {
-		let (host, sink, dir) = test_host();
+		let (mut host, sink, dir) = test_host();
 		let ui = Arc::clone(&host.ui);
-
 		// A dialog already on screen is failed as soon as the UI backgrounds.
 		let pending = {
 			let ui = Arc::clone(&ui);

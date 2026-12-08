@@ -300,6 +300,7 @@ impl RuntimeConfig {
 			&cwd,
 			None,
 		)?;
+		let skill_snapshot = SkillSnapshot::new();
 		let skill_options = LoadOptions::from_config(&config, &cwd, false, &[]);
 		let loaded = skills::load_with(&skill_options)?;
 		for warning in &loaded.warnings {

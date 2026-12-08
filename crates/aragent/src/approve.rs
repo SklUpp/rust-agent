@@ -1261,8 +1261,9 @@ fn read_prompt_answer(cancelled: std::sync::Arc<AtomicBool>) -> std::result::Res
 mod tests {
 	use std::io::Cursor;
 
-	use super::*;
+	use pi_agent::ToolApprover;
 
+	use super::*;
 	fn approvals(mode: ApprovalMode, allow: &[&str]) -> Approvals {
 		Approvals::new(mode, allow.iter().map(ToString::to_string))
 	}
