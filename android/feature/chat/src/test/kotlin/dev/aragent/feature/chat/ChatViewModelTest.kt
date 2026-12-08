@@ -39,6 +39,7 @@ class ChatViewModelTest {
     private class FakeBackend : AgentBackend {
         override val frames = MutableSharedFlow<String>(replay = 32, extraBufferCapacity = 32)
         var messagesResult = """{"messages":[]}"""
+        var stateResult = """{"isStreaming":false}"""
 
         val sent = mutableListOf<String>()
 
@@ -46,7 +47,7 @@ class ChatViewModelTest {
             sent += commandJson
             return """{"ok":true}"""
         }
-        override fun getState(): String = """{"isStreaming":false}"""
+        override fun getState(): String = stateResult
         override fun getMessages(): String = messagesResult
         override fun setForegroundActive(active: Boolean) = Unit
         override fun cancelTurn(): String = """{"ok":true}"""
@@ -165,5 +166,24 @@ class ChatViewModelTest {
         assertNotNull(dialog)
         assertEquals("ui-1", dialog?.id)
         assertEquals("confirm", dialog?.method)
+    }
+
+    @Test
+    fun readyReloadsSnapshotWithoutOverwritingConfiguredModel() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        backend.stateResult = """{"isStreaming":false,"model":{"provider":"router","id":"custom"}}"""
+        backend.messagesResult = """{"messages":[{"role":"assistant","content":"new workspace"}]}"""
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        backend.frames.emit("""{"type":"ready"}""")
+        backend.frames.emit(
+            """{"type":"response","command":"get_available_models","success":true,""" +
+                """"data":{"models":[{"provider":"openai","id":"gpt-5"}]}}""",
+        )
+        advanceUntilIdle()
+
+        assertEquals("new workspace", viewModel.state.value.messages.single().text)
+        assertEquals(false, backend.sent.any { it.contains("\"set_model\"") })
     }
 }

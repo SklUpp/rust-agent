@@ -34,6 +34,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     private var localEchoSeq = 0
     private var dialogTimeoutJob: Job? = null
     private var autoModelRequested = false
+    private var runtimeHasModel = false
 
     init {
         viewModelScope.launch { repository.frames.collect(::handleFrame) }
@@ -135,6 +136,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     private fun handleFrame(frame: RpcFrame) {
         when (frame.type) {
             RpcFrameTypes.READY -> {
+                autoModelRequested = false
                 _state.update { it.copy(ready = true, error = null) }
                 refresh()
                 viewModelScope.launch {
@@ -161,7 +163,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     /** Uses the first advertised model when the runtime started without one. */
     private fun selectDefaultModel(data: JsonElement?) {
-        if (autoModelRequested) return
+        if (autoModelRequested || runtimeHasModel) return
         val models = when (val payload = data) {
             is JsonArray -> payload
             is JsonObject -> payload["models"] as? JsonArray
@@ -332,6 +334,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private fun applyStateSnapshot(element: JsonElement) {
         val objectValue = element as? JsonObject ?: return
+        runtimeHasModel = objectValue["model"] is JsonObject
         val streaming = objectValue["isStreaming"]?.jsonPrimitive?.booleanOrNull ?: false
         _state.update { it.copy(streaming = streaming) }
     }

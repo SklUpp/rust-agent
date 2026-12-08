@@ -23,5 +23,5 @@ stories:
     verify: "(cd android && ./gradlew --no-daemon testDebugUnitTest assembleDebug)"
   - id: e15s05
     title: "Android APK GitHub Actions CI & D83 License Audit"
-    status: in_progress
+    status: implemented
     verify: "gh workflow run android-apk.yml --ref feat/android-apk"

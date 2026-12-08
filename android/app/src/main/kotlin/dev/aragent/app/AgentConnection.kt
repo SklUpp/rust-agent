@@ -81,6 +81,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
+            bound = false
             serviceBinder.value = null
             frameJob?.cancel()
         }
@@ -150,7 +151,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         workspace.mkdirs()
         scope.launch(Dispatchers.IO) {
             lifecycleMutex.withLock {
-                val agent = serviceBinder.value ?: return@withLock
+                val agent = serviceBinder.value ?: awaitBinder() ?: return@withLock
                 runCatching { agent.shutdownRuntime() }
                 delay(300)
                 startRuntimeFor(agent, workspace)
@@ -207,6 +208,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             _bootstrapError.value = "Agent runtime failed: $message"
         } else {
             _bootstrapError.value = null
+            proxyFrames.tryEmit("""{"type":"ready"}""")
         }
     }
 

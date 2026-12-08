@@ -1,16 +1,16 @@
 active_flow: execute-plan
 active_epic_id: e15
-active_story_id: null
+active_story_id: e15s05
 git:
-  branch: feat/standalone-runtime
-  head: 4e03825
+  branch: feat/android-apk
+  head: cd6e348be0
 handoff:
-  last_step_completed: "CI 46190738377 (4e03825) green after Host check rerun (test-host 18m35s, build-android 12m57s, license-notices 1m55s): Slices 1-4 (durable task OwnerScopeKey, OwnedDir/worktree_add + pi-iso GIT_* strip, MCP/config/doctor fixes, search/completions/xutf) + durable_session.rs fixture fix verified; prior Android artifact 46177410539 verified on Termux."
+  last_step_completed: "Pipelines P1-P5 implemented/reviewed/integrated on feat/android-apk, Yolo host_default() restored with DeniedUnattended on backgrounded interactive prompts (c43c21ea3d), CI upstream jobs green (4626/4626 host tests, Go router tests, 16 KB ELF, D83 notices), feature module kotlinx-serialization-json fix pushed (cd6e348be0)."
   open_decisions:
     - "R0.4: live Termux filesystem MCP smoke written (cf1e673) behind ARAGENT_LIVE_FILESYSTEM_SMOKE; skipped in CI."
-    - "Live device proof of arag artifact on Termux/Android arm64 pending before final 0.2.0 tag (e10/e11 gate)."
+    - "Live device proof of arag artifact on Termux/Android arm64 and Android debug APK smoke pending."
     - "fastproot/Linux env, deferred R3 kernel sandbox, macOS/Windows CI matrix, and 9Router supervisor integration excluded/deferred."
     - "2026-12-08: Android APK spec approved (1a, 2a, 3b updated to standard Yolo default with DeniedUnattended on backgrounded prompts, 4a) as temporary priority focus (e15); per-session SQLite DB refactor and universal v0.2.0 closure (e14) deferred until post-APK."
-next_skill: write-plan
+next_skill: verify-work
 next_work:
-  - "Create detailed implementation plan for e15 Android APK agent (pi-agent russh + Android PCRE2 JIT disable, crates/aragent RpcHost + aragent-jni, router-android/ Go 1.26+ CLIProxyAPI, android/ Compose/Gradle, CI 16 KB + D83)."
+  - "Confirm green android-apk.yml Build debug APK job on cd6e348be0, sync docs/agent-work-handoff.md & epic.yaml, and run/report E2E verification."

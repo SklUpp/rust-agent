@@ -15,7 +15,7 @@
   - Zero third-party custom chat bubble, custom Canvas/drawing, or external UI frameworks.
 - **Ratified Constraints (`1a, 2a, 3b, 4a`):**
   - `2a`: Pure-Rust v1 (`packaging.jniLibs.useLegacyPackaging = false`). No external `git`/`sh` binaries in `nativeLibraryDir`. Disable PCRE2 JIT on `target_os = "android"` (`crates/pi-builtins/src/grep.rs`).
-  - `3b`: Android default `ApprovalMode` is `Ask` (never `Yolo`). When `MainActivity` moves to the background, pending/incoming approval requests immediately fail closed with `DeniedUnattended` (no notification action buttons, no auto-approve timer).
+  - `3b (updated)`: Android keeps standard `ApprovalMode::default()` (`Yolo`), while any active or incoming interactive `ask`/approval gate immediately fails closed with `DeniedUnattended` when `MainActivity` moves to the background (no notification action buttons, no auto-approve timer).
   - `4a`: Host app launches `RouterService` (`:router`) and binds it from `AgentForegroundService` with `BIND_IMPORTANT`. Go `:router` uses `CGO_ENABLED=1` `netd` DNS + system/user CAs; direct Rust `fetch`/`web_search` uses `webpki-roots` in v1.
 
 ---
