@@ -597,7 +597,7 @@ jobs:
         run: |
           set -euo pipefail
           cd android
-          ./gradlew --no-daemon --build-cache --stacktrace testDebugUnitTest assembleDebug
+          ./gradlew --no-daemon --build-cache --info --stacktrace testDebugUnitTest assembleDebug
       - name: Verify APK contents, digest, and commit SHA
         run: |
           set -euo pipefail
