@@ -52,7 +52,7 @@ class RouterConfigTest {
     }
 
     @Test
-    fun runtimeConfigAlwaysAsksAndOmitsNulls() {
+    fun runtimeConfigDefaultsToYoloAndOmitsNulls() {
         val json = RuntimeConfig(
             workspaceDir = "/files/workspaces/demo",
             configDir = "/files/aragent",
@@ -61,7 +61,7 @@ class RouterConfigTest {
         ).toJson()
         val objectValue = RpcJson.parseToJsonElement(json).jsonObject
 
-        assertEquals("always-ask", objectValue["approvalMode"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("yolo", objectValue["approvalMode"]?.jsonPrimitive?.contentOrNull)
         assertTrue(objectValue["model"] == null)
         assertEquals("/files/workspaces/demo", objectValue["workspaceDir"]?.jsonPrimitive?.contentOrNull)
     }

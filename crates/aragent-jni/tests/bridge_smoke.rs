@@ -160,14 +160,14 @@ fn bridge_rejects_invalid_config_and_missing_router_secret() {
 	assert_eq!(envelope(&bridge.init_runtime("not json", sink.clone()))["ok"], false);
 
 	let mut value: Value = serde_json::from_str(&config(&dir)).expect("config");
-	value["approvalMode"] = json!("yolo");
+	value["approvalMode"] = json!("invalid-mode");
 	assert_eq!(
 		envelope(&bridge.init_runtime(&value.to_string(), sink.clone()))["ok"],
 		false
 	);
 
 	// Router URL without the key is a config error, not a half-configured host.
-	value["approvalMode"] = json!("always-ask");
+	value["approvalMode"] = json!("yolo");
 	value["routerBaseUrl"] = json!("http://127.0.0.1:9/v1");
 	assert_eq!(envelope(&bridge.init_runtime(&value.to_string(), sink))["ok"], false);
 	bridge.shutdown_runtime();

@@ -248,21 +248,21 @@ impl RuntimeConfig {
 			.clone()
 			.unwrap_or_else(|| config_dir.join("sessions"));
 
+		let mut config = Config::load_run(&[], Some(&cwd))?;
 		let approval_mode = match self.approval_mode.as_deref() {
-			None | Some("ask" | "always-ask" | "always_ask" | "AlwaysAsk") => {
-				ApprovalMode::AlwaysAsk
-			},
+			None => config.approval_mode.unwrap_or_else(ApprovalMode::host_default),
+			Some("yolo" | "Yolo") => ApprovalMode::Yolo,
+			Some("write" | "Write") => ApprovalMode::Write,
+			Some("ask" | "always-ask" | "always_ask" | "AlwaysAsk") => ApprovalMode::AlwaysAsk,
 			Some(other) => {
 				return Err(Error::new(format!(
-					"unsupported approvalMode for Android: {other}"
+					"unsupported approvalMode: {other}"
 				)));
 			},
 		};
-
-		let mut config = Config::load_run(&[], Some(&cwd))?;
-		// Android v1: nothing runs unattended; approval is always required for
-		// write/exec. 3b decision.
-		config.approval_mode = Some(ApprovalMode::AlwaysAsk);
+		// Interactive Ask/Prompt/ask-tool gates still fail closed with
+		// DeniedUnattended when MainActivity moves to the background.
+		config.approval_mode = Some(approval_mode);
 		if self.router_state_dir.is_some() {
 			config.router_state_dir = self.router_state_dir.clone();
 		}

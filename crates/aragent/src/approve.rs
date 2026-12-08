@@ -69,18 +69,10 @@ impl ApprovalMode {
 		}
 	}
 
-	/// Launch default when neither the CLI nor config selects a mode.
-	///
-	/// Desktop keeps the historical `Default::default()` (`Yolo`); Android
-	/// must never silently inherit that, so its host default is `AlwaysAsk`
-	/// (D04: ask, never silent Yolo, and fail closed when backgrounded).
+	/// Launch default when neither the CLI nor config selects a mode (`Yolo`).
 	#[must_use]
 	pub fn host_default() -> Self {
-		if cfg!(target_os = "android") {
-			Self::AlwaysAsk
-		} else {
-			Self::default()
-		}
+		Self::default()
 	}
 }
 
@@ -1267,15 +1259,9 @@ mod tests {
 	fn approvals(mode: ApprovalMode, allow: &[&str]) -> Approvals {
 		Approvals::new(mode, allow.iter().map(ToString::to_string))
 	}
-
 	#[test]
-	fn android_host_default_is_always_ask() {
-		let expected = if cfg!(target_os = "android") {
-			ApprovalMode::AlwaysAsk
-		} else {
-			ApprovalMode::default()
-		};
-		assert_eq!(ApprovalMode::host_default(), expected);
+	fn host_default_is_yolo() {
+		assert_eq!(ApprovalMode::host_default(), ApprovalMode::Yolo);
 	}
 
 	#[test]

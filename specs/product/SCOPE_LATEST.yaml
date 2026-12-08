@@ -191,7 +191,7 @@ in_scope:
       Temporary priority shift ahead of universal 0.2.0 CLI release closure (R12):
       deliver standalone Android arm64 APK (minSdk 26, targetSdk 34+) with native
       Kotlin/Jetpack Compose UI, AgentForegroundService (specialUse on API 34+,
-      Ask default with instant DeniedUnattended when backgrounded), crates/aragent-jni
+      standard Yolo default with instant DeniedUnattended on backgrounded prompts), crates/aragent-jni
       over RpcMode/RpcSession, pure-Rust tools + russh (no external git/sh execve,
       useLegacyPackaging=false, PCRE2 JIT disabled on Android), and isolated :router
       process embedding MIT CLIProxyAPI v8 (Go 1.26+, CGO netd DNS, system CAs,

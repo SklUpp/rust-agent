@@ -139,4 +139,4 @@ epics:
     capsule_dir: epics/e15-android-apk-agent
     status: in_progress
     dependencies: ["e02", "e03", "e04", "e05", "e06", "e08", "e12"]
-    note: "Approved 2026-12-08 (decisions 1a, 2a, 3b, 4a) as temporary priority focus before universal v0.2.0 closure (e14): pure-Rust + russh, aragent-jni, Go 1.26+ CLIProxyAPI :router, Compose UI; per-session SQLite DB refactor deferred post-APK."
+    note: "Approved 2026-12-08 (decisions 1a, 2a, 3b updated to standard Yolo default with DeniedUnattended on backgrounded prompts, 4a) as temporary priority focus before universal v0.2.0 closure (e14): pure-Rust + russh, aragent-jni, Go 1.26+ CLIProxyAPI :router, Compose UI; per-session SQLite DB refactor deferred post-APK."

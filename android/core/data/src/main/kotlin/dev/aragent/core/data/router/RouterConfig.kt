@@ -74,7 +74,7 @@ data class RuntimeConfig(
     val model: String? = null,
     val provider: String? = null,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS)
-    val approvalMode: String = "always-ask",
+    val approvalMode: String = "yolo",
     val maxTurns: Int = 0,
     val maxTimeMs: Long = 0,
     val noSession: Boolean = false,
