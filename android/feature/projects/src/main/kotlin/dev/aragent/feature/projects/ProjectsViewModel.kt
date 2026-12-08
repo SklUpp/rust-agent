@@ -26,6 +26,7 @@ data class ProjectUiState(
 
 class ProjectsViewModel(
     private val workspaces: WorkspaceSafRepository,
+    private val onWorkspaceSelected: (File) -> Unit = {},
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ProjectUiState())
@@ -68,6 +69,7 @@ class ProjectsViewModel(
 
     fun select(project: File) {
         _state.update { it.copy(selected = project, busy = true, error = null) }
+        onWorkspaceSelected(project)
         viewModelScope.launch {
             val snapshot = withContext(Dispatchers.IO) {
                 val files = project.walkTopDown()
@@ -129,12 +131,16 @@ class ProjectsViewModel(
 
     private data class ProjectSnapshot(val branch: String?, val files: List<String>)
 
-    private fun readBranch(project: File): String? {
+    private fun readBranch(project: File): String? = runCatching {
         val head = File(project, ".git/HEAD")
-        if (!head.isFile) return null
-        val text = head.readText().trim()
-        return text.removePrefix("ref: refs/heads/").ifBlank { null }
-    }
+        if (!head.isFile) return@runCatching null
+        val bytes = ByteArray(MAX_HEAD_BYTES)
+        val read = head.inputStream().use { it.read(bytes) }
+        if (read <= 0) return@runCatching null
+        val text = String(bytes, 0, read, Charsets.UTF_8).lineSequence().firstOrNull()?.trim()
+            ?: return@runCatching null
+        text.removePrefix("ref: refs/heads/").ifBlank { null }
+    }.getOrNull()
 
     private fun readPreview(project: File, relativePath: String): String? = runCatching {
         val target = File(project, relativePath)
@@ -146,5 +152,6 @@ class ProjectsViewModel(
     companion object {
         private const val MAX_FILES = 1_000
         private const val MAX_PREVIEW_BYTES = 64L * 1024
+        private const val MAX_HEAD_BYTES = 4 * 1024
     }
 }

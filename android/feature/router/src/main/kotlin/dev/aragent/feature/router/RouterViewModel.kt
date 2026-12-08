@@ -53,11 +53,41 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
             repository.startRouter(configJson)
                 .onSuccess { status ->
                     applyStatus(status)
-                    _state.update { it.copy(busy = false) }
+                    if (status["status"]?.jsonPrimitive?.contentOrNull == "running") {
+                        _state.update { it.copy(busy = false) }
+                    } else {
+                        pollUntilRunning(attempt = 0)
+                    }
                 }
                 .onFailure { error ->
                     _state.update {
                         it.copy(busy = false, error = error.message ?: "router start failed")
+                    }
+                }
+        }
+    }
+
+    private fun pollUntilRunning(attempt: Int) {
+        if (attempt >= MAX_POLLS) {
+            _state.update { it.copy(busy = false, error = "router did not reach running") }
+            return
+        }
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(POLL_INTERVAL_MS)
+            repository.routerStatus()
+                .onSuccess { status ->
+                    applyStatus(status)
+                    val running = (status as? JsonObject)?.get("status")
+                        ?.jsonPrimitive?.contentOrNull == "running"
+                    if (running) {
+                        _state.update { it.copy(busy = false) }
+                    } else {
+                        pollUntilRunning(attempt + 1)
+                    }
+                }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(busy = false, error = error.message ?: "router unavailable")
                     }
                 }
         }
@@ -88,5 +118,10 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
                 callbackPorts = objectValue["callbackPorts"]?.toString().orEmpty(),
             )
         }
+    }
+
+    private companion object {
+        const val MAX_POLLS = 30
+        const val POLL_INTERVAL_MS = 500L
     }
 }

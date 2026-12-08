@@ -4,10 +4,12 @@ plugins {
 
 android {
     namespace = "dev.aragent.core.nativebridge"
-    compileSdk = 36
+    compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         minSdk = 26
+        consumerProguardFiles("consumer-rules.pro")
     }
 
     compileOptions {

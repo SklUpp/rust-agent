@@ -17,7 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -28,12 +28,13 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Binds `AgentForegroundService`, proxies its frames into one stable flow, and
- * bootstraps the router + native runtime once per process.
+ * Process-scoped binding to `AgentForegroundService`. Owned by
+ * [AragentApplication] so rotation never tears down frames or ViewModels.
  */
 class AgentConnection(private val context: Context) : AgentBackend {
 
@@ -43,11 +44,19 @@ class AgentConnection(private val context: Context) : AgentBackend {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val proxyFrames = MutableSharedFlow<String>(
-        replay = 64,
-        extraBufferCapacity = 64,
+        extraBufferCapacity = 128,
         onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
     )
     override val frames: SharedFlow<String> = proxyFrames.asSharedFlow()
+
+    private val _bootstrapError = MutableStateFlow<String?>(null)
+    val bootstrapError: StateFlow<String?> = _bootstrapError.asStateFlow()
+
+    private val defaultWorkspace = File(context.filesDir, "workspaces/default")
+    private val configDir = File(context.filesDir, "aragent")
+    val sessionsDir: File get() = File(configDir, "sessions")
+    private val _activeWorkspace = MutableStateFlow(defaultWorkspace)
+    val activeWorkspace: StateFlow<File> = _activeWorkspace.asStateFlow()
 
     private var frameJob: Job? = null
     private var bound = false
@@ -65,6 +74,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
                 agent.frames.collect { frame -> proxyFrames.emit(frame) }
             }
             agent.setForegroundActive(foregroundActive)
+            proxyFrames.tryEmit("""{"type":"ready"}""")
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
@@ -80,6 +90,13 @@ class AgentConnection(private val context: Context) : AgentBackend {
         )
     }
 
+    fun stopAgent() {
+        context.startService(
+            Intent(context, AgentForegroundService::class.java)
+                .setAction(AgentForegroundService.ACTION_STOP),
+        )
+    }
+
     fun bind() {
         if (bound) return
         bound = context.bindService(
@@ -89,19 +106,12 @@ class AgentConnection(private val context: Context) : AgentBackend {
         )
     }
 
-    fun close() {
-        frameJob?.cancel()
-        if (bound) {
-            runCatching { context.unbindService(connection) }
-            bound = false
-        }
-        scope.cancel()
-    }
-
     override fun setForegroundActive(active: Boolean) {
         foregroundActive = active
         serviceBinder.value?.setForegroundActive(active)
     }
+
+    fun managementSecret(): String = keys.managementSecret
 
     fun routerConfigJson(): String = RouterConfigFactory.build(
         stateDir = File(context.filesDir, "router"),
@@ -109,43 +119,83 @@ class AgentConnection(private val context: Context) : AgentBackend {
         managementSecret = keys.managementSecret,
     )
 
-    /** Starts the router (if needed) and the native runtime against a default workspace. */
+    fun dismissBootstrapError() {
+        _bootstrapError.value = null
+    }
+
+    /** Starts the router (if needed) and the native runtime against the active workspace. */
     fun bootstrap(hostScope: CoroutineScope) {
         if (!bootstrapStarted.compareAndSet(false, true)) return
         hostScope.launch(Dispatchers.IO) {
-            val agent = withTimeoutOrNull(20_000) {
-                serviceBinder.filterNotNull().first()
-            } ?: run {
-                bootstrapStarted.set(false)
-                return@launch
-            }
+            val agent = awaitBinder() ?: return@launch
+            startRuntimeFor(agent, _activeWorkspace.value)
+            bootstrapStarted.set(false)
+        }
+    }
 
-            var baseUrl: String? = null
-            for (attempt in 0 until ROUTER_RETRIES) {
-                val status = runCatching { agent.routerStatus() }.getOrNull()
-                baseUrl = routerBaseUrl(status.orEmpty())
-                if (baseUrl == null) {
-                    val started = runCatching { agent.startRouter(routerConfigJson()) }.getOrNull()
-                    baseUrl = routerBaseUrl(started.orEmpty())
-                }
-                if (baseUrl != null) break
-                kotlinx.coroutines.delay(500)
-            }
-            val resolved = baseUrl
-            if (resolved == null) {
-                bootstrapStarted.set(false)
-                return@launch
-            }
+    /**
+     * Re-initializes the runtime for a selected workspace. Runs shutdown and
+     * start on the IO dispatcher; a failure leaves the error visible.
+     */
+    fun switchWorkspace(workspace: File) {
+        _activeWorkspace.value = workspace
+        workspace.mkdirs()
+        scope.launch(Dispatchers.IO) {
+            val agent = serviceBinder.value ?: return@launch
+            runCatching { agent.shutdownRuntime() }
+            delay(300)
+            startRuntimeFor(agent, workspace)
+        }
+    }
 
-            val workspace = File(context.filesDir, "workspaces/default").apply { mkdirs() }
-            val configDir = File(context.filesDir, "aragent").apply { mkdirs() }
-            val config = RuntimeConfig(
-                workspaceDir = workspace.absolutePath,
-                configDir = configDir.absolutePath,
-                routerBaseUrl = openAiBaseUrl(resolved),
-                apiKey = keys.apiKey,
-            )
-            runCatching { agent.startRuntime(config.toJson()) }
+    private suspend fun awaitBinder(): AgentForegroundService.AgentBinder? =
+        withTimeoutOrNull(20_000) {
+            serviceBinder.filterNotNull().first()
+        } ?: run {
+            _bootstrapError.value = "Agent service did not start"
+            bootstrapStarted.set(false)
+            null
+        }
+
+    private fun startRuntimeFor(agent: AgentForegroundService.AgentBinder, workspace: File) {
+        var baseUrl: String? = null
+        for (attempt in 0 until ROUTER_RETRIES) {
+            val status = runCatching { agent.routerStatus() }.getOrNull()
+            baseUrl = routerBaseUrl(status.orEmpty())
+            if (baseUrl == null) {
+                val started = runCatching { agent.startRouter(routerConfigJson()) }.getOrNull()
+                baseUrl = routerBaseUrl(started.orEmpty())
+            }
+            if (baseUrl != null) break
+            Thread.sleep(500)
+        }
+        val resolved = baseUrl
+        if (resolved == null) {
+            _bootstrapError.value = "Router failed to start; check the Router tab"
+            return
+        }
+
+        val config = RuntimeConfig(
+            workspaceDir = workspace.apply { mkdirs() }.absolutePath,
+            configDir = configDir.apply { mkdirs() }.absolutePath,
+            agentDb = File(configDir, "agent.db").absolutePath,
+            sessionsDir = sessionsDir.apply { mkdirs() }.absolutePath,
+            routerBaseUrl = openAiBaseUrl(resolved),
+            apiKey = keys.apiKey,
+            managementSecret = keys.managementSecret,
+            routerStateDir = File(context.filesDir, "router").absolutePath,
+        )
+        val result = runCatching { agent.startRuntime(config.toJson()) }.getOrElse {
+            "runtime initialization failed"
+        }
+        val ok = runCatching { JSONObject(result).optBoolean("ok") }.getOrDefault(false)
+        if (!ok && !result.contains("already initialized", ignoreCase = true)) {
+            val message = runCatching { JSONObject(result).optString("error") }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: result.take(200)
+            _bootstrapError.value = "Agent runtime failed: $message"
+        } else {
+            _bootstrapError.value = null
         }
     }
 

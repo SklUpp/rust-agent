@@ -16,6 +16,13 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+
+data class SessionEntry(
+    val name: String,
+    val path: String,
+    val modified: Long,
+)
 
 data class ModelOption(
     val provider: String,
@@ -31,11 +38,16 @@ data class SessionsUiState(
     val currentModel: String? = null,
     val streaming: Boolean = false,
     val models: List<ModelOption> = emptyList(),
+    val sessions: List<SessionEntry> = emptyList(),
+    val selectedSessionPath: String? = null,
     val status: String? = null,
     val error: String? = null,
 )
 
-class SessionsViewModel(private val repository: AgentRepository) : ViewModel() {
+class SessionsViewModel(
+    private val repository: AgentRepository,
+    private val sessionsDir: File,
+) : ViewModel() {
 
     private val _state = MutableStateFlow(SessionsUiState())
     val state: StateFlow<SessionsUiState> = _state.asStateFlow()
@@ -44,6 +56,43 @@ class SessionsViewModel(private val repository: AgentRepository) : ViewModel() {
         viewModelScope.launch { repository.frames.collect(::handleFrame) }
         refresh()
         loadModels()
+        loadSessions()
+    }
+
+    fun loadSessions() {
+        val entries = runCatching {
+            sessionsDir.listFiles()
+                ?.asSequence()
+                ?.filter { it.isFile && !it.name.startsWith(".") }
+                ?.sortedByDescending { it.lastModified() }
+                ?.take(MAX_SESSIONS)
+                ?.map { SessionEntry(it.name, it.absolutePath, it.lastModified()) }
+                ?.toList()
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        _state.update { it.copy(sessions = entries) }
+    }
+
+    fun selectSession(path: String) {
+        _state.update { it.copy(selectedSessionPath = path) }
+    }
+
+    fun resumeSelectedSession() {
+        val path = _state.value.selectedSessionPath ?: return
+        switchSession(path)
+    }
+
+    fun forkSelectedSession() {
+        val path = _state.value.selectedSessionPath ?: _state.value.sessionFile ?: return
+        viewModelScope.launch {
+            repository.send(RpcCommand.NewSession(parentSession = path))
+                .onSuccess {
+                    _state.update { it.copy(status = "Forked session") }
+                    refresh()
+                    loadSessions()
+                }
+                .onFailure(::fail)
+        }
     }
 
     fun refresh() {
@@ -69,8 +118,9 @@ class SessionsViewModel(private val repository: AgentRepository) : ViewModel() {
         viewModelScope.launch {
             repository.send(RpcCommand.NewSession())
                 .onSuccess {
-                    _state.update { it.copy(status = "New session created") }
+                    _state.update { it.copy(status = "New session created", selectedSessionPath = null) }
                     refresh()
+                    loadSessions()
                 }
                 .onFailure(::fail)
         }
@@ -82,7 +132,7 @@ class SessionsViewModel(private val repository: AgentRepository) : ViewModel() {
         viewModelScope.launch {
             repository.send(RpcCommand.SwitchSession(sessionPath = path))
                 .onSuccess {
-                    _state.update { it.copy(status = "Session switched") }
+                    _state.update { it.copy(status = "Session switched", selectedSessionPath = path) }
                     refresh()
                 }
                 .onFailure(::fail)
@@ -117,13 +167,20 @@ class SessionsViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private fun handleFrame(frame: RpcFrame) {
         when {
-            frame.type == RpcFrameTypes.READY -> refresh()
+            frame.type == RpcFrameTypes.READY -> {
+                refresh()
+                loadModels()
+            }
             frame.type == RpcFrameTypes.AGENT_END ->
                 _state.update { it.copy(streaming = false) }
             frame.type == RpcFrameTypes.RESPONSE &&
                 frame.command == "get_available_models" &&
                 frame.success == true -> {
-                _state.update { it.copy(models = parseModels(frame.data)) }
+                val models = parseModels(frame.data)
+                _state.update { it.copy(models = models) }
+                if (_state.value.currentModel == null && models.isNotEmpty()) {
+                    setModel(models.first().provider, models.first().modelId)
+                }
             }
             frame.type == RpcFrameTypes.RESPONSE && frame.success == false ->
                 fail(IllegalStateException(frame.error ?: "command failed"))
@@ -169,5 +226,9 @@ class SessionsViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private fun fail(error: Throwable) {
         _state.update { it.copy(error = error.message ?: "session command failed") }
+    }
+
+    private companion object {
+        const val MAX_SESSIONS = 200
     }
 }

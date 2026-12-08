@@ -2,8 +2,10 @@ package dev.aragent.feature.router
 
 import android.annotation.SuppressLint
 import android.net.Uri
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +33,7 @@ import androidx.webkit.WebViewClientCompat
 @Composable
 fun RouterScreen(
     state: RouterUiState,
+    managementKey: String,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onRefresh: () -> Unit,
@@ -50,10 +53,11 @@ fun RouterScreen(
                     view: WebView,
                     request: WebResourceRequest,
                 ): Boolean {
+                    if (!request.isForMainFrame) return false
                     val url = request.url.toString()
                     return when {
-                        RouterUrlGuard.isLoopbackHttp(url) -> false
-                        RouterUrlGuard.isHttps(url) -> {
+                        RouterUrlGuard.isLoopback(url) -> false
+                        RouterUrlGuard.isExternalHttps(url) -> {
                             CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
                             true
                         }
@@ -64,13 +68,21 @@ fun RouterScreen(
         }
     }
 
-    LaunchedEffect(state.panelUrl) {
-        state.panelUrl?.let { url -> webView.loadUrl(url) }
+    LaunchedEffect(state.panelUrl, state.baseUrl, managementKey) {
+        val baseUrl = state.baseUrl ?: return@LaunchedEffect
+        val panel = state.panelUrl ?: return@LaunchedEffect
+        if (RouterUrlGuard.isAllowedPanelUrl(panel, baseUrl)) {
+            webView.loadUrl(panel, mapOf(HEADER_AUTHORIZATION to "Bearer $managementKey"))
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
             webView.stopLoading()
+            CookieManager.getInstance().removeAllCookies(null)
+            WebStorage.getInstance().deleteAllData()
+            webView.clearCache(true)
+            webView.clearFormData()
             webView.destroy()
         }
     }
@@ -116,3 +128,5 @@ fun RouterScreen(
         }
     }
 }
+
+private const val HEADER_AUTHORIZATION = "Authorization"

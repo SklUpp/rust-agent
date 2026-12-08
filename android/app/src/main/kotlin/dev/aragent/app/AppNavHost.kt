@@ -1,8 +1,10 @@
 package dev.aragent.app
 
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Chat
@@ -17,9 +19,11 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -63,23 +67,35 @@ fun AppNavHost(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: Routes.CHAT
+    val bootstrapError by connection.bootstrapError.collectAsStateWithLifecycle()
+    val managementKey = remember { connection.managementSecret() }
+
+    fun navigateTo(route: String) {
+        navController.navigate(route) {
+            launchSingleTop = true
+            restoreState = true
+            popUpTo(Routes.CHAT) { saveState = true }
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val expanded = maxWidth >= 600.dp
         Scaffold(
-            topBar = { TopAppBar(title = { Text("Aragent") }) },
+            topBar = {
+                TopAppBar(
+                    title = { Text("Aragent") },
+                    actions = {
+                        TextButton(onClick = connection::stopAgent) { Text("Stop agent") }
+                    },
+                )
+            },
             bottomBar = {
                 if (!expanded) {
                     NavigationBar {
                         destinations.forEach { destination ->
                             NavigationBarItem(
                                 selected = currentRoute == destination.route,
-                                onClick = {
-                                    navController.navigate(destination.route) {
-                                        launchSingleTop = true
-                                        popUpTo(Routes.CHAT)
-                                    }
-                                },
+                                onClick = { navigateTo(destination.route) },
                                 icon = { Icon(destination.icon, contentDescription = destination.label) },
                                 label = { Text(destination.label) },
                             )
@@ -88,18 +104,28 @@ fun AppNavHost(
                 }
             },
         ) { padding ->
-            Row(modifier = Modifier.padding(padding).fillMaxSize()) {
+            Column(modifier = Modifier.padding(padding).fillMaxSize()) {
+                bootstrapError?.let { message ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = message,
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                        )
+                        TextButton(onClick = connection::dismissBootstrapError) { Text("Dismiss") }
+                    }
+                }
+                Row(modifier = Modifier.weight(1f).fillMaxSize()) {
                 if (expanded) {
                     NavigationRail {
                         destinations.forEach { destination ->
                             NavigationRailItem(
                                 selected = currentRoute == destination.route,
-                                onClick = {
-                                    navController.navigate(destination.route) {
-                                        launchSingleTop = true
-                                        popUpTo(Routes.CHAT)
-                                    }
-                                },
+                                onClick = { navigateTo(destination.route) },
                                 icon = { Icon(destination.icon, contentDescription = destination.label) },
                                 label = { Text(destination.label) },
                             )
@@ -123,6 +149,7 @@ fun AppNavHost(
                             onAnswerValue = viewModel::answerDialogValue,
                             onCancelDialog = viewModel::cancelDialog,
                             onDismissError = viewModel::dismissError,
+                            onDismissNotice = viewModel::dismissNotice,
                         )
                     }
                     composable(Routes.PROJECTS) {
@@ -149,6 +176,9 @@ fun AppNavHost(
                             onBranch = viewModel::branch,
                             onRefresh = viewModel::refresh,
                             onLoadModels = viewModel::loadModels,
+                            onSelectSession = viewModel::selectSession,
+                            onResumeSelected = viewModel::resumeSelectedSession,
+                            onForkSelected = viewModel::forkSelectedSession,
                             onDismissError = viewModel::dismissError,
                         )
                     }
@@ -157,12 +187,14 @@ fun AppNavHost(
                         val state by viewModel.state.collectAsStateWithLifecycle()
                         RouterScreen(
                             state = state,
+                            managementKey = managementKey,
                             onStart = { viewModel.start(connection.routerConfigJson()) },
                             onStop = viewModel::stop,
                             onRefresh = viewModel::refresh,
                             onDismissError = viewModel::dismissError,
                         )
                     }
+                }
                 }
             }
         }

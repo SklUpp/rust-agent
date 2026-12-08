@@ -5,10 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
 import android.content.pm.ServiceInfo
 import android.os.Binder
 import android.os.Build
@@ -21,9 +18,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Foreground owner of the agent runtime (`libaragent.so`) and of the bound
- * `:router` process. Runs as `specialUse` on API 34+ and falls back to a plain
- * foreground service on API 26-33.
+ * Foreground owner of the agent runtime (`libaragent.so`) and client of the
+ * bound `:router` Messenger service. Runs as `specialUse` on API 34+ and falls
+ * back to a plain foreground service on API 26-33.
  */
 class AgentForegroundService : Service() {
 
@@ -40,6 +37,7 @@ class AgentForegroundService : Service() {
             if (AragentJni.isLoaded) AragentJni.getMessages() else NOT_READY
 
         fun setForegroundActive(active: Boolean) {
+            pendingForegroundActive = active
             if (AragentJni.isLoaded) AragentJni.setForegroundActive(active)
         }
 
@@ -50,50 +48,49 @@ class AgentForegroundService : Service() {
         fun startRuntime(configJson: String): String = runCatching {
             AragentJni.initialize(this@AgentForegroundService)
             val result = AragentJni.startRuntime(configJson)
-            runtimeStarted = runCatching { JSONObject(result).optBoolean("ok") }.getOrDefault(false)
+            runtimeStarted = isRuntimeRunning(result)
+            if (runtimeStarted) {
+                AragentJni.setForegroundActive(pendingForegroundActive)
+            }
             result
         }.getOrElse { NOT_READY }
 
         /** Blocking: call from a background thread. */
-        fun startRouter(configJson: String): String =
-            routerBinder?.startRouter(configJson)
-                ?: """{"status":"error","error":"router service not bound"}"""
+        fun startRouter(configJson: String): String = routerClient.start(configJson)
 
-        fun routerStatus(): String =
-            routerBinder?.routerStatus()
-                ?: """{"status":"stopped","error":"router service not bound"}"""
+        fun routerStatus(): String = routerClient.status()
 
         /** Blocking: call from a background thread. */
-        fun stopRouter(): Int = routerBinder?.stopRouter() ?: 0
+        fun stopRouter(): Int = routerClient.stop()
+
+        /** Blocking: call from a background thread. */
+        fun shutdownRuntime() {
+            if (!AragentJni.isLoaded) return
+            runtimeStarted = false
+            runCatching { AragentJni.shutdownRuntime() }
+        }
     }
 
     private val binder = AgentBinder()
-    private val routerWorker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "agent-router").apply { isDaemon = true }
+    private val workExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "agent-worker").apply { isDaemon = true }
     }
     private val foregroundStarted = AtomicBoolean(false)
-    private var routerBinder: RouterService.RouterBinder? = null
-    private var routerBound = false
+    private val routerClient = RouterClient(this)
+
     private var pendingRouterConfig: String? = null
+
+    @Volatile
+    private var pendingForegroundActive = false
 
     @Volatile
     private var runtimeStarted = false
 
-    private val routerConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName, service: IBinder) {
-            routerBinder = service as? RouterService.RouterBinder ?: return
-            maybeStartRouter()
-        }
-
-        override fun onServiceDisconnected(name: ComponentName) {
-            routerBinder = null
-        }
-    }
-
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        bindRouter()
+        routerClient.onConnected = { maybeStartRouter() }
+        routerClient.bind()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -111,48 +108,45 @@ class AgentForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = binder
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        pendingForegroundActive = false
+        if (AragentJni.isLoaded) {
+            runCatching { AragentJni.setForegroundActive(false) }
+        }
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
         if (runtimeStarted) {
-            runCatching { AragentJni.shutdownRuntime() }
+            workExecutor.execute { runCatching { AragentJni.shutdownRuntime() } }
             runtimeStarted = false
         }
-        val binder = routerBinder
-        routerWorker.execute { runCatching { binder?.stopRouter() } }
-        routerWorker.shutdown()
-        if (routerBound) {
-            runCatching { unbindService(routerConnection) }
-            routerBound = false
+        val client = routerClient
+        workExecutor.execute { runCatching { client.stop() } }
+        routerClient.unbind()
+        workExecutor.shutdown()
+        if (foregroundStarted.getAndSet(false)) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
         }
         super.onDestroy()
     }
 
-    private fun bindRouter() {
-        routerBound = bindService(
-            Intent(this, RouterService::class.java),
-            routerConnection,
-            Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
-        )
-    }
-
     private fun maybeStartRouter() {
         val config = pendingRouterConfig ?: return
-        val binder = routerBinder ?: return
+        if (!routerClient.isConnected) return
         pendingRouterConfig = null
-        routerWorker.execute {
-            val status = runCatching { binder.startRouter(config) }
-                .getOrNull()
-                ?: """{"status":"error","error":"router service not bound"}"""
-            updateNotification(if (status.contains("\"running\"")) "Router running" else "Router unavailable")
+        workExecutor.execute {
+            val status = routerClient.start(config)
+            updateNotification(if (isRouterReady(status)) "Router running" else "Router unavailable")
         }
     }
 
     private fun stopAgent() {
         if (runtimeStarted) {
-            runCatching { AragentJni.shutdownRuntime() }
+            workExecutor.execute { runCatching { AragentJni.shutdownRuntime() } }
             runtimeStarted = false
         }
-        val binder = routerBinder
-        routerWorker.execute { runCatching { binder?.stopRouter() } }
+        workExecutor.execute { runCatching { routerClient.stop() } }
         if (foregroundStarted.getAndSet(false)) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
@@ -219,6 +213,18 @@ class AgentForegroundService : Service() {
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
+
+    private fun isRuntimeRunning(result: String): Boolean {
+        val ok = runCatching { JSONObject(result).optBoolean("ok") }.getOrDefault(false)
+        if (ok) return true
+        // A re-init after rotation/rebind is already running, not a failure.
+        return result.contains("already initialized", ignoreCase = true)
+    }
+
+    private fun isRouterReady(status: String): Boolean =
+        runCatching {
+            JSONObject(status).optString("status") == "running"
+        }.getOrDefault(false)
 
     companion object {
         const val ACTION_STOP = "dev.aragent.core.nativebridge.action.STOP"

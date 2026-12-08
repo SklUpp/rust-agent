@@ -3,6 +3,7 @@ package dev.aragent.feature.chat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.aragent.core.data.rpc.AgentRepository
+import dev.aragent.core.data.rpc.ExtensionUiRequest
 import dev.aragent.core.data.rpc.ExtensionUiResponse
 import dev.aragent.core.data.rpc.RpcCommand
 import dev.aragent.core.data.rpc.RpcFrame
@@ -18,20 +19,26 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 
 class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
+    private var localEchoSeq = 0
+    private var dialogTimeoutJob: Job? = null
+
     init {
         viewModelScope.launch { repository.frames.collect(::handleFrame) }
         viewModelScope.launch {
             repository.dialogs.collect { request ->
-                _state.update { it.copy(dialog = request) }
+                showDialog(request)
             }
         }
         refresh()
@@ -54,7 +61,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         _state.update { current ->
             current.copy(
                 messages = current.messages + ChatMessage(
-                    id = "local-${current.messages.size}",
+                    id = "local-${localEchoSeq++}",
                     role = "user",
                     text = message,
                 ),
@@ -91,7 +98,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     fun answerDialog(confirmed: Boolean) {
         val dialog = _state.value.dialog ?: return
-        _state.update { it.copy(dialog = null) }
+        clearDialog()
         viewModelScope.launch {
             repository.respondToDialog(ExtensionUiResponse(id = dialog.id, confirmed = confirmed))
                 .onFailure(::fail)
@@ -100,7 +107,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     fun answerDialogValue(value: String) {
         val dialog = _state.value.dialog ?: return
-        _state.update { it.copy(dialog = null) }
+        clearDialog()
         viewModelScope.launch {
             repository.respondToDialog(ExtensionUiResponse(id = dialog.id, value = value))
                 .onFailure(::fail)
@@ -109,7 +116,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     fun cancelDialog() {
         val dialog = _state.value.dialog ?: return
-        _state.update { it.copy(dialog = null) }
+        clearDialog()
         viewModelScope.launch {
             repository.respondToDialog(ExtensionUiResponse(id = dialog.id, cancelled = true))
                 .onFailure(::fail)
@@ -120,19 +127,70 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         _state.update { it.copy(error = null) }
     }
 
+    fun dismissNotice() {
+        _state.update { it.copy(notice = null) }
+    }
+
     private fun handleFrame(frame: RpcFrame) {
         when (frame.type) {
-            RpcFrameTypes.READY -> _state.update { it.copy(ready = true, error = null) }
+            RpcFrameTypes.READY -> {
+                _state.update { it.copy(ready = true, error = null) }
+                refresh()
+                viewModelScope.launch {
+                    repository.send(RpcCommand.GetAvailableModels())
+                }
+            }
             RpcFrameTypes.RESPONSE -> {
                 if (frame.success == false) failMessage(frame.error ?: "command failed")
             }
+            RpcFrameTypes.MESSAGE_START -> frame.message?.let { upsertMessage(it, streaming = true) }
             RpcFrameTypes.MESSAGE_UPDATE -> handleMessageUpdate(frame)
             RpcFrameTypes.MESSAGE_END -> frame.message?.let { upsertMessage(it, streaming = false) }
             RpcFrameTypes.AGENT_END -> _state.update { it.copy(streaming = false) }
             RpcFrameTypes.TOOL_START -> startTool(frame)
             RpcFrameTypes.TOOL_UPDATE -> updateTool(frame)
             RpcFrameTypes.TOOL_END -> endTool(frame)
+            RpcFrameTypes.EXTENSION_UI_REQUEST -> handleUiFrame(frame)
         }
+    }
+
+    private fun handleUiFrame(frame: RpcFrame) {
+        when (frame.method) {
+            RpcFrameTypes.EXTENSION_UI_CANCEL -> {
+                if (frame.targetId != null && _state.value.dialog?.id == frame.targetId) {
+                    clearDialog()
+                }
+            }
+            "notify" -> {
+                val text = when (val message = frame.message) {
+                    is JsonPrimitive -> message.contentOrNull
+                    null -> null
+                    else -> message.toString()
+                }
+                if (!text.isNullOrBlank()) {
+                    _state.update { it.copy(notice = text) }
+                }
+            }
+        }
+    }
+
+    private fun showDialog(request: ExtensionUiRequest) {
+        clearDialog()
+        _state.update { it.copy(dialog = request) }
+        val timeout = request.timeout ?: return
+        if (timeout <= 0) return
+        dialogTimeoutJob = viewModelScope.launch {
+            delay(timeout)
+            if (_state.value.dialog?.id == request.id) {
+                clearDialog()
+            }
+        }
+    }
+
+    private fun clearDialog() {
+        dialogTimeoutJob?.cancel()
+        dialogTimeoutJob = null
+        _state.update { it.copy(dialog = null) }
     }
 
     private fun handleMessageUpdate(frame: RpcFrame) {
@@ -172,10 +230,22 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val message = toMessage(element) ?: return
         _state.update { current ->
             val messages = current.messages.toMutableList()
+            if (message.role == "user") {
+                val echo = messages.indexOfLast {
+                    it.role == "user" && it.id.startsWith("local-") && it.text == message.text
+                }
+                if (echo >= 0) messages.removeAt(echo)
+            }
             val streamingIndex = messages.indexOfLast { it.streaming }
             when {
-                streamingIndex >= 0 -> messages[streamingIndex] = message.copy(streaming = streaming)
-                messages.none { it.id == message.id } -> messages += message.copy(streaming = streaming)
+                streamingIndex >= 0 && message.role == "assistant" ->
+                    messages[streamingIndex] = message.copy(streaming = streaming)
+                messages.none { it.id == message.id } ->
+                    messages += message.copy(streaming = streaming)
+                else -> {
+                    val existing = messages.indexOfFirst { it.id == message.id }
+                    if (existing >= 0) messages[existing] = message.copy(streaming = streaming)
+                }
             }
             current.copy(messages = messages, streaming = streaming && message.role == "assistant")
         }

@@ -10,7 +10,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import dev.aragent.core.data.rpc.AgentRepository
 import dev.aragent.core.data.workspace.WorkspaceSafRepository
 
 class MainActivity : ComponentActivity() {
@@ -25,10 +24,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        connection = AgentConnection(applicationContext)
+        val app = application as AragentApplication
+        connection = app.connection
         factory = AppViewModelFactory(
-            repository = AgentRepository(connection),
+            repository = app.repository,
             workspaces = WorkspaceSafRepository(applicationContext),
+            connection = connection,
+            sessionsDir = connection.sessionsDir,
         )
         setContent {
             AragentTheme {
@@ -45,14 +47,14 @@ class MainActivity : ComponentActivity() {
         connection.bootstrap(lifecycleScope)
     }
 
+    override fun onPause() {
+        connection.setForegroundActive(false)
+        super.onPause()
+    }
+
     override fun onStop() {
         connection.setForegroundActive(false)
         super.onStop()
-    }
-
-    override fun onDestroy() {
-        connection.close()
-        super.onDestroy()
     }
 
     private fun requestNotificationsOrStart() {

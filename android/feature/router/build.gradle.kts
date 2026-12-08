@@ -5,7 +5,8 @@ plugins {
 
 android {
     namespace = "dev.aragent.feature.router"
-    compileSdk = 36
+    compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         minSdk = 26

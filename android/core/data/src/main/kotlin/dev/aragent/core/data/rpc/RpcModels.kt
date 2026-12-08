@@ -136,6 +136,7 @@ data class RpcFrame(
 object RpcFrameTypes {
     const val READY = "ready"
     const val RESPONSE = "response"
+    const val MESSAGE_START = "message_start"
     const val MESSAGE_UPDATE = "message_update"
     const val MESSAGE_END = "message_end"
     const val AGENT_END = "agent_end"

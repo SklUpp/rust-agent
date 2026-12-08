@@ -1,5 +1,6 @@
 package dev.aragent.feature.sessions
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,8 +10,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -33,13 +40,18 @@ fun SessionsScreen(
     onBranch: (String) -> Unit,
     onRefresh: () -> Unit,
     onLoadModels: () -> Unit,
+    onSelectSession: (String) -> Unit,
+    onResumeSelected: () -> Unit,
+    onForkSelected: () -> Unit,
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var sessionPath by remember { mutableStateOf("") }
     var entryId by remember { mutableStateOf("") }
-    var provider by remember { mutableStateOf("") }
-    var modelId by remember { mutableStateOf("") }
+    var modelExpanded by remember { mutableStateOf(false) }
+    var selectedModel by remember(state.currentModel) {
+        mutableStateOf(state.currentModel.orEmpty())
+    }
 
     Column(modifier = modifier.fillMaxSize().padding(12.dp)) {
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -105,34 +117,70 @@ fun SessionsScreen(
             },
         ) { Text("Branch") }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ExposedDropdownMenuBox(
+            expanded = modelExpanded,
+            onExpandedChange = { modelExpanded = !modelExpanded },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             OutlinedTextField(
-                value = provider,
-                onValueChange = { provider = it },
-                label = { Text("Provider") },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
+                value = selectedModel.ifBlank { "Default model" },
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Model") },
+                trailingIcon = {
+                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = modelExpanded)
+                },
+                modifier = Modifier
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                    .fillMaxWidth(),
             )
-            OutlinedTextField(
-                value = modelId,
-                onValueChange = { modelId = it },
-                label = { Text("Model id") },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-            )
+            ExposedDropdownMenu(
+                expanded = modelExpanded,
+                onDismissRequest = { modelExpanded = false },
+            ) {
+                state.models.forEach { model ->
+                    DropdownMenuItem(
+                        text = { Text(model.label) },
+                        onClick = {
+                            selectedModel = model.label
+                            modelExpanded = false
+                            onSetModel(model.provider, model.modelId)
+                        },
+                    )
+                }
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { onSetModel(provider, modelId) }) { Text("Set model") }
-            TextButton(onClick = onLoadModels) { Text("Load models") }
+            TextButton(onClick = onLoadModels) { Text("Refresh models") }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onResumeSelected) { Text("Resume selected") }
+            Button(onClick = onForkSelected) { Text("Fork selected") }
         }
 
         LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            item { Text("Sessions", style = MaterialTheme.typography.titleSmall) }
+            items(state.sessions, key = { it.path }) { session ->
+                ListItem(
+                    headlineContent = { Text(session.name) },
+                    supportingContent = { Text(session.path, fontFamily = FontFamily.Monospace) },
+                    modifier = Modifier.clickable { onSelectSession(session.path) },
+                )
+                if (state.selectedSessionPath == session.path) {
+                    Text(
+                        "Selected",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            }
+            item { Text("Models", style = MaterialTheme.typography.titleSmall) }
             items(state.models, key = { it.label }) { model ->
                 FilterChip(
                     selected = state.currentModel == model.label,
                     onClick = {
-                        provider = model.provider
-                        modelId = model.modelId
+                        selectedModel = model.label
                         onSetModel(model.provider, model.modelId)
                     },
                     label = { Text(model.label) },

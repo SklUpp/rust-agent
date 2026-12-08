@@ -22,8 +22,8 @@ fun interface FrameSink {
  */
 object AragentJni {
     private val _frames = MutableSharedFlow<String>(
-        replay = 64,
-        extraBufferCapacity = 64,
+        replay = 0,
+        extraBufferCapacity = 128,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     val frames: SharedFlow<String> = _frames.asSharedFlow()

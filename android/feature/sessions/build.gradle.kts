@@ -5,7 +5,8 @@ plugins {
 
 android {
     namespace = "dev.aragent.feature.sessions"
-    compileSdk = 36
+    compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         minSdk = 26

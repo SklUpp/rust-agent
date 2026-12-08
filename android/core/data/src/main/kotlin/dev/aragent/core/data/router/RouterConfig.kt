@@ -1,6 +1,8 @@
 package dev.aragent.core.data.router
 
 import dev.aragent.core.data.rpc.RpcJson
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
@@ -58,6 +60,7 @@ object RouterConfigFactory {
 }
 
 /** Runtime config for `AragentJni.initRuntime` (camelCase contract with P2). */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class RuntimeConfig(
     val workspaceDir: String,
@@ -66,8 +69,11 @@ data class RuntimeConfig(
     val sessionsDir: String? = null,
     val routerBaseUrl: String,
     val apiKey: String,
+    val managementSecret: String? = null,
+    val routerStateDir: String? = null,
     val model: String? = null,
     val provider: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     val approvalMode: String = "always-ask",
     val maxTurns: Int = 0,
     val maxTimeMs: Long = 0,

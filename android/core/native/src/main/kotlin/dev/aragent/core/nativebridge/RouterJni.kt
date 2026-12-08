@@ -20,16 +20,19 @@ object RouterJni {
         loaded = true
     }
 
+    @Synchronized
     fun start(configJson: String): String {
         load()
         return nativeStartRouter(configJson)
     }
 
+    @Synchronized
     fun stop(): Int {
         load()
         return nativeStopRouter()
     }
 
+    @Synchronized
     fun status(): String {
         load()
         return nativeRouterStatus()

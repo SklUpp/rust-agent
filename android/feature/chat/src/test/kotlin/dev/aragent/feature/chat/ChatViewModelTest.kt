@@ -88,6 +88,44 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun nativeUserEchoReplacesLocalEcho() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.sendPrompt("hello")
+        backend.frames.emit(
+            """{"type":"message_start","message":{"id":"native-1","role":"user","content":"hello"}}""",
+        )
+        advanceUntilIdle()
+
+        val userMessages = viewModel.state.value.messages.filter { it.role == "user" }
+        assertEquals(1, userMessages.size)
+        assertEquals("native-1", userMessages.single().id)
+        assertEquals("hello", userMessages.single().text)
+    }
+
+    @Test
+    fun cancelRequestDismissesMatchingDialog() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        backend.frames.emit(
+            """{"type":"extension_ui_request","id":"ui-cancel","method":"confirm","title":"Approve"}""",
+        )
+        advanceUntilIdle()
+        assertEquals("ui-cancel", viewModel.state.value.dialog?.id)
+
+        backend.frames.emit(
+            """{"type":"extension_ui_request","id":"cancel-1","method":"cancel","targetId":"ui-cancel"}""",
+        )
+        advanceUntilIdle()
+
+        assertEquals(null, viewModel.state.value.dialog)
+    }
+
+    @Test
     fun extensionUiRequestBecomesDialogState() = runTest(mainDispatcherRule.dispatcher) {
         val backend = FakeBackend()
         val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))

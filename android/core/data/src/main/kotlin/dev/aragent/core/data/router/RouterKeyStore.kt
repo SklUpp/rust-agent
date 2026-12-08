@@ -2,23 +2,45 @@ package dev.aragent.core.data.router
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
 import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 
 /**
- * Per-install loopback credentials. Values live only in app-private
- * SharedPreferences and are never logged or rendered in the router WebView.
+ * Per-install loopback credentials. Values are AES-GCM encrypted with an
+ * Android Keystore key before touching app-private SharedPreferences; plaintext
+ * is never logged or rendered in the router WebView.
  */
-class RouterKeyStore(private val preferences: SharedPreferences) {
+class RouterKeyStore(
+    private val preferences: SharedPreferences,
+    private val cipher: KeyCipher = AndroidKeyCipher(),
+) {
+    private val lock = Any()
+    private val memory = mutableMapOf<String, String>()
 
-    val apiKey: String get() = readOrCreate(KEY_API)
+    val apiKey: String get() = synchronized(lock) { readOrCreate(KEY_API) }
 
-    val managementSecret: String get() = readOrCreate(KEY_MANAGEMENT)
+    val managementSecret: String get() = synchronized(lock) { readOrCreate(KEY_MANAGEMENT) }
 
     private fun readOrCreate(key: String): String {
-        val existing = preferences.getString(key, null)
-        if (!existing.isNullOrBlank()) return existing
+        memory[key]?.let { return it }
+        preferences.getString(key, null)?.let { stored ->
+            cipher.decrypt(stored)?.takeIf { it.isNotBlank() }?.let {
+                memory[key] = it
+                return it
+            }
+        }
         val generated = newKey()
-        preferences.edit().putString(key, generated).commit()
+        memory[key] = generated
+        runCatching { cipher.encrypt(generated) }
+            .onSuccess { encrypted ->
+                preferences.edit().putString(key, encrypted).apply()
+            }
         return generated
     }
 
@@ -43,5 +65,58 @@ class RouterKeyStore(private val preferences: SharedPreferences) {
             }
             return String(hex)
         }
+    }
+}
+
+/** Small seam so the store can be faked in tests if needed. */
+interface KeyCipher {
+    fun encrypt(plaintext: String): String
+    fun decrypt(stored: String): String?
+}
+
+private class AndroidKeyCipher : KeyCipher {
+    override fun encrypt(plaintext: String): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val encrypted = Base64.encodeToString(
+            cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8)),
+            Base64.NO_WRAP,
+        )
+        return "$iv:$encrypted"
+    }
+
+    override fun decrypt(stored: String): String? = runCatching {
+        val separator = stored.indexOf(':')
+        if (separator <= 0) return@runCatching null
+        val iv = Base64.decode(stored.substring(0, separator), Base64.NO_WRAP)
+        val encrypted = Base64.decode(stored.substring(separator + 1), Base64.NO_WRAP)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key(), javax.crypto.spec.GCMParameterSpec(128, iv))
+        String(cipher.doFinal(encrypted), Charsets.UTF_8)
+    }.getOrNull()
+
+    private fun key(): SecretKey {
+        val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+        (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build(),
+        )
+        return generator.generateKey()
+    }
+
+    private companion object {
+        const val KEYSTORE = "AndroidKeyStore"
+        const val ALIAS = "aragent_router_keys"
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
     }
 }

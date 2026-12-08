@@ -2,6 +2,7 @@ package dev.aragent.feature.router
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,16 +25,30 @@ class RouterUrlGuardTest {
     }
 
     @Test
-    fun detectsHttpsForCustomTabs() {
-        assertTrue(RouterUrlGuard.isHttps("https://accounts.google.com/o/oauth2"))
-        assertFalse(RouterUrlGuard.isHttps("http://127.0.0.1:8199/"))
+    fun externalHttpsExcludesLoopback() {
+        assertTrue(RouterUrlGuard.isExternalHttps("https://accounts.google.com/o/oauth2"))
+        assertFalse(RouterUrlGuard.isExternalHttps("https://127.0.0.1:8199/"))
+        assertFalse(RouterUrlGuard.isExternalHttps("http://127.0.0.1:8199/"))
     }
 
     @Test
-    fun buildsPanelUrlWithoutDuplicateSlash() {
+    fun panelUrlPinsHostPortAndPath() {
         assertEquals(
             "http://127.0.0.1:8199/management.html",
             RouterUrlGuard.panelUrl("http://127.0.0.1:8199/"),
         )
+        assertNull(RouterUrlGuard.panelUrl("http://192.168.0.10:8199"))
+        assertNull(RouterUrlGuard.panelUrl("https://127.0.0.1:8199"))
+        assertNull(RouterUrlGuard.panelUrl("not a url"))
+    }
+
+    @Test
+    fun onlyExactPanelUrlIsAllowedBeforeLoad() {
+        val base = "http://127.0.0.1:8199"
+        assertTrue(RouterUrlGuard.isAllowedPanelUrl("http://127.0.0.1:8199/management.html", base))
+        assertFalse(RouterUrlGuard.isAllowedPanelUrl("http://127.0.0.1:8199/", base))
+        assertFalse(RouterUrlGuard.isAllowedPanelUrl("http://127.0.0.1:9000/management.html", base))
+        assertFalse(RouterUrlGuard.isAllowedPanelUrl("http://127.0.0.1:8199/management.html?x=1", base))
+        assertFalse(RouterUrlGuard.isAllowedPanelUrl("https://example.com/management.html", base))
     }
 }

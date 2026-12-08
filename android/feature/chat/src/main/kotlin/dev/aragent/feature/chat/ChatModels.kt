@@ -26,4 +26,5 @@ data class ChatUiState(
     val streaming: Boolean = false,
     val ready: Boolean = false,
     val error: String? = null,
+    val notice: String? = null,
 )
