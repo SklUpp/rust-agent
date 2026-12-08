@@ -106,9 +106,12 @@ func TestEnvelopeRejectsInvalidPort(t *testing.T) {
 
 func TestPersistedConfigEnforcesAndroidDefaults(t *testing.T) {
 	stateDir := t.TempDir()
-	cfg, dir, fallbackDNS, err := parseStartInput(envelopeJSON(t, stateDir, 18991, "127.0.0.1", "test-secret"))
+	cfg, dir, fallbackDNS, rawMgmtKey, err := parseStartInput(envelopeJSON(t, stateDir, 18991, "127.0.0.1", "test-secret"))
 	if err != nil {
 		t.Fatalf("parseStartInput: %v", err)
+	}
+	if rawMgmtKey != "test-secret" {
+		t.Fatalf("rawMgmtKey = %q, want test-secret", rawMgmtKey)
 	}
 	if dir != stateDir {
 		t.Fatalf("stateDir = %q, want %q", dir, stateDir)
@@ -525,5 +528,68 @@ func TestFinishAbortedStartIgnoresStaleGeneration(t *testing.T) {
 	router.finishAbortedStart(7)
 	if state := router.stateSnapshot(); state != stateStopped {
 		t.Fatalf("matching generation state = %q, want stopped", state)
+	}
+}
+
+func TestPanelSessionCookieExchange(t *testing.T) {
+	stateDir := t.TempDir()
+	port := freePort(t)
+	secret := "panel-cookie-test-secret"
+	raw := envelopeJSON(t, stateDir, port, "127.0.0.1", secret)
+
+	status := decodeStatus(t, startRouterPayload(raw))
+	if status.Status != stateRunning {
+		t.Fatalf("start status = %q, err=%q", status.Status, status.Error)
+	}
+	t.Cleanup(func() { _ = stopRouterPayload() })
+
+	base := "http://127.0.0.1:" + strconv.Itoa(port)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 1. Authenticated GET /management.html yields HttpOnly session cookie.
+	reqPanel, _ := http.NewRequest(http.MethodGet, base+"/management.html", nil)
+	reqPanel.Header.Set("Authorization", "Bearer "+secret)
+	respPanel, err := client.Do(reqPanel)
+	if err != nil {
+		t.Fatalf("GET /management.html: %v", err)
+	}
+	_ = respPanel.Body.Close()
+	if respPanel.StatusCode != http.StatusOK {
+		t.Fatalf("GET /management.html status = %d", respPanel.StatusCode)
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range respPanel.Cookies() {
+		if c.Name == panelSessionCookieName {
+			sessionCookie = c
+			break
+		}
+	}
+	if sessionCookie == nil || !sessionCookie.HttpOnly || sessionCookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("expected HttpOnly SameSite=Strict %s cookie, got %+v", panelSessionCookieName, sessionCookie)
+	}
+
+	// 2. Without cookie + wrong Bearer -> 401.
+	reqUnauth, _ := http.NewRequest(http.MethodGet, base+"/v0/management/config", nil)
+	reqUnauth.Header.Set("Authorization", "Bearer aragent-cookie-session")
+	respUnauth, err := client.Do(reqUnauth)
+	if err != nil {
+		t.Fatalf("unauth GET /v0/management/config: %v", err)
+	}
+	_ = respUnauth.Body.Close()
+	if respUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth status = %d, want 401", respUnauth.StatusCode)
+	}
+
+	// 3. With HttpOnly cookie + dummy marker -> 200.
+	reqAuth, _ := http.NewRequest(http.MethodGet, base+"/v0/management/config", nil)
+	reqAuth.Header.Set("Authorization", "Bearer aragent-cookie-session")
+	reqAuth.AddCookie(sessionCookie)
+	respAuth, err := client.Do(reqAuth)
+	if err != nil {
+		t.Fatalf("cookie GET /v0/management/config: %v", err)
+	}
+	_ = respAuth.Body.Close()
+	if respAuth.StatusCode != http.StatusOK {
+		t.Fatalf("cookie-authenticated status = %d, want 200", respAuth.StatusCode)
 	}
 }

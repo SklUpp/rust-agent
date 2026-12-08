@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -201,7 +202,7 @@ func startRouterPayload(rawConfig string) string {
 		return errorPayload(err)
 	}
 
-	cfg, stateDir, fallbackDNS, err := parseStartInput(rawConfig)
+	cfg, stateDir, fallbackDNS, rawMgmtKey, err := parseStartInput(rawConfig)
 	if err != nil {
 		return fail(err)
 	}
@@ -227,12 +228,19 @@ func startRouterPayload(rawConfig string) string {
 	if err != nil {
 		return fail(err)
 	}
+	panelSessionToken, err := newReadyNonce()
+	if err != nil {
+		return fail(err)
+	}
 
 	svc, err := cliproxy.NewBuilder().
 		WithConfig(cfg).
 		WithConfigPath(filepath.Join(stateDir, "config.yaml")).
 		WithServerOptions(
-			sdkapi.WithMiddleware(stripIsWebUIMiddleware),
+			sdkapi.WithMiddleware(
+				panelSessionMiddleware(rawMgmtKey, panelSessionToken),
+				stripIsWebUIMiddleware,
+			),
 			sdkapi.WithRouterConfigurator(func(engine *gin.Engine, _ *handlers.BaseAPIHandler, _ *sdkconfig.Config) {
 				engine.GET("/_aragent_ready/"+nonce, func(c *gin.Context) {
 					c.String(http.StatusOK, nonce)
@@ -529,9 +537,15 @@ func newReadyNonce() (string, error) {
 // SDK parser; YAML accepts JSON, so both wire formats work. The Android
 // hardening contract is applied before anything is persisted or any process
 // environment is changed.
-func parseStartInput(raw string) (*sdkconfig.Config, string, []string, error) {
+type rawMgmtMeta struct {
+	RemoteManagement struct {
+		SecretKey string `yaml:"secret-key"`
+	} `yaml:"remote-management"`
+}
+
+func parseStartInput(raw string) (*sdkconfig.Config, string, []string, string, error) {
 	if strings.TrimSpace(raw) == "" {
-		return nil, "", nil, fmt.Errorf("empty router configuration")
+		return nil, "", nil, "", fmt.Errorf("empty router configuration")
 	}
 
 	configBytes := []byte(raw)
@@ -544,13 +558,13 @@ func parseStartInput(raw string) (*sdkconfig.Config, string, []string, error) {
 		if rawCfg, ok := probe["config"]; ok {
 			var env startEnvelope
 			if err := json.Unmarshal([]byte(raw), &env); err != nil {
-				return nil, "", nil, fmt.Errorf("parse router envelope: %w", err)
+				return nil, "", nil, "", fmt.Errorf("parse router envelope: %w", err)
 			}
 			stateDir = strings.TrimSpace(env.StateDir)
 			envelopePort = env.Port
 			fallbackDNS = append([]string(nil), env.FallbackDNS...)
 			if len(rawCfg) == 0 || string(rawCfg) == "null" {
-				return nil, "", nil, fmt.Errorf("router envelope is missing config")
+				return nil, "", nil, "", fmt.Errorf("router envelope is missing config")
 			}
 			// A JSON string config carries YAML/JSON text verbatim.
 			var configString string
@@ -562,28 +576,32 @@ func parseStartInput(raw string) (*sdkconfig.Config, string, []string, error) {
 		}
 	}
 
+	var meta rawMgmtMeta
+	_ = yaml.Unmarshal(configBytes, &meta)
+	rawMgmtKey := strings.TrimSpace(meta.RemoteManagement.SecretKey)
+
 	cfg, err := sdkconfig.ParseConfigBytes(configBytes)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("parse router config: %w", err)
+		return nil, "", nil, "", fmt.Errorf("parse router config: %w", err)
 	}
 	if cfg == nil {
-		return nil, "", nil, fmt.Errorf("router config is empty")
+		return nil, "", nil, "", fmt.Errorf("router config is empty")
 	}
 	if envelopePort > 0 {
 		cfg.Port = envelopePort
 	}
 
 	if stateDir == "" {
-		return nil, "", nil, fmt.Errorf("stateDir is required (JSON envelope field or %s)", envRouterStateDir)
+		return nil, "", nil, "", fmt.Errorf("stateDir is required (JSON envelope field or %s)", envRouterStateDir)
 	}
 	if !filepath.IsAbs(stateDir) {
-		return nil, "", nil, fmt.Errorf("stateDir must be absolute, got %q", stateDir)
+		return nil, "", nil, "", fmt.Errorf("stateDir must be absolute, got %q", stateDir)
 	}
 	stateDir = filepath.Clean(stateDir)
 	if err := enforceConfig(cfg, stateDir); err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, "", err
 	}
-	return cfg, stateDir, fallbackDNS, nil
+	return cfg, stateDir, fallbackDNS, rawMgmtKey, nil
 }
 
 // enforceConfig applies the Android hardening contract. It rejects anything
@@ -712,6 +730,64 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return nil
+}
+const panelSessionCookieName = "aragent_mgmt_session"
+
+func constantTimeEqual(a, b string) bool {
+	if a == "" || len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func requestMgmtSecretMatches(r *http.Request, rawMgmtKey string) bool {
+	if rawMgmtKey == "" || r == nil {
+		return false
+	}
+	if hdr := strings.TrimSpace(r.Header.Get("X-Management-Key")); constantTimeEqual(hdr, rawMgmtKey) {
+		return true
+	}
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	const bearer = "Bearer "
+	if len(auth) > len(bearer) && strings.EqualFold(auth[:len(bearer)], bearer) {
+		return constantTimeEqual(strings.TrimSpace(auth[len(bearer):]), rawMgmtKey)
+	}
+	return false
+}
+
+// panelSessionMiddleware issues an HttpOnly SameSite=Strict session cookie on
+// authenticated GET /management.html loads and swaps valid session cookies back
+// to the real management secret for /v0/management/* API requests so the secret
+// never enters WebView JS/DOM/localStorage.
+func panelSessionMiddleware(rawMgmtKey, sessionToken string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request == nil || c.Request.URL == nil {
+			c.Next()
+			return
+		}
+		path := c.Request.URL.Path
+		if path == "/management.html" && c.Request.Method == http.MethodGet {
+			if requestMgmtSecretMatches(c.Request, rawMgmtKey) {
+				http.SetCookie(c.Writer, &http.Cookie{
+					Name:     panelSessionCookieName,
+					Value:    sessionToken,
+					Path:     "/",
+					HttpOnly: true,
+					SameSite: http.SameSiteStrictMode,
+				})
+			}
+			c.Next()
+			return
+		}
+		if strings.HasPrefix(path, "/v0/management") {
+			if cookie, err := c.Request.Cookie(panelSessionCookieName); err == nil &&
+				constantTimeEqual(cookie.Value, sessionToken) {
+				c.Request.Header.Set("Authorization", "Bearer "+rawMgmtKey)
+				c.Request.Header.Set("X-Management-Key", rawMgmtKey)
+			}
+		}
+		c.Next()
+	}
 }
 
 // stripIsWebUIMiddleware removes the panel's is_webui flag before handlers see
