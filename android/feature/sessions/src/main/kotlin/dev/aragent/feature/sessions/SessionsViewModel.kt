@@ -35,6 +35,19 @@ data class SessionEntry(
     val sessionName: String? = null,
 )
 
+/** One user message on the active branch (`get_branch_messages`). */
+data class BranchPoint(
+    val entryId: String,
+    val text: String,
+    val role: String = "user",
+)
+
+/** `get_advisor_status` view: rendered status text, or `configured=false`. */
+data class AdvisorInfo(
+    val configured: Boolean = false,
+    val status: String? = null,
+)
+
 data class SessionStatsUi(
     val thinkingLevel: String? = null,
     val contextTokens: Long = 0L,
@@ -60,6 +73,10 @@ data class SessionsUiState(
     val sessions: List<SessionEntry> = emptyList(),
     val selectedSessionPath: String? = null,
     val stats: SessionStatsUi = SessionStatsUi(),
+    val branchPoints: List<BranchPoint> = emptyList(),
+    val loadingBranchPoints: Boolean = false,
+    val fastModeEnabled: Boolean = false,
+    val advisorInfo: AdvisorInfo = AdvisorInfo(),
     val exportedHtmlPath: String? = null,
     val status: String? = null,
     val error: String? = null,
@@ -157,7 +174,7 @@ class SessionsViewModel(
         viewModelScope.launch {
             repository.send(RpcCommand.NewSession(parentSession = path))
                 .onSuccess {
-                    _state.update { it.copy(status = "Forked session") }
+                    _state.update { it.copy(status = "Forked session", branchPoints = emptyList()) }
                     refresh()
                     loadSessions()
                 }
@@ -167,6 +184,7 @@ class SessionsViewModel(
 
     fun refresh() {
         loadSessions()
+        loadBranchPoints()
         viewModelScope.launch {
             repository.state()
                 .onSuccess(::applyState)
@@ -192,7 +210,13 @@ class SessionsViewModel(
         viewModelScope.launch {
             repository.send(RpcCommand.NewSession())
                 .onSuccess {
-                    _state.update { it.copy(status = "New session created", selectedSessionPath = null) }
+                    _state.update {
+                        it.copy(
+                            status = "New session created",
+                            selectedSessionPath = null,
+                            branchPoints = emptyList(),
+                        )
+                    }
                     refresh()
                     loadSessions()
                 }
@@ -207,7 +231,13 @@ class SessionsViewModel(
         viewModelScope.launch {
             repository.send(RpcCommand.SwitchSession(sessionPath = path))
                 .onSuccess {
-                    _state.update { it.copy(status = "Session switched", selectedSessionPath = path) }
+                    _state.update {
+                        it.copy(
+                            status = "Session switched",
+                            selectedSessionPath = path,
+                            branchPoints = emptyList(),
+                        )
+                    }
                     refresh()
                 }
                 .onFailure(::fail)
@@ -229,15 +259,45 @@ class SessionsViewModel(
         }
     }
 
-    fun branch(entryId: String) {
+    fun loadBranchPoints() {
+        viewModelScope.launch {
+            _state.update { it.copy(loadingBranchPoints = true) }
+            repository.request(timeoutMs = 15_000L) { id ->
+                RpcCommand.GetBranchMessages(id = id)
+            }.onSuccess { frame ->
+                _state.update {
+                    it.copy(
+                        branchPoints = parseBranchPoints(frame.data),
+                        loadingBranchPoints = false,
+                    )
+                }
+            }.onFailure { error ->
+                _state.update {
+                    it.copy(
+                        branchPoints = emptyList(),
+                        loadingBranchPoints = false,
+                        error = error.message ?: "branch points unavailable",
+                    )
+                }
+            }
+        }
+    }
+
+    fun branchFrom(entryId: String) {
         val id = entryId.trim()
         if (id.isEmpty()) return
         viewModelScope.launch {
             repository.send(RpcCommand.Branch(entryId = id))
-                .onSuccess { _state.update { it.copy(status = "Branched at $id") } }
+                .onSuccess {
+                    _state.update { it.copy(status = "Branched at $id") }
+                    loadBranchPoints()
+                }
                 .onFailure(::fail)
         }
     }
+
+    /** Kept for `AppNavHost`'s `sessionsVm::branch` method reference. */
+    fun branch(entryId: String) = branchFrom(entryId)
 
     fun renameSession(name: String) {
         val trimmed = name.trim()
@@ -380,8 +440,11 @@ class SessionsViewModel(
                 loadModels()
                 loadStats()
             }
-            frame.type == RpcFrameTypes.AGENT_END ->
+            frame.type == RpcFrameTypes.AGENT_END -> {
                 _state.update { it.copy(streaming = false) }
+                loadBranchPoints()
+                loadStats()
+            }
             frame.type == RpcFrameTypes.RESPONSE &&
                 frame.command == "get_available_models" &&
                 frame.success == true -> {
@@ -410,6 +473,8 @@ class SessionsViewModel(
                 currentModel = modelLabel,
                 streaming = objectValue["isStreaming"].asBooleanOrNull()
                     ?: (objectValue["isStreaming"].asStringOrNull() == "true"),
+                fastModeEnabled = objectValue["fastModeEnabled"].asBooleanOrNull()
+                    ?: it.fastModeEnabled,
                 stats = statsFrom(objectValue, it.stats),
             )
         }
@@ -433,6 +498,24 @@ class SessionsViewModel(
     private fun applyStats(element: JsonElement?) {
         val objectValue = element as? JsonObject ?: return
         _state.update { it.copy(stats = statsFrom(objectValue, it.stats)) }
+    }
+
+    private fun parseBranchPoints(element: JsonElement?): List<BranchPoint> {
+        val array = when (element) {
+            is JsonArray -> element
+            is JsonObject -> element["messages"] as? JsonArray
+            else -> null
+        } ?: return emptyList()
+        return array.mapNotNull { item ->
+            val objectValue = item as? JsonObject ?: return@mapNotNull null
+            val entryId = objectValue["entryId"].asStringOrNull()?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            BranchPoint(
+                entryId = entryId,
+                text = objectValue["text"].asStringOrNull().orEmpty(),
+                role = objectValue["role"].asStringOrNull()?.takeIf { it.isNotBlank() } ?: "user",
+            )
+        }
     }
 
     private fun parseModels(element: JsonElement?): List<ModelOption> {

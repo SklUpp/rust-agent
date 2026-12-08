@@ -18,6 +18,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -51,6 +52,7 @@ class SessionsViewModelTest {
         override val frames = MutableSharedFlow<String>(replay = 32, extraBufferCapacity = 32)
         val sent = mutableListOf<String>()
         val responses = mutableMapOf<String, String>()
+        val failures = mutableMapOf<String, String>()
         var stateResult = """{"isStreaming":false}"""
         var listSessionsResult = """{"ok":true,"sessions":[]}"""
         var deleteSessionResult: String? = null
@@ -62,12 +64,18 @@ class SessionsViewModelTest {
             val type = command["type"]?.jsonPrimitive?.contentOrNull
             val id = command["id"]?.jsonPrimitive?.contentOrNull
             val data = type?.let(responses::get)
+            val failure = type?.let(failures::get)
             frames.tryEmit(
                 buildJsonObject {
                     put("type", "response")
                     if (id != null) put("id", id)
-                    put("success", true)
-                    if (data != null) put("data", Json.parseToJsonElement(data))
+                    if (failure != null) {
+                        put("success", false)
+                        put("error", failure)
+                    } else {
+                        put("success", true)
+                        if (data != null) put("data", Json.parseToJsonElement(data))
+                    }
                 }.toString(),
             )
             return """{"ok":true}"""
@@ -225,6 +233,105 @@ class SessionsViewModelTest {
             advanceUntilIdle()
             assertEquals(listOf("durable-1"), backend.deletedIds)
             assertEquals(1, viewModel.state.value.sessions.size)
+        }
+
+    @Test
+    fun loadBranchPointsParsesEntryIdsTextAndRole() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.responses["get_branch_messages"] = """
+                {"messages":[
+                  {"entryId":"entry-1","text":"first","role":"user"},
+                  {"entryId":"entry-2","text":"second"}
+                ]}
+            """.trimIndent()
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            val state = viewModel.state.value
+            assertEquals(listOf("entry-1", "entry-2"), state.branchPoints.map { it.entryId })
+            assertEquals("first", state.branchPoints[0].text)
+            assertEquals("user", state.branchPoints[1].role)
+            assertFalse(state.loadingBranchPoints)
+            assertTrue(backend.sent.any { it.contains("\"get_branch_messages\"") })
+        }
+
+    @Test
+    fun branchFromSendsEntryIdReloadsBranchPointsAndIgnoresBlank() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.responses["get_branch_messages"] = """{"messages":[{"entryId":"entry-1","text":"one"}]}"""
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+            assertEquals(listOf("entry-1"), viewModel.state.value.branchPoints.map { it.entryId })
+
+            backend.responses["get_branch_messages"] = """{"messages":[{"entryId":"entry-2","text":"two"}]}"""
+            viewModel.branchFrom("  entry-1  ")
+            advanceUntilIdle()
+
+            val command = backend.sent.last { it.contains("\"type\":\"branch\"") }
+            assertTrue(command.contains("\"entryId\":\"entry-1\""))
+            assertEquals("Branched at entry-1", viewModel.state.value.status)
+            assertEquals(listOf("entry-2"), viewModel.state.value.branchPoints.map { it.entryId })
+
+            val sentBeforeBlank = backend.sent.size
+            viewModel.branchFrom("   ")
+            advanceUntilIdle()
+            assertEquals(sentBeforeBlank, backend.sent.size)
+        }
+
+    @Test
+    fun loadBranchPointsFailureClearsStalePointsAndReportsError() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.responses["get_branch_messages"] = """{"messages":[{"entryId":"entry-1","text":"one"}]}"""
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+            assertEquals(listOf("entry-1"), viewModel.state.value.branchPoints.map { it.entryId })
+
+            backend.failures["get_branch_messages"] = "branch scope unavailable"
+            viewModel.loadBranchPoints()
+            advanceUntilIdle()
+
+            val state = viewModel.state.value
+            assertTrue(state.branchPoints.isEmpty())
+            assertFalse(state.loadingBranchPoints)
+            assertTrue(state.error.orEmpty().contains("branch scope unavailable"))
+        }
+
+    @Test
+    fun agentEndFrameReloadsBranchPoints() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.responses["get_branch_messages"] = """{"messages":[{"entryId":"entry-1","text":"one"}]}"""
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            backend.responses["get_branch_messages"] = """
+                {"messages":[
+                  {"entryId":"entry-1","text":"one"},
+                  {"entryId":"entry-2","text":"two"}
+                ]}
+            """.trimIndent()
+            backend.frames.emit("""{"type":"agent_end"}""")
+            advanceUntilIdle()
+
+            assertEquals(
+                listOf("entry-1", "entry-2"),
+                viewModel.state.value.branchPoints.map { it.entryId },
+            )
+            assertFalse(viewModel.state.value.streaming)
+        }
+
+    @Test
+    fun getStateParsesFastModeEnabled() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.stateResult = """{"isStreaming":false,"fastModeEnabled":true}"""
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            assertTrue(viewModel.state.value.fastModeEnabled)
         }
 
     @Test

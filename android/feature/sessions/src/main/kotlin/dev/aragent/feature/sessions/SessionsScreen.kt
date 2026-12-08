@@ -418,6 +418,82 @@ fun SessionsScreen(
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Branch points (${state.branchPoints.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                IconButton(onClick = onRefresh, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Refresh,
+                                        contentDescription = "Refresh branch points",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                            when {
+                                state.loadingBranchPoints -> Text(
+                                    text = "Loading branch points…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                state.branchPoints.isEmpty() -> Text(
+                                    text = "No user messages on this branch yet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    state.branchPoints.forEach { point ->
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            shape = MaterialTheme.shapes.small,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { onBranch(point.entryId) },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                ) {
+                                                    Text(
+                                                        text = point.text
+                                                            .replace('\n', ' ')
+                                                            .trim()
+                                                            .ifBlank { "(empty message)" },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = point.entryId,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Outlined.CallSplit,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -425,7 +501,7 @@ fun SessionsScreen(
                                     value = branchInput,
                                     onValueChange = { branchInput = it },
                                     modifier = Modifier.weight(1f),
-                                    label = { Text("Branch entry ID") },
+                                    label = { Text("Branch entry ID (manual)") },
                                     singleLine = true,
                                 )
                                 FilledTonalButton(
@@ -557,6 +633,9 @@ private fun ActiveSessionCard(
                 item(key = "messages") { StatChip("${state.messageCount} messages") }
                 item(key = "auto-compact") {
                     StatChip("auto-compact ${if (state.autoCompaction) "on" else "off"}")
+                }
+                if (state.fastModeEnabled) {
+                    item(key = "fast-mode") { StatChip("fast mode") }
                 }
             }
 
