@@ -35,7 +35,6 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Process-scoped binding to `AgentForegroundService`. Owned by
@@ -74,9 +73,9 @@ class AgentConnection(private val context: Context) : AgentBackend {
     private var frameJob: Job? = null
     private var bound = false
     private val bootstrapStarted = AtomicBoolean(false)
-    @Volatile
+    private val sessionLock = Any()
     private var activeRuntimePath: String? = null
-    private val runtimeGeneration = AtomicLong(0)
+    private var runtimeGeneration: Long = 0L
     private val sessionIdsByWorkspace = ConcurrentHashMap<String, String>()
     @Volatile
     private var foregroundActive = false
@@ -188,12 +187,12 @@ class AgentConnection(private val context: Context) : AgentBackend {
         scope.launch(Dispatchers.IO) {
             lifecycleMutex.withLock {
                 val agent = serviceBinder.value ?: awaitBinder() ?: return@withLock
-                if (!forceRestart && activeRuntimePath == targetPath) {
+                val (prevGen, prevPath) = snapshotRuntime()
+                if (!forceRestart && prevPath == targetPath) {
                     AragentLog.i(AragentLog.TAG_APP, "switchWorkspace skipped: runtime already active in ${workspace.name}")
                     return@withLock
                 }
-                val prevGen = runtimeGeneration.get()
-                activeRuntimePath?.let { prevPath ->
+                if (prevPath != null) {
                     runCatching { agent.getState() }.getOrNull()?.let { prevState ->
                         recordSessionIdIfGenerationMatches(prevPath, prevGen, prevState)
                     }
@@ -209,10 +208,23 @@ class AgentConnection(private val context: Context) : AgentBackend {
     private fun canonicalPathOf(dir: File): String =
         runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
 
+    private fun snapshotRuntime(): Pair<Long, String?> =
+        synchronized(sessionLock) { runtimeGeneration to activeRuntimePath }
+
     private fun clearActiveRuntime() {
-        activeRuntimePath = null
-        runtimeGeneration.incrementAndGet()
+        synchronized(sessionLock) {
+            activeRuntimePath = null
+            runtimeGeneration += 1L
+        }
     }
+
+    private fun markActiveRuntime(targetPath: String): Long =
+        synchronized(sessionLock) {
+            activeRuntimePath = targetPath
+            runtimeGeneration += 1L
+            runtimeGeneration
+        }
+
     private suspend fun awaitBinder(): AgentForegroundService.AgentBinder? =
         withTimeoutOrNull(20_000) {
             serviceBinder.filterNotNull().first()
@@ -276,8 +288,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             _bootstrapError.value = "Agent runtime failed: $message"
         } else {
             AragentLog.i(AragentLog.TAG_APP, "startRuntimeFor ready router=$resolved")
-            activeRuntimePath = targetPath
-            val startedGen = runtimeGeneration.incrementAndGet()
+            val startedGen = markActiveRuntime(targetPath)
             runCatching { agent.getState() }.getOrNull()?.let { stateJson ->
                 recordSessionIdIfGenerationMatches(targetPath, startedGen, stateJson)
             }
@@ -330,11 +341,18 @@ class AgentConnection(private val context: Context) : AgentBackend {
                         .apply()
                 }
             }
-            val genBefore = runtimeGeneration.get()
-            val workspacePath = activeRuntimePath ?: return@runCatching
             if (command in setOf("get_state", "switch_session", "new_session", "fork", "branch")) {
-                serviceBinder.value?.getState()?.let { stateJson ->
-                    recordSessionIdIfGenerationMatches(workspacePath, genBefore, stateJson)
+                val (genBefore, workspacePath) = synchronized(sessionLock) {
+                    val path = activeRuntimePath
+                    if (path != null && command != "get_state") {
+                        runtimeGeneration += 1L
+                    }
+                    runtimeGeneration to path
+                }
+                if (workspacePath != null) {
+                    serviceBinder.value?.getState()?.let { stateJson ->
+                        recordSessionIdIfGenerationMatches(workspacePath, genBefore, stateJson)
+                    }
                 }
             }
         }
@@ -345,32 +363,29 @@ class AgentConnection(private val context: Context) : AgentBackend {
         expectedGen: Long,
         stateJson: String,
     ) {
-        runCatching {
-            val state = JSONObject(stateJson)
-            if (!state.optBoolean("ok", true)) return
-            val sessionId = state.optString("sessionId").trim()
-            if (sessionId.isNotEmpty() &&
-                runtimeGeneration.get() == expectedGen &&
-                activeRuntimePath == workspacePath
-            ) {
+        val state = runCatching { JSONObject(stateJson) }.getOrNull() ?: return
+        if (!state.optBoolean("ok", true)) return
+        val sessionId = state.optString("sessionId").trim()
+        if (sessionId.isEmpty()) return
+        synchronized(sessionLock) {
+            if (runtimeGeneration == expectedGen && activeRuntimePath == workspacePath) {
                 sessionIdsByWorkspace[workspacePath] = sessionId
             }
         }
     }
 
     override fun getState(): String {
-        val genBefore = runtimeGeneration.get()
-        val pathBefore = activeRuntimePath
+        val (genBefore, pathBefore) = snapshotRuntime()
         val raw = serviceBinder.value?.getState() ?: return NOT_BOUND
         if (pathBefore != null) {
             recordSessionIdIfGenerationMatches(pathBefore, genBefore, raw)
         }
         return raw
     }
+
     override fun getMessages(): String = serviceBinder.value?.getMessages() ?: NOT_BOUND
 
     override fun cancelTurn(): String = serviceBinder.value?.cancelTurn() ?: NOT_BOUND
-
     override fun listSessions(sessionsDir: String): String =
         serviceBinder.value?.listSessions(sessionsDir) ?: NOT_BOUND
 
