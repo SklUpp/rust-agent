@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
@@ -276,9 +277,8 @@ class ChatViewModelTest {
         val backend = FakeBackend()
         val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
         advanceUntilIdle()
-
         viewModel.sendPrompt("/compact tighten context")
-        advanceUntilIdle()
+        runCurrent()
 
         assertEquals(true, viewModel.state.value.compacting)
         val compact = backend.sent.last { it.contains("\"type\":\"compact\"") }
@@ -368,16 +368,18 @@ class ChatViewModelTest {
         val backend = FakeBackend()
         val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
         advanceUntilIdle()
-
         viewModel.loadStats()
-        advanceUntilIdle()
+        runCurrent()
+        val requestId = Regex("\"id\":\"(req_\\d+)\"")
+            .find(backend.sent.last { it.contains("\"type\":\"get_session_stats\"") })
+            ?.groupValues?.get(1)
+        assertNotNull(requestId)
 
         backend.frames.emit(
-            """{"type":"response","id":"req_1","command":"get_session_stats","success":true,""" +
+            """{"type":"response","id":"$requestId","command":"get_session_stats","success":true,""" +
                 """"data":{"tokens":{"input":12,"output":34}}}""",
         )
         advanceUntilIdle()
-
         val stats = requireNotNull(viewModel.state.value.sessionStats)
         assertEquals(12L, stats.tokensIn)
         assertEquals(34L, stats.tokensOut)
