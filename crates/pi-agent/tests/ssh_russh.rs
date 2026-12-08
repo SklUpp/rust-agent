@@ -175,9 +175,9 @@ impl russh::server::Handler for FixtureHandler {
 	async fn auth_publickey(
 		&mut self,
 		_user: &str,
-		key: &PublicKey,
+		key: russh::server::VerifiedPublicKey<'_>,
 	) -> Result<Auth, Self::Error> {
-		Ok(if key == self.authorized.as_ref() {
+		Ok(if key.public_key == self.authorized.as_ref() {
 			Auth::Accept
 		} else {
 			Auth::reject()
