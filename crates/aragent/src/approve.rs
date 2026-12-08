@@ -323,6 +323,9 @@ pub struct Approvals {
 	home: Option<PathBuf>,
 	/// Extra protected paths (tests/embedders); canonicalized on use.
 	extra_denied_paths: Vec<PathBuf>,
+	/// Lazily computed protected set for the walker/file-open predicate so a
+	/// scan does not canonicalize the same host paths for every entry.
+	protected_cache: std::sync::OnceLock<(Vec<PathBuf>, Vec<PathBuf>)>,
 }
 
 impl std::fmt::Debug for Approvals {
@@ -362,6 +365,7 @@ impl Approvals {
 			sessions_roots: Vec::new(),
 			home: None,
 			extra_denied_paths: Vec::new(),
+			protected_cache: std::sync::OnceLock::new(),
 		}
 	}
 
@@ -698,7 +702,7 @@ fn shell_quote_token(token: &str) -> String {
 #[async_trait]
 impl pi_agent::ToolApprover for Approvals {
 	fn is_path_protected(&self, path: &Path) -> bool {
-		let (protected_files, protected_dirs) = self.protected_state();
+		let (protected_files, protected_dirs) = self.walker_protected_state();
 		// Canonicalization failure for an existing path is treated as
 		// protected: containment cannot be proven.
 		canonical_for_denial(path.to_path_buf()).map_or(true, |candidate| {
@@ -849,7 +853,7 @@ impl pi_agent::ToolApprover for Approvals {
 }
 
 impl Approvals {
-	fn protected_state(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+	fn compute_protected_state(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
 		let agent_db = self
 			.agent_db
 			.clone()
@@ -892,6 +896,10 @@ impl Approvals {
 		(protected_files, protected_dirs)
 	}
 
+	fn walker_protected_state(&self) -> &(Vec<PathBuf>, Vec<PathBuf>) {
+		self.protected_cache.get_or_init(|| self.compute_protected_state())
+	}
+
 	fn internal_path_denial(&self, tool: &str, args: &serde_json::Value) -> Option<String> {
 		let raw_paths = pi_agent::tools::approval_path_arguments(tool, args);
 		if raw_paths.is_empty() {
@@ -906,7 +914,7 @@ impl Approvals {
 			.home
 			.clone()
 			.or_else(|| std::env::var_os("HOME").map(PathBuf::from));
-		let (protected_files, protected_dirs) = self.protected_state();
+		let (protected_files, protected_dirs) = self.compute_protected_state();
 		let recursive = pi_agent::tools::is_recursive_path_tool(tool);
 		for raw in raw_paths {
 			let raw = raw.trim();
