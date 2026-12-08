@@ -1,0 +1,142 @@
+package main
+
+import (
+	"bytes"
+	"io"
+	stdlog "log"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+
+	"github.com/gin-gonic/gin"
+	"github.com/sirupsen/logrus"
+)
+
+const (
+	routerLogTag  = "AragentRouter"
+	logLevelDebug = 3
+	logLevelInfo  = 4
+	logLevelWarn  = 5
+	logLevelError = 6
+	maxLogBytes   = 3500
+)
+
+var (
+	installLogOnce sync.Once
+	reBearer       = regexp.MustCompile(`(?i)(authorization:\s*bearer\s+|bearer\s+)([^\s"';]+)`)
+	reMgmtHeader   = regexp.MustCompile(`(?i)(x-management-key:\s*)([^\s"';]+)`)
+	reSkToken      = regexp.MustCompile(`\bsk-[A-Za-z0-9._-]{8,}`)
+	reCookieToken  = regexp.MustCompile(`(aragent_mgmt_session=)([^;\s]+)`)
+)
+
+func installRouterLogcat() {
+	installLogOnce.Do(func() {
+		stdlog.SetFlags(0)
+		stdlog.SetOutput(routerLogWriter{level: logLevelInfo})
+		gin.DefaultWriter = routerLogWriter{level: logLevelDebug}
+		gin.DefaultErrorWriter = routerLogWriter{level: logLevelError}
+
+		logger := logrus.StandardLogger()
+		logger.SetFormatter(&logrus.TextFormatter{
+			DisableColors:    true,
+			DisableTimestamp: true,
+		})
+		logger.AddHook(logrusLogcatHook{})
+		if routerDiscardStdoutStderr() {
+			logger.SetOutput(io.Discard)
+		} else {
+			logger.SetOutput(os.Stderr)
+		}
+	})
+}
+
+func routerDebug(format string, args ...any) {
+	emitRouterLog(logLevelDebug, format, args...)
+}
+
+func routerInfo(format string, args ...any) {
+	emitRouterLog(logLevelInfo, format, args...)
+}
+
+func routerWarn(format string, args ...any) {
+	emitRouterLog(logLevelWarn, format, args...)
+}
+
+func routerError(format string, args ...any) {
+	emitRouterLog(logLevelError, format, args...)
+}
+
+func emitRouterLog(level int, format string, args ...any) {
+	msg := redactRouterLog(strings.TrimSpace(strings.ReplaceAll(sprintf(format, args...), "\x00", "?")))
+	if msg == "" {
+		return
+	}
+	if len(msg) > maxLogBytes {
+		msg = msg[:maxLogBytes] + "...(truncated)"
+	}
+	routerLogWrite(level, routerLogTag, msg)
+}
+
+func sprintf(format string, args ...any) string {
+	if len(args) == 0 {
+		return format
+	}
+	return fmtSprintf(format, args...)
+}
+
+func redactRouterLog(msg string) string {
+	msg = reBearer.ReplaceAllString(msg, "${1}<redacted>")
+	msg = reMgmtHeader.ReplaceAllString(msg, "${1}<redacted>")
+	msg = reSkToken.ReplaceAllString(msg, "sk-<redacted>")
+	msg = reCookieToken.ReplaceAllString(msg, "${1}<redacted>")
+	return msg
+}
+
+type routerLogWriter struct {
+	level int
+}
+
+func (w routerLogWriter) Write(p []byte) (int, error) {
+	for _, raw := range bytes.Split(p, []byte("\n")) {
+		line := strings.TrimSpace(string(raw))
+		if line != "" {
+			emitRouterLog(w.level, "%s", line)
+		}
+	}
+	return len(p), nil
+}
+
+type logrusLogcatHook struct{}
+
+func (logrusLogcatHook) Levels() []logrus.Level {
+	return logrus.AllLevels
+}
+
+func (logrusLogcatHook) Fire(entry *logrus.Entry) error {
+	level := logLevelInfo
+	switch entry.Level {
+	case logrus.PanicLevel, logrus.FatalLevel, logrus.ErrorLevel:
+		level = logLevelError
+	case logrus.WarnLevel:
+		level = logLevelWarn
+	case logrus.DebugLevel, logrus.TraceLevel:
+		level = logLevelDebug
+	case logrus.InfoLevel:
+		level = logLevelInfo
+	}
+	msg := entry.Message
+	if len(entry.Data) > 0 {
+		var b strings.Builder
+		b.WriteString(msg)
+		for k, v := range entry.Data {
+			b.WriteByte(' ')
+			b.WriteString(k)
+			b.WriteByte('=')
+			b.WriteString(fmtSprintf("%v", v))
+		}
+		msg = b.String()
+	}
+	emitRouterLog(level, "%s", msg)
+	return nil
+}

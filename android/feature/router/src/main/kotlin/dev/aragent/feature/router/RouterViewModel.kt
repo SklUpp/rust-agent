@@ -2,6 +2,7 @@ package dev.aragent.feature.router
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.router.RouterConfigFactory
 import dev.aragent.core.data.rpc.AgentRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,15 +54,18 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
 
     fun start(configJson: String?) {
         if (configJson == null) {
+            AragentLog.w(AragentLog.TAG_UI, "RouterViewModel.start skipped: config unavailable")
             _state.update { it.copy(error = "Router config unavailable") }
             return
         }
+        AragentLog.i(AragentLog.TAG_UI, "RouterViewModel.start")
         _state.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             repository.startRouter(configJson)
                 .onSuccess { status ->
                     applyStatus(status)
                     val ready = _state.value.status == "running" && _state.value.baseUrl != null
+                    AragentLog.i(AragentLog.TAG_UI, "RouterViewModel.start ready=$ready status=${_state.value.status}")
                     if (ready) {
                         _state.update { it.copy(busy = false) }
                     } else {
@@ -69,6 +73,7 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
                     }
                 }
                 .onFailure { error ->
+                    AragentLog.e(AragentLog.TAG_UI, "RouterViewModel.start failed", error)
                     _state.update {
                         it.copy(busy = false, error = error.message ?: "router start failed")
                     }
@@ -105,6 +110,7 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     fun stop() {
+        AragentLog.i(AragentLog.TAG_UI, "RouterViewModel.stop")
         _state.update { it.copy(busy = true) }
         viewModelScope.launch {
             repository.stopRouter()

@@ -39,6 +39,7 @@ use pi_agent::ContentPart;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::logcat;
 /// Stable controlling-client id; one bridge is one client (D56).
 pub const CLIENT_ID: &str = "jni";
 const DEFAULT_PROVIDER: &str = "router";
@@ -91,9 +92,14 @@ impl Bridge {
 	/// Start a runtime and attach `sink` for every outgoing frame. Returns the
 	/// JSON envelope `{"ok":true}` or `{"ok":false,"error":...}`.
 	pub fn init_runtime(&self, config_json: &str, sink: Arc<dyn FrameSink>) -> String {
-		self
-			.try_init(config_json, sink)
-			.map_or_else(|error| error_json(error.to_string()), |()| ok_json())
+		logcat::install_panic_hook();
+		match self.try_init(config_json, sink) {
+			Ok(()) => ok_json(),
+			Err(error) => {
+				logcat::error("AragentJni", &format!("init_runtime failed: {error}"));
+				error_json(error.to_string())
+			},
+		}
 	}
 
 	fn try_init(&self, config_json: &str, sink: Arc<dyn FrameSink>) -> aragent::Result<()> {
@@ -103,9 +109,22 @@ impl Bridge {
 		}
 		let config: RuntimeConfig = serde_json::from_str(config_json)
 			.map_err(|error| Error::new(format!("invalid runtime config: {error}")))?;
+		logcat::info(
+			"AragentJni",
+			&format!(
+				"init_runtime workspace={} provider={} model={} approval={} routerUrl={} noSession={}",
+				config.workspace_dir.display(),
+				config.provider.as_deref().unwrap_or("<auto>"),
+				config.model.as_deref().unwrap_or("<default>"),
+				config.approval_mode.as_deref().unwrap_or("<host_default>"),
+				config.router_base_url.as_deref().unwrap_or("<none>"),
+				config.no_session.unwrap_or(false),
+			),
+		);
 		let host = config.build_host(sink)?;
 		host.set_foreground_active(self.foreground.load(Ordering::SeqCst));
 		*slot = Some(host);
+		logcat::info("AragentJni", "init_runtime succeeded");
 		Ok(())
 	}
 
@@ -116,25 +135,48 @@ impl Bridge {
 	pub fn send_command(&self, raw: &str) -> String {
 		let value: Value = match serde_json::from_str(raw) {
 			Ok(value) => value,
-			Err(error) => return error_json(format!("invalid command JSON: {error}")),
+			Err(error) => {
+				logcat::warn("AragentJni", &format!("invalid command JSON: {error}"));
+				return error_json(format!("invalid command JSON: {error}"));
+			},
 		};
+		let cmd_type = value
+			.get("type")
+			.and_then(Value::as_str)
+			.unwrap_or("<unknown>")
+			.to_string();
+		let cmd_id = value.get("id").and_then(Value::as_str).unwrap_or("-").to_string();
 		let is_control = matches!(
-			value.get("type").and_then(Value::as_str),
-			Some("extension_ui_response" | "host_tool_result" | "host_tool_update")
+			cmd_type.as_str(),
+			"extension_ui_response" | "host_tool_result" | "host_tool_update"
 		);
 		let mut slot = self.host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 		let Some(host) = slot.as_mut() else {
+			logcat::warn(
+				"AragentJni",
+				&format!("send_command({cmd_type}) while runtime not initialized"),
+			);
 			return error_json("runtime not initialized");
 		};
+		logcat::debug("AragentRpc", &format!("-> {cmd_type} id={cmd_id} control={is_control}"));
 		let result = if is_control {
 			match parse_control_frame(&value) {
 				Some(control) => host.handle_inbound(CLIENT_ID, Inbound::Control(control)),
-				None => return error_json("invalid control frame"),
+				None => {
+					logcat::warn("AragentJni", &format!("invalid control frame: {cmd_type}"));
+					return error_json("invalid control frame");
+				},
 			}
 		} else {
 			host.send_command(CLIENT_ID, value)
 		};
-		result.map_or_else(|error| error_json(error.to_string()), |()| ok_json())
+		match result {
+			Ok(()) => ok_json(),
+			Err(error) => {
+				logcat::error("AragentRpc", &format!("-> {cmd_type} id={cmd_id} failed: {error}"));
+				error_json(error.to_string())
+			},
+		}
 	}
 
 	/// Rebind snapshot: the `get_state` payload (state JSON, or an error
@@ -171,6 +213,7 @@ impl Bridge {
 	/// approval/ask dialogs immediately.
 	pub fn set_foreground_active(&self, active: bool) {
 		self.foreground.store(active, Ordering::SeqCst);
+		logcat::info("AragentJni", &format!("set_foreground_active({active})"));
 		// Keep the lock only long enough to read the host pointer; the flag
 		// itself lives behind an atomic in the UI bridge.
 		let slot = self.host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -181,17 +224,24 @@ impl Bridge {
 
 	/// Abort the live turn and fail dialogs closed.
 	pub fn cancel_turn(&self) -> String {
+		logcat::info("AragentJni", "cancel_turn requested");
 		let mut slot = self.host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 		let Some(host) = slot.as_mut() else {
+			logcat::warn("AragentJni", "cancel_turn while runtime not initialized");
 			return error_json("runtime not initialized");
 		};
-		host
-			.cancel_turn(CLIENT_ID)
-			.map_or_else(|error| error_json(error.to_string()), |()| ok_json())
+		host.cancel_turn(CLIENT_ID).map_or_else(
+			|error| {
+				logcat::error("AragentJni", &format!("cancel_turn failed: {error}"));
+				error_json(error.to_string())
+			},
+			|()| ok_json(),
+		)
 	}
 
 	/// Sticky shutdown. Safe to call twice; a later init starts a new host.
 	pub fn shutdown_runtime(&self) {
+		logcat::info("AragentJni", "shutdown_runtime requested");
 		let host = self
 			.host
 			.lock()
@@ -199,6 +249,7 @@ impl Bridge {
 			.take();
 		if let Some(mut host) = host {
 			host.finish();
+			logcat::info("AragentJni", "shutdown_runtime finished");
 		}
 	}
 }
@@ -304,7 +355,7 @@ impl RuntimeConfig {
 		let skill_options = LoadOptions::from_config(&config, &cwd, false, &[]);
 		let loaded = skills::load_with(&skill_options)?;
 		for warning in &loaded.warnings {
-			eprintln!("warning: {warning:?}");
+			logcat::warn("AragentJni", &format!("skill warning: {warning:?}"));
 		}
 		skill_snapshot.set(loaded.entries);
 		let catalog = Arc::new(Catalog::load_optional(&cwd)?);
@@ -320,7 +371,7 @@ impl RuntimeConfig {
 				match ContentPart::image(image.data.clone(), image.mime_type.clone()) {
 					Ok(part) => parts.push(part),
 					Err(error) => {
-						eprintln!("warning: cannot steer with image: {error}");
+						logcat::warn("AragentJni", &format!("cannot steer with image: {error}"));
 						return false;
 					},
 				}
@@ -540,10 +591,11 @@ fn run_frame_worker(shared: &QueueShared, deliver: &mut impl FnMut(String)) {
 
 impl aragent::rpc::session::FrameSink for QueuedFrameSink {
 	fn send(&self, frame: serde_json::Value) {
-		let entry = QueueEntry {
-			json:      frame.to_string(),
-			is_update: Self::is_update(&frame),
-		};
+		let is_update = Self::is_update(&frame);
+		if !is_update {
+			log_outbound_frame(&frame);
+		}
+		let entry = QueueEntry { json: frame.to_string(), is_update };
 		let log_drop = {
 			let mut state = self
 				.shared
@@ -568,12 +620,56 @@ impl aragent::rpc::session::FrameSink for QueuedFrameSink {
 			log_drop
 		};
 		if log_drop {
-			eprintln!(
-				"aragent-jni: update queue full ({} frames), dropping oldest deltas",
-				Self::UPDATE_CAPACITY
+			logcat::warn(
+				"AragentRpc",
+				&format!(
+					"update queue full ({} frames), dropping oldest deltas",
+					Self::UPDATE_CAPACITY
+				),
 			);
 		}
 		self.shared.wake.notify_one();
+	}
+}
+
+fn log_outbound_frame(frame: &Value) {
+	let frame_type = frame.get("type").and_then(Value::as_str).unwrap_or("<unknown>");
+	match frame_type {
+		"response" => {
+			let cmd = frame.get("command").and_then(Value::as_str).unwrap_or("-");
+			let ok = frame.get("success").and_then(Value::as_bool).unwrap_or(true);
+			if ok {
+				logcat::debug("AragentRpc", &format!("<- response command={cmd} ok=true"));
+			} else {
+				let err = frame.get("error").and_then(Value::as_str).unwrap_or("unknown");
+				logcat::error("AragentRpc", &format!("<- response command={cmd} ok=false error={err}"));
+			}
+		},
+		"error" => {
+			let err = frame
+				.get("error")
+				.or_else(|| frame.get("message"))
+				.and_then(Value::as_str)
+				.unwrap_or("unknown");
+			logcat::error("AragentRpc", &format!("<- error {err}"));
+		},
+		"tool_execution_start" | "tool_execution_end" => {
+			let tool = frame.get("toolName").and_then(Value::as_str).unwrap_or("-");
+			let is_err = frame.get("isError").and_then(Value::as_bool).unwrap_or(false);
+			if is_err {
+				logcat::warn("AragentRpc", &format!("<- {frame_type} tool={tool} isError=true"));
+			} else {
+				logcat::info("AragentRpc", &format!("<- {frame_type} tool={tool}"));
+			}
+		},
+		"extension_ui_request" => {
+			let method = frame.get("method").and_then(Value::as_str).unwrap_or("-");
+			let id = frame.get("id").and_then(Value::as_str).unwrap_or("-");
+			logcat::info("AragentRpc", &format!("<- extension_ui_request method={method} id={id}"));
+		},
+		_ => {
+			logcat::info("AragentRpc", &format!("<- {frame_type}"));
+		},
 	}
 }
 

@@ -166,6 +166,8 @@ var router = &routerRuntime{state: stateStopped}
 // a JSON object (never panics, never returns nil) so the C ABI and JNI layers
 // only need to copy a string.
 func startRouterPayload(rawConfig string) string {
+	installRouterLogcat()
+	routerInfo("startRouterPayload requested (bytes=%d)", len(rawConfig))
 	router.mu.Lock()
 	switch router.state {
 	case stateRunning:
@@ -195,13 +197,13 @@ func startRouterPayload(rawConfig string) string {
 	router.mu.Unlock()
 
 	fail := func(err error) string {
+		routerError("startRouterPayload failed: %v", err)
 		router.mu.Lock()
 		router.resetStoppedLocked()
 		router.lastErr = truncateString(err.Error(), maxReportedErrorLen)
 		router.mu.Unlock()
 		return errorPayload(err)
 	}
-
 	cfg, stateDir, fallbackDNS, rawMgmtKey, err := parseStartInput(rawConfig)
 	if err != nil {
 		return fail(err)
@@ -222,8 +224,8 @@ func startRouterPayload(rawConfig string) string {
 	warning := ""
 	if err := platformBootstrap(); err != nil {
 		warning = "network bootstrap: " + err.Error()
+		routerWarn("%s", warning)
 	}
-
 	nonce, err := newReadyNonce()
 	if err != nil {
 		return fail(err)
@@ -273,12 +275,13 @@ func startRouterPayload(rawConfig string) string {
 	router.mu.Unlock()
 
 	go func() {
+		routerInfo("CLIProxyAPI Service.Run starting on 127.0.0.1:%d (gen=%d)", cfg.Port, generation)
 		errRun := svc.Run(ctx)
+		routerInfo("CLIProxyAPI Service.Run exited (gen=%d err=%v)", generation, errRun)
 		result.set(errRun)
 		close(done)
 		router.reapExitedInstance(done, errRun)
 	}()
-
 	if err := waitForReady(done, result, cfg.Port, nonce); err != nil {
 		cancel()
 		waitDone(done)
@@ -309,7 +312,7 @@ func startRouterPayload(rawConfig string) string {
 	router.started = time.Now()
 	payload := router.statusLocked()
 	router.mu.Unlock()
-
+	routerInfo("router running port=%d stateDir=%s callbackPorts=%d", cfg.Port, stateDir, len(cbStatus))
 	if warning != "" {
 		var p statusPayload
 		if err := json.Unmarshal([]byte(payload), &p); err == nil {
@@ -338,6 +341,7 @@ func (r *routerRuntime) reapExitedInstance(done chan struct{}, errRun error) {
 		if r.state == stateStarting || r.state == stateRunning {
 			r.resetStoppedLocked()
 			if errRun != nil && !errors.Is(errRun, context.Canceled) {
+				routerError("router exited unexpectedly: %v", errRun)
 				r.lastErr = truncateString(errRun.Error(), maxReportedErrorLen)
 			}
 		}
@@ -382,10 +386,13 @@ func (r *routerRuntime) resetStoppedLocked() {
 }
 
 func stopRouterPayload() int {
+	installRouterLogcat()
+	routerInfo("stopRouterPayload requested")
 	router.mu.Lock()
 	if router.state == stateStopped {
 		router.lastErr = ""
 		router.mu.Unlock()
+		routerDebug("stopRouterPayload: already stopped")
 		return 0
 	}
 	router.state = stateStopping
@@ -438,6 +445,7 @@ func stopRouterPayload() int {
 // abandonTimedOut marks the instance stopped even though its Run goroutine has
 // not returned, and remembers the channel so a new Start cannot overlap it.
 func (r *routerRuntime) abandonTimedOut(done chan struct{}) int {
+	routerError("router shutdown timed out after %s", stopTimeout)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.resetStoppedLocked()
@@ -731,6 +739,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	}
 	return nil
 }
+
 const panelSessionCookieName = "aragent_mgmt_session"
 
 func constantTimeEqual(a, b string) bool {
@@ -768,6 +777,7 @@ func panelSessionMiddleware(rawMgmtKey, sessionToken string) gin.HandlerFunc {
 		path := c.Request.URL.Path
 		if path == "/management.html" && c.Request.Method == http.MethodGet {
 			if requestMgmtSecretMatches(c.Request, rawMgmtKey) {
+				routerDebug("issued HttpOnly panel session cookie for /management.html")
 				http.SetCookie(c.Writer, &http.Cookie{
 					Name:     panelSessionCookieName,
 					Value:    sessionToken,
@@ -775,6 +785,8 @@ func panelSessionMiddleware(rawMgmtKey, sessionToken string) gin.HandlerFunc {
 					HttpOnly: true,
 					SameSite: http.SameSiteStrictMode,
 				})
+			} else {
+				routerWarn("GET /management.html without matching management key")
 			}
 			c.Next()
 			return
@@ -785,6 +797,8 @@ func panelSessionMiddleware(rawMgmtKey, sessionToken string) gin.HandlerFunc {
 				constantTimeEqual(cookie.Value, sessionToken) {
 				c.Request.Header.Set("Authorization", "Bearer "+rawMgmtKey)
 				c.Request.Header.Set("X-Management-Key", rawMgmtKey)
+			} else {
+				routerDebug("management API request without valid session cookie: %s", path)
 			}
 		}
 		c.Next()
@@ -817,10 +831,12 @@ func stripIsWebUIMiddleware(c *gin.Context) {
 	body, readErr := io.ReadAll(io.LimitReader(c.Request.Body, maxOAuthBodyBytes+1))
 	_ = c.Request.Body.Close()
 	if readErr != nil {
+		routerWarn("stripIsWebUIMiddleware 400 read error: %v", readErr)
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "cannot read oauth request body"})
 		return
 	}
 	if len(body) > maxOAuthBodyBytes {
+		routerWarn("stripIsWebUIMiddleware 400 body too large (%d bytes)", len(body))
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "oauth request body too large"})
 		return
 	}
@@ -830,23 +846,27 @@ func stripIsWebUIMiddleware(c *gin.Context) {
 		if isJSONContentType(c.ContentType()) {
 			var fields map[string]any
 			if err := json.Unmarshal(body, &fields); err != nil {
+				routerWarn("stripIsWebUIMiddleware 400 invalid json: %v", err)
 				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid oauth json body"})
 				return
 			}
 			delete(fields, "is_webui")
 			encoded, errMarshal := json.Marshal(fields)
 			if errMarshal != nil {
+				routerWarn("stripIsWebUIMiddleware 400 json marshal: %v", errMarshal)
 				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid oauth json body"})
 				return
 			}
 			rewritten = encoded
 		} else if bytes.Contains(body, []byte("is_webui")) {
 			// Form, multipart or any other encoding would reach upstream intact.
+			routerWarn("stripIsWebUIMiddleware 400 rejected non-JSON is_webui payload")
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "is_webui is not accepted"})
 			return
 		}
 	}
 	if bytes.Contains(rewritten, []byte("is_webui")) {
+		routerWarn("stripIsWebUIMiddleware 400 is_webui survived rewrite")
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "is_webui is not accepted"})
 		return
 	}

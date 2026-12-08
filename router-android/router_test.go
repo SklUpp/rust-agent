@@ -595,3 +595,13 @@ func TestPanelSessionCookieExchange(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactRouterLog(t *testing.T) {
+	raw := "Authorization: Bearer super-secret-jwt X-Management-Key: mgmt-123 sk-abcdef123456 aragent_mgmt_session=cookie-xyz"
+	redacted := redactRouterLog(raw)
+	for _, leak := range []string{"super-secret-jwt", "mgmt-123", "sk-abcdef123456", "cookie-xyz"} {
+		if strings.Contains(redacted, leak) {
+			t.Fatalf("redacted log leaked %q: %s", leak, redacted)
+		}
+	}
+}

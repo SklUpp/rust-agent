@@ -16,20 +16,27 @@ object RouterJni {
     @Synchronized
     fun load() {
         if (loaded) return
+        NativeLog.i("RouterJni.load: loading librouter.so")
         System.loadLibrary(LIBRARY)
         loaded = true
+        NativeLog.i("RouterJni.load: librouter.so loaded")
     }
 
     @Synchronized
     fun start(configJson: String): String {
         load()
-        return nativeStartRouter(configJson)
+        NativeLog.i("RouterJni.start: invoking nativeStartRouter")
+        val result = nativeStartRouter(configJson)
+        NativeLog.i("RouterJni.start: result=$result")
+        return result
     }
 
     @Synchronized
     fun stop(): Int {
         load()
-        return nativeStopRouter()
+        val rc = nativeStopRouter()
+        NativeLog.i("RouterJni.stop: rc=$rc")
+        return rc
     }
 
     @Synchronized

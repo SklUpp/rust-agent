@@ -9,8 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.workspace.WorkspaceSafRepository
-
 class MainActivity : ComponentActivity() {
 
     private lateinit var connection: AgentConnection
@@ -18,13 +18,15 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) {
+    ) { granted ->
+        AragentLog.i(AragentLog.TAG_APP, "POST_NOTIFICATIONS granted=$granted")
         startAgent()
         connection.bootstrap()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AragentLog.i(AragentLog.TAG_APP, "MainActivity.onCreate restored=${savedInstanceState != null}")
         enableEdgeToEdge()
         val app = application as AragentApplication
         connection = app.connection
@@ -44,6 +46,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        AragentLog.i(AragentLog.TAG_APP, "MainActivity.onStart")
         connection.setForegroundActive(true)
         connection.bind()
         connection.bootstrap()
@@ -60,6 +63,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        AragentLog.i(AragentLog.TAG_APP, "MainActivity.onStop changingConfig=$isChangingConfigurations")
         if (!isChangingConfigurations) connection.setForegroundActive(false)
         super.onStop()
     }

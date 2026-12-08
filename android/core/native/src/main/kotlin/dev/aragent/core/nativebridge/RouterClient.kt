@@ -48,13 +48,16 @@ class RouterClient(private val context: Context) {
 
     fun bind() {
         if (connection != null) return
+        NativeLog.i("RouterClient.bind")
         val serviceConnection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                NativeLog.i("RouterClient.onServiceConnected")
                 messenger = Messenger(service)
                 onConnected?.invoke()
             }
 
             override fun onServiceDisconnected(name: ComponentName) {
+                NativeLog.w("RouterClient.onServiceDisconnected")
                 messenger = null
                 failPending()
             }
@@ -66,12 +69,14 @@ class RouterClient(private val context: Context) {
             Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
         )
         if (!bound) {
+            NativeLog.e("RouterClient.bind failed (bindService returned false)")
             connection = null
             failPending()
         }
     }
 
     fun unbind() {
+        NativeLog.i("RouterClient.unbind")
         connection?.let { runCatching { context.unbindService(it) } }
         connection = null
         messenger = null
@@ -94,7 +99,10 @@ class RouterClient(private val context: Context) {
             ?: RouterIpc.ERROR_DISCONNECTED
 
     private fun request(what: Int, configJson: String?, timeoutMs: Long): Bundle? {
-        val service = messenger ?: return null
+        val service = messenger ?: run {
+            NativeLog.w("RouterClient request what=$what skipped: not connected")
+            return null
+        }
         val id = nextId.getAndIncrement()
         val request = Pending()
         pending[id] = request
@@ -107,13 +115,15 @@ class RouterClient(private val context: Context) {
         }
         try {
             service.send(message)
-        } catch (_: RemoteException) {
+        } catch (e: RemoteException) {
+            NativeLog.e("RouterClient request what=$what id=$id RemoteException", e)
             pending.remove(id)
             return null
         }
         return runBlocking {
             withTimeoutOrNull(timeoutMs) { request.result.await() }
         } ?: run {
+            NativeLog.w("RouterClient request what=$what id=$id timed out (${timeoutMs}ms)")
             pending.remove(id)
             Bundle().apply {
                 putString(RouterIpc.KEY_RESULT, RouterIpc.ERROR_TIMEOUT)

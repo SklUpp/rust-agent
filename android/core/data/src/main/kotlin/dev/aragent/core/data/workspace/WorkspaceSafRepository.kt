@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import dev.aragent.core.data.log.AragentLog
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -64,6 +65,7 @@ class WorkspaceSafRepository(
     fun importTree(treeUri: Uri, projectName: String): Result<File> {
         val safeName = sanitizeName(projectName)
             ?: return Result.failure(IllegalArgumentException("invalid project name"))
+        AragentLog.i(AragentLog.TAG_REPO, "importTree start project=$safeName")
         WorkspaceTransaction.recoverInterruptedSwap(File(root, safeName))
         val transaction = WorkspaceTransaction(root, safeName)
         return runCatching {
@@ -79,16 +81,19 @@ class WorkspaceSafRepository(
             val counters = Counters()
             val temp = transaction.start()
             copyDirectory(tree, temp, depth = 0, budget = budget, counters = counters)
-            transaction.commit()
+            val committed = transaction.commit()
+            AragentLog.i(AragentLog.TAG_REPO, "importTree done project=$safeName dir=${committed.name}")
+            committed
         }.onFailure {
+            AragentLog.e(AragentLog.TAG_REPO, "importTree failed project=$safeName", it)
             transaction.abort()
         }
     }
 
     fun exportText(treeUri: Uri, relativePath: String, content: String): Result<Unit> =
         runCatching {
+            AragentLog.i(AragentLog.TAG_REPO, "exportText path=$relativePath bytes=${content.length}")
             val tree = DocumentFile.fromTreeUri(context, treeUri)
-                ?: error("document tree unavailable")
             val name = sanitizeName(relativePath)
                 ?: error("invalid export path")
             val bytes = content.toByteArray(Charsets.UTF_8)

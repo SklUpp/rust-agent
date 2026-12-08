@@ -5,6 +5,7 @@
 //! Android.
 
 pub mod bridge;
+pub mod logcat;
 
 #[cfg(target_os = "android")]
 mod jni;

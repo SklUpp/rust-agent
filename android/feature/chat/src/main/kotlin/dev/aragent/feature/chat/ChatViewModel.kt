@@ -2,6 +2,7 @@ package dev.aragent.feature.chat
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.rpc.AgentRepository
 import dev.aragent.core.data.rpc.ExtensionUiRequest
 import dev.aragent.core.data.rpc.ExtensionUiResponse
@@ -60,6 +61,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     fun sendPrompt(text: String) {
         val message = text.trim()
         if (message.isEmpty()) return
+        AragentLog.i(AragentLog.TAG_UI, "ChatViewModel.sendPrompt chars=${message.length}")
         _state.update { current ->
             current.copy(
                 messages = current.messages + ChatMessage(
@@ -93,6 +95,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     fun abort() {
+        AragentLog.i(AragentLog.TAG_UI, "ChatViewModel.abort")
         viewModelScope.launch {
             repository.cancelTurn().onFailure(::fail)
         }
@@ -100,6 +103,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     fun answerDialog(confirmed: Boolean) {
         val dialog = _state.value.dialog ?: return
+        AragentLog.i(AragentLog.TAG_UI, "ChatViewModel.answerDialog id=${dialog.id} confirmed=$confirmed")
         clearDialog()
         viewModelScope.launch {
             repository.respondToDialog(ExtensionUiResponse(id = dialog.id, confirmed = confirmed))
@@ -109,6 +113,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     fun answerDialogValue(value: String) {
         val dialog = _state.value.dialog ?: return
+        AragentLog.i(AragentLog.TAG_UI, "ChatViewModel.answerDialogValue id=${dialog.id}")
         clearDialog()
         viewModelScope.launch {
             repository.respondToDialog(ExtensionUiResponse(id = dialog.id, value = value))
@@ -118,6 +123,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     fun cancelDialog() {
         val dialog = _state.value.dialog ?: return
+        AragentLog.i(AragentLog.TAG_UI, "ChatViewModel.cancelDialog id=${dialog.id}")
         clearDialog()
         viewModelScope.launch {
             repository.respondToDialog(ExtensionUiResponse(id = dialog.id, cancelled = true))
@@ -352,10 +358,12 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     private fun fail(error: Throwable) {
+        AragentLog.w(AragentLog.TAG_UI, "ChatViewModel error", error)
         _state.update { it.copy(error = error.message ?: error::class.simpleName ?: "agent error") }
     }
 
     private fun failMessage(message: String) {
+        AragentLog.w(AragentLog.TAG_UI, "ChatViewModel error: $message")
         _state.update { it.copy(error = message) }
     }
 }

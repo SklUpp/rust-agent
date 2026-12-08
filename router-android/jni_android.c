@@ -4,10 +4,12 @@
 // librouter.so on Android only; jni.h comes from the NDK sysroot (CI sets
 // CGO_CFLAGS). The C ABI above stays the single implementation.
 
+#include <android/log.h>
 #include <jni.h>
 #include <stdlib.h>
 #include <string.h>
 
+#define ROUTER_LOG_TAG "AragentRouter"
 extern char *StartRouter(char *configJson);
 extern int StopRouter(void);
 extern char *RouterStatus(void);
@@ -27,6 +29,7 @@ static char *router_jstring_to_c(JNIEnv *env, jstring value) {
 }
 
 static jstring router_oom_jstring(JNIEnv *env) {
+    __android_log_write(ANDROID_LOG_ERROR, ROUTER_LOG_TAG, "JNI OOM converting router result");
     jstring result = (*env)->NewStringUTF(env, "{\"status\":\"error\",\"error\":\"out of memory\"}");
     if (result == NULL) {
         (*env)->ExceptionClear(env);
@@ -113,6 +116,7 @@ static jstring router_new_jstring(JNIEnv *env, const char *utf8) {
 static jstring router_c_to_jstring(JNIEnv *env, char *value) {
     jstring result;
     if (value == NULL) {
+        __android_log_write(ANDROID_LOG_ERROR, ROUTER_LOG_TAG, "Router C ABI returned NULL");
         result = (*env)->NewStringUTF(env, "{\"status\":\"error\",\"error\":\"empty router result\"}");
     } else {
         result = router_new_jstring(env, value);
@@ -124,6 +128,7 @@ static jstring router_c_to_jstring(JNIEnv *env, char *value) {
 JNIEXPORT jstring JNICALL
 Java_dev_aragent_core_nativebridge_RouterJni_nativeStartRouter(JNIEnv *env, jobject thiz, jstring configJson) {
     (void)thiz;
+    __android_log_write(ANDROID_LOG_INFO, ROUTER_LOG_TAG, "JNI nativeStartRouter enter");
     char *input = router_jstring_to_c(env, configJson);
     char *output = StartRouter(input);
     free(input);
@@ -134,6 +139,7 @@ JNIEXPORT jint JNICALL
 Java_dev_aragent_core_nativebridge_RouterJni_nativeStopRouter(JNIEnv *env, jobject thiz) {
     (void)env;
     (void)thiz;
+    __android_log_write(ANDROID_LOG_INFO, ROUTER_LOG_TAG, "JNI nativeStopRouter enter");
     return (jint)StopRouter();
 }
 

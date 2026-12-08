@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import androidx.core.content.ContextCompat
+import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.router.RouterConfigFactory
 import dev.aragent.core.data.router.RouterKeyStore
 import dev.aragent.core.data.router.RuntimeConfig
@@ -71,6 +72,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
             val agent = service as? AgentForegroundService.AgentBinder ?: return
+            AragentLog.i(AragentLog.TAG_APP, "AgentConnection.onServiceConnected")
             serviceBinder.value = agent
             frameJob?.cancel()
             frameJob = scope.launch {
@@ -81,6 +83,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
+            AragentLog.w(AragentLog.TAG_APP, "AgentConnection.onServiceDisconnected")
             bound = false
             serviceBinder.value = null
             frameJob?.cancel()
@@ -88,6 +91,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
     }
 
     fun startService() {
+        AragentLog.i(AragentLog.TAG_APP, "AgentConnection.startService")
         ContextCompat.startForegroundService(
             context,
             Intent(context, AgentForegroundService::class.java),
@@ -95,6 +99,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
     }
 
     fun stopAgent() {
+        AragentLog.i(AragentLog.TAG_APP, "AgentConnection.stopAgent")
         context.startService(
             Intent(context, AgentForegroundService::class.java)
                 .setAction(AgentForegroundService.ACTION_STOP),
@@ -103,6 +108,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
 
     fun bind() {
         if (bound) return
+        AragentLog.i(AragentLog.TAG_APP, "AgentConnection.bind")
         bound = context.bindService(
             Intent(context, AgentForegroundService::class.java),
             connection,
@@ -147,6 +153,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
      * [bootstrap] so a workspace switch cannot race the initial startup.
      */
     fun switchWorkspace(workspace: File) {
+        AragentLog.i(AragentLog.TAG_APP, "AgentConnection.switchWorkspace -> ${workspace.name}")
         _activeWorkspace.value = workspace
         workspace.mkdirs()
         scope.launch(Dispatchers.IO) {
@@ -163,11 +170,13 @@ class AgentConnection(private val context: Context) : AgentBackend {
         withTimeoutOrNull(20_000) {
             serviceBinder.filterNotNull().first()
         } ?: run {
+            AragentLog.e(AragentLog.TAG_APP, "AgentConnection.awaitBinder timed out")
             _bootstrapError.value = "Agent service did not start"
             null
         }
 
     private suspend fun startRuntimeFor(agent: AgentForegroundService.AgentBinder, workspace: File) {
+        AragentLog.i(AragentLog.TAG_APP, "startRuntimeFor workspace=${workspace.name}")
         var baseUrl: String? = null
         for (attempt in 0 until ROUTER_RETRIES) {
             val status = runCatching { agent.routerStatus() }.getOrNull().orEmpty()
@@ -175,7 +184,9 @@ class AgentConnection(private val context: Context) : AgentBackend {
             if (baseUrl == null) {
                 val state = routerState(status)
                 if (state != "starting" && state != "stopping") {
+                    AragentLog.i(AragentLog.TAG_APP, "startRuntimeFor starting router attempt=$attempt state=$state")
                     runCatching { agent.startRouter(routerConfigJson()) }
+                        .onFailure { AragentLog.w(AragentLog.TAG_APP, "startRouter threw", it) }
                 }
             }
             if (baseUrl != null) break
@@ -183,6 +194,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         }
         val resolved = baseUrl
         if (resolved == null) {
+            AragentLog.e(AragentLog.TAG_APP, "startRuntimeFor failed: router did not become ready")
             _bootstrapError.value = "Router failed to start; check the Router tab"
             return
         }
@@ -197,7 +209,8 @@ class AgentConnection(private val context: Context) : AgentBackend {
             managementSecret = keys.managementSecret,
             routerStateDir = File(context.filesDir, "router").absolutePath,
         )
-        val result = runCatching { agent.startRuntime(config.toJson()) }.getOrElse {
+        val result = runCatching { agent.startRuntime(config.toJson()) }.getOrElse { t ->
+            AragentLog.e(AragentLog.TAG_APP, "startRuntime threw", t)
             "runtime initialization failed"
         }
         val ok = runCatching { JSONObject(result).optBoolean("ok") }.getOrDefault(false)
@@ -205,8 +218,10 @@ class AgentConnection(private val context: Context) : AgentBackend {
             val message = runCatching { JSONObject(result).optString("error") }.getOrNull()
                 ?.takeIf { it.isNotBlank() }
                 ?: result.take(200)
+            AragentLog.e(AragentLog.TAG_APP, "startRuntime failed: $message")
             _bootstrapError.value = "Agent runtime failed: $message"
         } else {
+            AragentLog.i(AragentLog.TAG_APP, "startRuntimeFor ready router=$resolved")
             _bootstrapError.value = null
             proxyFrames.tryEmit("""{"type":"ready"}""")
         }

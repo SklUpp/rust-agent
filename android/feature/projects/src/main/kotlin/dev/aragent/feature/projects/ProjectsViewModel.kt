@@ -3,6 +3,7 @@ package dev.aragent.feature.projects
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.workspace.WorkspaceSafRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,10 +47,12 @@ class ProjectsViewModel(
             _state.update { it.copy(error = "Project name required") }
             return
         }
+        AragentLog.i(AragentLog.TAG_UI, "ProjectsViewModel.importTree name=$name")
         _state.update { it.copy(busy = true, error = null, status = "Importing…") }
         viewModelScope.launch {
             withContext(Dispatchers.IO) { workspaces.importTree(treeUri, name) }
                 .onSuccess { imported ->
+                    AragentLog.i(AragentLog.TAG_UI, "ProjectsViewModel.importTree ok dir=${imported.name}")
                     _state.update {
                         it.copy(
                             busy = false,
@@ -60,6 +63,7 @@ class ProjectsViewModel(
                     select(imported)
                 }
                 .onFailure { error ->
+                    AragentLog.e(AragentLog.TAG_UI, "ProjectsViewModel.importTree failed", error)
                     _state.update {
                         it.copy(busy = false, status = null, error = error.message ?: "Import failed")
                     }
@@ -68,6 +72,7 @@ class ProjectsViewModel(
     }
 
     fun select(project: File) {
+        AragentLog.i(AragentLog.TAG_UI, "ProjectsViewModel.select project=${project.name}")
         _state.update { it.copy(selected = project, busy = true, error = null) }
         onWorkspaceSelected(project)
         viewModelScope.launch {

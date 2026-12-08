@@ -41,8 +41,10 @@ class AgentForegroundService : Service() {
             if (AragentJni.isLoaded) AragentJni.setForegroundActive(active)
         }
 
-        fun cancelTurn(): String =
-            if (AragentJni.isLoaded) AragentJni.cancelTurn() else NOT_READY
+        fun cancelTurn(): String {
+            NativeLog.i("AgentBinder.cancelTurn loaded=${AragentJni.isLoaded}")
+            return if (AragentJni.isLoaded) AragentJni.cancelTurn() else NOT_READY
+        }
 
         /** Blocking: call from a background thread. Returns the native result JSON. */
         fun startRuntime(configJson: String): String = runCatching {
@@ -53,7 +55,10 @@ class AgentForegroundService : Service() {
                 AragentJni.setForegroundActive(pendingForegroundActive)
             }
             result
-        }.getOrElse { NOT_READY }
+        }.getOrElse { t ->
+            NativeLog.e("AgentBinder.startRuntime failed", t)
+            NOT_READY
+        }
 
         /** Blocking: call from a background thread. */
         fun startRouter(configJson: String): String = routerClient.start(configJson)
@@ -66,8 +71,10 @@ class AgentForegroundService : Service() {
         /** Blocking: call from a background thread. */
         fun shutdownRuntime() {
             if (!AragentJni.isLoaded) return
+            NativeLog.i("AgentBinder.shutdownRuntime")
             runtimeStarted = false
             runCatching { AragentJni.shutdownRuntime() }
+                .onFailure { NativeLog.e("AgentBinder.shutdownRuntime failed", it) }
         }
     }
 
@@ -94,6 +101,7 @@ class AgentForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        NativeLog.i("AgentForegroundService.onStartCommand action=${intent?.action} startId=$startId")
         if (intent?.action == ACTION_STOP) {
             stopAgent()
             return START_NOT_STICKY
@@ -106,9 +114,13 @@ class AgentForegroundService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    override fun onBind(intent: Intent?): IBinder {
+        NativeLog.i("AgentForegroundService.onBind")
+        return binder
+    }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        NativeLog.i("AgentForegroundService.onUnbind")
         pendingForegroundActive = false
         if (AragentJni.isLoaded) {
             runCatching { AragentJni.setForegroundActive(false) }
@@ -117,6 +129,7 @@ class AgentForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        NativeLog.i("AgentForegroundService.onDestroy runtimeStarted=$runtimeStarted")
         if (runtimeStarted) {
             workExecutor.execute { runCatching { AragentJni.shutdownRuntime() } }
             runtimeStarted = false
@@ -137,11 +150,13 @@ class AgentForegroundService : Service() {
         pendingRouterConfig = null
         workExecutor.execute {
             val status = routerClient.start(config)
+            NativeLog.i("AgentForegroundService maybeStartRouter status=$status")
             updateNotification(if (isRouterReady(status)) "Router running" else "Router unavailable")
         }
     }
 
     private fun stopAgent() {
+        NativeLog.i("AgentForegroundService.stopAgent runtimeStarted=$runtimeStarted")
         if (runtimeStarted) {
             workExecutor.execute { runCatching { AragentJni.shutdownRuntime() } }
             runtimeStarted = false

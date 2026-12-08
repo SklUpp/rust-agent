@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import dev.aragent.core.data.log.AragentLog
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -30,17 +31,21 @@ class RouterKeyStore(
     private fun readOrCreate(key: String): String {
         memory[key]?.let { return it }
         preferences.getString(key, null)?.let { stored ->
-            cipher.decrypt(stored)?.takeIf { it.isNotBlank() }?.let {
-                memory[key] = it
-                return it
+            val decrypted = cipher.decrypt(stored)?.takeIf { it.isNotBlank() }
+            if (decrypted != null) {
+                memory[key] = decrypted
+                return decrypted
             }
+            AragentLog.w(AragentLog.TAG_REPO, "RouterKeyStore failed to decrypt $key; regenerating")
         }
         val generated = newKey()
         memory[key] = generated
         runCatching { cipher.encrypt(generated) }
             .onSuccess { encrypted ->
                 preferences.edit().putString(key, encrypted).apply()
+                AragentLog.i(AragentLog.TAG_REPO, "RouterKeyStore persisted $key")
             }
+            .onFailure { AragentLog.e(AragentLog.TAG_REPO, "RouterKeyStore failed to encrypt $key", it) }
         return generated
     }
 

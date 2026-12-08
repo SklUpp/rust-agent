@@ -21,7 +21,10 @@ use jni::{
 	vm::JavaVM,
 };
 
-use crate::bridge::{self, Bridge, QueuedFrameSink};
+use crate::{
+	bridge::{self, Bridge, QueuedFrameSink},
+	logcat,
+};
 
 static BRIDGE: LazyLock<Bridge> = LazyLock::new(Bridge::new);
 
@@ -59,11 +62,14 @@ fn respond<'local>(
 }
 
 /// Resolve a `void` native call, swallowing (and logging) a Rust panic.
-fn respond_void(unowned: &mut EnvUnowned<'_>, run: impl FnOnce()) {
+fn respond_void(unowned: &mut EnvUnowned<'_>, op: &str, run: impl FnOnce()) {
 	unowned
 		.with_env(|_env| -> JniResult<()> {
 			if let Err(payload) = catch_unwind(AssertUnwindSafe(run)) {
-				eprintln!("aragent-jni: {}", bridge::panic_json(payload.as_ref()));
+				logcat::error(
+					"AragentJni",
+					&format!("{op} panic: {}", bridge::panic_json(payload.as_ref())),
+				);
 			}
 			Ok(())
 		})
@@ -84,25 +90,31 @@ pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_initRuntime
 	config: JString<'local>,
 	sink: JObject<'local>,
 ) -> JString<'local> {
+	logcat::install_panic_hook();
 	respond(&mut env, |env| {
 		let config_json = config_text(env, &config);
 		if sink.is_null() {
+			logcat::error("AragentJni", "initRuntime called with null FrameSink");
 			return bridge::error_json("FrameSink must not be null");
 		}
 		let (global, vm) = match (env.new_global_ref(&sink), env.get_java_vm()) {
 			(Ok(global), Ok(vm)) => (global, vm),
-			(Err(error), _) | (_, Err(error)) => return bridge::error_json(error),
+			(Err(error), _) | (_, Err(error)) => {
+				logcat::error("AragentJni", &format!("initRuntime JNI setup failed: {error}"));
+				return bridge::error_json(error);
+			},
 		};
 		let sink = Arc::new(QueuedFrameSink::new(move |json| {
 			match catch_unwind(AssertUnwindSafe(|| deliver(&vm, &global, &json))) {
 				Ok(Ok(())) => {},
-				Ok(Err(error)) => eprintln!(
-					"aragent-jni: frame delivery failed: {}",
-					redact(&error.to_string())
+				Ok(Err(error)) => logcat::error(
+					"AragentJni",
+					&format!("frame delivery failed: {}", redact(&error.to_string())),
 				),
-				Err(payload) => {
-					eprintln!("aragent-jni: {}", bridge::panic_json(payload.as_ref()));
-				},
+				Err(payload) => logcat::error(
+					"AragentJni",
+					&format!("frame delivery panic: {}", bridge::panic_json(payload.as_ref())),
+				),
 			}
 		}));
 		bridge().init_runtime(&config_json, sink)
@@ -143,7 +155,9 @@ pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_setForegrou
 	_this: JObject<'local>,
 	active: jni::sys::jboolean,
 ) {
-	respond_void(&mut env, move || bridge().set_foreground_active(active));
+	respond_void(&mut env, "setForegroundActive", move || {
+		bridge().set_foreground_active(active);
+	});
 }
 
 #[unsafe(no_mangle)]
@@ -159,5 +173,5 @@ pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_shutdownRun
 	mut env: EnvUnowned<'local>,
 	_this: JObject<'local>,
 ) {
-	respond_void(&mut env, || bridge().shutdown_runtime());
+	respond_void(&mut env, "shutdownRuntime", || bridge().shutdown_runtime());
 }

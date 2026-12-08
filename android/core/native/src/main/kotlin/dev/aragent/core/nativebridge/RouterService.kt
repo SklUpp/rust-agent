@@ -26,15 +26,23 @@ class RouterService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        NativeLog.i("RouterService.onCreate pid=${android.os.Process.myPid()}")
         handlerThread = HandlerThread("router-jni").apply { start() }
         handler = Handler(handlerThread.looper) { message ->
             when (message.what) {
                 RouterIpc.MSG_START_ROUTER -> {
                     val config = message.data?.getString(RouterIpc.KEY_CONFIG).orEmpty()
+                    NativeLog.i("RouterService MSG_START_ROUTER bytes=${config.length}")
                     replyString(message, startRouter(config))
                 }
-                RouterIpc.MSG_STOP_ROUTER -> replyStop(message)
-                RouterIpc.MSG_ROUTER_STATUS -> replyString(message, routerStatus())
+                RouterIpc.MSG_STOP_ROUTER -> {
+                    NativeLog.i("RouterService MSG_STOP_ROUTER")
+                    replyStop(message)
+                }
+                RouterIpc.MSG_ROUTER_STATUS -> {
+                    NativeLog.d("RouterService MSG_ROUTER_STATUS")
+                    replyString(message, routerStatus())
+                }
             }
             true
         }
@@ -42,37 +50,54 @@ class RouterService : Service() {
         loadError = try {
             RouterJni.load()
             null
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            NativeLog.e("RouterService failed to load librouter.so", t)
             RouterIpc.ERROR_LIBRARY
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder = messenger.binder
+    override fun onBind(intent: Intent?): IBinder {
+        NativeLog.i("RouterService.onBind")
+        return messenger.binder
+    }
 
     override fun onDestroy() {
+        NativeLog.i("RouterService.onDestroy")
         handler.post { runCatching { RouterJni.stop() } }
         handlerThread.quitSafely()
         super.onDestroy()
     }
 
     private fun startRouter(configJson: String): String {
-        loadError?.let { return it }
+        loadError?.let {
+            NativeLog.e("RouterService startRouter skipped: $it")
+            return it
+        }
         if (configJson.isBlank()) {
+            NativeLog.w("RouterService startRouter rejected empty config")
             return """{"status":"error","error":"router config is empty"}"""
         }
         return runCatching { RouterJni.start(configJson) }
-            .getOrElse { """{"status":"error","error":"router start failed"}""" }
+            .getOrElse {
+                NativeLog.e("RouterService startRouter threw", it)
+                """{"status":"error","error":"router start failed"}"""
+            }
     }
 
     private fun routerStatus(): String {
         loadError?.let { return it }
         return runCatching { RouterJni.status() }
-            .getOrElse { RouterIpc.ERROR_LIBRARY }
+            .getOrElse {
+                NativeLog.e("RouterService routerStatus threw", it)
+                RouterIpc.ERROR_LIBRARY
+            }
     }
 
     private fun stopRouter(): Int {
         loadError?.let { return -1 }
-        return runCatching { RouterJni.stop() }.getOrDefault(-1)
+        return runCatching { RouterJni.stop() }
+            .onFailure { NativeLog.e("RouterService stopRouter threw", it) }
+            .getOrDefault(-1)
     }
 
     private fun replyString(message: Message, result: String) {

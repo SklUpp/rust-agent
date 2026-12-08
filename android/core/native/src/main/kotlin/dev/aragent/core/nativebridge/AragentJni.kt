@@ -35,18 +35,23 @@ object AragentJni {
     @Synchronized
     fun initialize(context: Context) {
         if (isLoaded) return
+        NativeLog.i("AragentJni.initialize: loading libaragent.so")
         System.loadLibrary("aragent")
         val files = context.filesDir
         setenv("HOME", File(files, "home"))
         setenv("PI_CONFIG_DIR", File(files, "aragent"))
         setenv("TMPDIR", File(context.cacheDir, "tmp"))
         isLoaded = true
+        NativeLog.i("AragentJni.initialize: ready home=${File(files, "home").absolutePath}")
     }
 
     /** Returns the native `{"ok":true}` / `{"ok":false,"error":"…"}` result JSON. */
     fun startRuntime(configJson: String): String {
         check(isLoaded) { "AragentJni.initialize() must be called before startRuntime()" }
-        return initRuntime(configJson, FRAME_SINK)
+        NativeLog.i("AragentJni.startRuntime: invoking native initRuntime")
+        val result = initRuntime(configJson, FRAME_SINK)
+        NativeLog.i("AragentJni.startRuntime: result=$result")
+        return result
     }
 
     private fun setenv(name: String, dir: File) {

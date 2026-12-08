@@ -2,6 +2,7 @@ package dev.aragent.feature.sessions
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.rpc.AgentRepository
 import dev.aragent.core.data.rpc.RpcCommand
 import dev.aragent.core.data.rpc.RpcFrame
@@ -106,15 +107,18 @@ class SessionsViewModel(
     }
 
     fun loadModels() {
+        AragentLog.i(AragentLog.TAG_UI, "SessionsViewModel.loadModels")
         viewModelScope.launch {
             repository.send(RpcCommand.GetAvailableModels())
                 .onFailure { error ->
+                    AragentLog.w(AragentLog.TAG_UI, "SessionsViewModel.loadModels failed", error)
                     _state.update { it.copy(error = error.message ?: "models unavailable") }
                 }
         }
     }
 
     fun newSession() {
+        AragentLog.i(AragentLog.TAG_UI, "SessionsViewModel.newSession")
         viewModelScope.launch {
             repository.send(RpcCommand.NewSession())
                 .onSuccess {
@@ -129,6 +133,7 @@ class SessionsViewModel(
     fun switchSession(sessionPath: String) {
         val path = sessionPath.trim()
         if (path.isEmpty()) return
+        AragentLog.i(AragentLog.TAG_UI, "SessionsViewModel.switchSession path=${File(path).name}")
         viewModelScope.launch {
             repository.send(RpcCommand.SwitchSession(sessionPath = path))
                 .onSuccess {
@@ -141,6 +146,7 @@ class SessionsViewModel(
 
     fun setModel(provider: String, modelId: String) {
         if (provider.isBlank() || modelId.isBlank()) return
+        AragentLog.i(AragentLog.TAG_UI, "SessionsViewModel.setModel $provider/$modelId")
         viewModelScope.launch {
             repository.send(RpcCommand.SetModel(provider = provider, modelId = modelId))
                 .onSuccess {

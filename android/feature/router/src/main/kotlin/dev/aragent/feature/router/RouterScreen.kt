@@ -2,8 +2,12 @@ package dev.aragent.feature.router
 
 import android.annotation.SuppressLint
 import android.net.Uri
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -27,7 +31,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
+import androidx.webkit.WebResourceErrorCompat
 import androidx.webkit.WebViewClientCompat
+import androidx.webkit.WebViewFeature
+import dev.aragent.core.data.log.AragentLog
+import dev.aragent.core.data.router.RouterUrlGuard
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -49,6 +57,17 @@ fun RouterScreen(
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                    val msg = "WebView JS [${consoleMessage.messageLevel()}] ${consoleMessage.sourceId()}:${consoleMessage.lineNumber()} ${consoleMessage.message()}"
+                    when (consoleMessage.messageLevel()) {
+                        ConsoleMessage.MessageLevel.ERROR -> AragentLog.e(AragentLog.TAG_WEB, msg)
+                        ConsoleMessage.MessageLevel.WARNING -> AragentLog.w(AragentLog.TAG_WEB, msg)
+                        else -> AragentLog.d(AragentLog.TAG_WEB, msg)
+                    }
+                    return true
+                }
+            }
             webViewClient = object : WebViewClientCompat() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView,
@@ -59,18 +78,57 @@ fun RouterScreen(
                     return when {
                         RouterUrlGuard.isAllowedPanelUrl(url, expectedPort) -> false
                         RouterUrlGuard.isExternalHttps(url) -> {
+                            AragentLog.i(AragentLog.TAG_WEB, "Launching CustomTab for OAuth URL")
                             CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
                             true
                         }
-                        else -> true
+                        else -> {
+                            AragentLog.w(AragentLog.TAG_WEB, "Blocked WebView navigation to $url")
+                            true
+                        }
                     }
                 }
 
                 override fun onPageFinished(view: WebView, url: String?) {
+                    AragentLog.d(AragentLog.TAG_WEB, "WebView onPageFinished url=$url")
                     val current = view.url
                     if (current != null && RouterUrlGuard.isAllowedPanelUrl(current, expectedPort)) {
                         view.evaluateJavascript(AUTO_SUBMIT_PANEL_JS, null)
                     }
+                }
+
+                override fun onReceivedError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    error: WebResourceErrorCompat,
+                ) {
+                    val code = if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_RESOURCE_ERROR_GET_CODE)) {
+                        error.errorCode
+                    } else {
+                        -1
+                    }
+                    val desc = if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_RESOURCE_ERROR_GET_DESCRIPTION)) {
+                        error.description.toString()
+                    } else {
+                        "unknown"
+                    }
+                    AragentLog.w(AragentLog.TAG_WEB, "WebView resource error url=${request.url} code=$code desc=$desc")
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    errorResponse: WebResourceResponse,
+                ) {
+                    AragentLog.w(AragentLog.TAG_WEB, "WebView HTTP ${errorResponse.statusCode} url=${request.url}")
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView,
+                    detail: RenderProcessGoneDetail,
+                ): Boolean {
+                    AragentLog.e(AragentLog.TAG_WEB, "WebView render process gone didCrash=${detail.didCrash()}")
+                    return true
                 }
             }
         }
@@ -79,10 +137,12 @@ fun RouterScreen(
     LaunchedEffect(state.panelUrl, expectedPort, managementKey) {
         val panel = state.panelUrl ?: return@LaunchedEffect
         if (RouterUrlGuard.isAllowedPanelUrl(panel, expectedPort)) {
+            AragentLog.i(AragentLog.TAG_WEB, "Loading management panel $panel")
             webView.loadUrl(panel, mapOf(HEADER_AUTHORIZATION to "Bearer $managementKey"))
+        } else {
+            AragentLog.w(AragentLog.TAG_WEB, "Rejected disallowed panel URL: $panel")
         }
     }
-
     DisposableEffect(Unit) {
         onDispose {
             webView.stopLoading()

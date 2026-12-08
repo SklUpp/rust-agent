@@ -1,5 +1,6 @@
 package dev.aragent.core.data.rpc
 
+import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.router.RuntimeConfig
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -45,27 +46,34 @@ class AgentRepository(
     fun setForegroundActive(active: Boolean) = backend.setForegroundActive(active)
 
     suspend fun send(command: RpcCommand): Result<Unit> = io {
-        requireEnvelope(backend.sendCommand(command.toJson()))
-    }
+        val wire = command.toJson()
+        AragentLog.d(AragentLog.TAG_REPO, "send command=${command::class.simpleName}")
+        requireEnvelope(backend.sendCommand(wire))
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "send ${command::class.simpleName} failed", it) }
 
     suspend fun cancelTurn(): Result<Unit> = io {
+        AragentLog.i(AragentLog.TAG_REPO, "cancelTurn")
         requireEnvelope(backend.cancelTurn())
-    }
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "cancelTurn failed", it) }
 
     suspend fun respondToDialog(response: ExtensionUiResponse): Result<Unit> = io {
+        AragentLog.i(AragentLog.TAG_REPO, "respondToDialog id=${response.id}")
         // extension_ui_response is a side-channel control frame, not a command.
         requireEnvelope(backend.sendCommand(response.toWireJson()))
-    }
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "respondToDialog failed", it) }
 
     suspend fun startRuntime(config: RuntimeConfig): Result<Unit> = startRuntime(config.toJson())
 
     suspend fun startRuntime(configJson: String): Result<Unit> = io {
+        AragentLog.i(AragentLog.TAG_REPO, "startRuntime")
         requireEnvelope(backend.startRuntime(configJson))
-    }
+    }.onFailure { AragentLog.e(AragentLog.TAG_REPO, "startRuntime failed", it) }
 
     suspend fun state(): Result<JsonElement> = io { requirePayload(backend.getState()) }
+        .onFailure { AragentLog.d(AragentLog.TAG_REPO, "state() error: ${it.message}") }
 
     suspend fun messages(): Result<JsonElement> = io { requirePayload(backend.getMessages()) }
+        .onFailure { AragentLog.d(AragentLog.TAG_REPO, "messages() error: ${it.message}") }
 
     suspend fun routerStatus(): Result<JsonElement> = io {
         val element = RpcJson.parseToJsonElement(backend.routerStatus())
@@ -73,18 +81,22 @@ class AgentRepository(
             error(element.envelopeError() ?: "router error")
         }
         element
-    }
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "routerStatus failed", it) }
 
     suspend fun startRouter(configJson: String): Result<JsonObject> = io {
+        AragentLog.i(AragentLog.TAG_REPO, "startRouter")
         val element = RpcJson.parseToJsonElement(backend.startRouter(configJson))
         val objectValue = element as? JsonObject ?: error("invalid router response")
         if (objectValue["status"]?.jsonPrimitive?.contentOrNull == "error") {
             error(objectValue["error"]?.jsonPrimitive?.contentOrNull ?: "router start failed")
         }
         objectValue
-    }
+    }.onFailure { AragentLog.e(AragentLog.TAG_REPO, "startRouter failed", it) }
 
-    suspend fun stopRouter(): Result<Int> = io { backend.stopRouter() }
+    suspend fun stopRouter(): Result<Int> = io {
+        AragentLog.i(AragentLog.TAG_REPO, "stopRouter")
+        backend.stopRouter()
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "stopRouter failed", it) }
 
     private fun requireEnvelope(raw: String) {
         val element = RpcJson.parseToJsonElement(raw)
@@ -102,8 +114,9 @@ class AgentRepository(
     }
 
     private fun decodeFrame(raw: String): RpcFrame? =
-        runCatching { RpcJson.decodeFromString(RpcFrame.serializer(), raw) }.getOrNull()
-
+        runCatching { RpcJson.decodeFromString(RpcFrame.serializer(), raw) }
+            .onFailure { AragentLog.w(AragentLog.TAG_REPO, "decodeFrame failed: ${it.message}") }
+            .getOrNull()
     private fun decodeDialog(raw: String): ExtensionUiRequest? {
         val element = runCatching { RpcJson.parseToJsonElement(raw) }.getOrNull()
         val objectValue = element as? JsonObject ?: return null
