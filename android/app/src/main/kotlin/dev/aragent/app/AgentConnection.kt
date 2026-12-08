@@ -197,7 +197,9 @@ class AgentConnection(private val context: Context) : AgentBackend {
                 if (snap.path != null) {
                     runCatching { agent.getState() }.getOrNull()?.let { prevState ->
                         extractSessionId(prevState)?.let { prevId ->
-                            sessionIdsByWorkspace[snap.path] = prevId
+                            synchronized(sessionLock) {
+                                sessionIdsByWorkspace[snap.path] = prevId
+                            }
                         }
                     }
                 }
@@ -280,7 +282,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             model = savedModel,
             provider = savedProvider,
             approvalMode = _approvalMode.value,
-            sessionId = sessionIdsByWorkspace[targetPath],
+            sessionId = synchronized(sessionLock) { sessionIdsByWorkspace[targetPath] },
         )
         val result = runCatching { agent.startRuntime(config.toJson()) }.getOrElse { t ->
             AragentLog.e(AragentLog.TAG_APP, "startRuntime threw", t)
@@ -308,8 +310,17 @@ class AgentConnection(private val context: Context) : AgentBackend {
         runCatching { JSONObject(statusJson).optString("status").takeIf { it.isNotBlank() } }
             .getOrNull()
 
-    override fun sendCommand(commandJson: String): String =
-        serviceBinder.value?.sendCommand(commandJson) ?: NOT_BOUND
+    override fun sendCommand(commandJson: String): String {
+        val cmdType = runCatching { JSONObject(commandJson).optString("type") }.getOrDefault("")
+        synchronized(sessionLock) {
+            if (activeRuntimePath == null) return NOT_BOUND
+            if (cmdType in SESSION_MUTATING_COMMANDS) {
+                sessionEpoch += 1L
+            }
+            return serviceBinder.value?.sendCommand(commandJson) ?: NOT_BOUND
+        }
+    }
+
     fun setApprovalMode(mode: String) {
         if (mode !in setOf("yolo", "write", "ask")) return
         if (_approvalMode.value == mode) return
@@ -411,7 +422,9 @@ class AgentConnection(private val context: Context) : AgentBackend {
         serviceBinder.value?.listSessions(sessionsDir) ?: NOT_BOUND
 
     override fun deleteSession(sessionsDir: String, sessionId: String): String {
-        sessionIdsByWorkspace.entries.removeIf { it.value == sessionId }
+        synchronized(sessionLock) {
+            sessionIdsByWorkspace.entries.removeIf { it.value == sessionId }
+        }
         return serviceBinder.value?.deleteSession(sessionsDir, sessionId) ?: NOT_BOUND
     }
 
@@ -432,5 +445,6 @@ class AgentConnection(private val context: Context) : AgentBackend {
         const val PREF_MODEL_PROVIDER = "selected_model_provider"
         const val PREF_MODEL_ID = "selected_model_id"
         const val PREF_APPROVAL_MODE = "approval_mode"
+        val SESSION_MUTATING_COMMANDS = setOf("switch_session", "new_session", "fork", "branch")
     }
 }
