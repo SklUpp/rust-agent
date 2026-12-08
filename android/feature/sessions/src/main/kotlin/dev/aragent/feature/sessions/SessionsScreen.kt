@@ -22,12 +22,15 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CallSplit
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -83,12 +86,18 @@ fun SessionsScreen(
     onOpenChat: () -> Unit,
     onDismissError: () -> Unit,
     onDismissStatus: () -> Unit,
+    onRenameSession: (String) -> Unit = {},
+    onDeleteSession: (String) -> Unit = {},
+    onExportHtml: () -> Unit = {},
+    onCompactSession: () -> Unit = {},
+    onHandoff: (String?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var pathInput by rememberSaveable { mutableStateOf("") }
     var branchInput by rememberSaveable { mutableStateOf("") }
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<SessionEntry?>(null) }
     val selectedModel = state.models.firstOrNull { it.label == state.currentModel }
         ?: state.models.firstOrNull()
     val dateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
@@ -122,6 +131,10 @@ fun SessionsScreen(
                 onForkSelected = onForkSelected,
                 onRefresh = onRefresh,
                 onOpenChat = onOpenChat,
+                onRenameSession = onRenameSession,
+                onExportHtml = onExportHtml,
+                onCompactSession = onCompactSession,
+                onHandoff = onHandoff,
             )
         }
 
@@ -261,6 +274,9 @@ fun SessionsScreen(
             items(state.sessions, key = { it.path }) { session ->
                 val isSelected = session.path == state.selectedSessionPath
                 val isCurrent = session.path == state.sessionFile
+                val displayName = session.name.ifBlank {
+                    session.path.substringAfterLast('/').removeSuffix(".jsonl")
+                }
                 Surface(
                     color = if (isSelected) {
                         MaterialTheme.colorScheme.secondaryContainer
@@ -282,7 +298,7 @@ fun SessionsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = session.name.ifBlank { session.path.substringAfterLast('/').removeSuffix(".jsonl") },
+                                text = displayName,
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -290,11 +306,25 @@ fun SessionsScreen(
                             )
                             if (isCurrent) {
                                 StatusPill(label = "Active", tone = StatusTone.Success)
+                            } else {
+                                IconButton(
+                                    onClick = { deleteTarget = session },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Delete,
+                                        contentDescription = "Delete session",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                         Text(
                             text = buildString {
                                 append(session.path.substringAfterLast('/'))
+                                append(" · ")
+                                append(formatSizeKb(session.sizeKb))
                                 if (session.modified > 0L) {
                                     append(" · ")
                                     append(dateFormatter.format(Date(session.modified)))
@@ -409,6 +439,33 @@ fun SessionsScreen(
             }
         }
     }
+
+    deleteTarget?.let { session ->
+        val name = session.name.ifBlank {
+            session.path.substringAfterLast('/').removeSuffix(".jsonl")
+        }
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete session?") },
+            text = {
+                Text(
+                    "Delete \"$name\" (${formatSizeKb(session.sizeKb)})? " +
+                        "The session file is removed permanently.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteTarget = null
+                        onDeleteSession(session.path)
+                    },
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -418,10 +475,18 @@ private fun ActiveSessionCard(
     onForkSelected: () -> Unit,
     onRefresh: () -> Unit,
     onOpenChat: () -> Unit,
+    onRenameSession: (String) -> Unit,
+    onExportHtml: () -> Unit,
+    onCompactSession: () -> Unit,
+    onHandoff: (String?) -> Unit,
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     var copiedPath by remember(state.sessionFile) { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
+    var renameInput by remember { mutableStateOf("") }
+    var showHandoff by remember { mutableStateOf(false) }
+    var handoffInput by remember { mutableStateOf("") }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -453,11 +518,46 @@ private fun ActiveSessionCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                StatusPill(
-                    label = if (state.streaming) "Streaming" else "Active",
-                    tone = if (state.streaming) StatusTone.Info else StatusTone.Success,
-                    loading = state.streaming,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusPill(
+                        label = if (state.streaming) "Streaming" else "Active",
+                        tone = if (state.streaming) StatusTone.Info else StatusTone.Success,
+                        loading = state.streaming,
+                    )
+                    IconButton(
+                        onClick = {
+                            renameInput = state.sessionName.orEmpty()
+                            showRename = true
+                        },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = "Rename session",
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "Session stats",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (state.contextTokens > 0L || state.contextWindow > 0L) {
+                    item(key = "context") {
+                        StatChip("ctx ${formatTokens(state.contextTokens)}/${formatTokens(state.contextWindow)}")
+                    }
+                }
+                state.thinkingLevel?.let { level ->
+                    item(key = "thinking") { StatChip("thinking $level") }
+                }
+                item(key = "messages") { StatChip("${state.messageCount} messages") }
+                item(key = "auto-compact") {
+                    StatChip("auto-compact ${if (state.autoCompaction) "on" else "off"}")
+                }
             }
 
             state.sessionFile?.let { file ->
@@ -484,6 +584,37 @@ private fun ActiveSessionCard(
                         Spacer(Modifier.width(4.dp))
                         Text(if (copiedPath) "Copied path" else "Copy path")
                     }
+                }
+            }
+
+            state.exportedHtmlPath?.let { exported ->
+                Text(
+                    text = "Exported: ${exported.substringAfterLast('/')}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item(key = "compact") {
+                    OutlinedButton(
+                        onClick = onCompactSession,
+                        enabled = !state.streaming,
+                    ) { Text("Compact") }
+                }
+                item(key = "export") {
+                    OutlinedButton(onClick = onExportHtml) { Text("Export HTML") }
+                }
+                item(key = "handoff") {
+                    OutlinedButton(
+                        onClick = {
+                            handoffInput = ""
+                            showHandoff = true
+                        },
+                        enabled = !state.streaming,
+                    ) { Text("Handoff") }
                 }
             }
 
@@ -517,4 +648,95 @@ private fun ActiveSessionCard(
             }
         }
     }
+
+    if (showRename) {
+        AlertDialog(
+            onDismissRequest = { showRename = false },
+            title = { Text("Rename session") },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    singleLine = true,
+                    label = { Text("Session name") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = renameInput.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onRenameSession(trimmed)
+                            showRename = false
+                        }
+                    },
+                    enabled = renameInput.isNotBlank(),
+                ) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRename = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showHandoff) {
+        AlertDialog(
+            onDismissRequest = { showHandoff = false },
+            title = { Text("Handoff session") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Start a fresh session with a summary of this one.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    OutlinedTextField(
+                        value = handoffInput,
+                        onValueChange = { handoffInput = it },
+                        label = { Text("Optional instructions") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onHandoff(handoffInput.trim().takeIf { it.isNotEmpty() })
+                        showHandoff = false
+                    },
+                ) { Text("Handoff") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHandoff = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun StatChip(label: String) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        shape = MaterialTheme.shapes.small,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+private fun formatSizeKb(sizeKb: Long): String =
+    if (sizeKb >= 1024L) {
+        "%.1f MB".format(Locale.getDefault(), sizeKb / 1024.0)
+    } else {
+        "$sizeKb KB"
+    }
+
+private fun formatTokens(tokens: Long): String = when {
+    tokens >= 1_000_000L -> "%.1fM".format(Locale.getDefault(), tokens / 1_000_000.0)
+    tokens >= 1_000L -> "%.1fk".format(Locale.getDefault(), tokens / 1_000.0)
+    else -> tokens.toString()
 }

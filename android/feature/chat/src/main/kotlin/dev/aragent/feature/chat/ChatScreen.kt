@@ -1,7 +1,14 @@
 package dev.aragent.feature.chat
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -32,6 +39,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -43,15 +52,21 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -71,6 +86,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -78,14 +94,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -102,7 +122,11 @@ import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.NoticeBanner
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -121,6 +145,18 @@ fun ChatScreen(
     onCancelDialog: () -> Unit,
     onDismissError: () -> Unit,
     onDismissNotice: () -> Unit,
+    onFollowUp: (String) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onAttachImage: (String, String, String?, String) -> Unit = { _, _, _, _ -> },
+    onRemoveImage: (String) -> Unit = {},
+    onAbortBash: () -> Unit = {},
+    onSetThinkingLevel: (String) -> Unit = {},
+    onToggleAutoCompaction: () -> Unit = {},
+    onCompactNow: (String?) -> Unit = {},
+    onLoadStats: () -> Unit = {},
+    onExportHtml: () -> Unit = {},
+    onClearStats: () -> Unit = {},
+    onSetSubagentSubscription: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -130,8 +166,33 @@ fun ChatScreen(
     }
     var draft by rememberSaveable { mutableStateOf("") }
     var showModelSheet by remember { mutableStateOf(false) }
+    var showThinkingSheet by remember { mutableStateOf(false) }
+    var showStatsSheet by remember { mutableStateOf(false) }
+    var imageError by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val result = withContext(Dispatchers.IO) { readImagePayload(context, uri) }
+                result
+                    .onSuccess { payload ->
+                        imageError = null
+                        onAttachImage(uri.toString(), payload.mimeType, payload.fileName, payload.dataUrl)
+                    }
+                    .onFailure { error -> imageError = error.message ?: "Unable to read image" }
+            }
+        }
+    }
+
+    val slashSuggestions = remember(draft, state.availableCommands) {
+        if (draft.startsWith("/")) {
+            buildSlashSuggestions(draft, state.availableCommands)
+        } else {
+            emptyList()
+        }
+    }
 
     val isNearBottom by remember {
         derivedStateOf {
@@ -165,6 +226,14 @@ fun ChatScreen(
                 onRefreshModels()
                 showModelSheet = true
             },
+            thinkingLevel = state.thinkingLevel,
+            contextUsage = state.contextUsage,
+            onThinkingClick = { showThinkingSheet = true },
+            onStatsClick = {
+                onLoadStats()
+                showStatsSheet = true
+            },
+            onSettingsClick = onOpenSettings,
         )
 
         if (state.streaming) {
@@ -173,10 +242,22 @@ fun ChatScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         }
 
+        if (state.subagents.isNotEmpty()) {
+            SubagentsBar(subagents = state.subagents)
+        }
+
         state.notice?.let { message ->
             NoticeBanner(
                 text = message,
                 onDismiss = onDismissNotice,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
+
+        imageError?.let { message ->
+            NoticeBanner(
+                text = message,
+                onDismiss = { imageError = null },
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             )
         }
@@ -268,6 +349,13 @@ fun ChatScreen(
                                     ToolExecutionCard(item.tool)
                                 }
                             }
+                            is ChatTimelineItem.BashResult -> {
+                                if (terminalMode) {
+                                    TerminalBashLine(item)
+                                } else {
+                                    BashResultCard(item)
+                                }
+                            }
                         }
                     }
                 }
@@ -291,10 +379,22 @@ fun ChatScreen(
             }
         }
 
+        if (slashSuggestions.isNotEmpty()) {
+            SlashAutocompleteBar(
+                suggestions = slashSuggestions,
+                onSelect = { command ->
+                    draft = "/${command.name.removePrefix("/")} "
+                },
+            )
+        }
+
         ChatComposerDock(
             draft = draft,
             streaming = state.streaming,
             terminalMode = terminalMode,
+            pendingImages = state.pendingImages,
+            queuedCount = state.queuedCount,
+            bashRunning = state.bashRunning,
             onDraftChange = { draft = it },
             onSend = {
                 if (draft.isNotBlank()) {
@@ -308,7 +408,16 @@ fun ChatScreen(
                     draft = ""
                 }
             },
+            onFollowUp = {
+                if (draft.isNotBlank()) {
+                    onFollowUp(draft)
+                    draft = ""
+                }
+            },
             onAbort = onAbort,
+            onAbortBash = onAbortBash,
+            onPickImage = { imagePicker.launch("image/*") },
+            onRemoveImage = onRemoveImage,
         )
     }
 
@@ -326,6 +435,30 @@ fun ChatScreen(
                 onOpenRouter()
             },
             onDismiss = { showModelSheet = false },
+        )
+    }
+
+    if (showThinkingSheet) {
+        ThinkingLevelSheet(
+            current = state.thinkingLevel,
+            onSelect = { level ->
+                onSetThinkingLevel(level)
+                showThinkingSheet = false
+            },
+            onDismiss = { showThinkingSheet = false },
+        )
+    }
+
+    if (showStatsSheet) {
+        StatsSheet(
+            state = state,
+            onRefresh = onLoadStats,
+            onToggleAutoCompaction = onToggleAutoCompaction,
+            onCompactNow = onCompactNow,
+            onExportHtml = onExportHtml,
+            onClearStats = onClearStats,
+            onSetSubagentSubscription = onSetSubagentSubscription,
+            onDismiss = { showStatsSheet = false },
         )
     }
 
@@ -349,6 +482,11 @@ private fun ChatContextBar(
     onToggleTerminalMode: () -> Unit,
     onWorkspaceClick: () -> Unit,
     onModelClick: () -> Unit,
+    thinkingLevel: String?,
+    contextUsage: ContextUsageSummary?,
+    onThinkingClick: () -> Unit,
+    onStatsClick: () -> Unit,
+    onSettingsClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -417,6 +555,82 @@ private fun ChatContextBar(
                 )
             },
         )
+        AssistChip(
+            onClick = onThinkingClick,
+            label = {
+                Text(
+                    text = "Thinking: ${thinkingLevel ?: "default"}",
+                    maxLines = 1,
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Psychology,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                )
+            },
+        )
+        ContextUsagePill(contextUsage)
+        AssistChip(
+            onClick = onStatsClick,
+            label = { Text("Stats") },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.BarChart,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                )
+            },
+        )
+        AssistChip(
+            onClick = onSettingsClick,
+            label = { Text("Settings") },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun ContextUsagePill(usage: ContextUsageSummary?) {
+    val fraction = usage?.fraction ?: 0f
+    val percent = if (usage == null) 0 else {
+        val raw = if (usage.percent > 0f) usage.percent else fraction * 100f
+        raw.coerceIn(0f, 100f).toInt()
+    }
+    val tone = when {
+        fraction >= 0.9f -> MaterialTheme.colorScheme.errorContainer
+        fraction >= 0.7f -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    Surface(
+        color = tone,
+        shape = RoundedCornerShape(50),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = if (usage == null) "ctx —" else "ctx $percent%",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (usage != null && usage.maxTokens > 0L) {
+                Text(
+                    text = "${formatTokens(usage.usedTokens)}/${formatTokens(usage.maxTokens)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -853,98 +1067,516 @@ private fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
 }
 
 @Composable
+private fun SubagentsBar(subagents: List<SubagentItem>) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val running = subagents.count { it.running }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Groups,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text("Subagents", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = if (running > 0) "$running running · ${subagents.size}" else "${subagents.size} tracked",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    subagents.forEach { subagent ->
+                        SubagentRow(subagent)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubagentRow(subagent: SubagentItem) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (subagent.running) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Icon(
+                imageVector = if (subagent.status == "error") Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
+                contentDescription = null,
+                tint = if (subagent.status == "error") {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    LocalStatusColors.current.success
+                },
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        Text(
+            text = subagent.name,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = subagent.status,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (subagent.message.isNotBlank()) {
+            Text(
+                text = subagent.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SlashAutocompleteBar(
+    suggestions: List<ChatSlashCommand>,
+    onSelect: (ChatSlashCommand) -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+            suggestions.take(5).forEach { command ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(command) }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "/${command.name.removePrefix("/")}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (command.description.isNotBlank()) {
+                        Text(
+                            text = command.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BashResultCard(bash: ChatTimelineItem.BashResult) {
+    var expanded by rememberSaveable(bash.id) { mutableStateOf(false) }
+    val statusColors = LocalStatusColors.current
+    Surface(
+        color = if (bash.isError) {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        },
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Terminal,
+                    contentDescription = null,
+                    tint = if (bash.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(17.dp),
+                )
+                Text(
+                    text = bash.command,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (bash.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                when {
+                    bash.running -> CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    bash.isError -> Icon(
+                        imageVector = Icons.Outlined.ErrorOutline,
+                        contentDescription = "Bash failed",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = "Bash completed",
+                        tint = statusColors.success,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                bash.exitCode?.let { code ->
+                    Text(
+                        text = "exit $code",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (code == 0) statusColors.success else MaterialTheme.colorScheme.error,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                if (bash.output.isBlank()) {
+                    Text(
+                        text = if (bash.running) "Running…" else "No output",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    CodeBlockCard(
+                        code = bash.output,
+                        language = if (bash.isError) "stderr" else "shell",
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TerminalBashLine(bash: ChatTimelineItem.BashResult) {
+    var expanded by rememberSaveable(bash.id) { mutableStateOf(false) }
+    Surface(
+        color = if (bash.isError) {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        },
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "!",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = if (bash.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = bash.command,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = when {
+                        bash.running -> "…"
+                        bash.exitCode != null -> "exit ${bash.exitCode}"
+                        bash.isError -> "ERR"
+                        else -> "OK"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = when {
+                        bash.running -> MaterialTheme.colorScheme.primary
+                        bash.isError -> MaterialTheme.colorScheme.error
+                        else -> LocalStatusColors.current.success
+                    },
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                if (bash.output.isNotBlank()) {
+                    CodeBlockCard(
+                        code = bash.output,
+                        language = if (bash.isError) "stderr" else "shell",
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ChatComposerDock(
     draft: String,
     streaming: Boolean,
     terminalMode: Boolean,
+    pendingImages: List<PendingImage>,
+    queuedCount: Int,
+    bashRunning: Boolean,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
     onSteer: () -> Unit,
+    onFollowUp: () -> Unit,
     onAbort: () -> Unit,
+    onAbortBash: () -> Unit,
+    onPickImage: () -> Unit,
+    onRemoveImage: (String) -> Unit,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 2.dp,
         modifier = Modifier.fillMaxWidth().imePadding(),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
                     horizontal = if (terminalMode) 8.dp else 12.dp,
                     vertical = if (terminalMode) 5.dp else 8.dp,
                 ),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                modifier = Modifier.weight(1f),
-                textStyle = if (terminalMode) {
-                    MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-                } else {
-                    MaterialTheme.typography.bodyMedium
-                },
-                prefix = if (terminalMode) {
-                    {
-                        Text(
-                            text = "> ",
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                } else {
-                    null
-                },
-                placeholder = {
-                    Text(
-                        text = when {
-                            streaming -> "Steer running agent…"
-                            terminalMode -> "command or prompt…"
-                            else -> "Ask agent to inspect, edit, or run…"
-                        },
+            if (pendingImages.isNotEmpty()) {
+                PendingImagesStrip(
+                    images = pendingImages,
+                    onRemove = onRemoveImage,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                IconButton(onClick = onPickImage) {
+                    Icon(
+                        imageVector = Icons.Outlined.AddPhotoAlternate,
+                        contentDescription = "Attach image",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                },
-                shape = RoundedCornerShape(if (terminalMode) 10.dp else 24.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    unfocusedBorderColor = Color.Transparent,
-                ),
-                maxLines = if (terminalMode) 4 else 5,
-                trailingIcon = if (draft.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { onDraftChange("") }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Clear")
+                }
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    modifier = Modifier.weight(1f),
+                    textStyle = if (terminalMode) {
+                        MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                    } else {
+                        MaterialTheme.typography.bodyMedium
+                    },
+                    prefix = if (terminalMode) {
+                        {
+                            Text(
+                                text = "> ",
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    placeholder = {
+                        Text(
+                            text = when {
+                                streaming -> "Steer running agent…"
+                                terminalMode -> "command or prompt…"
+                                else -> "Ask agent to inspect, edit, or run…"
+                            },
+                        )
+                    },
+                    shape = RoundedCornerShape(if (terminalMode) 10.dp else 24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        unfocusedBorderColor = Color.Transparent,
+                    ),
+                    maxLines = if (terminalMode) 4 else 5,
+                    trailingIcon = if (draft.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { onDraftChange("") }) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Clear")
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
+                if (bashRunning) {
+                    FilledTonalIconButton(
+                        onClick = onAbortBash,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                    ) {
+                        Icon(Icons.Outlined.Stop, contentDescription = "Abort bash")
+                    }
+                }
+                if (streaming) {
+                    FilledIconButton(
+                        onClick = onAbort,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                    ) {
+                        Icon(Icons.Outlined.Stop, contentDescription = "Stop turn")
+                    }
+                    FilledTonalIconButton(
+                        onClick = onSteer,
+                        enabled = draft.isNotBlank(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Steer")
+                    }
+                    BadgedBox(
+                        badge = {
+                            if (queuedCount > 0) {
+                                Badge { Text(queuedCount.toString()) }
+                            }
+                        },
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = onFollowUp,
+                            enabled = draft.isNotBlank(),
+                        ) {
+                            Icon(Icons.Outlined.PlaylistAdd, contentDescription = "Queue follow-up")
                         }
                     }
                 } else {
-                    null
-                },
-            )
-            if (streaming) {
-                FilledIconButton(
-                    onClick = onAbort,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    ),
-                ) {
-                    Icon(Icons.Outlined.Stop, contentDescription = "Stop turn")
+                    FilledIconButton(
+                        onClick = onSend,
+                        enabled = draft.isNotBlank(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send")
+                    }
                 }
-                FilledTonalIconButton(
-                    onClick = onSteer,
-                    enabled = draft.isNotBlank(),
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingImagesStrip(
+    images: List<PendingImage>,
+    onRemove: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        images.forEach { image ->
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 4.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Steer")
-                }
-            } else {
-                FilledIconButton(
-                    onClick = onSend,
-                    enabled = draft.isNotBlank(),
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send")
+                    val thumbnail by produceState<ImageBitmap?>(initialValue = null, image.id) {
+                        value = withContext(Dispatchers.Default) {
+                            decodeThumbnail(image.dataUrl ?: image.uri)
+                        }
+                    }
+                    val thumb = thumbnail
+                    if (thumb != null) {
+                        Image(
+                            bitmap = thumb,
+                            contentDescription = image.fileName ?: "Attached image",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(5.dp)),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Image,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(start = 4.dp)
+                                .size(15.dp),
+                        )
+                    }
+                    Text(
+                        text = image.fileName ?: "image",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 120.dp),
+                    )
+                    IconButton(
+                        onClick = { onRemove(image.id) },
+                        modifier = Modifier.size(24.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Remove image",
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1077,6 +1709,226 @@ private fun ModelPickerSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThinkingLevelSheet(
+    current: String?,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val levels = listOf("off", "minimal", "low", "medium", "high")
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Thinking level", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "Controls how much reasoning the model spends before answering.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            levels.forEach { level ->
+                FilterChip(
+                    selected = current == level,
+                    onClick = { onSelect(level) },
+                    label = { Text(level.replaceFirstChar { it.uppercase() }) },
+                    leadingIcon = if (current == level) {
+                        {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StatsSheet(
+    state: ChatUiState,
+    onRefresh: () -> Unit,
+    onToggleAutoCompaction: () -> Unit,
+    onCompactNow: (String?) -> Unit,
+    onExportHtml: () -> Unit,
+    onClearStats: () -> Unit,
+    onSetSubagentSubscription: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val usage = state.contextUsage
+    val stats = state.sessionStats
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Stats & compaction", style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh stats")
+                }
+            }
+
+            Text("Context usage", style = MaterialTheme.typography.labelLarge)
+            if (usage != null) {
+                val percent = (usage.fraction * 100f).coerceIn(0f, 100f).toInt()
+                Text(
+                    text = "${formatTokens(usage.usedTokens)} of ${formatTokens(usage.maxTokens)} tokens ($percent%)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LinearProgressIndicator(
+                    progress = { usage.fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (usage.message.isNotBlank()) {
+                    Text(
+                        text = usage.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                Text(
+                    text = "Context usage is not reported by the runtime.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (stats != null) {
+                StatRow("Messages", "${stats.totalMessages} (${stats.userMessages} user / ${stats.assistantMessages} assistant)")
+                StatRow("Tool calls", stats.toolCalls.toString())
+                StatRow("Tokens", "${formatTokens(stats.tokensIn)} in / ${formatTokens(stats.tokensOut)} out")
+                StatRow("Cost", formatCost(stats.costUsd))
+                StatRow("Duration", formatDuration(stats.durationMs))
+            } else {
+                Text(
+                    text = "No session statistics loaded yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-compaction", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "Compact automatically when context fills up.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = state.autoCompaction,
+                    onCheckedChange = { onToggleAutoCompaction() },
+                )
+            }
+
+            FilledTonalButton(
+                onClick = { onCompactNow(null) },
+                enabled = !state.compacting,
+            ) {
+                if (state.compacting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Compacting…")
+                } else {
+                    Text("Compact now")
+                }
+            }
+
+            Text("Subagent updates", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf("off", "progress", "events").forEach { level ->
+                    FilterChip(
+                        selected = state.subagentSubscription == level,
+                        onClick = { onSetSubagentSubscription(level) },
+                        label = { Text(level) },
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(onClick = onExportHtml) {
+                    Text("Export HTML")
+                }
+                TextButton(onClick = onClearStats) {
+                    Text("Clear stats")
+                }
+            }
+            state.exportedHtmlPath?.let { path ->
+                Text(
+                    text = "Saved: $path",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+}
+
 @Composable
 private fun DialogPrompt(
     dialog: ExtensionUiRequest,
@@ -1084,8 +1936,14 @@ private fun DialogPrompt(
     onAnswerValue: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
-    var input by remember(dialog.id) { mutableStateOf(dialog.placeholder.orEmpty()) }
-    var selected by remember(dialog.id) { mutableStateOf<String?>(null) }
+    var input by remember(dialog.id) {
+        mutableStateOf(dialog.prefill ?: dialog.default ?: "")
+    }
+    var selected by remember(dialog.id) {
+        mutableStateOf(
+            dialog.default?.takeIf { dialog.method == "select" && it in dialog.options },
+        )
+    }
 
     val confirm: () -> Unit = {
         when (dialog.method) {
@@ -1121,7 +1979,12 @@ private fun DialogPrompt(
                         value = input,
                         onValueChange = { input = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Response") },
+                        label = { Text(if (dialog.method == "editor") "Editor" else "Response") },
+                        placeholder = dialog.placeholder?.let { hint ->
+                            { Text(hint, style = MaterialTheme.typography.bodySmall) }
+                        },
+                        minLines = if (dialog.method == "editor") 4 else 1,
+                        maxLines = if (dialog.method == "editor") 12 else 4,
                     )
                 }
             }
@@ -1134,3 +1997,102 @@ private fun DialogPrompt(
         },
     )
 }
+
+private val builtinSlashCommands = listOf(
+    ChatSlashCommand("new", "Start a new session"),
+    ChatSlashCommand("compact", "Compress the conversation context"),
+    ChatSlashCommand("thinking", "Set thinking level (off, minimal, low, medium, high)"),
+    ChatSlashCommand("stats", "Show session statistics"),
+    ChatSlashCommand("export", "Export this session as HTML"),
+    ChatSlashCommand("handoff", "Hand off this session to a fresh context"),
+    ChatSlashCommand("rename", "Rename this session"),
+    ChatSlashCommand("help", "List available commands"),
+)
+
+private fun buildSlashSuggestions(
+    input: String,
+    available: List<ChatSlashCommand>,
+): List<ChatSlashCommand> {
+    if (input.contains(' ')) return emptyList()
+    val query = input.trim().removePrefix("/").lowercase()
+    val seen = mutableSetOf<String>()
+    return (builtinSlashCommands + available)
+        .mapNotNull { command ->
+            val name = command.name.removePrefix("/")
+            if (!seen.add(name.lowercase())) return@mapNotNull null
+            command.copy(name = name)
+        }
+        .filter { query.isEmpty() || it.name.lowercase().startsWith(query) }
+        .take(6)
+}
+
+private fun formatTokens(tokens: Long): String = when {
+    tokens >= 1_000_000 -> "%.1fM".format(tokens / 1_000_000.0)
+    tokens >= 1_000 -> "%.1fk".format(tokens / 1_000.0)
+    else -> tokens.toString()
+}
+
+private fun formatCost(cost: Double): String =
+    if (cost <= 0.0) "—" else "$" + "%.4f".format(cost)
+
+private fun formatDuration(durationMs: Long): String {
+    val seconds = durationMs / 1000
+    return if (seconds < 60) "${seconds}s" else "${seconds / 60}m ${seconds % 60}s"
+}
+
+private const val MAX_IMAGE_BYTES = 2 * 1024 * 1024
+
+private data class ImagePayload(
+    val mimeType: String,
+    val fileName: String?,
+    val dataUrl: String,
+)
+
+private fun readImagePayload(context: Context, uri: Uri): Result<ImagePayload> = runCatching {
+    val resolver = context.contentResolver
+    val mimeType = resolver.getType(uri) ?: "image/jpeg"
+    val fileName = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
+    val bytes = resolver.openInputStream(uri)?.use { input ->
+        readAtMost(input, MAX_IMAGE_BYTES + 1)
+    } ?: error("Unable to open image")
+    if (bytes.isEmpty()) error("Image is empty")
+    if (bytes.size > MAX_IMAGE_BYTES) error("Image exceeds the 2 MB limit")
+    val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    ImagePayload(
+        mimeType = mimeType,
+        fileName = fileName,
+        dataUrl = "data:$mimeType;base64,$encoded",
+    )
+}
+
+private fun readAtMost(input: InputStream, maxBytes: Int): ByteArray {
+    val output = ByteArrayOutputStream()
+    val buffer = ByteArray(8 * 1024)
+    var total = 0
+    while (total < maxBytes) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        val toWrite = minOf(read, maxBytes - total)
+        output.write(buffer, 0, toWrite)
+        total += toWrite
+    }
+    return output.toByteArray()
+}
+
+private fun decodeThumbnail(dataUrl: String): ImageBitmap? = runCatching {
+    val encoded = dataUrl.substringAfter("base64,", dataUrl)
+    val bytes = Base64.decode(encoded, Base64.DEFAULT)
+    if (bytes.isEmpty()) return@runCatching null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (bounds.outWidth / sample > 96 || bounds.outHeight / sample > 96) {
+        sample *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+}.getOrNull()

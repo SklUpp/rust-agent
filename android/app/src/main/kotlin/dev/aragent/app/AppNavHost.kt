@@ -22,12 +22,14 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Router
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -40,6 +42,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -94,6 +98,8 @@ fun AppNavHost(
     val bootstrapError by connection.bootstrapError.collectAsState()
     val activeWorkspace by connection.activeWorkspace.collectAsState()
     val serviceConnected by connection.serviceConnected.collectAsState()
+    val approvalMode by connection.approvalMode.collectAsState()
+    var showSettings by remember { mutableStateOf(false) }
 
     val chatVm: ChatViewModel = viewModel(factory = factory)
     val projectsVm: ProjectsViewModel = viewModel(factory = factory)
@@ -141,6 +147,12 @@ fun AppNavHost(
                         }
                     },
                     actions = {
+                        IconButton(onClick = { showSettings = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Tune,
+                                contentDescription = "Agent settings",
+                            )
+                        }
                         StatusPill(
                             label = if (serviceConnected) "Online" else "Stopped",
                             tone = if (serviceConnected) StatusTone.Success else StatusTone.Neutral,
@@ -243,6 +255,20 @@ fun AppNavHost(
                                 onCancelDialog = chatVm::cancelDialog,
                                 onDismissError = chatVm::dismissError,
                                 onDismissNotice = chatVm::dismissNotice,
+                                onFollowUp = chatVm::followUp,
+                                onOpenSettings = { showSettings = true },
+                                onAttachImage = { uri, mime, name, dataUrl ->
+                                    chatVm.attachImage(uri, mime, name, dataUrl)
+                                },
+                                onRemoveImage = chatVm::removeImage,
+                                onAbortBash = chatVm::abortBash,
+                                onSetThinkingLevel = chatVm::setThinkingLevel,
+                                onToggleAutoCompaction = chatVm::toggleAutoCompaction,
+                                onCompactNow = { instructions -> chatVm.compactNow(instructions) },
+                                onLoadStats = chatVm::loadStats,
+                                onExportHtml = { chatVm.exportHtml() },
+                                onClearStats = chatVm::clearStats,
+                                onSetSubagentSubscription = chatVm::setSubagentSubscription,
                             )
                         }
                         composable(Route.Projects.route) {
@@ -251,6 +277,8 @@ fun AppNavHost(
                                 state = projectsState,
                                 activeWorkspace = activeWorkspace,
                                 onImport = projectsVm::importTree,
+                                onCreateWorkspace = projectsVm::createWorkspace,
+                                onOpenLocalPath = projectsVm::openLocalPath,
                                 onSelect = projectsVm::select,
                                 onOpenFile = projectsVm::openFile,
                                 onClearPreview = projectsVm::clearPreview,
@@ -277,6 +305,11 @@ fun AppNavHost(
                                 onOpenChat = { navigateTo(Route.Chat) },
                                 onDismissError = sessionsVm::dismissError,
                                 onDismissStatus = sessionsVm::dismissStatus,
+                                onRenameSession = sessionsVm::renameSession,
+                                onDeleteSession = sessionsVm::deleteSession,
+                                onExportHtml = { sessionsVm.exportHtml() },
+                                onCompactSession = { sessionsVm.compactSession() },
+                                onHandoff = { instructions -> sessionsVm.handoff(instructions) },
                             )
                         }
                         composable(Route.Router.route) {
@@ -294,6 +327,19 @@ fun AppNavHost(
                 }
             }
         }
+    }
+    if (showSettings) {
+        AgentSettingsSheet(
+            approvalMode = approvalMode,
+            serviceConnected = serviceConnected,
+            diagnosticsProvider = connection::runtimeDiagnostics,
+            onSelectApprovalMode = connection::setApprovalMode,
+            onRestartAgent = {
+                showSettings = false
+                connection.startOrRestartAgent()
+            },
+            onDismiss = { showSettings = false },
+        )
     }
 }
 

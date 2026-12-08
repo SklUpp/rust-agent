@@ -45,7 +45,7 @@ object AragentLog {
     private fun emit(priority: Int, tag: String, message: String, error: Throwable? = null) {
         try {
             val safe = redact(message)
-            val body = if (error != null) "$safe\n${Log.getStackTraceString(error)}" else safe
+            val body = if (error != null) "$safe\n${redact(Log.getStackTraceString(error))}" else safe
             Log.println(priority, tag, body)
         } catch (_: RuntimeException) {
             // Host JVM unit tests without Robolectric / returnDefaultValues.

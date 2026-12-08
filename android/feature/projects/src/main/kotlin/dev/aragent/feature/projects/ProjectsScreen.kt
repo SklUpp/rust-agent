@@ -1,5 +1,18 @@
 package dev.aragent.feature.projects
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.content.Intent
+import android.os.Environment
+import android.provider.Settings
+import android.os.Build
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -79,6 +92,8 @@ fun ProjectsScreen(
     state: ProjectUiState,
     activeWorkspace: File?,
     onImport: (Uri, String) -> Unit,
+    onCreateWorkspace: (String) -> Unit,
+    onOpenLocalPath: (String) -> Unit,
     onSelect: (File) -> Unit,
     onOpenFile: (String) -> Unit,
     onClearPreview: () -> Unit,
@@ -90,9 +105,14 @@ fun ProjectsScreen(
     modifier: Modifier = Modifier,
 ) {
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    var showLocalDialog by rememberSaveable { mutableStateOf(false) }
+    var localIsNew by rememberSaveable { mutableStateOf(true) }
     var pendingProjectName by rememberSaveable { mutableStateOf("") }
+    var pendingLocalInput by rememberSaveable { mutableStateOf("") }
+    var pendingPermissionPath by rememberSaveable { mutableStateOf<String?>(null) }
     var fileQuery by rememberSaveable(state.selected?.absolutePath) { mutableStateOf("") }
     var viewingFilesOnCompact by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -102,6 +122,15 @@ fun ProjectsScreen(
     }
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) onExport(uri)
+    }
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { granted ->
+        val path = pendingPermissionPath
+        pendingPermissionPath = null
+        if (path != null) {
+            onOpenLocalPath(path)
+        }
     }
     val filteredFiles = remember(state.files, fileQuery) {
         val q = fileQuery.trim()
@@ -140,6 +169,7 @@ fun ProjectsScreen(
                         busy = state.busy,
                         onSelect = onSelect,
                         onOpenImport = { showImportDialog = true },
+                        onOpenLocal = { showLocalDialog = true },
                         onRefresh = onRefresh,
                         onOpenChat = onOpenChat,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -202,6 +232,7 @@ fun ProjectsScreen(
                                 viewingFilesOnCompact = true
                             },
                             onOpenImport = { showImportDialog = true },
+                            onOpenLocal = { showLocalDialog = true },
                             onRefresh = onRefresh,
                             onOpenChat = onOpenChat,
                             modifier = Modifier.fillMaxSize(),
@@ -254,6 +285,89 @@ fun ProjectsScreen(
             },
         )
     }
+    if (showLocalDialog) {
+        AlertDialog(
+            onDismissRequest = { showLocalDialog = false },
+            title = { Text(if (localIsNew) "New workspace" else "Open local directory") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = localIsNew,
+                            onClick = { localIsNew = true },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        ) {
+                            Text("New")
+                        }
+                        SegmentedButton(
+                            selected = !localIsNew,
+                            onClick = { localIsNew = false },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        ) {
+                            Text("Local path")
+                        }
+                    }
+                    OutlinedTextField(
+                        value = pendingLocalInput,
+                        onValueChange = { pendingLocalInput = it },
+                        label = { Text(if (localIsNew) "Workspace name" else "Directory path") },
+                        placeholder = { Text(if (localIsNew) "my-project" else "/sdcard/Projects/app") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (!localIsNew && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+                        TextButton(
+                            onClick = {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:${context.packageName}"),
+                                )
+                                runCatching { context.startActivity(intent) }
+                            },
+                        ) {
+                            Text("Grant All Files Access (Android 11+)")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val value = pendingLocalInput.trim()
+                        showLocalDialog = false
+                        pendingLocalInput = ""
+                        if (localIsNew) {
+                            onCreateWorkspace(value)
+                        } else {
+                            val needsStorage = Build.VERSION.SDK_INT <= 32 &&
+                                (value.startsWith("/sdcard") || value.startsWith("/storage")) &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                ) != PackageManager.PERMISSION_GRANTED
+                            if (needsStorage) {
+                                pendingPermissionPath = value
+                                storagePermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                    ),
+                                )
+                            } else {
+                                onOpenLocalPath(value)
+                            }
+                        }
+                    },
+                    enabled = pendingLocalInput.isNotBlank(),
+                ) {
+                    Text(if (localIsNew) "Create" else "Open")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLocalDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -264,6 +378,7 @@ private fun ProjectListPane(
     busy: Boolean,
     onSelect: (File) -> Unit,
     onOpenImport: () -> Unit,
+    onOpenLocal: () -> Unit,
     onRefresh: () -> Unit,
     onOpenChat: () -> Unit,
     modifier: Modifier = Modifier,
@@ -284,9 +399,18 @@ private fun ProjectListPane(
                     enabled = !busy,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Import folder")
+                    Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Import", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onOpenLocal,
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("New / Path", maxLines = 1)
                 }
                 IconButton(onClick = onRefresh) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "Refresh projects")
@@ -341,8 +465,11 @@ private fun ProjectListPane(
                                 StatusPill(label = "Active in Chat", tone = StatusTone.Success)
                             } else {
                                 Text(
-                                    text = "Tap to browse & switch",
+                                    text = project.absolutePath,
                                     style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }

@@ -70,6 +70,59 @@ class ProjectsViewModel(
                 }
         }
     }
+    fun createWorkspace(projectName: String) {
+        val name = projectName.trim()
+        if (name.isEmpty()) {
+            _state.update { it.copy(error = "Project name required") }
+            return
+        }
+        _state.update { it.copy(busy = true, error = null, status = null) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { workspaces.createWorkspace(name) }
+                .onSuccess { created ->
+                    _state.update {
+                        it.copy(
+                            busy = false,
+                            status = "Created ${created.name}",
+                            projects = workspaces.projects(),
+                        )
+                    }
+                    select(created)
+                }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(busy = false, error = error.message ?: "Create failed")
+                    }
+                }
+        }
+    }
+
+    fun openLocalPath(path: String) {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) {
+            _state.update { it.copy(error = "Directory path required") }
+            return
+        }
+        _state.update { it.copy(busy = true, error = null, status = null) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { workspaces.addLocalProject(trimmed) }
+                .onSuccess { dir ->
+                    _state.update {
+                        it.copy(
+                            busy = false,
+                            status = "Opened ${dir.name}",
+                            projects = workspaces.projects(),
+                        )
+                    }
+                    select(dir)
+                }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(busy = false, error = error.message ?: "Cannot open path")
+                    }
+                }
+        }
+    }
 
     fun select(project: File) {
         AragentLog.i(AragentLog.TAG_UI, "ProjectsViewModel.select project=${project.name}")

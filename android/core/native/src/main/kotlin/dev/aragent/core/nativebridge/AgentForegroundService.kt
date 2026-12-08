@@ -46,6 +46,11 @@ class AgentForegroundService : Service() {
             return if (AragentJni.isLoaded) AragentJni.cancelTurn() else NOT_READY
         }
 
+        fun listSessions(sessionsDir: String): String =
+            if (AragentJni.isLoaded) AragentJni.listSessions(sessionsDir) else NOT_READY
+
+        fun deleteSession(sessionsDir: String, sessionId: String): String =
+            if (AragentJni.isLoaded) AragentJni.deleteSession(sessionsDir, sessionId) else NOT_READY
         /** Blocking: call from a background thread. Returns the native result JSON. */
         fun startRuntime(configJson: String): String = runCatching {
             AragentJni.initialize(this@AgentForegroundService)

@@ -543,3 +543,51 @@ fn queued_frame_sink_never_drops_critical_frames() {
 		["message_end", "response", "agent_end"]
 	);
 }
+
+#[test]
+fn list_sessions_and_delete_session_manage_durable_and_legacy() {
+	let dir = temp_dir("sessions");
+	let sessions_dir = dir.join("sessions");
+	std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+	let legacy_path = sessions_dir.join("legacy-1.jsonl");
+	std::fs::write(&legacy_path, "{\"type\":\"session\",\"name\":\"Legacy\"}\n").expect("legacy");
+
+	let sink = Arc::new(Collector::default());
+	let bridge = Bridge::new();
+	let cfg = json!({
+		"workspaceDir": dir.join("workspace"),
+		"configDir": dir.join("config"),
+		"sessionsDir": sessions_dir,
+		"approvalMode": "always-ask",
+		"noSession": false
+	})
+	.to_string();
+	assert_eq!(envelope(&bridge.init_runtime(&cfg, sink.clone()))["ok"], true);
+	assert_eq!(sink.wait_for(|frame| frame["type"] == "ready")["type"], "ready");
+
+	let state: Value = serde_json::from_str(&bridge.get_state()).expect("state JSON");
+	let session_id = state["sessionId"].as_str().expect("session id").to_string();
+	let dir_str = sessions_dir.to_string_lossy().to_string();
+
+	let listed = envelope(&bridge.list_sessions(&dir_str));
+	assert_eq!(listed["ok"], true, "{listed}");
+	let items = listed["sessions"].as_array().expect("sessions array");
+	assert!(items.iter().any(|item| item["id"] == session_id), "{listed}");
+	assert!(
+		items.iter().any(|item| item["id"] == "legacy-1" && item["status"] == "legacy"),
+		"{listed}"
+	);
+
+	assert_eq!(envelope(&bridge.delete_session(&dir_str, "../escape"))["ok"], false);
+	assert_eq!(envelope(&bridge.delete_session(&dir_str, "legacy-1"))["ok"], true);
+	assert!(!legacy_path.exists());
+
+	bridge.shutdown_runtime();
+	assert_eq!(envelope(&bridge.delete_session(&dir_str, &session_id))["ok"], true);
+
+	let after = envelope(&bridge.list_sessions(&dir_str));
+	assert_eq!(after["ok"], true, "{after}");
+	assert!(after["sessions"].as_array().expect("sessions array").is_empty(), "{after}");
+
+	let _ = std::fs::remove_dir_all(&dir);
+}

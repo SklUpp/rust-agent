@@ -64,6 +64,10 @@ class AgentConnection(private val context: Context) : AgentBackend {
     val activeWorkspace: StateFlow<File> = _activeWorkspace.asStateFlow()
     private val _serviceConnected = MutableStateFlow(false)
     val serviceConnected: StateFlow<Boolean> = _serviceConnected.asStateFlow()
+    private val _approvalMode = MutableStateFlow(
+        uiPrefs.getString(PREF_APPROVAL_MODE, "yolo")?.takeIf { it in setOf("yolo", "write", "ask") } ?: "yolo",
+    )
+    val approvalMode: StateFlow<String> = _approvalMode.asStateFlow()
 
     private var frameJob: Job? = null
     private var bound = false
@@ -80,7 +84,10 @@ class AgentConnection(private val context: Context) : AgentBackend {
             _serviceConnected.value = true
             frameJob?.cancel()
             frameJob = scope.launch {
-                agent.frames.collect { frame -> proxyFrames.emit(frame) }
+                agent.frames.collect { frame ->
+                    persistValidatedModelFromFrame(frame)
+                    proxyFrames.emit(frame)
+                }
             }
             agent.setForegroundActive(foregroundActive)
             proxyFrames.tryEmit("""{"type":"ready"}""")
@@ -227,6 +234,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             routerStateDir = File(context.filesDir, "router").absolutePath,
             model = savedModel,
             provider = savedProvider,
+            approvalMode = _approvalMode.value,
         )
         val result = runCatching { agent.startRuntime(config.toJson()) }.getOrElse { t ->
             AragentLog.e(AragentLog.TAG_APP, "startRuntime threw", t)
@@ -250,20 +258,38 @@ class AgentConnection(private val context: Context) : AgentBackend {
         runCatching { JSONObject(statusJson).optString("status").takeIf { it.isNotBlank() } }
             .getOrNull()
 
-    override fun sendCommand(commandJson: String): String {
-        val result = serviceBinder.value?.sendCommand(commandJson) ?: return NOT_BOUND
-        persistSelectedModelIfSet(commandJson, result)
-        return result
+    override fun sendCommand(commandJson: String): String =
+        serviceBinder.value?.sendCommand(commandJson) ?: NOT_BOUND
+    fun setApprovalMode(mode: String) {
+        if (mode !in setOf("yolo", "write", "ask")) return
+        if (_approvalMode.value == mode) return
+        _approvalMode.value = mode
+        uiPrefs.edit().putString(PREF_APPROVAL_MODE, mode).apply()
+        AragentLog.i(AragentLog.TAG_APP, "setApprovalMode=$mode")
+        if (serviceBinder.value != null) {
+            switchWorkspace(_activeWorkspace.value)
+        }
     }
 
-    private fun persistSelectedModelIfSet(commandJson: String, resultJson: String) {
+    fun runtimeDiagnostics(): Map<String, String> = linkedMapOf(
+        "workspace" to _activeWorkspace.value.absolutePath,
+        "approvalMode" to _approvalMode.value,
+        "filesDir" to context.filesDir.absolutePath,
+        "binDir" to File(context.filesDir, "bin").absolutePath,
+        "prefixDir" to File(context.filesDir, "usr").absolutePath,
+        "nativeLibDir" to (context.applicationInfo.nativeLibraryDir ?: "<none>"),
+        "sessionsDir" to sessionsDir.absolutePath,
+        "PATH" to (android.system.Os.getenv("PATH") ?: "<unset until runtime starts>"),
+    )
+    private fun persistValidatedModelFromFrame(frameJson: String) {
         runCatching {
-            val cmd = JSONObject(commandJson)
-            if (cmd.optString("type") != "set_model") return
-            val res = JSONObject(resultJson)
-            if (res.has("ok") && !res.optBoolean("ok", true)) return
-            val provider = cmd.optString("provider").trim()
-            val modelId = cmd.optString("modelId").trim()
+            val frame = JSONObject(frameJson)
+            if (frame.optString("type") != "response") return
+            if (frame.optString("command") != "set_model") return
+            if (!frame.optBoolean("success", false)) return
+            val data = frame.optJSONObject("data") ?: return
+            val provider = data.optString("provider").trim()
+            val modelId = data.optString("id").ifBlank { data.optString("modelId") }.trim()
             if (provider.isNotEmpty() && modelId.isNotEmpty()) {
                 uiPrefs.edit()
                     .putString(PREF_MODEL_PROVIDER, provider)
@@ -279,6 +305,11 @@ class AgentConnection(private val context: Context) : AgentBackend {
 
     override fun cancelTurn(): String = serviceBinder.value?.cancelTurn() ?: NOT_BOUND
 
+    override fun listSessions(sessionsDir: String): String =
+        serviceBinder.value?.listSessions(sessionsDir) ?: NOT_BOUND
+
+    override fun deleteSession(sessionsDir: String, sessionId: String): String =
+        serviceBinder.value?.deleteSession(sessionsDir, sessionId) ?: NOT_BOUND
     override fun startRuntime(configJson: String): String =
         serviceBinder.value?.startRuntime(configJson) ?: NOT_BOUND
 
@@ -296,5 +327,6 @@ class AgentConnection(private val context: Context) : AgentBackend {
         const val ROUTER_RETRIES = 20
         const val PREF_MODEL_PROVIDER = "selected_model_provider"
         const val PREF_MODEL_ID = "selected_model_id"
+        const val PREF_APPROVAL_MODE = "approval_mode"
     }
 }

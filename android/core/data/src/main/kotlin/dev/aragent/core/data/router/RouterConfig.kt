@@ -15,7 +15,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.io.File
-
+import java.net.URI
 /**
  * Builds the envelope accepted by `RouterJni.nativeStartRouter`.
  * The Go router owns `config.yaml`, `static/management.html` and `auth-dir`;
@@ -86,9 +86,16 @@ data class RuntimeConfig(
 /** Appends the OpenAI-compatible path to the router's advertised base URL. */
 fun openAiBaseUrl(routerBaseUrl: String): String = routerBaseUrl.trimEnd('/') + "/v1"
 
-/** Extracts `baseUrl` only when the router reports `status: running`. */
+/** Extracts `baseUrl` only when the router reports `status: running` on loopback HTTP. */
 fun routerBaseUrl(statusJson: String): String? = runCatching {
     val objectValue = RpcJson.parseToJsonElement(statusJson) as? JsonObject ?: return@runCatching null
     if (objectValue["status"]?.jsonPrimitive?.contentOrNull != "running") return@runCatching null
-    objectValue["baseUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+    val raw = objectValue["baseUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        ?: return@runCatching null
+    val uri = URI(raw)
+    val host = uri.host?.lowercase()
+    if (uri.scheme?.lowercase() != "http" || (host != "127.0.0.1" && host != "localhost")) {
+        return@runCatching null
+    }
+    raw
 }.getOrNull()

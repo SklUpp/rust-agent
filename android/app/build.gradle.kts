@@ -12,7 +12,7 @@ android {
     defaultConfig {
         applicationId = "dev.aragent.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 28
         versionCode = 1
         versionName = "0.1.0"
 
@@ -32,8 +32,12 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
+    }
+
+    lint {
+        disable += "ExpiredTargetSdkVersion"
     }
 
     buildTypes {

@@ -103,6 +103,78 @@ sealed interface RpcCommand {
         val id: String? = null,
         val entryId: String,
     ) : RpcCommand
+
+    @Serializable
+    @SerialName("set_thinking_level")
+    data class SetThinkingLevel(
+        val id: String? = null,
+        val level: String,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("compact")
+    data class Compact(
+        val id: String? = null,
+        val customInstructions: String? = null,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("set_auto_compaction")
+    data class SetAutoCompaction(
+        val id: String? = null,
+        val enabled: Boolean,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("bash")
+    data class Bash(
+        val id: String? = null,
+        val command: String,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("abort_bash")
+    data class AbortBash(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("get_session_stats")
+    data class GetSessionStats(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("get_available_commands")
+    data class GetAvailableCommands(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("set_subagent_subscription")
+    data class SetSubagentSubscription(
+        val id: String? = null,
+        val level: String,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("get_subagents")
+    data class GetSubagents(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("set_session_name")
+    data class SetSessionName(
+        val id: String? = null,
+        val name: String,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("export_html")
+    data class ExportHtml(
+        val id: String? = null,
+        val outputPath: String? = null,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("handoff")
+    data class Handoff(
+        val id: String? = null,
+        val customInstructions: String? = null,
+    ) : RpcCommand
 }
 
 fun RpcCommand.toJson(): String = RpcJson.encodeToString(RpcCommand.serializer(), this)
@@ -129,6 +201,11 @@ data class RpcFrame(
     val partialResult: JsonElement? = null,
     val result: JsonElement? = null,
     val isError: Boolean = false,
+    val errorMessage: String? = null,
+    val finalError: String? = null,
+    val cancelled: Boolean? = null,
+    val aborted: Boolean? = null,
+    val payload: JsonElement? = null,
     val assistantMessageEvent: JsonElement? = null,
     val messages: JsonElement? = null,
 )
@@ -145,6 +222,16 @@ object RpcFrameTypes {
     const val TOOL_END = "tool_execution_end"
     const val EXTENSION_UI_REQUEST = "extension_ui_request"
     const val EXTENSION_UI_CANCEL = "cancel"
+    const val AUTO_COMPACTION_START = "auto_compaction_start"
+    const val AUTO_COMPACTION_END = "auto_compaction_end"
+    const val AUTO_RETRY_START = "auto_retry_start"
+    const val AUTO_RETRY_END = "auto_retry_end"
+    const val SUBAGENT_LIFECYCLE = "subagent_lifecycle"
+    const val SUBAGENT_PROGRESS = "subagent_progress"
+    const val SUBAGENT_EVENT = "subagent_event"
+    const val SUBAGENT_START = "subagent_start"
+    const val SUBAGENT_UPDATE = "subagent_update"
+    const val SUBAGENT_END = "subagent_end"
 }
 
 @Serializable
@@ -168,6 +255,8 @@ data class ExtensionUiRequest(
     val placeholder: String? = null,
     val timeout: Long? = null,
     val targetId: String? = null,
+    val prefill: String? = null,
+    val default: String? = null,
     val notifyType: String? = null,
 )
 

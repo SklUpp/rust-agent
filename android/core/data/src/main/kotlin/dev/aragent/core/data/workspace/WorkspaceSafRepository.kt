@@ -8,7 +8,7 @@ import dev.aragent.core.data.log.AragentLog
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
-
+import java.util.concurrent.locks.ReentrantLock
 /**
  * Two-phase SAF document replacement. Kept separate from Android APIs so the
  * failure/restore path is unit-testable.
@@ -48,13 +48,63 @@ class WorkspaceSafRepository(
     private val context: Context,
     private val root: File = File(context.filesDir, "workspaces"),
 ) {
+    private val importLock = ReentrantLock()
+
+    private val localPrefs by lazy {
+        context.getSharedPreferences(LOCAL_PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     fun projects(): List<File> {
-        recoverInterruptedSwaps()
-        return root.listFiles()
+        if (importLock.tryLock()) {
+            try {
+                recoverInterruptedSwaps()
+            } finally {
+                importLock.unlock()
+            }
+        }
+        val managed = root.listFiles()
             ?.filter { it.isDirectory && !it.name.startsWith(".") }
-            ?.sortedBy { it.name }
             .orEmpty()
+        val localPaths = localPrefs.getStringSet(KEY_LOCAL_PATHS, emptySet())
+            .orEmpty()
+            .map(::File)
+            .filter { it.isDirectory && it.canRead() }
+        val seen = HashSet<String>()
+        return (managed + localPaths)
+            .filter { dir ->
+                val key = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+                seen.add(key)
+            }
+            .sortedBy { it.name.lowercase() }
+    }
+
+    fun createWorkspace(projectName: String): Result<File> = runCatching {
+        val safeName = sanitizeName(projectName) ?: error("invalid project name")
+        val target = File(root, safeName)
+        if (!target.exists() && !target.mkdirs()) {
+            error("could not create $safeName")
+        }
+        require(target.isDirectory) { "$safeName is not a directory" }
+        AragentLog.i(AragentLog.TAG_REPO, "createWorkspace path=${target.absolutePath}")
+        target
+    }
+
+    fun addLocalProject(rawPath: String): Result<File> = runCatching {
+        val trimmed = rawPath.trim()
+        require(trimmed.isNotEmpty()) { "Directory path required" }
+        val dir = File(trimmed)
+        require(dir.exists()) { "Directory does not exist: $trimmed" }
+        require(dir.isDirectory) { "Not a directory: $trimmed" }
+        require(dir.canRead()) { "Permission denied reading: $trimmed" }
+        val canonical = dir.canonicalFile
+        require(!isDisallowedPrivateDir(canonical)) {
+            "Cannot open internal app storage directory: ${canonical.name}"
+        }
+        val updated = HashSet(localPrefs.getStringSet(KEY_LOCAL_PATHS, emptySet()).orEmpty())
+        updated.add(canonical.absolutePath)
+        localPrefs.edit().putStringSet(KEY_LOCAL_PATHS, updated).apply()
+        AragentLog.i(AragentLog.TAG_REPO, "addLocalProject path=${canonical.absolutePath}")
+        canonical
     }
 
     fun projectDir(projectName: String): File? =
@@ -65,28 +115,33 @@ class WorkspaceSafRepository(
     fun importTree(treeUri: Uri, projectName: String): Result<File> {
         val safeName = sanitizeName(projectName)
             ?: return Result.failure(IllegalArgumentException("invalid project name"))
-        AragentLog.i(AragentLog.TAG_REPO, "importTree start project=$safeName")
-        WorkspaceTransaction.recoverInterruptedSwap(File(root, safeName))
-        val transaction = WorkspaceTransaction(root, safeName)
-        return runCatching {
-            val tree = DocumentFile.fromTreeUri(context, treeUri)
-                ?: error("document tree unavailable")
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    treeUri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
+        importLock.lock()
+        try {
+            AragentLog.i(AragentLog.TAG_REPO, "importTree start project=$safeName")
+            WorkspaceTransaction.recoverInterruptedSwap(File(root, safeName))
+            val transaction = WorkspaceTransaction(root, safeName)
+            return runCatching {
+                val tree = DocumentFile.fromTreeUri(context, treeUri)
+                    ?: error("document tree unavailable")
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+                val budget = WorkspaceCopy.Budget()
+                val counters = Counters()
+                val temp = transaction.start()
+                copyDirectory(tree, temp, depth = 0, budget = budget, counters = counters)
+                val committed = transaction.commit()
+                AragentLog.i(AragentLog.TAG_REPO, "importTree done project=$safeName dir=${committed.name}")
+                committed
+            }.onFailure {
+                AragentLog.e(AragentLog.TAG_REPO, "importTree failed project=$safeName", it)
+                transaction.abort()
             }
-            val budget = WorkspaceCopy.Budget()
-            val counters = Counters()
-            val temp = transaction.start()
-            copyDirectory(tree, temp, depth = 0, budget = budget, counters = counters)
-            val committed = transaction.commit()
-            AragentLog.i(AragentLog.TAG_REPO, "importTree done project=$safeName dir=${committed.name}")
-            committed
-        }.onFailure {
-            AragentLog.e(AragentLog.TAG_REPO, "importTree failed project=$safeName", it)
-            transaction.abort()
+        } finally {
+            importLock.unlock()
         }
     }
 
@@ -130,9 +185,13 @@ class WorkspaceSafRepository(
         }
 
     private fun recoverInterruptedSwaps() {
-        root.listFiles()
-            ?.filter { it.name.startsWith(WorkspaceTransaction.BACKUP_PREFIX) }
-            ?.forEach { backup ->
+        val entries = root.listFiles() ?: return
+        entries
+            .filter { it.isDirectory && it.name.startsWith(IMPORT_PREFIX) }
+            .forEach { staleImport -> staleImport.deleteRecursively() }
+        entries
+            .filter { it.name.startsWith(WorkspaceTransaction.BACKUP_PREFIX) }
+            .forEach { backup ->
                 val base = backup.name.removePrefix(WorkspaceTransaction.BACKUP_PREFIX)
                 if (base.length <= BACKUP_SUFFIX_LENGTH) return@forEach
                 val projectName = base.dropLast(BACKUP_SUFFIX_LENGTH)
@@ -142,6 +201,20 @@ class WorkspaceSafRepository(
             }
     }
 
+    private fun isDisallowedPrivateDir(candidate: File): Boolean {
+        val candidatePath = candidate.toPath().normalize()
+        val workspacesPath = runCatching { root.canonicalFile.toPath().normalize() }.getOrNull()
+        if (workspacesPath != null && candidatePath.startsWith(workspacesPath) && candidatePath != workspacesPath) {
+            return false
+        }
+        val privateRoots = listOfNotNull(
+            context.dataDir,
+            context.filesDir,
+            context.cacheDir,
+            context.noBackupFilesDir,
+        ).mapNotNull { runCatching { it.canonicalFile.toPath().normalize() }.getOrNull() }
+        return privateRoots.any { candidatePath == it || candidatePath.startsWith(it) }
+    }
     private class Counters {
         var files = 0
         var dirs = 0
@@ -163,7 +236,7 @@ class WorkspaceSafRepository(
         val seen = mutableSetOf<String>()
         for (child in source.listFiles()) {
             val childName = child.name
-            val name = sanitizeName(childName)
+            val name = sanitizeEntryName(childName)
                 ?: error("invalid entry name: ${childName ?: "<unnamed>"}")
             if (!seen.add(name)) error("duplicate name in ${destination.name}: $name")
             val target = File(destination, name)
@@ -188,9 +261,18 @@ class WorkspaceSafRepository(
     }
 
     companion object {
+        private const val IMPORT_PREFIX = ".import-"
         private const val BACKUP_SUFFIX_LENGTH = 37 // "-" + UUID
+        private const val LOCAL_PREFS_NAME = "aragent_local_projects"
+        private const val KEY_LOCAL_PATHS = "paths"
 
         fun sanitizeName(name: String?): String? {
+            val cleaned = sanitizeEntryName(name) ?: return null
+            if (cleaned.startsWith('.')) return null
+            return cleaned
+        }
+
+        fun sanitizeEntryName(name: String?): String? {
             val trimmed = name?.trim().orEmpty()
             if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") return null
             if (trimmed.length > 128) return null

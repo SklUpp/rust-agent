@@ -7,22 +7,40 @@ import dev.aragent.core.data.rpc.AgentRepository
 import dev.aragent.core.data.rpc.RpcCommand
 import dev.aragent.core.data.rpc.RpcFrame
 import dev.aragent.core.data.rpc.RpcFrameTypes
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.io.File
 
 data class SessionEntry(
     val name: String,
     val path: String,
     val modified: Long,
+    val sizeKb: Long = 0L,
+    val sessionName: String? = null,
+)
+
+data class SessionStatsUi(
+    val thinkingLevel: String? = null,
+    val contextTokens: Long = 0L,
+    val contextWindow: Long = 0L,
+    val messageCount: Int = 0,
+    val autoCompaction: Boolean = false,
 )
 
 data class ModelOption(
@@ -41,13 +59,22 @@ data class SessionsUiState(
     val models: List<ModelOption> = emptyList(),
     val sessions: List<SessionEntry> = emptyList(),
     val selectedSessionPath: String? = null,
+    val stats: SessionStatsUi = SessionStatsUi(),
+    val exportedHtmlPath: String? = null,
     val status: String? = null,
     val error: String? = null,
-)
+) {
+    val thinkingLevel: String? get() = stats.thinkingLevel
+    val contextTokens: Long get() = stats.contextTokens
+    val contextWindow: Long get() = stats.contextWindow
+    val messageCount: Int get() = stats.messageCount
+    val autoCompaction: Boolean get() = stats.autoCompaction
+}
 
 class SessionsViewModel(
     private val repository: AgentRepository,
     private val sessionsDir: File,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SessionsUiState())
@@ -57,23 +84,65 @@ class SessionsViewModel(
         viewModelScope.launch { repository.frames.collect(::handleFrame) }
         refresh()
         loadModels()
-        loadSessions()
+        loadStats()
     }
 
     fun loadSessions() {
-        val entries = runCatching {
-            sessionsDir.listFiles()
-                ?.asSequence()
-                ?.filter { it.isFile && it.name.endsWith(".jsonl") }
-                ?.sortedByDescending { it.lastModified() }
-                ?.take(MAX_SESSIONS)
-                ?.map { SessionEntry(formatSessionTitle(it.name), it.absolutePath, it.lastModified()) }
-                ?.toList()
+        viewModelScope.launch {
+            val nativeEntries = repository.listSessions(sessionsDir.absolutePath)
+                .getOrNull()
+                ?.let(::parseNativeSessions)
                 .orEmpty()
-        }.getOrDefault(emptyList())
-        _state.update { it.copy(sessions = entries) }
+            val legacyEntries = withContext(ioDispatcher) { scanLegacyJsonlSessions() }
+            val merged = (nativeEntries + legacyEntries)
+                .distinctBy { entry ->
+                    runCatching { File(entry.path).canonicalPath }.getOrElse { entry.path }
+                }
+                .sortedByDescending { it.modified }
+                .take(MAX_SESSIONS)
+            _state.update { it.copy(sessions = merged) }
+        }
     }
 
+    private fun parseNativeSessions(element: JsonElement): List<SessionEntry> {
+        val array = (element as? JsonObject)?.get("sessions") as? JsonArray ?: return emptyList()
+        return array.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val id = obj["id"].asStringOrNull()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val title = obj["title"].asStringOrNull()?.takeIf { it.isNotBlank() }
+            val path = obj["path"].asStringOrNull()?.takeIf { it.isNotBlank() }
+                ?: File(sessionsDir, "$id.jsonl").absolutePath
+            val modified = obj["modifiedMs"].asLongOrNull() ?: 0L
+            val sizeBytes = obj["sizeBytes"].asLongOrNull() ?: 0L
+            SessionEntry(
+                name = title ?: formatSessionTitle("$id.jsonl"),
+                path = path,
+                modified = modified,
+                sizeKb = sizeBytes / 1024L,
+                sessionName = title,
+            )
+        }
+    }
+
+    private fun scanLegacyJsonlSessions(): List<SessionEntry> = runCatching {
+        sessionsDir.listFiles()
+            ?.asSequence()
+            ?.filter { it.isFile && it.name.endsWith(".jsonl") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.take(MAX_SESSIONS)
+            ?.map { file ->
+                val headerName = readSessionHeaderName(file)
+                SessionEntry(
+                    name = headerName ?: formatSessionTitle(file.name),
+                    path = file.absolutePath,
+                    modified = file.lastModified(),
+                    sizeKb = file.length() / 1024L,
+                    sessionName = headerName,
+                )
+            }
+            ?.toList()
+            .orEmpty()
+    }.getOrDefault(emptyList())
     fun selectSession(path: String) {
         _state.update { it.copy(selectedSessionPath = path) }
     }
@@ -97,6 +166,7 @@ class SessionsViewModel(
     }
 
     fun refresh() {
+        loadSessions()
         viewModelScope.launch {
             repository.state()
                 .onSuccess(::applyState)
@@ -148,7 +218,9 @@ class SessionsViewModel(
         if (provider.isBlank() || modelId.isBlank()) return
         AragentLog.i(AragentLog.TAG_UI, "SessionsViewModel.setModel $provider/$modelId")
         viewModelScope.launch {
-            repository.send(RpcCommand.SetModel(provider = provider, modelId = modelId))
+            repository.request(timeoutMs = MODEL_TIMEOUT_MS) { id ->
+                RpcCommand.SetModel(id = id, provider = provider, modelId = modelId)
+            }
                 .onSuccess {
                     _state.update { it.copy(status = "Model set to $provider/$modelId") }
                     refresh()
@@ -167,6 +239,136 @@ class SessionsViewModel(
         }
     }
 
+    fun renameSession(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            repository.request { id ->
+                RpcCommand.SetSessionName(id = id, name = trimmed)
+            }.onSuccess {
+                _state.update { it.copy(sessionName = trimmed, status = "Session renamed") }
+                loadSessions()
+            }.onFailure(::fail)
+        }
+    }
+
+    fun deleteSession(path: String) {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val liveState = repository.state().getOrNull() as? JsonObject
+            val activePath = (liveState?.get("sessionFile").asStringOrNull() ?: _state.value.sessionFile)
+                ?.let { active -> runCatching { File(active).canonicalPath }.getOrNull() }
+            val activeId = liveState?.get("sessionId").asStringOrNull() ?: _state.value.sessionId
+            val validated = withContext(ioDispatcher) {
+                runCatching {
+                    val file = File(trimmed).canonicalFile
+                    val dir = sessionsDir.canonicalFile
+                    require(file.parentFile == dir && file.name.endsWith(".jsonl")) {
+                        "Not a session file"
+                    }
+                    val sessionId = file.name.removeSuffix(".jsonl")
+                    require(sessionId.isNotBlank()) { "Not a session file" }
+                    check(activePath != file.canonicalPath && activeId != sessionId) {
+                        "Cannot delete the active session"
+                    }
+                    file to sessionId
+                }
+            }
+            val (file, sessionId) = validated.getOrElse { error ->
+                fail(error)
+                return@launch
+            }
+            val nativeDelete = repository.deleteSession(sessionsDir.absolutePath, sessionId)
+            val deleted = if (nativeDelete.isSuccess) {
+                Result.success(file)
+            } else {
+                val msg = nativeDelete.exceptionOrNull()?.message.orEmpty()
+                if (msg.contains("native delete unavailable") && file.isFile) {
+                    withContext(ioDispatcher) {
+                        runCatching {
+                            check(file.delete()) { "Could not delete ${file.name}" }
+                            file
+                        }
+                    }
+                } else {
+                    Result.failure(nativeDelete.exceptionOrNull() ?: IllegalStateException("Could not delete ${file.name}"))
+                }
+            }
+            deleted.onSuccess { target ->
+                _state.update { current ->
+                    current.copy(
+                        sessions = current.sessions.filterNot { it.path == trimmed },
+                        selectedSessionPath = current.selectedSessionPath?.takeUnless { it == trimmed },
+                        status = "Deleted ${target.name}",
+                    )
+                }
+            }.onFailure(::fail)
+        }
+    }
+
+    fun exportHtml() {
+        viewModelScope.launch {
+            repository.request(timeoutMs = EXPORT_TIMEOUT_MS) { id ->
+                RpcCommand.ExportHtml(id = id)
+            }.onSuccess { frame ->
+                val path = (frame.data as? JsonObject)?.get("path").asStringOrNull()
+                    ?: frame.data.asStringOrNull()
+                _state.update {
+                    it.copy(
+                        exportedHtmlPath = path,
+                        status = path?.let { exported -> "Exported to ${File(exported).name}" }
+                            ?: "Session exported",
+                    )
+                }
+            }.onFailure(::fail)
+        }
+    }
+
+    fun loadStats() {
+        viewModelScope.launch {
+            repository.request { id ->
+                RpcCommand.GetSessionStats(id = id)
+            }.onSuccess { frame ->
+                applyStats(frame.data)
+            }.onFailure(::fail)
+        }
+    }
+
+    fun compactSession() {
+        viewModelScope.launch {
+            repository.request(timeoutMs = LONG_TIMEOUT_MS) { id ->
+                RpcCommand.Compact(id = id)
+            }.onSuccess { frame ->
+                (frame.data as? JsonObject)?.let { applyStats(it) }
+                _state.update { it.copy(status = "Session compacted") }
+                refresh()
+                loadSessions()
+                loadStats()
+            }.onFailure(::fail)
+        }
+    }
+
+    fun handoff(instructions: String? = null) {
+        val custom = instructions?.trim()?.takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            repository.request(timeoutMs = LONG_TIMEOUT_MS) { id ->
+                RpcCommand.Handoff(id = id, customInstructions = custom)
+            }.onSuccess { frame ->
+                val savedPath = (frame.data as? JsonObject)?.get("savedPath").asStringOrNull()
+                _state.update {
+                    it.copy(
+                        status = savedPath?.let { saved -> "Handed off to ${File(saved).name}" }
+                            ?: "Handoff complete",
+                    )
+                }
+                refresh()
+                loadSessions()
+                loadStats()
+            }.onFailure(::fail)
+        }
+    }
+
     fun dismissError() {
         _state.update { it.copy(error = null) }
     }
@@ -176,6 +378,7 @@ class SessionsViewModel(
             frame.type == RpcFrameTypes.READY -> {
                 refresh()
                 loadModels()
+                loadStats()
             }
             frame.type == RpcFrameTypes.AGENT_END ->
                 _state.update { it.copy(streaming = false) }
@@ -201,13 +404,35 @@ class SessionsViewModel(
         }
         _state.update {
             it.copy(
-                sessionId = objectValue["sessionId"]?.jsonPrimitive?.contentOrNull,
-                sessionName = objectValue["sessionName"]?.jsonPrimitive?.contentOrNull,
-                sessionFile = objectValue["sessionFile"]?.jsonPrimitive?.contentOrNull,
+                sessionId = objectValue["sessionId"].asStringOrNull(),
+                sessionName = objectValue["sessionName"].asStringOrNull(),
+                sessionFile = objectValue["sessionFile"].asStringOrNull(),
                 currentModel = modelLabel,
-                streaming = objectValue["isStreaming"]?.jsonPrimitive?.contentOrNull == "true",
+                streaming = objectValue["isStreaming"].asBooleanOrNull()
+                    ?: (objectValue["isStreaming"].asStringOrNull() == "true"),
+                stats = statsFrom(objectValue, it.stats),
             )
         }
+    }
+
+    private fun statsFrom(source: JsonObject, base: SessionStatsUi): SessionStatsUi {
+        val context = source["contextUsage"] as? JsonObject
+        return base.copy(
+            thinkingLevel = source["thinkingLevel"].asStringOrNull() ?: base.thinkingLevel,
+            contextTokens = context?.get("tokens").asLongOrNull() ?: base.contextTokens,
+            contextWindow = context?.get("contextWindow").asLongOrNull() ?: base.contextWindow,
+            messageCount = source["messageCount"].asIntOrNull()
+                ?: source["totalMessages"].asIntOrNull()
+                ?: base.messageCount,
+            autoCompaction = source["autoCompactionEnabled"].asBooleanOrNull()
+                ?: source["autoCompaction"].asBooleanOrNull()
+                ?: base.autoCompaction,
+        )
+    }
+
+    private fun applyStats(element: JsonElement?) {
+        val objectValue = element as? JsonObject ?: return
+        _state.update { it.copy(stats = statsFrom(objectValue, it.stats)) }
     }
 
     private fun parseModels(element: JsonElement?): List<ModelOption> {
@@ -246,5 +471,34 @@ class SessionsViewModel(
         }
 
         const val MAX_SESSIONS = 200
+        const val MODEL_TIMEOUT_MS = 15_000L
+        const val EXPORT_TIMEOUT_MS = 120_000L
+        const val LONG_TIMEOUT_MS = 300_000L
     }
 }
+
+/** Reads only the first JSONL header line, capped so a corrupt line cannot exhaust memory. */
+private fun readSessionHeaderName(file: File): String? = runCatching {
+    val line = file.inputStream().use { stream ->
+        val buffer = ByteArray(8192)
+        val read = stream.read(buffer)
+        if (read <= 0) return@use null
+        String(buffer, 0, read, Charsets.UTF_8).substringBefore('\n')
+    } ?: return@runCatching null
+    val header = Json.parseToJsonElement(line) as? JsonObject ?: return@runCatching null
+    (header["title"] ?: header["sessionName"] ?: header["name"])
+        .asStringOrNull()
+        ?.takeIf { it.isNotBlank() }
+}.getOrNull()
+
+private fun JsonElement?.asStringOrNull(): String? =
+    (this as? JsonPrimitive)?.contentOrNull
+
+private fun JsonElement?.asLongOrNull(): Long? =
+    (this as? JsonPrimitive)?.longOrNull
+
+private fun JsonElement?.asIntOrNull(): Int? =
+    (this as? JsonPrimitive)?.intOrNull
+
+private fun JsonElement?.asBooleanOrNull(): Boolean? =
+    (this as? JsonPrimitive)?.booleanOrNull

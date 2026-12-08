@@ -1,5 +1,6 @@
 package dev.aragent.core.data
 
+import dev.aragent.core.data.workspace.WorkspaceSafRepository.Companion.sanitizeEntryName
 import dev.aragent.core.data.workspace.WorkspaceSafRepository.Companion.sanitizeName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -17,6 +18,7 @@ class WorkspaceNameTest {
     fun rejectsTraversalAndSeparators() {
         assertNull(sanitizeName(".."))
         assertNull(sanitizeName("."))
+        assertNull(sanitizeName(".hidden"))
         assertNull(sanitizeName("../escape"))
         assertNull(sanitizeName("a/b"))
         assertNull(sanitizeName("a\\b"))
@@ -28,5 +30,13 @@ class WorkspaceNameTest {
     @Test
     fun rejectsOverlongNames() {
         assertNull(sanitizeName("x".repeat(129)))
+    }
+
+    @Test
+    fun entryNamesAllowDotfilesButRejectTraversal() {
+        assertEquals(".gitignore", sanitizeEntryName(" .gitignore "))
+        assertNull(sanitizeEntryName("."))
+        assertNull(sanitizeEntryName(".."))
+        assertNull(sanitizeEntryName("../escape"))
     }
 }

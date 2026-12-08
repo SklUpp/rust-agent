@@ -4,6 +4,12 @@ import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.router.RuntimeConfig
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.mapNotNull
@@ -23,6 +29,9 @@ interface AgentBackend {
     fun getMessages(): String
     fun setForegroundActive(active: Boolean)
     fun cancelTurn(): String
+    fun listSessions(sessionsDir: String): String = """{"ok":true,"sessions":[]}"""
+    fun deleteSession(sessionsDir: String, sessionId: String): String =
+        """{"ok":false,"error":"native delete unavailable"}"""
     fun startRuntime(configJson: String): String
     fun routerStatus(): String
     fun startRouter(configJson: String): String
@@ -38,6 +47,7 @@ class AgentRepository(
     private val backend: AgentBackend,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    private val requestCounter = AtomicLong(1L)
 
     val frames: Flow<RpcFrame> = backend.frames.mapNotNull { raw -> decodeFrame(raw) }
 
@@ -51,10 +61,49 @@ class AgentRepository(
         requireEnvelope(backend.sendCommand(wire))
     }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "send ${command::class.simpleName} failed", it) }
 
+    suspend fun request(
+        timeoutMs: Long = 60_000L,
+        buildCommand: (String) -> RpcCommand,
+    ): Result<RpcFrame> = runCatching {
+        val reqId = "req_${requestCounter.getAndIncrement()}"
+        val command = buildCommand(reqId)
+        val wire = command.toJson()
+        AragentLog.d(AragentLog.TAG_REPO, "request id=$reqId command=${command::class.simpleName}")
+        coroutineScope {
+            val responseDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+                frames.first { frame ->
+                    frame.type == RpcFrameTypes.RESPONSE && frame.id == reqId
+                }
+            }
+            val sendResult = io { requireEnvelope(backend.sendCommand(wire)) }
+            if (sendResult.isFailure) {
+                responseDeferred.cancel()
+                throw sendResult.exceptionOrNull()!!
+            }
+            val response = if (responseDeferred.isCompleted) {
+                responseDeferred.await()
+            } else {
+                withTimeout(timeoutMs) { responseDeferred.await() }
+            }
+            if (response.success == false) {
+                error(response.error ?: "RPC ${response.command ?: command::class.simpleName} failed")
+            }
+            response
+        }
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "request failed: ${it.message}") }
+
     suspend fun cancelTurn(): Result<Unit> = io {
         AragentLog.i(AragentLog.TAG_REPO, "cancelTurn")
         requireEnvelope(backend.cancelTurn())
     }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "cancelTurn failed", it) }
+
+    suspend fun listSessions(sessionsDir: String): Result<JsonElement> = io {
+        requirePayload(backend.listSessions(sessionsDir))
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "listSessions failed", it) }
+
+    suspend fun deleteSession(sessionsDir: String, sessionId: String): Result<Unit> = io {
+        requireEnvelope(backend.deleteSession(sessionsDir, sessionId))
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "deleteSession failed", it) }
 
     suspend fun respondToDialog(response: ExtensionUiResponse): Result<Unit> = io {
         AragentLog.i(AragentLog.TAG_REPO, "respondToDialog id=${response.id}")

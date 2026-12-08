@@ -38,11 +38,42 @@ object AragentJni {
         NativeLog.i("AragentJni.initialize: loading libaragent.so")
         System.loadLibrary("aragent")
         val files = context.filesDir
-        setenv("HOME", File(files, "home"))
+        val homeDir = File(files, "home")
+        val localBinDir = File(homeDir, ".local/bin")
+        val binDir = File(files, "bin")
+        val prefixDir = File(files, "usr")
+        val usrBinDir = File(prefixDir, "bin")
+        val tmpDir = File(context.cacheDir, "tmp")
+        setenv("HOME", homeDir)
         setenv("PI_CONFIG_DIR", File(files, "aragent"))
-        setenv("TMPDIR", File(context.cacheDir, "tmp"))
+        setenv("PREFIX", prefixDir)
+        setenv("TMPDIR", tmpDir)
+        setenv("TMP", tmpDir)
+        setenv("TEMP", tmpDir)
+        ensureExecutableDir(binDir)
+        ensureExecutableDir(usrBinDir)
+        ensureExecutableDir(localBinDir)
+        setEnvIfAbsent("SHELL", "/system/bin/sh")
+        setEnvIfAbsent("TERM", "xterm-256color")
+        setEnvIfAbsent("LANG", "C.UTF-8")
+        val pathEntries = buildList {
+            context.applicationInfo.nativeLibraryDir?.takeIf { it.isNotBlank() }?.let(::add)
+            add("/system/bin")
+            add("/system/xbin")
+            add(binDir.absolutePath)
+            add(usrBinDir.absolutePath)
+            add(localBinDir.absolutePath)
+            Os.getenv("PATH")
+                ?.split(':')
+                ?.filter { it.isNotBlank() }
+                ?.forEach(::add)
+        }.distinct()
+        val resolvedPath = pathEntries.joinToString(":")
+        Os.setenv("PATH", resolvedPath, true)
         isLoaded = true
-        NativeLog.i("AragentJni.initialize: ready home=${File(files, "home").absolutePath}")
+        NativeLog.i(
+            "AragentJni.initialize: ready home=${homeDir.absolutePath} prefix=${prefixDir.absolutePath} path=$resolvedPath",
+        )
     }
 
     /** Returns the native `{"ok":true}` / `{"ok":false,"error":"…"}` result JSON. */
@@ -57,6 +88,16 @@ object AragentJni {
     private fun setenv(name: String, dir: File) {
         dir.mkdirs()
         Os.setenv(name, dir.absolutePath, true)
+    }
+    private fun ensureExecutableDir(dir: File) {
+        dir.mkdirs()
+        runCatching { Os.chmod(dir.absolutePath, 493) }
+    }
+
+    private fun setEnvIfAbsent(name: String, value: String) {
+        if (Os.getenv(name).isNullOrBlank()) {
+            Os.setenv(name, value, false)
+        }
     }
 
     private object FRAME_SINK : FrameSink {
@@ -76,6 +117,10 @@ object AragentJni {
     external fun setForegroundActive(active: Boolean)
 
     external fun cancelTurn(): String
+
+    external fun listSessions(sessionsDir: String): String
+
+    external fun deleteSession(sessionsDir: String, sessionId: String): String
 
     external fun shutdownRuntime()
 }

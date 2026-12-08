@@ -169,6 +169,32 @@ pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_cancelTurn<
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_listSessions<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+	sessions_dir: JString<'local>,
+) -> JString<'local> {
+	respond(&mut env, |env| {
+		let dir = config_text(env, &sessions_dir);
+		bridge().list_sessions(&dir)
+	})
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_deleteSession<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+	sessions_dir: JString<'local>,
+	session_id: JString<'local>,
+) -> JString<'local> {
+	respond(&mut env, |env| {
+		let dir = config_text(env, &sessions_dir);
+		let id = config_text(env, &session_id);
+		bridge().delete_session(&dir, &id)
+	})
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_shutdownRuntime<'local>(
 	mut env: EnvUnowned<'local>,
 	_this: JObject<'local>,

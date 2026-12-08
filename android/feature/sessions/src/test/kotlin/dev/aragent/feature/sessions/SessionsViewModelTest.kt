@@ -1,0 +1,265 @@
+package dev.aragent.feature.sessions
+
+import dev.aragent.core.data.rpc.AgentBackend
+import dev.aragent.core.data.rpc.AgentRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+import java.io.File
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SessionsMainDispatcherRule(
+    val dispatcher: TestDispatcher = StandardTestDispatcher(),
+) : TestWatcher() {
+    override fun starting(description: Description) {
+        Dispatchers.setMain(dispatcher)
+    }
+
+    override fun finished(description: Description) {
+        Dispatchers.resetMain()
+    }
+}
+
+class SessionsViewModelTest {
+
+    @get:Rule
+    val mainDispatcherRule = SessionsMainDispatcherRule()
+
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    private class FakeBackend : AgentBackend {
+        override val frames = MutableSharedFlow<String>(replay = 32, extraBufferCapacity = 32)
+        val sent = mutableListOf<String>()
+        val responses = mutableMapOf<String, String>()
+        var stateResult = """{"isStreaming":false}"""
+        var listSessionsResult = """{"ok":true,"sessions":[]}"""
+        var deleteSessionResult: String? = null
+        val deletedIds = mutableListOf<String>()
+
+        override fun sendCommand(commandJson: String): String {
+            sent += commandJson
+            val command = Json.parseToJsonElement(commandJson) as JsonObject
+            val type = command["type"]?.jsonPrimitive?.contentOrNull
+            val id = command["id"]?.jsonPrimitive?.contentOrNull
+            val data = type?.let(responses::get)
+            frames.tryEmit(
+                buildJsonObject {
+                    put("type", "response")
+                    if (id != null) put("id", id)
+                    put("success", true)
+                    if (data != null) put("data", Json.parseToJsonElement(data))
+                }.toString(),
+            )
+            return """{"ok":true}"""
+        }
+
+        override fun getState(): String = stateResult
+        override fun getMessages(): String = """{"messages":[]}"""
+        override fun setForegroundActive(active: Boolean) = Unit
+        override fun cancelTurn(): String = """{"ok":true}"""
+        override fun listSessions(sessionsDir: String): String = listSessionsResult
+        override fun deleteSession(sessionsDir: String, sessionId: String): String {
+            deletedIds += sessionId
+            return deleteSessionResult ?: """{"ok":false,"error":"native delete unavailable"}"""
+        }
+        override fun startRuntime(configJson: String): String = """{"ok":true}"""
+        override fun routerStatus(): String = """{"status":"stopped"}"""
+        override fun startRouter(configJson: String): String = """{"status":"running"}"""
+        override fun stopRouter(): Int = 0
+    }
+
+    private fun createViewModel(
+        backend: FakeBackend,
+        sessionsDir: File,
+        dispatcher: TestDispatcher,
+    ): SessionsViewModel =
+        SessionsViewModel(AgentRepository(backend, dispatcher), sessionsDir, dispatcher)
+
+    @Test
+    fun renameSessionUpdatesStateAndSendsCommand() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            viewModel.renameSession("  Focused  ")
+            advanceUntilIdle()
+
+            assertEquals("Focused", viewModel.state.value.sessionName)
+            val command = backend.sent.first { it.contains("\"set_session_name\"") }
+            assertTrue(command.contains("\"name\":\"Focused\""))
+        }
+
+    @Test
+    fun deleteSessionRefusesActiveSessionFile() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val sessionsDir = temp.newFolder("sessions")
+            val active = File(sessionsDir, "2026-01-01T00-00-00_abc.jsonl")
+            active.writeText("""{"type":"session","title":"Active"}""")
+            backend.stateResult = buildJsonObject {
+                put("isStreaming", false)
+                put("sessionFile", active.absolutePath)
+            }.toString()
+            val viewModel = createViewModel(backend, sessionsDir, mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            viewModel.deleteSession(active.absolutePath)
+            advanceUntilIdle()
+
+            assertTrue(active.exists())
+            assertTrue(
+                viewModel.state.value.error.orEmpty().contains("Cannot delete the active session"),
+            )
+        }
+
+    @Test
+    fun exportHtmlStoresExportedPath() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.responses["export_html"] = """{"path":"/tmp/session.html"}"""
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            viewModel.exportHtml()
+            advanceUntilIdle()
+
+            assertEquals("/tmp/session.html", viewModel.state.value.exportedHtmlPath)
+            assertTrue(viewModel.state.value.status.orEmpty().contains("Exported to session.html"))
+        }
+
+    @Test
+    fun loadStatsParsesContextThinkingAndMessageCount() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.responses["get_session_stats"] = """
+                {
+                  "totalMessages": 42,
+                  "thinkingLevel": "high",
+                  "autoCompactionEnabled": true,
+                  "contextUsage": {"tokens": 1234, "contextWindow": 200000}
+                }
+            """.trimIndent()
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            val state = viewModel.state.value
+            assertEquals(42, state.messageCount)
+            assertEquals("high", state.thinkingLevel)
+            assertEquals(1234L, state.contextTokens)
+            assertEquals(200000L, state.contextWindow)
+            assertTrue(state.autoCompaction)
+        }
+
+    @Test
+    fun loadSessionsMergesDurableSessionsAndDeletesInactiveVirtualPath() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val sessionsDir = temp.newFolder("sessions")
+            val virtualInactive = File(sessionsDir, "durable-1.jsonl")
+            val virtualActive = File(sessionsDir, "durable-active.jsonl")
+            backend.stateResult = buildJsonObject {
+                put("isStreaming", false)
+                put("sessionId", "durable-active")
+                put("sessionFile", virtualActive.absolutePath)
+            }.toString()
+            backend.listSessionsResult = buildJsonObject {
+                put("ok", true)
+                put(
+                    "sessions",
+                    kotlinx.serialization.json.buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("id", "durable-1")
+                                put("title", "Feature work")
+                                put("modifiedMs", 2000L)
+                                put("sizeBytes", 4096L)
+                                put("path", virtualInactive.absolutePath)
+                            },
+                        )
+                        add(
+                            buildJsonObject {
+                                put("id", "durable-active")
+                                put("title", "Current")
+                                put("modifiedMs", 3000L)
+                                put("sizeBytes", 4096L)
+                                put("path", virtualActive.absolutePath)
+                            },
+                        )
+                    },
+                )
+            }.toString()
+            backend.deleteSessionResult = """{"ok":true}"""
+
+            val viewModel = createViewModel(backend, sessionsDir, mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            assertEquals(2, viewModel.state.value.sessions.size)
+            assertEquals("Feature work", viewModel.state.value.sessions[1].name)
+
+            viewModel.deleteSession(virtualActive.absolutePath)
+            advanceUntilIdle()
+            assertTrue(backend.deletedIds.isEmpty())
+
+            viewModel.deleteSession(virtualInactive.absolutePath)
+            advanceUntilIdle()
+            assertEquals(listOf("durable-1"), backend.deletedIds)
+            assertEquals(1, viewModel.state.value.sessions.size)
+        }
+
+    @Test
+    fun readyFrameReloadsDurableSessionsAfterInitialUnboundError() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val sessionsDir = temp.newFolder("sessions")
+            backend.listSessionsResult = """{"ok":false,"error":"agent service not bound"}"""
+
+            val viewModel = createViewModel(backend, sessionsDir, mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+            assertTrue(viewModel.state.value.sessions.isEmpty())
+
+            backend.listSessionsResult = buildJsonObject {
+                put("ok", true)
+                put(
+                    "sessions",
+                    kotlinx.serialization.json.buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("id", "durable-after-ready")
+                                put("title", "Loaded on ready")
+                                put("modifiedMs", 5000L)
+                                put("sizeBytes", 0L)
+                                put("path", File(sessionsDir, "durable-after-ready.jsonl").absolutePath)
+                            },
+                        )
+                    },
+                )
+            }.toString()
+
+            backend.frames.emit("""{"type":"ready"}""")
+            advanceUntilIdle()
+
+            assertEquals(1, viewModel.state.value.sessions.size)
+            assertEquals("Loaded on ready", viewModel.state.value.sessions.single().name)
+        }
+}

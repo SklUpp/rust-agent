@@ -6,9 +6,9 @@
 //! `catch_unwind`.
 
 use std::{
-	collections::{BTreeMap, VecDeque},
+	collections::{BTreeMap, HashSet, VecDeque},
 	panic::{AssertUnwindSafe, catch_unwind},
-	path::PathBuf,
+	path::{Path, PathBuf},
 	sync::{
 		Arc, Condvar, Mutex,
 		atomic::{AtomicBool, Ordering},
@@ -237,6 +237,108 @@ impl Bridge {
 			},
 			|()| ok_json(),
 		)
+	}
+
+	/// List durable SQLite sessions (and any remaining legacy `.jsonl` logs) in `sessions_dir`.
+	pub fn list_sessions(&self, sessions_dir: &str) -> String {
+		let dir = Path::new(sessions_dir);
+		if !dir.exists() {
+			return json!({ "ok": true, "sessions": [] }).to_string();
+		}
+		let db_path = aragent::durable_session::database_path(dir);
+		let db_size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+		let summaries = match aragent::durable_session::list_session_summaries(dir) {
+			Ok(list) => list,
+			Err(error) => return error_json(format!("cannot list sessions: {error}")),
+		};
+		let mut seen_ids = HashSet::new();
+		let mut items: Vec<Value> = Vec::with_capacity(summaries.len());
+		for summary in summaries {
+			seen_ids.insert(summary.id.clone());
+			let path = aragent::durable_session::session_path(dir, &summary.id);
+			items.push(json!({
+				"id": summary.id,
+				"title": summary.title,
+				"cwd": summary.cwd,
+				"modifiedMs": summary.modified_ms,
+				"messageCount": summary.message_count,
+				"status": summary.status,
+				"path": path.display().to_string(),
+				"sizeBytes": db_size,
+			}));
+		}
+		if let Ok(entries) = std::fs::read_dir(dir) {
+			for entry in entries.flatten() {
+				let path = entry.path();
+				if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") || !path.is_file() {
+					continue;
+				}
+				let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+					continue;
+				};
+				if seen_ids.contains(stem) {
+					continue;
+				}
+				let meta = std::fs::metadata(&path).ok();
+				let modified_ms = meta
+					.as_ref()
+					.and_then(|m| m.modified().ok())
+					.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+					.map_or(0_i64, |d| d.as_millis() as i64);
+				let size_bytes = meta.map_or(0, |m| m.len());
+				items.push(json!({
+					"id": stem,
+					"title": Value::Null,
+					"cwd": "",
+					"modifiedMs": modified_ms,
+					"messageCount": 0,
+					"status": "legacy",
+					"path": path.display().to_string(),
+					"sizeBytes": size_bytes,
+				}));
+			}
+		}
+		items.sort_by(|left, right| {
+			let l = left.get("modifiedMs").and_then(Value::as_i64).unwrap_or(0);
+			let r = right.get("modifiedMs").and_then(Value::as_i64).unwrap_or(0);
+			r.cmp(&l)
+		});
+		json!({ "ok": true, "sessions": items }).to_string()
+	}
+
+	/// Delete a session from `sessions.db` (plus artifacts) and any matching legacy `.jsonl` file.
+	pub fn delete_session(&self, sessions_dir: &str, session_id: &str) -> String {
+		let trimmed = session_id.trim();
+		if trimmed.is_empty()
+			|| trimmed == "."
+			|| trimmed == ".."
+			|| trimmed.contains('/')
+			|| trimmed.contains('\\')
+			|| trimmed.contains('\0')
+		{
+			return error_json("invalid session id");
+		}
+		let dir = Path::new(sessions_dir);
+		let mut deleted_any = false;
+		if aragent::durable_session::database_path(dir).exists() {
+			match aragent::durable_session::delete_session_cascade(dir, trimmed) {
+				Ok(ids) if !ids.is_empty() => deleted_any = true,
+				Ok(_) | Err(aragent::session_store::StoreError::NotFound(_)) => {},
+				Err(error) => return error_json(format!("cannot delete session: {error}")),
+			}
+		}
+		let legacy_file = aragent::durable_session::session_path(dir, trimmed);
+		if legacy_file.is_file() {
+			if let Err(error) = std::fs::remove_file(&legacy_file) {
+				return error_json(format!("cannot delete session file: {error}"));
+			}
+			deleted_any = true;
+		}
+		if deleted_any {
+			ok_json()
+		} else {
+			error_json(format!("session {trimmed} not found"))
+		}
 	}
 
 	/// Sticky shutdown. Safe to call twice; a later init starts a new host.
