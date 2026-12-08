@@ -57,11 +57,13 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
 
 use super::{
+	approver_protects_path,
 	edit_variants::mode::{EditMode, FileDisplayMode, resolve_file_display_mode},
 	hashline::snapshot::SNAPSHOT_MAX_BYTES,
 	internal_urls::{self, InternalResource, InternalUrlRouter},
 	internal_urls_agent,
 	internal_urls_artifact,
+	protected_path_error,
 };
 use crate::tool::{Tool, ToolError, tool_result};
 use crate::state::{AcpClientBridge, AcpClientError, AgentContext, ContentPart, ToolResult};
@@ -938,6 +940,9 @@ impl Tool for ReadTool {
 						Some((candidate, display)) => match tokio::fs::metadata(&candidate).await {
 							Ok(candidate_meta) => {
 								target = candidate;
+								if approver_protects_path(ctx, &target) {
+									return Err(protected_path_error(&target));
+								}
 								suffix_resolution = Some((path_part.clone(), display));
 								Some(candidate_meta)
 							},
@@ -1516,10 +1521,15 @@ pub(super) async fn find_unique_workspace_suffix(
 			Ok::<(), &'static str>(())
 		})
 		.ok()?;
-	if outcome.entries.len() != 1 {
+	let eligible: Vec<_> = outcome
+		.entries
+		.iter()
+		.filter(|entry| !approver_protects_path(ctx, &entry.absolute_path(&ctx.cwd)))
+		.collect();
+	if eligible.len() != 1 {
 		return None;
 	}
-	let entry = &outcome.entries[0];
+	let entry = eligible[0];
 	Some((entry.absolute_path(&ctx.cwd), entry.path.clone()))
 }
 

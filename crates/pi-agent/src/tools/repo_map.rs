@@ -12,6 +12,7 @@
 use std::{
 	fs, io,
 	path::{Path, PathBuf},
+	sync::Arc,
 };
 
 use pi_ast::map::{
@@ -25,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::read::{DEFAULT_MAX_BYTES, result_with_details, truncate_head};
 use crate::{
-	state::{AgentContext, ToolResult},
+	state::{AgentContext, ToolApprover, ToolResult},
 	tokenizer::Tokenizer,
 	tool::tool_result,
 };
@@ -93,8 +94,9 @@ pub(super) async fn read_directory_map(target: &Path, ctx: &AgentContext) -> Too
 	let root = target.to_path_buf();
 	let token = ctx.cancellation_token.clone();
 	let worker_token = token.clone();
+	let approver = ctx.approver.clone();
 	let built = match tokio::task::spawn_blocking(move || {
-		build_map(&root, &worker_token, MapLimits::default())
+		build_map_with_approver(&root, &worker_token, MapLimits::default(), approver)
 	})
 	.await
 	{
@@ -129,6 +131,15 @@ pub(super) async fn read_directory_map(target: &Path, ctx: &AgentContext) -> Too
 }
 
 fn build_map(root: &Path, token: &CancellationToken, limits: MapLimits) -> io::Result<MapReport> {
+	build_map_with_approver(root, token, limits, None)
+}
+
+fn build_map_with_approver(
+	root: &Path,
+	token: &CancellationToken,
+	limits: MapLimits,
+	approver: Option<Arc<dyn ToolApprover>>,
+) -> io::Result<MapReport> {
 	if token.is_cancelled() {
 		return Ok(MapReport::cancelled());
 	}
@@ -197,6 +208,12 @@ fn build_map(root: &Path, token: &CancellationToken, limits: MapLimits) -> io::R
 		}
 		let absolute = entry.absolute_path(&normalized);
 		let relative = entry.path;
+		if approver
+			.as_ref()
+			.is_some_and(|approver| approver.is_path_protected(&absolute))
+		{
+			continue;
+		}
 		let Some(language) = repo_map_supported_path(&absolute) else {
 			skipped_unsupported += 1;
 			continue;

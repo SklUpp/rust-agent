@@ -242,6 +242,9 @@ pub(super) async fn resolve_archive_read_path(
 				else {
 					continue;
 				};
+				if super::approver_protects_path(ctx, &found) {
+					return Err(super::protected_path_error(&found).to_string());
+				}
 				match tokio::fs::metadata(&found).await {
 					Ok(meta) => {
 						target = found;
