@@ -94,8 +94,8 @@ class WorkspaceSafRepository(
         runCatching {
             AragentLog.i(AragentLog.TAG_REPO, "exportText path=$relativePath bytes=${content.length}")
             val tree = DocumentFile.fromTreeUri(context, treeUri)
+                ?: error("document tree unavailable")
             val name = sanitizeName(relativePath)
-                ?: error("invalid export path")
             val bytes = content.toByteArray(Charsets.UTF_8)
             val tempName = ".$name.tmp-${UUID.randomUUID()}"
             val temp = tree.createFile("text/plain", tempName)

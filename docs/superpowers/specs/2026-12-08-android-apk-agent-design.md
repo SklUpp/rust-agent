@@ -140,7 +140,11 @@ Project workspaces live under `<filesDir>/workspaces/<project>` so `pi-vcs` (`gi
    - `:router` crash/unreachable → `aragent` surfaces explicit endpoint error without corrupting SQLite; UI shows `:router` status & restart action.
    - Network/OAuth failure → `:router` returns structured HTTP error; no automatic blind retry at router layer.
    - `russh` failure → tool returns typed error to model (`ToolResult { is_error: true }`), session continues.
-
+5. **End-to-end Logcat observability (`Aragent*` tags):**
+   - App/UI/Repo/Web (`AragentLog` in `:core:data`): `AragentApp` (`UncaughtExceptionHandler`, `MainActivity`, `AgentConnection`), `AragentRepo` (`AgentRepository`, `WorkspaceSafRepository`, `RouterKeyStore`), `AragentUI` (ViewModels), `AragentWeb` (`WebView` resource/HTTP/render-process/console errors); unit-test-safe when `android.util.Log` is unmocked.
+   - Services/IPC (`NativeLog` in `:core:native`): `AragentSvc` across `AgentForegroundService`, `RouterService`, `RouterClient`, `AragentJni`, `RouterJni`.
+   - Rust JNI/RPC (`crates/aragent-jni/src/logcat.rs`): NDK `liblog` `__android_log_write` + process-wide panic hook under `AragentJni`/`AragentRpc` (skips high-frequency `*_update` deltas, redacts credentials via `aragent::auth::error::redact`, strips `\0`, truncates at 3500B).
+   - Go Router/C ABI (`router-android/log*.go`, `jni_android.c`): CGO `-llog` `__android_log_write` + `logrus`/`gin`/stdlib `log` hook under `AragentRouter` with Bearer/management/cookie/`sk-` redaction.
 ---
 
 ## 6. CI & Verification Strategy

@@ -3,9 +3,9 @@ active_epic_id: e15
 active_story_id: e15s05
 git:
   branch: feat/android-apk
-  head: cd6e348be0
+  head: 237c9f9f34
 handoff:
-  last_step_completed: "Pipelines P1-P5 implemented/reviewed/integrated on feat/android-apk, Yolo host_default() restored with DeniedUnattended on backgrounded interactive prompts (c43c21ea3d), CI upstream jobs green (4626/4626 host tests, Go router tests, 16 KB ELF, D83 notices), feature module kotlinx-serialization-json fix pushed (cd6e348be0)."
+  last_step_completed: "Implemented P1-P5, restored Yolo host_default() (DeniedUnattended on backgrounded prompts), passed full CI 47980763917 (513ad615da), and added end-to-end logcat instrumentation across Kotlin, Rust JNI/RPC (liblog + panic hook), and Go router (-llog + logrus/gin hook) in 637b6dfe4a/237c9f9f34."
   open_decisions:
     - "R0.4: live Termux filesystem MCP smoke written (cf1e673) behind ARAGENT_LIVE_FILESYSTEM_SMOKE; skipped in CI."
     - "Live device proof of arag artifact on Termux/Android arm64 and Android debug APK smoke pending."
@@ -13,4 +13,4 @@ handoff:
     - "2026-12-08: Android APK spec approved (1a, 2a, 3b updated to standard Yolo default with DeniedUnattended on backgrounded prompts, 4a) as temporary priority focus (e15); per-session SQLite DB refactor and universal v0.2.0 closure (e14) deferred until post-APK."
 next_skill: verify-work
 next_work:
-  - "Confirm green android-apk.yml Build debug APK job on cd6e348be0, sync docs/agent-work-handoff.md & epic.yaml, and run/report E2E verification."
+  - "Confirm green android-apk.yml run 47986609903 on 237c9f9f34, refresh downloaded APK artifact, and optionally run live device APK smoke."
