@@ -53,6 +53,7 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     fun start(configJson: String?) {
+        if (_state.value.busy) return
         if (configJson == null) {
             AragentLog.w(AragentLog.TAG_UI, "RouterViewModel.start skipped: config unavailable")
             _state.update { it.copy(error = "Router config unavailable") }

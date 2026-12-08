@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,8 +78,8 @@ fun RouterScreen(
     val panelUrl = state.baseUrl?.takeIf { state.running }?.let { "$it/management.html" }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageProgress by remember { mutableIntStateOf(0) }
+    var renderEpoch by remember { mutableIntStateOf(0) }
     var copiedUrl by remember(state.baseUrl) { mutableStateOf(false) }
-    @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
     Column(
@@ -228,14 +229,17 @@ fun RouterScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    RouterPanelWebView(
-                        panelUrl = panelUrl,
-                        baseUrl = state.baseUrl.orEmpty(),
-                        managementKey = managementKey,
-                        onProgress = { pageProgress = it },
-                        onWebViewCreated = { webViewRef = it },
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                    )
+                    key(renderEpoch) {
+                        RouterPanelWebView(
+                            panelUrl = panelUrl,
+                            baseUrl = state.baseUrl.orEmpty(),
+                            managementKey = managementKey,
+                            onProgress = { pageProgress = it },
+                            onWebViewCreated = { webViewRef = it },
+                            onRendererCrash = { renderEpoch += 1 },
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    }
                 }
             }
         } else {
@@ -263,6 +267,7 @@ private fun RouterPanelWebView(
     managementKey: String,
     onProgress: (Int) -> Unit,
     onWebViewCreated: (WebView?) -> Unit,
+    onRendererCrash: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -271,7 +276,11 @@ private fun RouterPanelWebView(
     DisposableEffect(Unit) {
         onDispose {
             onWebViewCreated(null)
-            webView?.destroy()
+            webView?.apply {
+                stopLoading()
+                loadUrl("about:blank")
+                destroy()
+            }
             webView = null
         }
     }
@@ -329,9 +338,14 @@ private fun RouterPanelWebView(
                     ): Boolean {
                         AragentLog.e(
                             AragentLog.TAG_WEB,
-                            "WebView render process gone didCrash=${detail.didCrash()} priority=${detail.rendererPriorityAtExit()}",
+                            "WebView render process gone didCrash=${detail.didCrash()} priority=${detail.rendererPriorityAtExit()}; recreating WebView",
                         )
-                        return false
+                        onWebViewCreated(null)
+                        (view.parent as? android.view.ViewGroup)?.removeView(view)
+                        runCatching { view.destroy() }
+                        webView = null
+                        onRendererCrash()
+                        return true
                     }
 
                     override fun shouldOverrideUrlLoading(
