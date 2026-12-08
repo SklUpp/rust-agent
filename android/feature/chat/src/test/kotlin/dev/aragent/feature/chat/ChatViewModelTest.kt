@@ -463,4 +463,348 @@ class ChatViewModelTest {
         val steer = backend.sent.last { it.contains("\"type\":\"steer\"") }
         assertEquals(true, steer.contains("\"data\":\"REVG\""))
     }
+
+    @Test
+    fun todoPhasesAreParsedFromState() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        backend.stateResult = """
+            {"isStreaming":false,
+             "todoPhases":[
+                {"name":"Ship",
+                 "tasks":[
+                    {"content":"write code","status":"in_progress"},
+                    {"content":"run tests","status":"completed"},
+                    {"content":"deploy","status":"blocked","blocker":"waiting for review"}
+                 ]}
+             ]}
+        """.trimIndent()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        val phases = viewModel.state.value.todoPhases
+        assertEquals(1, phases.size)
+        assertEquals("Ship", phases.single().name)
+        val tasks = phases.single().tasks
+        assertEquals(3, tasks.size)
+        assertEquals("in_progress", tasks[0].status)
+        assertEquals("completed", tasks[1].status)
+        assertEquals("blocked", tasks[2].status)
+        assertEquals("waiting for review", tasks[2].blocker)
+    }
+
+    @Test
+    fun todoToolEndRefreshesTodoPhases() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+        assertEquals(0, viewModel.state.value.todoPhases.size)
+
+        backend.stateResult = """{"isStreaming":false}"""
+        backend.frames.emit(
+            """{"type":"tool_execution_end","toolCallId":"tc-1","toolName":"todo","isError":false,""" +
+                """"result":{"content":[{"type":"text","text":"ok"}],"details":{"phases":[""" +
+                """{"name":"Next","tasks":[{"content":"ship it","status":"in_progress"}]}]}}}""",
+        )
+        advanceUntilIdle()
+
+        val phases = viewModel.state.value.todoPhases
+        assertEquals("Next", phases.single().name)
+        assertEquals("in_progress", phases.single().tasks.single().status)
+    }
+
+    @Test
+    fun messageSnapshotRestoresTodoPhases() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        backend.stateResult = """
+            {"isStreaming":false,"todoPhases":[
+                {"name":"Stale","tasks":[{"content":"old","status":"pending"}]}
+            ]}
+        """.trimIndent()
+        backend.messagesResult = """
+            {"messages":[
+                {"role":"assistant","content":"working"},
+                {"role":"toolResult","toolCallId":"tc-1","toolName":"todo","isError":false,
+                 "content":[{"type":"text","text":"ok"}],
+                 "details":{"phases":[
+                    {"name":"History","tasks":[{"content":"restore","status":"completed"}]}
+                 ]}}
+            ]}
+        """.trimIndent()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        val phases = viewModel.state.value.todoPhases
+        assertEquals("History", phases.single().name)
+        assertEquals("completed", phases.single().tasks.single().status)
+
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals("History", viewModel.state.value.todoPhases.single().name)
+    }
+
+    @Test
+    fun cycleModelUpdatesModelAndThinkingLevel() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.cycleModel()
+        runCurrent()
+        val requestId = requestIdFor(backend, "cycle_model")
+        assertNotNull("cycle_model must carry a request id", requestId)
+        backend.frames.emit(
+            """{"type":"response","id":"$requestId","command":"cycle_model","success":true,""" +
+                """"data":{"model":{"provider":"anthropic","id":"claude-sonnet-4"},""" +
+                """"thinkingLevel":"high","isScoped":false}}""",
+        )
+        advanceUntilIdle()
+
+        assertEquals("anthropic/claude-sonnet-4", viewModel.state.value.currentModel)
+        assertEquals("high", viewModel.state.value.thinkingLevel)
+    }
+
+    @Test
+    fun cycleModelWithNullThinkingLevelClearsIt() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        backend.stateResult = """{"isStreaming":false,"thinkingLevel":"high"}"""
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+        assertEquals("high", viewModel.state.value.thinkingLevel)
+
+        viewModel.cycleModel()
+        runCurrent()
+        val requestId = requestIdFor(backend, "cycle_model")
+        assertNotNull("cycle_model must carry a request id", requestId)
+        backend.frames.emit(
+            """{"type":"response","id":"$requestId","command":"cycle_model","success":true,""" +
+                """"data":{"model":{"provider":"openai","id":"gpt-5"},"thinkingLevel":null,"isScoped":false}}""",
+        )
+        advanceUntilIdle()
+
+        assertEquals("openai/gpt-5", viewModel.state.value.currentModel)
+        assertEquals(null, viewModel.state.value.thinkingLevel)
+    }
+
+    @Test
+    fun fastModeCommandUpdatesState() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.setFastMode(true)
+        runCurrent()
+        val requestId = requestIdFor(backend, "set_fast_mode")
+        assertNotNull("set_fast_mode must carry a request id", requestId)
+        backend.frames.emit(
+            """{"type":"response","id":"$requestId","command":"set_fast_mode","success":true,""" +
+                """"data":{"enabled":true,"active":true}}""",
+        )
+        advanceUntilIdle()
+
+        assertEquals(true, viewModel.state.value.fastModeEnabled)
+        assertEquals(true, viewModel.state.value.fastModeActive)
+        assertEquals(true, viewModel.state.value.notice?.contains("enabled") == true)
+    }
+
+    @Test
+    fun queueModeCommandsUpdateState() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.setSteeringMode("one-at-a-time")
+        viewModel.setFollowUpMode("all")
+        viewModel.setInterruptMode("wait")
+        advanceUntilIdle()
+
+        assertEquals("one-at-a-time", viewModel.state.value.steeringMode)
+        assertEquals("all", viewModel.state.value.followUpMode)
+        assertEquals("wait", viewModel.state.value.interruptMode)
+        assertEquals(
+            true,
+            backend.sent.any {
+                it.contains("\"type\":\"set_steering_mode\"") &&
+                    it.contains("\"mode\":\"one-at-a-time\"")
+            },
+        )
+        assertEquals(
+            true,
+            backend.sent.any {
+                it.contains("\"type\":\"set_follow_up_mode\"") && it.contains("\"mode\":\"all\"")
+            },
+        )
+        assertEquals(
+            true,
+            backend.sent.any {
+                it.contains("\"type\":\"set_interrupt_mode\"") && it.contains("\"mode\":\"wait\"")
+            },
+        )
+    }
+
+    @Test
+    fun autoRetryToggleUpdatesState() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+        assertEquals(true, viewModel.state.value.autoRetry)
+
+        viewModel.setAutoRetry(false)
+        advanceUntilIdle()
+
+        assertEquals(false, viewModel.state.value.autoRetry)
+        assertEquals(
+            true,
+            backend.sent.any {
+                it.contains("\"type\":\"set_auto_retry\"") && it.contains("\"enabled\":false")
+            },
+        )
+    }
+
+    @Test
+    fun autoRetryStartTracksStateAndAbortClearsIt() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        backend.frames.emit(
+            """{"type":"auto_retry_start","attempt":2,"maxAttempts":4,"delayMs":2000,""" +
+                """"errorMessage":"provider 503"}""",
+        )
+        advanceUntilIdle()
+
+        val state = viewModel.state.value
+        assertEquals(true, state.retrying)
+        assertEquals(2, state.retryAttempt)
+        assertEquals(4, state.retryMaxAttempts)
+        assertEquals("provider 503", state.retryError)
+
+        viewModel.abortRetry()
+        advanceUntilIdle()
+
+        assertEquals(false, viewModel.state.value.retrying)
+        assertEquals(null, viewModel.state.value.retryError)
+        assertEquals("Retry aborted", viewModel.state.value.notice)
+        assertEquals(true, backend.sent.any { it.contains("\"type\":\"abort_retry\"") })
+    }
+
+    @Test
+    fun branchMessagesLoadAndBranchToEntry() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.loadBranchMessages()
+        runCurrent()
+        val listId = requestIdFor(backend, "get_branch_messages")
+        assertNotNull("get_branch_messages must carry a request id", listId)
+        backend.frames.emit(
+            """{"type":"response","id":"$listId","command":"get_branch_messages","success":true,""" +
+                """"data":{"messages":[""" +
+                """{"entryId":"entry-1","text":"first prompt"},""" +
+                """{"entryId":"entry-2","text":"second prompt"}""" +
+                """]}}""",
+        )
+        advanceUntilIdle()
+
+        val branches = viewModel.state.value.branchMessages
+        assertEquals(2, branches.size)
+        assertEquals("entry-1", branches[0].entryId)
+        assertEquals("second prompt", branches[1].text)
+
+        viewModel.branchTo("entry-2")
+        runCurrent()
+        val branchId = requestIdFor(backend, "branch")
+        assertNotNull("branch must carry a request id", branchId)
+        backend.frames.emit(
+            """{"type":"response","id":"$branchId","command":"branch","success":true,""" +
+                """"data":{"text":"second prompt","cancelled":false}}""",
+        )
+        advanceUntilIdle()
+
+        assertEquals(0, viewModel.state.value.branchMessages.size)
+        assertEquals("Branched to selected message", viewModel.state.value.notice)
+        assertEquals(
+            true,
+            backend.sent.any {
+                it.contains("\"type\":\"branch\"") && it.contains("\"entryId\":\"entry-2\"")
+            },
+        )
+    }
+
+    @Test
+    fun openSubagentTranscriptParsesMessages() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.openSubagentTranscript("sa-1")
+        runCurrent()
+        val requestId = requestIdFor(backend, "get_subagent_messages")
+        assertNotNull("get_subagent_messages must carry a request id", requestId)
+        backend.frames.emit(
+            """{"type":"response","id":"$requestId","command":"get_subagent_messages","success":true,""" +
+                """"data":{"sessionFile":"/tmp/sa-1.jsonl","fromByte":0,"nextByte":42,"reset":false,""" +
+                """"entries":[],"messages":[{"role":"assistant","content":"hello from subagent"}]}}""",
+        )
+        advanceUntilIdle()
+
+        val transcript = requireNotNull(viewModel.state.value.subagentTranscript)
+        assertEquals("/tmp/sa-1.jsonl", transcript.sessionFile)
+        assertEquals(42L, transcript.nextByte)
+        assertEquals("hello from subagent", transcript.messages.single().text)
+        assertEquals(false, viewModel.state.value.subagentTranscriptLoading)
+
+        viewModel.closeSubagentTranscript()
+        assertEquals(null, viewModel.state.value.subagentTranscript)
+    }
+
+    @Test
+    fun openUrlRequestOnlyAcceptsHttps() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        backend.frames.emit(
+            """{"type":"extension_ui_request","id":"url-1","method":"open_url","url":"http://insecure.example"}""",
+        )
+        advanceUntilIdle()
+        assertEquals(null, viewModel.state.value.pendingOpenUrl)
+
+        backend.frames.emit(
+            """{"type":"extension_ui_request","id":"url-2","method":"open_url",""" +
+                """"url":"https://secure.example/login"}""",
+        )
+        advanceUntilIdle()
+        assertEquals("https://secure.example/login", viewModel.state.value.pendingOpenUrl)
+
+        viewModel.dismissOpenUrl()
+        assertEquals(null, viewModel.state.value.pendingOpenUrl)
+    }
+
+    @Test
+    fun abortAndPromptEchoesAndSendsCommand() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.abortAndPrompt("new goal")
+        assertEquals(
+            "new goal",
+            viewModel.state.value.messages.last { it.role == "user" }.text,
+        )
+        advanceUntilIdle()
+
+        assertEquals(
+            true,
+            backend.sent.any {
+                it.contains("\"type\":\"abort_and_prompt\"") && it.contains("\"message\":\"new goal\"")
+            },
+        )
+    }
+
+    private fun requestIdFor(backend: FakeBackend, type: String): String? {
+        val command = backend.sent.lastOrNull { it.contains("\"type\":\"$type\"") } ?: return null
+        return Regex("\"id\":\"(req_\\d+)\"")
+            .find(command)?.groupValues?.get(1)
+    }
 }

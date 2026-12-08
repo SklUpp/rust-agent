@@ -1,6 +1,7 @@
 package dev.aragent.feature.chat
 
 import dev.aragent.core.data.rpc.ExtensionUiRequest
+import dev.aragent.core.data.rpc.RpcTodoPhase
 
 data class ChatMessage(
     val id: String,
@@ -8,6 +9,7 @@ data class ChatMessage(
     val text: String,
     val thinking: String = "",
     val streaming: Boolean = false,
+    val customType: String? = null,
 )
 
 data class ToolRun(
@@ -44,6 +46,21 @@ data class SubagentItem(
 ) {
     val running: Boolean get() = status == "running"
 }
+
+/** A subagent transcript opened via get_subagent_messages. */
+data class SubagentTranscript(
+    val subagentId: String? = null,
+    val sessionFile: String = "",
+    val nextByte: Long = 0L,
+    val reset: Boolean = false,
+    val messages: List<ChatMessage> = emptyList(),
+)
+
+/** A user message that can be selected as a branch point. */
+data class BranchMessage(
+    val entryId: String,
+    val text: String,
+)
 
 /** Aggregate session statistics returned by get_session_stats. */
 data class SessionStatsSummary(
@@ -125,6 +142,24 @@ data class ChatUiState(
     val exportedHtmlPath: String? = null,
     val queuedCount: Int = 0,
     val pendingImages: List<PendingImage> = emptyList(),
+    val fastModeEnabled: Boolean = false,
+    val fastModeActive: Boolean = false,
+    val tokensPerSecond: Double? = null,
+    val steeringMode: String? = null,
+    val followUpMode: String? = null,
+    val interruptMode: String? = null,
+    val autoRetry: Boolean = true,
+    val retrying: Boolean = false,
+    val retryAttempt: Int? = null,
+    val retryMaxAttempts: Int? = null,
+    val retryError: String? = null,
+    val todoPhases: List<RpcTodoPhase> = emptyList(),
+    val advisorConfigured: Boolean = false,
+    val advisorStatus: String? = null,
+    val subagentTranscript: SubagentTranscript? = null,
+    val subagentTranscriptLoading: Boolean = false,
+    val branchMessages: List<BranchMessage> = emptyList(),
+    val pendingOpenUrl: String? = null,
 ) {
     val messages: List<ChatMessage>
         get() = timeline.mapNotNull { (it as? ChatTimelineItem.Message)?.message }

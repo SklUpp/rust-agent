@@ -38,11 +38,13 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -53,6 +55,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.PlaylistAdd
@@ -109,12 +112,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.data.rpc.ExtensionUiRequest
+import dev.aragent.core.data.rpc.RpcTodoItem
+import dev.aragent.core.data.rpc.RpcTodoPhase
 import dev.aragent.core.ui.CodeBlockCard
 import dev.aragent.core.ui.EmptyStateCard
 import dev.aragent.core.ui.ErrorBannerCard
@@ -158,6 +164,18 @@ fun ChatScreen(
     onExportHtml: () -> Unit = {},
     onClearStats: () -> Unit = {},
     onSetSubagentSubscription: (String) -> Unit = {},
+    onSetFastMode: (Boolean) -> Unit = {},
+    onSetAutoRetry: (Boolean) -> Unit = {},
+    onAbortRetry: () -> Unit = {},
+    onSetSteeringMode: (String) -> Unit = {},
+    onSetFollowUpMode: (String) -> Unit = {},
+    onSetInterruptMode: (String) -> Unit = {},
+    onLoadAdvisorStatus: () -> Unit = {},
+    onLoadBranchMessages: () -> Unit = {},
+    onBranchTo: (String) -> Unit = {},
+    onOpenSubagentTranscript: (String) -> Unit = {},
+    onCloseSubagentTranscript: () -> Unit = {},
+    onDismissOpenUrl: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -169,6 +187,7 @@ fun ChatScreen(
     var showModelSheet by remember { mutableStateOf(false) }
     var showThinkingSheet by remember { mutableStateOf(false) }
     var showStatsSheet by remember { mutableStateOf(false) }
+    var showBranchSheet by remember { mutableStateOf(false) }
     var imageError by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -244,7 +263,18 @@ fun ChatScreen(
         }
 
         if (state.subagents.isNotEmpty()) {
-            SubagentsBar(subagents = state.subagents)
+            SubagentsBar(
+                subagents = state.subagents,
+                onOpenTranscript = onOpenSubagentTranscript,
+            )
+        }
+
+        if (state.todoPhases.isNotEmpty()) {
+            TodoTrackerBanner(phases = state.todoPhases)
+        }
+
+        if (state.retrying) {
+            RetryBanner(state = state, onAbortRetry = onAbortRetry)
         }
 
         state.notice?.let { message ->
@@ -459,7 +489,37 @@ fun ChatScreen(
             onExportHtml = onExportHtml,
             onClearStats = onClearStats,
             onSetSubagentSubscription = onSetSubagentSubscription,
+            onSetFastMode = onSetFastMode,
+            onSetAutoRetry = onSetAutoRetry,
+            onSetSteeringMode = onSetSteeringMode,
+            onSetFollowUpMode = onSetFollowUpMode,
+            onSetInterruptMode = onSetInterruptMode,
+            onLoadAdvisorStatus = onLoadAdvisorStatus,
+            onOpenBranchPicker = {
+                onLoadBranchMessages()
+                showBranchSheet = true
+            },
             onDismiss = { showStatsSheet = false },
+        )
+    }
+
+    if (showBranchSheet) {
+        BranchPickerSheet(
+            messages = state.branchMessages,
+            onSelect = { entryId ->
+                onBranchTo(entryId)
+                showBranchSheet = false
+            },
+            onRefresh = onLoadBranchMessages,
+            onDismiss = { showBranchSheet = false },
+        )
+    }
+
+    if (state.subagentTranscript != null || state.subagentTranscriptLoading) {
+        SubagentTranscriptSheet(
+            transcript = state.subagentTranscript,
+            loading = state.subagentTranscriptLoading,
+            onClose = onCloseSubagentTranscript,
         )
     }
 
@@ -469,6 +529,13 @@ fun ChatScreen(
             onAnswerConfirmed = onAnswerConfirmed,
             onAnswerValue = onAnswerValue,
             onCancel = onCancelDialog,
+        )
+    }
+
+    state.pendingOpenUrl?.let { url ->
+        PendingOpenUrlDialog(
+            url = url,
+            onDismiss = onDismissOpenUrl,
         )
     }
 }
@@ -857,9 +924,19 @@ private fun AssistantMessageCard(message: ChatMessage) {
     var showThinking by rememberSaveable(message.id) { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
+    val isAdvisor = message.customType == "advisor"
+    val accent = if (isAdvisor) {
+        MaterialTheme.colorScheme.tertiary
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = if (isAdvisor) {
+            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -877,15 +954,23 @@ private fun AssistantMessageCard(message: ChatMessage) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.SmartToy,
+                        imageVector = if (isAdvisor) {
+                            Icons.Outlined.AutoAwesome
+                        } else {
+                            Icons.Outlined.SmartToy
+                        },
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = accent,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = message.role.replaceFirstChar { it.uppercase() },
+                        text = if (isAdvisor) {
+                            "Advisor"
+                        } else {
+                            message.role.replaceFirstChar { it.uppercase() }
+                        },
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = accent,
                     )
                     if (message.streaming) {
                         StatusPill(label = "Streaming", tone = StatusTone.Info, loading = true)
@@ -1068,7 +1153,10 @@ private fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
 }
 
 @Composable
-private fun SubagentsBar(subagents: List<SubagentItem>) {
+private fun SubagentsBar(
+    subagents: List<SubagentItem>,
+    onOpenTranscript: (String) -> Unit,
+) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val running = subagents.count { it.running }
     Surface(
@@ -1110,7 +1198,10 @@ private fun SubagentsBar(subagents: List<SubagentItem>) {
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     subagents.forEach { subagent ->
-                        SubagentRow(subagent)
+                        SubagentRow(
+                            subagent = subagent,
+                            onOpenTranscript = onOpenTranscript,
+                        )
                     }
                 }
             }
@@ -1119,9 +1210,15 @@ private fun SubagentsBar(subagents: List<SubagentItem>) {
 }
 
 @Composable
-private fun SubagentRow(subagent: SubagentItem) {
+private fun SubagentRow(
+    subagent: SubagentItem,
+    onOpenTranscript: (String) -> Unit,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpenTranscript(subagent.id) }
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1162,6 +1259,192 @@ private fun SubagentRow(subagent: SubagentItem) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        Icon(
+            imageVector = Icons.Outlined.History,
+            contentDescription = "Open transcript",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp),
+        )
+    }
+}
+
+@Composable
+private fun TodoTrackerBanner(phases: List<RpcTodoPhase>) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val tasks = phases.flatMap { it.tasks }
+    val completed = tasks.count { it.status == "completed" }
+    val active = tasks.count { it.status == "in_progress" }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Checklist,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text("Todo", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = buildString {
+                        append("$completed/${tasks.size} done")
+                        if (active > 0) append(" · $active active")
+                        append(" · ${phases.size} phase${if (phases.size == 1) "" else "s"}")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    phases.forEach { phase ->
+                        Text(
+                            text = phase.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        phase.tasks.forEach { task ->
+                            TodoTaskRow(task)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodoTaskRow(task: RpcTodoItem) {
+    val statusColor = when (task.status) {
+        "completed" -> LocalStatusColors.current.success
+        "in_progress" -> MaterialTheme.colorScheme.primary
+        "blocked" -> MaterialTheme.colorScheme.error
+        "abandoned" -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            when (task.status) {
+                "in_progress" -> CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 2.dp,
+                )
+                "completed" -> Icon(
+                    imageVector = Icons.Outlined.CheckCircle,
+                    contentDescription = null,
+                    tint = statusColor,
+                    modifier = Modifier.size(14.dp),
+                )
+                "blocked" -> Icon(
+                    imageVector = Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = statusColor,
+                    modifier = Modifier.size(14.dp),
+                )
+                "abandoned" -> Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = null,
+                    tint = statusColor,
+                    modifier = Modifier.size(14.dp),
+                )
+                else -> Icon(
+                    imageVector = Icons.Outlined.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Text(
+                text = task.content,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (task.status == "completed") {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = task.status.replace('_', ' '),
+                style = MaterialTheme.typography.labelSmall,
+                color = statusColor,
+            )
+        }
+        task.blocker?.takeIf { it.isNotBlank() }?.let { blocker ->
+            Text(
+                text = "Blocked: $blocker",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = 20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RetryBanner(state: ChatUiState, onAbortRetry: () -> Unit) {
+    val attempt = state.retryAttempt
+    val max = state.retryMaxAttempts
+    val label = when {
+        attempt == null -> "Waiting to retry"
+        max != null -> "Retry attempt $attempt/$max"
+        else -> "Retry attempt $attempt"
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Refresh,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.labelLarge)
+                state.retryError?.takeIf { it.isNotBlank() }?.let { error ->
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            TextButton(onClick = onAbortRetry) {
+                Text("Abort retry")
+            }
         }
     }
 }
@@ -1764,6 +2047,13 @@ private fun StatsSheet(
     onExportHtml: () -> Unit,
     onClearStats: () -> Unit,
     onSetSubagentSubscription: (String) -> Unit,
+    onSetFastMode: (Boolean) -> Unit,
+    onSetAutoRetry: (Boolean) -> Unit,
+    onSetSteeringMode: (String) -> Unit,
+    onSetFollowUpMode: (String) -> Unit,
+    onSetInterruptMode: (String) -> Unit,
+    onLoadAdvisorStatus: () -> Unit,
+    onOpenBranchPicker: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val usage = state.contextUsage
@@ -1866,6 +2156,76 @@ private fun StatsSheet(
                 }
             }
 
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Text("Execution", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Fast mode", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "Request the provider's priority service tier.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = state.fastModeEnabled,
+                    onCheckedChange = onSetFastMode,
+                )
+            }
+            if (state.fastModeEnabled && !state.fastModeActive) {
+                Text(
+                    text = "Priority tier is not active for the current model.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto-retry", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "Retry transient provider failures automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = state.autoRetry,
+                    onCheckedChange = onSetAutoRetry,
+                )
+            }
+            state.tokensPerSecond?.takeIf { it > 0.0 }?.let { rate ->
+                StatRow("Tokens/sec", "%.1f".format(rate))
+            }
+
+            Text("Queue modes", style = MaterialTheme.typography.labelLarge)
+            ModeChipRow(
+                title = "Steering",
+                options = listOf("all", "one-at-a-time"),
+                current = state.steeringMode,
+                onSelect = onSetSteeringMode,
+            )
+            ModeChipRow(
+                title = "Follow-up",
+                options = listOf("all", "one-at-a-time"),
+                current = state.followUpMode,
+                onSelect = onSetFollowUpMode,
+            )
+            ModeChipRow(
+                title = "Interrupt",
+                options = listOf("immediate", "wait"),
+                current = state.interruptMode,
+                onSelect = onSetInterruptMode,
+            )
+
             Text("Subagent updates", style = MaterialTheme.typography.labelLarge)
             Row(
                 modifier = Modifier
@@ -1880,6 +2240,41 @@ private fun StatsSheet(
                         label = { Text(level) },
                     )
                 }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Advisor", style = MaterialTheme.typography.labelLarge)
+                IconButton(onClick = onLoadAdvisorStatus) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh advisor status")
+                }
+            }
+            Text(
+                text = when {
+                    !state.advisorConfigured -> "Advisor is not configured for this session."
+                    !state.advisorStatus.isNullOrBlank() -> state.advisorStatus
+                    else -> "Advisor is configured."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            FilledTonalButton(
+                onClick = onOpenBranchPicker,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.History,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Branch from a message")
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -1911,6 +2306,36 @@ private fun StatsSheet(
 }
 
 @Composable
+private fun ModeChipRow(
+    title: String,
+    options: List<String>,
+    current: String?,
+    onSelect: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            options.forEach { option ->
+                FilterChip(
+                    selected = current == option,
+                    onClick = { onSelect(option) },
+                    label = { Text(option) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun StatRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1928,6 +2353,266 @@ private fun StatRow(label: String, value: String) {
             fontFamily = FontFamily.Monospace,
         )
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BranchPickerSheet(
+    messages: List<BranchMessage>,
+    onSelect: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Branch from a message", style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh branch points")
+                }
+            }
+            Text(
+                text = "Select a user message to rewind the conversation to that point.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (messages.isEmpty()) {
+                Text(
+                    text = "No branch points loaded. Tap refresh to load them.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(messages, key = { it.entryId }) { entry ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelect(entry.entryId) },
+                        ) {
+                            ListItem(
+                                headlineContent = {
+                                    Text(
+                                        text = entry.text.ifBlank { "(empty message)" },
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                supportingContent = {
+                                    Text(
+                                        text = entry.entryId,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SubagentTranscriptSheet(
+    transcript: SubagentTranscript?,
+    loading: Boolean,
+    onClose: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onClose) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Subagent transcript", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    }
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close transcript")
+                    }
+                }
+            }
+            transcript?.let { item ->
+                val label = item.subagentId?.takeIf { it.isNotBlank() }
+                    ?: item.sessionFile.takeIf { it.isNotBlank() }
+                label?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (item.messages.isEmpty()) {
+                    Text(
+                        text = "No messages in this transcript yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(item.messages) { message ->
+                            TranscriptMessageRow(message)
+                        }
+                    }
+                }
+            }
+            if (transcript == null && loading) {
+                Text(
+                    text = "Loading transcript…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TranscriptMessageRow(message: ChatMessage) {
+    val advisor = message.customType == "advisor"
+    Surface(
+        color = if (advisor) {
+            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.4f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = when {
+                    advisor -> "Advisor"
+                    message.role == "user" -> "User"
+                    message.role == "assistant" -> "Assistant"
+                    else -> message.role.replaceFirstChar { it.uppercase() }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (advisor) {
+                    MaterialTheme.colorScheme.tertiary
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
+            )
+            if (message.thinking.isNotBlank()) {
+                Text(
+                    text = "Thinking (${message.thinking.length} chars)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (message.text.isNotBlank()) {
+                SelectionContainer {
+                    MarkdownText(
+                        text = message.text,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingOpenUrlDialog(url: String, onDismiss: () -> Unit) {
+    val uriHandler = LocalUriHandler.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val safeUrl = url.trim()
+    if (!safeUrl.startsWith("https://", ignoreCase = true)) {
+        LaunchedEffect(safeUrl) { onDismiss() }
+        return
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Open external link") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "The runtime wants to open this URL:",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                SelectionContainer {
+                    Text(
+                        text = safeUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    runCatching { uriHandler.openUri(safeUrl) }
+                    onDismiss()
+                },
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Open")
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(
+                    onClick = { clipboard.setText(AnnotatedString(safeUrl)) },
+                ) {
+                    Text("Copy")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Close")
+                }
+            }
+        },
+    )
 }
 
 @Composable

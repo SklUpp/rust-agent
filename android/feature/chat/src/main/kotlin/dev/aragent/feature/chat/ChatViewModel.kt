@@ -10,6 +10,8 @@ import dev.aragent.core.data.rpc.RpcCommand
 import dev.aragent.core.data.rpc.RpcFrame
 import dev.aragent.core.data.rpc.RpcFrameTypes
 import dev.aragent.core.data.rpc.RpcImage
+import dev.aragent.core.data.rpc.RpcTodoItem
+import dev.aragent.core.data.rpc.RpcTodoPhase
 import dev.aragent.core.data.rpc.delta
 import dev.aragent.core.data.rpc.textContent
 import dev.aragent.core.data.rpc.thinkingContent
@@ -39,6 +41,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private var localEchoSeq = 0
+    private var hasToolTodoPhases = false
     private var bashSeq = 0
     private var imageSeq = 0
     private var dialogTimeoutJob: Job? = null
@@ -52,6 +55,15 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         ChatSlashCommand("handoff", "Hand off this session to a fresh context"),
         ChatSlashCommand("rename", "Rename this session"),
         ChatSlashCommand("help", "List available commands"),
+        ChatSlashCommand("fast", "Toggle fast mode (on/off)"),
+        ChatSlashCommand("retry", "Configure auto-retry (on/off/abort)"),
+        ChatSlashCommand("steer-mode", "Set steering queue mode (all/one-at-a-time)"),
+        ChatSlashCommand("follow-up-mode", "Set follow-up queue mode (all/one-at-a-time)"),
+        ChatSlashCommand("interrupt", "Set interrupt mode (immediate/wait)"),
+        ChatSlashCommand("branch", "List branch points or branch to an entry"),
+        ChatSlashCommand("advisor", "Show advisor status"),
+        ChatSlashCommand("cycle-model", "Cycle to the next available model"),
+        ChatSlashCommand("cycle-thinking", "Cycle to the next thinking level"),
     )
 
     init {
@@ -106,22 +118,35 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             AragentLog.TAG_UI,
             "ChatViewModel.sendPrompt chars=${message.length} images=${images.size}",
         )
-        _state.update { current ->
-            current.copy(
-                timeline = current.timeline + ChatTimelineItem.Message(
-                    ChatMessage(
-                        id = "local-${localEchoSeq++}",
-                        role = "user",
-                        text = message,
-                    ),
-                ),
-                streaming = true,
-                error = null,
-            )
-        }
+        echoUserMessage(message)
         viewModelScope.launch {
             repository.send(
                 RpcCommand.Prompt(
+                    message = message,
+                    images = images.ifEmpty { null },
+                ),
+            ).onSuccess {
+                if (selectedIds.isNotEmpty()) {
+                    _state.update { current ->
+                        current.copy(
+                            pendingImages = current.pendingImages.filterNot { it.id in selectedIds },
+                        )
+                    }
+                }
+            }.onFailure(::fail)
+        }
+    }
+
+    fun abortAndPrompt(text: String) {
+        val message = text.trim()
+        if (message.isEmpty()) return
+        val selected = _state.value.pendingImages
+        val images = selected.toRpcImages()
+        val selectedIds = selected.mapTo(HashSet()) { it.id }
+        echoUserMessage(message)
+        viewModelScope.launch {
+            repository.send(
+                RpcCommand.AbortAndPrompt(
                     message = message,
                     images = images.ifEmpty { null },
                 ),
@@ -215,7 +240,9 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     fun abort() {
         AragentLog.i(AragentLog.TAG_UI, "ChatViewModel.abort")
         viewModelScope.launch {
-            repository.cancelTurn().onFailure(::fail)
+            repository.cancelTurn()
+                .onSuccess { _state.update { it.copy(retrying = false) } }
+                .onFailure(::fail)
         }
     }
 
@@ -338,6 +365,72 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     renameSession(args)
                 }
             }
+            "fast" -> {
+                val enabled = parseToggle(args, _state.value.fastModeEnabled)
+                if (enabled == null) {
+                    _state.update { it.copy(notice = "Usage: /fast [on|off]") }
+                } else {
+                    setFastMode(enabled)
+                }
+            }
+            "retry" -> when (args.lowercase()) {
+                "abort", "stop", "cancel" -> abortRetry()
+                else -> {
+                    val enabled = parseToggle(args, _state.value.autoRetry)
+                    if (enabled == null) {
+                        _state.update { it.copy(notice = "Usage: /retry [on|off|abort]") }
+                    } else {
+                        setAutoRetry(enabled)
+                    }
+                }
+            }
+            "steer-mode" -> {
+                if (args.isBlank()) {
+                    _state.update {
+                        it.copy(notice = "Steering mode: ${it.steeringMode ?: "default"}")
+                    }
+                } else {
+                    setSteeringMode(args)
+                }
+            }
+            "follow-up-mode" -> {
+                if (args.isBlank()) {
+                    _state.update {
+                        it.copy(notice = "Follow-up mode: ${it.followUpMode ?: "default"}")
+                    }
+                } else {
+                    setFollowUpMode(args)
+                }
+            }
+            "interrupt" -> {
+                if (args.isBlank()) {
+                    _state.update {
+                        it.copy(notice = "Interrupt mode: ${it.interruptMode ?: "default"}")
+                    }
+                } else {
+                    setInterruptMode(args)
+                }
+            }
+            "branch" -> {
+                val target = args.trim()
+                if (target.isEmpty() || target.equals("list", ignoreCase = true)) {
+                    loadBranchMessages()
+                } else {
+                    val indexed = target.toIntOrNull()?.let { index ->
+                        _state.value.branchMessages.getOrNull(index - 1)
+                    }
+                    when {
+                        indexed != null -> branchTo(indexed.entryId)
+                        target.toIntOrNull() != null -> _state.update {
+                            it.copy(notice = "No branch point at index $target. Run /branch to list")
+                        }
+                        else -> branchTo(target)
+                    }
+                }
+            }
+            "advisor" -> loadAdvisorStatus()
+            "cycle-model" -> cycleModel()
+            "cycle-thinking" -> cycleThinkingLevel()
             "help" -> showHelp()
             else -> {
                 val known = _state.value.availableCommands.any {
@@ -393,6 +486,280 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 }
                 .onFailure(::fail)
         }
+    }
+
+    fun setFastMode(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.request(timeoutMs = 15_000L) { id ->
+                RpcCommand.SetFastMode(id = id, enabled = enabled)
+            }
+                .onSuccess { frame ->
+                    val data = frame.data as? JsonObject
+                    val resolved = data?.bool("enabled") ?: enabled
+                    val active = data?.bool("active") ?: false
+                    _state.update {
+                        it.copy(
+                            fastModeEnabled = resolved,
+                            fastModeActive = active,
+                            notice = "Fast mode ${if (resolved) "enabled" else "disabled"}",
+                        )
+                    }
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    fun setAutoRetry(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.send(RpcCommand.SetAutoRetry(enabled = enabled))
+                .onSuccess {
+                    _state.update {
+                        it.copy(
+                            autoRetry = enabled,
+                            notice = "Auto-retry ${if (enabled) "enabled" else "disabled"}",
+                        )
+                    }
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    fun abortRetry() {
+        viewModelScope.launch {
+            repository.send(RpcCommand.AbortRetry())
+                .onSuccess {
+                    _state.update {
+                        it.copy(retrying = false, retryError = null, notice = "Retry aborted")
+                    }
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    fun cycleModel() {
+        viewModelScope.launch {
+            repository.request(timeoutMs = 15_000L) { id -> RpcCommand.CycleModel(id = id) }
+                .onSuccess { frame ->
+                    val dataObj = frame.data as? JsonObject
+                    val model = dataObj?.get("model") as? JsonObject
+                    val provider = model?.str("provider")
+                    val modelId = model?.str("id", "modelId")
+                    val hasThinking = dataObj?.containsKey("thinkingLevel") == true
+                    val label = if (provider != null && modelId != null) {
+                        "$provider/$modelId"
+                    } else {
+                        null
+                    }
+                    _state.update {
+                        it.copy(
+                            currentModel = label ?: it.currentModel,
+                            thinkingLevel = if (label != null && hasThinking) {
+                                dataObj?.str("thinkingLevel")
+                            } else {
+                                it.thinkingLevel
+                            },
+                            notice = label?.let { value -> "Model: $value" }
+                                ?: "No other model available",
+                        )
+                    }
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    fun cycleThinkingLevel() {
+        viewModelScope.launch {
+            repository.request(timeoutMs = 15_000L) { id ->
+                RpcCommand.CycleThinkingLevel(id = id)
+            }
+                .onSuccess { frame ->
+                    val level = (frame.data as? JsonObject)?.str("level")
+                    _state.update {
+                        it.copy(
+                            thinkingLevel = level ?: it.thinkingLevel,
+                            notice = level?.let { value -> "Thinking level: $value" }
+                                ?: "No thinking levels available",
+                        )
+                    }
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    fun setSteeringMode(mode: String) {
+        val resolved = queueMode(mode)
+        if (resolved == null) {
+            _state.update { it.copy(notice = "Usage: /steer-mode all|one-at-a-time") }
+            return
+        }
+        viewModelScope.launch {
+            repository.send(RpcCommand.SetSteeringMode(mode = resolved))
+                .onSuccess {
+                    _state.update {
+                        it.copy(steeringMode = resolved, notice = "Steering mode: $resolved")
+                    }
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    fun setFollowUpMode(mode: String) {
+        val resolved = queueMode(mode)
+        if (resolved == null) {
+            _state.update { it.copy(notice = "Usage: /follow-up-mode all|one-at-a-time") }
+            return
+        }
+        viewModelScope.launch {
+            repository.send(RpcCommand.SetFollowUpMode(mode = resolved))
+                .onSuccess {
+                    _state.update {
+                        it.copy(followUpMode = resolved, notice = "Follow-up mode: $resolved")
+                    }
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    fun setInterruptMode(mode: String) {
+        val resolved = when (val raw = mode.trim().lowercase()) {
+            "immediate", "now" -> "immediate"
+            "wait", "after" -> "wait"
+            else -> null
+        }
+        if (resolved == null) {
+            _state.update { it.copy(notice = "Usage: /interrupt immediate|wait") }
+            return
+        }
+        viewModelScope.launch {
+            repository.send(RpcCommand.SetInterruptMode(mode = resolved))
+                .onSuccess {
+                    _state.update {
+                        it.copy(interruptMode = resolved, notice = "Interrupt mode: $resolved")
+                    }
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    fun loadAdvisorStatus() {
+        viewModelScope.launch {
+            repository.request(timeoutMs = 15_000L) { id ->
+                RpcCommand.GetAdvisorStatus(id = id)
+            }
+                .onSuccess { frame ->
+                    val data = frame.data as? JsonObject
+                    val configured = data?.bool("configured") ?: false
+                    val status = data?.str("status")
+                    _state.update {
+                        it.copy(
+                            advisorConfigured = configured,
+                            advisorStatus = status,
+                            notice = when {
+                                !configured -> "Advisor not configured"
+                                status != null -> "Advisor: ${status.take(120)}"
+                                else -> "Advisor configured"
+                            },
+                        )
+                    }
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    fun loadBranchMessages() {
+        viewModelScope.launch {
+            repository.request(timeoutMs = 15_000L) { id ->
+                RpcCommand.GetBranchMessages(id = id)
+            }
+                .onSuccess { frame ->
+                    val messages = parseBranchMessages(frame.data)
+                    _state.update {
+                        it.copy(
+                            branchMessages = messages,
+                            notice = if (messages.isEmpty()) {
+                                "No branch points available"
+                            } else {
+                                "${messages.size} branch points loaded"
+                            },
+                        )
+                    }
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    fun branchTo(entryId: String) {
+        val id = entryId.trim()
+        if (id.isEmpty()) return
+        viewModelScope.launch {
+            repository.request(timeoutMs = 15_000L) { requestId ->
+                RpcCommand.Branch(id = requestId, entryId = id)
+            }
+                .onSuccess {
+                    _state.update {
+                        it.copy(
+                            branchMessages = emptyList(),
+                            streaming = false,
+                            notice = "Branched to selected message",
+                        )
+                    }
+                    refresh()
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    fun openSubagentTranscript(subagentId: String) {
+        val id = subagentId.trim()
+        if (id.isEmpty()) return
+        _state.update { it.copy(subagentTranscriptLoading = true) }
+        viewModelScope.launch {
+            repository.request(timeoutMs = 30_000L) { requestId ->
+                RpcCommand.GetSubagentMessages(
+                    id = requestId,
+                    subagentId = id,
+                    fromByte = 0L,
+                )
+            }
+                .onSuccess { frame ->
+                    val data = frame.data as? JsonObject
+                    val messages = ((data?.get("messages") as? JsonArray) ?: emptyList()).mapNotNull { element ->
+                        toMessageWithTools(element)?.let { parsed ->
+                            ChatMessage(
+                                id = parsed.id,
+                                role = parsed.role,
+                                text = parsed.text,
+                                thinking = parsed.thinking,
+                                customType = parsed.customType,
+                            )
+                        }
+                    }
+                    _state.update {
+                        it.copy(
+                            subagentTranscript = SubagentTranscript(
+                                subagentId = id,
+                                sessionFile = data?.str("sessionFile") ?: id,
+                                nextByte = data?.long("nextByte") ?: 0L,
+                                reset = data?.bool("reset") ?: false,
+                                messages = messages,
+                            ),
+                            subagentTranscriptLoading = false,
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    _state.update { it.copy(subagentTranscriptLoading = false) }
+                    fail(error)
+                }
+        }
+    }
+
+    fun closeSubagentTranscript() {
+        _state.update { it.copy(subagentTranscript = null, subagentTranscriptLoading = false) }
+    }
+
+    fun dismissOpenUrl() {
+        _state.update { it.copy(pendingOpenUrl = null) }
     }
 
     fun compactNow(customInstructions: String? = null) {
@@ -507,6 +874,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         viewModelScope.launch {
             repository.send(RpcCommand.NewSession())
                 .onSuccess {
+                    hasToolTodoPhases = false
                     _state.update { current ->
                         current.copy(
                             timeline = emptyList(),
@@ -567,6 +935,13 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     private fun sendRawUserMessage(message: String) {
+        echoUserMessage(message)
+        viewModelScope.launch {
+            repository.send(RpcCommand.Prompt(message = message)).onFailure(::fail)
+        }
+    }
+
+    private fun echoUserMessage(message: String) {
         _state.update { current ->
             current.copy(
                 timeline = current.timeline + ChatTimelineItem.Message(
@@ -579,9 +954,6 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 streaming = true,
                 error = null,
             )
-        }
-        viewModelScope.launch {
-            repository.send(RpcCommand.Prompt(message = message)).onFailure(::fail)
         }
     }
 
@@ -636,7 +1008,15 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             }
             RpcFrameTypes.AUTO_RETRY_START -> {
                 val text = frame.errorMessage ?: frameText(frame.message) ?: "Retrying request…"
-                _state.update { it.copy(notice = text) }
+                _state.update {
+                    it.copy(
+                        retrying = true,
+                        retryAttempt = frame.attempt ?: it.retryAttempt,
+                        retryMaxAttempts = frame.maxAttempts ?: it.retryMaxAttempts,
+                        retryError = frame.errorMessage ?: it.retryError,
+                        notice = text,
+                    )
+                }
             }
             RpcFrameTypes.AUTO_RETRY_END -> {
                 val text = frame.finalError
@@ -644,7 +1024,18 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     ?: frame.error
                     ?: frameText(frame.message)
                     ?: if (frame.success == false) "Retry failed" else null
-                _state.update { it.copy(notice = text ?: "Retry finished") }
+                _state.update {
+                    it.copy(
+                        retrying = false,
+                        retryAttempt = frame.attempt ?: it.retryAttempt,
+                        retryError = if (frame.success == true) {
+                            null
+                        } else {
+                            text ?: it.retryError
+                        },
+                        notice = text ?: "Retry finished",
+                    )
+                }
             }
             RpcFrameTypes.SUBAGENT_LIFECYCLE -> handleSubagentLifecycle(frame)
             RpcFrameTypes.SUBAGENT_PROGRESS -> handleSubagentProgress(frame)
@@ -972,6 +1363,12 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     _state.update { it.copy(notice = text) }
                 }
             }
+            "open_url" -> {
+                val url = (frame.url ?: frame.launchUrl)?.trim()
+                if (!url.isNullOrEmpty() && url.startsWith("https://", ignoreCase = true)) {
+                    _state.update { it.copy(pendingOpenUrl = url) }
+                }
+            }
         }
     }
 
@@ -1053,11 +1450,14 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 text = parsed.text,
                 thinking = parsed.thinking,
                 streaming = streaming,
+                customType = parsed.customType,
             )
             val streamingIndex = timeline.indexOfLast {
                 it is ChatTimelineItem.Message && it.message.streaming
             }
-            val shouldRenderMessage = message.text.isNotEmpty() || message.thinking.isNotEmpty() || streaming
+            val shouldRenderMessage = message.text.isNotEmpty() ||
+                message.thinking.isNotEmpty() ||
+                (streaming && message.role != "custom")
             when {
                 streamingIndex >= 0 && message.role == "assistant" -> {
                     if (shouldRenderMessage) {
@@ -1101,6 +1501,13 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     }
                 },
             )
+        }
+        if (obj.str("toolName") == "todo") {
+            val phases = (obj["details"] as? JsonObject)?.get("phases")
+            parseTodoPhases(phases)?.let { parsed ->
+                hasToolTodoPhases = true
+                _state.update { it.copy(todoPhases = parsed) }
+            }
         }
     }
 
@@ -1162,6 +1569,13 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 },
             )
         }
+        if (frame.toolName == "todo") {
+            val phases = ((result as? JsonObject)?.get("details") as? JsonObject)?.get("phases")
+            parseTodoPhases(phases)?.let { parsed ->
+                hasToolTodoPhases = true
+                _state.update { it.copy(todoPhases = parsed) }
+            }
+        }
     }
 
     private fun applyMessageSnapshot(element: JsonElement) {
@@ -1173,6 +1587,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         } ?: return
 
         val rebuilt = mutableListOf<ChatTimelineItem>()
+        var snapshotTodoPhases: List<RpcTodoPhase>? = null
         for (raw in array) {
             val obj = raw as? JsonObject ?: continue
             val role = obj["role"]?.jsonPrimitive?.contentOrNull ?: continue
@@ -1180,6 +1595,10 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 val callId = obj["toolCallId"]?.jsonPrimitive?.contentOrNull ?: continue
                 val output = obj["content"]?.textContent().orEmpty()
                 val isError = obj["isError"]?.jsonPrimitive?.booleanOrNull ?: false
+                if (obj.str("toolName") == "todo") {
+                    val phases = (obj["details"] as? JsonObject)?.get("phases")
+                    parseTodoPhases(phases)?.let { snapshotTodoPhases = it }
+                }
                 val idx = rebuilt.indexOfLast { it is ChatTimelineItem.Tool && it.tool.id == callId }
                 if (idx >= 0) {
                     val existing = (rebuilt[idx] as ChatTimelineItem.Tool).tool
@@ -1197,6 +1616,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                         role = parsed.role,
                         text = parsed.text,
                         thinking = parsed.thinking,
+                        customType = parsed.customType,
                     ),
                 )
             }
@@ -1204,7 +1624,13 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 rebuilt += ChatTimelineItem.Tool(tool)
             }
         }
-        _state.update { it.copy(timeline = rebuilt) }
+        hasToolTodoPhases = snapshotTodoPhases != null
+        _state.update {
+            it.copy(
+                timeline = rebuilt,
+                todoPhases = snapshotTodoPhases ?: emptyList(),
+            )
+        }
     }
 
     private fun applyStateSnapshot(element: JsonElement) {
@@ -1225,6 +1651,13 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val autoCompaction = objectValue.bool("autoCompactionEnabled", "autoCompaction")
         val queuedCount = objectValue.int("queuedMessageCount", "queuedCount", "queueSize")
         val subagentSubscription = objectValue.str("subagentSubscription", "subagentLevel")
+        val todoPhases = parseTodoPhases(objectValue["todoPhases"])
+        val fastModeEnabled = objectValue.bool("fastModeEnabled")
+        val fastModeActive = objectValue.bool("fastModeActive")
+        val tokensPerSecond = objectValue.double("tokensPerSecond")
+        val steeringMode = objectValue.str("steeringMode")
+        val followUpMode = objectValue.str("followUpMode")
+        val interruptMode = objectValue.str("interruptMode")
         _state.update {
             it.copy(
                 streaming = streaming,
@@ -1235,9 +1668,69 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 autoCompaction = autoCompaction ?: it.autoCompaction,
                 queuedCount = queuedCount ?: it.queuedCount,
                 subagentSubscription = subagentSubscription ?: it.subagentSubscription,
+                todoPhases = if (!hasToolTodoPhases) {
+                    todoPhases ?: it.todoPhases
+                } else {
+                    it.todoPhases
+                },
+                fastModeEnabled = fastModeEnabled ?: it.fastModeEnabled,
+                fastModeActive = fastModeActive ?: it.fastModeActive,
+                tokensPerSecond = tokensPerSecond ?: it.tokensPerSecond,
+                steeringMode = steeringMode ?: it.steeringMode,
+                followUpMode = followUpMode ?: it.followUpMode,
+                interruptMode = interruptMode ?: it.interruptMode,
             )
         }
     }
+
+    private fun parseTodoPhases(element: JsonElement?): List<RpcTodoPhase>? {
+        val array = when (element) {
+            is JsonArray -> element
+            is JsonObject -> element["phases"] as? JsonArray
+            else -> null
+        } ?: return null
+        return array.mapNotNull { raw ->
+            val phase = raw as? JsonObject ?: return@mapNotNull null
+            val name = phase.str("name") ?: return@mapNotNull null
+            val tasks = (phase["tasks"] as? JsonArray).orEmpty().mapNotNull { rawTask ->
+                val task = rawTask as? JsonObject ?: return@mapNotNull null
+                val content = task.str("content") ?: return@mapNotNull null
+                RpcTodoItem(
+                    content = content,
+                    status = task.str("status") ?: "pending",
+                    blocker = task.str("blocker"),
+                )
+            }
+            RpcTodoPhase(name = name, tasks = tasks)
+        }
+    }
+
+    private fun parseBranchMessages(element: JsonElement?): List<BranchMessage> {
+        val array = when (element) {
+            is JsonArray -> element
+            is JsonObject -> element["messages"] as? JsonArray
+            else -> null
+        } ?: return emptyList()
+        return array.mapNotNull { raw ->
+            val entry = raw as? JsonObject ?: return@mapNotNull null
+            val entryId = entry.str("entryId", "id") ?: return@mapNotNull null
+            BranchMessage(entryId = entryId, text = entry.str("text", "message") ?: "")
+        }
+    }
+
+    private fun queueMode(value: String): String? = when (value.trim().lowercase()) {
+        "all" -> "all"
+        "one-at-a-time", "one", "oneatatime" -> "one-at-a-time"
+        else -> null
+    }
+
+    private fun parseToggle(args: String, current: Boolean): Boolean? =
+        when (args.trim().lowercase()) {
+            "" -> !current
+            "on", "true", "1", "enable", "enabled" -> true
+            "off", "false", "0", "disable", "disabled" -> false
+            else -> null
+        }
 
     private fun parseContextUsage(element: JsonElement?): ContextUsageSummary? {
         return when (element) {
@@ -1295,6 +1788,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val text: String,
         val thinking: String,
         val toolCalls: List<ToolRun>,
+        val customType: String? = null,
     )
 
     private fun toMessageWithTools(element: JsonElement): ParsedMessage? {
@@ -1303,6 +1797,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val content = objectValue["content"]
         val text = content?.textContent().orEmpty()
         val thinking = content?.thinkingContent().orEmpty()
+        val customType = objectValue["customType"]?.jsonPrimitive?.contentOrNull
         val timestamp = objectValue["timestamp"]?.jsonPrimitive?.contentOrNull
         val id = objectValue["id"]?.jsonPrimitive?.contentOrNull
             ?: "message-$role-${timestamp ?: (text + thinking).hashCode()}"
@@ -1320,7 +1815,14 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 running = false,
             )
         }.orEmpty()
-        return ParsedMessage(id = id, role = role, text = text, thinking = thinking, toolCalls = toolCalls)
+        return ParsedMessage(
+            id = id,
+            role = role,
+            text = text,
+            thinking = thinking,
+            toolCalls = toolCalls,
+            customType = customType,
+        )
     }
 
     private fun summarizeToolArgs(toolName: String, args: JsonElement?): String {
@@ -1344,6 +1846,12 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             val str = (v as? JsonPrimitive)?.contentOrNull ?: v.toString()
             "$k: ${str.lineSequence().firstOrNull().orEmpty().take(56)}"
         }.orEmpty()
+    }
+
+    private fun refreshSessionState() {
+        viewModelScope.launch {
+            repository.state().onSuccess(::applyStateSnapshot).onFailure(::fail)
+        }
     }
 
     private fun fail(error: Throwable) {
