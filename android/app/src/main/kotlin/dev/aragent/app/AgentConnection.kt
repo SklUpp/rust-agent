@@ -76,6 +76,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
     private val sessionLock = Any()
     private var activeRuntimePath: String? = null
     private var runtimeGeneration: Long = 0L
+    private var sessionEpoch: Long = 0L
     private val sessionIdsByWorkspace = ConcurrentHashMap<String, String>()
     @Volatile
     private var foregroundActive = false
@@ -187,14 +188,14 @@ class AgentConnection(private val context: Context) : AgentBackend {
         scope.launch(Dispatchers.IO) {
             lifecycleMutex.withLock {
                 val agent = serviceBinder.value ?: awaitBinder() ?: return@withLock
-                val (prevGen, prevPath) = snapshotRuntime()
-                if (!forceRestart && prevPath == targetPath) {
+                val snap = snapshotRuntime()
+                if (!forceRestart && snap.path == targetPath) {
                     AragentLog.i(AragentLog.TAG_APP, "switchWorkspace skipped: runtime already active in ${workspace.name}")
                     return@withLock
                 }
-                if (prevPath != null) {
+                if (snap.path != null) {
                     runCatching { agent.getState() }.getOrNull()?.let { prevState ->
-                        recordSessionIdIfGenerationMatches(prevPath, prevGen, prevState)
+                        recordSessionId(snap.path, snap.generation, expectedEpoch = null, prevState)
                     }
                 }
                 clearActiveRuntime()
@@ -208,13 +209,16 @@ class AgentConnection(private val context: Context) : AgentBackend {
     private fun canonicalPathOf(dir: File): String =
         runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
 
-    private fun snapshotRuntime(): Pair<Long, String?> =
-        synchronized(sessionLock) { runtimeGeneration to activeRuntimePath }
+    private data class RuntimeSnapshot(val generation: Long, val sessionEpoch: Long, val path: String?)
+
+    private fun snapshotRuntime(): RuntimeSnapshot =
+        synchronized(sessionLock) { RuntimeSnapshot(runtimeGeneration, sessionEpoch, activeRuntimePath) }
 
     private fun clearActiveRuntime() {
         synchronized(sessionLock) {
             activeRuntimePath = null
             runtimeGeneration += 1L
+            sessionEpoch += 1L
         }
     }
 
@@ -222,6 +226,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         synchronized(sessionLock) {
             activeRuntimePath = targetPath
             runtimeGeneration += 1L
+            sessionEpoch += 1L
             runtimeGeneration
         }
 
@@ -290,7 +295,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             AragentLog.i(AragentLog.TAG_APP, "startRuntimeFor ready router=$resolved")
             val startedGen = markActiveRuntime(targetPath)
             runCatching { agent.getState() }.getOrNull()?.let { stateJson ->
-                recordSessionIdIfGenerationMatches(targetPath, startedGen, stateJson)
+                recordSessionId(targetPath, startedGen, expectedEpoch = null, stateJson)
             }
             _bootstrapError.value = null
             proxyFrames.tryEmit("""{"type":"ready"}""")
@@ -342,25 +347,31 @@ class AgentConnection(private val context: Context) : AgentBackend {
                 }
             }
             if (command in setOf("get_state", "switch_session", "new_session", "fork", "branch")) {
-                val (genBefore, workspacePath) = synchronized(sessionLock) {
+                val (genBefore, epochBefore, workspacePath) = synchronized(sessionLock) {
                     val path = activeRuntimePath
                     if (path != null && command != "get_state") {
-                        runtimeGeneration += 1L
+                        sessionEpoch += 1L
                     }
-                    runtimeGeneration to path
+                    Triple(runtimeGeneration, sessionEpoch, path)
                 }
                 if (workspacePath != null) {
                     serviceBinder.value?.getState()?.let { stateJson ->
-                        recordSessionIdIfGenerationMatches(workspacePath, genBefore, stateJson)
+                        recordSessionId(
+                            workspacePath,
+                            genBefore,
+                            expectedEpoch = if (command == "get_state") epochBefore else null,
+                            stateJson,
+                        )
                     }
                 }
             }
         }
     }
 
-    private fun recordSessionIdIfGenerationMatches(
+    private fun recordSessionId(
         workspacePath: String,
         expectedGen: Long,
+        expectedEpoch: Long?,
         stateJson: String,
     ) {
         val state = runCatching { JSONObject(stateJson) }.getOrNull() ?: return
@@ -368,17 +379,23 @@ class AgentConnection(private val context: Context) : AgentBackend {
         val sessionId = state.optString("sessionId").trim()
         if (sessionId.isEmpty()) return
         synchronized(sessionLock) {
-            if (runtimeGeneration == expectedGen && activeRuntimePath == workspacePath) {
+            if (runtimeGeneration == expectedGen &&
+                activeRuntimePath == workspacePath &&
+                (expectedEpoch == null || sessionEpoch == expectedEpoch)
+            ) {
                 sessionIdsByWorkspace[workspacePath] = sessionId
+                if (expectedEpoch == null) {
+                    sessionEpoch += 1L
+                }
             }
         }
     }
 
     override fun getState(): String {
-        val (genBefore, pathBefore) = snapshotRuntime()
+        val snap = snapshotRuntime()
         val raw = serviceBinder.value?.getState() ?: return NOT_BOUND
-        if (pathBefore != null) {
-            recordSessionIdIfGenerationMatches(pathBefore, genBefore, raw)
+        if (snap.path != null) {
+            recordSessionId(snap.path, snap.generation, expectedEpoch = snap.sessionEpoch, raw)
         }
         return raw
     }
