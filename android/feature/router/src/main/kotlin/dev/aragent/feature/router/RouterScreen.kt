@@ -35,7 +35,6 @@ import androidx.webkit.WebResourceErrorCompat
 import androidx.webkit.WebViewClientCompat
 import androidx.webkit.WebViewFeature
 import dev.aragent.core.data.log.AragentLog
-import dev.aragent.core.data.router.RouterUrlGuard
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
