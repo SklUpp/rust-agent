@@ -278,6 +278,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "str
 # local bionic builds). `rustls-no-provider` + ring here keeps exactly one
 # provider compiled; rustls auto-installs it, main.rs pins it explicitly.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+russh = { version = "0.63", default-features = false, features = ["ring"] }
 roxmltree = "0.21"
 ruzstd = "0.9"
 serde = { version = "1.0", features = ["derive"] }

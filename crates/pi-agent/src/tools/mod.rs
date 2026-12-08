@@ -797,6 +797,20 @@ impl BashTool {
 			.filter(|shell| !shell.trim().is_empty())
 			.unwrap_or("sh")
 			.to_string();
+		let path_owned = env
+			.get("PATH")
+			.cloned()
+			.or_else(|| std::env::var("PATH").ok());
+		if !crate::program_available(
+			&shell,
+			Some(&cwd),
+			path_owned.as_deref().map(std::ffi::OsStr::new),
+		) {
+			return Err(ToolError::Unavailable(format!(
+				"background bash unavailable: shell `{shell}` was not found or is not executable in \
+				 the session PATH; install a POSIX shell or set SHELL to its absolute path"
+			)));
+		}
 		let name = processes.next_background_name();
 		let spec = ProcessSpec {
 			name: name.clone(),
@@ -951,9 +965,22 @@ impl Default for BashTool {
 fn process_tool_error(error: ProcessError) -> ToolError {
 	match error {
 		ProcessError::Invalid(message) => ToolError::InvalidArguments(message),
+		ProcessError::Failed(message) if exec_unavailable_message(&message) => {
+			ToolError::Unavailable(message)
+		},
 		ProcessError::Failed(message) => ToolError::ExecutionFailed(message),
 		error @ ProcessError::UnknownOutcome(_) => ToolError::ExecutionFailed(error.to_string()),
 	}
+}
+
+/// Spawn failures that mean the host cannot execute the program (missing,
+/// non-executable under Android W^X, or a bad interpreter) rather than the
+/// program running and failing.
+fn exec_unavailable_message(message: &str) -> bool {
+	message.contains("Permission denied")
+		|| message.contains("Exec format error")
+		|| message.contains("os error 13")
+		|| message.contains("os error 8")
 }
 
 #[async_trait]
@@ -1344,6 +1371,22 @@ pub(crate) async fn run_write_commit_gate(path: &Path) {
 		entered.notify_one();
 		release.notified().await;
 	}
+}
+
+/// True when the session approver marks `path` as protected host state.
+/// Walkers use this to prune, and file tools use it after path resolution so
+/// symlinks/tilde/selectors cannot reach protected state.
+pub(crate) fn approver_protects_path(ctx: &AgentContext, path: &Path) -> bool {
+	ctx.approver
+		.as_ref()
+		.is_some_and(|approver| approver.is_path_protected(path))
+}
+
+pub(crate) fn protected_path_error(path: &Path) -> ToolError {
+	ToolError::Rejected(format!(
+		"path `{}` is protected agent/router state (D27 denylist)",
+		path.display()
+	))
 }
 
 pub(crate) async fn resolve_symlink_target(mut path: PathBuf) -> std::io::Result<PathBuf> {
@@ -3140,6 +3183,9 @@ impl Tool for WriteTool {
 		}
 
 		let target = ctx.cwd.join(path);
+		if approver_protects_path(ctx, &target) {
+			return Err(protected_path_error(&target));
+		}
 		// ACP `fs/write_text_file` owns the write when the client advertised
 		// it. Only `Unsupported` falls through to the local filesystem: after
 		// a remote attempt (including a remote error or a cancellation) the
@@ -3592,6 +3638,101 @@ fn edit_variant_targets(
 	targets
 }
 
+/// Raw local paths a tool call may read or write, for approval denylists.
+///
+/// Covers the documented `path`/`file`/`paths`/`files` shapes (including
+/// bracket-encoded JSON arrays used by `grep`/`glob`/`ast_grep`), every
+/// edit-family variant (hashline sections, `apply_patch` headers, rename
+/// destinations, sloppy sections), and `grep`'s `;`-separated target lists.
+/// Internal URLs are intentionally returned as-is; the approval layer ignores
+/// them because they do not name a local file.
+#[must_use]
+pub fn approval_path_arguments(tool: &str, args: &Value) -> Vec<String> {
+	let mut out = Vec::new();
+	for key in ["path", "file", "paths", "files"] {
+		let Some(value) = args.get(key) else {
+			continue;
+		};
+		match value {
+			Value::String(raw) => push_approval_path(&mut out, tool, raw),
+			Value::Array(values) => {
+				for raw in values.iter().filter_map(Value::as_str) {
+					push_approval_path(&mut out, tool, raw);
+				}
+			},
+			_ => {},
+		}
+	}
+	match tool {
+		"apply_patch" => {
+			for (path, _, rename_to) in
+				edit_variant_targets(edit_variants::EditMode::ApplyPatch, args)
+			{
+				push_approval_target(&mut out, &path, rename_to.as_deref());
+			}
+		},
+		"edit" => {
+			for mode in [edit_variants::EditMode::ApplyPatch, edit_variants::EditMode::Sloppy] {
+				for (path, _, rename_to) in edit_variant_targets(mode, args) {
+					push_approval_target(&mut out, &path, rename_to.as_deref());
+				}
+			}
+			if let Some(input) = args.get("input").and_then(Value::as_str) {
+				if let Ok(sections) = hashline::parser::split_patch_sections(input, None) {
+					out.extend(sections.into_iter().map(|section| section.path));
+				}
+				out.extend(
+					edit_variants::sloppy::split_sections(input)
+						.into_iter()
+						.map(|section| section.path),
+				);
+			}
+		},
+		_ => {},
+	}
+	// Recursive/listing tools search the session cwd when no path is given;
+	// the approval layer must see that root so an ancestor of protected state
+	// cannot be walked implicitly.
+	if out.is_empty() && is_recursive_path_tool(tool) {
+		out.push(".".to_string());
+	}
+	out
+}
+
+/// Tools whose `path` is a directory/glob root and which recurse or list
+/// beneath it. A missing path means the session cwd.
+#[must_use]
+pub fn is_recursive_path_tool(tool: &str) -> bool {
+	matches!(tool, "grep" | "glob" | "ast_grep" | "find" | "ls")
+}
+
+fn push_approval_path(out: &mut Vec<String>, tool: &str, raw: &str) {
+	let trimmed = raw.trim();
+	if trimmed.is_empty() {
+		return;
+	}
+	if trimmed.starts_with('[') && trimmed.ends_with(']')
+		&& let Ok(parsed) = serde_json::from_str::<Vec<String>>(trimmed)
+	{
+		out.extend(parsed);
+		return;
+	}
+	if matches!(tool, "grep" | "glob" | "ast_grep") {
+		out.extend(split_top_level_delimited(trimmed));
+	} else {
+		out.push(trimmed.to_string());
+	}
+}
+
+fn push_approval_target(out: &mut Vec<String>, path: &str, rename_to: Option<&str>) {
+	if !path.trim().is_empty() {
+		out.push(path.to_string());
+	}
+	if let Some(dest) = rename_to.filter(|dest| !dest.trim().is_empty()) {
+		out.push(dest.to_string());
+	}
+}
+
 fn normalize_path_like_input(input: &str) -> String {
 	let trimmed = input.trim();
 	let stripped = if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() > 1 {
@@ -4016,6 +4157,9 @@ impl Tool for GlobTool {
 			if ctx.cancellation_token.is_cancelled() {
 				return Ok(tool_result("Glob scan cancelled", true));
 			}
+			if approver_protects_path(ctx, &search_path) {
+				return Err(protected_path_error(&search_path));
+			}
 
 			if search_path.is_file() {
 				if !parsed.has_glob {
@@ -4082,6 +4226,7 @@ impl Tool for GlobTool {
 			let counter = Arc::clone(&walked_matches);
 			let mut taken_collected = std::mem::take(&mut all_collected);
 			let mut taken_seen = std::mem::take(&mut seen_paths);
+			let approver = ctx.approver.clone();
 			let mut walk_handle = tokio::task::spawn_blocking(move || {
 				let outcome = request.for_each_entry_with_heartbeat(
 					|| {
@@ -4095,6 +4240,15 @@ impl Tool for GlobTool {
 					},
 					|entry| {
 						let is_dir = entry.file_type == pi_walker::FileType::Dir;
+						if approver.as_ref().is_some_and(|approver| {
+							approver.is_path_protected(&entry.absolute_path)
+						}) {
+							return Ok(if is_dir {
+								pi_walker::WalkDecision::SkipDescend
+							} else {
+								pi_walker::WalkDecision::Skip
+							});
+						}
 						let rel_path =
 							format_path_relative_to_cwd(&*entry.absolute_path, &cwd, is_dir);
 						if taken_seen.insert(rel_path.clone()) {
@@ -4387,6 +4541,9 @@ let skip = if let Some(skip_val) = args.get("skip") {
 			if ctx.cancellation_token.is_cancelled() {
 				return Ok(tool_result("Grep search cancelled", true));
 			}
+			if approver_protects_path(ctx, search_path) {
+				return Err(protected_path_error(search_path));
+			}
 			if search_path.is_file() {
 				if !parsed.has_glob {
 					let abs = search_path.clone();
@@ -4427,6 +4584,7 @@ let skip = if let Some(skip_val) = args.get("skip") {
 						.node_modules_unless_mentioned(mentions_node_modules);
 				}
 
+				let approver = ctx.approver.clone();
 				let request = pi_walker::WalkRequest::new(search_path.clone())
 					.hidden(true)
 					.gitignore(use_gitignore)
@@ -4439,6 +4597,16 @@ let skip = if let Some(skip_val) = args.get("skip") {
 				let walk_res = request.for_each_entry_with_heartbeat(
 					heartbeat,
 					|meta| {
+						let protected = approver
+							.as_ref()
+							.is_some_and(|approver| approver.is_path_protected(&meta.absolute_path));
+						if protected {
+							return Ok(if meta.file_type == pi_walker::FileType::Dir {
+								pi_walker::WalkDecision::SkipDescend
+							} else {
+								pi_walker::WalkDecision::Skip
+							});
+						}
 						if meta.file_type == pi_walker::FileType::File
 						{
 							let abs = meta.absolute_path.into_owned();
@@ -4489,6 +4657,10 @@ let skip = if let Some(skip_val) = args.get("skip") {
 		for path in candidates {
 			if ctx.cancellation_token.is_cancelled() {
 				return Ok(tool_result("Grep search cancelled", true));
+			}
+			if approver_protects_path(ctx, &path) {
+				skipped += 1;
+				continue;
 			}
 			if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
 				timed_out = true;

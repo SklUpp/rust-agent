@@ -1840,6 +1840,107 @@ async fn glob_literal_paths_with_metacharacters() {
 	assert_eq!(res_dir_pattern.content, "[id]/page.tsx");
 }
 
+#[tokio::test]
+async fn walkers_skip_approver_protected_paths() {
+	use pi_agent::{AgentContext, ToolApprover};
+
+	struct ProtectedApprover {
+		root: std::path::PathBuf,
+	}
+
+	#[async_trait]
+	impl ToolApprover for ProtectedApprover {
+		async fn approve(&self, _name: &str, _args: &serde_json::Value) -> Result<(), String> {
+			Ok(())
+		}
+
+		fn is_path_protected(&self, path: &std::path::Path) -> bool {
+			path.starts_with(&self.root)
+		}
+	}
+
+	let dir = TempDir::new("walker-exclusion");
+	let state = dir.path.join("state/ssh");
+	std::fs::create_dir_all(&state).expect("mkdir state/ssh");
+	std::fs::write(state.join("id_ed25519"), "TOP_SECRET_PRIVATE_KEY").expect("write key");
+	std::fs::write(dir.path.join("visible.rs"), "fn visible() {}\n").expect("write source");
+
+	let ctx = AgentContext::with_approver(
+		dir.path.clone(),
+		pi_agent::CancellationToken::new(),
+		Some(Arc::new(ProtectedApprover { root: state.clone() })),
+	);
+
+	let grep = GrepTool
+		.execute(&json!({"pattern": "TOP_SECRET", "path": "."}), &ctx)
+		.await
+		.expect("grep");
+	assert!(!grep.is_error);
+	assert!(!grep.content.contains("TOP_SECRET"), "walker must prune the protected dir: {}", grep.content);
+
+	// A broad glob is allowed to walk the ancestor, but the protected file is
+	// pruned, so its name never appears in the result.
+	let glob = GlobTool
+		.execute(&json!({"path": "**/*"}), &ctx)
+		.await
+		.expect("glob");
+	assert!(!glob.is_error);
+	assert!(!glob.content.contains("id_ed25519"), "glob: {}", glob.content);
+	assert!(glob.content.contains("visible.rs"), "glob: {}", glob.content);
+
+	// A direct protected root is rejected, not silently searched.
+	let direct = GrepTool
+		.execute(&json!({"pattern": "TOP_SECRET", "path": "state/ssh"}), &ctx)
+		.await;
+	assert!(direct.is_err(), "direct protected grep root must be refused");
+}
+
+#[tokio::test]
+async fn read_suffix_recovery_does_not_resolve_protected_state() {
+	use pi_agent::{AgentContext, ToolApprover};
+
+	struct ProtectedApprover {
+		root: std::path::PathBuf,
+	}
+
+	#[async_trait]
+	impl ToolApprover for ProtectedApprover {
+		async fn approve(&self, _name: &str, _args: &serde_json::Value) -> Result<(), String> {
+			Ok(())
+		}
+
+		fn is_path_protected(&self, path: &std::path::Path) -> bool {
+			path.starts_with(&self.root)
+		}
+	}
+
+	let dir = TempDir::new("read-suffix-deny");
+	let protected = dir.path.join("state");
+	std::fs::create_dir_all(protected.join("ssh")).expect("mkdir protected");
+	std::fs::write(protected.join("ssh/id_ed25519"), "TOP_SECRET_PRIVATE_KEY").expect("write key");
+	std::fs::write(protected.join("agent.db"), "TOP_SECRET_CREDENTIAL").expect("write db");
+
+	let ctx = AgentContext::with_approver(
+		dir.path.clone(),
+		pi_agent::CancellationToken::new(),
+		Some(Arc::new(ProtectedApprover { root: protected.clone() })),
+	);
+
+	let key = ReadTool
+		.execute(&json!({"path": "id_ed25519"}), &ctx)
+		.await
+		.expect("read key");
+	assert!(key.is_error, "suffix recovery must not resolve the key: {}", key.content);
+	assert!(!key.content.contains("TOP_SECRET"), "key leaked: {}", key.content);
+
+	let db = ReadTool
+		.execute(&json!({"path": "agent.db"}), &ctx)
+		.await
+		.expect("read db");
+	assert!(db.is_error, "suffix recovery must not resolve the db: {}", db.content);
+	assert!(!db.content.contains("TOP_SECRET"), "db leaked: {}", db.content);
+}
+
 #[test]
 fn sse_lines_parse_into_chunks_and_done() {
 	assert!(parse_sse_line(": keep-alive").is_none());

@@ -10,9 +10,12 @@
 //! approver cannot override, and `Prompt` forces an ask even when the matrix
 //! would auto-approve.
 
-use std::collections::BTreeSet;
-use std::io::{BufRead, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+	collections::BTreeSet,
+	io::{BufRead, Write},
+	path::{Path, PathBuf},
+	sync::atomic::{AtomicBool, Ordering},
+};
 
 use async_trait::async_trait;
 use clap::ValueEnum;
@@ -63,6 +66,20 @@ impl ApprovalMode {
 			Self::AlwaysAsk => 0,
 			Self::Write => 1,
 			Self::Yolo => 2,
+		}
+	}
+
+	/// Launch default when neither the CLI nor config selects a mode.
+	///
+	/// Desktop keeps the historical `Default::default()` (`Yolo`); Android
+	/// must never silently inherit that, so its host default is `AlwaysAsk`
+	/// (D04: ask, never silent Yolo, and fail closed when backgrounded).
+	#[must_use]
+	pub fn host_default() -> Self {
+		if cfg!(target_os = "android") {
+			Self::AlwaysAsk
+		} else {
+			Self::default()
 		}
 	}
 }
@@ -290,6 +307,25 @@ pub struct Approvals {
 	/// Trusted subprocess hooks; only `PermissionRequest` is consulted here,
 	/// after the bash policy has already rejected forbidden commands.
 	hooks: Option<std::sync::Arc<pi_agent::hooks::HookEngine>>,
+	/// Android `:router` state directory (`<filesDir>/router/`), denied to
+	/// tools so the agent process never opens the router's OAuth store (D27).
+	router_state_dir: Option<PathBuf>,
+	/// Tool-call cwd for resolving relative path arguments in the denylist.
+	path_cwd: Option<PathBuf>,
+	/// Resolved credential store (`<agent dir>/agent.db`) actually opened by
+	/// this launch; the default is used when absent.
+	agent_db: Option<PathBuf>,
+	/// Resolved session roots (`--session-dir`, ACP `sessions_root`, RPC store
+	/// dir); defaults and legacy roots are always protected too.
+	sessions_roots: Vec<PathBuf>,
+	/// Launch `HOME` used to expand `~`/`~user` arguments. Defaults to the
+	/// process environment at check time.
+	home: Option<PathBuf>,
+	/// Extra protected paths (tests/embedders); canonicalized on use.
+	extra_denied_paths: Vec<PathBuf>,
+	/// Lazily computed protected set for the walker/file-open predicate so a
+	/// scan does not canonicalize the same host paths for every entry.
+	protected_cache: std::sync::OnceLock<(Vec<PathBuf>, Vec<PathBuf>)>,
 }
 
 impl std::fmt::Debug for Approvals {
@@ -304,6 +340,8 @@ impl std::fmt::Debug for Approvals {
 			.field("has_approver", &self.approver.is_some())
 			.field("bash_policy_rules", &self.bash_policy.rules().len())
 			.field("has_hooks", &self.hooks.is_some())
+			.field("router_state_dir", &self.router_state_dir)
+			.field("denied_paths", &self.extra_denied_paths.len())
 			.finish()
 	}
 }
@@ -321,7 +359,54 @@ impl Approvals {
 			approver: None,
 			bash_policy: BashPolicy::default(),
 			hooks: None,
+			router_state_dir: None,
+			path_cwd: None,
+			agent_db: None,
+			sessions_roots: Vec::new(),
+			home: None,
+			extra_denied_paths: Vec::new(),
+			protected_cache: std::sync::OnceLock::new(),
 		}
+	}
+
+	/// Protect the Android `:router` state directory from tool file access
+	/// (D27). The path is canonicalized at check time; `None` uses
+	/// `<PI_CONFIG_DIR>/router`.
+	#[must_use]
+	pub fn with_router_state_dir(mut self, dir: Option<PathBuf>) -> Self {
+		self.router_state_dir = dir.filter(|path| !path.as_os_str().is_empty());
+		self
+	}
+
+	/// Protect the credential store actually opened by this launch.
+	#[must_use]
+	pub fn with_agent_db(mut self, db: Option<PathBuf>) -> Self {
+		self.agent_db = db;
+		self
+	}
+
+	/// Protect one resolved session root (`--session-dir`, ACP/RPC store dir).
+	#[must_use]
+	pub fn with_sessions_root(mut self, root: Option<PathBuf>) -> Self {
+		if let Some(root) = root.filter(|path| !path.as_os_str().is_empty()) {
+			self.sessions_roots.push(root);
+		}
+		self
+	}
+
+	/// Launch/session `HOME` for `~` expansion in denied-path checks.
+	#[must_use]
+	pub fn with_home(mut self, home: Option<PathBuf>) -> Self {
+		self.home = home;
+		self
+	}
+
+	/// Cwd used to resolve relative tool path arguments for the D27 denylist.
+	/// Defaults to the process cwd when unset.
+	#[must_use]
+	pub fn with_path_cwd(mut self, cwd: Option<PathBuf>) -> Self {
+		self.path_cwd = cwd;
+		self
 	}
 
 	/// Install the bash command policy. [`Approvals::new`] already enables the
@@ -616,6 +701,15 @@ fn shell_quote_token(token: &str) -> String {
 
 #[async_trait]
 impl pi_agent::ToolApprover for Approvals {
+	fn is_path_protected(&self, path: &Path) -> bool {
+		let (protected_files, protected_dirs) = self.walker_protected_state();
+		// Canonicalization failure for an existing path is treated as
+		// protected: containment cannot be proven.
+		canonical_for_denial(path.to_path_buf()).map_or(true, |candidate| {
+			path_is_protected(&candidate, &protected_files, &protected_dirs)
+		})
+	}
+
 	fn ask_channel(&self) -> Option<std::sync::Arc<dyn pi_agent::tools::ask::AskChannel>> {
 		Approvals::ask_channel(self)
 	}
@@ -641,6 +735,12 @@ impl pi_agent::ToolApprover for Approvals {
 			|| (name == "apply_patch" && self.deny.contains("edit"))
 		{
 			return Err(format!("tool `{name}` denied by tools.deny policy"));
+		}
+		// D27: internal agent/router state is never readable or writable through
+		// file tools, even under Yolo or an `--allow` entry. Canonical paths make
+		// symlinks and `..` unable to escape the check.
+		if let Some(reason) = self.internal_path_denial(name, args) {
+			return Err(reason);
 		}
 		let tier = classify_tool(name, args);
 		// Policy runs before the matrix and before an alternate approver:
@@ -749,6 +849,364 @@ impl pi_agent::ToolApprover for Approvals {
 			},
 		}
 	}
+
+}
+
+impl Approvals {
+	fn compute_protected_state(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+		let agent_db = self
+			.agent_db
+			.clone()
+			.filter(|path| !path.as_os_str().is_empty())
+			.unwrap_or_else(|| crate::dirs::agent_dir().join("agent.db"));
+		let mut protected_files = Vec::new();
+		for suffix in ["", "-wal", "-shm", "-journal"] {
+			protected_files.push(protected_canonical(with_suffix(&agent_db, suffix)));
+		}
+		let mut protected_dirs = vec![
+			protected_canonical(crate::dirs::base_config_root().join("ssh")),
+			protected_canonical(
+				self.router_state_dir
+					.clone()
+					.unwrap_or_else(|| crate::dirs::base_config_root().join("router")),
+			),
+		];
+		if let Some(legacy) = crate::dirs::legacy_config_root() {
+			protected_dirs.push(protected_canonical(legacy.join("ssh")));
+		}
+		for path in &self.extra_denied_paths {
+			protected_dirs.push(protected_canonical(path.clone()));
+		}
+		let mut session_roots = self.sessions_roots.clone();
+		session_roots.push(crate::dirs::agent_subdir(
+			crate::session::SESSIONS_SUBDIR,
+			crate::dirs::AgentDirCategory::Data,
+		));
+		if let Some(root) = crate::dirs::legacy_agent_subdir(
+			crate::session::SESSIONS_SUBDIR,
+			crate::dirs::AgentDirCategory::Data,
+		) {
+			session_roots.push(root);
+		}
+		for root in &session_roots {
+			for name in SESSION_DB_NAMES {
+				protected_files.push(protected_canonical(root.join(name)));
+			}
+		}
+		(protected_files, protected_dirs)
+	}
+
+	fn walker_protected_state(&self) -> &(Vec<PathBuf>, Vec<PathBuf>) {
+		self.protected_cache.get_or_init(|| self.compute_protected_state())
+	}
+
+	fn internal_path_denial(&self, tool: &str, args: &serde_json::Value) -> Option<String> {
+		let raw_paths = pi_agent::tools::approval_path_arguments(tool, args);
+		if raw_paths.is_empty() {
+			return None;
+		}
+		let cwd = self
+			.path_cwd
+			.clone()
+			.or_else(|| std::env::current_dir().ok())
+			.unwrap_or_else(|| PathBuf::from("."));
+		let home = self
+			.home
+			.clone()
+			.or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+		let (protected_files, protected_dirs) = self.compute_protected_state();
+		let recursive = pi_agent::tools::is_recursive_path_tool(tool);
+		for raw in raw_paths {
+			let raw = raw.trim();
+			if raw.is_empty() || raw.contains("://") {
+				continue;
+			}
+			let expanded = expand_path_home(raw, home.as_deref());
+			let cleaned = strip_path_selector(&expanded).trim();
+			if cleaned.is_empty() {
+				continue;
+			}
+			let absolute = if Path::new(cleaned).is_absolute() {
+				PathBuf::from(cleaned)
+			} else {
+				cwd.join(cleaned)
+			};
+			let denied = if has_glob_meta(cleaned) {
+				let pattern = absolute.to_string_lossy().replace('\\', "/");
+				glob_overlaps_protected(&pattern, &cwd, &protected_files, &protected_dirs)
+			} else {
+				let Some(candidate) = canonical_for_denial(absolute) else {
+					// Canonicalization failure must deny: containment cannot be
+					// proven for a path whose real target is unknown.
+					return Some(protected_state_message(raw));
+				};
+				path_is_protected(&candidate, &protected_files, &protected_dirs)
+					|| (recursive
+						&& search_root_contains_protected(
+							&candidate,
+							&protected_files,
+							&protected_dirs,
+						))
+			};
+			if denied {
+				return Some(protected_state_message(raw));
+			}
+		}
+		None
+	}
+}
+
+/// File names of the session store and its WAL/journal sidecars.
+const SESSION_DB_NAMES: [&str; 4] =
+	["sessions.db", "sessions.db-wal", "sessions.db-shm", "sessions.db-journal"];
+
+fn protected_state_message(raw: &str) -> String {
+	format!(
+		"path `{raw}` is protected agent/router state (D27 denylist); tools may not read or write \
+		 agent.db, sessions.db (+wal/shm/journal), SSH state, or the router state directory"
+	)
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+	let mut value = path.as_os_str().to_os_string();
+	value.push(suffix);
+	PathBuf::from(value)
+}
+
+fn has_glob_meta(value: &str) -> bool {
+	value.contains('*') || value.contains('?') || value.contains('[') || value.contains('{')
+}
+
+/// `expandTilde` matching `read`: `~` and `~/...` map to the session HOME, and
+/// a `~suffix` form joins onto home. Without a home the input is unchanged.
+fn expand_path_home(raw: &str, home: Option<&Path>) -> String {
+	let Some(home) = home else {
+		return raw.to_string();
+	};
+	let home = home.to_string_lossy();
+	if raw == "~" {
+		return home.into_owned();
+	}
+	if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+		return format!("{home}/{rest}");
+	}
+	if let Some(rest) = raw.strip_prefix('~') {
+		return Path::new(&*home).join(rest).to_string_lossy().into_owned();
+	}
+	raw.to_string()
+}
+
+/// Strip trailing `read` selectors (`:1-5`, `:map`, `:1-5:3`) before treating
+/// the argument as a filesystem path. A colon that is part of the name is kept.
+fn strip_path_selector(raw: &str) -> &str {
+	let mut current = raw;
+	loop {
+		let Some(colon) = current.rfind(':') else {
+			return current;
+		};
+		if colon == 0 {
+			return current;
+		}
+		let selector = &current[colon + 1..];
+		let valid = selector.eq_ignore_ascii_case("map")
+			|| (!selector.is_empty()
+				&& selector
+					.chars()
+					.all(|ch| ch.is_ascii_digit() || matches!(ch, '-' | ',' | '+' | '.')));
+		if !valid {
+			return current;
+		}
+		current = &current[..colon];
+	}
+}
+
+/// Canonicalize an existing path, or the nearest existing ancestor plus the
+/// missing tail, so nonexistent writes and symlinked parents still compare.
+/// `None` means containment cannot be proven; callers must deny.
+fn canonical_for_denial(path: PathBuf) -> Option<PathBuf> {
+	let path = crate::config::normalize_lexically(&path);
+	let mut tail = Vec::new();
+	let mut cursor = path.as_path();
+	loop {
+		if let Ok(mut canonical) = std::fs::canonicalize(cursor) {
+			for part in tail.iter().rev() {
+				canonical.push(part);
+			}
+			return Some(canonical);
+		}
+		let parent = cursor.parent()?;
+		if let Some(name) = cursor.file_name() {
+			tail.push(name.to_os_string());
+		}
+		cursor = parent;
+	}
+}
+
+fn protected_canonical(path: PathBuf) -> PathBuf {
+	canonical_for_denial(path.clone())
+		.unwrap_or_else(|| crate::config::normalize_lexically(&path))
+}
+
+fn path_is_protected(
+	candidate: &Path,
+	protected_files: &[PathBuf],
+	protected_dirs: &[PathBuf],
+) -> bool {
+	protected_files.iter().any(|file| candidate == file)
+		|| protected_dirs
+			.iter()
+			.any(|dir| candidate == dir || candidate.starts_with(dir))
+}
+
+/// A recursive/listing root is denied when it is a strict ancestor of any
+/// protected file or directory: walking it would enumerate or read that state.
+fn search_root_contains_protected(
+	root: &Path,
+	protected_files: &[PathBuf],
+	protected_dirs: &[PathBuf],
+) -> bool {
+	protected_files
+		.iter()
+		.any(|file| file != root && file.starts_with(root))
+		|| protected_dirs
+			.iter()
+			.any(|dir| dir != root && dir.starts_with(root))
+}
+
+/// True when a glob can match protected state. It must actually match a
+/// protected file, a protected directory, a known state name (`id_ed25519`,
+/// `known_hosts`, `*.json`, `*.pem`, `*.key`, `*.yaml`, `*.db`), an actual
+/// entry inside an existing protected directory, or an ancestor directory
+/// below `cwd` (recursive tools walk matches). Benign extension-filtered globs
+/// such as `**/*.rs` therefore stay allowed, while `**`, `**/*.json`,
+/// `**/*.db`, `**/id_ed25519`, `ssh/*`, and `router/*` are denied. Invalid
+/// globs fail closed. Runtime walkers additionally prune protected paths via
+/// the approver's `is_path_protected` predicate.
+fn glob_overlaps_protected(
+	pattern: &str,
+	cwd: &Path,
+	protected_files: &[PathBuf],
+	protected_dirs: &[PathBuf],
+) -> bool {
+	let Ok(glob) = globset::GlobBuilder::new(pattern)
+		.literal_separator(true)
+		.build()
+	else {
+		return true;
+	};
+	let matcher = glob.compile_matcher();
+	if protected_files.iter().any(|file| matcher.is_match(file)) {
+		return true;
+	}
+	if protected_dirs
+		.iter()
+		.any(|dir| matcher.is_match(dir) || glob_matches_dir_marker(&matcher, dir))
+	{
+		return true;
+	}
+	// A matched directory may be walked recursively, so matching an ancestor of
+	// protected state is also a hit. Only ancestors below cwd matter: a glob
+	// rooted at cwd cannot escape upward without an explicit `..`.
+	if protected_ancestor_dirs(cwd, protected_files, protected_dirs)
+		.into_iter()
+		.any(|dir| matcher.is_match(&dir))
+	{
+		return true;
+	}
+	let prefix = glob_literal_prefix(pattern);
+	let prefix = if prefix.is_empty() {
+		cwd.to_path_buf()
+	} else {
+		let prefix = PathBuf::from(prefix);
+		if prefix.is_absolute() { prefix } else { cwd.join(prefix) }
+	};
+	let prefix = protected_canonical(prefix);
+	// A literal prefix inside protected state is always unsafe.
+	if protected_files.iter().any(|file| prefix.starts_with(file))
+		|| protected_dirs.iter().any(|dir| prefix.starts_with(dir))
+	{
+		return true;
+	}
+	// `..` patterns defeat lexical glob matching; if their resolved prefix
+	// reaches protected state, deny.
+	pattern.split('/').any(|component| component == "..")
+		&& (protected_files.iter().any(|file| file.starts_with(&prefix))
+			|| protected_dirs.iter().any(|dir| dir.starts_with(&prefix)))
+}
+
+fn glob_matches_dir_marker(matcher: &globset::GlobMatcher, dir: &Path) -> bool {
+	const MARKERS: [&str; 16] = [
+		"D27_PROTECTED",
+		"D27_PROTECTED.json",
+		"D27_PROTECTED.db",
+		"D27_PROTECTED.yaml",
+		"D27_PROTECTED.pem",
+		"D27_PROTECTED.key",
+		"id_ed25519",
+		"id_ecdsa",
+		"id_rsa",
+		"known_hosts",
+		"config.yaml",
+		"auth.json",
+		"state.json",
+		"router.db",
+		"credentials.json",
+		"sessions.db",
+	];
+	for name in MARKERS {
+		if matcher.is_match(dir.join(name))
+			|| matcher.is_match(dir.join("nested").join(name))
+			|| matcher.is_match(dir.join("nested").join("nested2").join(name))
+		{
+			return true;
+		}
+	}
+	// Real state inside an existing protected directory is authoritative: a
+	// glob that names any actual entry must not be treated as benign.
+	if let Ok(entries) = std::fs::read_dir(dir) {
+		for entry in entries.take(256).flatten() {
+			let path = dir.join(entry.file_name());
+			if matcher.is_match(&path)
+				|| matcher.is_match(dir.join("nested").join(entry.file_name()))
+			{
+				return true;
+			}
+		}
+	}
+	false
+}
+
+/// Ancestors of protected paths that lie strictly below `cwd`. Matching one of
+/// them means a recursive tool could descend into the protected path.
+fn protected_ancestor_dirs(
+	cwd: &Path,
+	protected_files: &[PathBuf],
+	protected_dirs: &[PathBuf],
+) -> Vec<PathBuf> {
+	let mut out = Vec::new();
+	for path in protected_files.iter().chain(protected_dirs) {
+		if !path.starts_with(cwd) {
+			continue;
+		}
+		let mut cursor = path.parent();
+		while let Some(dir) = cursor {
+			if dir == cwd || !dir.starts_with(cwd) {
+				break;
+			}
+			out.push(dir.to_path_buf());
+			cursor = dir.parent();
+		}
+	}
+	out
+}
+
+/// Literal directory prefix before the first glob metacharacter.
+fn glob_literal_prefix(pattern: &str) -> &str {
+	let Some(index) = pattern.find(|ch| matches!(ch, '*' | '?' | '[' | '{')) else {
+		return pattern;
+	};
+	let head = &pattern[..index];
+	head.rfind('/').map_or("", |slash| &head[..=slash])
 }
 
 fn approval_prompt(tool: &str, detail: Option<&str>) -> String {
@@ -807,6 +1265,211 @@ mod tests {
 
 	fn approvals(mode: ApprovalMode, allow: &[&str]) -> Approvals {
 		Approvals::new(mode, allow.iter().map(ToString::to_string))
+	}
+
+	#[test]
+	fn android_host_default_is_always_ask() {
+		let expected = if cfg!(target_os = "android") {
+			ApprovalMode::AlwaysAsk
+		} else {
+			ApprovalMode::default()
+		};
+		assert_eq!(ApprovalMode::host_default(), expected);
+	}
+
+	#[test]
+	fn d27_denies_internal_state_paths_canonically() {
+		let root = std::env::temp_dir().join(format!("omp-approve-d27-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&root);
+		std::fs::create_dir_all(root.join("state").join("ssh")).expect("state dir");
+		let key = root.join("state").join("ssh").join("id_ed25519");
+		std::fs::write(&key, b"secret").expect("key");
+		std::fs::write(root.join("plain.txt"), b"ok").expect("plain");
+
+		let mut policy = approvals(ApprovalMode::Yolo, &[]);
+		policy.path_cwd = Some(root.clone());
+		policy.extra_denied_paths = vec![root.join("state").join("ssh")];
+
+		assert!(
+			policy
+				.internal_path_denial("read", &serde_json::json!({"path": "state/ssh/id_ed25519"}))
+				.is_some(),
+			"relative path inside a denied dir"
+		);
+		assert!(
+			policy
+				.internal_path_denial("read", &serde_json::json!({"paths": [key.to_string_lossy()]}))
+				.is_some(),
+			"absolute path inside a denied dir"
+		);
+		assert!(
+			policy
+				.internal_path_denial("read", &serde_json::json!({
+					"path": crate::dirs::agent_dir().join("agent.db").to_string_lossy()
+				}))
+				.is_some(),
+			"agent.db is always denied"
+		);
+		assert!(
+			policy
+				.internal_path_denial("read", &serde_json::json!({
+					"path": crate::dirs::agent_subdir(
+						crate::session::SESSIONS_SUBDIR,
+						crate::dirs::AgentDirCategory::Data,
+					)
+					.join("project")
+					.join("sessions.db-wal")
+					.to_string_lossy()
+				}))
+				.is_some(),
+			"sessions.db sidecar is denied"
+		);
+		assert!(
+			policy
+				.internal_path_denial("read", &serde_json::json!({"path": "plain.txt"}))
+				.is_none(),
+			"ordinary workspace paths stay allowed"
+		);
+		// `~` and `~user` expand against the launch HOME before canonicalizing.
+		policy.home = Some(root.clone());
+		assert!(
+			policy
+				.internal_path_denial(
+					"read",
+					&serde_json::json!({"path": "~/state/ssh/id_ed25519"})
+				)
+				.is_some(),
+			"tilde path inside a denied dir"
+		);
+		// `read` selectors are stripped before the filesystem check.
+		for selector in [":1-5", ":map", ":1-5:3"] {
+			assert!(
+				policy
+					.internal_path_denial(
+						"read",
+						&serde_json::json!({
+							"path": format!("state/ssh/id_ed25519{selector}")
+						})
+					)
+					.is_some(),
+				"selector {selector} must not bypass the denylist"
+			);
+		}
+		// Bracket-encoded JSON arrays are the `grep`/`glob`/`ast_grep` shape.
+		assert!(
+			policy
+				.internal_path_denial(
+					"grep",
+					&serde_json::json!({
+						"path": format!(r#"["{}"]"#, key.display())
+					})
+				)
+				.is_some(),
+			"bracket JSON path array"
+		);
+		// A glob that descends into a protected directory is denied.
+		assert!(
+			policy
+				.internal_path_denial("glob", &serde_json::json!({"path": "state/**"}))
+				.is_some(),
+			"glob descending into a protected dir"
+		);
+		assert!(
+			policy
+				.internal_path_denial("grep", &serde_json::json!({"path": "**/id_ed25519"}))
+				.is_some(),
+			"root-recursive glob overlapping a protected file"
+		);
+		assert!(
+			policy
+				.internal_path_denial("glob", &serde_json::json!({"path": "**/*.json"}))
+				.is_some(),
+			"root-recursive json glob overlapping router/ssh state"
+		);
+		// Edit-family targets: `apply_patch` headers and rename destinations.
+		assert!(
+			policy
+				.internal_path_denial(
+					"apply_patch",
+					&serde_json::json!({
+						"input": "*** Begin Patch\n*** Delete File: state/ssh/id_ed25519\n*** End Patch"
+					})
+				)
+				.is_some(),
+			"apply_patch delete header"
+		);
+		assert!(
+			policy
+				.internal_path_denial(
+					"edit",
+					&serde_json::json!({
+						"path": "plain.txt",
+						"edits": [{"rename": "state/ssh/id_ed25519"}]
+					})
+				)
+				.is_some(),
+			"edit rename destination"
+		);
+
+		// Router state defaults to `<PI_CONFIG_DIR>/router` and honors an
+		// explicit host override.
+		let default_router = crate::dirs::base_config_root().join("router").join("state.json");
+		assert!(
+			policy
+				.internal_path_denial(
+					"read",
+					&serde_json::json!({"path": default_router.to_string_lossy().to_string()})
+				)
+				.is_some(),
+			"default routerStateDir is protected even when unset"
+		);
+		policy.router_state_dir = Some(root.join("router"));
+		std::fs::create_dir_all(root.join("router")).expect("router dir");
+		std::fs::write(root.join("router").join("oauth.json"), b"{}").expect("router state");
+		assert!(
+			policy
+				.internal_path_denial("read", &serde_json::json!({"path": "router/oauth.json"}))
+				.is_some(),
+			"routerStateDir contents are denied"
+		);
+		assert!(policy.is_path_protected(&root.join("state/ssh/id_ed25519")));
+		assert!(!policy.is_path_protected(&root.join("visible.rs")));
+		// Recursive/listing tools must not walk an ancestor of protected state,
+		// including the implicit cwd when `path` is omitted.
+		assert!(
+			policy
+				.internal_path_denial(
+					"grep",
+					&serde_json::json!({"path": root.to_string_lossy().to_string()})
+				)
+				.is_some(),
+			"grep rooted at an ancestor directory"
+		);
+		assert!(
+			policy.internal_path_denial("grep", &serde_json::json!({})).is_some(),
+			"path-less grep inherits cwd, which is an ancestor"
+		);
+		// An extension-filtered glob cannot match the protected names; it must
+		// stay allowed even though cwd is an ancestor.
+		assert!(
+			policy
+				.internal_path_denial("glob", &serde_json::json!({"path": "**/*.rs"}))
+				.is_none(),
+			"benign **/*.rs glob must not be blanket-denied"
+		);
+
+		#[cfg(unix)]
+		{
+			let link = root.join("key-link");
+			std::os::unix::fs::symlink(&key, &link).expect("symlink");
+			assert!(
+				policy
+					.internal_path_denial("read", &serde_json::json!({"file": link.to_string_lossy()}))
+					.is_some(),
+				"symlink to a protected file"
+			);
+		}
+		let _ = std::fs::remove_dir_all(&root);
 	}
 
 	struct RecordingAlternate {

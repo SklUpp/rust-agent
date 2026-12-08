@@ -698,6 +698,9 @@ fn process_invalid(message: impl Into<String>) -> ToolError {
 fn process_tool_error(error: ProcessError) -> ToolError {
 	match error {
 		ProcessError::Invalid(message) => ToolError::InvalidArguments(message),
+		ProcessError::Failed(message) if super::exec_unavailable_message(&message) => {
+			ToolError::Unavailable(message)
+		},
 		ProcessError::Failed(message) => ToolError::ExecutionFailed(message),
 		error @ ProcessError::UnknownOutcome(_) => ToolError::ExecutionFailed(error.to_string()),
 	}
@@ -963,6 +966,18 @@ impl HubTool {
 			Some(_) => return Err(process_invalid("'cwd' must be a string")),
 		};
 		let cwd = super::resolve_bash_cwd(cwd_arg, ctx).map_err(ToolError::InvalidArguments)?;
+		let path_owned = ctx
+			.env
+			.get("PATH")
+			.cloned()
+			.or_else(|| std::env::var("PATH").ok());
+		let path_env = path_owned.as_deref().map(std::ffi::OsStr::new);
+		if !crate::program_available(application, Some(&cwd), path_env) {
+			return Err(ToolError::Unavailable(format!(
+				"hub start unavailable: `{application}` was not found or is not executable; pass an \
+				 absolute path or install the executable"
+			)));
+		}
 		let env = super::bash_env(obj.get("env"), &ctx.env)?;
 		let detached = process_bool(obj, "detached", false)?;
 		let spec = ProcessSpec {

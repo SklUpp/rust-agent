@@ -28,9 +28,9 @@ use pi_walker::{
 use serde_json::{Value, json};
 
 use super::{
-	ParsedFindPattern, extract_raw_paths, fix_unclosed_braces, format_path_relative_to_cwd,
-	has_glob_path_chars, hashline::snapshot::SNAPSHOT_MAX_BYTES, is_root_path, normalize_path,
-	normalize_path_like_input, parse_find_pattern,
+	ParsedFindPattern, approver_protects_path, extract_raw_paths, fix_unclosed_braces,
+	format_path_relative_to_cwd, has_glob_path_chars, hashline::snapshot::SNAPSHOT_MAX_BYTES,
+	is_root_path, normalize_path, normalize_path_like_input, parse_find_pattern,
 	read::{FileDisplayInputs, ReadSnapshotSink, normalize_snapshot_text},
 	resolve_to_cwd, split_top_level_delimited,
 };
@@ -225,6 +225,9 @@ fn run_ast_grep(tool: &AstGrepTool, args: &Value, ctx: &AgentContext) -> Result<
 	for candidate in &candidates {
 		if ctx.cancellation_token.is_cancelled() {
 			return Ok(tool_result("AST grep cancelled", true));
+		}
+		if approver_protects_path(ctx, &candidate.absolute) {
+			continue;
 		}
 
 		let language = match resolve_language(None, &candidate.absolute) {
@@ -1076,6 +1079,9 @@ pub(super) fn collect_candidates(
 		};
 
 		for entry in entries {
+			if approver_protects_path(ctx, &entry.path) {
+				continue;
+			}
 			if !is_supported_file(&entry.path, None) {
 				continue;
 			}

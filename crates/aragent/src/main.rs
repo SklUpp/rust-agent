@@ -11,7 +11,7 @@ use aragent::{
 	Error, Result, acp,
 	agent::{self, AgentRunner, ExtraTool, RunRequest},
 	agents,
-	approve::Approvals,
+	approve::{ApprovalMode, Approvals},
 	args::{
 		Cli, Command, ExportFormat, ImportFormat, is_read_only_startup,
 		normalize_continue_session_args, parse_cli, refused_verb_message,
@@ -1142,12 +1142,14 @@ fn run() -> std::result::Result<(), CliError> {
 		.clone()
 		.unwrap_or_else(dirs::agent_dir);
 	let catalog = Arc::new(Catalog::load(&cwd)?);
-	let approvals = Approvals::new(
-		config.approval_mode.unwrap_or_default(),
+	let mut approvals = Approvals::new(
+		config.approval_mode.unwrap_or_else(ApprovalMode::host_default),
 		config.allow.iter().chain(config.tools_allow.iter()).cloned(),
 	)
 	.with_tool_policies(config.tools_deny.iter().cloned(), config.tools_prompt.iter().cloned())
-	.with_bash_policy(config.bash_policy());
+	.with_bash_policy(config.bash_policy())
+	.with_router_state_dir(config.router_state_dir.clone())
+	.with_path_cwd(Some(cwd.clone()));
 	let default_model = config.default_model.clone();
 	// TS findInitialModel: an explicit `--model` wins, then the first model in
 	// the `--models` scope for a fresh session. A resumed session keeps its own
@@ -1199,6 +1201,14 @@ fn run() -> std::result::Result<(), CliError> {
 		.session_dir
 		.as_ref()
 		.map(|dir| dirs::absolute(&cwd, dir));
+	approvals = approvals
+		.with_agent_db(Some(dirs::agent_dir().join("agent.db")))
+		.with_sessions_root(Some(
+			session_dir
+				.clone()
+				.unwrap_or_else(SessionOptions::default_sessions_root),
+		))
+		.with_home(std::env::var_os("HOME").map(PathBuf::from));
 
 	// TS `main.ts:1234-1264`: prewalk conflicts fail startup; an optional target
 	// that cannot be resolved or has no configured auth only warns and leaves
@@ -1521,7 +1531,7 @@ fn run() -> std::result::Result<(), CliError> {
 		);
 		// Default `AlwaysAsk` lets `AcpPermissionBroker` gate `bash/edit/delete/move`
 		// via `session/request_permission` unless `--approval-mode yolo` is set.
-		recipe.approval_mode = session.config.approval_mode.unwrap_or_default();
+		recipe.approval_mode = session.config.approval_mode.unwrap_or_else(ApprovalMode::host_default);
 		recipe.allow = session.config.allow.clone();
 		recipe.model = session.model.clone();
 		recipe.provider = session.provider.clone();
@@ -1633,7 +1643,7 @@ fn run() -> std::result::Result<(), CliError> {
 			// One store for the whole process; the auth bridge opens it before the
 			// session exists and fails startup when it cannot.
 			agent_db: dirs::agent_dir().join("agent.db"),
-			approval_mode: session.config.approval_mode.unwrap_or_default(),
+			approval_mode: session.config.approval_mode.unwrap_or_else(ApprovalMode::host_default),
 			allow: session.config.allow.clone(),
 			model: session.model.clone(),
 			provider: session.provider.clone(),

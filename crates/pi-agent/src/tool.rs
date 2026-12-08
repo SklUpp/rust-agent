@@ -22,6 +22,10 @@ pub enum ToolError {
 	ExecutionFailed(String),
 	#[error("Operation aborted: {0}")]
 	Aborted(String),
+	/// The host cannot provide a required external capability (shell, `git`,
+	/// ...). Android's pure-Rust build uses this instead of raw spawn errors.
+	#[error("Unavailable: {0}")]
+	Unavailable(String),
 	/// Upstream `ToolError.render()` text, surfaced verbatim (no prefix).
 	#[error("{0}")]
 	Rejected(String),

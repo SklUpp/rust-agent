@@ -103,6 +103,16 @@ pub async fn execute_with_router(
 	router: Option<&crate::tools::internal_urls::InternalUrlRouter>,
 	scope: Option<&crate::tools::internal_urls::UrlScope>,
 ) -> Result<ToolResult, ToolError> {
+	let tool = if mode == EditMode::ApplyPatch { "apply_patch" } else { "edit" };
+	for raw in super::approval_path_arguments(tool, args) {
+		if raw.contains("://") {
+			continue;
+		}
+		let path = super::resolve_to_cwd(&raw, &ctx.cwd);
+		if super::approver_protects_path(ctx, &path) {
+			return Err(super::protected_path_error(&path));
+		}
+	}
 	match mode {
 		EditMode::Hashline => Err(ToolError::InvalidArguments(
 			"hashline edits are handled by the native hashline engine".to_string(),
@@ -114,6 +124,13 @@ pub async fn execute_with_router(
 		},
 		EditMode::Sloppy => sloppy::execute_with_router(args, ctx, pending, snapshots, router, scope).await,
 	}
+}
+
+pub(crate) fn refuse_protected(ctx: &AgentContext, path: &std::path::Path) -> Result<(), ToolError> {
+	if super::approver_protects_path(ctx, path) {
+		return Err(super::protected_path_error(path));
+	}
+	Ok(())
 }
 
 /// Build a successful tool result with structured `details`.

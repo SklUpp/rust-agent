@@ -1,18 +1,22 @@
-//! `ssh://[user@]host[:port]/abs-path` read handler over the native OpenSSH
-//! client.
+//! `ssh://[user@]host[:port]/abs-path` read handler over the pure-Rust
+//! `russh` client (`ring` backend, no external `ssh` binary or `execve`).
 //!
 //! Mirrors `packages/coding-agent/src/internal-urls/ssh-protocol.ts` and
 //! `packages/coding-agent/src/ssh/file-transfer.ts` for the read-only slice:
-//! one remote UTF-8 text file (≤ 1 MiB) or one-level directory listing. The
-//! argv is built from discrete arguments — never a local shell — host/user/port
-//! are validated (no leading `-`, no password, no empty user/port), the remote
-//! path is single-quoted for POSIX `sh`, and the remote must answer a POSIX
-//! capability probe (`uname -s` + `sh -c`) before any `head`/`ls` runs.
+//! one remote UTF-8 text file (≤ 1 MiB) or one-level directory listing.
+//! Host/user/port are validated (no leading `-`, no password, no empty
+//! user/port), the remote path is single-quoted for POSIX `sh`, and the remote
+//! must answer a POSIX capability probe (`uname -s` + `sh -c`) before any
+//! `head`/`ls` runs.
 //!
-//! Host-key policy is the user's own: no `StrictHostKeyChecking` override is
-//! ever added, so an unknown host fails exactly as the user's config says. The
-//! child starts from a cleared environment (`env_clear` + platform allowlist,
-//! dropping `SSH_AUTH_SOCK` and provider keys) and passes `ForwardAgent=no`.
+//! Host keys are checked strictly against `<PI_CONFIG_DIR>/ssh/known_hosts`
+//! (mode `0600`, directory `0700`) with
+//! [`check_known_hosts_path`](russh::keys::known_hosts::check_known_hosts_path):
+//! an unknown or changed key fails closed. An embedder/test can opt into
+//! learning unknown keys explicitly with
+//! [`SshProtocolHandler::with_learn_unknown_hosts`]; a changed key is never
+//! learned. Private keys live in the same directory (mode `0600`) or at a
+//! configured `keyPath`.
 //!
 //! Special files (FIFO/socket/device) are refused by a POSIX `test` preflight,
 //! but that preflight and the read are separate remote commands against the
@@ -23,21 +27,28 @@
 //! need a remote helper (e.g. `python3`) that ordinary POSIX remotes may not
 //! have, so it is deliberately not a runtime prerequisite.
 //!
-//! Deferred (retained scope, not claimed): writes/remote edit/glob, ControlMaster
-//! reuse, key-permission checks, and any `sshfs`-style `sourcePath`.
+//! Deferred (retained scope, not claimed): writes/remote edit/glob, agent-auth
+//! forwarding, ControlMaster reuse, and any `sshfs`-style `sourcePath`.
 
 use std::{
 	collections::BTreeSet,
-	ffi::OsString,
+	future::Future,
 	path::{Path, PathBuf},
-	process::Stdio,
 	sync::{Arc, Mutex},
 	time::Duration,
 };
 
 use async_trait::async_trait;
+use russh::{
+	ChannelMsg,
+	client::{self, AuthResult, Handle},
+	keys::{
+		PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key,
+		known_hosts::{check_known_hosts_path, learn_known_hosts_path},
+	},
+};
 use serde_json::Value;
-use tokio::process::Command;
+use tokio::time::Instant;
 
 use super::internal_urls::{InternalResource, InternalUrl, ProtocolHandler, ResolveContext};
 use crate::CancellationToken;
@@ -55,13 +66,15 @@ const SSH_STDERR_MAX_BYTES: usize = 8 * 1024;
 /// Per-operation ceiling (mirrors TS `DEFAULT_TIMEOUT_MS`).
 const SSH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Ceiling for reaping a child after its process group was killed; a
-/// SIGKILLed leader does not linger, so this only guards a wedged wait,
-/// not the boundary.
-const SSH_REAP_TIMEOUT: Duration = Duration::from_secs(5);
+/// Grace period for a best-effort `disconnect` after a failed command; dropping
+/// the TCP connection is the fallback, so this never extends an operation.
+const SSH_DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// One resolved destination: either a configured `ssh.json` entry or an opaque
-/// destination OpenSSH resolves itself (plain `~/.ssh/config` alias).
+/// Default identity filenames, in OpenSSH's preference order.
+const IDENTITY_NAMES: [&str; 3] = ["id_ed25519", "id_ecdsa", "id_rsa"];
+
+/// One resolved destination: either a configured `ssh.json` entry or a plain
+/// hostname. `key_path` overrides the identity search below.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshTarget {
 	pub host:     String,
@@ -71,7 +84,7 @@ pub struct SshTarget {
 }
 
 impl SshTarget {
-	/// `[user@]host` handed to OpenSSH.
+	/// `[user@]host` used in diagnostics.
 	fn destination(&self) -> String {
 		match &self.username {
 			Some(user) => format!("{user}@{}", self.host),
@@ -80,71 +93,425 @@ impl SshTarget {
 	}
 }
 
-/// One ssh invocation plan: destination, port/key flags, plus extra argv/env an
-/// embedder or the live fixture can prepend (e.g. `-F <config>`).
-struct SshConnection {
-	destination: String,
-	port:        Option<u16>,
-	key_path:    Option<PathBuf>,
-	options:     Vec<OsString>,
-	env:         Vec<(OsString, OsString)>,
+/// Why an awaited transport stage stopped early.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Interrupted {
+	Cancelled,
+	TimedOut,
 }
 
-impl SshConnection {
-	fn from_target(target: &SshTarget) -> Self {
-		Self {
-			destination: target.destination(),
-			port:        target.port,
-			key_path:    target.key_path.clone(),
-			options:     Vec::new(),
-			env:         Vec::new(),
+impl Interrupted {
+	fn message(self, timeout: Duration) -> String {
+		match self {
+			Self::Cancelled => "ssh:// read cancelled".to_string(),
+			Self::TimedOut => {
+				format!("ssh://: remote command timed out after {}s", timeout.as_secs())
+			},
 		}
 	}
+}
 
-	/// Full `ssh` argv. `remote` is one argument, so no local shell ever parses
-	/// it; `-n` detaches stdin and `BatchMode=yes` forbids interactive auth
-	/// prompts. No `StrictHostKeyChecking` flag: the user's policy stands.
-	fn argv(&self, remote: &str) -> Vec<OsString> {
-		let mut argv: Vec<OsString> = vec![
-			"ssh".into(),
-			"-n".into(),
-			"-o".into(),
-			"BatchMode=yes".into(),
-			"-o".into(),
-			"ForwardAgent=no".into(),
-		];
-		if let Some(port) = self.port {
-			argv.push("-p".into());
-			argv.push(port.to_string().into());
-		}
-		if let Some(key) = &self.key_path {
-			argv.push("-i".into());
-			argv.push(key.as_os_str().to_owned());
-		}
-		argv.extend(self.options.iter().cloned());
-		argv.push("--".into());
-		argv.push(self.destination.clone().into());
-		argv.push(remote.into());
-		argv
+/// One in-process SSH operation: target plus the key/known-hosts directory and
+/// bounds the handler was configured with.
+struct SshTransport {
+	target:              SshTarget,
+	ssh_dir:             PathBuf,
+	known_hosts:         PathBuf,
+	learn_unknown_hosts: bool,
+	timeout:             Duration,
+}
+
+impl SshTransport {
+	fn destination(&self) -> String {
+		self.target.destination()
 	}
 
 	/// Cache identity for the POSIX probe; never leaves this module or a log.
 	fn cache_key(&self) -> String {
-		let mut key = format!(
-			"{}|{}|{}",
-			self.destination,
-			self.port.map_or_else(String::new, |port| port.to_string()),
+		format!(
+			"{}|{}|{}|{}",
+			self.target.destination(),
+			self.target.port.map_or_else(String::new, |port| port.to_string()),
 			self
+				.target
 				.key_path
 				.as_ref()
-				.map_or_else(String::new, |path| path.display().to_string())
-		);
-		for option in &self.options {
-			key.push('|');
-			key.push_str(&option.to_string_lossy());
-		}
-		key
+				.map_or_else(String::new, |path| path.display().to_string()),
+			self.ssh_dir.display()
+		)
 	}
+
+	/// Run one POSIX `sh -c` snippet (quoted) and return bounded stdout.
+	async fn run(&self, script: &str, signal: &CancellationToken) -> Result<Vec<u8>, String> {
+		self.exec(&remote_command(script), signal).await
+	}
+
+	/// Execute `remote` as the SSH command line, with a shared deadline, strict
+	/// host-key verification, public-key auth, and a bounded stdout/stderr drain.
+	async fn exec(&self, remote: &str, signal: &CancellationToken) -> Result<Vec<u8>, String> {
+		ensure_ssh_layout(&self.ssh_dir, &self.known_hosts)?;
+		let username = self.username()?;
+		let port = self.target.port.unwrap_or(22);
+		let deadline = Instant::now() + self.timeout;
+		let config = Arc::new(client::Config {
+			inactivity_timeout: Some(self.timeout),
+			..Default::default()
+		});
+		let handler = HostKeyCheck {
+			host:                self.target.host.clone(),
+			port,
+			destination:         self.destination(),
+			known_hosts:         self.known_hosts.clone(),
+			learn_unknown_hosts: self.learn_unknown_hosts,
+		};
+		let connecting = client::connect(config, (self.target.host.as_str(), port), handler);
+		let mut handle = match within(connecting, deadline, signal).await {
+			Ok(Ok(handle)) => handle,
+			Ok(Err(error)) => {
+				let message = error.0;
+				return Err(if message.starts_with("ssh://") {
+					message
+				} else {
+					format!("ssh://: cannot connect to {}: {message}", self.destination())
+				});
+			},
+			Err(interrupted) => return Err(interrupted.message(self.timeout)),
+		};
+		let (key_path, key) = match self.load_identity() {
+			Ok(identity) => identity,
+			Err(error) => {
+				shutdown(&handle).await;
+				return Err(error);
+			},
+		};
+		let hash = match within(handle.best_supported_rsa_hash(), deadline, signal).await {
+			Ok(Ok(hash)) => hash.flatten(),
+			Ok(Err(error)) => {
+				shutdown(&handle).await;
+				return Err(format!("ssh://: {}: {error}", self.destination()));
+			},
+			Err(interrupted) => {
+				shutdown(&handle).await;
+				return Err(interrupted.message(self.timeout));
+			},
+		};
+		let auth = handle.authenticate_publickey(
+			username.clone(),
+			PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+		);
+		let auth: AuthResult = match within(auth, deadline, signal).await {
+			Ok(Ok(auth)) => auth,
+			Ok(Err(error)) => {
+				shutdown(&handle).await;
+				return Err(format!("ssh://: {}: {error}", self.destination()));
+			},
+			Err(interrupted) => {
+				shutdown(&handle).await;
+				return Err(interrupted.message(self.timeout));
+			},
+		};
+		if !auth.success() {
+			shutdown(&handle).await;
+			return Err(format!(
+				"ssh://: public-key authentication failed for {username}@{} using {} — add the \
+				 matching public key to the remote authorized_keys",
+				self.target.host,
+				key_path.display()
+			));
+		}
+		let mut channel = match within(handle.channel_open_session(), deadline, signal).await {
+			Ok(Ok(channel)) => channel,
+			Ok(Err(error)) => {
+				shutdown(&handle).await;
+				return Err(format!("ssh://: {}: {error}", self.destination()));
+			},
+			Err(interrupted) => {
+				shutdown(&handle).await;
+				return Err(interrupted.message(self.timeout));
+			},
+		};
+		match within(channel.exec(true, remote), deadline, signal).await {
+			Ok(Ok(())) => {},
+			Ok(Err(error)) => {
+				shutdown(&handle).await;
+				return Err(format!("ssh://: {}: {error}", self.destination()));
+			},
+			Err(interrupted) => {
+				shutdown(&handle).await;
+				return Err(interrupted.message(self.timeout));
+			},
+		}
+		let mut stdout = Vec::new();
+		let mut stderr = Vec::new();
+		let mut exit_status = None;
+		loop {
+			let message = match within(channel.wait(), deadline, signal).await {
+				Ok(message) => message,
+				Err(interrupted) => {
+					shutdown(&handle).await;
+					return Err(interrupted.message(self.timeout));
+				},
+			};
+			let Some(message) = message else {
+				break;
+			};
+			match message {
+				ChannelMsg::Data { data } => {
+					append_capped(&mut stdout, &data, SSH_TEXT_MAX_BYTES + 1);
+				},
+				ChannelMsg::ExtendedData { data, ext } if ext == 1 => {
+					append_capped(&mut stderr, &data, SSH_STDERR_MAX_BYTES);
+				},
+				ChannelMsg::ExitStatus { exit_status: status } => exit_status = Some(status),
+				_ => {},
+			}
+		}
+		shutdown(&handle).await;
+		let status = exit_status.ok_or_else(|| {
+			format!(
+				"ssh://: remote command on {} did not report an exit status",
+				self.destination()
+			)
+		})?;
+		if status != 0 {
+			let text = String::from_utf8_lossy(&stderr);
+			let text = text.trim();
+			return Err(if text.is_empty() {
+				format!("ssh://: remote command exited with status {status}")
+			} else {
+				format!("ssh://: {text}")
+			});
+		}
+		Ok(stdout)
+	}
+
+	/// Remote login name: URI/config user, then the ambient login name.
+	fn username(&self) -> Result<String, String> {
+		if let Some(user) = self.target.username.as_ref().filter(|user| !user.is_empty()) {
+			return Ok(user.clone());
+		}
+		for key in ["USER", "LOGNAME", "USERNAME"] {
+			if let Ok(user) = std::env::var(key)
+				&& !user.is_empty()
+			{
+				return Ok(user);
+			}
+		}
+		Err(format!(
+			"ssh://: no username for {}; use ssh://user@host/... or set USER",
+			self.target.host
+		))
+	}
+
+	/// Load the first usable identity: an explicit `keyPath`, else the SSH
+	/// directory, then `~/.ssh`. Keys must be private to the user (0600).
+	fn load_identity(&self) -> Result<(PathBuf, PrivateKey), String> {
+		if let Some(path) = &self.target.key_path {
+			if !path.is_file() {
+				return Err(format!(
+					"ssh://: configured private key {} does not exist for {}",
+					path.display(),
+					self.target.host
+				));
+			}
+			check_private_key_permissions(path)?;
+			return load_secret_key(path, None)
+				.map(|key| (path.clone(), key))
+				.map_err(|error| {
+					format!("ssh://: cannot load private key {}: {error}", path.display())
+				});
+		}
+		let mut candidates = Vec::new();
+		for name in IDENTITY_NAMES {
+			candidates.push(self.ssh_dir.join(name));
+		}
+		if let Some(home) = home_dir() {
+			for name in IDENTITY_NAMES {
+				candidates.push(home.join(".ssh").join(name));
+			}
+		}
+		let mut failures = Vec::new();
+		for path in candidates {
+			if !path.is_file() {
+				continue;
+			}
+			if let Err(error) = check_private_key_permissions(&path) {
+				failures.push(error);
+				continue;
+			}
+			match load_secret_key(&path, None) {
+				Ok(key) => return Ok((path, key)),
+				Err(error) => failures.push(format!("{}: {error}", path.display())),
+			}
+		}
+		let detail = if failures.is_empty() {
+			String::new()
+		} else {
+			format!(" (tried: {})", failures.join("; "))
+		};
+		Err(format!(
+			"ssh://: no usable SSH private key for {}; place an id_ed25519/id_ecdsa/id_rsa key in \
+			 {} (mode 0600) or set `keyPath` in ssh.json{detail}",
+			self.target.host,
+			self.ssh_dir.display()
+		))
+	}
+}
+
+/// Client handler: strict known-hosts verification before any authentication.
+struct HostKeyCheck {
+	host:                String,
+	port:                u16,
+	destination:         String,
+	known_hosts:         PathBuf,
+	learn_unknown_hosts: bool,
+}
+
+impl client::Handler for HostKeyCheck {
+	type Error = TransportError;
+
+	async fn check_server_key(
+		&mut self,
+		server_public_key: &PublicKeyOrCertificate,
+	) -> Result<bool, Self::Error> {
+		let public_key = server_public_key.public_key();
+		let known = check_known_hosts_path(&self.host, self.port, &public_key, &self.known_hosts)
+			.map_err(|error| {
+				TransportError(format!(
+					"ssh://: host key verification failed for {}: {error}",
+					self.destination
+				))
+			})?;
+		if known {
+			return Ok(true);
+		}
+		if self.learn_unknown_hosts {
+			learn_known_hosts_path(&self.host, self.port, &public_key, &self.known_hosts).map_err(
+				|error| {
+					TransportError(format!(
+						"ssh://: cannot record the host key for {}: {error}",
+						self.destination
+					))
+				},
+			)?;
+			return Ok(true);
+		}
+		Err(TransportError(format!(
+			"ssh://: host key for {} is not in {}; verify the fingerprint out of band and add it, or \
+			 opt into learning unknown hosts explicitly",
+			self.destination,
+			self.known_hosts.display()
+		)))
+	}
+}
+
+/// `russh::client::Handler::Error` needs `From<russh::Error>`; the message is
+/// the whole payload because callers surface it to the model verbatim.
+#[derive(Debug)]
+struct TransportError(String);
+
+impl std::fmt::Display for TransportError {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		formatter.write_str(&self.0)
+	}
+}
+
+impl std::error::Error for TransportError {}
+
+impl From<russh::Error> for TransportError {
+	fn from(error: russh::Error) -> Self {
+		Self(error.to_string())
+	}
+}
+
+/// Await one stage under the shared deadline and the cancellation token.
+async fn within<F, T>(
+	future: F,
+	deadline: Instant,
+	signal: &CancellationToken,
+) -> Result<T, Interrupted>
+where
+	F: Future<Output = T>,
+{
+	tokio::select! {
+		value = future => Ok(value),
+		() = signal.cancelled() => Err(Interrupted::Cancelled),
+		() = tokio::time::sleep_until(deadline) => Err(Interrupted::TimedOut),
+	}
+}
+
+/// Best-effort clean disconnect; a wedged peer cannot extend an operation past
+/// [`SSH_DISCONNECT_TIMEOUT`], and dropping the handle closes the socket anyway.
+async fn shutdown(handle: &Handle<HostKeyCheck>) {
+	let _ = tokio::time::timeout(
+		SSH_DISCONNECT_TIMEOUT,
+		handle.disconnect(russh::Disconnect::ByApplication, "", ""),
+	)
+	.await;
+}
+
+/// Append at most `cap` bytes total, still consuming the message so a chatty
+/// remote cannot block on a full SSH window.
+fn append_capped(target: &mut Vec<u8>, data: &[u8], cap: usize) {
+	let room = cap.saturating_sub(target.len());
+	if room > 0 {
+		target.extend_from_slice(&data[..data.len().min(room)]);
+	}
+}
+
+/// Create the SSH key directory (0700) and known_hosts (0600) when missing.
+fn ensure_ssh_layout(ssh_dir: &Path, known_hosts: &Path) -> Result<(), String> {
+	std::fs::create_dir_all(ssh_dir)
+		.map_err(|error| format!("ssh://: cannot create {}: {error}", ssh_dir.display()))?;
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		std::fs::set_permissions(ssh_dir, std::fs::Permissions::from_mode(0o700)).map_err(
+			|error| format!("ssh://: cannot secure {}: {error}", ssh_dir.display()),
+		)?;
+	}
+	if !known_hosts.exists() {
+		std::fs::OpenOptions::new()
+			.write(true)
+			.create(true)
+			.open(known_hosts)
+			.map_err(|error| {
+				format!("ssh://: cannot create {}: {error}", known_hosts.display())
+			})?;
+	}
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		std::fs::set_permissions(known_hosts, std::fs::Permissions::from_mode(0o600)).map_err(
+			|error| format!("ssh://: cannot secure {}: {error}", known_hosts.display()),
+		)?;
+	}
+	Ok(())
+}
+
+/// OpenSSH refuses private keys readable by group/others; do the same here so
+/// a loose key never reaches `load_secret_key`.
+fn check_private_key_permissions(path: &Path) -> Result<(), String> {
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		let mode = std::fs::metadata(path)
+			.map_err(|error| format!("ssh://: cannot stat {}: {error}", path.display()))?
+			.permissions()
+			.mode()
+			& 0o777;
+		if mode & 0o077 != 0 {
+			return Err(format!(
+				"ssh://: private key {} is accessible by group/others (mode {mode:03o}); run `chmod \
+				 600 {}`",
+				path.display(),
+				path.display()
+			));
+		}
+	}
+	#[cfg(not(unix))]
+	let _ = path;
+	Ok(())
 }
 
 /// One entry of a remote directory listing.
@@ -167,14 +534,20 @@ enum RemoteKind {
 /// Built-in `ssh://` read handler.
 pub struct SshProtocolHandler {
 	/// Targets that already answered the POSIX probe.
-	probes:       Mutex<BTreeSet<String>>,
-	/// Extra argv/env for fixtures or embedders; empty in production.
-	options:      Vec<OsString>,
-	env:          Vec<(OsString, OsString)>,
+	probes:              Mutex<BTreeSet<String>>,
+	/// Override for `<PI_CONFIG_DIR>/ssh` (keys + known_hosts); Android hosts
+	/// point this at app-private storage.
+	ssh_dir:             Option<PathBuf>,
+	/// Override for `~/.ssh/config` alias expansion. Tests pin this so a
+	/// developer/CI home config never changes name resolution.
+	ssh_config_path:     Option<PathBuf>,
+	/// Explicit opt-in for recording an unknown host key on first use.
+	learn_unknown_hosts: bool,
+	timeout:             Duration,
 	/// Dynamic workspace trust verdict evaluated on `context.cwd` for every
 	/// `ssh://` resolution. Defaults to fail-closed so a revoked grant or an
 	/// isolated child cwd stops project `ssh.json` immediately.
-	trust_policy: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
+	trust_policy:        Arc<dyn Fn(&Path) -> bool + Send + Sync>,
 }
 
 impl Default for SshProtocolHandler {
@@ -187,12 +560,14 @@ impl SshProtocolHandler {
 	#[must_use]
 	pub fn new() -> Self {
 		Self {
-			probes:       Mutex::new(BTreeSet::new()),
-			options:      Vec::new(),
-			env:          Vec::new(),
+			probes:              Mutex::new(BTreeSet::new()),
+			ssh_dir:             None,
+			ssh_config_path:     None,
+			learn_unknown_hosts: false,
+			timeout:             SSH_TIMEOUT,
 			// Fail closed: project `ssh.json` files are opt-in, and the policy
 			// re-checks the workspace trust verdict on every resolution.
-			trust_policy: Arc::new(|_| false),
+			trust_policy:        Arc::new(|_| false),
 		}
 	}
 
@@ -217,64 +592,110 @@ impl SshProtocolHandler {
 		self.with_trust_policy(Arc::new(move |_| allow))
 	}
 
-	/// Fixture/embedder hook: prepend `options` to every `ssh` argv and add
-	/// `env` to every child. Production always uses [`SshProtocolHandler::new`].
-	///
-	/// `env` is applied on top of [`crate::state::platform_env`] after
-	/// `env_clear`; ambient variables (including `SSH_AUTH_SOCK` and provider
-	/// keys) are never inherited. A fixture that needs the ssh agent must pass
-	/// `SSH_AUTH_SOCK` explicitly here.
-	#[cfg(test)]
-	fn with_launch(options: Vec<OsString>, env: Vec<(OsString, OsString)>) -> Self {
-		Self {
-			probes:       Mutex::new(BTreeSet::new()),
-			options,
-			env,
-			trust_policy: Arc::new(|_| false),
+	/// Override the key/known-hosts directory (default `<PI_CONFIG_DIR>/ssh`,
+	/// or `~/.aragent/ssh`). The directory is created with mode `0700` and
+	/// `known_hosts` with `0600`.
+	#[must_use]
+	pub fn with_ssh_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+		self.ssh_dir = Some(dir.into());
+		self
+	}
+
+	/// Override the `~/.ssh/config` file used for bare-host alias expansion.
+	/// Production leaves this unset; tests pin an empty file so the ambient
+	/// developer/CI SSH config cannot change resolution.
+	#[must_use]
+	pub fn with_ssh_config_path(mut self, path: impl Into<PathBuf>) -> Self {
+		self.ssh_config_path = Some(path.into());
+		self
+	}
+
+	fn ssh_config(&self) -> Vec<SshConfigHost> {
+		match &self.ssh_config_path {
+			Some(path) => read_ssh_config(path),
+			None => ssh_config_hosts(),
 		}
 	}
 
-	fn connection(&self, target: &SshTarget) -> SshConnection {
-		let mut connection = SshConnection::from_target(target);
-		connection.options.clone_from(&self.options);
-		connection.env.clone_from(&self.env);
-		connection
+	/// Record an unknown host key on first use instead of failing closed. A
+	/// *changed* key is never learned; this is the explicit "trust on first
+	/// use" opt-in the user must make deliberately.
+	#[must_use]
+	pub fn with_learn_unknown_hosts(mut self, learn: bool) -> Self {
+		self.learn_unknown_hosts = learn;
+		self
+	}
+
+	/// Override the per-operation ceiling (default [`SSH_TIMEOUT`]). Exposed for
+	/// embedders and tests; production keeps the 30 s default.
+	#[must_use]
+	pub fn with_timeout(mut self, timeout: Duration) -> Self {
+		self.timeout = timeout;
+		self
+	}
+
+	fn transport(&self, target: &SshTarget) -> Result<SshTransport, String> {
+		let ssh_dir = match &self.ssh_dir {
+			Some(dir) => dir.clone(),
+			None => default_ssh_dir()?,
+		};
+		Ok(SshTransport {
+			target: target.clone(),
+			known_hosts: ssh_dir.join("known_hosts"),
+			ssh_dir,
+			learn_unknown_hosts: self.learn_unknown_hosts,
+			timeout: self.timeout,
+		})
+	}
+
+	/// Bounded remote command execution over the same strict transport as
+	/// `ssh://` reads: `command` runs under a remote POSIX `sh -c`, and stdout
+	/// is capped at 1 MiB. Errors are already `ssh://`-prefixed for the model.
+	pub async fn exec_remote(
+		&self,
+		target: &SshTarget,
+		command: &str,
+		signal: &CancellationToken,
+	) -> Result<Vec<u8>, String> {
+		let transport = self.transport(target)?;
+		transport.run(command, signal).await
 	}
 
 	/// Verify the remote is POSIX with a usable `sh`, once per target. Windows
 	/// hosts (cmd/powershell default shell) cannot drive `head`/`ls`.
 	async fn ensure_posix(
 		&self,
-		connection: &SshConnection,
+		transport: &SshTransport,
 		signal: &CancellationToken,
 	) -> Result<(), String> {
-		let key = connection.cache_key();
+		let key = transport.cache_key();
 		if self.lock_probes().contains(&key) {
 			return Ok(());
 		}
-		let uname = run_ssh(connection, "uname -s", signal).await?;
+		let uname = transport.run("uname -s", signal).await?;
 		let os = String::from_utf8_lossy(&uname).trim().to_ascii_lowercase();
 		if os.contains("mingw") || os.contains("cygwin") || os.contains("msys") || os.contains("windows")
 		{
 			return Err(format!(
 				"ssh://: {} is a Windows host; ssh:// supports POSIX remotes only (head/ls) — use \
 				 `bash` with a remote SSH command for Windows hosts",
-				connection.destination
+				transport.destination()
 			));
 		}
-		let probe = run_ssh(connection, &remote_command("printf omp-posix-ok"), signal)
+		let probe = transport
+			.run("printf omp-posix-ok", signal)
 			.await
 			.map_err(|error| {
 				format!(
 					"ssh://: {} has no verified POSIX `sh` for ssh:// reads — {error}",
-					connection.destination
+					transport.destination()
 				)
 			})?;
 		if String::from_utf8_lossy(&probe).trim() != "omp-posix-ok" {
 			return Err(format!(
 				"ssh://: {} has no verified POSIX `sh` for ssh:// reads; use `bash` with a remote SSH \
 				 command for this host",
-				connection.destination
+				transport.destination()
 			));
 		}
 		self.lock_probes().insert(key);
@@ -290,7 +711,7 @@ impl SshProtocolHandler {
 		let allow_project_config = (self.trust_policy)(cwd);
 		let configured = load_configured_hosts(cwd, allow_project_config);
 		let content = if configured.is_empty() {
-			format_host_index(&ssh_config_hosts())
+			format_host_index(&self.ssh_config())
 		} else {
 			format_configured_index(&configured)
 		};
@@ -324,10 +745,15 @@ impl ProtocolHandler for SshProtocolHandler {
 			return Ok(self.host_index(url, &context.cwd).await);
 		}
 		let allow_project_config = (self.trust_policy)(&context.cwd);
-		let target = resolve_target(&url.host, &context.cwd, allow_project_config)?;
+		let target = resolve_target_with(
+			&url.host,
+			&context.cwd,
+			allow_project_config,
+			&self.ssh_config(),
+		)?;
 		let remote_path = remote_path_from_url(url)?;
-		let connection = self.connection(&target);
-		self.ensure_posix(&connection, &context.signal).await?;
+		let transport = self.transport(&target)?;
+		self.ensure_posix(&transport, &context.signal).await?;
 		// Best-effort preflight, matching the TypeScript handler: classification and
 		// read are two remote commands against the same pathname, so a remote
 		// directory owner who replaces the checked file with a FIFO/device between
@@ -335,10 +761,10 @@ impl ProtocolHandler for SshProtocolHandler {
 		// is inherited from upstream and is NOT a safety guarantee; the 30 s
 		// deadline and the byte cap only bound the damage. A missing path/short stat
 		// failure falls through to the read so the original remote stderr surfaces.
-		let kind = stat_remote(&connection, &remote_path, &context.signal).await?;
+		let kind = stat_remote(&transport, &remote_path, &context.signal).await?;
 		match kind {
 			RemoteKind::Directory => {
-				let entries = list_remote(&connection, &remote_path, &context.signal).await?;
+				let entries = list_remote(&transport, &remote_path, &context.signal).await?;
 				let mut resource =
 					InternalResource::text(&url.href, format_dir_listing(&entries));
 				resource.immutable = true;
@@ -350,7 +776,7 @@ impl ProtocolHandler for SshProtocolHandler {
 				 UTF-8 text files only — use `bash` with a remote SSH command for special files"
 			)),
 			RemoteKind::File | RemoteKind::Missing => {
-				let bytes = read_remote(&connection, &remote_path, &context.signal).await?;
+				let bytes = read_remote(&transport, &remote_path, &context.signal).await?;
 				let content = decode_text(&bytes, &remote_path)?;
 				let mut resource = InternalResource::text(&url.href, content);
 				resource.content_type = content_type_for(&remote_path).to_string();
@@ -381,172 +807,6 @@ fn quote_posix(value: &str) -> String {
 	quoted
 }
 
-/// Run one `ssh` invocation with bounded stdout/stderr, a 30 s ceiling, and
-/// cancellation that kills the process group and attempts to reap the child.
-///
-/// The ceiling covers pipe draining AND the final wait. On cancellation or
-/// timeout the group is signalled while the leader is still unreaped (the
-/// PID/PGID cannot have been recycled), and only then is a bounded reap
-/// attempted: a wedged wait is abandoned after [`SSH_REAP_TIMEOUT`], so
-/// cleanup is best-effort, not a guarantee.
-async fn run_ssh(
-	connection: &SshConnection,
-	remote: &str,
-	signal: &CancellationToken,
-) -> Result<Vec<u8>, String> {
-	let argv = connection.argv(remote);
-	let mut command = Command::new(&argv[0]);
-	command
-		.args(&argv[1..])
-		.stdin(Stdio::null())
-		.stdout(Stdio::piped())
-		.stderr(Stdio::piped())
-		.kill_on_drop(true);
-	// D20 env isolation: never hand ambient provider keys or agent sockets to a
-	// remote-triggering child. Only the platform allowlist survives, plus the
-	// caller's explicit fixture overrides. `SSH_AUTH_SOCK` is intentionally
-	// dropped (it is a credential capability); a future in-process agent-backed
-	// connection must forward it explicitly on `connection.env`.
-	command.env_clear();
-	for (key, value) in crate::state::platform_env(crate::state::utf8_env_vars()) {
-		command.env(key, value);
-	}
-	for (key, value) in &connection.env {
-		command.env(key, value);
-	}
-	#[cfg(unix)]
-	command.process_group(0);
-	let mut child = command.spawn().map_err(|error| {
-		if error.kind() == std::io::ErrorKind::NotFound {
-			format!(
-				"ssh://: native `ssh` client not found on PATH; install OpenSSH to read ssh:// URLs \
-				 ({error})"
-			)
-		} else {
-			format!("ssh://: cannot start ssh: {error}")
-		}
-	})?;
-	let pid = child.id();
-	let stdout = child
-		.stdout
-		.take()
-		.ok_or_else(|| "ssh://: ssh stdout pipe unavailable".to_string())?;
-	let stderr = child
-		.stderr
-		.take()
-		.ok_or_else(|| "ssh://: ssh stderr pipe unavailable".to_string())?;
-	let deadline = tokio::time::Instant::now() + SSH_TIMEOUT;
-	// Phase 1 — drain both pipes under the shared boundary. The readers are plain
-	// futures (never spawned tasks) owning the pipes, so dropping them closes our
-	// ends deterministically. Reading before waiting keeps the leader UNREAPED
-	// while they run: a `LocalCommand`/`ProxyCommand` descendant that inherits the
-	// output descriptors cannot outlive the deadline into an unguarded wait.
-	let read_outcome = {
-		let reads = async {
-			tokio::join!(
-				read_capped(stdout, SSH_TEXT_MAX_BYTES + 1),
-				read_capped(stderr, SSH_STDERR_MAX_BYTES),
-			)
-		};
-		tokio::select! {
-			reads = reads => Ok(reads),
-			() = signal.cancelled() => Err("cancelled"),
-			() = tokio::time::sleep_until(deadline) => Err("timeout"),
-		}
-	};
-	let (stdout, stderr) = match read_outcome {
-		Ok(reads) => reads,
-		Err(reason) => {
-			// The leader is still unreaped, so its PID/PGID cannot have been
-			// recycled: signal the whole group first (that is what reaches
-			// descendants holding the pipes), then attempt the bounded reap.
-			kill_group(pid);
-			let _ = tokio::time::timeout(SSH_REAP_TIMEOUT, child.wait()).await;
-			return Err(interrupted_error(reason));
-		},
-	};
-	// Phase 2 — the leader's own exit, inside the SAME deadline, with the same
-	// kill-before-any-wait order on cancellation or timeout.
-	let waited = {
-		let waiting = child.wait();
-		tokio::pin!(waiting);
-		tokio::select! {
-			status = &mut waiting => Ok(status),
-			() = signal.cancelled() => Err("cancelled"),
-			() = tokio::time::sleep_until(deadline) => Err("timeout"),
-		}
-	};
-	let status = match waited {
-		Ok(Ok(status)) => status,
-		Ok(Err(error)) => {
-			kill_group(pid);
-			let _ = tokio::time::timeout(SSH_REAP_TIMEOUT, child.wait()).await;
-			return Err(format!("ssh://: ssh wait failed: {error}"));
-		},
-		Err(reason) => {
-			kill_group(pid);
-			let _ = tokio::time::timeout(SSH_REAP_TIMEOUT, child.wait()).await;
-			return Err(interrupted_error(reason));
-		},
-	};
-	let stdout = stdout.map_err(|error| format!("ssh://: stdout read failed: {error}"))?;
-	let stderr = stderr.unwrap_or_default();
-	if !status.success() {
-		let text = String::from_utf8_lossy(&stderr);
-		let text = text.trim();
-		return Err(if text.is_empty() {
-			format!("ssh://: ssh exited with {status}")
-		} else {
-			format!("ssh://: {text}")
-		});
-	}
-	Ok(stdout)
-}
-
-/// Message for a cancelled or timed-out invocation (the caller already
-/// signalled the process group and attempted a bounded reap).
-fn interrupted_error(reason: &str) -> String {
-	match reason {
-		"cancelled" => "ssh:// read cancelled".to_string(),
-		_ => format!("ssh://: remote command timed out after {}s", SSH_TIMEOUT.as_secs()),
-	}
-}
-
-/// Read a pipe keeping at most `cap` bytes while still draining the rest, so a
-/// child that writes past the cap never blocks on a full pipe.
-async fn read_capped<R>(mut reader: R, cap: usize) -> std::io::Result<Vec<u8>>
-where
-	R: tokio::io::AsyncRead + Unpin,
-{
-	use tokio::io::AsyncReadExt;
-
-	let mut kept = Vec::new();
-	let mut buffer = [0u8; 8192];
-	loop {
-		let read = reader.read(&mut buffer).await?;
-		if read == 0 {
-			return Ok(kept);
-		}
-		let room = cap.saturating_sub(kept.len());
-		if room > 0 {
-			kept.extend_from_slice(&buffer[..read.min(room)]);
-		}
-	}
-}
-
-/// SIGKILL the process group created with `process_group(0)` so a cancelled
-/// remote command's group members are signalled instead of being left running;
-/// members that left the group, or a failed `kill(2)`, are outside this scope.
-fn kill_group(pid: Option<u32>) {
-	if let Some(group) = pid.and_then(|pid| i32::try_from(pid).ok())
-		&& group > 1
-	{
-		// The shared primitive targets the group this child created (via
-		// `process_group(0)`) and refuses the harness's own group.
-		let _ = pi_shell::process::kill_process_group(group, pi_shell::process::KILL_SIGNAL);
-	}
-}
-
 /// POSIX `test` classification (portable across Linux/BSD/macOS).
 ///
 /// Best-effort only: the following read runs as a separate command against the
@@ -554,7 +814,7 @@ fn kill_group(pid: Option<u32>) {
 /// doc). It exists to fail fast on the common FIFO/device case, not to
 /// guarantee that the later `head` opens a regular file.
 async fn stat_remote(
-	connection: &SshConnection,
+	transport: &SshTransport,
 	remote_path: &str,
 	signal: &CancellationToken,
 ) -> Result<RemoteKind, String> {
@@ -563,7 +823,7 @@ async fn stat_remote(
 		"if [ -d {path} ]; then echo directory; elif [ -f {path} ]; then echo file; elif [ -e \
 		 {path} ]; then echo other; else echo missing; fi"
 	);
-	let out = run_ssh(connection, &remote_command(&script), signal).await?;
+	let out = transport.run(&script, signal).await?;
 	Ok(match String::from_utf8_lossy(&out).trim() {
 		"directory" => RemoteKind::Directory,
 		"file" => RemoteKind::File,
@@ -574,7 +834,7 @@ async fn stat_remote(
 
 /// Read at most 1 MiB + 1 so an over-limit file is detectable, and reject it.
 async fn read_remote(
-	connection: &SshConnection,
+	transport: &SshTransport,
 	remote_path: &str,
 	signal: &CancellationToken,
 ) -> Result<Vec<u8>, String> {
@@ -583,7 +843,7 @@ async fn read_remote(
 		SSH_TEXT_MAX_BYTES + 1,
 		quote_posix(remote_path)
 	);
-	let bytes = run_ssh(connection, &remote_command(&script), signal).await?;
+	let bytes = transport.run(&script, signal).await?;
 	if bytes.len() > SSH_TEXT_MAX_BYTES {
 		return Err(format!(
 			"ssh://: {remote_path} exceeds the 1 MiB limit; ssh:// supports text files up to 1 MiB — \
@@ -598,12 +858,12 @@ async fn read_remote(
 /// ([`format_dir_listing`]) owns the directories-first sort, so the
 /// rendered contract is self-contained.
 async fn list_remote(
-	connection: &SshConnection,
+	transport: &SshTransport,
 	remote_path: &str,
 	signal: &CancellationToken,
 ) -> Result<Vec<RemoteEntry>, String> {
 	let script = format!("LC_ALL=C ls -1Ap -- {}", quote_posix(remote_path));
-	let bytes = run_ssh(connection, &remote_command(&script), signal).await?;
+	let bytes = transport.run(&script, signal).await?;
 	if bytes.len() > SSH_TEXT_MAX_BYTES {
 		return Err(format!(
 			"ssh://: directory listing of {remote_path} exceeds 1 MiB; read individual files instead"
@@ -733,14 +993,16 @@ fn percent_decode(input: &str) -> Result<String, String> {
 	String::from_utf8(out).map_err(|_| "ssh://: percent-escapes are not valid UTF-8".to_string())
 }
 
-/// Resolve the raw authority (`[user@]host[:port]`) to a target, rejecting
-/// everything OpenSSH would otherwise interpret as an option or password.
-fn resolve_target(
+/// Resolve the raw authority (`[user@]host[:port]`) to a target with an
+/// explicit `~/.ssh/config` alias set, rejecting everything OpenSSH would
+/// otherwise interpret as an option or password.
+fn resolve_target_with(
 	authority: &str,
 	cwd: &Path,
 	allow_project_config: bool,
+	ssh_config: &[SshConfigHost],
 ) -> Result<SshTarget, String> {
-	let target = resolve_authority(authority, cwd, allow_project_config)?;
+	let target = resolve_authority(authority, cwd, allow_project_config, ssh_config)?;
 	// Validate the FINAL destination, configured `ssh.json` entries included, with
 	// the same rules the URI path uses. Configured values never pass through the
 	// URI parsing above, so without this an `ssh.json` host of `user@host` or an
@@ -767,6 +1029,7 @@ fn resolve_authority(
 	authority: &str,
 	cwd: &Path,
 	allow_project_config: bool,
+	ssh_config: &[SshConfigHost],
 ) -> Result<SshTarget, String> {
 	let (userinfo, host_port) = match authority.split_once('@') {
 		Some((user, rest)) if !rest.contains('@') => (Some(user), rest),
@@ -812,16 +1075,15 @@ fn resolve_authority(
 	};
 
 	let configured = load_configured_hosts(cwd, allow_project_config);
+	let configured_entry = configured.into_iter().find(|entry| entry.name == host);
 	if username.is_some() || port.is_some() {
-		if configured.iter().any(|entry| entry.name == host) {
+		if configured_entry.is_some() {
 			return Err(format!(
 				"ssh://: user/port overrides are not allowed for the configured host \"{host}\"; use \
 				 ssh://{host}/<path> or an unconfigured hostname"
 			));
 		}
-		return Ok(SshTarget { host, username, port, key_path: None });
-	}
-	if let Some(entry) = configured.into_iter().find(|entry| entry.name == host) {
+	} else if let Some(entry) = configured_entry {
 		return Ok(SshTarget {
 			host:     entry.host,
 			username: entry.username,
@@ -829,13 +1091,26 @@ fn resolve_authority(
 			key_path: entry.key_path,
 		});
 	}
-	// Opaque OpenSSH destination: a `~/.ssh/config` alias or any resolvable host.
-	Ok(SshTarget {
-		host,
-		username: None,
-		port:     None,
-		key_path: None,
-	})
+	// A plain hostname may be a `~/.ssh/config` alias: expand the fields the
+	// in-process transport consumes (HostName/User/Port/IdentityFile) exactly
+	// as OpenSSH would, while an explicit URI user/port still wins.
+	let mut host = host;
+	let mut username = username;
+	let mut port = port;
+	let mut key_path = None;
+	if let Some(alias) = ssh_config.iter().find(|alias| alias.name == host) {
+		if let Some(hostname) = alias.hostname.clone() {
+			host = hostname;
+		}
+		if username.is_none() {
+			username = alias.user.clone();
+		}
+		if port.is_none() {
+			port = alias.port;
+		}
+		key_path = alias.identity.clone();
+	}
+	Ok(SshTarget { host, username, port, key_path })
 }
 
 /// Split `host[:port]`, honoring bracketed IPv6 literals.
@@ -1058,6 +1333,19 @@ fn home_dir() -> Option<PathBuf> {
 	non_empty_env("HOME").or_else(|| non_empty_env("USERPROFILE"))
 }
 
+/// SSH state directory: `<PI_CONFIG_DIR>/ssh` when the host sets a config dir
+/// (Android passes app-private `<filesDir>/aragent`), else `~/.aragent/ssh`.
+fn default_ssh_dir() -> Result<PathBuf, String> {
+	if let Some(dir) = non_empty_env("PI_CONFIG_DIR") {
+		return Ok(dir.join("ssh"));
+	}
+	home_dir().map(|home| home.join(".aragent").join("ssh")).ok_or_else(|| {
+		"ssh://: no SSH state directory; set PI_CONFIG_DIR or HOME, or use \
+		 SshProtocolHandler::with_ssh_dir"
+			.to_string()
+	})
+}
+
 /// One alias block from `~/.ssh/config` (real discovery, so the bare `ssh://`
 /// index never claims "no hosts" when OpenSSH already knows some).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1066,13 +1354,18 @@ struct SshConfigHost {
 	hostname: Option<String>,
 	user:     Option<String>,
 	port:     Option<u16>,
+	identity: Option<PathBuf>,
 }
 
 fn ssh_config_hosts() -> Vec<SshConfigHost> {
 	let Some(home) = home_dir() else {
 		return Vec::new();
 	};
-	let Ok(text) = std::fs::read_to_string(home.join(".ssh").join("config")) else {
+	read_ssh_config(&home.join(".ssh").join("config"))
+}
+
+fn read_ssh_config(path: &Path) -> Vec<SshConfigHost> {
+	let Ok(text) = std::fs::read_to_string(path) else {
 		return Vec::new();
 	};
 	parse_ssh_config(&text)
@@ -1104,12 +1397,13 @@ fn parse_ssh_config(text: &str) -> Vec<SshConfigHost> {
 						hostname: None,
 						user:     None,
 						port:     None,
+						identity: None,
 					});
 					current.push(hosts.len() - 1);
 				}
 			},
 			"match" => current.clear(),
-			"hostname" | "user" | "port" => {
+			"hostname" | "user" | "port" | "identityfile" => {
 				let Some(value) = values.first().copied() else {
 					continue;
 				};
@@ -1120,6 +1414,7 @@ fn parse_ssh_config(text: &str) -> Vec<SshConfigHost> {
 					match keyword.as_str() {
 						"hostname" => entry.hostname = Some(value.to_string()),
 						"user" => entry.user = Some(value.to_string()),
+						"identityfile" => entry.identity = Some(expand_tilde(value)),
 						_ => entry.port = value.trim().parse::<u16>().ok().filter(|port| *port > 0),
 					}
 				}
@@ -1221,12 +1516,9 @@ fn encode_component(value: &str) -> String {
 #[cfg(test)]
 mod tests {
 	use std::{
-		ffi::OsString,
 		fs,
 		path::{Path, PathBuf},
-		process::{Command as StdCommand, Stdio},
 		sync::atomic::{AtomicU64, Ordering},
-		time::{Duration, Instant},
 	};
 
 	use super::*;
@@ -1250,6 +1542,15 @@ mod tests {
 		fn drop(&mut self) {
 			let _ = fs::remove_dir_all(&self.0);
 		}
+	}
+
+	/// Resolve without touching the developer/CI `~/.ssh/config`.
+	fn resolve_target(
+		authority: &str,
+		cwd: &Path,
+		allow_project_config: bool,
+	) -> Result<SshTarget, String> {
+		super::resolve_target_with(authority, cwd, allow_project_config, &[])
 	}
 
 	fn runtime() -> tokio::runtime::Runtime {
@@ -1346,28 +1647,6 @@ mod tests {
 	}
 
 	#[test]
-	fn argv_has_no_known_host_override_and_no_local_shell() {
-		let target = SshTarget {
-			host:     "h".into(),
-			username: Some("u".into()),
-			port:     Some(2222),
-			key_path: Some(PathBuf::from("/k")),
-		};
-		let connection = SshConnection::from_target(&target);
-		let argv = connection.argv("sh -c 'head -c 5 -- /x'");
-		let argv: Vec<String> = argv.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
-		assert_eq!(argv[0], "ssh");
-		assert!(argv.contains(&"BatchMode=yes".to_string()));
-		assert!(argv.windows(2).any(|pair| pair == ["-o", "ForwardAgent=no"]));
-		assert!(!argv.iter().any(|arg| arg.contains("StrictHostKeyChecking")));
-		assert!(!argv.iter().any(|arg| arg == "-c"));
-		assert_eq!(argv[argv.len() - 2], "u@h");
-		assert_eq!(argv[argv.len() - 1], "sh -c 'head -c 5 -- /x'");
-		assert!(argv.windows(2).any(|pair| pair == ["-p", "2222"]));
-		assert!(argv.windows(2).any(|pair| pair == ["-i", "/k"]));
-	}
-
-	#[test]
 	fn configured_hosts_resolve_and_reject_overrides() {
 		let dir = TempDir::new("config");
 		fs::create_dir_all(dir.0.join(".omp")).expect("config dir");
@@ -1432,7 +1711,8 @@ mod tests {
 	fn ssh_config_aliases_are_discovered() {
 		let hosts = parse_ssh_config(
 			"Host *\n  ServerAliveInterval 30\n\nHost prod\n  HostName 10.0.0.5\n  User \
-			 deploy\n  Port 2200\n\nHost a b\n  HostName shared\n\nMatch exec true\n",
+			 deploy\n  Port 2200\n  IdentityFile ~/.ssh/id_prod\n\nHost a b\n  HostName \
+			 shared\n\nMatch exec true\n",
 		);
 		let names: Vec<&str> = hosts.iter().map(|host| host.name.as_str()).collect();
 		assert_eq!(names, vec!["prod", "a", "b"]);
@@ -1440,6 +1720,10 @@ mod tests {
 		assert_eq!(prod.hostname.as_deref(), Some("10.0.0.5"));
 		assert_eq!(prod.user.as_deref(), Some("deploy"));
 		assert_eq!(prod.port, Some(2200));
+		assert_eq!(
+			prod.identity.as_deref().and_then(Path::file_name),
+			Some(std::ffi::OsStr::new("id_prod"))
+		);
 		assert_eq!(hosts[1].hostname.as_deref(), Some("shared"));
 	}
 
@@ -1452,6 +1736,7 @@ mod tests {
 			hostname: Some("10.0.0.5".into()),
 			user:     Some("deploy".into()),
 			port:     Some(2200),
+			identity: None,
 		}]);
 		assert!(discovered.contains("[prod](ssh://prod/)"), "{discovered}");
 		assert!(discovered.contains("deploy@10.0.0.5:2200"), "{discovered}");
@@ -1465,6 +1750,37 @@ mod tests {
 		}]);
 		assert!(configured.contains("1 configured host"), "{configured}");
 		assert!(configured.contains("box%3A1"), "{configured}");
+	}
+
+	#[test]
+	fn changed_host_key_fails_closed_even_when_learning_is_enabled() {
+		use russh::{
+			client::Handler as _,
+			keys::{
+				Algorithm, PrivateKey, PublicKeyOrCertificate,
+				known_hosts::learn_known_hosts_path,
+			},
+		};
+
+		let dir = TempDir::new("changed-host-key");
+		let known_hosts = dir.0.join("known_hosts");
+		let recorded = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
+		learn_known_hosts_path("127.0.0.1", 2222, &recorded.public_key(), &known_hosts)
+			.expect("known_hosts");
+		let presented = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
+		let mut check = HostKeyCheck {
+			host:                "127.0.0.1".to_string(),
+			port:                2222,
+			destination:         "fixture@127.0.0.1".to_string(),
+			known_hosts,
+			learn_unknown_hosts: true,
+		};
+		let error = runtime()
+			.block_on(check.check_server_key(&PublicKeyOrCertificate::from(
+				presented.public_key().clone(),
+			)))
+			.expect_err("a changed host key must never be learned or accepted");
+		assert!(error.0.contains("host key verification failed"), "{error}");
 	}
 
 	#[test]
@@ -1486,295 +1802,6 @@ mod tests {
 		];
 		assert_eq!(format_dir_listing(&entries), "a/\na.txt\nb.txt");
 		assert_eq!(format_dir_listing(&[]), "(empty directory)");
-	}
-
-	/// Live fixture: needs the real `ssh`, `sshd`, `ssh-keygen` and permission to
-	/// bind `127.0.0.1` + run sshd as the current user. No fake `ssh` shim and no
-	/// user config is touched — everything lives in one temp dir passed via `-F`.
-	#[test]
-	#[ignore = "requires real ssh/sshd/ssh-keygen; run with --ignored"]
-	fn live_localhost_sshd_read_fixture() {
-		for binary in ["ssh", "sshd", "ssh-keygen"] {
-			assert!(
-				command_available(binary),
-				"prerequisite: `{binary}` must be on PATH for the live ssh fixture"
-			);
-		}
-		let fixture = LiveSshd::start();
-		let handler = SshProtocolHandler::with_launch(
-			vec!["-F".into(), OsString::from(fixture.ssh_config.display().to_string())],
-			Vec::new(),
-		);
-		let scope = super::super::internal_urls::UrlScope::default();
-		let context = scope.resolve_context(&fixture.remote, &CancellationToken::new());
-		let rt = runtime();
-
-		let plain_url = format!("ssh://fixture{}", fixture.remote.join("plain.txt").display());
-		let resource = rt
-			.block_on(handler.resolve(&url(&plain_url), &context))
-			.expect("read plain file");
-		assert_eq!(resource.content, "fixture text\n");
-		assert_eq!(resource.content_type, "text/plain");
-		assert!(resource.source_path.is_none(), "ssh:// exposes no sourcePath");
-		assert!(!resource.is_directory);
-
-		let quoted_url = format!(
-			"ssh://fixture{}",
-			fixture.remote.join("sub dir").join("it's quoted.txt").display()
-		);
-		let quoted = rt
-			.block_on(handler.resolve(&url(&quoted_url), &context))
-			.expect("read quoted path");
-		assert_eq!(quoted.content, "quoted name file\n");
-
-		let dir_url = format!("ssh://fixture{}", fixture.remote.join("listing").display());
-		let listing = rt
-			.block_on(handler.resolve(&url(&dir_url), &context))
-			.expect("list dir");
-		assert!(listing.is_directory);
-		assert!(listing.immutable);
-		assert!(listing.source_path.is_none());
-		assert_eq!(listing.content, "beta/\nalpha.txt");
-
-		let binary_url = format!("ssh://fixture{}", fixture.remote.join("bin.dat").display());
-		let error = rt
-			.block_on(handler.resolve(&url(&binary_url), &context))
-			.expect_err("binary rejected");
-		assert!(error.contains("binary or non-UTF-8"), "{error}");
-
-		let big_url = format!("ssh://fixture{}", fixture.remote.join("big.txt").display());
-		let error = rt
-			.block_on(handler.resolve(&url(&big_url), &context))
-			.expect_err("over limit rejected");
-		assert!(error.contains("exceeds the 1 MiB limit"), "{error}");
-
-		let fifo_url = format!("ssh://fixture{}", fixture.remote.join("pipe").display());
-		let error = rt
-			.block_on(handler.resolve(&url(&fifo_url), &context))
-			.expect_err("fifo rejected");
-		assert!(error.contains("not a regular file"), "{error}");
-
-		// Closed port: the transport stderr surfaces as an error, never a fallback.
-		let closed_url = format!("ssh://127.0.0.1:{}/anything", fixture.closed_port);
-		let error = rt
-			.block_on(handler.resolve(&url(&closed_url), &context))
-			.expect_err("refused connection");
-		assert!(error.starts_with("ssh://"), "{error}");
-
-		// Invalid targets never reach a spawn.
-		for bad in [
-			"ssh://-oProxyCommand=sh/x",
-			"ssh://host:/x",
-			"ssh://user:secret@host/x",
-			"ssh://host:0/x",
-			"ssh:///etc/hosts",
-		] {
-			assert!(
-				rt.block_on(handler.resolve(&url(bad), &context)).is_err(),
-				"{bad}"
-			);
-		}
-
-		// Cancellation kills the owned process group and reaps the child: drive the
-		// transport primitive with a long-lived remote command, then cancel.
-		let token = CancellationToken::new();
-		let cancel_token = token.clone();
-		let connection = SshConnection {
-			destination: "fixture".to_string(),
-			port:        None,
-			key_path:    None,
-			options:     vec![
-				"-F".into(),
-				OsString::from(fixture.ssh_config.display().to_string()),
-			],
-			env:         Vec::new(),
-		};
-		let marker = fixture.ssh_config.display().to_string();
-		// A current-thread runtime cannot poll the task while this thread polls
-		// `/proc`, so drive the cancellation check on a multi-thread runtime.
-		let cancel_rt = tokio::runtime::Builder::new_multi_thread()
-			.worker_threads(2)
-			.enable_all()
-			.build()
-			.expect("cancel runtime");
-		let task = cancel_rt.spawn(async move {
-			run_ssh(&connection, "sleep 30", &cancel_token).await
-		});
-		let deadline = Instant::now() + Duration::from_secs(15);
-		let mut pid = None;
-		while Instant::now() < deadline {
-			pid = find_ssh_child(&marker);
-			if pid.is_some() {
-				break;
-			}
-			std::thread::sleep(Duration::from_millis(50));
-		}
-		let pid = pid.expect("a live ssh child appeared for the fixture config");
-		token.cancel();
-		let outcome = cancel_rt.block_on(task).expect("join");
-		assert!(outcome.is_err(), "cancelled ssh must fail");
-		// The child was reaped, not left as a zombie or orphan.
-		let deadline = Instant::now() + Duration::from_secs(10);
-		while std::path::Path::new(&format!("/proc/{pid}")).exists() && Instant::now() < deadline {
-			std::thread::sleep(Duration::from_millis(50));
-		}
-		assert!(
-			!std::path::Path::new(&format!("/proc/{pid}")).exists(),
-			"cancelled ssh pid {pid} must be reaped"
-		);
-	}
-
-	fn command_available(binary: &str) -> bool {
-		StdCommand::new(binary)
-			.arg("-h")
-			.stdout(Stdio::null())
-			.stderr(Stdio::null())
-			.status()
-			.is_ok()
-	}
-
-	/// Find a live local `ssh` whose argv carries the fixture config path.
-	fn find_ssh_child(marker: &str) -> Option<u32> {
-		let entries = fs::read_dir("/proc").ok()?;
-		for entry in entries.flatten() {
-			let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
-				continue;
-			};
-			if pid == std::process::id() {
-				continue;
-			}
-			let Ok(command_line) = fs::read(entry.path().join("cmdline")) else {
-				continue;
-			};
-			let command_line = String::from_utf8_lossy(&command_line);
-			if command_line.contains("ssh") && command_line.contains(marker) {
-				return Some(pid);
-			}
-		}
-		None
-	}
-
-	/// Ephemeral loopback sshd: throwaway host/client keys, `known_hosts` pinned
-	/// in the fixture `ssh_config` (`StrictHostKeyChecking yes`), no user config.
-	struct LiveSshd {
-		dir:         TempDir,
-		child:       std::process::Child,
-		remote:      PathBuf,
-		ssh_config:  PathBuf,
-		closed_port: u16,
-	}
-
-	impl LiveSshd {
-		fn start() -> Self {
-			let dir = TempDir::new("live");
-			let port = free_port();
-			let closed_port = free_port();
-			let client_key = dir.0.join("client_key");
-			let host_key = dir.0.join("host_key");
-			for key in [&client_key, &host_key] {
-				let status = StdCommand::new("ssh-keygen")
-					.args(["-q", "-t", "ed25519", "-N", "", "-f"])
-					.arg(key)
-					.status()
-					.expect("ssh-keygen");
-				assert!(status.success(), "ssh-keygen failed");
-			}
-			let authorized_keys = dir.0.join("authorized_keys");
-			fs::copy(client_key.with_extension("pub"), &authorized_keys).expect("authorized_keys");
-			let known_hosts = dir.0.join("known_hosts");
-			let host_pub = fs::read_to_string(host_key.with_extension("pub")).expect("host pub");
-			fs::write(
-				&known_hosts,
-				format!("[127.0.0.1]:{port} {host_pub}"),
-			)
-			.expect("known_hosts");
-			let user = current_user();
-			let ssh_config = dir.0.join("ssh_config");
-			fs::write(
-				&ssh_config,
-				format!(
-					"Host fixture\n  HostName 127.0.0.1\n  Port {port}\n  User {user}\n  \
-					 IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  \
-					 StrictHostKeyChecking yes\n  BatchMode yes\n  LogLevel ERROR\n",
-					client_key.display(),
-					known_hosts.display()
-				),
-			)
-			.expect("ssh_config");
-			let sshd_config = dir.0.join("sshd_config");
-			fs::write(
-				&sshd_config,
-				format!(
-					"Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\n\
-					 AuthorizedKeysFile {}\nPasswordAuthentication no\n\
-					 KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n\
-					 AllowTcpForwarding no\nPermitRootLogin no\nLogLevel ERROR\n",
-					host_key.display(),
-					dir.0.join("sshd.pid").display(),
-					authorized_keys.display()
-				),
-			)
-			.expect("sshd_config");
-			let sshd_log = dir.0.join("sshd.log");
-			let child = StdCommand::new("sshd")
-				.args(["-D", "-f"])
-				.arg(&sshd_config)
-				.arg("-E")
-				.arg(&sshd_log)
-				.stdin(Stdio::null())
-				.stdout(Stdio::null())
-				.stderr(Stdio::null())
-				.spawn()
-				.expect("spawn sshd");
-			wait_for_port(port);
-			let remote = dir.0.join("remote");
-			fs::create_dir_all(remote.join("listing").join("beta")).expect("remote dirs");
-			fs::create_dir_all(remote.join("sub dir")).expect("quoted dir");
-			fs::write(remote.join("plain.txt"), "fixture text\n").expect("plain");
-			fs::write(remote.join("sub dir").join("it's quoted.txt"), "quoted name file\n")
-				.expect("quoted");
-			fs::write(remote.join("bin.dat"), [0xff, 0x00, 0xfe]).expect("binary");
-			fs::write(remote.join("big.txt"), vec![b'a'; SSH_TEXT_MAX_BYTES + 16]).expect("big");
-			fs::write(remote.join("listing").join("alpha.txt"), "a\n").expect("alpha");
-			fs::write(remote.join("listing").join("beta").join("deep.txt"), "d\n").expect("deep");
-			let fifo = std::ffi::CString::new(
-				remote.join("pipe").to_string_lossy().as_bytes(),
-			)
-			.expect("fifo path");
-			// SAFETY: NUL-terminated path inside a directory this fixture created.
-			let made = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
-			assert_eq!(made, 0, "mkfifo");
-			Self { dir, child, remote, ssh_config, closed_port }
-		}
-	}
-
-	impl Drop for LiveSshd {
-		fn drop(&mut self) {
-			let _ = self.child.kill();
-			let _ = self.child.wait();
-			let _ = fs::remove_dir_all(&self.dir.0);
-		}
-	}
-
-	fn free_port() -> u16 {
-		let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-		listener.local_addr().expect("addr").port()
-	}
-
-	fn wait_for_port(port: u16) {
-		let deadline = Instant::now() + Duration::from_secs(15);
-		while Instant::now() < deadline {
-			if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-				return;
-			}
-			std::thread::sleep(Duration::from_millis(50));
-		}
-		panic!("sshd did not listen on 127.0.0.1:{port}");
-	}
-
-	fn current_user() -> String {
-		let output = StdCommand::new("id").arg("-un").output().expect("id -un");
-		String::from_utf8_lossy(&output.stdout).trim().to_string()
 	}
 
 	#[test]

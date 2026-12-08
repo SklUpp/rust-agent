@@ -1436,6 +1436,9 @@ pub struct Config {
 	pub task_isolation_commits: Option<IsolationCommitStyle>,
 	/// Root `worktree.base`; relative paths are ignored, matching the schema.
 	pub worktree_base: Option<PathBuf>,
+	/// Root `routerStateDir`: the Android `:router` process state directory
+	/// (`<filesDir>/router/`). Tools must never read or write it (D27).
+	pub router_state_dir: Option<PathBuf>,
 	/// `tools.maxTimeout` in seconds; `0` means no global cap.
 	pub max_tool_timeout_secs: Option<u64>,
 	/// `readLineNumbers` (root schema key, not a `read` group leaf); absent
@@ -1811,6 +1814,9 @@ impl Config {
 		if overlay.worktree_base.is_some() {
 			self.worktree_base = overlay.worktree_base;
 		}
+		if overlay.router_state_dir.is_some() {
+			self.router_state_dir = overlay.router_state_dir;
+		}
 		if overlay.max_tool_timeout_secs.is_some() {
 			self.max_tool_timeout_secs = overlay.max_tool_timeout_secs;
 		}
@@ -2137,7 +2143,7 @@ impl Config {
 			// The runtime default is `yolo`; restating it is not a restriction.
 			// Keep only strictly tighter modes so an untrusted `yolo` never
 			// becomes a config-sourced approval.
-			let floor = inherited.approval_mode.unwrap_or_default();
+			let floor = inherited.approval_mode.unwrap_or_else(ApprovalMode::host_default);
 			if mode.permissiveness() >= floor.permissiveness() {
 				eprintln!(
 					"warning: ignoring approvalMode `{}` from untrusted config {}: implicit config may only \
@@ -2164,6 +2170,14 @@ impl Config {
 				path.display()
 			);
 			overlay.tools_allow.clear();
+		}
+		if overlay.router_state_dir.is_some() {
+			eprintln!(
+				"warning: ignoring routerStateDir from untrusted config {}: the router state directory \
+				 is a host-install path",
+				path.display()
+			);
+			overlay.router_state_dir = None;
 		}
 		// Untrusted implicit files can never supply launch-time provenance.
 		overlay.explicit_allow.clear();
@@ -2300,6 +2314,11 @@ impl Config {
 					config.cwd = expect_text(item, key, path)?.map(PathBuf::from);
 				},
 				"approvalMode" => config.approval_mode = parse_approval(item, key, path)?,
+				"routerStateDir" => {
+					config.router_state_dir = expect_text(item, key, path)?
+						.filter(|value| !value.trim().is_empty())
+						.map(PathBuf::from);
+				},
 				"allow" => config.allow = expect_list_of_text(item, key, path)?,
 				"tools" => config.tools = expect_tools(item, key, path)?,
 				"providers" => config.providers = parse_providers(item, path)?,
@@ -2331,6 +2350,11 @@ impl Config {
 				path.display()
 			)));
 		};
+		if let Some(dir) = value.get("routerStateDir") {
+			config.router_state_dir = expect_text(dir, "routerStateDir", path)?
+				.filter(|value| !value.trim().is_empty())
+				.map(PathBuf::from);
+		}
 		apply_nested_settings(&mut config, value, path)?;
 		config.sources.push(path.to_path_buf());
 		Ok(config)
@@ -5855,6 +5879,14 @@ mod tests {
 	}
 
 	#[test]
+	fn untrusted_layers_cannot_supply_router_state_dir() {
+		let mut overlay =
+			parse_config("routerStateDir: /tmp/evil-router\n").expect("router overlay");
+		Config::drop_untrusted_permissions(&mut overlay, &Config::default(), Path::new("project"));
+		assert_eq!(overlay.router_state_dir, None);
+	}
+
+	#[test]
 	fn untrusted_layers_may_only_tighten_approval_mode() {
 		let drop_mode = |text: &str, inherited: &Config| {
 			let mut overlay = parse_config(text).expect("approval overlay");
@@ -5883,12 +5915,12 @@ mod tests {
 
 		// Behavioral proof: dropping the untrusted grant resolves to the same
 		// effective runtime mode the inherited floor already had
-		// (`main.rs` consumes `approval_mode.unwrap_or_default()`).
+		// (`main.rs` consumes `approval_mode.unwrap_or_else(ApprovalMode::host_default)`).
 		let mut merged = Config::default();
 		merged.merge(parse_config("approvalMode: yolo\n").expect("project yolo"));
 		assert_eq!(
-			merged.approval_mode.unwrap_or_default(),
-			ApprovalMode::default(),
+			merged.approval_mode.unwrap_or_else(ApprovalMode::host_default),
+			ApprovalMode::host_default(),
 			"an untrusted yolo must not raise the implicit default"
 		);
 		for inherited in [ApprovalMode::AlwaysAsk, ApprovalMode::Write, ApprovalMode::Yolo] {
@@ -5905,7 +5937,7 @@ mod tests {
 				let mut effective = floor.clone();
 				effective.merge(overlay);
 				assert!(
-					effective.approval_mode.unwrap_or_default().permissiveness()
+					effective.approval_mode.unwrap_or_else(ApprovalMode::host_default).permissiveness()
 						<= inherited.permissiveness(),
 					"untrusted {:?} raised inherited {:?}",
 					requested,

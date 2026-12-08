@@ -316,12 +316,30 @@ fn spawn_error(cwd: &Path, err: std::io::Error) -> Error {
 	if err.kind() == std::io::ErrorKind::NotFound {
 		// A deleted cwd also surfaces as spawn ENOENT; only blame the binary
 		// when the working directory actually exists.
-		let message = if cwd.exists() {
-			"git is not installed.".to_owned()
-		} else {
-			format!("working directory does not exist: {}", cwd.display())
+		if cwd.exists() {
+			return Error::Unavailable {
+				feature: "`git` CLI not found on PATH; this operation needs the external git binary"
+					.to_owned(),
+			};
+		}
+		return Error::backend(
+			"git spawn",
+			format!("working directory does not exist: {}", cwd.display()),
+		);
+	}
+	// Android W^X / restrictive storage reports a non-executable binary as
+	// EACCES, and a bad interpreter as ENOEXEC (8). Retrying cannot help, so
+	// the caller sees the same typed unavailable error as a missing binary.
+	if err.kind() == std::io::ErrorKind::PermissionDenied
+		|| (cfg!(unix) && err.raw_os_error() == Some(8))
+	{
+		return Error::Unavailable {
+			feature: format!(
+				"`git` CLI cannot be executed ({}); this operation needs an executable external git \
+				 binary",
+				err
+			),
 		};
-		return Error::backend("git spawn", message);
 	}
 	Error::Io(err)
 }

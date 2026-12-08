@@ -309,6 +309,7 @@ impl AcpRuntime {
 		};
 		// One snapshot per ACP top-level session, discovered for this session's
 		// cwd; `skill://` and the auto-learn tools share this instance only.
+		let session_store_dir = store_options.dir.clone();
 		let skill_options = LoadOptions::from_config(&self.recipe.config, &cwd, false, &[]);
 		let skill_snapshot = SkillSnapshot::new();
 		let loaded = skills::load_with(&skill_options)
@@ -380,7 +381,13 @@ impl AcpRuntime {
 					self.recipe.deny.iter().cloned(),
 					self.recipe.prompt_tools.iter().cloned(),
 				)
-				.with_bash_policy(launch.config.bash_policy());
+				.with_bash_policy(launch.config.bash_policy())
+				.with_router_state_dir(launch.config.router_state_dir.clone())
+				.with_agent_db(Some(crate::dirs::agent_dir().join("agent.db")))
+				.with_sessions_root(Some(self.recipe.sessions_root.clone()))
+				.with_sessions_root(session_store_dir)
+				.with_home(std::env::var_os("HOME").map(PathBuf::from))
+				.with_path_cwd(Some(cwd.clone()));
 		let permission = Arc::new(AcpPermissionBroker {
 			session_id: Arc::clone(&session_id_slot),
 			reverse: self.reverse.clone(),

@@ -3626,6 +3626,12 @@ struct WireTarget<'a> {
 	usage_in_streaming: Option<bool>,
 }
 
+/// HTTP transport retry override. `maxRetries = 0` means zero transport
+/// reissues; any other value keeps the transport's own default budget.
+fn transport_retry_override(max_retries: u32) -> Option<u32> {
+	(max_retries == 0).then_some(0)
+}
+
 /// Build the provider the resolved dialect names. This is the only place the
 /// CLI chooses an adapter, so the root turn and every child share one mapping.
 fn wire_provider(
@@ -3690,8 +3696,17 @@ fn wire_provider(
 					request_timeout.timeout = Some(floor);
 				}
 			}
-			let provider = OpenAiCompatibleProvider::new(target.base_url, target.api_key, target.model)
-				.map_err(setup)?
+			let mut provider = OpenAiCompatibleProvider::new(target.base_url, target.api_key, target.model)
+				.map_err(setup)?;
+			// `model.requestTimeout.maxRetries = 0` already removed timeout
+			// reissues above. Mirror it for transient HTTP failures so a
+			// router-backed endpoint that opts into zero retries gets no
+			// transport retries either; only overflow compaction retries once.
+			if let Some(retries) = transport_retry_override(config.model_request_timeout.max_retries())
+			{
+				provider = provider.with_max_retries(retries);
+			}
+			let provider = provider
 				.with_effort(target.effort.map(str::to_string))
 				.with_images(target.supports_images)
 				.with_prompt_cache_enabled(target.provider == "kimi-code")
@@ -13399,6 +13414,13 @@ mod process_scope_tests {
 			"fallback compat remaps the kimi-k3 effort: {body}"
 		);
 		assert!(body.get("store").is_none(), "moonshot-native host: {body}");
+	}
+
+	#[test]
+	fn zero_max_retries_disables_only_transport_retries() {
+		assert_eq!(super::transport_retry_override(0), Some(0));
+		assert_eq!(super::transport_retry_override(1), None);
+		assert_eq!(super::transport_retry_override(2), None);
 	}
 
 	#[test]

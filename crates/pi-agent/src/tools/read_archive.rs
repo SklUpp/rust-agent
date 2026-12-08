@@ -230,6 +230,9 @@ pub(super) async fn resolve_archive_read_path(
 ) -> Result<Option<ArchiveRoute>, String> {
 	for candidate in parse_candidates(raw) {
 		let mut target = resolve_path(ctx, &candidate.archive_path);
+		if super::approver_protects_path(ctx, &target) {
+			return Err(super::protected_path_error(&target).to_string());
+		}
 		let mut suffix_resolution = None;
 		let meta = match tokio::fs::metadata(&target).await {
 			Ok(meta) => meta,
@@ -242,6 +245,9 @@ pub(super) async fn resolve_archive_read_path(
 				else {
 					continue;
 				};
+				if super::approver_protects_path(ctx, &found) {
+					return Err(super::protected_path_error(&found).to_string());
+				}
 				match tokio::fs::metadata(&found).await {
 					Ok(meta) => {
 						target = found;

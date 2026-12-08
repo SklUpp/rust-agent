@@ -203,7 +203,12 @@ impl SecurityRunSession {
 		let approvals = Approvals::new(
 			crate::approve::ApprovalMode::Yolo,
 			std::iter::empty::<String>(),
-		);
+		)
+		.with_router_state_dir(config.router_state_dir.clone())
+		.with_agent_db(Some(crate::dirs::agent_dir().join("agent.db")))
+		.with_sessions_root(Some(crate::session::SessionOptions::default_sessions_root()))
+		.with_home(std::env::var_os("HOME").map(std::path::PathBuf::from))
+		.with_path_cwd(Some(std::path::PathBuf::from(&request.execution_root)));
 		Ok(Self {
 			request,
 			runner,

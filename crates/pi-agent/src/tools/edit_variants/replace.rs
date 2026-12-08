@@ -84,6 +84,7 @@ pub async fn execute_with_router(
 				Ok(real) => real,
 				Err(_) => absolute.clone(),
 			};
+			super::refuse_protected(ctx, &absolute)?;
 			crate::tools::auto_generated_guard::assert_editable_file(
 				&absolute,
 				Some(&display),
