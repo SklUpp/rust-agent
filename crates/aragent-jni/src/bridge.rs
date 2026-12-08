@@ -1,0 +1,596 @@
+//! Host-testable bridge between the Kotlin runtime and [`RpcHost`].
+//!
+//! No JNI types cross this module, so the whole lifecycle (init, command
+//! dispatch, snapshots, foreground state, shutdown) runs in a normal Rust test
+//! on Linux. [`crate::jni`] only converts strings/objects and wraps calls in
+//! `catch_unwind`.
+
+use std::{
+	collections::{BTreeMap, VecDeque},
+	panic::{AssertUnwindSafe, catch_unwind},
+	path::PathBuf,
+	sync::{
+		Arc, Condvar, Mutex, thread,
+		atomic::{AtomicBool, Ordering},
+	},
+	time::Duration,
+};
+
+use aragent::{
+	Error,
+	agent::AgentRunner,
+	approve::ApprovalMode,
+	auth::{error::redact, known_secrets},
+	catalog::Catalog,
+	config::{Config, ProviderConfig},
+	prompts,
+	rpc::{
+		RpcHost,
+		input::Inbound,
+		session::{FrameSink, RpcLaunch, SteerFn, SteeringMessage},
+		types::parse_control_frame,
+	},
+	runtime::{self, PiAgentRunner},
+	session::SessionOptions,
+	skills::{self, LoadOptions, SkillSnapshot},
+};
+use pi_agent::ContentPart;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// Stable controlling-client id; one bridge is one client (D56).
+pub const CLIENT_ID: &str = "jni";
+const DEFAULT_PROVIDER: &str = "router";
+
+/// `initRuntime` config, camelCase so Kotlin passes it unchanged.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeConfig {
+	workspace_dir: PathBuf,
+	#[serde(default)]
+	config_dir:    Option<PathBuf>,
+	#[serde(default)]
+	agent_db:      Option<PathBuf>,
+	#[serde(default)]
+	sessions_dir:  Option<PathBuf>,
+	#[serde(default)]
+	router_base_url: Option<String>,
+	#[serde(default)]
+	api_key:          Option<String>,
+	#[serde(default)]
+	management_secret: Option<String>,
+	#[serde(default)]
+	model:    Option<String>,
+	#[serde(default)]
+	provider: Option<String>,
+	#[serde(default)]
+	approval_mode: Option<String>,
+	#[serde(default)]
+	max_turns:    Option<usize>,
+	#[serde(default)]
+	max_time_ms:  Option<u64>,
+	#[serde(default)]
+	no_session:   Option<bool>,
+}
+
+/// In-process command bridge used by JNI and host tests.
+pub struct Bridge {
+	host:       Mutex<Option<RpcHost>>,
+	/// Latest foreground state, applied when a host starts after the signal.
+	foreground: AtomicBool,
+}
+
+impl Bridge {
+	#[must_use]
+	pub const fn new() -> Self {
+		Self { host: Mutex::new(None), foreground: AtomicBool::new(true) }
+	}
+
+	/// Start a runtime and attach `sink` for every outgoing frame. Returns the
+	/// JSON envelope `{"ok":true}` or `{"ok":false,"error":...}`.
+	pub fn init_runtime(&self, config_json: &str, sink: Arc<dyn FrameSink>) -> String {
+		self
+			.try_init(config_json, sink)
+			.map_or_else(|error| error_json(error.to_string()), |()| ok_json())
+	}
+
+	fn try_init(&self, config_json: &str, sink: Arc<dyn FrameSink>) -> aragent::Result<()> {
+		let mut slot = self.host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		if slot.is_some() {
+			return Err(Error::new("already initialized (D56)"));
+		}
+		let config: RuntimeConfig = serde_json::from_str(config_json)
+			.map_err(|error| Error::new(format!("invalid runtime config: {error}")))?;
+		let host = config.build_host(sink)?;
+		host.set_foreground_active(self.foreground.load(Ordering::SeqCst));
+		*slot = Some(host);
+		Ok(())
+	}
+
+	/// Dispatch one inbound frame. Control replies (`extension_ui_response`,
+	/// `host_tool_result`, `host_tool_update`) route through the control path;
+	/// everything else is a command. The response (and every event) goes to the
+	/// sink supplied at init; the envelope only reports acceptance.
+	pub fn send_command(&self, raw: &str) -> String {
+		let value: Value = match serde_json::from_str(raw) {
+			Ok(value) => value,
+			Err(error) => return error_json(format!("invalid command JSON: {error}")),
+		};
+		let is_control = matches!(
+			value.get("type").and_then(Value::as_str),
+			Some("extension_ui_response" | "host_tool_result" | "host_tool_update")
+		);
+		let mut slot = self.host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let Some(host) = slot.as_mut() else {
+			return error_json("runtime not initialized");
+		};
+		let result = if is_control {
+			match parse_control_frame(&value) {
+				Some(control) => host.handle_inbound(CLIENT_ID, Inbound::Control(control)),
+				None => return error_json("invalid control frame"),
+			}
+		} else {
+			host.send_command(CLIENT_ID, value)
+		};
+		result.map_or_else(|error| error_json(error.to_string()), |()| ok_json())
+	}
+
+	/// Rebind snapshot: the `get_state` payload (state JSON, or an error
+	/// envelope when no runtime exists).
+	pub fn get_state(&self) -> String {
+		let slot = self.host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let Some(host) = slot.as_ref() else {
+			return error_json("runtime not initialized");
+		};
+		host
+			.state_json(CLIENT_ID)
+			.map_or_else(|error| error_json(error.to_string()), |value| value.to_string())
+	}
+
+	/// Rebind snapshot: the `get_messages` payload.
+	pub fn get_messages(&self) -> String {
+		let slot = self.host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let Some(host) = slot.as_ref() else {
+			return error_json("runtime not initialized");
+		};
+		host
+			.messages_json(CLIENT_ID)
+			.map_or_else(|error| error_json(error.to_string()), |value| value.to_string())
+	}
+
+	/// Shared approval/ask bridge for the live host, if any.
+	#[must_use]
+	pub fn extension_ui(&self) -> Option<Arc<aragent::rpc::input::ExtensionUiBridge>> {
+		let slot = self.host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		slot.as_ref().map(RpcHost::extension_ui)
+	}
+
+	/// Android foreground state (`3b`): `false` denies pending and incoming
+	/// approval/ask dialogs immediately.
+	pub fn set_foreground_active(&self, active: bool) {
+		self.foreground.store(active, Ordering::SeqCst);
+		// Keep the lock only long enough to read the host pointer; the flag
+		// itself lives behind an atomic in the UI bridge.
+		let slot = self.host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		if let Some(host) = slot.as_ref() {
+			host.set_foreground_active(active);
+		}
+	}
+
+	/// Abort the live turn and fail dialogs closed.
+	pub fn cancel_turn(&self) -> String {
+		let mut slot = self.host.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let Some(host) = slot.as_mut() else {
+			return error_json("runtime not initialized");
+		};
+		host
+			.cancel_turn(CLIENT_ID)
+			.map_or_else(|error| error_json(error.to_string()), |()| ok_json())
+	}
+
+	/// Sticky shutdown. Safe to call twice; a later init starts a new host.
+	pub fn shutdown_runtime(&self) {
+		let host = self
+			.host
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.take();
+		if let Some(mut host) = host {
+			host.finish();
+		}
+	}
+}
+
+impl Default for Bridge {
+	fn default() -> Self {
+		Self::new()
+	}
+}
+
+impl RuntimeConfig {
+	fn register_secrets(&self) {
+		for secret in [&self.api_key, &self.management_secret].into_iter().flatten() {
+			known_secrets::register(secret);
+		}
+	}
+
+	fn build_host(&self, sink: std::sync::Arc<dyn FrameSink>) -> aragent::Result<RpcHost> {
+		self.register_secrets();
+		let cwd = std::fs::canonicalize(&self.workspace_dir).map_err(|error| {
+			Error::new(format!("workspaceDir is not accessible: {error}"))
+		})?;
+		if !cwd.is_dir() {
+			return Err(Error::new("workspaceDir is not a directory"));
+		}
+		// Unix socket sun_path is 104 bytes on Android; the broker shortens the
+		// runtime directory, and a path that still overflows must fail here
+		// rather than when the first bash tool starts.
+		let runtime_dir = pi_agent::process_broker::protocol::physical_runtime_dir(&cwd)
+			.map_err(Error::new)?;
+		let socket = pi_agent::process_broker::protocol::endpoint(&runtime_dir).map_err(Error::new)?;
+		let socket_len = socket.as_os_str().as_encoded_bytes().len();
+		if socket_len > pi_agent::process_broker::protocol::MAX_SOCKET_PATH_BYTES {
+			return Err(Error::new(format!(
+				"broker socket path is {socket_len} bytes (max {})",
+				pi_agent::process_broker::protocol::MAX_SOCKET_PATH_BYTES
+			)));
+		}
+
+		let config_dir = self.config_dir.clone().unwrap_or_else(aragent::dirs::agent_dir);
+		std::fs::create_dir_all(&config_dir).map_err(|error| {
+			Error::new(format!("cannot create configDir: {error}"))
+		})?;
+		let agent_db = self.agent_db.clone().unwrap_or_else(|| config_dir.join("agent.db"));
+		let sessions_dir = self
+			.sessions_dir
+			.clone()
+			.unwrap_or_else(|| config_dir.join("sessions"));
+
+		let approval_mode = match self.approval_mode.as_deref() {
+			None | Some("ask" | "always-ask" | "always_ask" | "AlwaysAsk") => {
+				ApprovalMode::AlwaysAsk
+			},
+			Some(other) => {
+				return Err(Error::new(format!(
+					"unsupported approvalMode for Android: {other}"
+				)));
+			},
+		};
+
+		let mut config = Config::load_run(&[], Some(&cwd))?;
+		// Android v1: nothing runs unattended; approval is always required for
+		// write/exec. 3b decision.
+		config.approval_mode = Some(ApprovalMode::AlwaysAsk);
+
+		let (provider, model) = match (&self.router_base_url, &self.api_key) {
+			(Some(base_url), Some(api_key)) => {
+				let (provider, model) = self.model_selector();
+				config.providers.insert(
+					provider.clone(),
+					ProviderConfig {
+						base_url: Some(base_url.clone()),
+						api_key: Some(api_key.clone()),
+						api: None,
+						auth: Some("apiKey".to_string()),
+						headers: BTreeMap::new(),
+					},
+				);
+				if let Some(model) = model.as_deref() {
+					config.default_model = Some(format!("{provider}/{model}"));
+				}
+				(Some(provider), model)
+			},
+			(None, None) => (self.provider.clone(), self.model.clone()),
+			_ => {
+				return Err(Error::new(
+					"routerBaseUrl and apiKey must be provided together",
+				));
+			},
+		};
+
+		let prompts = prompts::resolve_with_personality(
+			config.system_prompt.as_deref(),
+			config.append_system_prompt.as_deref(),
+			&cwd,
+			None,
+		)?;
+		let skill_options = LoadOptions::from_config(&config, &cwd, false, &[]);
+		let loaded = skills::load_with(&skill_options)?;
+		for warning in &loaded.warnings {
+			eprintln!("warning: {warning}");
+		}
+		let skill_snapshot = SkillSnapshot::new();
+		skill_snapshot.set(loaded.entries);
+		let catalog = Arc::new(Catalog::load(&cwd)?);
+
+		let native_runner = Arc::new(PiAgentRunner::new()?);
+		let steer_runner = Arc::clone(&native_runner);
+		let steer: Option<SteerFn> = Some(Arc::new(move |message: &SteeringMessage| {
+			let mut parts = Vec::with_capacity(message.images.len() + 1);
+			if !message.text.is_empty() {
+				parts.push(ContentPart::text(message.text.clone()));
+			}
+			for image in &message.images {
+				match ContentPart::image(image.data.clone(), image.mime_type.clone()) {
+					Ok(part) => parts.push(part),
+					Err(error) => {
+						eprintln!("warning: cannot steer with image: {error}");
+						return false;
+					},
+				}
+			}
+			steer_runner.steer(parts)
+		}));
+		let runner: Arc<dyn AgentRunner> = native_runner;
+
+		let max_time = self
+			.max_time_ms
+			.filter(|millis| *millis > 0)
+			.map(Duration::from_millis);
+		let max_turns = self
+			.max_turns
+			.filter(|turns| *turns > 0)
+			.unwrap_or(runtime::DEFAULT_MAX_TURNS);
+		let store_options = SessionOptions {
+			enabled: !self.no_session.unwrap_or(false),
+			cwd: cwd.clone(),
+			model: model.clone(),
+			provider: provider.clone(),
+			dir: Some(sessions_dir),
+			id: None,
+			continue_latest: false,
+			parent_session: None,
+			no_title: false,
+		};
+		let launch = RpcLaunch {
+			runner,
+			config,
+			cwd,
+			prompts,
+			skill_snapshot,
+			skill_options,
+			catalog,
+			agent_db,
+			approval_mode,
+			allow: Vec::new(),
+			model,
+			provider,
+			api_key: self.api_key.clone(),
+			thinking: None,
+			restore_model: false,
+			prewalk: None,
+			plan_yolo: None,
+			max_time,
+			max_turns,
+			tools_enabled: true,
+			prompt_cache_key: None,
+			prompt_cache_key_inherited: false,
+			service_tier_explicit: false,
+			provider_session_id: None,
+			store_options,
+			preopened_store: None,
+			steer,
+		};
+		RpcHost::start(launch, sink, CLIENT_ID)
+	}
+
+	/// Split `model` into `(provider, bare-model)`. Accepts either
+	/// `provider/model` or a bare id with an optional `provider` field.
+	fn model_selector(&self) -> (String, Option<String>) {
+		if let Some(model) = &self.model
+			&& let Some((provider, bare)) = model.split_once('/')
+		{
+			return (provider.to_string(), Some(bare.to_string()));
+		}
+		(
+			self.provider.clone().unwrap_or_else(|| DEFAULT_PROVIDER.to_string()),
+			self.model.clone(),
+		)
+	}
+}
+
+/// Success envelope.
+#[must_use]
+pub fn ok_json() -> String {
+	json!({ "ok": true }).to_string()
+}
+
+/// Error envelope with credential redaction applied to the message.
+#[must_use]
+pub fn error_json(message: impl std::fmt::Display) -> String {
+	json!({ "ok": false, "error": redact(&message.to_string()) }).to_string()
+}
+
+/// Redacted panic text for the JNI boundary.
+#[must_use]
+pub fn panic_json(payload: &(dyn std::any::Any + Send)) -> String {
+	let message = payload
+		.downcast_ref::<&str>()
+		.map(|text| (*text).to_string())
+		.or_else(|| payload.downcast_ref::<String>().cloned())
+		.unwrap_or_else(|| "native panic".to_string());
+	error_json(message)
+}
+
+/// Run `f`, converting a panic into an error envelope. Used by every JNI entry.
+#[must_use]
+pub fn catch_envelope(f: impl FnOnce() -> String) -> String {
+	catch_unwind(AssertUnwindSafe(f))
+		.unwrap_or_else(|payload| panic_json(payload.as_ref()))
+}
+
+/// Ordered `FrameSink` delivery off the caller thread.
+///
+/// Transports use this so a host write never runs a consumer callback inline:
+/// a callback may call back into [`Bridge`] (for example `getState` or
+/// `shutdownRuntime`), including while a JNI entry still holds the bridge lock.
+///
+/// Frames live in one FIFO queue, so `message_start` -> `message_update`* ->
+/// `message_end` -> `agent_end` is preserved exactly. Only
+/// `message_update` / `tool_execution_update` deltas are droppable: at
+/// [`Self::UPDATE_CAPACITY`] the oldest update is removed, never a critical
+/// frame and never by reordering. Normal shutdown drains the queue; a shutdown
+/// from inside `on_frame` runs on the worker and stops the tail immediately.
+pub struct QueuedFrameSink {
+	shared: Arc<QueueShared>,
+	worker: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+struct QueueShared {
+	state:   Mutex<QueueState>,
+	wake:    Condvar,
+	/// Set when drop happens on the delivery worker; the queued tail is abandoned.
+	stopped: AtomicBool,
+}
+
+struct QueueState {
+	frames:       VecDeque<QueueEntry>,
+	update_count: usize,
+	/// One log per overflow burst; cleared once updates fall below the cap.
+	dropped:      bool,
+	/// No more sends; the worker drains the remaining frames and exits.
+	closed:       bool,
+}
+
+struct QueueEntry {
+	json:      String,
+	is_update: bool,
+}
+
+impl QueuedFrameSink {
+	/// Cap for droppable update frames only.
+	pub const UPDATE_CAPACITY: usize = 4096;
+
+	/// Start a worker that delivers queued frames in FIFO order.
+	pub fn new(mut deliver: impl FnMut(String) + Send + 'static) -> Self {
+		let shared = Arc::new(QueueShared {
+			state: Mutex::new(QueueState {
+				frames: VecDeque::new(),
+				update_count: 0,
+				dropped: false,
+				closed: false,
+			}),
+			wake: Condvar::new(),
+			stopped: AtomicBool::new(false),
+		});
+		let worker_shared = Arc::clone(&shared);
+		let worker = thread::Builder::new()
+			.name("aragent-frame-sink".to_string())
+			.spawn(move || run_frame_worker(&worker_shared, &mut deliver))
+			.expect("spawn aragent frame sink worker");
+		Self { shared, worker: Mutex::new(Some(worker)) }
+	}
+
+	fn is_update(frame: &serde_json::Value) -> bool {
+		matches!(
+			frame.get("type").and_then(serde_json::Value::as_str),
+			Some("message_update" | "tool_execution_update")
+		)
+	}
+}
+
+fn run_frame_worker(shared: &QueueShared, deliver: &mut impl FnMut(String)) {
+	loop {
+		let entry = {
+			let mut state = shared
+				.state
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			loop {
+				if shared.stopped.load(Ordering::Acquire) {
+					return;
+				}
+				if let Some(entry) = state.frames.pop_front() {
+					if entry.is_update {
+						state.update_count -= 1;
+						if state.update_count < QueuedFrameSink::UPDATE_CAPACITY {
+							state.dropped = false;
+						}
+					}
+					break entry;
+				}
+				if state.closed {
+					return;
+				}
+				state = shared
+					.wake
+					.wait(state)
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+			}
+		};
+		// Shutdown from inside `on_frame` must stop the queued tail immediately.
+		if shared.stopped.load(Ordering::Acquire) {
+			return;
+		}
+		deliver(entry.json);
+	}
+}
+
+impl aragent::rpc::session::FrameSink for QueuedFrameSink {
+	fn send(&self, frame: serde_json::Value) {
+		let entry = QueueEntry {
+			json:      frame.to_string(),
+			is_update: Self::is_update(&frame),
+		};
+		let log_drop = {
+			let mut state = self
+				.shared
+				.state
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			let mut log_drop = false;
+			if entry.is_update && state.update_count >= Self::UPDATE_CAPACITY {
+				if let Some(index) = state.frames.iter().position(|queued| queued.is_update) {
+					state.frames.remove(index);
+					state.update_count -= 1;
+					if !state.dropped {
+						state.dropped = true;
+						log_drop = true;
+					}
+				}
+			}
+			if entry.is_update {
+				state.update_count += 1;
+			}
+			state.frames.push_back(entry);
+			log_drop
+		};
+		if log_drop {
+			eprintln!(
+				"aragent-jni: update queue full ({} frames), dropping oldest deltas",
+				Self::UPDATE_CAPACITY
+			);
+		}
+		self.shared.wake.notify_one();
+	}
+}
+
+impl Drop for QueuedFrameSink {
+	fn drop(&mut self) {
+		{
+			let mut state = self
+				.shared
+				.state
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			state.closed = true;
+		}
+		self.shared.wake.notify_all();
+		if let Some(worker) = self
+			.worker
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.take()
+		{
+			// A callback may shut the runtime down from inside delivery, making
+			// this drop run on the worker thread. Make the worker exit at its next
+			// check and detach: joining itself would panic. Otherwise keep the
+			// worker alive until it drains the queued tail.
+			if worker.thread().id() == thread::current().id() {
+				self.shared.stopped.store(true, Ordering::SeqCst);
+			} else {
+				let _ = worker.join();
+			}
+		}
+	}
+}

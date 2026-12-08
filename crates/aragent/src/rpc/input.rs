@@ -10,7 +10,7 @@ use std::{
 	io::{self, BufRead, Read, Write},
 	sync::{
 		Arc, Mutex, MutexGuard,
-		atomic::{AtomicU64, Ordering},
+		atomic::{AtomicBool, AtomicU64, Ordering},
 		mpsc::{self, Receiver, Sender},
 	},
 	thread::{self, JoinHandle},
@@ -28,6 +28,10 @@ use super::{
 	session::FrameSink,
 	types::{RpcControlFrame, RpcExtensionUiResponse, SUPPORTED_PROTOCOL_VERSIONS, parse_control_frame},
 };
+
+/// Fail-closed denial used when no foreground UI client can answer an
+/// approval/ask gate (`3b` / D04 / D50). Never carries dialog content.
+pub const DENIED_UNATTENDED: &str = "DeniedUnattended";
 
 /// Negotiated version from a successful `negotiate_protocol` response; the
 /// writer flips its encoder to it once the response is written. `None` for any
@@ -189,9 +193,15 @@ impl<R: BufRead> RpcInput<R> {
 
 /// Pending `extension_ui_response` requests, resolved from the control loop.
 pub struct ExtensionUiBridge {
-	sink:    Arc<dyn FrameSink>,
-	pending: Mutex<std::collections::BTreeMap<String, Sender<RpcExtensionUiResponse>>>,
-	next_id: AtomicU64,
+	sink:       Arc<dyn FrameSink>,
+	pending:    Mutex<std::collections::BTreeMap<String, Sender<RpcExtensionUiResponse>>>,
+	next_id:    AtomicU64,
+	/// Foreground UI client exists (`3b`). `false` denies every approval/ask
+	/// gate immediately instead of waiting for an answer that cannot arrive.
+	foreground: AtomicBool,
+	/// Incremented on every foreground transition so a dialog cannot be shown
+	/// under one UI epoch and answered under another.
+	foreground_epoch: AtomicU64,
 }
 
 impl ExtensionUiBridge {
@@ -201,7 +211,64 @@ impl ExtensionUiBridge {
 			sink,
 			pending: Mutex::new(std::collections::BTreeMap::new()),
 			next_id: AtomicU64::new(1),
+			foreground: AtomicBool::new(true),
+			foreground_epoch: AtomicU64::new(0),
 		}
+	}
+
+	/// Foreground state (`3b`). `false` fails every pending dialog and every
+	/// later request closed at once with [`DENIED_UNATTENDED`]; `true` only
+	/// affects requests made after it, never resurrects a denied one.
+	pub fn set_foreground_active(&self, active: bool) {
+		let previous = self.foreground.swap(active, Ordering::SeqCst);
+		if previous == active {
+			return;
+		}
+		self.foreground_epoch.fetch_add(1, Ordering::SeqCst);
+		if !active {
+			self.deny_all_unattended();
+		}
+	}
+
+	#[must_use]
+	pub fn foreground_active(&self) -> bool {
+		self.foreground.load(Ordering::SeqCst)
+	}
+
+	fn foreground_epoch(&self) -> u64 {
+		self.foreground_epoch.load(Ordering::SeqCst)
+	}
+
+	/// Resolve every pending dialog as cancelled and tell the host why. No
+	/// dialog payload is repeated: the deny frame carries the id and reason only.
+	fn deny_all_unattended(&self) {
+		let pending: Vec<(String, Sender<RpcExtensionUiResponse>)> =
+			std::mem::take(&mut *self.lock_pending()).into_iter().collect();
+		for (id, sender) in pending {
+			let _ = sender.send(RpcExtensionUiResponse {
+				id: id.clone(),
+				value: None,
+				confirmed: None,
+				cancelled: true,
+				timed_out: None,
+			});
+			self.deny_frame(Some(&id));
+		}
+	}
+
+	/// Redacted unattended-denial notification (`method:"cancel"` with a
+	/// reason). `target_id` names the denied dialog when one was registered.
+	fn deny_frame(&self, target_id: Option<&str>) {
+		let mut frame = serde_json::json!({
+			"type": "extension_ui_request",
+			"id": format!("ui-{}-{}", std::process::id(), self.next_id.fetch_add(1, Ordering::Relaxed)),
+			"method": "cancel",
+			"reason": DENIED_UNATTENDED,
+		});
+		if let Some(target_id) = target_id {
+			frame["targetId"] = serde_json::json!(target_id);
+		}
+		self.sink.send(frame);
 	}
 
 	/// Ask the host to confirm. `None` means cancelled, timed out or closed —
@@ -249,11 +316,25 @@ impl ExtensionUiBridge {
 		if cancelled() {
 			return None;
 		}
+		// No foreground client: deny now, without allocating or showing a dialog
+		// that nobody can answer.
+		if !self.foreground_active() {
+			self.deny_frame(None);
+			return None;
+		}
 		let id = format!("ui-{}-{}", std::process::id(), self.next_id.fetch_add(1, Ordering::Relaxed));
+		let epoch = self.foreground_epoch();
 		let (tx, rx) = mpsc::channel();
 		self.lock_pending().insert(id.clone(), tx);
 		if cancelled() {
 			self.lock_pending().remove(&id);
+			return None;
+		}
+		// A background transition may have drained the table between the check
+		// above and this insert: drop the orphan and deny it explicitly.
+		if !self.foreground_active() || self.foreground_epoch() != epoch {
+			self.lock_pending().remove(&id);
+			self.deny_frame(Some(&id));
 			return None;
 		}
 		frame["type"] = serde_json::json!("extension_ui_request");
@@ -262,6 +343,15 @@ impl ExtensionUiBridge {
 			frame["timeout"] = serde_json::json!(timeout.as_millis() as u64);
 		}
 		self.sink.send(frame);
+		// The UI may have backgrounded while the request was in flight: no stale
+		// dialog may stay registered after the frame was written.
+		if !self.foreground_active() || self.foreground_epoch() != epoch {
+			let registered = self.lock_pending().remove(&id).is_some();
+			if registered {
+				self.cancel_dialog(&id);
+			}
+			return None;
+		}
 
 		let deadline = timeout.map(|timeout| Instant::now() + timeout);
 		loop {
@@ -379,6 +469,14 @@ impl Read for RpcApprovalInput {
 
 impl BufRead for RpcApprovalInput {
 	fn fill_buf(&mut self) -> io::Result<&[u8]> {
+		// Backgrounded: never prompt, never reuse a buffered answer from before
+		// the transition. The error text is the approval failure the tool sees.
+		if !self.ui.foreground_active() {
+			self.buffer.clear();
+			self.served = 0;
+			self.ui.deny_frame(None);
+			return Err(io::Error::new(io::ErrorKind::PermissionDenied, DENIED_UNATTENDED));
+		}
 		if self.served >= self.buffer.len() {
 			let approved = self.ui.confirm(
 				"Approve tool execution",
@@ -887,6 +985,11 @@ impl pi_agent::tools::ask::AskChannel for RpcAskChannel {
 		for question in questions {
 			if cancel.is_cancelled() {
 				return AskOutcome::Aborted;
+			}
+			// No foreground client: fail closed immediately, without a dialog.
+			if !self.ui.foreground_active() {
+				self.ui.deny_frame(None);
+				return AskOutcome::Cancelled;
 			}
 			match self.ask_question(question, CHAT_ABOUT_THIS_OPTION) {
 				AskFlow::Answer(answer) => answers.push(answer),

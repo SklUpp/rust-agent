@@ -172,6 +172,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aragent-jni"
+version = "0.2.0-dev.1"
+dependencies = [
+ "aragent",
+ "jni",
+ "pi-agent",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "arc-swap"
 version = "1.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,6 +1,7 @@
 [workspace]
 members = [
    "crates/aragent",
+   "crates/aragent-jni",
    "crates/pi-agent",
    "crates/pi-ast",
    "crates/pi-builtins",
@@ -256,6 +257,7 @@ gix = { version = "0.85", default-features = false, features = [
    "zlib-rs",
 ] }
 ignore = "0.4"
+jni = "0.22"
 libc = "0.2"
 os_pipe = "1"
 parking_lot = "0.12.5"
