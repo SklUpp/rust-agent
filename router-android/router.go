@@ -779,7 +779,8 @@ func panelSessionMiddleware(rawMgmtKey, sessionToken string) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		if strings.HasPrefix(path, "/v0/management") || strings.HasPrefix(path, "/v8/management") {
+		if path == "/v0/management" || strings.HasPrefix(path, "/v0/management/") ||
+			path == "/v8/management" || strings.HasPrefix(path, "/v8/management/") {
 			if cookie, err := c.Request.Cookie(panelSessionCookieName); err == nil &&
 				constantTimeEqual(cookie.Value, sessionToken) {
 				c.Request.Header.Set("Authorization", "Bearer "+rawMgmtKey)

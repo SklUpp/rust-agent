@@ -382,17 +382,22 @@ impl RuntimeConfig {
 	/// Split `model` into `(provider, bare-model)`. Accepts either
 	/// `provider/model` or a bare id with an optional `provider` field.
 	fn model_selector(&self) -> (String, Option<String>) {
+		if let Some(provider) = self.provider.as_deref().filter(|p| !p.is_empty()) {
+			let model = self.model.as_deref().map(|m| {
+				m.strip_prefix(provider)
+					.and_then(|rest| rest.strip_prefix('/'))
+					.unwrap_or(m)
+					.to_string()
+			});
+			return (provider.to_string(), model);
+		}
 		if let Some(model) = &self.model
 			&& let Some((provider, bare)) = model.split_once('/')
 		{
 			return (provider.to_string(), Some(bare.to_string()));
 		}
-		(
-			self.provider.clone().unwrap_or_else(|| DEFAULT_PROVIDER.to_string()),
-			self.model.clone(),
-		)
+		(DEFAULT_PROVIDER.to_string(), self.model.clone())
 	}
-}
 
 /// Success envelope.
 #[must_use]

@@ -3,25 +3,25 @@ title: "Standalone Android APK Coding Agent (ANDROID-APK)"
 scope_ref: ANDROID-APK
 wsjf: 6.0
 status: in_progress
-active_story: e15s01
+active_story: e15s05
 stories:
   - id: e15s01
     title: "Pure-Rust Android Adaptations (PCRE2 JIT off, russh, W^X/D27/Ask)"
-    status: pending
-    verify: "cargo test --locked -p pi-builtins -p pi-agent --test ssh_russh"
+    status: implemented
+    verify: "cargo nextest run --locked -p pi-builtins -p pi-agent -p aragent -p pi-vcs -p pi-iso"
   - id: e15s02
     title: "Transport-Neutral RpcHost & crates/aragent-jni"
-    status: pending
-    verify: "cargo test --locked -p aragent --lib rpc -p aragent-jni"
+    status: implemented
+    verify: "cargo nextest run --locked -p aragent -p aragent-jni"
   - id: e15s03
     title: "Embedded Go Proxy Router (router-android/)"
-    status: pending
-    verify: "(cd router-android && go test ./...)"
+    status: implemented
+    verify: "(cd router-android && GOMAXPROCS=1 GOFLAGS=-p=1 go test -p 1 -count=1 -ldflags=-checklinkname=0 ./...)"
   - id: e15s04
     title: "Modular Android Kotlin/Material 3 App (android/)"
-    status: pending
-    verify: "(cd android && ./gradlew testDebugUnitTest assembleDebug)"
+    status: implemented
+    verify: "(cd android && ./gradlew --no-daemon testDebugUnitTest assembleDebug)"
   - id: e15s05
     title: "Android APK GitHub Actions CI & D83 License Audit"
-    status: pending
+    status: in_progress
     verify: "gh workflow run android-apk.yml --ref feat/android-apk"
