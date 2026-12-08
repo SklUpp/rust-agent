@@ -143,7 +143,6 @@ pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_setForegrou
 	_this: JObject<'local>,
 	active: jni::sys::jboolean,
 ) {
-	let active = active != 0;
 	respond_void(&mut env, move || bridge().set_foreground_active(active));
 }
 

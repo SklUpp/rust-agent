@@ -68,6 +68,11 @@ impl Prerequisite {
 	}
 }
 
+impl std::fmt::Display for Prerequisite {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		write!(f, "{}: {}", self.code, self.message)
+	}
+}
 /// Frame destination. Implemented by the JSONL writer and by other transports.
 pub trait FrameSink: Send + Sync {
 	fn send(&self, frame: Value);

@@ -10,9 +10,10 @@ use std::{
 	panic::{AssertUnwindSafe, catch_unwind},
 	path::PathBuf,
 	sync::{
-		Arc, Condvar, Mutex, thread,
+		Arc, Condvar, Mutex,
 		atomic::{AtomicBool, Ordering},
 	},
+	thread,
 	time::Duration,
 };
 
@@ -302,9 +303,8 @@ impl RuntimeConfig {
 		let skill_options = LoadOptions::from_config(&config, &cwd, false, &[]);
 		let loaded = skills::load_with(&skill_options)?;
 		for warning in &loaded.warnings {
-			eprintln!("warning: {warning}");
+			eprintln!("warning: {warning:?}");
 		}
-		let skill_snapshot = SkillSnapshot::new();
 		skill_snapshot.set(loaded.entries);
 		let catalog = Arc::new(Catalog::load(&cwd)?);
 
