@@ -35,7 +35,9 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 /**
  * Process-scoped binding to `AgentForegroundService`. Owned by
  * [AragentApplication] so rotation never tears down frames or ViewModels.
@@ -74,6 +76,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
     private var bound = false
     private val bootstrapStarted = AtomicBoolean(false)
     private val sessionLock = Any()
+    private val commandLock = ReentrantReadWriteLock()
     private var activeRuntimePath: String? = null
     private var runtimeGeneration: Long = 0L
     private var sessionEpoch: Long = 0L
@@ -193,12 +196,14 @@ class AgentConnection(private val context: Context) : AgentBackend {
                     AragentLog.i(AragentLog.TAG_APP, "switchWorkspace skipped: runtime already active in ${workspace.name}")
                     return@withLock
                 }
-                clearActiveRuntime()
-                if (snap.path != null) {
-                    runCatching { agent.getState() }.getOrNull()?.let { prevState ->
-                        extractSessionId(prevState)?.let { prevId ->
-                            synchronized(sessionLock) {
-                                sessionIdsByWorkspace[snap.path] = prevId
+                commandLock.write {
+                    clearActiveRuntime()
+                    if (snap.path != null) {
+                        runCatching { agent.getState() }.getOrNull()?.let { prevState ->
+                            extractSessionId(prevState)?.let { prevId ->
+                                synchronized(sessionLock) {
+                                    sessionIdsByWorkspace[snap.path] = prevId
+                                }
                             }
                         }
                     }
@@ -312,15 +317,20 @@ class AgentConnection(private val context: Context) : AgentBackend {
 
     override fun sendCommand(commandJson: String): String {
         val cmdType = runCatching { JSONObject(commandJson).optString("type") }.getOrDefault("")
-        synchronized(sessionLock) {
-            if (activeRuntimePath == null) return NOT_BOUND
-            if (cmdType in SESSION_MUTATING_COMMANDS) {
-                sessionEpoch += 1L
+        return commandLock.read {
+            val binder = synchronized(sessionLock) {
+                if (activeRuntimePath == null) {
+                    null
+                } else {
+                    if (cmdType in SESSION_MUTATING_COMMANDS) {
+                        sessionEpoch += 1L
+                    }
+                    serviceBinder.value
+                }
             }
-            return serviceBinder.value?.sendCommand(commandJson) ?: NOT_BOUND
+            binder?.sendCommand(commandJson) ?: NOT_BOUND
         }
     }
-
     fun setApprovalMode(mode: String) {
         if (mode !in setOf("yolo", "write", "ask")) return
         if (_approvalMode.value == mode) return
