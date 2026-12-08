@@ -893,6 +893,7 @@ impl Approvals {
 				protected_files.push(protected_canonical(root.join(name)));
 			}
 		}
+		let recursive = pi_agent::tools::is_recursive_path_tool(tool);
 		for raw in raw_paths {
 			let raw = raw.trim();
 			if raw.is_empty() || raw.contains("://") {
@@ -918,6 +919,12 @@ impl Approvals {
 					return Some(protected_state_message(raw));
 				};
 				path_is_protected(&candidate, &protected_files, &protected_dirs)
+					|| (recursive
+						&& search_root_contains_protected(
+							&candidate,
+							&protected_files,
+							&protected_dirs,
+						))
 			};
 			if denied {
 				return Some(protected_state_message(raw));
@@ -1029,9 +1036,27 @@ fn path_is_protected(
 			.any(|dir| candidate == dir || candidate.starts_with(dir))
 }
 
-/// True when a glob can match protected state: it matches a protected file, a
-/// marker inside a protected directory (so `dir/**` is caught), or its literal
-/// prefix is an ancestor/descendant of one. Invalid globs fail closed.
+/// A recursive/listing root is denied when it is a strict ancestor of any
+/// protected file or directory: walking it would enumerate or read that state.
+fn search_root_contains_protected(
+	root: &Path,
+	protected_files: &[PathBuf],
+	protected_dirs: &[PathBuf],
+) -> bool {
+	protected_files
+		.iter()
+		.any(|file| file != root && file.starts_with(root))
+		|| protected_dirs
+			.iter()
+			.any(|dir| dir != root && dir.starts_with(root))
+}
+
+/// True when a glob can match protected state. It must actually match a
+/// protected file, a protected directory, a synthetic descendant marker, or an
+/// ancestor directory under `cwd` (recursive tools walk matches). Benign
+/// extension-filtered globs such as `**/*.rs` therefore stay allowed, while
+/// `**`, `**/*.db`, `ssh/*`, and `router/*` are denied. Invalid globs fail
+/// closed.
 fn glob_overlaps_protected(
 	pattern: &str,
 	cwd: &Path,
@@ -1048,13 +1073,20 @@ fn glob_overlaps_protected(
 	if protected_files.iter().any(|file| matcher.is_match(file)) {
 		return true;
 	}
-	for dir in protected_dirs {
-		if matcher.is_match(dir)
-			|| matcher.is_match(dir.join("D27_PROTECTED"))
-			|| matcher.is_match(dir.join("nested").join("D27_PROTECTED"))
-		{
-			return true;
-		}
+	if protected_dirs
+		.iter()
+		.any(|dir| matcher.is_match(dir) || glob_matches_dir_marker(&matcher, dir))
+	{
+		return true;
+	}
+	// A matched directory may be walked recursively, so matching an ancestor of
+	// protected state is also a hit. Only ancestors below cwd matter: a glob
+	// rooted at cwd cannot escape upward without an explicit `..`.
+	if protected_ancestor_dirs(cwd, protected_files, protected_dirs)
+		.into_iter()
+		.any(|dir| matcher.is_match(&dir))
+	{
+		return true;
 	}
 	let prefix = glob_literal_prefix(pattern);
 	let prefix = if prefix.is_empty() {
@@ -1064,12 +1096,51 @@ fn glob_overlaps_protected(
 		if prefix.is_absolute() { prefix } else { cwd.join(prefix) }
 	};
 	let prefix = protected_canonical(prefix);
-	protected_files
-		.iter()
-		.any(|file| file.starts_with(&prefix) || prefix.starts_with(file))
-		|| protected_dirs
-			.iter()
-			.any(|dir| dir.starts_with(&prefix) || prefix.starts_with(dir))
+	// A literal prefix inside protected state is always unsafe.
+	if protected_files.iter().any(|file| prefix.starts_with(file))
+		|| protected_dirs.iter().any(|dir| prefix.starts_with(dir))
+	{
+		return true;
+	}
+	// `..` patterns defeat lexical glob matching; if their resolved prefix
+	// reaches protected state, deny.
+	pattern.split('/').any(|component| component == "..")
+		&& (protected_files.iter().any(|file| file.starts_with(&prefix))
+			|| protected_dirs.iter().any(|dir| dir.starts_with(&prefix)))
+}
+
+fn glob_matches_dir_marker(matcher: &globset::GlobMatcher, dir: &Path) -> bool {
+	["D27_PROTECTED", "D27_PROTECTED.json", "D27_PROTECTED.db"]
+		.into_iter()
+		.any(|name| {
+			matcher.is_match(dir.join(name))
+				|| matcher.is_match(dir.join("nested").join(name))
+				|| matcher.is_match(dir.join("nested").join("nested2").join(name))
+		})
+}
+
+/// Ancestors of protected paths that lie strictly below `cwd`. Matching one of
+/// them means a recursive tool could descend into the protected path.
+fn protected_ancestor_dirs(
+	cwd: &Path,
+	protected_files: &[PathBuf],
+	protected_dirs: &[PathBuf],
+) -> Vec<PathBuf> {
+	let mut out = Vec::new();
+	for path in protected_files.iter().chain(protected_dirs) {
+		if !path.starts_with(cwd) {
+			continue;
+		}
+		let mut cursor = path.parent();
+		while let Some(dir) = cursor {
+			if dir == cwd || !dir.starts_with(cwd) {
+				break;
+			}
+			out.push(dir.to_path_buf());
+			cursor = dir.parent();
+		}
+	}
+	out
 }
 
 /// Literal directory prefix before the first glob metacharacter.
@@ -1297,6 +1368,29 @@ mod tests {
 				.internal_path_denial("read", &serde_json::json!({"path": "router/oauth.json"}))
 				.is_some(),
 			"routerStateDir contents are denied"
+		);
+		// Recursive/listing tools must not walk an ancestor of protected state,
+		// including the implicit cwd when `path` is omitted.
+		assert!(
+			policy
+				.internal_path_denial(
+					"grep",
+					&serde_json::json!({"path": root.to_string_lossy().to_string()})
+				)
+				.is_some(),
+			"grep rooted at an ancestor directory"
+		);
+		assert!(
+			policy.internal_path_denial("grep", &serde_json::json!({})).is_some(),
+			"path-less grep inherits cwd, which is an ancestor"
+		);
+		// An extension-filtered glob cannot match the protected names; it must
+		// stay allowed even though cwd is an ancestor.
+		assert!(
+			policy
+				.internal_path_denial("glob", &serde_json::json!({"path": "**/*.rs"}))
+				.is_none(),
+			"benign **/*.rs glob must not be blanket-denied"
 		);
 
 		#[cfg(unix)]

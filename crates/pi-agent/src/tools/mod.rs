@@ -3671,7 +3671,20 @@ pub fn approval_path_arguments(tool: &str, args: &Value) -> Vec<String> {
 		},
 		_ => {},
 	}
+	// Recursive/listing tools search the session cwd when no path is given;
+	// the approval layer must see that root so an ancestor of protected state
+	// cannot be walked implicitly.
+	if out.is_empty() && is_recursive_path_tool(tool) {
+		out.push(".".to_string());
+	}
 	out
+}
+
+/// Tools whose `path` is a directory/glob root and which recurse or list
+/// beneath it. A missing path means the session cwd.
+#[must_use]
+pub fn is_recursive_path_tool(tool: &str) -> bool {
+	matches!(tool, "grep" | "glob" | "ast_grep" | "find" | "ls")
 }
 
 fn push_approval_path(out: &mut Vec<String>, tool: &str, raw: &str) {
