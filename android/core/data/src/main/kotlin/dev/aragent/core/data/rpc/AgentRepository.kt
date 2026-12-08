@@ -166,7 +166,6 @@ class AgentRepository(
         runCatching { RpcJson.decodeFromString(RpcFrame.serializer(), raw) }
             .onFailure { AragentLog.w(AragentLog.TAG_REPO, "decodeFrame failed: ${it.message}") }
             .getOrNull()
-    }
 
     private fun decodeDialog(raw: String): ExtensionUiRequest? {
         val element = runCatching { RpcJson.parseToJsonElement(raw) }.getOrNull()
