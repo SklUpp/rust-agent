@@ -36,7 +36,7 @@ static jstring router_new_jstring(JNIEnv *env, const char *utf8) {
     size_t n = strlen(utf8);
     char *safe = (char *)malloc(n + 1);
     if (safe == NULL) {
-        return NULL;
+        return (*env)->NewStringUTF(env, "{\"status\":\"error\",\"error\":\"out of memory\"}");
     }
     size_t out = 0;
     for (size_t i = 0; i < n;) {

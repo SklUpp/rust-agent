@@ -249,6 +249,7 @@ func startRouterPayload(rawConfig string) string {
 	if router.state != stateStarting {
 		router.mu.Unlock()
 		cancel()
+		router.finishAbortedStart()
 		return errorPayload(fmt.Errorf("router start aborted"))
 	}
 	router.cancel = cancel
@@ -288,6 +289,7 @@ func startRouterPayload(rawConfig string) string {
 		}
 		cancel()
 		waitDone(done)
+		router.finishAbortedStart()
 		return errorPayload(fmt.Errorf("router start aborted"))
 	}
 	router.state = stateRunning
@@ -339,6 +341,18 @@ func (r *routerRuntime) stateSnapshot() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.state
+}
+
+// finishAbortedStart returns a start that lost the race with Stop to "stopped".
+// Stop marks the router stopping and then waits for that state to clear; without
+// this the wait would only end at its timeout.
+func (r *routerRuntime) finishAbortedStart() {
+	r.mu.Lock()
+	if r.state == stateStopping {
+		r.resetStoppedLocked()
+		r.lastErr = ""
+	}
+	r.mu.Unlock()
 }
 
 // resetStoppedLocked clears the active instance while preserving lastErr. The
@@ -626,6 +640,9 @@ func prepareProcessEnv(stateDir string, fallbackDNS []string) error {
 	_ = os.Setenv(envWritablePath, stateDir)
 	if len(fallbackDNS) > 0 {
 		_ = os.Setenv(envAndroidFallbackDNS, strings.Join(fallbackDNS, ","))
+	} else {
+		// Do not let a previous start's fallback resolver stick.
+		_ = os.Unsetenv(envAndroidFallbackDNS)
 	}
 	return nil
 }

@@ -473,7 +473,18 @@ func TestConcurrentStartStopDoesNotDeadlock(t *testing.T) {
 		result <- startRouterPayload(raw)
 	}()
 	time.Sleep(80 * time.Millisecond)
-	stopRouterPayload()
+
+	previousTimeout := stopTimeout
+	stopTimeout = 2 * time.Second
+	t.Cleanup(func() { stopTimeout = previousTimeout })
+
+	stopStarted := time.Now()
+	if code := stopRouterPayload(); code != 0 {
+		t.Fatalf("stop during start returned %d", code)
+	}
+	if elapsed := time.Since(stopStarted); elapsed >= stopTimeout {
+		t.Fatalf("stop during start took %s (timeout %s)", elapsed, stopTimeout)
+	}
 
 	select {
 	case payload := <-result:
