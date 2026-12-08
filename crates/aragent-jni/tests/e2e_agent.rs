@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 #[derive(Default)]
 struct Collector {
 	frames: Mutex<Vec<Value>>,
-	wake:   Condvar,
+	wake: Condvar,
 }
 
 impl Collector {
@@ -87,7 +87,10 @@ fn read_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
 }
 
 fn request_body(request: &[u8]) -> Option<Value> {
-	let body_start = request.windows(4).position(|window| window == b"\r\n\r\n")? + 4;
+	let body_start = request
+		.windows(4)
+		.position(|window| window == b"\r\n\r\n")?
+		+ 4;
 	serde_json::from_slice(&request[body_start..]).ok()
 }
 
@@ -132,10 +135,10 @@ fn finish_chunk(reason: &str) -> String {
 /// Scripted loopback model: first turn calls `tool` (when set), every later
 /// turn returns `final_text`. The accept loop is bounded and joined on drop.
 struct MockModel {
-	port:     u16,
+	port: u16,
 	requests: Arc<Mutex<Vec<Value>>>,
-	stop:     Arc<AtomicBool>,
-	worker:   Option<std::thread::JoinHandle<()>>,
+	stop: Arc<AtomicBool>,
+	worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl MockModel {
@@ -283,7 +286,8 @@ fn bridge_runs_read_tool_end_to_end_and_persists_messages() {
 	let sink = Arc::new(Collector::default());
 	let bridge = Bridge::new();
 
-	let started = envelope(&bridge.init_runtime(&config(&dir, &mock.url(), "mock-model"), sink.clone()));
+	let started =
+		envelope(&bridge.init_runtime(&config(&dir, &mock.url(), "mock-model"), sink.clone()));
 	assert_eq!(started["ok"], true, "{started}");
 	sink.wait_for(Duration::from_secs(10), |frame| frame["type"] == "ready");
 
@@ -307,34 +311,34 @@ fn bridge_runs_read_tool_end_to_end_and_persists_messages() {
 		"tool result carries the file body: {tool_end}"
 	);
 	let end = sink.wait_for(Duration::from_secs(30), |frame| frame["type"] == "agent_end");
-	let end_messages = end["messages"].as_array().expect("agent_end.messages array");
+	let end_messages = end["messages"]
+		.as_array()
+		.expect("agent_end.messages array");
 	assert!(!end_messages.is_empty(), "agent_end carried the conversation");
 	assert!(
-		sink.frames()
+		sink
+			.frames()
 			.iter()
 			.any(|frame| frame["type"] == "tool_execution_start"),
 		"tool_execution_start emitted"
 	);
 	assert!(
-		sink.frames().iter().any(|frame| frame["type"] == "message_update"),
+		sink
+			.frames()
+			.iter()
+			.any(|frame| frame["type"] == "message_update"),
 		"streaming message_update emitted"
 	);
 
 	// Persisted session is readable through the rebind snapshots.
 	let messages = envelope(&bridge.get_messages());
 	let serialized = messages.to_string();
-	assert!(
-		serialized.contains("hello world"),
-		"conversation persisted: {serialized}"
-	);
+	assert!(serialized.contains("hello world"), "conversation persisted: {serialized}");
 	let rebound = envelope(&bridge.get_state());
 	assert!(rebound["sessionId"].is_string(), "{rebound}");
 
 	bridge.shutdown_runtime();
-	assert!(
-		!session_files(&dir.join("sessions")).is_empty(),
-		"session store wrote its log"
-	);
+	assert!(!session_files(&dir.join("sessions")).is_empty(), "session store wrote its log");
 
 	// Two provider requests: the tool call and the answer that used the result.
 	let requests = mock.requests.lock().expect("requests");
@@ -351,16 +355,14 @@ fn bridge_runs_read_tool_end_to_end_and_persists_messages() {
 fn bridge_runs_write_tool_after_approval_round_trip() {
 	let dir = temp_dir("write");
 	let mock = MockModel::start(
-		Some((
-			"write",
-			r#"{"path":"created.txt","content":"written by e2e"}"#,
-		)),
+		Some(("write", r#"{"path":"created.txt","content":"written by e2e"}"#)),
 		"done",
 	);
 	let sink = Arc::new(Collector::default());
 	let bridge = Bridge::new();
 
-	let started = envelope(&bridge.init_runtime(&config(&dir, &mock.url(), "mock-model"), sink.clone()));
+	let started =
+		envelope(&bridge.init_runtime(&config(&dir, &mock.url(), "mock-model"), sink.clone()));
 	assert_eq!(started["ok"], true, "{started}");
 	let prompt = envelope(&bridge.send_command(
 		&json!({ "type": "prompt", "id": "w1", "message": "write created.txt" }).to_string(),
@@ -384,6 +386,85 @@ fn bridge_runs_write_tool_after_approval_round_trip() {
 	let requests = mock.requests.lock().expect("requests");
 	assert_eq!(requests.len(), 2);
 	let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bridge_runs_default_yolo_write_and_switches_workspace() {
+	let dir1 = temp_dir("yolo-w1");
+	let dir2 = temp_dir("yolo-w2");
+	let mock1 = MockModel::start(
+		Some(("write", r#"{"path":"first.txt","content":"first workspace"}"#)),
+		"done 1",
+	);
+	let sink1 = Arc::new(Collector::default());
+	let bridge = Bridge::new();
+
+	let cfg1 = json!({
+		"workspaceDir": dir1.join("workspace"),
+		"configDir": dir1.join("config"),
+		"sessionsDir": dir1.join("sessions"),
+		"routerBaseUrl": mock1.url(),
+		"apiKey": "sk-e2e-loopback-key",
+		"model": "mock-model",
+		"noSession": false
+	})
+	.to_string();
+	let started1 = envelope(&bridge.init_runtime(&cfg1, sink1.clone()));
+	assert_eq!(started1["ok"], true, "{started1}");
+	sink1.wait_for(Duration::from_secs(10), |frame| frame["type"] == "ready");
+
+	let prompt1 = envelope(&bridge.send_command(
+		&json!({ "type": "prompt", "id": "y1", "message": "write first.txt" }).to_string(),
+	));
+	assert_eq!(prompt1["ok"], true, "{prompt1}");
+	sink1.wait_for(Duration::from_secs(30), |frame| frame["type"] == "agent_end");
+	assert!(
+		!sink1
+			.frames()
+			.iter()
+			.any(|frame| { frame["type"] == "extension_ui_request" && frame["method"] == "confirm" }),
+		"default host policy executes write without interactive confirmation"
+	);
+	assert_eq!(
+		std::fs::read_to_string(dir1.join("workspace/first.txt")).expect("first file"),
+		"first workspace"
+	);
+
+	// Switch workspace: shutdown and re-init against dir2.
+	bridge.shutdown_runtime();
+	let mock2 = MockModel::start(
+		Some(("write", r#"{"path":"second.txt","content":"second workspace"}"#)),
+		"done 2",
+	);
+	let sink2 = Arc::new(Collector::default());
+	let cfg2 = json!({
+		"workspaceDir": dir2.join("workspace"),
+		"configDir": dir1.join("config"),
+		"sessionsDir": dir1.join("sessions"),
+		"routerBaseUrl": mock2.url(),
+		"apiKey": "sk-e2e-loopback-key",
+		"model": "mock-model",
+		"noSession": false
+	})
+	.to_string();
+	let started2 = envelope(&bridge.init_runtime(&cfg2, sink2.clone()));
+	assert_eq!(started2["ok"], true, "{started2}");
+	sink2.wait_for(Duration::from_secs(10), |frame| frame["type"] == "ready");
+
+	let prompt2 = envelope(&bridge.send_command(
+		&json!({ "type": "prompt", "id": "y2", "message": "write second.txt" }).to_string(),
+	));
+	assert_eq!(prompt2["ok"], true, "{prompt2}");
+	sink2.wait_for(Duration::from_secs(30), |frame| frame["type"] == "agent_end");
+	assert_eq!(
+		std::fs::read_to_string(dir2.join("workspace/second.txt")).expect("second file"),
+		"second workspace"
+	);
+	assert!(!dir1.join("workspace/second.txt").exists());
+
+	bridge.shutdown_runtime();
+	let _ = std::fs::remove_dir_all(&dir1);
+	let _ = std::fs::remove_dir_all(&dir2);
 }
 
 #[test]
@@ -413,16 +494,12 @@ fn live_9router_e2e_smoke() {
 	let started = envelope(&bridge.init_runtime(&config, sink.clone()));
 	assert_eq!(started["ok"], true, "{started}");
 	let prompt = envelope(&bridge.send_command(
-		&json!({ "type": "prompt", "id": "live", "message": "Reply with exactly: pong" })
-			.to_string(),
+		&json!({ "type": "prompt", "id": "live", "message": "Reply with exactly: pong" }).to_string(),
 	));
 	assert_eq!(prompt["ok"], true, "{prompt}");
 	sink.wait_for(Duration::from_secs(120), |frame| frame["type"] == "agent_end");
 	let messages = envelope(&bridge.get_messages());
-	assert!(
-		messages.to_string().contains("pong"),
-		"live answer persisted: {messages}"
-	);
+	assert!(messages.to_string().contains("pong"), "live answer persisted: {messages}");
 	bridge.shutdown_runtime();
 	let _ = std::fs::remove_dir_all(&dir);
 }
