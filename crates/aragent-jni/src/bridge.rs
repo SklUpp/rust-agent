@@ -398,6 +398,7 @@ impl RuntimeConfig {
 		}
 		(DEFAULT_PROVIDER.to_string(), self.model.clone())
 	}
+}
 
 /// Success envelope.
 #[must_use]
