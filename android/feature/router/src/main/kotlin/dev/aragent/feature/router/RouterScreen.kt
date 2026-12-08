@@ -83,6 +83,7 @@ import dev.aragent.core.ui.StatusTone
 import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun RouterScreen(
     state: RouterUiState,
     managementKey: String,
@@ -342,6 +343,7 @@ fun RouterScreen(
                     key(renderEpoch) {
                         RouterPanelWebView(
                             panelUrl = panelUrl,
+                            expectedPort = state.expectedPort,
                             managementKey = managementKey,
                             onProgress = { pageProgress = it },
                             onCanGoBackChange = { canGoBack = it },
