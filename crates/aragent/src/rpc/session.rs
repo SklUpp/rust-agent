@@ -4271,11 +4271,14 @@ fn build_snapcompact_archive_with_prior(
 	})
 }
 
+fn is_compaction_entry(entry: &SessionEntry) -> bool {
+	entry.kind == "custom_message"
+		&& entry.extra.get("customType").and_then(Value::as_str) == Some("compaction")
+}
+
 /// Snapcompact preserve payload carried by one compaction entry.
 fn snapcompact_preserve_from_entry(entry: &SessionEntry) -> Option<Value> {
-	if entry.kind != "custom_message"
-		|| entry.extra.get("customType").and_then(Value::as_str) != Some("compaction")
-	{
+	if !is_compaction_entry(entry) {
 		return None;
 	}
 	entry
@@ -4286,12 +4289,23 @@ fn snapcompact_preserve_from_entry(entry: &SessionEntry) -> Option<Value> {
 }
 
 /// Most recent snapcompact preserve payload on the active branch, if any.
+///
+/// The newest compaction owns the branch: a `soft`/`shake`/`summary`
+/// compaction without a snapcompact payload shadows every older archive, so a
+/// stale archive can never be resurrected past it.
 fn latest_snapcompact_preserve(store: &SessionStore) -> Option<Value> {
-	store
-		.branch_entries()
-		.iter()
-		.rev()
-		.find_map(|entry| snapcompact_preserve_from_entry(entry))
+	latest_snapcompact_preserve_in(store.branch_entries().iter().rev().copied())
+}
+
+fn latest_snapcompact_preserve_in<'a>(
+	entries: impl Iterator<Item = &'a SessionEntry>,
+) -> Option<Value> {
+	for entry in entries {
+		if is_compaction_entry(entry) {
+			return snapcompact_preserve_from_entry(entry);
+		}
+	}
+	None
 }
 
 /// `/context` estimate for snapcompact, without rendering PNGs. Mirrors the
@@ -7807,6 +7821,39 @@ mod tests {
 		};
 		let preserve = snapcompact_preserve_from_entry(&entry).expect("preserve payload");
 		assert_eq!(preserve["text"], "older history");
+	}
+
+	#[test]
+	fn newest_compaction_shadows_older_snapcompact_archive() {
+		let older = SessionEntry {
+			kind: "custom_message".to_string(),
+			id: "older".to_string(),
+			parent_id: None,
+			timestamp: "2026-12-09T00:00:00Z".to_string(),
+			extra: json!({
+				"customType": "compaction",
+				"preserveData": { "snapcompact": { "text": "older history", "frames": [] } },
+			}),
+		};
+		let newer_summary = SessionEntry {
+			kind: "custom_message".to_string(),
+			id: "newer".to_string(),
+			parent_id: None,
+			timestamp: "2026-12-09T00:01:00Z".to_string(),
+			extra: json!({ "customType": "compaction", "details": { "method": "summary" } }),
+		};
+		let plain = SessionEntry {
+			kind: "message".to_string(),
+			id: "plain".to_string(),
+			parent_id: None,
+			timestamp: "2026-12-09T00:02:00Z".to_string(),
+			extra: json!({ "role": "user", "content": "later turn" }),
+		};
+		assert!(latest_snapcompact_preserve_in([&older, &newer_summary].into_iter().rev()).is_none());
+		assert!(
+			latest_snapcompact_preserve_in([&older, &plain].into_iter().rev()).is_some(),
+			"non-compaction entries must not shadow the archive"
+		);
 	}
 
 	#[test]
