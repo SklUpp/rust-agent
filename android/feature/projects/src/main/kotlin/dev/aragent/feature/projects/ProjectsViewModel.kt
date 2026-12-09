@@ -21,6 +21,8 @@ data class ProjectUiState(
     val files: List<String> = emptyList(),
     val selectedFile: String? = null,
     val preview: String = "",
+    val previewLoading: Boolean = false,
+    val previewError: String? = null,
     val busy: Boolean = false,
     val status: String? = null,
     val error: String? = null,
@@ -126,7 +128,17 @@ class ProjectsViewModel(
 
     fun select(project: File) {
         AragentLog.i(AragentLog.TAG_UI, "ProjectsViewModel.select project=${project.name}")
-        _state.update { it.copy(selected = project, busy = true, error = null) }
+        _state.update {
+            it.copy(
+                selected = project,
+                busy = true,
+                error = null,
+                selectedFile = null,
+                preview = "",
+                previewLoading = false,
+                previewError = null,
+            )
+        }
         onWorkspaceSelected(project)
         viewModelScope.launch {
             val snapshot = withContext(Dispatchers.IO) {
@@ -142,34 +154,55 @@ class ProjectsViewModel(
                     files = files,
                 )
             }
-            _state.update {
-                it.copy(
-                    busy = false,
-                    branch = snapshot.branch,
-                    files = snapshot.files,
-                    selectedFile = null,
-                    preview = "",
-                )
+            _state.update { current ->
+                if (current.selected != project) {
+                    current
+                } else {
+                    current.copy(
+                        busy = false,
+                        branch = snapshot.branch,
+                        files = snapshot.files,
+                    )
+                }
             }
         }
     }
 
     fun openFile(relativePath: String) {
         val project = _state.value.selected ?: return
+        _state.update {
+            it.copy(
+                selectedFile = relativePath,
+                preview = "",
+                previewLoading = true,
+                previewError = null,
+            )
+        }
         viewModelScope.launch {
             val text = withContext(Dispatchers.IO) { readPreview(project, relativePath) }
-            _state.update {
-                it.copy(
-                    selectedFile = relativePath,
-                    preview = text ?: "Binary or unreadable file",
-                    error = if (text == null) "Could not preview $relativePath" else null,
-                )
+            _state.update { current ->
+                if (current.selectedFile != relativePath) {
+                    current
+                } else {
+                    current.copy(
+                        preview = text.orEmpty(),
+                        previewLoading = false,
+                        previewError = if (text == null) "Binary or unreadable file" else null,
+                    )
+                }
             }
         }
     }
 
     fun clearPreview() {
-        _state.update { it.copy(selectedFile = null, preview = "") }
+        _state.update {
+            it.copy(
+                selectedFile = null,
+                preview = "",
+                previewLoading = false,
+                previewError = null,
+            )
+        }
     }
 
     fun exportPreview(treeUri: Uri) {

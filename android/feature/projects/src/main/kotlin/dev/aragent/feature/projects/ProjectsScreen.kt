@@ -72,16 +72,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.CodeBlockCard
 import dev.aragent.core.ui.EmptyStateCard
 import dev.aragent.core.ui.ErrorBannerCard
+import dev.aragent.core.ui.ErrorStateCard
+import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.NoticeBanner
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
 import java.io.File
+
+private enum class ProjectsPane { List, Files, Preview }
+
+@Composable
+private fun PaneDivider() {
+    HorizontalDivider(
+        modifier = Modifier
+            .width(AragentSpacingTokens.hairline)
+            .fillMaxHeight(),
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -161,59 +179,42 @@ fun ProjectsScreen(
         }
 
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val expanded = maxWidth >= 600.dp
-            if (expanded) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    ProjectListPane(
-                        projects = state.projects,
-                        selected = state.selected,
-                        activeWorkspace = activeWorkspace,
-                        busy = state.busy,
-                        onSelect = onSelect,
-                        onOpenImport = { showImportDialog = true },
-                        onOpenLocal = { showLocalDialog = true },
-                        onRefresh = onRefresh,
-                        onOpenChat = onOpenChat,
-                        onLongPressProject = { actionProject = it },
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    )
-                    HorizontalDivider(modifier = Modifier.width(1.dp).fillMaxHeight())
-                    ProjectFilesPane(
-                        project = state.selected,
-                        branch = state.branch,
-                        files = filteredFiles,
-                        totalFiles = state.files.size,
-                        query = fileQuery,
-                        onQueryChange = { fileQuery = it },
-                        onOpenFile = onOpenFile,
-                        onBack = null,
-                        onOpenChat = onOpenChat,
-                        onLongPressFile = { actionFile = it },
-                        modifier = Modifier.weight(1.2f).fillMaxHeight(),
-                    )
-                    if (state.preview.isNotEmpty()) {
-                        HorizontalDivider(modifier = Modifier.width(1.dp).fillMaxHeight())
-                        FilePreviewPane(
-                            fileName = state.selectedFile ?: "Preview",
-                            content = state.preview,
-                            onExport = { exporter.launch(null) },
-                            onClose = onClearPreview,
-                            modifier = Modifier.weight(1.4f).fillMaxHeight(),
-                        )
-                    }
+            val layout = projectsPaneLayout(
+                widthDp = maxWidth.value,
+                mediumBreakpointDp = AragentDimensTokens.mediumBreakpoint.value,
+                expandedBreakpointDp = AragentDimensTokens.expandedBreakpoint.value,
+            )
+            val previewOpen = state.selectedFile != null
+            val onRetryPreview: () -> Unit = { state.selectedFile?.let(onOpenFile) }
+
+            if (layout == ProjectsPaneLayout.Single) {
+                val showFiles = viewingFilesOnCompact && state.selected != null
+                val pane = when {
+                    previewOpen -> ProjectsPane.Preview
+                    showFiles -> ProjectsPane.Files
+                    else -> ProjectsPane.List
                 }
-            } else {
-                val showDetail = viewingFilesOnCompact && state.selected != null
-                BackHandler(enabled = showDetail) {
+                BackHandler(enabled = previewOpen) { onClearPreview() }
+                BackHandler(enabled = !previewOpen && showFiles) {
                     viewingFilesOnCompact = false
                 }
                 AnimatedContent(
-                    targetState = showDetail,
+                    targetState = pane,
                     label = "projects-pane",
                     modifier = Modifier.fillMaxSize(),
-                ) { detail ->
-                    if (detail) {
-                        ProjectFilesPane(
+                ) { target ->
+                    when (target) {
+                        ProjectsPane.Preview -> FilePreviewPane(
+                            fileName = state.selectedFile ?: "Preview",
+                            content = state.preview,
+                            loading = state.previewLoading,
+                            error = state.previewError,
+                            onRetry = onRetryPreview,
+                            onExport = { exporter.launch(null) },
+                            onClose = onClearPreview,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        ProjectsPane.Files -> ProjectFilesPane(
                             project = state.selected,
                             branch = state.branch,
                             files = filteredFiles,
@@ -226,8 +227,7 @@ fun ProjectsScreen(
                             onLongPressFile = { actionFile = it },
                             modifier = Modifier.fillMaxSize(),
                         )
-                    } else {
-                        ProjectListPane(
+                        ProjectsPane.List -> ProjectListPane(
                             projects = state.projects,
                             selected = state.selected,
                             activeWorkspace = activeWorkspace,
@@ -245,16 +245,83 @@ fun ProjectsScreen(
                         )
                     }
                 }
-
-                if (state.preview.isNotEmpty()) {
-                    ModalBottomSheet(onDismissRequest = onClearPreview) {
-                        FilePreviewPane(
-                            fileName = state.selectedFile ?: "Preview",
-                            content = state.preview,
-                            onExport = { exporter.launch(null) },
-                            onClose = onClearPreview,
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
+            } else {
+                BackHandler(enabled = previewOpen) { onClearPreview() }
+                Row(modifier = Modifier.fillMaxSize()) {
+                    ProjectListPane(
+                        projects = state.projects,
+                        selected = state.selected,
+                        activeWorkspace = activeWorkspace,
+                        busy = state.busy,
+                        onSelect = onSelect,
+                        onOpenImport = { showImportDialog = true },
+                        onOpenLocal = { showLocalDialog = true },
+                        onRefresh = onRefresh,
+                        onOpenChat = onOpenChat,
+                        onLongPressProject = { actionProject = it },
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                    PaneDivider()
+                    if (layout == ProjectsPaneLayout.ListDetailAndExtra) {
+                        ProjectFilesPane(
+                            project = state.selected,
+                            branch = state.branch,
+                            files = filteredFiles,
+                            totalFiles = state.files.size,
+                            query = fileQuery,
+                            onQueryChange = { fileQuery = it },
+                            onOpenFile = onOpenFile,
+                            onBack = null,
+                            onOpenChat = onOpenChat,
+                            onLongPressFile = { actionFile = it },
+                            modifier = Modifier.weight(1.2f).fillMaxHeight(),
                         )
+                        if (previewOpen) {
+                            PaneDivider()
+                            FilePreviewPane(
+                                fileName = state.selectedFile ?: "Preview",
+                                content = state.preview,
+                                loading = state.previewLoading,
+                                error = state.previewError,
+                                onRetry = onRetryPreview,
+                                onExport = { exporter.launch(null) },
+                                onClose = onClearPreview,
+                                modifier = Modifier.weight(1.4f).fillMaxHeight(),
+                            )
+                        }
+                    } else {
+                        AnimatedContent(
+                            targetState = previewOpen,
+                            label = "projects-detail",
+                            modifier = Modifier.weight(1.4f).fillMaxHeight(),
+                        ) { preview ->
+                            if (preview) {
+                                FilePreviewPane(
+                                    fileName = state.selectedFile ?: "Preview",
+                                    content = state.preview,
+                                    loading = state.previewLoading,
+                                    error = state.previewError,
+                                    onRetry = onRetryPreview,
+                                    onExport = { exporter.launch(null) },
+                                    onClose = onClearPreview,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                ProjectFilesPane(
+                                    project = state.selected,
+                                    branch = state.branch,
+                                    files = filteredFiles,
+                                    totalFiles = state.files.size,
+                                    query = fileQuery,
+                                    onQueryChange = { fileQuery = it },
+                                    onOpenFile = onOpenFile,
+                                    onBack = null,
+                                    onOpenChat = onOpenChat,
+                                    onLongPressFile = { actionFile = it },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -479,7 +546,7 @@ private fun ProjectListPane(
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item {
+        item(key = "projects-actions", contentType = "header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -510,7 +577,7 @@ private fun ProjectListPane(
         }
 
         if (projects.isEmpty()) {
-            item {
+            item(key = "projects-empty", contentType = "empty") {
                 EmptyStateCard(
                     icon = AragentIcons.Outlined.FolderOpen,
                     title = "No workspaces yet",
@@ -520,7 +587,11 @@ private fun ProjectListPane(
                 )
             }
         } else {
-            items(projects, key = { it.absolutePath }) { project ->
+            items(
+                items = projects,
+                key = { it.absolutePath },
+                contentType = { "project-row" },
+            ) { project ->
                 val isActive = activeWorkspace?.absolutePath == project.absolutePath
                 val isSelected = selected?.absolutePath == project.absolutePath
                 Surface(
@@ -629,8 +700,16 @@ private fun ProjectFilesPane(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (onBack != null) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to projects")
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .size(AragentDimensTokens.touchTarget)
+                                .semantics { role = Role.Button },
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back to projects",
+                            )
                         }
                     }
                     Column(modifier = Modifier.weight(1f)) {
@@ -691,7 +770,11 @@ private fun ProjectFilesPane(
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(files, key = { it }) { path ->
+                items(
+                    items = files,
+                    key = { it },
+                    contentType = { "file-row" },
+                ) { path ->
                     val isCode = path.substringAfterLast('.', "") in setOf(
                         "kt", "kts", "rs", "go", "ts", "js", "py", "c", "h", "toml", "yaml", "yml", "json",
                     )
@@ -736,13 +819,17 @@ private fun ProjectFilesPane(
 private fun FilePreviewPane(
     fileName: String,
     content: String,
+    loading: Boolean,
+    error: String?,
+    onRetry: () -> Unit,
     onExport: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val canExport = !loading && error == null && content.isNotEmpty()
     Column(
-        modifier = modifier.padding(horizontal = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier.padding(horizontal = AragentSpacingTokens.md),
+        verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -757,22 +844,41 @@ private fun FilePreviewPane(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onExport) {
+            Row(horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs)) {
+                TextButton(onClick = onExport, enabled = canExport) {
                     Icon(AragentIcons.Outlined.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(AragentSpacingTokens.xs))
                     Text("Export")
                 }
-                IconButton(onClick = onClose) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .size(AragentDimensTokens.touchTarget)
+                        .semantics { role = Role.Button },
+                ) {
                     Icon(Icons.Outlined.Close, contentDescription = "Close preview")
                 }
             }
         }
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-            CodeBlockCard(
-                code = content,
-                language = fileName.substringAfterLast('.', "text"),
+        when {
+            loading -> LoadingRow(label = "Loading preview…")
+            error != null -> ErrorStateCard(
+                title = "Preview unavailable",
+                message = error,
+                actionLabel = "Retry",
+                onAction = onRetry,
             )
+            content.isEmpty() -> EmptyStateCard(
+                icon = AragentIcons.Outlined.Description,
+                title = "Empty file",
+                subtitle = "There is nothing to preview in $fileName.",
+            )
+            else -> Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                CodeBlockCard(
+                    code = content,
+                    language = fileName.substringAfterLast('.', "text"),
+                )
+            }
         }
     }
 }
