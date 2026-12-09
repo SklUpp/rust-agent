@@ -28,4 +28,11 @@ class SessionExportTest {
     fun differentTimestampsProduceDifferentNames() {
         assertNotEquals(sessionArchiveName(1L), sessionArchiveName(2L))
     }
+
+    @Test
+    fun exportIsClearedOnlyForItsOwnSession() {
+        assertTrue(exportDependsOnSession("/sessions/a.jsonl", "/sessions/a.jsonl"))
+        assertFalse(exportDependsOnSession("/sessions/b.jsonl", "/sessions/a.jsonl"))
+        assertFalse(exportDependsOnSession(null, "/sessions/a.jsonl"))
+    }
 }

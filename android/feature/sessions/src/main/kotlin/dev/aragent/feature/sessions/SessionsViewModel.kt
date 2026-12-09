@@ -83,6 +83,7 @@ data class SessionsUiState(
     val fastModeEnabled: Boolean = false,
     val advisorInfo: AdvisorInfo = AdvisorInfo(),
     val exportedHtmlPath: String? = null,
+    val exportedHtmlSessionPath: String? = null,
     val activeWorkspaceCanonicalPath: String? = null,
     val filterByWorkspace: Boolean = false,
     val searchQuery: String = "",
@@ -268,22 +269,26 @@ class SessionsViewModel(
     fun loadSessions() {
         updateState { it.copy(loadingSessions = true) }
         viewModelScope.launch {
-            val nativeEntries = withContext(ioDispatcher) {
-                repository.listSessions(sessionsDir.absolutePath)
-                    .getOrNull()
-                    ?.let(::parseNativeSessions)
-                    .orEmpty()
+            try {
+                val nativeEntries = withContext(ioDispatcher) {
+                    repository.listSessions(sessionsDir.absolutePath)
+                        .getOrNull()
+                        ?.let(::parseNativeSessions)
+                        .orEmpty()
+                }
+                val legacyEntries = withContext(ioDispatcher) { scanLegacyJsonlSessions() }
+                val merged = withContext(ioDispatcher) {
+                    (nativeEntries + legacyEntries)
+                        .distinctBy { entry ->
+                            runCatching { File(entry.path).canonicalPath }.getOrElse { entry.path }
+                        }
+                        .sortedByDescending { it.modified }
+                        .take(MAX_SESSIONS)
+                }
+                updateState { it.copy(sessions = merged) }
+            } finally {
+                updateState { it.copy(loadingSessions = false) }
             }
-            val legacyEntries = withContext(ioDispatcher) { scanLegacyJsonlSessions() }
-            val merged = withContext(ioDispatcher) {
-                (nativeEntries + legacyEntries)
-                    .distinctBy { entry ->
-                        runCatching { File(entry.path).canonicalPath }.getOrElse { entry.path }
-                    }
-                    .sortedByDescending { it.modified }
-                    .take(MAX_SESSIONS)
-            }
-            updateState { it.copy(sessions = merged, loadingSessions = false) }
         }
     }
 
@@ -370,6 +375,8 @@ class SessionsViewModel(
                 selectedSessionPath = forkedPath ?: it.selectedSessionPath,
                 sessionFile = forkedPath ?: it.sessionFile,
                 branchPoints = emptyList(),
+                exportedHtmlPath = null,
+                exportedHtmlSessionPath = null,
                 error = null,
             )
         }
@@ -428,6 +435,8 @@ class SessionsViewModel(
                             status = "New session created",
                             selectedSessionPath = null,
                             branchPoints = emptyList(),
+                            exportedHtmlPath = null,
+                            exportedHtmlSessionPath = null,
                         )
                     }
                     refresh()
@@ -464,6 +473,8 @@ class SessionsViewModel(
                     sessionFile = path,
                     branchPoints = emptyList(),
                     loadingBranchPoints = false,
+                    exportedHtmlPath = null,
+                    exportedHtmlSessionPath = null,
                     error = null,
                 )
             }
@@ -589,10 +600,20 @@ class SessionsViewModel(
             }
             deleted.onSuccess { target ->
                 updateState { current ->
+                    val exportedAffected = exportDependsOnSession(
+                        current.exportedHtmlSessionPath,
+                        trimmed,
+                    )
                     current.copy(
                         sessions = current.sessions.filterNot { it.path == trimmed },
                         selectedSessionPath = current.selectedSessionPath?.takeUnless { it == trimmed },
                         status = "Deleted ${target.name}",
+                        exportedHtmlPath = if (exportedAffected) null else current.exportedHtmlPath,
+                        exportedHtmlSessionPath = if (exportedAffected) {
+                            null
+                        } else {
+                            current.exportedHtmlSessionPath
+                        },
                     )
                 }
             }.onFailure(::fail)
@@ -600,6 +621,7 @@ class SessionsViewModel(
     }
 
     fun exportHtml() {
+        val exportingSession = _state.value.sessionFile
         viewModelScope.launch {
             repository.request(timeoutMs = EXPORT_TIMEOUT_MS) { id ->
                 RpcCommand.ExportHtml(id = id)
@@ -609,6 +631,7 @@ class SessionsViewModel(
                 updateState {
                     it.copy(
                         exportedHtmlPath = path,
+                        exportedHtmlSessionPath = exportingSession,
                         status = path?.let { exported -> "Exported to ${File(exported).name}" }
                             ?: "Session exported",
                     )

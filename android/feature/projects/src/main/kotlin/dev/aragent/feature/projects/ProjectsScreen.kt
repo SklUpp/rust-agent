@@ -63,6 +63,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -96,11 +97,7 @@ private enum class ProjectsPane { List, Files, Preview }
 
 @Composable
 private fun PaneDivider() {
-    HorizontalDivider(
-        modifier = Modifier
-            .width(AragentSpacingTokens.hairline)
-            .fillMaxHeight(),
-    )
+    VerticalDivider(modifier = Modifier.fillMaxHeight())
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)

@@ -178,7 +178,9 @@ fun SessionsScreen(
         }
     }
 
-    val exportedHtml = state.exportedHtmlPath?.let(::File)?.takeIf { it.isFile }
+    val exportedHtml = remember(state.exportedHtmlPath) {
+        state.exportedHtmlPath?.let(::File)?.takeIf { it.isFile }
+    }
     val shareZip: () -> Unit = {
         onExportZip { tempFile ->
             shareFile(tempFile, "application/zip", shareArchiveTitle)
@@ -207,7 +209,7 @@ fun SessionsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .padding(vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         state.error?.let { message ->
@@ -679,7 +681,7 @@ fun SessionsScreen(
                     },
                 )
                 ActionRow(
-                    icon = AragentIcons.Outlined.OpenInNew,
+                    icon = AragentIcons.AutoMirrored.Outlined.OpenInNew,
                     label = stringResource(R.string.sessions_export_html),
                     enabled = isCurrent,
                     onClick = {
