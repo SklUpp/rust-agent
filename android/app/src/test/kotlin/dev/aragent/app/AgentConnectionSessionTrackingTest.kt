@@ -1,8 +1,9 @@
 package dev.aragent.app
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -60,21 +61,50 @@ class AgentConnectionSessionTrackingTest {
     }
 
     @Test
-    fun stateRefreshWithForeignCwdDoesNotClaimOldWorkspace() {
+    fun switchWithoutCwdThenStateRefreshKeepsOldWorkspace() {
         val previous = temp.newFolder("previous")
         val target = temp.newFolder("target")
-        val state = """{"ok":true,"sessionId":"foreign","cwd":"${target.absolutePath}"}"""
+        val ownership = SessionOwnership()
+        ownership.attribute("old-session", previous.canonicalPath)
 
-        val framePath = sessionWorkspaceKey(
-            command = "switch_session",
-            dataCwd = target.absolutePath,
-            activeWorkspacePath = previous.canonicalPath,
+        ownership.markUnattributed("new-session")
+        assertEquals(
+            previous.canonicalPath,
+            sessionStateRecordPath(
+                """{"ok":true,"sessionId":"new-session"}""",
+                previous.canonicalPath,
+            ),
         )
-        val refreshPath = sessionStateRecordPath(state, previous.canonicalPath)
+        assertFalse(
+            ownership.record(
+                workspacePath = previous.canonicalPath,
+                sessionId = "new-session",
+                explicitCwd = false,
+            ),
+        )
+        assertEquals("old-session", ownership.sessionIdFor(previous.canonicalPath))
 
-        assertEquals(target.canonicalPath, framePath)
-        assertEquals(target.canonicalPath, refreshPath)
-        assertNotEquals(previous.canonicalPath, refreshPath)
+        ownership.attribute("new-session", target.canonicalPath)
+        assertEquals("old-session", ownership.sessionIdFor(previous.canonicalPath))
+        assertEquals("new-session", ownership.sessionIdFor(target.canonicalPath))
+        assertFalse(ownership.isUnattributed("new-session"))
+    }
+
+    @Test
+    fun explicitCwdAttributesUnattributedSession() {
+        val target = temp.newFolder("target")
+        val ownership = SessionOwnership()
+        ownership.markUnattributed("new-session")
+
+        assertTrue(
+            ownership.record(
+                workspacePath = target.canonicalPath,
+                sessionId = "new-session",
+                explicitCwd = true,
+            ),
+        )
+        assertEquals("new-session", ownership.sessionIdFor(target.canonicalPath))
+        assertFalse(ownership.isUnattributed("new-session"))
     }
 
     @Test
