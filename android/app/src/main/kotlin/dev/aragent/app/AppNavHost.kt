@@ -1,34 +1,31 @@
 package dev.aragent.app
 
-import dev.aragent.core.data.rpc.InspectorSection
-import dev.aragent.core.ui.AragentIcons
-
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,35 +33,32 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
+import androidx.compose.material3.adaptive.navigationsuite.rememberNavigationSuiteScaffoldState
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import java.io.File
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -74,7 +68,19 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navDeepLink
+import dev.aragent.core.data.log.AragentLog
+import dev.aragent.core.data.rpc.InspectorSection
+import dev.aragent.core.ui.ActionRow
+import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.AragentMono
+import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
+import dev.aragent.core.ui.ListRowItem
+import dev.aragent.core.ui.LocalAragentColors
+import dev.aragent.core.ui.LocalStatusColors
+import dev.aragent.core.ui.StatusDot
+import dev.aragent.feature.chat.ChatModelOption
 import dev.aragent.feature.chat.ChatScreen
 import dev.aragent.feature.chat.ChatViewModel
 import dev.aragent.feature.projects.ProjectsScreen
@@ -83,38 +89,55 @@ import dev.aragent.feature.router.RouterScreen
 import dev.aragent.feature.router.RouterViewModel
 import dev.aragent.feature.sessions.SessionsScreen
 import dev.aragent.feature.sessions.SessionsViewModel
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 
 sealed class Route(
     val route: String,
-    val label: String,
+    val labelRes: Int,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
 ) {
-    data object Chat : Route("chat", "Chat", AragentIcons.AutoMirrored.Filled.Chat, AragentIcons.AutoMirrored.Outlined.Chat)
-    data object Projects : Route("projects", "Projects", AragentIcons.Filled.Folder, AragentIcons.Outlined.Folder)
-    data object Sessions : Route("sessions", "Sessions", AragentIcons.Filled.History, AragentIcons.Outlined.History)
-    data object Router : Route("router", "Router", AragentIcons.Filled.Router, AragentIcons.Outlined.Router)
+    data object Chat : Route("chat", R.string.route_chat, AragentIcons.AutoMirrored.Filled.Chat, AragentIcons.AutoMirrored.Outlined.Chat)
+    data object Projects : Route("projects", R.string.route_projects, AragentIcons.Filled.Folder, AragentIcons.Outlined.Folder)
+    data object Sessions : Route("sessions", R.string.route_sessions, AragentIcons.Filled.History, AragentIcons.Outlined.History)
+    data object Router : Route("router", R.string.route_router, AragentIcons.Filled.Router, AragentIcons.Outlined.Router)
 }
 
 private val routes = listOf(Route.Chat, Route.Projects, Route.Sessions, Route.Router)
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppNavHost(
     connection: AgentConnection,
     factory: AppViewModelFactory,
+    deepLink: AragentDeepLink? = null,
+    deepLinkDelivery: Long = 0L,
 ) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
-    val destination = backStack?.destination
-    val currentRoute = routes.firstOrNull { route ->
-        destination?.hierarchy?.any { it.route == route.route } == true
-    } ?: Route.Chat
+    var selectedRouteId by rememberSaveable { mutableStateOf(Route.Chat.route) }
+    val backStackRoute = routes.firstOrNull { route ->
+        backStack?.destination?.hierarchy?.any { it.route == route.route } == true
+    }
+    LaunchedEffect(backStackRoute) {
+        backStackRoute?.let { selectedRouteId = it.route }
+    }
+    val currentRoute = routes.firstOrNull { it.route == selectedRouteId } ?: Route.Chat
 
     val bootstrapError by connection.bootstrapError.collectAsState()
     val activeWorkspace by connection.activeWorkspace.collectAsState()
     val serviceConnected by connection.serviceConnected.collectAsState()
     val approvalMode by connection.approvalMode.collectAsState()
+    val themeMode by connection.themeMode.collectAsState()
+
     var showSettings by remember { mutableStateOf(false) }
     var settingsInitialTab by remember { mutableStateOf<String?>(null) }
     var settingsInspectorSection by remember { mutableStateOf<InspectorSection?>(null) }
@@ -133,10 +156,75 @@ fun AppNavHost(
     val sessionsVm: SessionsViewModel = viewModel(factory = factory)
     val routerVm: RouterViewModel = viewModel(factory = factory)
 
-    val chatState by chatVm.state.collectAsState()
-    val projectsState by projectsVm.state.collectAsState()
-    val routerState by routerVm.state.collectAsState()
-    val themeMode by connection.themeMode.collectAsState()
+    // Chrome only observes narrow slices; destinations collect their full state.
+    val chatStreaming by remember(chatVm) {
+        chatVm.state.map { it.streaming }.distinctUntilChanged()
+    }.collectAsState(initial = false)
+    val currentModel by remember(chatVm) {
+        chatVm.state.map { it.currentModel }.distinctUntilChanged()
+    }.collectAsState(initial = null)
+    val routerRunning by remember(routerVm) {
+        routerVm.state.map { it.running }.distinctUntilChanged()
+    }.collectAsState(initial = false)
+    val routerError by remember(routerVm) {
+        routerVm.state.map { it.error != null }.distinctUntilChanged()
+    }.collectAsState(initial = false)
+
+    fun navigateTo(route: Route) {
+        selectedRouteId = route.route
+        navController.navigate(route.route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    fun reloadSettingsCatalog() {
+        catalogGeneration += 1L
+        val generation = catalogGeneration
+        val workspace = activeWorkspace.absolutePath
+        catalogLoadJob?.cancel()
+        settingsLoading = true
+        catalogLoadJob = settingsScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    Json.parseToJsonElement(connection.getSettingsCatalog(workspace, configDirPath))
+                }
+            }
+            if (generation != catalogGeneration ||
+                workspace != activeWorkspace.absolutePath
+            ) {
+                return@launch
+            }
+            settingsLoading = false
+            result.getOrNull()?.let { settingsCatalog = it }
+        }
+    }
+
+    fun applySetting(path: String, valueJson: String) {
+        settingsScope.launch {
+            val workspace = activeWorkspace.absolutePath
+            withContext(Dispatchers.IO) {
+                connection.setSetting(workspace, configDirPath, path, valueJson)
+            }
+            reloadSettingsCatalog()
+        }
+    }
+
+    fun runBlobGc(apply: Boolean) {
+        blobGcLoading = true
+        settingsScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    Json.parseToJsonElement(
+                        connection.runBlobGc(connection.sessionsDir.absolutePath, apply),
+                    )
+                }
+            }
+            blobGcResult = result.getOrNull()
+            blobGcLoading = false
+        }
+    }
 
     LaunchedEffect(activeWorkspace.absolutePath) {
         chatVm.loadInspector()
@@ -175,36 +263,6 @@ fun AppNavHost(
         }
     }
 
-    fun navigateTo(route: Route) {
-        navController.navigate(route.route) {
-            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
-        }
-    }
-
-    fun reloadSettingsCatalog() {
-        catalogGeneration += 1L
-        val generation = catalogGeneration
-        val workspace = activeWorkspace.absolutePath
-        catalogLoadJob?.cancel()
-        settingsLoading = true
-        catalogLoadJob = settingsScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    Json.parseToJsonElement(connection.getSettingsCatalog(workspace, configDirPath))
-                }
-            }
-            if (generation != catalogGeneration ||
-                workspace != activeWorkspace.absolutePath
-            ) {
-                return@launch
-            }
-            settingsLoading = false
-            result.getOrNull()?.let { settingsCatalog = it }
-        }
-    }
-
     LaunchedEffect(activeWorkspace.absolutePath) {
         catalogGeneration += 1L
         catalogLoadJob?.cancel()
@@ -217,402 +275,289 @@ fun AppNavHost(
         }
     }
 
-    fun applySetting(path: String, valueJson: String) {
-        settingsScope.launch {
-            val workspace = activeWorkspace.absolutePath
-            withContext(Dispatchers.IO) {
-                connection.setSetting(workspace, configDirPath, path, valueJson)
+    LaunchedEffect(deepLinkDelivery, deepLink) {
+        val link = deepLink ?: return@LaunchedEffect
+        when (link) {
+            is AragentDeepLink.Destination -> {
+                navigateTo(routes.firstOrNull { it.route == link.route } ?: Route.Chat)
             }
-            reloadSettingsCatalog()
+
+            is AragentDeepLink.Settings -> {
+                settingsInitialTab = link.tab
+                settingsInspectorSection = null
+                showSettings = true
+                reloadSettingsCatalog()
+            }
+
+            is AragentDeepLink.Session -> {
+                // Session targeting needs the session handle; deferred this wave.
+                AragentLog.w(
+                    AragentLog.TAG_APP,
+                    "deep link aragent://session/${link.sessionId} routed to Sessions (deferred)",
+                )
+                navigateTo(Route.Sessions)
+            }
         }
     }
 
-    fun runBlobGc(apply: Boolean) {
-        blobGcLoading = true
-        settingsScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    Json.parseToJsonElement(
-                        connection.runBlobGc(connection.sessionsDir.absolutePath, apply),
-                    )
-                }
-            }
-            blobGcResult = result.getOrNull()
-            blobGcLoading = false
-        }
-    }
+    val layoutType = NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(currentWindowAdaptiveInfoV2())
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        val compact = maxWidth < 600.dp
+    AppNavigationSuite(
+        currentRoute = currentRoute,
+        chatStreaming = chatStreaming,
+        routerRunning = routerRunning,
+        routerError = routerError,
+        layoutType = layoutType,
+        onNavigate = { route -> navigateTo(route) },
+    ) {
         Scaffold(
             topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    ),
-                    title = {
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                text = currentRoute.label,
-                                style = MaterialTheme.typography.titleLarge,
-                            )
-                            Text(
-                                text = buildString {
-                                    append(activeWorkspace.name)
-                                    chatState.currentModel?.let {
-                                        append(" · ")
-                                        append(it.substringAfter('/'))
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable { showTitlePicker = true },
-                            )
-                        }
+                AragentTopBar(
+                    route = currentRoute,
+                    workspaceName = activeWorkspace.name,
+                    modelLabel = currentModel?.substringAfter('/'),
+                    showServiceAction = currentRoute != Route.Router,
+                    serviceConnected = serviceConnected,
+                    onOpenPicker = { showTitlePicker = true },
+                    onToggleService = {
+                        if (serviceConnected) connection.stopAgent() else connection.startOrRestartAgent()
                     },
-                    actions = {
-                        IconButton(onClick = {
-                            settingsInitialTab = null
-                            settingsInspectorSection = null
-                            showSettings = true
-                            if (settingsCatalog == null) reloadSettingsCatalog()
-                        }) {
-                            Icon(
-                                imageVector = AragentIcons.Outlined.Tune,
-                                contentDescription = "Agent settings",
-                            )
-                        }
-                        if (currentRoute != Route.Router) {
-                        FilledTonalButton(
-                            onClick = {
-                                if (serviceConnected) connection.stopAgent() else connection.startOrRestartAgent()
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .padding(end = 8.dp)
-                                .heightIn(min = 34.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (serviceConnected) {
-                                            MaterialTheme.colorScheme.tertiary
-                                        } else {
-                                            MaterialTheme.colorScheme.outline
-                                        },
-                                    ),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Icon(
-                                imageVector = if (serviceConnected) AragentIcons.Outlined.Stop else Icons.Outlined.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (serviceConnected) "Stop" else "Start")
-                        }
-                        }
+                    onOpenSettings = {
+                        settingsInitialTab = null
+                        settingsInspectorSection = null
+                        showSettings = true
+                        if (settingsCatalog == null) reloadSettingsCatalog()
                     },
                 )
             },
-            bottomBar = {
-                if (compact && !imeVisible) {
-                    NavigationBar {
-                        routes.forEach { route ->
-                            val selected = currentRoute == route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateTo(route) },
-                                icon = {
-                                    RouteNavIcon(
-                                        route = route,
-                                        selected = selected,
-                                        chatStreaming = chatState.streaming,
-                                        routerRunning = routerState.running,
-                                        routerError = routerState.error != null,
-                                    )
-                                },
-                                label = { Text(route.label) },
-                            )
-                        }
-                    }
-                }
-            },
+            // The suite consumes the bar/rail side it owns, so Scaffold's safe
+            // drawing padding stays a single pass with no double bottom inset.
+            contentWindowInsets = WindowInsets.safeDrawing,
         ) { padding ->
-            Row(modifier = Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
-                if (!compact) {
-                    NavigationRail(modifier = Modifier.fillMaxHeight()) {
-                        routes.forEach { route ->
-                            val selected = currentRoute == route
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { navigateTo(route) },
-                                icon = {
-                                    RouteNavIcon(
-                                        route = route,
-                                        selected = selected,
-                                        chatStreaming = chatState.streaming,
-                                        routerRunning = routerState.running,
-                                        routerError = routerState.error != null,
-                                    )
-                                },
-                                label = { Text(route.label) },
-                            )
-                        }
-                    }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .consumeWindowInsets(padding),
+            ) {
+                bootstrapError?.let { error ->
+                    ErrorBannerCard(
+                        errorText = error,
+                        onDismiss = { connection.dismissBootstrapError() },
+                        actionLabel = stringResource(R.string.shell_open_router),
+                        onAction = { navigateTo(Route.Router) },
+                        modifier = Modifier.padding(
+                            horizontal = AragentSpacingTokens.md,
+                            vertical = AragentSpacingTokens.sm,
+                        ),
+                    )
                 }
-                Column(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    bootstrapError?.let { error ->
-                        ErrorBannerCard(
-                            errorText = error,
-                            onDismiss = { connection.dismissBootstrapError() },
-                            actionLabel = "Open Router",
-                            onAction = { navigateTo(Route.Router) },
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                NavHost(
+                    navController = navController,
+                    startDestination = Route.Chat.route,
+                    modifier = Modifier.weight(1f),
+                    enterTransition = {
+                        fadeIn(tween(180)) + slideInHorizontally(tween(180)) { it / 24 }
+                    },
+                    exitTransition = { fadeOut(tween(120)) },
+                    popEnterTransition = { fadeIn(tween(180)) },
+                    popExitTransition = {
+                        fadeOut(tween(120)) + slideOutHorizontally(tween(180)) { it / 24 }
+                    },
+                ) {
+                    composable(
+                        route = Route.Chat.route,
+                        deepLinks = listOf(navDeepLink { uriPattern = "aragent://${Route.Chat.route}" }),
+                    ) {
+                        val chatState by chatVm.state.collectAsState()
+                        ChatScreen(
+                            state = chatState,
+                            workspaceName = activeWorkspace.name,
+                            onSend = chatVm::submit,
+                            onSteer = chatVm::steer,
+                            onAbort = chatVm::abort,
+                            onSelectModel = chatVm::selectModel,
+                            onRefreshModels = chatVm::loadModels,
+                            onOpenProjects = { navigateTo(Route.Projects) },
+                            onOpenRouter = { navigateTo(Route.Router) },
+                            onAnswerConfirmed = chatVm::answerDialog,
+                            onAnswerValue = chatVm::answerDialogValue,
+                            onCancelDialog = chatVm::cancelDialog,
+                            onDismissError = chatVm::dismissError,
+                            onDismissNotice = chatVm::dismissNotice,
+                            onFollowUp = chatVm::followUp,
+                            onOpenSettings = {
+                                settingsInitialTab = null
+                                settingsInspectorSection = null
+                                showSettings = true
+                            },
+                            onOpenInspector = { section ->
+                                settingsInitialTab = "inspector"
+                                settingsInspectorSection = section
+                                showSettings = true
+                            },
+                            onForkSession = { sessionsVm.forkActiveSession() },
+                            onForkEntry = { entryId -> chatVm.forkSession(entryId) },
+                            onAttachImage = { uri, mime, name, dataUrl ->
+                                chatVm.attachImage(uri, mime, name, dataUrl)
+                            },
+                            onRemoveImage = chatVm::removeImage,
+                            onAbortBash = chatVm::abortBash,
+                            onSetThinkingLevel = chatVm::setThinkingLevel,
+                            onToggleAutoCompaction = chatVm::toggleAutoCompaction,
+                            onCompactNow = { instructions -> chatVm.compactNow(instructions) },
+                            onLoadStats = chatVm::loadStats,
+                            onExportHtml = { chatVm.exportHtml() },
+                            onClearStats = chatVm::clearStats,
+                            onSetSubagentSubscription = chatVm::setSubagentSubscription,
+                            onSetFastMode = chatVm::setFastMode,
+                            onSetAutoRetry = chatVm::setAutoRetry,
+                            onAbortRetry = chatVm::abortRetry,
+                            onSetSteeringMode = chatVm::setSteeringMode,
+                            onSetFollowUpMode = chatVm::setFollowUpMode,
+                            onSetInterruptMode = chatVm::setInterruptMode,
+                            onLoadAdvisorStatus = chatVm::loadAdvisorStatus,
+                            onLoadBranchMessages = chatVm::loadBranchMessages,
+                            onBranchTo = chatVm::branchTo,
+                            onBranchFromMessage = chatVm::branchFromMessage,
+                            onConsumePendingComposerAppend = chatVm::consumePendingComposerAppend,
+                            onConsumeBranchPickerRequest = chatVm::consumeBranchPickerRequest,
+                            onOpenSubagentTranscript = chatVm::openSubagentTranscript,
+                            onCloseSubagentTranscript = chatVm::closeSubagentTranscript,
+                            onDismissOpenUrl = chatVm::dismissOpenUrl,
+                            onAbortAndPrompt = chatVm::abortAndPrompt,
+                            onLoadNextMessagesPage = { chatVm.loadNextMessagesPage() },
+                            onLoadFirstMessagesPage = { chatVm.loadMessagesPage() },
+                            onOpenModelPicker = { if (chatState.availableModels.isEmpty()) chatVm.loadModels() },
+                            onRetryTurn = chatVm::retryLastTurn,
+                            onDismissTurnError = chatVm::dismissTurnError,
+                            onUpdateTodos = chatVm::setTodos,
+                            onDismissTodoReminder = chatVm::dismissTodoReminder,
+                            onRemoveQueued = chatVm::removeQueued,
+                            onLoadQueue = chatVm::refreshQueue,
+                            onLoadContextBreakdown = chatVm::loadContextBreakdown,
+                            onAskBtw = chatVm::askBtw,
+                            onDismissBtw = chatVm::dismissBtw,
+                            onRefreshSubagents = chatVm::loadSubagents,
+                            onLoadSessionTree = chatVm::loadSessionTree,
+                            onConsumeTreeSheetRequest = chatVm::consumeSessionTreeRequest,
+                            onConsumeInspectorRequest = chatVm::consumeInspectorRequest,
+                            onConsumeStatsSheetRequest = chatVm::consumeStatsSheetRequest,
+                            workspaceRoot = activeWorkspace.absolutePath,
                         )
                     }
-                    NavHost(
-                        navController = navController,
-                        startDestination = Route.Chat.route,
-                        modifier = Modifier.weight(1f),
+                    composable(
+                        route = Route.Projects.route,
+                        deepLinks = listOf(navDeepLink { uriPattern = "aragent://${Route.Projects.route}" }),
                     ) {
-                        composable(Route.Chat.route) {
-                            ChatScreen(
-                                state = chatState,
-                                workspaceName = activeWorkspace.name,
-                                onSend = chatVm::submit,
-                                onSteer = chatVm::steer,
-                                onAbort = chatVm::abort,
-                                onSelectModel = chatVm::selectModel,
-                                onRefreshModels = chatVm::loadModels,
-                                onOpenProjects = { navigateTo(Route.Projects) },
-                                onOpenRouter = { navigateTo(Route.Router) },
-                                onAnswerConfirmed = chatVm::answerDialog,
-                                onAnswerValue = chatVm::answerDialogValue,
-                                onCancelDialog = chatVm::cancelDialog,
-                                onDismissError = chatVm::dismissError,
-                                onDismissNotice = chatVm::dismissNotice,
-                                onFollowUp = chatVm::followUp,
-                                onOpenSettings = {
-                                    settingsInitialTab = null
-                                    settingsInspectorSection = null
-                                    showSettings = true
-                                },
-                                onOpenInspector = { section ->
-                                    settingsInitialTab = "inspector"
-                                    settingsInspectorSection = section
-                                    showSettings = true
-                                },
-                                onForkSession = { sessionsVm.forkActiveSession() },
-                                onForkEntry = { entryId -> chatVm.forkSession(entryId) },
-                                onAttachImage = { uri, mime, name, dataUrl ->
-                                    chatVm.attachImage(uri, mime, name, dataUrl)
-                                },
-                                onRemoveImage = chatVm::removeImage,
-                                onAbortBash = chatVm::abortBash,
-                                onSetThinkingLevel = chatVm::setThinkingLevel,
-                                onToggleAutoCompaction = chatVm::toggleAutoCompaction,
-                                onCompactNow = { instructions -> chatVm.compactNow(instructions) },
-                                onLoadStats = chatVm::loadStats,
-                                onExportHtml = { chatVm.exportHtml() },
-                                onClearStats = chatVm::clearStats,
-                                onSetSubagentSubscription = chatVm::setSubagentSubscription,
-                                onSetFastMode = chatVm::setFastMode,
-                                onSetAutoRetry = chatVm::setAutoRetry,
-                                onAbortRetry = chatVm::abortRetry,
-                                onSetSteeringMode = chatVm::setSteeringMode,
-                                onSetFollowUpMode = chatVm::setFollowUpMode,
-                                onSetInterruptMode = chatVm::setInterruptMode,
-                                onLoadAdvisorStatus = chatVm::loadAdvisorStatus,
-                                onLoadBranchMessages = chatVm::loadBranchMessages,
-                                onBranchTo = chatVm::branchTo,
-                                onBranchFromMessage = chatVm::branchFromMessage,
-                                onConsumePendingComposerAppend = chatVm::consumePendingComposerAppend,
-                                onConsumeBranchPickerRequest = chatVm::consumeBranchPickerRequest,
-                                onOpenSubagentTranscript = chatVm::openSubagentTranscript,
-                                onCloseSubagentTranscript = chatVm::closeSubagentTranscript,
-                                onDismissOpenUrl = chatVm::dismissOpenUrl,
-                                onAbortAndPrompt = chatVm::abortAndPrompt,
-                                onLoadNextMessagesPage = { chatVm.loadNextMessagesPage() },
-                                onLoadFirstMessagesPage = { chatVm.loadMessagesPage() },
-                                onOpenModelPicker = { if (chatState.availableModels.isEmpty()) chatVm.loadModels() },
-                                onRetryTurn = chatVm::retryLastTurn,
-                                onDismissTurnError = chatVm::dismissTurnError,
-                                onUpdateTodos = chatVm::setTodos,
-                                onDismissTodoReminder = chatVm::dismissTodoReminder,
-                                onRemoveQueued = chatVm::removeQueued,
-                                onLoadQueue = chatVm::refreshQueue,
-                                onLoadContextBreakdown = chatVm::loadContextBreakdown,
-                                onAskBtw = chatVm::askBtw,
-                                onDismissBtw = chatVm::dismissBtw,
-                                onRefreshSubagents = chatVm::loadSubagents,
-                                onLoadSessionTree = chatVm::loadSessionTree,
-                                onConsumeTreeSheetRequest = chatVm::consumeSessionTreeRequest,
-                                onConsumeInspectorRequest = chatVm::consumeInspectorRequest,
-                                onConsumeStatsSheetRequest = chatVm::consumeStatsSheetRequest,
-                                workspaceRoot = activeWorkspace.absolutePath,
-                            )
+                        val projectsState by projectsVm.state.collectAsState()
+                        ProjectsScreen(
+                            state = projectsState,
+                            activeWorkspace = activeWorkspace,
+                            onImport = projectsVm::importTree,
+                            onCreateWorkspace = projectsVm::createWorkspace,
+                            onOpenLocalPath = projectsVm::openLocalPath,
+                            onSelect = projectsVm::select,
+                            onOpenFile = projectsVm::openFile,
+                            onClearPreview = projectsVm::clearPreview,
+                            onExport = projectsVm::exportPreview,
+                            onRefresh = projectsVm::refresh,
+                            onOpenChat = { navigateTo(Route.Chat) },
+                            onDismissError = projectsVm::dismissError,
+                            onDismissStatus = projectsVm::dismissStatus,
+                            onAskAboutPath = { path ->
+                                chatVm.insertComposerText("@$path ")
+                                navigateTo(Route.Chat)
+                            },
+                        )
+                    }
+                    composable(
+                        route = Route.Sessions.route,
+                        deepLinks = listOf(navDeepLink { uriPattern = "aragent://${Route.Sessions.route}" }),
+                    ) {
+                        val sessionsState by sessionsVm.state.collectAsState()
+                        LaunchedEffect(activeWorkspace.absolutePath) {
+                            sessionsVm.setActiveWorkspacePath(activeWorkspace.absolutePath)
                         }
-                        composable(Route.Projects.route) {
-                            ProjectsScreen(
-                                state = projectsState,
-                                activeWorkspace = activeWorkspace,
-                                onImport = projectsVm::importTree,
-                                onCreateWorkspace = projectsVm::createWorkspace,
-                                onOpenLocalPath = projectsVm::openLocalPath,
-                                onSelect = projectsVm::select,
-                                onOpenFile = projectsVm::openFile,
-                                onClearPreview = projectsVm::clearPreview,
-                                onExport = projectsVm::exportPreview,
-                                onRefresh = projectsVm::refresh,
-                                onOpenChat = { navigateTo(Route.Chat) },
-                                onDismissError = projectsVm::dismissError,
-                                onDismissStatus = projectsVm::dismissStatus,
-                                onAskAboutPath = { path ->
-                                    chatVm.insertComposerText("@$path ")
-                                    navigateTo(Route.Chat)
-                                },
-                            )
-                        }
-                        composable(Route.Sessions.route) {
-                            val sessionsState by sessionsVm.state.collectAsState()
-                            androidx.compose.runtime.LaunchedEffect(activeWorkspace.absolutePath) {
-                                sessionsVm.setActiveWorkspacePath(activeWorkspace.absolutePath)
-                            }
-                            SessionsScreen(
-                                state = sessionsState,
-                                onNewSession = sessionsVm::newSession,
-                                onSwitchSession = sessionsVm::switchSession,
-                                onSetModel = sessionsVm::setModel,
-                                onBranch = sessionsVm::branch,
-                                onRefresh = sessionsVm::refresh,
-                                onLoadModels = sessionsVm::loadModels,
-                                onSelectSession = sessionsVm::selectSession,
-                                onResumeSelected = sessionsVm::resumeSelectedSession,
-                                onForkSelected = sessionsVm::forkSelectedSession,
-                                onOpenChat = {
-                                    chatVm.refresh()
-                                    navigateTo(Route.Chat)
-                                },
-                                onDismissError = sessionsVm::dismissError,
-                                onDismissStatus = sessionsVm::dismissStatus,
-                                onRenameSession = sessionsVm::renameSession,
-                                onDeleteSession = sessionsVm::deleteSession,
-                                onExportHtml = { sessionsVm.exportHtml() },
-                                onCompactSession = { sessionsVm.compactSession() },
-                                onToggleWorkspaceFilter = sessionsVm::setFilterByWorkspace,
-                                onHandoff = { instructions -> sessionsVm.handoff(instructions) },
-                                onSearchQueryChange = sessionsVm::setSearchQuery,
-                                onTogglePin = sessionsVm::togglePin,
-                                onMoveSession = sessionsVm::moveActiveSession,
-                                onExportZip = sessionsVm::exportZip,
-                            )
-                        }
-                        composable(Route.Router.route) {
-                            val managementKey = remember { connection.managementSecret() }
-                            RouterScreen(
-                                state = routerState,
-                                managementKey = managementKey,
-                                onStart = { routerVm.start(connection.routerConfigJson()) },
-                                onStop = routerVm::stop,
-                                onRefresh = routerVm::refresh,
-                                onDismissError = routerVm::dismissError,
-                            )
-                        }
+                        SessionsScreen(
+                            state = sessionsState,
+                            onNewSession = sessionsVm::newSession,
+                            onSwitchSession = sessionsVm::switchSession,
+                            onSetModel = sessionsVm::setModel,
+                            onBranch = sessionsVm::branch,
+                            onRefresh = sessionsVm::refresh,
+                            onLoadModels = sessionsVm::loadModels,
+                            onSelectSession = sessionsVm::selectSession,
+                            onResumeSelected = sessionsVm::resumeSelectedSession,
+                            onForkSelected = sessionsVm::forkSelectedSession,
+                            onOpenChat = {
+                                chatVm.refresh()
+                                navigateTo(Route.Chat)
+                            },
+                            onDismissError = sessionsVm::dismissError,
+                            onDismissStatus = sessionsVm::dismissStatus,
+                            onRenameSession = sessionsVm::renameSession,
+                            onDeleteSession = sessionsVm::deleteSession,
+                            onExportHtml = { sessionsVm.exportHtml() },
+                            onCompactSession = { sessionsVm.compactSession() },
+                            onToggleWorkspaceFilter = sessionsVm::setFilterByWorkspace,
+                            onHandoff = { instructions -> sessionsVm.handoff(instructions) },
+                            onSearchQueryChange = sessionsVm::setSearchQuery,
+                            onTogglePin = sessionsVm::togglePin,
+                            onMoveSession = sessionsVm::moveActiveSession,
+                            onExportZip = sessionsVm::exportZip,
+                        )
+                    }
+                    composable(
+                        route = Route.Router.route,
+                        deepLinks = listOf(navDeepLink { uriPattern = "aragent://${Route.Router.route}" }),
+                    ) {
+                        val routerState by routerVm.state.collectAsState()
+                        val managementKey = remember { connection.managementSecret() }
+                        RouterScreen(
+                            state = routerState,
+                            managementKey = managementKey,
+                            onStart = { routerVm.start(connection.routerConfigJson()) },
+                            onStop = routerVm::stop,
+                            onRefresh = routerVm::refresh,
+                            onDismissError = routerVm::dismissError,
+                        )
                     }
                 }
             }
         }
     }
-    if (showTitlePicker) {
-        ModalBottomSheet(onDismissRequest = { showTitlePicker = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 520.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text("Workspace", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = activeWorkspace.absolutePath,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                projectsState.projects.forEach { project ->
-                    TextButton(
-                        onClick = {
-                            showTitlePicker = false
-                            connection.switchWorkspace(project)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = if (project.absolutePath == activeWorkspace.absolutePath) {
-                                "${project.name} (active)"
-                            } else {
-                                project.name
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            maxLines = 1,
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = {
-                        showTitlePicker = false
-                        navigateTo(Route.Projects)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Manage workspaces…", modifier = Modifier.fillMaxWidth()) }
 
-                Text(
-                    text = "Model",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(top = 10.dp),
-                )
-                chatState.availableModels.forEach { option ->
-                    TextButton(
-                        onClick = {
-                            showTitlePicker = false
-                            chatVm.selectModel(option.provider, option.modelId)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = if (option.label == chatState.currentModel) {
-                                "${option.label} (active)"
-                            } else {
-                                option.label
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            maxLines = 1,
-                        )
-                    }
-                }
-                if (chatState.availableModels.isEmpty()) {
-                    TextButton(
-                        onClick = {
-                            showTitlePicker = false
-                            chatVm.loadModels()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Load models…", modifier = Modifier.fillMaxWidth()) }
-                }
-            }
-        }
+    if (showTitlePicker) {
+        val projectsState by projectsVm.state.collectAsState()
+        val chatState by chatVm.state.collectAsState()
+        WorkspaceModelPickerSheet(
+            activeWorkspace = activeWorkspace,
+            projects = projectsState.projects,
+            currentModel = chatState.currentModel,
+            availableModels = chatState.availableModels,
+            onDismiss = { showTitlePicker = false },
+            onSelectWorkspace = { project ->
+                showTitlePicker = false
+                connection.switchWorkspace(project)
+            },
+            onManageWorkspaces = {
+                showTitlePicker = false
+                navigateTo(Route.Projects)
+            },
+            onSelectModel = { option ->
+                showTitlePicker = false
+                chatVm.selectModel(option.provider, option.modelId)
+            },
+            onLoadModels = {
+                showTitlePicker = false
+                chatVm.loadModels()
+            },
+        )
     }
 
     if (showSettings) {
+        val chatState by chatVm.state.collectAsState()
         AgentSettingsSheet(
             approvalMode = approvalMode,
             serviceConnected = serviceConnected,
@@ -667,6 +612,243 @@ fun AppNavHost(
     }
 }
 
+/**
+ * Navigation suite plus the IME-aware container: the suite hides itself while
+ * the keyboard is visible so the composer keeps the full height.
+ */
+@Composable
+private fun AppNavigationSuite(
+    currentRoute: Route,
+    chatStreaming: Boolean,
+    routerRunning: Boolean,
+    routerError: Boolean,
+    layoutType: NavigationSuiteType,
+    onNavigate: (Route) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val suiteState = rememberNavigationSuiteScaffoldState()
+    val imeVisible = WindowInsets.isImeVisible
+    LaunchedEffect(imeVisible) {
+        if (imeVisible) suiteState.hide() else suiteState.show()
+    }
+    NavigationSuiteScaffold(
+        navigationSuiteItems = {
+            routes.forEach { route ->
+                item(
+                    selected = currentRoute == route,
+                    onClick = { onNavigate(route) },
+                    icon = {
+                        RouteNavIcon(
+                            route = route,
+                            selected = currentRoute == route,
+                            chatStreaming = chatStreaming,
+                            routerRunning = routerRunning,
+                            routerError = routerError,
+                        )
+                    },
+                    label = { Text(stringResource(route.labelRes)) },
+                )
+            }
+        },
+        layoutType = layoutType,
+        state = suiteState,
+    ) {
+        content()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AragentTopBar(
+    route: Route,
+    workspaceName: String,
+    modelLabel: String?,
+    showServiceAction: Boolean,
+    serviceConnected: Boolean,
+    onOpenPicker: () -> Unit,
+    onToggleService: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val extended = LocalAragentColors.current
+    val statusText = modelLabel
+        ?.let { stringResource(R.string.shell_workspace_and_model, workspaceName, it) }
+        ?: workspaceName
+    TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
+        title = {
+            Row(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = stringResource(R.string.shell_switch_workspace_model),
+                        onClick = onOpenPicker,
+                    )
+                    .padding(
+                        horizontal = AragentSpacingTokens.sm,
+                        vertical = AragentSpacingTokens.xxs,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+            ) {
+                Column(modifier = Modifier.weight(1f, fill = false)) {
+                    Text(
+                        text = stringResource(route.labelRes),
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+                    ) {
+                        StatusDot(
+                            color = if (serviceConnected) {
+                                LocalStatusColors.current.success
+                            } else {
+                                extended.dim
+                            },
+                            description = stringResource(
+                                if (serviceConnected) {
+                                    R.string.shell_service_running
+                                } else {
+                                    R.string.shell_service_stopped
+                                },
+                            ),
+                        )
+                        Text(
+                            text = statusText,
+                            style = AragentMono.label,
+                            color = extended.statusLineModel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = AragentIcons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = extended.dim,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        },
+        actions = {
+            IconButton(onClick = onOpenSettings) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.Tune,
+                    contentDescription = stringResource(R.string.shell_settings),
+                )
+            }
+            if (showServiceAction) {
+                FilledTonalButton(
+                    onClick = onToggleService,
+                    contentPadding = PaddingValues(
+                        horizontal = AragentSpacingTokens.md,
+                        vertical = 0.dp,
+                    ),
+                    modifier = Modifier
+                        .padding(end = AragentSpacingTokens.sm)
+                        .minimumInteractiveComponentSize(),
+                ) {
+                    Icon(
+                        imageVector = if (serviceConnected) {
+                            AragentIcons.Outlined.Stop
+                        } else {
+                            Icons.Outlined.PlayArrow
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(AragentSpacingTokens.xs))
+                    Text(
+                        stringResource(
+                            if (serviceConnected) R.string.shell_stop else R.string.shell_start,
+                        ),
+                    )
+                }
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkspaceModelPickerSheet(
+    activeWorkspace: File,
+    projects: List<File>,
+    currentModel: String?,
+    availableModels: List<ChatModelOption>,
+    onDismiss: () -> Unit,
+    onSelectWorkspace: (File) -> Unit,
+    onManageWorkspaces: () -> Unit,
+    onSelectModel: (ChatModelOption) -> Unit,
+    onLoadModels: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = AragentSpacingTokens.xl),
+        ) {
+            Text(
+                text = stringResource(R.string.shell_workspace),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(
+                    horizontal = AragentSpacingTokens.lg,
+                    vertical = AragentSpacingTokens.sm,
+                ),
+            )
+            projects.forEach { project ->
+                val active = project.absolutePath == activeWorkspace.absolutePath
+                ListRowItem(
+                    title = project.name,
+                    subtitle = project.absolutePath,
+                    meta = if (active) stringResource(R.string.shell_active) else null,
+                    selected = active,
+                    onClick = { onSelectWorkspace(project) },
+                )
+            }
+            ActionRow(
+                icon = AragentIcons.Outlined.FolderOpen,
+                label = stringResource(R.string.shell_manage_workspaces),
+                onClick = onManageWorkspaces,
+            )
+            Text(
+                text = stringResource(R.string.shell_model),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(
+                    horizontal = AragentSpacingTokens.lg,
+                    vertical = AragentSpacingTokens.sm,
+                ),
+            )
+            availableModels.forEach { option ->
+                val active = option.label == currentModel
+                ListRowItem(
+                    title = option.label,
+                    meta = if (active) stringResource(R.string.shell_active) else null,
+                    selected = active,
+                    onClick = { onSelectModel(option) },
+                )
+            }
+            if (availableModels.isEmpty()) {
+                ActionRow(
+                    icon = Icons.Outlined.Refresh,
+                    label = stringResource(R.string.shell_load_models),
+                    onClick = onLoadModels,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun RouteNavIcon(
     route: Route,
@@ -692,9 +874,9 @@ private fun RouteNavIcon(
                 )
             },
         ) {
-            Icon(imageVector = icon, contentDescription = route.label)
+            Icon(imageVector = icon, contentDescription = stringResource(route.labelRes))
         }
     } else {
-        Icon(imageVector = icon, contentDescription = route.label)
+        Icon(imageVector = icon, contentDescription = stringResource(route.labelRes))
     }
 }

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="route_chat">Chat</string>
+    <string name="route_projects">Projects</string>
+    <string name="route_sessions">Sessions</string>
+    <string name="route_router">Router</string>
+
+    <string name="shell_settings">Agent settings</string>
+    <string name="shell_start">Start</string>
+    <string name="shell_stop">Stop</string>
+    <string name="shell_service_running">Agent running</string>
+    <string name="shell_service_stopped">Agent stopped</string>
+    <string name="shell_workspace_and_model">%1$s · %2$s</string>
+    <string name="shell_switch_workspace_model">Switch workspace or model</string>
+    <string name="shell_workspace">Workspace</string>
+    <string name="shell_model">Model</string>
+    <string name="shell_active">Active</string>
+    <string name="shell_manage_workspaces">Manage workspaces…</string>
+    <string name="shell_load_models">Load models…</string>
+    <string name="shell_open_router">Open Router</string>
+</resources>
