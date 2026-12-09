@@ -146,7 +146,7 @@ pub fn role_info(role: &str, config: &Config) -> RoleInfo {
 				.color
 				.clone()
 				.filter(|color| !color.trim().is_empty())
-				.or_else(|| builtin.and_then(|info| info.color)),
+				.or_else(|| builtin.as_ref().and_then(|info| info.color.clone())),
 			hidden: configured
 				.hidden
 				.or_else(|| builtin.as_ref().map(|info| info.hidden))
