@@ -42,8 +42,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,6 +106,12 @@ fun AppNavHost(
     val serviceConnected by connection.serviceConnected.collectAsState()
     val approvalMode by connection.approvalMode.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
+    var settingsCatalog by remember { mutableStateOf<JsonElement?>(null) }
+    var settingsLoading by remember { mutableStateOf(false) }
+    var blobGcResult by remember { mutableStateOf<JsonElement?>(null) }
+    var blobGcLoading by remember { mutableStateOf(false) }
+    val settingsScope = rememberCoroutineScope()
+    val configDirPath = connection.sessionsDir.parentFile?.absolutePath.orEmpty()
 
     val chatVm: ChatViewModel = viewModel(factory = factory)
     val projectsVm: ProjectsViewModel = viewModel(factory = factory)
@@ -115,6 +127,45 @@ fun AppNavHost(
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    fun reloadSettingsCatalog() {
+        settingsLoading = true
+        settingsScope.launch {
+            val workspace = activeWorkspace.absolutePath
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    Json.parseToJsonElement(connection.getSettingsCatalog(workspace, configDirPath))
+                }
+            }
+            settingsLoading = false
+            result.getOrNull()?.let { settingsCatalog = it }
+        }
+    }
+
+    fun applySetting(path: String, valueJson: String) {
+        settingsScope.launch {
+            val workspace = activeWorkspace.absolutePath
+            withContext(Dispatchers.IO) {
+                connection.setSetting(workspace, configDirPath, path, valueJson)
+            }
+            reloadSettingsCatalog()
+        }
+    }
+
+    fun runBlobGc(apply: Boolean) {
+        blobGcLoading = true
+        settingsScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    Json.parseToJsonElement(
+                        connection.runBlobGc(connection.sessionsDir.absolutePath, apply),
+                    )
+                }
+            }
+            blobGcResult = result.getOrNull()
+            blobGcLoading = false
         }
     }
 
@@ -149,7 +200,10 @@ fun AppNavHost(
                         }
                     },
                     actions = {
-                        IconButton(onClick = { showSettings = true }) {
+                        IconButton(onClick = {
+                            showSettings = true
+                            reloadSettingsCatalog()
+                        }) {
                             Icon(
                                 imageVector = AragentIcons.Outlined.Tune,
                                 contentDescription = "Agent settings",
@@ -253,7 +307,7 @@ fun AppNavHost(
                             ChatScreen(
                                 state = chatState,
                                 workspaceName = activeWorkspace.name,
-                                onSend = chatVm::sendPrompt,
+                                onSend = chatVm::submit,
                                 onSteer = chatVm::steer,
                                 onAbort = chatVm::abort,
                                 onSelectModel = chatVm::selectModel,
@@ -295,6 +349,15 @@ fun AppNavHost(
                                 onLoadNextMessagesPage = { chatVm.loadNextMessagesPage() },
                                 onLoadFirstMessagesPage = { chatVm.loadMessagesPage() },
                                 onOpenModelPicker = { if (chatState.availableModels.isEmpty()) chatVm.loadModels() },
+                                onRetryTurn = chatVm::retryLastTurn,
+                                onDismissTurnError = chatVm::dismissTurnError,
+                                onUpdateTodos = chatVm::setTodos,
+                                onDismissTodoReminder = chatVm::dismissTodoReminder,
+                                onRemoveQueued = chatVm::removeQueued,
+                                onLoadQueue = chatVm::refreshQueue,
+                                onLoadContextBreakdown = chatVm::loadContextBreakdown,
+                                onAskBtw = chatVm::askBtw,
+                                onDismissBtw = chatVm::dismissBtw,
                             )
                         }
                         composable(Route.Projects.route) {
@@ -343,6 +406,10 @@ fun AppNavHost(
                                 onCompactSession = { sessionsVm.compactSession() },
                                 onToggleWorkspaceFilter = sessionsVm::setFilterByWorkspace,
                                 onHandoff = { instructions -> sessionsVm.handoff(instructions) },
+                                onSearchQueryChange = sessionsVm::setSearchQuery,
+                                onTogglePin = sessionsVm::togglePin,
+                                onMoveSession = sessionsVm::moveActiveSession,
+                                onExportZip = sessionsVm::exportSessionZip,
                             )
                         }
                         composable(Route.Router.route) {
@@ -386,6 +453,13 @@ fun AppNavHost(
             onSetInterruptMode = chatVm::setInterruptMode,
             themeMode = themeMode,
             onSelectThemeMode = connection::setThemeMode,
+            settingsCatalog = settingsCatalog,
+            settingsLoading = settingsLoading,
+            onLoadSettings = { reloadSettingsCatalog() },
+            onSetSetting = { path, value -> applySetting(path, value) },
+            blobGcResult = blobGcResult,
+            blobGcLoading = blobGcLoading,
+            onRunBlobGc = { apply -> runBlobGc(apply) },
         )
     }
 }

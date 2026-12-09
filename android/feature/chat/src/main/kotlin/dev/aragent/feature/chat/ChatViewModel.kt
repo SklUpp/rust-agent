@@ -79,9 +79,14 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         }
     }
 
-    /** Single entry point for the composer: routes `!` bash and `/` commands. */
+    /** Single entry point for the composer: routes queue shorthand, `!` bash and `/` commands. */
     fun submit(text: String) {
-        sendPrompt(text)
+        val raw = text.trim()
+        when {
+            raw.startsWith("->") -> steer(raw.removePrefix("->").trim())
+            raw.startsWith("=>") -> followUp(raw.removePrefix("=>").trim())
+            else -> sendPrompt(raw)
+        }
     }
 
     fun sendPrompt(text: String) {
@@ -97,6 +102,8 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 return
             }
         }
+        dismissErrorBanner()
+        recordPrompt(message)
         val selected = _state.value.pendingImages
         val images = selected.toRpcImages()
         val selectedIds = selected.mapTo(HashSet()) { it.id }
@@ -127,6 +134,8 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     fun abortAndPrompt(text: String) {
         val message = text.trim()
         if (message.isEmpty()) return
+        dismissErrorBanner()
+        recordPrompt(message)
         val selected = _state.value.pendingImages
         val images = selected.toRpcImages()
         val selectedIds = selected.mapTo(HashSet()) { it.id }
@@ -171,6 +180,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                         )
                     }
                 }
+                refreshQueue()
             }.onFailure(::fail)
         }
     }
@@ -196,8 +206,127 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                         )
                     }
                 }
+                refreshQueue()
             }.onFailure(::fail)
         }
+    }
+
+    fun retryLastTurn() {
+        val prompt = _state.value.timeline.asReversed()
+            .mapNotNull { (it as? ChatTimelineItem.Message)?.message }
+            .firstOrNull { it.role == "user" && it.text.isNotBlank() }
+            ?.text
+            ?: return
+        if (_state.value.streaming) abortAndPrompt(prompt) else sendPrompt(prompt)
+    }
+
+    fun dismissTurnError() {
+        val errorId = _state.value.activeTurnError()?.id ?: return
+        _state.update { it.copy(errorBannerDismissedFor = errorId) }
+    }
+
+    fun dismissTodoReminder() {
+        _state.update { it.copy(todoReminder = null) }
+    }
+
+    fun setTodos(phases: List<RpcTodoPhase>) {
+        viewModelScope.launch {
+            repository.request(timeoutMs = 15_000L) { requestId ->
+                RpcCommand.SetTodos(id = requestId, phases = phases)
+            }.onSuccess {
+                hasToolTodoPhases = true
+                _state.update { it.copy(todoPhases = phases) }
+            }.onFailure(::fail)
+        }
+    }
+
+    fun refreshQueue() {
+        viewModelScope.launch {
+            repository.request(timeoutMs = 15_000L) { requestId ->
+                RpcCommand.GetQueue(id = requestId)
+            }.onSuccess { frame ->
+                applyQueue(frame.data as? JsonObject)
+            }
+        }
+    }
+
+    fun removeQueued(queue: String, index: Int) {
+        viewModelScope.launch {
+            repository.request(timeoutMs = 15_000L) { requestId ->
+                RpcCommand.RemoveQueued(id = requestId, queue = queue, index = index)
+            }.onSuccess { frame ->
+                applyQueue(frame.data as? JsonObject)
+                _state.update { it.copy(notice = "Removed queued message") }
+            }.onFailure(::fail)
+        }
+    }
+
+    fun loadContextBreakdown() {
+        viewModelScope.launch {
+            repository.request(timeoutMs = 15_000L) { requestId ->
+                RpcCommand.GetContextBreakdown(id = requestId)
+            }.onSuccess { frame ->
+                val data = frame.data as? JsonObject ?: return@onSuccess
+                val categories = (data["categories"] as? JsonArray).orEmpty().mapNotNull { element ->
+                    val category = element as? JsonObject ?: return@mapNotNull null
+                    ContextCategory(
+                        key = category.str("key") ?: return@mapNotNull null,
+                        label = category.str("label") ?: category.str("key") ?: return@mapNotNull null,
+                        tokens = category.long("tokens") ?: 0L,
+                        percent = category.float("percent") ?: 0f,
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        contextBreakdown = ContextBreakdown(
+                            totalTokens = data.long("totalTokens") ?: 0L,
+                            contextWindow = data.long("contextWindow") ?: 0L,
+                            percent = data.float("percent") ?: 0f,
+                            autoCompactBuffer = data.long("autoCompactBuffer") ?: 0L,
+                            freeTokens = data.long("freeTokens") ?: 0L,
+                            categories = categories,
+                        ),
+                    )
+                }
+            }.onFailure(::fail)
+        }
+    }
+
+    fun openBtw() {
+        _state.update { it.copy(btw = BtwAsk()) }
+    }
+
+    fun askBtw(question: String) {
+        val text = question.trim()
+        if (text.isEmpty()) {
+            openBtw()
+            return
+        }
+        _state.update { it.copy(btw = BtwAsk(question = text, loading = true)) }
+        viewModelScope.launch {
+            repository.request(timeoutMs = 120_000L) { requestId ->
+                RpcCommand.Btw(id = requestId, question = text)
+            }.onSuccess { frame ->
+                val data = frame.data as? JsonObject
+                _state.update {
+                    it.copy(
+                        btw = BtwAsk(
+                            question = text,
+                            answer = data?.str("answer"),
+                            usage = data?.get("usage")?.takeIf { usage -> usage !is JsonNull }?.toString(),
+                        ),
+                    )
+                }
+            }.onFailure { error ->
+                _state.update {
+                    it.copy(btw = BtwAsk(question = text, error = error.message ?: "side question failed"))
+                }
+            }
+        }
+    }
+
+    fun dismissBtw() {
+        _state.update { it.copy(btw = null) }
     }
 
     fun selectModel(provider: String, modelId: String) {
@@ -401,6 +530,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     setInterruptMode(args)
                 }
             }
+            "btw" -> askBtw(args)
             "branch" -> {
                 val target = args.trim()
                 if (target.isEmpty() || target.equals("list", ignoreCase = true)) {
@@ -690,6 +820,10 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     fun branchTo(entryId: String) {
         val id = entryId.trim()
         if (id.isEmpty()) return
+        val branchText = _state.value.branchMessages
+            .firstOrNull { it.entryId == id && it.role == "user" }
+            ?.text
+            .orEmpty()
         viewModelScope.launch {
             repository.request(timeoutMs = 15_000L) { requestId ->
                 RpcCommand.Branch(id = requestId, entryId = id)
@@ -704,6 +838,8 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                             totalMessagesCount = 0,
                             loadingMessagesPage = false,
                             notice = "Branched to selected message",
+                            composerDraft = branchText,
+                            composerDraftSeq = it.composerDraftSeq + 1,
                         )
                     }
                     refresh()
@@ -919,6 +1055,37 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         _state.update { it.copy(notice = null) }
     }
 
+    private fun dismissErrorBanner() {
+        val errorId = _state.value.activeTurnError()?.id ?: return
+        _state.update { it.copy(errorBannerDismissedFor = errorId) }
+    }
+
+    private fun recordPrompt(text: String) {
+        val prompt = text.trim()
+        if (prompt.isEmpty()) return
+        _state.update {
+            it.copy(promptHistory = (listOf(prompt) + it.promptHistory).distinct().take(50))
+        }
+    }
+
+    private fun applyQueue(data: JsonObject?) {
+        if (data == null) return
+        val steering = parseStringList(data["steering"])
+        val followUp = parseStringList(data["followUp"])
+        _state.update {
+            it.copy(
+                queuedSteering = steering,
+                queuedFollowUp = followUp,
+                queuedCount = data.int("queuedMessageCount") ?: (steering.size + followUp.size),
+            )
+        }
+    }
+
+    private fun parseStringList(element: JsonElement?): List<String> =
+        (element as? JsonArray).orEmpty().mapNotNull { item ->
+            (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        }
+
     private fun newSession() {
         viewModelScope.launch {
             repository.send(RpcCommand.NewSession())
@@ -988,6 +1155,8 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     private fun sendRawUserMessage(message: String) {
+        dismissErrorBanner()
+        recordPrompt(message)
         echoUserMessage(message)
         viewModelScope.launch {
             repository.send(RpcCommand.Prompt(message = message)).onFailure(::fail)
@@ -1050,13 +1219,41 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             }
             RpcFrameTypes.MESSAGE_UPDATE -> handleMessageUpdate(frame)
             RpcFrameTypes.MESSAGE_END -> frame.message?.let { upsertMessage(it, streaming = false) }
-            RpcFrameTypes.AGENT_END -> _state.update { it.copy(streaming = false) }
+            RpcFrameTypes.AGENT_END -> {
+                val openTodos = _state.value.todoPhases
+                    .flatMap { it.tasks }
+                    .count { task -> task.status !in setOf("completed", "abandoned", "dropped") }
+                _state.update {
+                    it.copy(
+                        streaming = false,
+                        todoReminder = if (openTodos > 0) {
+                            "$openTodos todo task${if (openTodos == 1) "" else "s"} still open"
+                        } else {
+                            null
+                        },
+                    )
+                }
+                if (_state.value.queuedCount > 0 ||
+                    _state.value.queuedSteering.isNotEmpty() ||
+                    _state.value.queuedFollowUp.isNotEmpty()
+                ) {
+                    refreshQueue()
+                }
+            }
             RpcFrameTypes.TOOL_START -> startTool(frame)
             RpcFrameTypes.TOOL_UPDATE -> updateTool(frame)
             RpcFrameTypes.TOOL_END -> endTool(frame)
             RpcFrameTypes.EXTENSION_UI_REQUEST -> handleUiFrame(frame)
             RpcFrameTypes.AUTO_COMPACTION_START -> _state.update {
-                it.copy(compacting = true, notice = "Compacting context…")
+                it.copy(
+                    compacting = true,
+                    notice = "Compacting context…",
+                    compactionCard = CompactionCard(
+                        action = frame.action ?: it.compactionCard?.action ?: "compact",
+                        tokensBefore = it.compactionCard?.tokensBefore ?: 0L,
+                        pending = true,
+                    ),
+                )
             }
             RpcFrameTypes.AUTO_COMPACTION_END -> {
                 val failure = frame.errorMessage
@@ -1068,11 +1265,21 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     } else {
                         null
                     }
+                val result = frame.result as? JsonObject ?: frame.data as? JsonObject
                 _state.update {
                     it.copy(
                         compacting = false,
                         notice = failure?.let { error -> "Compaction failed: $error" }
                             ?: "Context compacted",
+                        compactionCard = CompactionCard(
+                            action = frame.action ?: it.compactionCard?.action ?: "compact",
+                            tokensBefore = result?.long("tokensBefore")
+                                ?: it.compactionCard?.tokensBefore
+                                ?: 0L,
+                            summary = result?.str("summary"),
+                            error = failure,
+                            pending = false,
+                        ),
                     )
                 }
             }
@@ -1800,6 +2007,10 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 steeringMode = steeringMode ?: it.steeringMode,
                 followUpMode = followUpMode ?: it.followUpMode,
                 interruptMode = interruptMode ?: it.interruptMode,
+                queuedSteering = parseStringList(objectValue["queuedSteering"])
+                    .ifEmpty { it.queuedSteering },
+                queuedFollowUp = parseStringList(objectValue["queuedFollowUp"])
+                    .ifEmpty { it.queuedFollowUp },
             )
         }
     }

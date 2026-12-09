@@ -20,11 +20,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -52,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,6 +91,10 @@ fun SessionsScreen(
     onCompactSession: () -> Unit = {},
     onHandoff: (String?) -> Unit = {},
     onToggleWorkspaceFilter: (Boolean) -> Unit = {},
+    onSearchQueryChange: (String) -> Unit = {},
+    onTogglePin: (String) -> Unit = {},
+    onMoveSession: (String) -> Unit = {},
+    onExportZip: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var pathInput by rememberSaveable { mutableStateOf("") }
@@ -135,6 +143,8 @@ fun SessionsScreen(
                 onExportHtml = onExportHtml,
                 onCompactSession = onCompactSession,
                 onHandoff = onHandoff,
+                onMoveSession = onMoveSession,
+                onExportZip = onExportZip,
             )
         }
 
@@ -250,6 +260,34 @@ fun SessionsScreen(
             }
         }
 
+        item(key = "session-search") {
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = onSearchQueryChange,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Search sessions") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = {
+                    if (state.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchQueryChange("") }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Clear search",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                },
+            )
+        }
+
         if (visibleSessions.isEmpty()) {
             item(key = "sessions-empty") {
                 EmptyStateCard(
@@ -306,19 +344,46 @@ fun SessionsScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (isCurrent) {
-                                StatusPill(label = "Active", tone = StatusTone.Success)
-                            } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                val pinned = session.path in state.pinnedPaths
+                                if (pinned) {
+                                    StatusPill(label = "Pinned", tone = StatusTone.Info)
+                                }
+                                if (isCurrent) {
+                                    StatusPill(label = "Active", tone = StatusTone.Success)
+                                } else if (isSelected) {
+                                    StatusPill(label = "Selected", tone = StatusTone.Neutral)
+                                }
                                 IconButton(
-                                    onClick = { deleteTarget = session },
+                                    onClick = { onTogglePin(session.path) },
                                     modifier = Modifier.size(28.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Delete,
-                                        contentDescription = "Delete session",
-                                        tint = MaterialTheme.colorScheme.error,
+                                        imageVector = Icons.Outlined.Star,
+                                        contentDescription = if (pinned) "Unpin session" else "Pin session",
+                                        tint = if (pinned) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                         modifier = Modifier.size(16.dp),
                                     )
+                                }
+                                if (!isCurrent) {
+                                    IconButton(
+                                        onClick = { deleteTarget = session },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Delete,
+                                            contentDescription = "Delete session",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -561,14 +626,19 @@ private fun ActiveSessionCard(
     onExportHtml: () -> Unit,
     onCompactSession: () -> Unit,
     onHandoff: (String?) -> Unit,
+    onMoveSession: (String) -> Unit = {},
+    onExportZip: (String) -> Unit = {},
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var copiedPath by remember(state.sessionFile) { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf("") }
     var showHandoff by remember { mutableStateOf(false) }
     var handoffInput by remember { mutableStateOf("") }
+    var showMove by remember { mutableStateOf(false) }
+    var moveInput by remember { mutableStateOf("") }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -682,6 +752,16 @@ private fun ActiveSessionCard(
                 )
             }
 
+            state.exportedZipPath?.let { exported ->
+                Text(
+                    text = "Zip: ${exported.substringAfterLast('/')}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item(key = "compact") {
                     OutlinedButton(
@@ -700,6 +780,27 @@ private fun ActiveSessionCard(
                         },
                         enabled = !state.streaming,
                     ) { Text("Handoff") }
+                }
+                item(key = "move") {
+                    OutlinedButton(
+                        onClick = {
+                            moveInput = state.sessionFile?.substringBeforeLast('/').orEmpty()
+                            showMove = true
+                        },
+                        enabled = !state.sessionId.isNullOrBlank(),
+                    ) { Text("Move") }
+                }
+                item(key = "export-zip") {
+                    OutlinedButton(
+                        onClick = {
+                            val out = java.io.File(
+                                context.cacheDir,
+                                "aragent-session-${System.currentTimeMillis()}.zip",
+                            ).absolutePath
+                            onExportZip(out)
+                        },
+                        enabled = !state.sessionId.isNullOrBlank(),
+                    ) { Text("Export .zip") }
                 }
             }
 
@@ -793,6 +894,43 @@ private fun ActiveSessionCard(
             },
             dismissButton = {
                 TextButton(onClick = { showHandoff = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showMove) {
+        AlertDialog(
+            onDismissRequest = { showMove = false },
+            title = { Text("Move session to project") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Update the working directory recorded for this session.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    OutlinedTextField(
+                        value = moveInput,
+                        onValueChange = { moveInput = it },
+                        label = { Text("Project directory") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = moveInput.trim()
+                        if (target.isNotEmpty()) {
+                            onMoveSession(target)
+                            showMove = false
+                        }
+                    },
+                    enabled = moveInput.isNotBlank(),
+                ) { Text("Move") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMove = false }) { Text("Cancel") }
             },
         )
     }

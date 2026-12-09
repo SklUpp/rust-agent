@@ -82,6 +82,9 @@ data class SessionsUiState(
     val exportedHtmlPath: String? = null,
     val activeWorkspaceCanonicalPath: String? = null,
     val filterByWorkspace: Boolean = false,
+    val searchQuery: String = "",
+    val pinnedPaths: Set<String> = emptySet(),
+    val exportedZipPath: String? = null,
     val status: String? = null,
     val error: String? = null,
 ) {
@@ -93,11 +96,26 @@ data class SessionsUiState(
     val visibleSessions: List<SessionEntry>
         get() {
             val target = activeWorkspaceCanonicalPath
-            return if (!filterByWorkspace || target == null) {
+            val scoped = if (!filterByWorkspace || target == null) {
                 sessions
             } else {
                 sessions.filter { it.canonicalCwd == target }
             }
+            val needle = searchQuery.trim()
+            val searched = if (needle.isEmpty()) {
+                scoped
+            } else {
+                scoped.filter { entry ->
+                    entry.name.contains(needle, ignoreCase = true) ||
+                        entry.sessionName.orEmpty().contains(needle, ignoreCase = true) ||
+                        entry.cwd.orEmpty().contains(needle, ignoreCase = true) ||
+                        entry.path.contains(needle, ignoreCase = true)
+                }
+            }
+            return searched.sortedWith(
+                compareByDescending<SessionEntry> { it.path in pinnedPaths }
+                    .thenByDescending { it.modified },
+            )
         }
 }
 
@@ -115,6 +133,62 @@ class SessionsViewModel(
         refresh()
         loadModels()
         loadStats()
+    }
+
+    fun setSearchQuery(query: String) {
+        _state.update { it.copy(searchQuery = query) }
+    }
+
+    fun togglePin(path: String) {
+        if (path.isBlank()) return
+        _state.update {
+            val pinned = if (path in it.pinnedPaths) {
+                it.pinnedPaths - path
+            } else {
+                it.pinnedPaths + path
+            }
+            it.copy(pinnedPaths = pinned)
+        }
+    }
+
+    fun moveActiveSession(targetCwd: String) {
+        val target = targetCwd.trim()
+        if (target.isEmpty()) return
+        val sessionId = _state.value.sessionId
+        if (sessionId.isNullOrBlank()) {
+            _state.update { it.copy(error = "No active session to move") }
+            return
+        }
+        viewModelScope.launch {
+            repository.moveSession(sessionsDir.absolutePath, sessionId, target)
+                .onSuccess {
+                    _state.update { it.copy(status = "Session moved to $target", error = null) }
+                    refresh()
+                }
+                .onFailure { error ->
+                    _state.update { it.copy(error = error.message ?: "Unable to move session") }
+                }
+        }
+    }
+
+    fun exportSessionZip(outputPath: String) {
+        if (outputPath.isBlank()) return
+        val sessionId = _state.value.sessionId
+        if (sessionId.isNullOrBlank()) {
+            _state.update { it.copy(error = "No active session to export") }
+            return
+        }
+        viewModelScope.launch {
+            repository.exportSessionZip(sessionsDir.absolutePath, sessionId, outputPath)
+                .onSuccess {
+                    _state.update {
+                        it.copy(exportedZipPath = outputPath, status = "Exported session zip", error = null)
+                    }
+                }
+                .onFailure { error ->
+                    _state.update { it.copy(error = error.message ?: "Unable to export session zip") }
+                }
+        }
     }
 
     fun setActiveWorkspacePath(path: String?) {

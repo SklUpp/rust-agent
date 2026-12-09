@@ -10,9 +10,11 @@ import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -99,6 +101,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.data.rpc.ExtensionUiRequest
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import dev.aragent.core.data.rpc.RpcTodoItem
 import dev.aragent.core.data.rpc.RpcTodoPhase
 import dev.aragent.core.ui.CodeBlockCard
@@ -160,6 +166,15 @@ fun ChatScreen(
     onLoadNextMessagesPage: () -> Unit = {},
     onLoadFirstMessagesPage: () -> Unit = {},
     onOpenModelPicker: () -> Unit = {},
+    onRetryTurn: () -> Unit = {},
+    onDismissTurnError: () -> Unit = {},
+    onUpdateTodos: (List<RpcTodoPhase>) -> Unit = {},
+    onDismissTodoReminder: () -> Unit = {},
+    onRemoveQueued: (String, Int) -> Unit = {},
+    onLoadQueue: () -> Unit = {},
+    onLoadContextBreakdown: () -> Unit = {},
+    onAskBtw: (String) -> Unit = {},
+    onDismissBtw: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -173,6 +188,9 @@ fun ChatScreen(
     var showStatsSheet by remember { mutableStateOf(false) }
     var showBranchSheet by remember { mutableStateOf(false) }
     var showSubagentsSheet by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
+    var copyRequest by remember { mutableStateOf<ChatMessage?>(null) }
     var imageError by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -204,6 +222,16 @@ fun ChatScreen(
         } else {
             emptyList()
         }
+    }
+
+    LaunchedEffect(state.composerDraftSeq) {
+        if (state.composerDraftSeq > 0L) {
+            draft = state.composerDraft
+        }
+    }
+
+    val rows = remember(state.timeline, terminalMode) {
+        buildChatRows(state.timeline, terminalMode)
     }
 
     val isNearBottom by remember {
@@ -262,7 +290,11 @@ fun ChatScreen(
         }
 
         if (state.todoPhases.isNotEmpty()) {
-            TodoTrackerBanner(phases = state.todoPhases)
+            TodoTrackerBanner(phases = state.todoPhases, onUpdate = onUpdateTodos)
+        }
+
+        state.todoReminder?.let { reminder ->
+            TodoReminderCard(text = reminder, onDismiss = onDismissTodoReminder)
         }
 
         if (state.retrying) {
@@ -302,6 +334,16 @@ fun ChatScreen(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             )
         }
+
+        state.activeTurnError()
+            ?.takeIf { it.id != state.errorBannerDismissedFor }
+            ?.let { message ->
+                TurnErrorBanner(
+                    message = message,
+                    onRetry = onRetryTurn,
+                    onDismiss = onDismissTurnError,
+                )
+            }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (state.timeline.isEmpty()) {
@@ -348,47 +390,61 @@ fun ChatScreen(
                     },
                     verticalArrangement = Arrangement.spacedBy(if (terminalMode) 4.dp else 10.dp),
                 ) {
+                    state.compactionCard?.let { card ->
+                        item(key = "compaction-card", contentType = "compaction") {
+                            CompactionDividerCard(card = card)
+                        }
+                    }
                     items(
-                        items = state.timeline,
+                        items = rows,
                         key = { it.key },
-                        contentType = { item ->
-                            when (item) {
-                                is ChatTimelineItem.Message -> "message-${item.message.role}"
-                                is ChatTimelineItem.Tool -> "tool"
-                                is ChatTimelineItem.BashResult -> "bash"
+                        contentType = { row ->
+                            when (row) {
+                                is ChatRow.Item -> when (val item = row.item) {
+                                    is ChatTimelineItem.Message -> "message-${item.message.role}"
+                                    is ChatTimelineItem.Tool -> "tool"
+                                    is ChatTimelineItem.BashResult -> "bash"
+                                }
+                                is ChatRow.ReadGroup -> "read-group"
                             }
                         },
-                    ) { item ->
-                        when (item) {
-                            is ChatTimelineItem.Message -> {
-                                if (item.message.role == "user") {
-                                    if (terminalMode) {
-                                        TerminalUserLine(item.message)
+                    ) { row ->
+                        when (row) {
+                            is ChatRow.Item -> when (val item = row.item) {
+                                is ChatTimelineItem.Message -> {
+                                    if (item.message.role == "user") {
+                                        if (terminalMode) {
+                                            TerminalUserLine(item.message)
+                                        } else {
+                                            UserMessageBubble(item.message)
+                                        }
                                     } else {
-                                        UserMessageBubble(item.message)
+                                        if (terminalMode) {
+                                            TerminalAssistantBlock(item.message)
+                                        } else {
+                                            AssistantMessageCard(
+                                                message = item.message,
+                                                onCopyRequest = { copyRequest = it },
+                                            )
+                                        }
                                     }
-                                } else {
+                                }
+                                is ChatTimelineItem.Tool -> {
                                     if (terminalMode) {
-                                        TerminalAssistantBlock(item.message)
+                                        TerminalToolLine(item.tool)
                                     } else {
-                                        AssistantMessageCard(item.message)
+                                        ToolExecutionCard(item.tool)
+                                    }
+                                }
+                                is ChatTimelineItem.BashResult -> {
+                                    if (terminalMode) {
+                                        TerminalBashLine(item)
+                                    } else {
+                                        BashResultCard(item)
                                     }
                                 }
                             }
-                            is ChatTimelineItem.Tool -> {
-                                if (terminalMode) {
-                                    TerminalToolLine(item.tool)
-                                } else {
-                                    ToolExecutionCard(item.tool)
-                                }
-                            }
-                            is ChatTimelineItem.BashResult -> {
-                                if (terminalMode) {
-                                    TerminalBashLine(item)
-                                } else {
-                                    BashResultCard(item)
-                                }
-                            }
+                            is ChatRow.ReadGroup -> ReadToolGroupCard(tools = row.tools)
                         }
                     }
                     if (state.messagesNextCursor != null) {
@@ -440,6 +496,49 @@ fun ChatScreen(
             )
         }
 
+        if (!terminalMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = state.thinkingLevel == "high",
+                    onClick = {
+                        onSetThinkingLevel(if (state.thinkingLevel == "high") "medium" else "high")
+                    },
+                    label = { Text("ultrathink") },
+                )
+                AssistChip(
+                    onClick = {
+                        if (!draft.contains("+32k")) {
+                            draft = (draft.trimEnd() + " +32k").trimStart()
+                        }
+                    },
+                    label = { Text("+32k") },
+                )
+                AssistChip(
+                    onClick = { showHistorySheet = true },
+                    label = { Text("History") },
+                )
+                Spacer(Modifier.weight(1f))
+                if (state.queuedCount > 0 ||
+                    state.queuedSteering.isNotEmpty() ||
+                    state.queuedFollowUp.isNotEmpty()
+                ) {
+                    AssistChip(
+                        onClick = {
+                            onLoadQueue()
+                            showQueueSheet = true
+                        },
+                        label = { Text("Queued ${state.queuedCount}") },
+                    )
+                }
+            }
+        }
+
         ChatComposerDock(
             draft = draft,
             streaming = state.streaming,
@@ -464,6 +563,9 @@ fun ChatScreen(
                 if (draft.isNotBlank()) {
                     onFollowUp(draft)
                     draft = ""
+                } else {
+                    onLoadQueue()
+                    showQueueSheet = true
                 }
             },
             onAbort = onAbort,
@@ -476,6 +578,45 @@ fun ChatScreen(
             onAbortBash = onAbortBash,
             onPickImage = { imagePicker.launch("image/*") },
             onRemoveImage = onRemoveImage,
+        )
+    }
+
+    if (showQueueSheet) {
+        QueueSheet(
+            steering = state.queuedSteering,
+            followUp = state.queuedFollowUp,
+            onRemoveQueued = onRemoveQueued,
+            onRefresh = onLoadQueue,
+            onDismiss = { showQueueSheet = false },
+        )
+    }
+
+    if (showHistorySheet) {
+        PromptHistorySheet(
+            history = state.promptHistory,
+            onPick = { prompt ->
+                draft = prompt
+                showHistorySheet = false
+            },
+            onDismiss = { showHistorySheet = false },
+        )
+    }
+
+    copyRequest?.let { message ->
+        CopySheet(
+            message = message,
+            allMessages = state.messages,
+            bashOutput = state.timeline.asReversed()
+                .firstNotNullOfOrNull { item -> (item as? ChatTimelineItem.BashResult)?.output },
+            onDismiss = { copyRequest = null },
+        )
+    }
+
+    state.btw?.let { btw ->
+        BtwSheet(
+            ask = btw,
+            onAsk = onAskBtw,
+            onDismiss = onDismissBtw,
         )
     }
 
@@ -528,6 +669,7 @@ fun ChatScreen(
             },
             onLoadNextMessagesPage = onLoadNextMessagesPage,
             onLoadFirstMessagesPage = onLoadFirstMessagesPage,
+            onLoadContextBreakdown = onLoadContextBreakdown,
             onDismiss = { showStatsSheet = false },
         )
     }
@@ -949,10 +1091,11 @@ private fun UserMessageBubble(message: ChatMessage) {
 }
 
 @Composable
-private fun AssistantMessageCard(message: ChatMessage) {
+private fun AssistantMessageCard(
+    message: ChatMessage,
+    onCopyRequest: (ChatMessage) -> Unit = {},
+) {
     var showThinking by rememberSaveable(message.id) { mutableStateOf(false) }
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
     val isAdvisor = message.customType == "advisor"
     val accent = if (isAdvisor) {
         MaterialTheme.colorScheme.tertiary
@@ -1003,16 +1146,20 @@ private fun AssistantMessageCard(message: ChatMessage) {
                     )
                     if (message.streaming) {
                         StatusPill(label = "Streaming", tone = StatusTone.Info, loading = true)
+                    } else if (message.stopReason == "length") {
+                        StatusPill(label = "Truncated", tone = StatusTone.Warning)
+                    } else if (message.errorMessage != null || message.stopReason == "error") {
+                        StatusPill(label = "Error", tone = StatusTone.Error)
                     }
                 }
                 if (message.text.isNotEmpty()) {
                     IconButton(
-                        onClick = { clipboard.setText(AnnotatedString(message.text)) },
+                        onClick = { onCopyRequest(message) },
                         modifier = Modifier.size(28.dp),
                     ) {
                         Icon(
                             imageVector = AragentIcons.Outlined.ContentCopy,
-                            contentDescription = "Copy response",
+                            contentDescription = "Copy options",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(15.dp),
                         )
@@ -1091,6 +1238,7 @@ private fun AssistantMetricsFooter(message: ChatMessage) {
         message.tokensIn?.let { add("in ${formatTokens(it)}") }
         message.tokensOut?.let { add("out ${formatTokens(it)}") }
         message.cacheRead?.takeIf { it > 0L }?.let { add("cache ${formatTokens(it)}") }
+        message.cacheWrite?.takeIf { it > 0L }?.let { add("cache miss +${formatTokens(it)}") }
         message.durationMs?.takeIf { it > 0L }?.let {
             add(if (it < 1000L) "${it}ms" else formatDuration(it))
         }
@@ -1111,6 +1259,8 @@ private fun ToolExecutionCard(tool: ToolRun) {
     var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     val statusColors = LocalStatusColors.current
     val icon = toolIconFor(tool.name)
+    val benign = tool.isBenignSkip()
+    val failed = tool.isError && !benign
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1131,13 +1281,21 @@ private fun ToolExecutionCard(tool: ToolRun) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (tool.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    tint = when {
+                        failed -> MaterialTheme.colorScheme.error
+                        benign -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.primary
+                    },
                     modifier = Modifier.size(17.dp),
                 )
                 Text(
                     text = tool.name,
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (tool.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    color = when {
+                        failed -> MaterialTheme.colorScheme.error
+                        benign -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
                 )
                 if (tool.argsSummary.isNotBlank()) {
                     Text(
@@ -1157,10 +1315,16 @@ private fun ToolExecutionCard(tool: ToolRun) {
                         modifier = Modifier.size(15.dp),
                         strokeWidth = 2.dp,
                     )
-                    tool.isError -> Icon(
+                    failed -> Icon(
                         imageVector = AragentIcons.Outlined.ErrorOutline,
                         contentDescription = "Failed",
                         tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    benign -> Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = "Interrupted",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )
                     else -> Icon(
@@ -1186,7 +1350,11 @@ private fun ToolExecutionCard(tool: ToolRun) {
                     if (tool.output.isNotBlank()) {
                         CodeBlockCard(
                             code = tool.output,
-                            language = if (tool.isError) "stderr" else "output",
+                            language = when {
+                                benign -> "interrupted"
+                                tool.isError -> "stderr"
+                                else -> "output"
+                            },
                         )
                     }
                 }
@@ -1417,9 +1585,16 @@ private fun SubagentRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TodoTrackerBanner(phases: List<RpcTodoPhase>) {
+private fun TodoTrackerBanner(
+    phases: List<RpcTodoPhase>,
+    onUpdate: (List<RpcTodoPhase>) -> Unit = {},
+) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    var menuTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var addTaskPhase by remember { mutableStateOf<Int?>(null) }
+    var addTaskText by remember { mutableStateOf("") }
     val tasks = phases.flatMap { it.tasks }
     val completed = tasks.count { it.status == "completed" }
     val active = tasks.count { it.status == "in_progress" }
@@ -1477,24 +1652,175 @@ private fun TodoTrackerBanner(phases: List<RpcTodoPhase>) {
             }
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    phases.forEach { phase ->
-                        Text(
-                            text = phase.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        phase.tasks.forEach { task ->
-                            TodoTaskRow(task)
+                    phases.forEachIndexed { phaseIndex, phase ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = phase.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            TextButton(
+                                onClick = {
+                                    addTaskText = ""
+                                    addTaskPhase = phaseIndex
+                                },
+                            ) { Text("Add task", style = MaterialTheme.typography.labelSmall) }
+                        }
+                        phase.tasks.forEachIndexed { taskIndex, task ->
+                            TodoTaskRow(
+                                task = task,
+                                onLongPress = { menuTarget = phaseIndex to taskIndex },
+                            )
                         }
                     }
                 }
             }
         }
     }
+
+    menuTarget?.let { (phaseIndex, taskIndex) ->
+        val task = phases.getOrNull(phaseIndex)?.tasks?.getOrNull(taskIndex)
+        if (task != null) {
+            AlertDialog(
+                onDismissRequest = { menuTarget = null },
+                title = { Text("Update task") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(task.content, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Long-press a task to start, complete, drop or remove it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            onUpdate(
+                                phases.mapIndexed { pIndex, phase ->
+                                    if (pIndex != phaseIndex) {
+                                        phase
+                                    } else {
+                                        phase.copy(
+                                            tasks = phase.tasks.mapIndexed { tIndex, item ->
+                                                if (tIndex == taskIndex) item.copy(status = "in_progress") else item
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                            menuTarget = null
+                        },
+                    ) { Text("Start") }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(
+                            onClick = {
+                                onUpdate(
+                                    phases.mapIndexed { pIndex, phase ->
+                                        if (pIndex != phaseIndex) {
+                                            phase
+                                        } else {
+                                            phase.copy(
+                                                tasks = phase.tasks.mapIndexed { tIndex, item ->
+                                                    if (tIndex == taskIndex) item.copy(status = "completed") else item
+                                                },
+                                            )
+                                        }
+                                    },
+                                )
+                                menuTarget = null
+                            },
+                        ) { Text("Done") }
+                        TextButton(
+                            onClick = {
+                                onUpdate(
+                                    phases.mapIndexed { pIndex, phase ->
+                                        if (pIndex != phaseIndex) {
+                                            phase
+                                        } else {
+                                            phase.copy(
+                                                tasks = phase.tasks.mapIndexed { tIndex, item ->
+                                                    if (tIndex == taskIndex) item.copy(status = "abandoned") else item
+                                                },
+                                            )
+                                        }
+                                    },
+                                )
+                                menuTarget = null
+                            },
+                        ) { Text("Drop") }
+                        TextButton(
+                            onClick = {
+                                onUpdate(
+                                    phases.mapIndexed { pIndex, phase ->
+                                        if (pIndex != phaseIndex) {
+                                            phase
+                                        } else {
+                                            phase.copy(
+                                                tasks = phase.tasks.filterIndexed { tIndex, _ -> tIndex != taskIndex },
+                                            )
+                                        }
+                                    },
+                                )
+                                menuTarget = null
+                            },
+                        ) { Text("Remove") }
+                    }
+                },
+            )
+        }
+    }
+
+    addTaskPhase?.let { phaseIndex ->
+        AlertDialog(
+            onDismissRequest = { addTaskPhase = null },
+            title = { Text("Add task") },
+            text = {
+                OutlinedTextField(
+                    value = addTaskText,
+                    onValueChange = { addTaskText = it },
+                    singleLine = true,
+                    label = { Text("Task") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val content = addTaskText.trim()
+                        if (content.isNotEmpty()) {
+                            onUpdate(
+                                phases.mapIndexed { pIndex, phase ->
+                                    if (pIndex != phaseIndex) {
+                                        phase
+                                    } else {
+                                        phase.copy(tasks = phase.tasks + RpcTodoItem(content = content))
+                                    }
+                                },
+                            )
+                        }
+                        addTaskPhase = null
+                    },
+                    enabled = addTaskText.isNotBlank(),
+                ) { Text("Add") }
+            },
+            dismissButton = {
+                TextButton(onClick = { addTaskPhase = null }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TodoTaskRow(task: RpcTodoItem) {
+private fun TodoTaskRow(task: RpcTodoItem, onLongPress: () -> Unit = {}) {
     val statusColor = when (task.status) {
         "completed" -> LocalStatusColors.current.success
         "in_progress" -> MaterialTheme.colorScheme.primary
@@ -1504,7 +1830,9 @@ private fun TodoTaskRow(task: RpcTodoItem) {
     }
     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = {}, onLongClick = onLongPress),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1981,11 +2309,11 @@ private fun ChatComposerDock(
                             }
                         },
                     ) {
-                        FilledTonalIconButton(
-                            onClick = onFollowUp,
-                            enabled = draft.isNotBlank(),
-                        ) {
-                            Icon(AragentIcons.Outlined.PlaylistAdd, contentDescription = "Queue follow-up")
+                        FilledTonalIconButton(onClick = onFollowUp) {
+                            Icon(
+                                AragentIcons.Outlined.PlaylistAdd,
+                                contentDescription = if (draft.isBlank()) "View queue" else "Queue follow-up",
+                            )
                         }
                     }
                 } else {
@@ -2261,11 +2589,13 @@ private fun StatsSheet(
     onOpenBranchPicker: () -> Unit,
     onLoadNextMessagesPage: () -> Unit,
     onLoadFirstMessagesPage: () -> Unit,
+    onLoadContextBreakdown: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val usage = state.contextUsage
     val stats = state.sessionStats
     val messageCount = stats?.totalMessages ?: state.totalMessagesCount
+    LaunchedEffect(Unit) { onLoadContextBreakdown() }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -2311,6 +2641,53 @@ private fun StatsSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            ContextThresholdBar(
+                fraction = usage?.fraction ?: ((state.contextBreakdown?.percent ?: 0f) / 100f),
+            )
+
+            state.contextBreakdown?.let { breakdown ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "${formatTokens(breakdown.totalTokens)} / " +
+                            "${formatTokens(breakdown.contextWindow)} tokens",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "${formatTokens(breakdown.freeTokens)} free · " +
+                            "${formatTokens(breakdown.autoCompactBuffer)} buffer",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                breakdown.categories.forEach { category ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = category.label,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Text(
+                                text = "${formatTokens(category.tokens)} · " +
+                                    "%.0f%%".format(category.percent),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { (category.percent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
             }
 
             if (stats != null) {
@@ -2883,16 +3260,27 @@ private fun DialogPrompt(
             dialog.default?.takeIf { dialog.method == "select" && it in dialog.options },
         )
     }
+    val otherOption = dialog.options.firstOrNull { it.startsWith("Other (type your own)") }
+    var otherMode by remember(dialog.id) {
+        mutableStateOf(selected != null && selected == otherOption)
+    }
+    var otherInput by remember(dialog.id) {
+        mutableStateOf(dialog.prefill.orEmpty())
+    }
 
     val confirm: () -> Unit = {
         when (dialog.method) {
             "confirm" -> onAnswerConfirmed(true)
-            "select" -> selected?.let(onAnswerValue)
+            "select" -> if (otherMode) {
+                otherInput.trim().takeIf { it.isNotEmpty() }?.let(onAnswerValue)
+            } else {
+                selected?.let(onAnswerValue)
+            }
             else -> onAnswerValue(input)
         }
     }
     val canConfirm = when (dialog.method) {
-        "select" -> selected != null
+        "select" -> if (otherMode) otherInput.isNotBlank() else selected != null
         "input", "editor" -> input.isNotBlank()
         else -> true
     }
@@ -2907,11 +3295,54 @@ private fun DialogPrompt(
             ) {
                 dialog.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 when (dialog.method) {
-                    "select" -> dialog.options.forEach { option ->
-                        FilterChip(
-                            selected = selected == option,
-                            onClick = { selected = option },
-                            label = { Text(option) },
+                    "select" -> dialog.options.forEachIndexed { index, option ->
+                        val recommended = option.contains("recommended", ignoreCase = true)
+                        val description = optionDescription(dialog.optionDetails.getOrNull(index))
+                        val isOther = option == otherOption
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            FilterChip(
+                                selected = if (isOther) otherMode else selected == option,
+                                onClick = {
+                                    if (isOther) {
+                                        otherMode = true
+                                    } else {
+                                        otherMode = false
+                                        selected = option
+                                    }
+                                },
+                                label = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(option)
+                                        if (recommended) {
+                                            Text(
+                                                text = "Recommended",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                            description?.takeIf { it.isNotBlank() }?.let { hint ->
+                                Text(
+                                    text = hint,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (dialog.method == "select" && otherMode) {
+                        OutlinedTextField(
+                            value = otherInput,
+                            onValueChange = { otherInput = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Your answer") },
+                            singleLine = true,
                         )
                     }
                     "input", "editor" -> OutlinedTextField(
@@ -2937,6 +3368,9 @@ private fun DialogPrompt(
     )
 }
 
+private fun optionDescription(element: JsonElement?): String? =
+    (element as? JsonObject)?.get("description")?.jsonPrimitive?.contentOrNull
+
 private fun formatTokens(tokens: Long): String = when {
     tokens >= 1_000_000 -> "%.1fM".format(tokens / 1_000_000.0)
     tokens >= 1_000 -> "%.1fk".format(tokens / 1_000.0)
@@ -2949,6 +3383,537 @@ private fun formatCost(cost: Double): String =
 private fun formatDuration(durationMs: Long): String {
     val seconds = durationMs / 1000
     return if (seconds < 60) "${seconds}s" else "${seconds / 60}m ${seconds % 60}s"
+}
+
+private sealed interface ChatRow {
+    val key: String
+
+    data class Item(val item: ChatTimelineItem) : ChatRow {
+        override val key: String get() = item.key
+    }
+
+    data class ReadGroup(val tools: List<ToolRun>) : ChatRow {
+        override val key: String get() = "read-group-${tools.first().id}"
+    }
+}
+
+private fun buildChatRows(timeline: List<ChatTimelineItem>, terminalMode: Boolean): List<ChatRow> {
+    if (terminalMode) return timeline.map { ChatRow.Item(it) }
+    val rows = mutableListOf<ChatRow>()
+    val reads = mutableListOf<ToolRun>()
+
+    fun flush() {
+        if (reads.size > 1) {
+            rows += ChatRow.ReadGroup(reads.toList())
+        } else {
+            reads.forEach { rows += ChatRow.Item(ChatTimelineItem.Tool(it)) }
+        }
+        reads.clear()
+    }
+
+    timeline.forEach { item ->
+        val tool = (item as? ChatTimelineItem.Tool)?.tool
+        if (tool != null && tool.name.equals("read", ignoreCase = true)) {
+            reads += tool
+        } else {
+            flush()
+            rows += ChatRow.Item(item)
+        }
+    }
+    flush()
+    return rows
+}
+
+@Composable
+private fun ReadToolGroupCard(tools: List<ToolRun>) {
+    var expanded by rememberSaveable(tools.first().id) { mutableStateOf(false) }
+    val running = tools.any { it.running }
+    val failed = tools.count { it.isError && !it.isBenignSkip() }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(17.dp),
+                )
+                Text(
+                    text = "Read (${tools.size} files)",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Spacer(Modifier.weight(1f))
+                if (running) {
+                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                } else if (failed > 0) {
+                    StatusPill(label = "$failed failed", tone = StatusTone.Error)
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = "Completed",
+                        tint = LocalStatusColors.current.success,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    tools.forEach { tool ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = tool.argsSummary.ifBlank { tool.name },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (tool.output.isNotBlank()) {
+                                CodeBlockCard(code = tool.output, language = "output")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactionDividerCard(card: CompactionCard) {
+    var expanded by rememberSaveable(card.tokensBefore, card.pending) { mutableStateOf(false) }
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = card.summary != null) { expanded = !expanded }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (card.pending) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.BarChart,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Text(
+                    text = if (card.pending) {
+                        "Compacting context (${card.action})…"
+                    } else {
+                        "Context compacted (${card.action})"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                Spacer(Modifier.weight(1f))
+                if (card.tokensBefore > 0L && !card.pending) {
+                    Text(
+                        text = "${formatTokens(card.tokensBefore)} → …",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (card.summary != null) {
+                    Icon(
+                        imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            card.error?.let { error ->
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                card.summary?.let { summary ->
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurnErrorBanner(
+    message: ChatMessage,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = AragentIcons.Outlined.ErrorOutline,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = when (message.stopReason) {
+                        "length" -> "Response truncated"
+                        null, "" -> "Turn failed"
+                        else -> "Turn ended: ${message.stopReason}"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                message.errorMessage?.takeIf { it.isNotBlank() }?.let { error ->
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            TextButton(onClick = onRetry) { Text("Retry") }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Outlined.Close, contentDescription = "Dismiss error", modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodoReminderCard(text: String, onDismiss: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(AragentIcons.Outlined.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+            Text(text = text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = onDismiss) { Text("Dismiss") }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QueueSheet(
+    steering: List<String>,
+    followUp: List<String>,
+    onRemoveQueued: (String, Int) -> Unit,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Queued messages", style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh queue")
+                }
+            }
+            if (steering.isEmpty() && followUp.isEmpty()) {
+                Text(
+                    text = "No queued messages. Use `-> text` to steer or `=> text` to queue a follow-up.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (steering.isNotEmpty()) {
+                Text("Steering", style = MaterialTheme.typography.labelLarge)
+                steering.forEachIndexed { index, entry ->
+                    QueueRow(entry = entry, onRemove = { onRemoveQueued("steering", index) })
+                }
+            }
+            if (followUp.isNotEmpty()) {
+                Text("Follow-up", style = MaterialTheme.typography.labelLarge)
+                followUp.forEachIndexed { index, entry ->
+                    QueueRow(entry = entry, onRemove = { onRemoveQueued("followUp", index) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueRow(entry: String, onRemove: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = entry,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onRemove) { Text("Remove") }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PromptHistorySheet(
+    history: List<String>,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(history, query) {
+        val needle = query.trim()
+        if (needle.isEmpty()) history else history.filter { it.contains(needle, ignoreCase = true) }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Prompt history", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                label = { Text("Search prompts") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(filtered, key = { it }) { prompt ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(prompt) },
+                    ) {
+                        Text(
+                            text = prompt,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CopySheet(
+    message: ChatMessage,
+    allMessages: List<ChatMessage>,
+    bashOutput: String?,
+    onDismiss: () -> Unit,
+) {
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val options = remember(message, allMessages, bashOutput) {
+        buildCopyOptions(message, allMessages, bashOutput)
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("Copy…", style = MaterialTheme.typography.titleMedium)
+            options.forEach { option ->
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(option.text))
+                        onDismiss()
+                    },
+                    enabled = option.text.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(option.label, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+private data class CopyOption(val label: String, val text: String)
+
+private fun buildCopyOptions(
+    message: ChatMessage,
+    allMessages: List<ChatMessage>,
+    bashOutput: String?,
+): List<CopyOption> {
+    val codeBlocks = Regex("```[^\\n]*\\n([\\s\\S]*?)```")
+        .findAll(message.text)
+        .joinToString("\n\n") { it.groupValues[1].trimEnd() }
+    val quotes = message.text.lines()
+        .filter { it.trimStart().startsWith(">") }
+        .joinToString("\n") { it.trimStart().removePrefix(">").trim() }
+    val transcript = allMessages.joinToString("\n\n") { "${it.role}: ${it.text}" }
+    return listOf(
+        CopyOption("Full response", message.text),
+        CopyOption("Code blocks", codeBlocks),
+        CopyOption("Quotes", quotes),
+        CopyOption("Whole conversation", transcript),
+        CopyOption("Last bash output", bashOutput.orEmpty()),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BtwSheet(
+    ask: BtwAsk,
+    onAsk: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var question by remember(ask.question) { mutableStateOf(ask.question) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Side question", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "Uses the current session context without adding to the transcript.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = question,
+                onValueChange = { question = it },
+                label = { Text("Question") },
+                minLines = 2,
+                maxLines = 5,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FilledTonalButton(
+                onClick = { onAsk(question) },
+                enabled = question.isNotBlank() && !ask.loading,
+            ) {
+                Text(if (ask.loading) "Asking…" else "Ask")
+            }
+            ask.error?.let { error ->
+                ErrorBannerCard(errorText = error, onDismiss = {})
+            }
+            ask.answer?.let { answer ->
+                SelectionContainer {
+                    Text(answer, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            ask.usage?.takeIf { it.isNotBlank() }?.let { usage ->
+                Text(
+                    text = usage,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContextThresholdBar(fraction: Float) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        LinearProgressIndicator(
+            progress = { clamped },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            listOf(50, 70, 90).forEach { threshold ->
+                val reached = clamped * 100f >= threshold
+                Text(
+                    text = "$threshold%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (reached) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+    }
 }
 
 private const val MAX_IMAGE_BYTES = 2 * 1024 * 1024

@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,6 +53,13 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 
 private val APPROVAL_MODES = listOf(
     "yolo" to "Yolo (auto-approve)",
@@ -60,6 +68,7 @@ private val APPROVAL_MODES = listOf(
 )
 private enum class SettingsTab(val label: String) {
     AGENT("Agent"),
+    CONFIG("Config"),
     STORAGE("Storage"),
     DIAGNOSTICS("Diagnostics"),
 }
@@ -87,6 +96,13 @@ fun AgentSettingsSheet(
     onSetInterruptMode: (String) -> Unit = {},
     themeMode: String = "system",
     onSelectThemeMode: (String) -> Unit = {},
+    settingsCatalog: JsonElement? = null,
+    settingsLoading: Boolean = false,
+    onLoadSettings: () -> Unit = {},
+    onSetSetting: (String, String) -> Unit = { _, _ -> },
+    blobGcResult: JsonElement? = null,
+    blobGcLoading: Boolean = false,
+    onRunBlobGc: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     @Suppress("DEPRECATION")
@@ -228,6 +244,50 @@ fun AgentSettingsSheet(
                     )
                 }
 
+                SettingsTab.CONFIG -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Config schema", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Layered agent configuration exposed by the runtime.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = onLoadSettings, enabled = !settingsLoading) {
+                            Text(if (settingsLoading) "Loading…" else "Reload")
+                        }
+                    }
+                    val settings = ((settingsCatalog as? JsonObject)?.get("settings") as? JsonArray)
+                        .orEmpty()
+                        .mapNotNull { it as? JsonObject }
+                    if (settings.isEmpty()) {
+                        Text(
+                            text = if (settingsLoading) {
+                                "Loading configuration…"
+                            } else {
+                                "No configuration schema available."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        val groups = settings.groupBy { setting ->
+                            (setting["ui"] as? JsonObject)?.jsonString("tab") ?: "General"
+                        }
+                        groups.forEach { (group, entries) ->
+                            Text(group, style = MaterialTheme.typography.labelLarge)
+                            entries.forEach { setting ->
+                                SchemaSettingRow(setting = setting, onSet = onSetSetting)
+                            }
+                        }
+                    }
+                }
+
                 SettingsTab.STORAGE -> {
                     Text("Storage & targetSdk 28", style = MaterialTheme.typography.titleSmall)
                     Row(
@@ -270,6 +330,49 @@ fun AgentSettingsSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+
+                    HorizontalDivider()
+                    Text("Session blob GC", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Find unreferenced session blobs before deleting anything.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = { onRunBlobGc(false) },
+                            enabled = !blobGcLoading,
+                        ) { Text(if (blobGcLoading) "Scanning…" else "Dry run") }
+                        TextButton(
+                            onClick = { onRunBlobGc(true) },
+                            enabled = !blobGcLoading,
+                        ) { Text("Apply") }
+                    }
+                    (blobGcResult as? JsonObject)?.let { result ->
+                        val fields = listOf(
+                            "referenced" to "Referenced",
+                            "candidates" to "Candidates",
+                            "wouldDelete" to "Would delete",
+                            "deleted" to "Deleted",
+                            "bytes" to "Bytes",
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            fields.forEach { (key, label) ->
+                                val value = result.jsonLong(key) ?: return@forEach
+                                Text(
+                                    text = "$label: $value",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            (result["errors"] as? JsonArray)?.takeIf { it.isNotEmpty() }?.let { errors ->
+                                Text(
+                                    text = "Errors: ${errors.size}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 SettingsTab.DIAGNOSTICS -> {
@@ -390,3 +493,118 @@ private fun QueueOptionRow(
         }
     }
 }
+
+@Composable
+private fun SchemaSettingRow(
+    setting: JsonObject,
+    onSet: (String, String) -> Unit,
+) {
+    val path = setting.jsonString("path") ?: return
+    val type = setting.jsonString("type") ?: "string"
+    val ui = setting["ui"] as? JsonObject
+    val label = ui?.jsonString("label") ?: path
+    val description = ui?.jsonString("description")
+    val credential = setting.jsonBool("credential") == true
+    val modified = setting.jsonBool("isModified") == true
+    val effective = setting["effectiveValue"]?.takeIf { it !is JsonNull }
+    val values = (setting["values"] as? JsonArray)
+        .orEmpty()
+        .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+    var text by remember(path, effective?.toString()) {
+        mutableStateOf(effective?.asDisplayString().orEmpty())
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            if (modified) {
+                StatusPill(label = "Modified", tone = StatusTone.Info)
+            }
+            if (credential) {
+                StatusPill(label = "Secret", tone = StatusTone.Warning)
+            }
+        }
+        description?.takeIf { it.isNotBlank() }?.let { hint ->
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        when {
+            type == "boolean" -> {
+                Switch(
+                    checked = (effective as? JsonPrimitive)?.booleanOrNull ?: false,
+                    onCheckedChange = { value -> onSet(path, value.toString()) },
+                )
+            }
+            values.isNotEmpty() -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    values.forEach { value ->
+                        FilterChip(
+                            selected = (effective as? JsonPrimitive)?.contentOrNull == value,
+                            onClick = {
+                                onSet(path, JsonPrimitive(value).toString())
+                            },
+                            label = { Text(value, maxLines = 1) },
+                        )
+                    }
+                }
+            }
+            else -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = {
+                            Text(
+                                when {
+                                    credential -> "New value"
+                                    effective != null -> "Value"
+                                    else -> "Unset"
+                                },
+                            )
+                        },
+                        placeholder = if (credential) {
+                            { Text("Redacted", style = MaterialTheme.typography.bodySmall) }
+                        } else {
+                            null
+                        },
+                    )
+                    TextButton(
+                        onClick = { onSet(path, JsonPrimitive(text.trim()).toString()) },
+                        enabled = text.isNotBlank(),
+                    ) { Text("Set") }
+                }
+            }
+        }
+    }
+}
+
+private fun JsonElement.asDisplayString(): String? = when (this) {
+    is JsonPrimitive -> contentOrNull
+    is JsonNull -> null
+    else -> toString()
+}
+
+private fun JsonObject.jsonString(key: String): String? =
+    (this[key] as? JsonPrimitive)?.contentOrNull
+
+private fun JsonObject.jsonBool(key: String): Boolean? =
+    (this[key] as? JsonPrimitive)?.booleanOrNull
+
+private fun JsonObject.jsonLong(key: String): Long? =
+    (this[key] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()

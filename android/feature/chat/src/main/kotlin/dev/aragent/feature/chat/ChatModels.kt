@@ -63,6 +63,7 @@ val ChatBuiltinSlashCommands: List<ChatSlashCommand> = listOf(
     ChatSlashCommand("interrupt", "Set interrupt mode (immediate/wait)"),
     ChatSlashCommand("branch", "List branch points or branch to an entry"),
     ChatSlashCommand("advisor", "Show advisor status"),
+    ChatSlashCommand("btw", "Ask a side question without changing the session"),
     ChatSlashCommand("cycle-model", "Cycle to the next available model"),
     ChatSlashCommand("cycle-thinking", "Cycle to the next thinking level"),
 )
@@ -150,6 +151,66 @@ data class ContextUsageSummary(
         }
 }
 
+/** One context-window category from `get_context_breakdown`. */
+data class ContextCategory(
+    val key: String,
+    val label: String,
+    val tokens: Long = 0L,
+    val percent: Float = 0f,
+)
+
+/** `get_context_breakdown` view used by the stats sheet. */
+data class ContextBreakdown(
+    val totalTokens: Long = 0L,
+    val contextWindow: Long = 0L,
+    val percent: Float = 0f,
+    val autoCompactBuffer: Long = 0L,
+    val freeTokens: Long = 0L,
+    val categories: List<ContextCategory> = emptyList(),
+)
+
+/** Compaction divider card surfaced above the timeline. */
+data class CompactionCard(
+    val action: String = "compact",
+    val tokensBefore: Long = 0L,
+    val summary: String? = null,
+    val error: String? = null,
+    val pending: Boolean = false,
+)
+
+/** `/btw` side question and its answer. */
+data class BtwAsk(
+    val question: String = "",
+    val answer: String? = null,
+    val usage: String? = null,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+/** True when a failed tool was merely interrupted by steering/abort, not broken. */
+fun ToolRun.isBenignSkip(): Boolean {
+    if (!isError) return false
+    val text = "$output $args".lowercase()
+    val interruption = listOf("interrupt", "aborted", "cancelled", "canceled", "skipped", "steering")
+        .any { it in text }
+    val hardFailure = listOf("failed", "panic", "exception", "denied", "not found").any { it in text }
+    return interruption && !hardFailure
+}
+
+/** The assistant message that ended the latest turn with an error or bad stop reason. */
+fun ChatUiState.activeTurnError(): ChatMessage? {
+    val lastAssistant = timeline.asReversed()
+        .mapNotNull { (it as? ChatTimelineItem.Message)?.message }
+        .firstOrNull { it.role == "assistant" }
+        ?: return null
+    if (lastAssistant.streaming) return null
+    val stopReason = lastAssistant.stopReason?.lowercase()
+    val failed = !lastAssistant.errorMessage.isNullOrBlank() ||
+        stopReason == "error" ||
+        stopReason == "length"
+    return lastAssistant.takeIf { failed }
+}
+
 /** An image staged in the composer but not yet sent. */
 data class PendingImage(
     val id: String,
@@ -224,6 +285,16 @@ data class ChatUiState(
     val messagesNextCursor: String? = null,
     val totalMessagesCount: Int = 0,
     val loadingMessagesPage: Boolean = false,
+    val composerDraft: String = "",
+    val composerDraftSeq: Long = 0L,
+    val queuedSteering: List<String> = emptyList(),
+    val queuedFollowUp: List<String> = emptyList(),
+    val promptHistory: List<String> = emptyList(),
+    val compactionCard: CompactionCard? = null,
+    val contextBreakdown: ContextBreakdown? = null,
+    val btw: BtwAsk? = null,
+    val todoReminder: String? = null,
+    val errorBannerDismissedFor: String? = null,
 ) {
     val messages: List<ChatMessage>
         get() = timeline.mapNotNull { (it as? ChatTimelineItem.Message)?.message }
