@@ -84,7 +84,7 @@ import kotlin.math.abs
 
 private val APPROVAL_MODES = listOf(
     "yolo" to "Yolo (auto-approve)",
-    "write" to "Write (ask on shell/edit)",
+    "write" to "Write (auto read/write, ask shell)",
     "ask" to "Ask (confirm every action)",
 )
 
