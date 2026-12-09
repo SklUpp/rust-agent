@@ -270,6 +270,7 @@ class ChatViewModelTest {
         advanceUntilIdle()
 
         viewModel.sendPrompt("!!!printf hi")
+        runCurrent()
 
         val running = viewModel.state.value.timeline
             .filterIsInstance<ChatTimelineItem.BashResult>()
