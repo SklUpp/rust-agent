@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.router.RouterConfigFactory
@@ -38,6 +39,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
+
+/** Coarse runtime lifecycle, exposed so the UI can tell startup from a real failure. */
+enum class ConnectionPhase { STOPPED, STARTING, READY }
+
 /**
  * Process-scoped binding to `AgentForegroundService`. Owned by
  * [AragentApplication] so rotation never tears down frames or ViewModels.
@@ -67,6 +72,9 @@ class AgentConnection(private val context: Context) : AgentBackend {
     val activeWorkspace: StateFlow<File> = _activeWorkspace.asStateFlow()
     private val _serviceConnected = MutableStateFlow(false)
     val serviceConnected: StateFlow<Boolean> = _serviceConnected.asStateFlow()
+    private val _phase = MutableStateFlow(ConnectionPhase.STOPPED)
+    val phase: StateFlow<ConnectionPhase> = _phase.asStateFlow()
+    val isReady: Boolean get() = _phase.value == ConnectionPhase.READY
     private val _approvalMode = MutableStateFlow(
         uiPrefs.getString(PREF_APPROVAL_MODE, "yolo")?.takeIf { it in setOf("yolo", "write", "ask") } ?: "yolo",
     )
@@ -77,8 +85,10 @@ class AgentConnection(private val context: Context) : AgentBackend {
     val themeMode: StateFlow<String> = _themeMode.asStateFlow()
 
     private var frameJob: Job? = null
+    @Volatile
     private var bound = false
     private val bootstrapStarted = AtomicBoolean(false)
+    private val pendingBootstrap = AtomicBoolean(false)
     private val sessionLock = Any()
     private val commandLock = ReentrantReadWriteLock()
     private var activeRuntimePath: String? = null
@@ -91,8 +101,10 @@ class AgentConnection(private val context: Context) : AgentBackend {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
             val agent = service as? AgentForegroundService.AgentBinder ?: return
             AragentLog.i(AragentLog.TAG_APP, "AgentConnection.onServiceConnected")
+            bound = true
             serviceBinder.value = agent
             _serviceConnected.value = true
+            if (_phase.value != ConnectionPhase.READY) _phase.value = ConnectionPhase.STARTING
             frameJob?.cancel()
             frameJob = scope.launch {
                 agent.frames.collect { frame ->
@@ -110,33 +122,51 @@ class AgentConnection(private val context: Context) : AgentBackend {
             _serviceConnected.value = false
             serviceBinder.value = null
             clearActiveRuntime()
+            _phase.value = ConnectionPhase.STOPPED
             frameJob?.cancel()
+            frameJob = null
         }
     }
     fun startService() {
         AragentLog.i(AragentLog.TAG_APP, "AgentConnection.startService")
+        if (_phase.value != ConnectionPhase.READY) _phase.value = ConnectionPhase.STARTING
         ContextCompat.startForegroundService(
             context,
             Intent(context, AgentForegroundService::class.java),
         )
     }
 
+    /**
+     * Stops the runtime and releases the binder. The next [startOrRestartAgent]
+     * (or [bind]) re-establishes the binding from scratch, so a stop never
+     * leaves a stale `bound` flag or a dead frame collector behind.
+     */
     fun stopAgent() {
         AragentLog.i(AragentLog.TAG_APP, "AgentConnection.stopAgent")
         _serviceConnected.value = false
-        bound = false
         serviceBinder.value = null
-        clearActiveRuntime()
         frameJob?.cancel()
-        context.startService(
-            Intent(context, AgentForegroundService::class.java)
-                .setAction(AgentForegroundService.ACTION_STOP),
-        )
+        frameJob = null
+        clearActiveRuntime()
+        _phase.value = ConnectionPhase.STOPPED
+        val wasBound = bound
+        bound = false
+        if (wasBound) {
+            runCatching { context.unbindService(connection) }
+                .onFailure { AragentLog.w(AragentLog.TAG_APP, "unbindService failed", it) }
+        }
+        runCatching {
+            context.startService(
+                Intent(context, AgentForegroundService::class.java)
+                    .setAction(AgentForegroundService.ACTION_STOP),
+            )
+        }.onFailure { AragentLog.w(AragentLog.TAG_APP, "stop service failed", it) }
     }
 
     fun startOrRestartAgent() {
         AragentLog.i(AragentLog.TAG_APP, "AgentConnection.startOrRestartAgent")
         _bootstrapError.value = null
+        _phase.value = ConnectionPhase.STARTING
         startService()
         bind()
         bootstrap()
@@ -144,6 +174,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
     fun bind() {
         if (bound) return
         AragentLog.i(AragentLog.TAG_APP, "AgentConnection.bind")
+        if (_phase.value != ConnectionPhase.READY) _phase.value = ConnectionPhase.STARTING
         bound = context.bindService(
             Intent(context, AgentForegroundService::class.java),
             connection,
@@ -170,15 +201,23 @@ class AgentConnection(private val context: Context) : AgentBackend {
 
     /** Starts the router (if needed) and the native runtime against the active workspace. */
     fun bootstrap() {
-        if (!bootstrapStarted.compareAndSet(false, true)) return
+        if (!bootstrapStarted.compareAndSet(false, true)) {
+            // A newer request arrived while a start is in flight; run it after
+            // the current one settles instead of dropping it.
+            pendingBootstrap.set(true)
+            return
+        }
+        if (_phase.value != ConnectionPhase.READY) _phase.value = ConnectionPhase.STARTING
         scope.launch(Dispatchers.IO) {
+            val intentGeneration = snapshotRuntime().generation
             try {
                 lifecycleMutex.withLock {
                     val agent = awaitBinder() ?: return@withLock
-                    startRuntimeFor(agent, _activeWorkspace.value)
+                    startRuntimeFor(agent, _activeWorkspace.value, intentGeneration)
                 }
             } finally {
                 bootstrapStarted.set(false)
+                if (pendingBootstrap.getAndSet(false)) bootstrap()
             }
         }
     }
@@ -187,7 +226,11 @@ class AgentConnection(private val context: Context) : AgentBackend {
      * Re-initializes the runtime for a selected workspace. Serialized with
      * [bootstrap] so a workspace switch cannot race the initial startup.
      */
-    fun switchWorkspace(workspace: File, forceRestart: Boolean = false) {
+    fun switchWorkspace(
+        workspace: File,
+        forceRestart: Boolean = false,
+        sessionId: String? = null,
+    ) {
         AragentLog.i(AragentLog.TAG_APP, "AgentConnection.switchWorkspace -> ${workspace.name}")
         _activeWorkspace.value = workspace
         workspace.mkdirs()
@@ -195,12 +238,16 @@ class AgentConnection(private val context: Context) : AgentBackend {
         scope.launch(Dispatchers.IO) {
             lifecycleMutex.withLock {
                 val agent = serviceBinder.value ?: awaitBinder() ?: return@withLock
+                if (sessionId != null) {
+                    synchronized(sessionLock) { sessionIdsByWorkspace[targetPath] = sessionId }
+                }
                 val snap = snapshotRuntime()
                 if (!forceRestart && snap.path == targetPath) {
                     AragentLog.i(AragentLog.TAG_APP, "switchWorkspace skipped: runtime already active in ${workspace.name}")
                     return@withLock
                 }
-                commandLock.write {
+                _phase.value = ConnectionPhase.STARTING
+                val intentGeneration = commandLock.write {
                     clearActiveRuntime()
                     if (snap.path != null) {
                         runCatching { agent.getState() }.getOrNull()?.let { prevState ->
@@ -211,10 +258,11 @@ class AgentConnection(private val context: Context) : AgentBackend {
                             }
                         }
                     }
+                    snapshotRuntime().generation
                 }
                 runCatching { agent.shutdownRuntime() }
                 delay(300)
-                startRuntimeFor(agent, workspace)
+                startRuntimeFor(agent, workspace, intentGeneration)
             }
         }
     }
@@ -233,15 +281,19 @@ class AgentConnection(private val context: Context) : AgentBackend {
             runtimeGeneration += 1L
             sessionEpoch += 1L
         }
+        if (_phase.value != ConnectionPhase.STOPPED) _phase.value = ConnectionPhase.STARTING
     }
 
-    private fun markActiveRuntime(targetPath: String): Long =
-        synchronized(sessionLock) {
+    private fun markActiveRuntime(targetPath: String): Long {
+        val generation = synchronized(sessionLock) {
             activeRuntimePath = targetPath
             runtimeGeneration += 1L
             sessionEpoch += 1L
             runtimeGeneration
         }
+        _phase.value = ConnectionPhase.READY
+        return generation
+    }
 
     private suspend fun awaitBinder(): AgentForegroundService.AgentBinder? =
         withTimeoutOrNull(20_000) {
@@ -249,11 +301,73 @@ class AgentConnection(private val context: Context) : AgentBackend {
         } ?: run {
             AragentLog.e(AragentLog.TAG_APP, "AgentConnection.awaitBinder timed out")
             _bootstrapError.value = "Agent service did not start"
+            _phase.value = ConnectionPhase.STOPPED
             null
         }
 
-    private suspend fun startRuntimeFor(agent: AgentForegroundService.AgentBinder, workspace: File) {
+    /**
+     * Waits for the binder (and, for runtime commands, a live runtime) instead
+     * of failing immediately during startup. Returns null only when startup is
+     * not in progress or the timeout expired.
+     */
+    private fun awaitBackend(
+        requireRuntime: Boolean,
+        timeoutMs: Long = READY_TIMEOUT_MS,
+    ): AgentForegroundService.AgentBinder? {
+        fun snapshot(): AgentForegroundService.AgentBinder? {
+            val binder = serviceBinder.value ?: return null
+            return if (!requireRuntime || _phase.value == ConnectionPhase.READY) binder else null
+        }
+        snapshot()?.let { return it }
+        if (_phase.value == ConnectionPhase.STOPPED && !bootstrapStarted.get()) {
+            return null
+        }
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            snapshot()?.let { return it }
+            if (_phase.value == ConnectionPhase.STOPPED && !bootstrapStarted.get()) {
+                return null
+            }
+            try {
+                Thread.sleep(READY_POLL_MS)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null
+            }
+        }
+        AragentLog.w(AragentLog.TAG_APP, "awaitBackend timed out requireRuntime=$requireRuntime")
+        return null
+    }
+
+    private fun unavailableEnvelope(): String = when {
+        _phase.value == ConnectionPhase.STARTING || bootstrapStarted.get() ->
+            """{"ok":false,"error":"agent starting…","retryable":true}"""
+        bound && serviceBinder.value != null ->
+            """{"ok":false,"error":"agent runtime unavailable"}"""
+        else -> NOT_BOUND
+    }
+
+    private suspend fun startRuntimeFor(
+        agent: AgentForegroundService.AgentBinder,
+        workspace: File,
+        intentGeneration: Long,
+    ) {
         AragentLog.i(AragentLog.TAG_APP, "startRuntimeFor workspace=${workspace.name}")
+        if (snapshotRuntime().generation != intentGeneration) {
+            // stopAgent()/switchWorkspace() superseded this start while it waited
+            // for the binder or the lifecycle mutex.
+            AragentLog.w(AragentLog.TAG_APP, "startRuntimeFor superseded; skipping")
+            return
+        }
+        val targetPath = canonicalPathOf(workspace)
+        if (snapshotRuntime().path == targetPath && _phase.value == ConnectionPhase.READY) {
+            // A queued bootstrap for a workspace already live must not initialize
+            // a second runtime in the same process (JNI answers "already initialized").
+            AragentLog.i(AragentLog.TAG_APP, "startRuntimeFor skipped: runtime already live")
+            _bootstrapError.value = null
+            proxyFrames.tryEmit("""{"type":"ready"}""")
+            return
+        }
         var baseUrl: String? = null
         for (attempt in 0 until ROUTER_RETRIES) {
             val status = runCatching { agent.routerStatus() }.getOrNull().orEmpty()
@@ -273,10 +387,10 @@ class AgentConnection(private val context: Context) : AgentBackend {
         if (resolved == null) {
             AragentLog.e(AragentLog.TAG_APP, "startRuntimeFor failed: router did not become ready")
             _bootstrapError.value = "Router failed to start; check the Router tab"
+            _phase.value = ConnectionPhase.STOPPED
             return
         }
 
-        val targetPath = canonicalPathOf(workspace)
         val savedProvider = uiPrefs.getString(PREF_MODEL_PROVIDER, null)?.takeIf { it.isNotBlank() }
         val savedModel = uiPrefs.getString(PREF_MODEL_ID, null)?.takeIf { it.isNotBlank() }
         val savedThinking = uiPrefs.getString(PREF_THINKING_LEVEL, null)?.takeIf { it.isNotBlank() }
@@ -300,14 +414,28 @@ class AgentConnection(private val context: Context) : AgentBackend {
             "runtime initialization failed"
         }
         val ok = runCatching { JSONObject(result).optBoolean("ok") }.getOrDefault(false)
-        if (!ok && !result.contains("already initialized", ignoreCase = true)) {
+        val alreadyInitialized = result.contains("already initialized", ignoreCase = true)
+        if (!ok && !alreadyInitialized) {
             val message = runCatching { JSONObject(result).optString("error") }.getOrNull()
                 ?.takeIf { it.isNotBlank() }
                 ?: result.take(200)
             AragentLog.e(AragentLog.TAG_APP, "startRuntime failed: $message")
             _bootstrapError.value = "Agent runtime failed: $message"
+            _phase.value = ConnectionPhase.STOPPED
         } else {
-            AragentLog.i(AragentLog.TAG_APP, "startRuntimeFor ready router=$resolved")
+            if (snapshotRuntime().generation != intentGeneration ||
+                _phase.value == ConnectionPhase.STOPPED
+            ) {
+                // stopAgent() raced this start: do not resurrect the runtime we
+                // just tore down, and leave the session id untouched.
+                AragentLog.w(AragentLog.TAG_APP, "startRuntimeFor finished after stop; shutting down")
+                runCatching { agent.shutdownRuntime() }
+                return
+            }
+            AragentLog.i(
+                AragentLog.TAG_APP,
+                "startRuntimeFor ready router=$resolved alreadyInitialized=$alreadyInitialized",
+            )
             val startedGen = markActiveRuntime(targetPath)
             runCatching { agent.getState() }.getOrNull()?.let { stateJson ->
                 recordSessionId(targetPath, startedGen, expectedEpoch = null, stateJson)
@@ -323,18 +451,14 @@ class AgentConnection(private val context: Context) : AgentBackend {
 
     override fun sendCommand(commandJson: String): String {
         val cmdType = runCatching { JSONObject(commandJson).optString("type") }.getOrDefault("")
+        val binder = awaitBackend(requireRuntime = true) ?: return unavailableEnvelope()
         return commandLock.read {
-            val binder = synchronized(sessionLock) {
-                if (activeRuntimePath == null) {
-                    null
-                } else {
-                    if (cmdType in SESSION_MUTATING_COMMANDS) {
-                        sessionEpoch += 1L
-                    }
-                    serviceBinder.value
+            synchronized(sessionLock) {
+                if (cmdType in SESSION_MUTATING_COMMANDS) {
+                    sessionEpoch += 1L
                 }
             }
-            binder?.sendCommand(commandJson) ?: NOT_BOUND
+            binder.sendCommand(commandJson)
         }
     }
     fun setApprovalMode(mode: String) {
@@ -472,29 +596,35 @@ class AgentConnection(private val context: Context) : AgentBackend {
         return state.optString("sessionId").trim().takeIf { it.isNotEmpty() }
     }
     override fun getState(): String {
+        val binder = awaitBackend(requireRuntime = true) ?: return unavailableEnvelope()
         val snap = snapshotRuntime()
-        val raw = serviceBinder.value?.getState() ?: return NOT_BOUND
+        val raw = binder.getState()
         if (snap.path != null) {
             recordSessionId(snap.path, snap.generation, expectedEpoch = snap.sessionEpoch, raw)
         }
         return raw
     }
 
-    override fun getMessages(): String = serviceBinder.value?.getMessages() ?: NOT_BOUND
+    override fun getMessages(): String =
+        awaitBackend(requireRuntime = true)?.getMessages() ?: unavailableEnvelope()
 
-    override fun cancelTurn(): String = serviceBinder.value?.cancelTurn() ?: NOT_BOUND
+    override fun cancelTurn(): String =
+        awaitBackend(requireRuntime = true)?.cancelTurn() ?: unavailableEnvelope()
+
     override fun listSessions(sessionsDir: String): String =
-        serviceBinder.value?.listSessions(sessionsDir) ?: NOT_BOUND
+        awaitBackend(requireRuntime = false)?.listSessions(sessionsDir) ?: unavailableEnvelope()
 
     override fun deleteSession(sessionsDir: String, sessionId: String): String {
+        val binder = awaitBackend(requireRuntime = false) ?: return unavailableEnvelope()
         synchronized(sessionLock) {
             sessionIdsByWorkspace.entries.removeIf { it.value == sessionId }
         }
-        return serviceBinder.value?.deleteSession(sessionsDir, sessionId) ?: NOT_BOUND
+        return binder.deleteSession(sessionsDir, sessionId)
     }
 
     override fun getSettingsCatalog(workspaceDir: String, configDir: String): String =
-        serviceBinder.value?.getSettingsCatalog(workspaceDir, configDir) ?: NOT_BOUND
+        awaitBackend(requireRuntime = false)?.getSettingsCatalog(workspaceDir, configDir)
+            ?: unavailableEnvelope()
 
     override fun setSetting(
         workspaceDir: String,
@@ -502,31 +632,39 @@ class AgentConnection(private val context: Context) : AgentBackend {
         path: String,
         valueJson: String,
     ): String =
-        serviceBinder.value?.setSetting(workspaceDir, configDir, path, valueJson) ?: NOT_BOUND
+        awaitBackend(requireRuntime = false)
+            ?.setSetting(workspaceDir, configDir, path, valueJson)
+            ?: unavailableEnvelope()
 
     override fun runBlobGc(sessionsDir: String, apply: Boolean): String =
-        serviceBinder.value?.runBlobGc(sessionsDir, apply) ?: NOT_BOUND
+        awaitBackend(requireRuntime = false)?.runBlobGc(sessionsDir, apply) ?: unavailableEnvelope()
 
     override fun moveSession(sessionsDir: String, sessionId: String, targetCwd: String): String =
-        serviceBinder.value?.moveSession(sessionsDir, sessionId, targetCwd) ?: NOT_BOUND
+        awaitBackend(requireRuntime = false)?.moveSession(sessionsDir, sessionId, targetCwd)
+            ?: unavailableEnvelope()
 
     override fun exportSessionZip(sessionsDir: String, sessionId: String, outputPath: String): String =
-        serviceBinder.value?.exportSessionZip(sessionsDir, sessionId, outputPath) ?: NOT_BOUND
+        awaitBackend(requireRuntime = false)?.exportSessionZip(sessionsDir, sessionId, outputPath)
+            ?: unavailableEnvelope()
 
     override fun startRuntime(configJson: String): String =
         serviceBinder.value?.startRuntime(configJson) ?: NOT_BOUND
     override fun routerStatus(): String =
-        serviceBinder.value?.routerStatus() ?: """{"status":"stopped","error":"service not bound"}"""
+        awaitBackend(requireRuntime = false)?.routerStatus()
+            ?: """{"status":"stopped","error":"service not bound"}"""
 
     override fun startRouter(configJson: String): String =
-        serviceBinder.value?.startRouter(configJson)
+        awaitBackend(requireRuntime = false)?.startRouter(configJson)
             ?: """{"status":"error","error":"service not bound"}"""
 
-    override fun stopRouter(): Int = serviceBinder.value?.stopRouter() ?: -1
+    override fun stopRouter(): Int =
+        awaitBackend(requireRuntime = false)?.stopRouter() ?: -1
 
     private companion object {
         const val NOT_BOUND = """{"ok":false,"error":"agent service not bound"}"""
         const val ROUTER_RETRIES = 20
+        const val READY_TIMEOUT_MS = 20_000L
+        const val READY_POLL_MS = 100L
         const val PREF_MODEL_PROVIDER = "selected_model_provider"
         const val PREF_MODEL_ID = "selected_model_id"
         const val PREF_THINKING_LEVEL = "selected_thinking_level"

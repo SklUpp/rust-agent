@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import java.io.File
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -121,6 +123,31 @@ fun AppNavHost(
     val chatState by chatVm.state.collectAsState()
     val routerState by routerVm.state.collectAsState()
     val themeMode by connection.themeMode.collectAsState()
+
+    LaunchedEffect(sessionsVm, chatVm, navController) {
+        sessionsVm.onSessionActivated = { cwd: String? ->
+            val target = cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                runCatching { File(raw).canonicalFile }.getOrNull()
+                    ?.takeIf { it.isDirectory && it.canRead() }
+            }
+            val current = connection.activeWorkspace.value
+            val sameWorkspace = target != null && runCatching {
+                target.canonicalPath == current.canonicalPath
+            }.getOrDefault(false)
+            if (target != null && !sameWorkspace) {
+                val sessionId = sessionsVm.state.value.sessionFile
+                    ?.let { path -> File(path).name.removeSuffix(".jsonl") }
+                    ?.takeIf { it.isNotBlank() }
+                connection.switchWorkspace(target, sessionId = sessionId)
+            }
+            chatVm.refresh()
+            navController.navigate(Route.Chat.route) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
 
     fun navigateTo(route: Route) {
         navController.navigate(route.route) {
@@ -445,6 +472,8 @@ fun AppNavHost(
             steeringMode = chatState.steeringMode ?: "one-at-a-time",
             followUpMode = chatState.followUpMode ?: "one-at-a-time",
             interruptMode = chatState.interruptMode ?: "wait",
+            subagentSubscription = chatState.subagentSubscription ?: "progress",
+            onSetSubagentSubscription = chatVm::setSubagentSubscription,
             onToggleFastMode = chatVm::setFastMode,
             onToggleAutoRetry = chatVm::setAutoRetry,
             onToggleAutoCompaction = chatVm::toggleAutoCompaction,

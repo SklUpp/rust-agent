@@ -49,6 +49,13 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     private var imageSeq = 0
     private var dialogTimeoutJob: Job? = null
 
+    private val SESSION_TRANSITION_COMMANDS = setOf(
+        "switch_session",
+        "new_session",
+        "fork",
+        "branch",
+    )
+
     init {
         viewModelScope.launch { repository.frames.collect(::handleFrame) }
         viewModelScope.launch {
@@ -1216,6 +1223,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                         "get_available_commands" -> applyAvailableCommands(frame.data)
                         "get_subagents" -> applySubagents(frame.data)
                     }
+                    if (frame.command in SESSION_TRANSITION_COMMANDS) refresh()
                 }
             }
             RpcFrameTypes.AGENT_START -> invalidateMessagesPaging()

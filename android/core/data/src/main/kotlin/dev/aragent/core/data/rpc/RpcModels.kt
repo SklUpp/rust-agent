@@ -98,6 +98,19 @@ sealed interface RpcCommand {
         val parentSession: String? = null,
     ) : RpcCommand
 
+    /**
+     * Clones a stored session's branch into a new durable session. Unlike
+     * [NewSession], the transcript is copied; `sessionPath` defaults to the
+     * active session on the native side.
+     */
+    @Serializable
+    @SerialName("fork")
+    data class Fork(
+        val id: String? = null,
+        val sessionPath: String? = null,
+        val name: String? = null,
+    ) : RpcCommand
+
     @Serializable
     @SerialName("switch_session")
     data class SwitchSession(

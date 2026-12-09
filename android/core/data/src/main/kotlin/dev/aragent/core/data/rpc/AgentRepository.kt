@@ -106,6 +106,14 @@ class AgentRepository(
         }
     }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "request failed: ${it.message}") }
 
+    suspend fun fork(
+        sessionPath: String? = null,
+        name: String? = null,
+        timeoutMs: Long = 120_000L,
+    ): Result<RpcFrame> = request(timeoutMs = timeoutMs) { id ->
+        RpcCommand.Fork(id = id, sessionPath = sessionPath, name = name)
+    }
+
     suspend fun cancelTurn(): Result<Unit> = io {
         AragentLog.i(AragentLog.TAG_REPO, "cancelTurn")
         requireEnvelope(backend.cancelTurn())

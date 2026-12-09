@@ -128,6 +128,12 @@ class SessionsViewModel(
     private val _state = MutableStateFlow(SessionsUiState())
     val state: StateFlow<SessionsUiState> = _state.asStateFlow()
 
+    /**
+     * Invoked after a session switch/fork commits. The host resolves `cwd` to
+     * the active workspace, refreshes chat, and navigates to the transcript.
+     */
+    var onSessionActivated: ((String?) -> Unit)? = null
+
     init {
         viewModelScope.launch { repository.frames.collect(::handleFrame) }
         refresh()
@@ -327,14 +333,44 @@ class SessionsViewModel(
     fun forkSelectedSession() {
         val path = _state.value.selectedSessionPath ?: _state.value.sessionFile ?: return
         viewModelScope.launch {
-            repository.send(RpcCommand.NewSession(parentSession = path))
-                .onSuccess {
-                    _state.update { it.copy(status = "Forked session", branchPoints = emptyList()) }
-                    refresh()
-                    loadSessions()
-                }
-                .onFailure(::fail)
+            val result = repository.fork(sessionPath = path)
+            val frame = result.getOrNull()
+            if (frame == null) {
+                fail(result.exceptionOrNull() ?: IllegalStateException("fork failed"))
+                return@launch
+            }
+            val forkedPath = forkedSessionPath(frame.data)
+            val cwd = sessionCwd(path, frame.data)
+            _state.update {
+                it.copy(
+                    status = "Forked session",
+                    selectedSessionPath = forkedPath ?: it.selectedSessionPath,
+                    sessionFile = forkedPath ?: it.sessionFile,
+                    branchPoints = emptyList(),
+                    error = null,
+                )
+            }
+            refresh()
+            loadSessions()
+            if (forkedPath != null && forkedPath != path) {
+                activateSession(forkedPath, requestedCwd = cwd)
+            } else {
+                onSessionActivated?.invoke(cwd)
+            }
         }
+    }
+
+    /** Path of the newly created fork, from the RPC payload when present. */
+    private fun forkedSessionPath(data: JsonElement?): String? {
+        data.asStringOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        val obj = data as? JsonObject ?: return null
+        val explicit = obj["savedPath"].asStringOrNull()
+            ?: obj["sessionFile"].asStringOrNull()
+            ?: obj["path"].asStringOrNull()
+            ?: obj["forkedPath"].asStringOrNull()
+        if (!explicit.isNullOrBlank()) return explicit
+        val id = obj["id"].asStringOrNull() ?: obj["sessionId"].asStringOrNull()
+        return id?.takeIf { it.isNotBlank() }?.let { File(sessionsDir, "$it.jsonl").absolutePath }
     }
 
     fun refresh() {
@@ -384,20 +420,39 @@ class SessionsViewModel(
         if (path.isEmpty()) return
         AragentLog.i(AragentLog.TAG_UI, "SessionsViewModel.switchSession path=${File(path).name}")
         viewModelScope.launch {
-            repository.send(RpcCommand.SwitchSession(sessionPath = path))
-                .onSuccess {
-                    _state.update {
-                        it.copy(
-                            status = "Session switched",
-                            selectedSessionPath = path,
-                            branchPoints = emptyList(),
-                        )
-                    }
-                    refresh()
-                }
-                .onFailure(::fail)
+            activateSession(path, requestedCwd = null)
         }
     }
+
+    /**
+     * Sends `switch_session` and waits for the runtime's response before the
+     * UI claims success. The cwd is resolved from the response or the scanned
+     * session entry, then handed to [onSessionActivated].
+     */
+    private suspend fun activateSession(path: String, requestedCwd: String?) {
+        repository.request(timeoutMs = SWITCH_TIMEOUT_MS) { id ->
+            RpcCommand.SwitchSession(id = id, sessionPath = path)
+        }.onSuccess { frame ->
+            val cwd = requestedCwd
+                ?: sessionCwd(path, frame.data)
+            _state.update {
+                it.copy(
+                    status = "Session switched",
+                    selectedSessionPath = path,
+                    sessionFile = path,
+                    branchPoints = emptyList(),
+                    loadingBranchPoints = false,
+                    error = null,
+                )
+            }
+            refresh()
+            onSessionActivated?.invoke(cwd)
+        }.onFailure(::fail)
+    }
+
+    private fun sessionCwd(path: String, data: JsonElement?): String? =
+        (data as? JsonObject)?.get("cwd").asStringOrNull()
+            ?: _state.value.sessions.firstOrNull { it.path == path }?.cwd
 
     fun setModel(provider: String, modelId: String) {
         if (provider.isBlank() || modelId.isBlank()) return
@@ -591,6 +646,7 @@ class SessionsViewModel(
     private fun handleFrame(frame: RpcFrame) {
         when {
             frame.type == RpcFrameTypes.READY -> {
+                _state.update { it.copy(error = null) }
                 refresh()
                 loadModels()
                 loadStats()
@@ -631,6 +687,7 @@ class SessionsViewModel(
                 fastModeEnabled = objectValue["fastModeEnabled"].asBooleanOrNull()
                     ?: it.fastModeEnabled,
                 stats = statsFrom(objectValue, it.stats),
+                error = null,
             )
         }
     }
@@ -652,7 +709,7 @@ class SessionsViewModel(
 
     private fun applyStats(element: JsonElement?) {
         val objectValue = element as? JsonObject ?: return
-        _state.update { it.copy(stats = statsFrom(objectValue, it.stats)) }
+        _state.update { it.copy(stats = statsFrom(objectValue, it.stats), error = null) }
     }
 
     private fun parseBranchPoints(element: JsonElement?): List<BranchPoint> {
@@ -709,6 +766,7 @@ class SessionsViewModel(
         }
 
         const val MAX_SESSIONS = 200
+        const val SWITCH_TIMEOUT_MS = 60_000L
         const val MODEL_TIMEOUT_MS = 15_000L
         const val EXPORT_TIMEOUT_MS = 120_000L
         const val LONG_TIMEOUT_MS = 300_000L
