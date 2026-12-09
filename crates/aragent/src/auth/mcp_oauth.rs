@@ -21,13 +21,13 @@ use pi_agent::mcp::oauth::{
 use super::store::{Credential, CredentialStore, OAuthCredentials};
 
 pub struct StoreOAuthCredentials {
-	store: std::sync::Mutex<Arc<CredentialStore>>,
+	store: Arc<std::sync::Mutex<CredentialStore>>,
 }
 
 impl StoreOAuthCredentials {
 	#[must_use]
-	pub fn new(store: Arc<CredentialStore>) -> Self {
-		Self { store: std::sync::Mutex::new(store) }
+	pub fn new(store: Arc<std::sync::Mutex<CredentialStore>>) -> Self {
+		Self { store }
 	}
 
 	/// Credential id for a server URL under this store's convention.
@@ -203,7 +203,7 @@ pub fn server_url(config: &MCPServerConfig) -> Option<&str> {
 /// Fails when discovery cannot find valid metadata or when the credential
 /// exists without a client id.
 pub async fn provider_for_server(
-	store: Arc<CredentialStore>,
+	store: Arc<std::sync::Mutex<CredentialStore>>,
 	config: &MCPServerConfig,
 	profile: Option<&str>,
 ) -> Result<Option<Arc<dyn McpAuthProvider>>, String> {
@@ -230,7 +230,12 @@ pub async fn provider_for_server_at(
 		return Ok(None);
 	}
 	let store = CredentialStore::open(agent_db).map_err(|error| error.to_string())?;
-	provider_for_credentials(StoreOAuthCredentials::new(Arc::new(store)), config, profile).await
+	provider_for_credentials(
+		StoreOAuthCredentials::new(Arc::new(std::sync::Mutex::new(store))),
+		config,
+		profile,
+	)
+	.await
 }
 
 async fn provider_for_credentials(
@@ -244,6 +249,7 @@ async fn provider_for_credentials(
 	let Some(settings) = settings_from_config(config, profile) else {
 		return Ok(None);
 	};
+	let id = settings.credential_id(url);
 	let Some(tokens) = credentials.load(&id) else {
 		return Ok(None);
 	};
@@ -287,7 +293,9 @@ mod tests {
 
 	#[test]
 	fn credentials_round_trip_under_the_mcp_id() {
-		let store = Arc::new(CredentialStore::in_memory().expect("store"));
+		let store = Arc::new(std::sync::Mutex::new(
+			CredentialStore::in_memory().expect("store"),
+		));
 		let credentials = StoreOAuthCredentials::new(Arc::clone(&store));
 		let id = StoreOAuthCredentials::id_for("https://mcp.example/sse", Some("work"));
 		assert_eq!(id, "mcp_oauth:profile:work:https://mcp.example/sse");
@@ -308,14 +316,16 @@ mod tests {
 		assert_eq!(loaded.expires_at_ms, Some(1_700_000_000_000));
 
 		// The credential lives under its own provider row, not the server name.
-		let stored = store.get(&id).expect("get").expect("row");
+		let stored = store.lock().expect("store").get(&id).expect("get").expect("row");
 		assert_eq!(stored.provider, id);
 		assert_eq!(stored.credential.credential_type(), "oauth");
 	}
 
 	#[test]
 	fn empty_credential_reads_as_absent() {
-		let store = Arc::new(CredentialStore::in_memory().expect("store"));
+		let store = Arc::new(std::sync::Mutex::new(
+			CredentialStore::in_memory().expect("store"),
+		));
 		let credentials = StoreOAuthCredentials::new(Arc::clone(&store));
 		credentials.save("mcp_oauth:empty", &OAuthTokens::default());
 		assert!(credentials.load("mcp_oauth:empty").is_none());
@@ -390,7 +400,9 @@ mod tests {
 
 	#[tokio::test]
 	async fn provider_is_none_without_a_stored_credential() {
-		let store = Arc::new(CredentialStore::in_memory().expect("store"));
+		let store = Arc::new(std::sync::Mutex::new(
+			CredentialStore::in_memory().expect("store"),
+		));
 		let config = https_server(serde_json::json!({"clientId": "client-1"}));
 		let provider = provider_for_server(store, &config, None)
 			.await

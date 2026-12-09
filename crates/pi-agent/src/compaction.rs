@@ -1084,7 +1084,7 @@ mod tests {
 	#[test]
 	fn threshold_budget_ignores_the_reserve() {
 		let options = CompactionOptions {
-			threshold_percent: Some(50),
+			threshold_percent: Some(50.0),
 			reserve_tokens: DEFAULT_RESERVE_TOKENS,
 			..CompactionOptions::default()
 		};

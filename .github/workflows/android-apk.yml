@@ -404,7 +404,7 @@ jobs:
           chmod 0755 "$JNI/libaragent_py.so" "$JNI/libaragent_qjs.so"
           test "$(find "$JNI" -maxdepth 1 -type f -name '*.so' | wc -l)" -ge 5
           du -sh "$JNI" "$ASSETS/python314.zip"
-          ls -lh "$JNI" | head -40
+          ls -lh "$JNI"
       - name: Upload eval native libraries
         uses: actions/upload-artifact@v4
         with:

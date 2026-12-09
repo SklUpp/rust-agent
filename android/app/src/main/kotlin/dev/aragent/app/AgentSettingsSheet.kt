@@ -48,6 +48,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -306,7 +307,8 @@ fun AgentSettingsSheet(
     val settings = remember(settingsCatalog) { parseCatalogSettings(settingsCatalog) }
     val resolvedByPath = remember(settings) { settings.associate { it.path to it.resolved() } }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, skipPartiallyExpanded = true) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
             Row(
                 modifier = Modifier

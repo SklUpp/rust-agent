@@ -738,11 +738,16 @@ impl CompactionProvenance {
 	/// the caller already wrote. Idempotent: a replayed legacy entry gains the
 	/// fields it was missing without dropping its own.
 	pub fn apply_to_entry(&self, entry: &mut SessionEntry) {
-		entry
-			.extra
+		if !entry.extra.is_object() {
+			entry.extra = Value::Object(serde_json::Map::new());
+		}
+		let Some(extra) = entry.extra.as_object_mut() else {
+			return;
+		};
+		extra
 			.entry("details")
 			.or_insert_with(|| Value::Object(serde_json::Map::new()));
-		let Some(details) = entry.extra.get_mut("details").and_then(Value::as_object_mut) else {
+		let Some(details) = extra.get_mut("details").and_then(Value::as_object_mut) else {
 			return;
 		};
 		if let Some(method) = &self.method {
