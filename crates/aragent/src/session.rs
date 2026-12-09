@@ -5753,10 +5753,10 @@ fn fork_durable_atomic(
 							object.insert("parentId".into(), serde_json::json!(remap(parent)));
 						},
 						None => {
-							object.insert("parentId".into(), Value::Null);
+							object.insert("parentId".into(), serde_json::Value::Null);
 						},
 					}
-					if let Some(from) = object.get("fromId").and_then(Value::as_str).map(str::to_string)
+					if let Some(from) = object.get("fromId").and_then(serde_json::Value::as_str).map(str::to_string)
 						&& id_map.contains_key(&from)
 					{
 						object.insert("fromId".into(), serde_json::json!(remap(&from)));
