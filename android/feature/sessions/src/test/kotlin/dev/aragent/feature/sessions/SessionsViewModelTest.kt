@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -638,5 +639,54 @@ class SessionsViewModelTest {
             advanceUntilIdle()
 
             assertEquals(null, viewModel.state.value.error)
+        }
+
+    @Test
+    fun loadSessionsFlagsLoadingUntilScanCompletes() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+            assertFalse(viewModel.state.value.loadingSessions)
+
+            viewModel.loadSessions()
+            assertTrue(viewModel.state.value.loadingSessions)
+
+            advanceUntilIdle()
+            assertFalse(viewModel.state.value.loadingSessions)
+        }
+
+    @Test
+    fun unrelatedUpdatesReuseMemoisedVisibleSessions() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val sessionsDir = temp.newFolder("sessions")
+            backend.listSessionsResult = buildJsonObject {
+                put("ok", true)
+                put(
+                    "sessions",
+                    kotlinx.serialization.json.buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("id", "memo-1")
+                                put("title", "Memo session")
+                                put("modifiedMs", 1000L)
+                                put("sizeBytes", 0L)
+                                put("path", File(sessionsDir, "memo-1.jsonl").absolutePath)
+                            },
+                        )
+                    },
+                )
+            }.toString()
+            val viewModel = createViewModel(backend, sessionsDir, mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            val visible = viewModel.state.value.visibleSessions
+            assertEquals(1, visible.size)
+
+            viewModel.dismissError()
+            viewModel.dismissStatus()
+
+            assertSame(visible, viewModel.state.value.visibleSessions)
         }
 }

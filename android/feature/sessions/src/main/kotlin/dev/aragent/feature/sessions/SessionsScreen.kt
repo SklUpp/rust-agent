@@ -2,6 +2,7 @@ package dev.aragent.feature.sessions
 
 import dev.aragent.core.ui.AragentIcons
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -16,9 +17,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -33,6 +37,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -58,27 +63,39 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import dev.aragent.core.ui.ActionRow
+import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.EmptyStateCard
 import dev.aragent.core.ui.ErrorBannerCard
+import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.NoticeBanner
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.io.File
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun SessionsScreen(
     state: SessionsUiState,
@@ -134,30 +151,82 @@ fun SessionsScreen(
             }
         }
     }
+    val scope = rememberCoroutineScope()
+    var shareNotice by remember { mutableStateOf<String?>(null) }
+
+    /** Copies [source] into the FileProvider cache root and opens the system share sheet. */
+    suspend fun shareFile(source: File, mimeType: String, chooserTitle: String) {
+        val uri = withContext(Dispatchers.IO) {
+            val shareDir = File(context.cacheDir, "share").apply { mkdirs() }
+            val target = File(shareDir, source.name)
+            source.copyTo(target, overwrite = true)
+            FileProvider.getUriForFile(context, "${context.packageName}.files", target)
+        }
+        withContext(Dispatchers.Main.immediate) {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, chooserTitle))
+        }
+    }
+
+    val exportedHtml = state.exportedHtmlPath?.let(::File)?.takeIf { it.isFile }
+    val shareZip: () -> Unit = {
+        onExportZip { tempFile ->
+            shareFile(tempFile, "application/zip", "Share session archive")
+        }
+    }
+    val shareHtml: (() -> Unit)? = exportedHtml?.let { file ->
+        val action: () -> Unit = {
+            scope.launch {
+                runCatching { shareFile(file, "text/html", "Share session export") }
+                    .onFailure { error ->
+                        shareNotice = error.message ?: "Unable to share session export"
+                    }
+            }
+        }
+        action
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        state.error?.let { message ->
-            item(key = "error") {
-                ErrorBannerCard(
-                    errorText = message,
-                    onDismiss = onDismissError,
-                    actionLabel = "Refresh",
-                    onAction = onRefresh,
-                )
+        if (state.error != null || state.status != null || shareNotice != null) {
+            stickyHeader(key = "banners", contentType = "banner") {
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        state.error?.let { message ->
+                            ErrorBannerCard(
+                                errorText = message,
+                                onDismiss = onDismissError,
+                                actionLabel = "Refresh",
+                                onAction = onRefresh,
+                            )
+                        }
+                        state.status?.let { message ->
+                            NoticeBanner(text = message, onDismiss = onDismissStatus)
+                        }
+                        shareNotice?.let { message ->
+                            NoticeBanner(
+                                text = message,
+                                onDismiss = { shareNotice = null },
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        state.status?.let { message ->
-            item(key = "status") {
-                NoticeBanner(text = message, onDismiss = onDismissStatus)
-            }
-        }
-
-        item(key = "active-session") {
+        item(key = "active-session", contentType = "active-session") {
             ActiveSessionCard(
                 state = state,
                 onNewSession = onNewSession,
@@ -174,10 +243,12 @@ fun SessionsScreen(
                         "aragent-session-${System.currentTimeMillis()}.zip",
                     )
                 },
+                onShareZip = shareZip,
+                onShareHtml = shareHtml,
             )
         }
 
-        item(key = "history-header") {
+        item(key = "history-header", contentType = "header") {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -215,7 +286,7 @@ fun SessionsScreen(
             }
         }
 
-        item(key = "session-search") {
+        item(key = "session-search", contentType = "search") {
             OutlinedTextField(
                 value = state.searchQuery,
                 onValueChange = onSearchQueryChange,
@@ -243,8 +314,12 @@ fun SessionsScreen(
             )
         }
 
-        if (visibleSessions.isEmpty()) {
-            item(key = "sessions-empty") {
+        if (state.loadingSessions && state.sessions.isEmpty()) {
+            item(key = "sessions-loading", contentType = "loading") {
+                LoadingRow(label = "Loading sessions…")
+            }
+        } else if (visibleSessions.isEmpty()) {
+            item(key = "sessions-empty", contentType = "empty") {
                 EmptyStateCard(
                     icon = AragentIcons.Outlined.History,
                     title = if (filterCurrentWorkspace && state.sessions.isNotEmpty()) {
@@ -266,7 +341,11 @@ fun SessionsScreen(
                 )
             }
         } else {
-            items(visibleSessions, key = { it.path }) { session ->
+            items(
+                items = visibleSessions,
+                key = { it.path },
+                contentType = { "session-row" },
+            ) { session ->
                 val isSelected = session.path == state.selectedSessionPath
                 val isCurrent = session.path == state.sessionFile
                 val displayName = session.name.ifBlank {
@@ -341,7 +420,7 @@ fun SessionsScreen(
             }
         }
 
-        item(key = "advanced-section") {
+        item(key = "advanced-section", contentType = "advanced") {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = MaterialTheme.shapes.medium,
@@ -351,7 +430,8 @@ fun SessionsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { showAdvanced = !showAdvanced },
+                            .heightIn(min = AragentDimensTokens.touchTarget)
+                            .clickable(role = Role.Button) { showAdvanced = !showAdvanced },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -404,7 +484,12 @@ fun SessionsScreen(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                IconButton(onClick = onRefresh, modifier = Modifier.size(28.dp)) {
+                                IconButton(
+                                    onClick = onRefresh,
+                                    modifier = Modifier
+                                        .size(AragentDimensTokens.touchTarget)
+                                        .semantics { role = Role.Button },
+                                ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Refresh,
                                         contentDescription = "Refresh branch points",
@@ -423,52 +508,6 @@ fun SessionsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    state.branchPoints.forEach { point ->
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            shape = MaterialTheme.shapes.small,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { onBranch(point.entryId) },
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier.weight(1f),
-                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                                ) {
-                                                    Text(
-                                                        text = point.text
-                                                            .replace('\n', ' ')
-                                                            .trim()
-                                                            .ifBlank { "(empty message)" },
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                    Text(
-                                                        text = point.entryId,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontFamily = FontFamily.Monospace,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                                Icon(
-                                                    imageVector = AragentIcons.Outlined.CallSplit,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp),
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -490,6 +529,16 @@ fun SessionsScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (showAdvanced && !state.loadingBranchPoints) {
+            items(
+                items = state.branchPoints,
+                key = { "branch-${it.entryId}" },
+                contentType = { "branch-row" },
+            ) { point ->
+                BranchPointRow(point = point, onBranch = onBranch)
             }
         }
     }
@@ -531,6 +580,7 @@ fun SessionsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -545,43 +595,100 @@ fun SessionsScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                SessionSheetAction("Resume") {
-                    actionTarget = null
-                    onSwitchSession(session.path)
-                }
-                SessionSheetAction("Fork") {
-                    actionTarget = null
-                    onSelectSession(session.path)
-                    onForkSelected()
-                }
-                SessionSheetAction("Rename", enabled = isCurrent) {
-                    actionTarget = null
-                    renameInput = session.name
-                    renameTarget = session
-                }
-                SessionSheetAction(if (pinned) "Unpin" else "Pin") {
-                    actionTarget = null
-                    onTogglePin(session.path)
-                }
-                SessionSheetAction("Move project", enabled = isCurrent) {
-                    actionTarget = null
-                    actionMoveInput = session.cwd ?: session.path.substringBeforeLast('/')
-                    actionMoveTarget = session
-                }
-                SessionSheetAction("Export HTML", enabled = isCurrent) {
-                    actionTarget = null
-                    onExportHtml()
-                }
-                SessionSheetAction("Export .zip", enabled = isCurrent) {
-                    actionTarget = null
-                    zipExportLauncher.launch(
-                        "aragent-session-${System.currentTimeMillis()}.zip",
+                ActionRow(
+                    icon = Icons.Outlined.PlayArrow,
+                    label = "Resume",
+                    onClick = {
+                        actionTarget = null
+                        onSwitchSession(session.path)
+                    },
+                )
+                ActionRow(
+                    icon = AragentIcons.Outlined.CallSplit,
+                    label = "Fork",
+                    onClick = {
+                        actionTarget = null
+                        onSelectSession(session.path)
+                        onForkSelected()
+                    },
+                )
+                ActionRow(
+                    icon = Icons.Outlined.Edit,
+                    label = "Rename",
+                    enabled = isCurrent,
+                    onClick = {
+                        actionTarget = null
+                        renameInput = session.name
+                        renameTarget = session
+                    },
+                )
+                ActionRow(
+                    icon = Icons.Outlined.Star,
+                    label = if (pinned) "Unpin" else "Pin",
+                    onClick = {
+                        actionTarget = null
+                        onTogglePin(session.path)
+                    },
+                )
+                ActionRow(
+                    icon = AragentIcons.Outlined.Folder,
+                    label = "Move project",
+                    enabled = isCurrent,
+                    onClick = {
+                        actionTarget = null
+                        actionMoveInput = session.cwd ?: session.path.substringBeforeLast('/')
+                        actionMoveTarget = session
+                    },
+                )
+                ActionRow(
+                    icon = AragentIcons.Outlined.OpenInNew,
+                    label = "Export HTML",
+                    enabled = isCurrent,
+                    onClick = {
+                        actionTarget = null
+                        onExportHtml()
+                    },
+                )
+                ActionRow(
+                    icon = AragentIcons.Outlined.FileUpload,
+                    label = "Export .zip",
+                    enabled = isCurrent,
+                    onClick = {
+                        actionTarget = null
+                        zipExportLauncher.launch(
+                            "aragent-session-${System.currentTimeMillis()}.zip",
+                        )
+                    },
+                )
+                ActionRow(
+                    icon = Icons.Outlined.Share,
+                    label = "Share .zip",
+                    enabled = isCurrent && !state.exportingZip,
+                    onClick = {
+                        actionTarget = null
+                        shareZip()
+                    },
+                )
+                if (shareHtml != null) {
+                    ActionRow(
+                        icon = Icons.Outlined.Share,
+                        label = "Share HTML",
+                        enabled = isCurrent,
+                        onClick = {
+                            actionTarget = null
+                            shareHtml()
+                        },
                     )
                 }
-                SessionSheetAction("Delete") {
-                    actionTarget = null
-                    deleteTarget = session
-                }
+                ActionRow(
+                    icon = Icons.Outlined.Delete,
+                    label = "Delete",
+                    destructive = true,
+                    onClick = {
+                        actionTarget = null
+                        deleteTarget = session
+                    },
+                )
             }
         }
     }
@@ -656,17 +763,52 @@ fun SessionsScreen(
 }
 
 @Composable
-private fun SessionSheetAction(
-    label: String,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
+private fun BranchPointRow(
+    point: BranchPoint,
+    onBranch: (String) -> Unit,
 ) {
-    TextButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.fillMaxWidth(),
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = AragentDimensTokens.touchTarget)
+            .clickable(role = Role.Button) { onBranch(point.entryId) },
     ) {
-        Text(label, modifier = Modifier.fillMaxWidth())
+        Row(
+            modifier = Modifier.padding(AragentSpacingTokens.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs),
+            ) {
+                Text(
+                    text = point.text
+                        .replace('\n', ' ')
+                        .trim()
+                        .ifBlank { "(empty message)" },
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = point.entryId,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = AragentIcons.Outlined.CallSplit,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
     }
 }
 
@@ -683,9 +825,12 @@ private fun ActiveSessionCard(
     onHandoff: (String?) -> Unit,
     onMoveSession: (String) -> Unit = {},
     onExportZip: () -> Unit = {},
+    onShareZip: () -> Unit = {},
+    onShareHtml: (() -> Unit)? = null,
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
+    val shareHtmlAction = onShareHtml
     var copiedPath by remember(state.sessionFile) { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf("") }
@@ -734,12 +879,13 @@ private fun ActiveSessionCard(
                     Box {
                         IconButton(
                             onClick = { showActions = true },
-                            modifier = Modifier.size(28.dp),
+                            modifier = Modifier
+                                .size(AragentDimensTokens.touchTarget)
+                                .semantics { role = Role.Button },
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.MoreVert,
                                 contentDescription = "Session actions",
-                                modifier = Modifier.size(18.dp),
                             )
                         }
                         DropdownMenu(
@@ -804,6 +950,23 @@ private fun ActiveSessionCard(
                                 enabled = !state.sessionId.isNullOrBlank() && !state.exportingZip,
                             )
                             DropdownMenuItem(
+                                text = { Text("Share .zip") },
+                                onClick = {
+                                    showActions = false
+                                    onShareZip()
+                                },
+                                enabled = !state.sessionId.isNullOrBlank() && !state.exportingZip,
+                            )
+                            if (shareHtmlAction != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Share HTML") },
+                                    onClick = {
+                                        showActions = false
+                                        shareHtmlAction()
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
                                 text = { Text("Copy path") },
                                 onClick = {
                                     showActions = false
@@ -833,19 +996,21 @@ private fun ActiveSessionCard(
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (state.contextTokens > 0L || state.contextWindow > 0L) {
-                    item(key = "context") {
+                    item(key = "context", contentType = "stat") {
                         StatChip("ctx ${formatTokens(state.contextTokens)}/${formatTokens(state.contextWindow)}")
                     }
                 }
                 state.thinkingLevel?.let { level ->
-                    item(key = "thinking") { StatChip("thinking $level") }
+                    item(key = "thinking", contentType = "stat") { StatChip("thinking $level") }
                 }
-                item(key = "messages") { StatChip("${state.messageCount} messages") }
-                item(key = "auto-compact") {
+                item(key = "messages", contentType = "stat") {
+                    StatChip("${state.messageCount} messages")
+                }
+                item(key = "auto-compact", contentType = "stat") {
                     StatChip("auto-compact ${if (state.autoCompaction) "on" else "off"}")
                 }
                 if (state.fastModeEnabled) {
-                    item(key = "fast-mode") { StatChip("fast mode") }
+                    item(key = "fast-mode", contentType = "stat") { StatChip("fast mode") }
                 }
             }
 

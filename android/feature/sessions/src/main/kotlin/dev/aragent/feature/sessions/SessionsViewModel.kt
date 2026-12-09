@@ -73,6 +73,9 @@ data class SessionsUiState(
     val streaming: Boolean = false,
     val models: List<ModelOption> = emptyList(),
     val sessions: List<SessionEntry> = emptyList(),
+    val loadingSessions: Boolean = false,
+    /** Memoised filter/sort result; maintained by [SessionsViewModel] when its inputs change. */
+    val visibleSessions: List<SessionEntry> = emptyList(),
     val selectedSessionPath: String? = null,
     val stats: SessionStatsUi = SessionStatsUi(),
     val branchPoints: List<BranchPoint> = emptyList(),
@@ -93,30 +96,6 @@ data class SessionsUiState(
     val contextWindow: Long get() = stats.contextWindow
     val messageCount: Int get() = stats.messageCount
     val autoCompaction: Boolean get() = stats.autoCompaction
-    val visibleSessions: List<SessionEntry>
-        get() {
-            val target = activeWorkspaceCanonicalPath
-            val scoped = if (!filterByWorkspace || target == null) {
-                sessions
-            } else {
-                sessions.filter { it.canonicalCwd == target }
-            }
-            val needle = searchQuery.trim()
-            val searched = if (needle.isEmpty()) {
-                scoped
-            } else {
-                scoped.filter { entry ->
-                    entry.name.contains(needle, ignoreCase = true) ||
-                        entry.sessionName.orEmpty().contains(needle, ignoreCase = true) ||
-                        entry.cwd.orEmpty().contains(needle, ignoreCase = true) ||
-                        entry.path.contains(needle, ignoreCase = true)
-                }
-            }
-            return searched.sortedWith(
-                compareByDescending<SessionEntry> { it.path in pinnedPaths }
-                    .thenByDescending { it.modified },
-            )
-        }
 }
 
 class SessionsViewModel(
@@ -127,6 +106,35 @@ class SessionsViewModel(
 
     private val _state = MutableStateFlow(SessionsUiState())
     val state: StateFlow<SessionsUiState> = _state.asStateFlow()
+
+    /**
+     * Single write path. Recomputes [SessionsUiState.visibleSessions] only when one of
+     * its inputs changes, so screens never filter or sort during recomposition.
+     */
+    private fun updateState(transform: (SessionsUiState) -> SessionsUiState) {
+        _state.update { current ->
+            val next = transform(current)
+            val viewInputsChanged =
+                next.sessions !== current.sessions ||
+                    next.filterByWorkspace != current.filterByWorkspace ||
+                    next.activeWorkspaceCanonicalPath != current.activeWorkspaceCanonicalPath ||
+                    next.searchQuery != current.searchQuery ||
+                    next.pinnedPaths != current.pinnedPaths
+            if (viewInputsChanged) {
+                next.copy(
+                    visibleSessions = filterVisibleSessions(
+                        sessions = next.sessions,
+                        filterByWorkspace = next.filterByWorkspace,
+                        activeWorkspaceCanonicalPath = next.activeWorkspaceCanonicalPath,
+                        searchQuery = next.searchQuery,
+                        pinnedPaths = next.pinnedPaths,
+                    ),
+                )
+            } else {
+                next
+            }
+        }
+    }
 
     /**
      * Invoked after a session switch/fork commits. The host resolves `cwd` to
@@ -142,12 +150,12 @@ class SessionsViewModel(
     }
 
     fun setSearchQuery(query: String) {
-        _state.update { it.copy(searchQuery = query) }
+        updateState { it.copy(searchQuery = query) }
     }
 
     fun togglePin(path: String) {
         if (path.isBlank()) return
-        _state.update {
+        updateState {
             val pinned = if (path in it.pinnedPaths) {
                 it.pinnedPaths - path
             } else {
@@ -162,17 +170,17 @@ class SessionsViewModel(
         if (target.isEmpty()) return
         val sessionId = _state.value.sessionId
         if (sessionId.isNullOrBlank()) {
-            _state.update { it.copy(error = "No active session to move") }
+            updateState { it.copy(error = "No active session to move") }
             return
         }
         viewModelScope.launch {
             repository.moveSession(sessionsDir.absolutePath, sessionId, target)
                 .onSuccess {
-                    _state.update { it.copy(status = "Session moved to $target", error = null) }
+                    updateState { it.copy(status = "Session moved to $target", error = null) }
                     refresh()
                 }
                 .onFailure { error ->
-                    _state.update { it.copy(error = error.message ?: "Unable to move session") }
+                    updateState { it.copy(error = error.message ?: "Unable to move session") }
                 }
         }
     }
@@ -188,15 +196,15 @@ class SessionsViewModel(
         if (_state.value.exportingZip) return
         val sessionId = _state.value.sessionId
         if (sessionId.isNullOrBlank()) {
-            _state.update { it.copy(error = "No active session to export") }
+            updateState { it.copy(error = "No active session to export") }
             return
         }
-        _state.update { it.copy(exportingZip = true, error = null) }
+        updateState { it.copy(exportingZip = true, error = null) }
         viewModelScope.launch(ioDispatcher) {
             val tempFile = runCatching {
                 File.createTempFile("aragent-session-", ".zip")
             }.getOrElse { error ->
-                _state.update {
+                updateState {
                     it.copy(
                         exportingZip = false,
                         error = "Unable to create zip temp file: ${error.message ?: "unknown error"}",
@@ -212,7 +220,7 @@ class SessionsViewModel(
                 )
                 if (exported.isFailure) {
                     tempFile.delete()
-                    _state.update {
+                    updateState {
                         it.copy(
                             status = null,
                             error = exported.exceptionOrNull()?.message
@@ -224,11 +232,11 @@ class SessionsViewModel(
                 try {
                     writeToDestination(tempFile)
                     tempFile.delete()
-                    _state.update { it.copy(status = "Saved session zip", error = null) }
+                    updateState { it.copy(status = "Saved session zip", error = null) }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
-                    _state.update {
+                    updateState {
                         it.copy(
                             status = null,
                             error = "Unable to save zip (${error.message ?: "copy failed"}); " +
@@ -237,7 +245,7 @@ class SessionsViewModel(
                     }
                 }
             } finally {
-                _state.update { it.copy(exportingZip = false) }
+                updateState { it.copy(exportingZip = false) }
             }
         }
     }
@@ -249,15 +257,16 @@ class SessionsViewModel(
                     runCatching { File(raw).canonicalPath }.getOrElse { raw }
                 }
             }
-            _state.update { it.copy(activeWorkspaceCanonicalPath = canonical) }
+            updateState { it.copy(activeWorkspaceCanonicalPath = canonical) }
         }
     }
 
     fun setFilterByWorkspace(enabled: Boolean) {
-        _state.update { it.copy(filterByWorkspace = enabled) }
+        updateState { it.copy(filterByWorkspace = enabled) }
     }
 
     fun loadSessions() {
+        updateState { it.copy(loadingSessions = true) }
         viewModelScope.launch {
             val nativeEntries = withContext(ioDispatcher) {
                 repository.listSessions(sessionsDir.absolutePath)
@@ -274,7 +283,7 @@ class SessionsViewModel(
                     .sortedByDescending { it.modified }
                     .take(MAX_SESSIONS)
             }
-            _state.update { it.copy(sessions = merged) }
+            updateState { it.copy(sessions = merged, loadingSessions = false) }
         }
     }
 
@@ -322,7 +331,7 @@ class SessionsViewModel(
             .orEmpty()
     }.getOrDefault(emptyList())
     fun selectSession(path: String) {
-        _state.update { it.copy(selectedSessionPath = path) }
+        updateState { it.copy(selectedSessionPath = path) }
     }
 
     fun resumeSelectedSession() {
@@ -355,7 +364,7 @@ class SessionsViewModel(
         }
         val forkedPath = forkedSessionPath(frame.data)
         val cwd = sessionCwd(path, frame.data)
-        _state.update {
+        updateState {
             it.copy(
                 status = "Forked session",
                 selectedSessionPath = forkedPath ?: it.selectedSessionPath,
@@ -393,7 +402,7 @@ class SessionsViewModel(
             repository.state()
                 .onSuccess(::applyState)
                 .onFailure { error ->
-                    _state.update { it.copy(error = error.message ?: "state unavailable") }
+                    updateState { it.copy(error = error.message ?: "state unavailable") }
                 }
         }
     }
@@ -404,7 +413,7 @@ class SessionsViewModel(
             repository.send(RpcCommand.GetAvailableModels())
                 .onFailure { error ->
                     AragentLog.w(AragentLog.TAG_UI, "SessionsViewModel.loadModels failed", error)
-                    _state.update { it.copy(error = error.message ?: "models unavailable") }
+                    updateState { it.copy(error = error.message ?: "models unavailable") }
                 }
         }
     }
@@ -414,7 +423,7 @@ class SessionsViewModel(
         viewModelScope.launch {
             repository.send(RpcCommand.NewSession())
                 .onSuccess {
-                    _state.update {
+                    updateState {
                         it.copy(
                             status = "New session created",
                             selectedSessionPath = null,
@@ -448,7 +457,7 @@ class SessionsViewModel(
         }.onSuccess { frame ->
             val cwd = requestedCwd
                 ?: sessionCwd(path, frame.data)
-            _state.update {
+            updateState {
                 it.copy(
                     status = "Session switched",
                     selectedSessionPath = path,
@@ -475,7 +484,7 @@ class SessionsViewModel(
                 RpcCommand.SetModel(id = id, provider = provider, modelId = modelId)
             }
                 .onSuccess {
-                    _state.update { it.copy(status = "Model set to $provider/$modelId") }
+                    updateState { it.copy(status = "Model set to $provider/$modelId") }
                     refresh()
                 }
                 .onFailure(::fail)
@@ -484,18 +493,18 @@ class SessionsViewModel(
 
     fun loadBranchPoints() {
         viewModelScope.launch {
-            _state.update { it.copy(loadingBranchPoints = true) }
+            updateState { it.copy(loadingBranchPoints = true) }
             repository.request(timeoutMs = 15_000L) { id ->
                 RpcCommand.GetBranchMessages(id = id)
             }.onSuccess { frame ->
-                _state.update {
+                updateState {
                     it.copy(
                         branchPoints = parseBranchPoints(frame.data),
                         loadingBranchPoints = false,
                     )
                 }
             }.onFailure { error ->
-                _state.update {
+                updateState {
                     it.copy(
                         branchPoints = emptyList(),
                         loadingBranchPoints = false,
@@ -512,7 +521,7 @@ class SessionsViewModel(
         viewModelScope.launch {
             repository.send(RpcCommand.Branch(entryId = id))
                 .onSuccess {
-                    _state.update { it.copy(status = "Branched at $id") }
+                    updateState { it.copy(status = "Branched at $id") }
                     loadBranchPoints()
                 }
                 .onFailure(::fail)
@@ -529,7 +538,7 @@ class SessionsViewModel(
             repository.request { id ->
                 RpcCommand.SetSessionName(id = id, name = trimmed)
             }.onSuccess {
-                _state.update { it.copy(sessionName = trimmed, status = "Session renamed") }
+                updateState { it.copy(sessionName = trimmed, status = "Session renamed") }
                 loadSessions()
             }.onFailure(::fail)
         }
@@ -579,7 +588,7 @@ class SessionsViewModel(
                 }
             }
             deleted.onSuccess { target ->
-                _state.update { current ->
+                updateState { current ->
                     current.copy(
                         sessions = current.sessions.filterNot { it.path == trimmed },
                         selectedSessionPath = current.selectedSessionPath?.takeUnless { it == trimmed },
@@ -597,7 +606,7 @@ class SessionsViewModel(
             }.onSuccess { frame ->
                 val path = (frame.data as? JsonObject)?.get("path").asStringOrNull()
                     ?: frame.data.asStringOrNull()
-                _state.update {
+                updateState {
                     it.copy(
                         exportedHtmlPath = path,
                         status = path?.let { exported -> "Exported to ${File(exported).name}" }
@@ -624,7 +633,7 @@ class SessionsViewModel(
                 RpcCommand.Compact(id = id)
             }.onSuccess { frame ->
                 (frame.data as? JsonObject)?.let { applyStats(it) }
-                _state.update { it.copy(status = "Session compacted") }
+                updateState { it.copy(status = "Session compacted") }
                 refresh()
                 loadSessions()
                 loadStats()
@@ -639,7 +648,7 @@ class SessionsViewModel(
                 RpcCommand.Handoff(id = id, customInstructions = custom)
             }.onSuccess { frame ->
                 val savedPath = (frame.data as? JsonObject)?.get("savedPath").asStringOrNull()
-                _state.update {
+                updateState {
                     it.copy(
                         status = savedPath?.let { saved -> "Handed off to ${File(saved).name}" }
                             ?: "Handoff complete",
@@ -653,19 +662,19 @@ class SessionsViewModel(
     }
 
     fun dismissError() {
-        _state.update { it.copy(error = null) }
+        updateState { it.copy(error = null) }
     }
 
     private fun handleFrame(frame: RpcFrame) {
         when {
             frame.type == RpcFrameTypes.READY -> {
-                _state.update { it.copy(error = null) }
+                updateState { it.copy(error = null) }
                 refresh()
                 loadModels()
                 loadStats()
             }
             frame.type == RpcFrameTypes.AGENT_END -> {
-                _state.update { it.copy(streaming = false) }
+                updateState { it.copy(streaming = false) }
                 loadBranchPoints()
                 loadStats()
             }
@@ -673,7 +682,7 @@ class SessionsViewModel(
                 frame.command == "get_available_models" &&
                 frame.success == true -> {
                 val models = parseModels(frame.data)
-                _state.update { it.copy(models = models) }
+                updateState { it.copy(models = models) }
             }
             frame.type == RpcFrameTypes.RESPONSE && frame.success == false ->
                 fail(IllegalStateException(frame.error ?: "command failed"))
@@ -689,7 +698,7 @@ class SessionsViewModel(
                 ?: it["modelId"]?.jsonPrimitive?.contentOrNull
             if (provider != null && id != null) "$provider/$id" else null
         }
-        _state.update {
+        updateState {
             it.copy(
                 sessionId = objectValue["sessionId"].asStringOrNull(),
                 sessionName = objectValue["sessionName"].asStringOrNull(),
@@ -722,7 +731,7 @@ class SessionsViewModel(
 
     private fun applyStats(element: JsonElement?) {
         val objectValue = element as? JsonObject ?: return
-        _state.update { it.copy(stats = statsFrom(objectValue, it.stats), error = null) }
+        updateState { it.copy(stats = statsFrom(objectValue, it.stats), error = null) }
     }
 
     private fun parseBranchPoints(element: JsonElement?): List<BranchPoint> {
@@ -760,11 +769,11 @@ class SessionsViewModel(
         }
     }
     fun dismissStatus() {
-        _state.update { it.copy(status = null) }
+        updateState { it.copy(status = null) }
     }
 
     private fun fail(error: Throwable) {
-        _state.update { it.copy(error = error.message ?: "session command failed") }
+        updateState { it.copy(error = error.message ?: "session command failed") }
     }
     private companion object {
         private fun formatSessionTitle(filename: String): String {
