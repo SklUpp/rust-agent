@@ -3377,7 +3377,7 @@ pub fn finish_turn(&mut self, prepared: &mut PreparedTurn, outcome: &TurnOutcome
 				} else {
 					self.prompt_cache_key.clone()
 				};
-				match runtime::build_switch_provider(
+				match runtime::build_switch_provider_with_cwd(
 					&self.catalog,
 					&self.config,
 					&switch_target,
@@ -3386,6 +3386,7 @@ pub fn finish_turn(&mut self, prepared: &mut PreparedTurn, outcome: &TurnOutcome
 					None,
 					cache_key,
 					&self.store.service_tier_by_family(),
+					Some(self.cwd.as_path()),
 				) {
 					Ok(provider) => {
 						// Ephemeral role: resume/fork fall back to the configured
@@ -3476,6 +3477,7 @@ pub fn finish_turn(&mut self, prepared: &mut PreparedTurn, outcome: &TurnOutcome
 			let artifacts = self.plan_artifacts();
 			let catalog = Arc::clone(&self.catalog);
 			let config = self.config.clone();
+			let cwd = self.cwd.clone();
 			let root_provider = self.provider.clone();
 			let root_base_url = self.root_base_url.clone();
 			let root_api_key = self.api_key.clone();
@@ -3539,7 +3541,7 @@ pub fn finish_turn(&mut self, prepared: &mut PreparedTurn, outcome: &TurnOutcome
 					));
 				}
 				let cache_key = if inherited { None } else { root_cache_key.clone() };
-				let provider = runtime::build_switch_provider(
+				let provider = runtime::build_switch_provider_with_cwd(
 					&catalog,
 					&config,
 					&switch_target,
@@ -3547,6 +3549,7 @@ pub fn finish_turn(&mut self, prepared: &mut PreparedTurn, outcome: &TurnOutcome
 					None,
 					cache_key,
 					&service_tiers,
+					Some(cwd.as_path()),
 				)?;
 				Ok((provider, switch_target, switch_thinking, api_key))
 			});

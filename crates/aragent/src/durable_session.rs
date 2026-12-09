@@ -3274,6 +3274,22 @@ fn seed_entries(
 	let replayable = crate::session::replayable_message_entries(&source);
 	let path_refs: Vec<&SessionEntry> = path_entries.iter().collect();
 	let replayable = crate::session::filter_messages_after_reset(&path_refs, &replayable);
+	// Match `normalize_history_lead`, which the live replay applies to the
+	// branch/reset view: an orphaned assistant/tool lead is not part of the
+	// normalized replay, so it must not be part of the resume seed either
+	// (otherwise the first durable write aligns against a longer revision).
+	// A compaction projection is exempt: its leading user notice is synthetic
+	// and skipped by `project_message`, so its retained tail must stay.
+	let replayable: Vec<&MessageEntry> = match projection {
+		Some(projection) if !projection.preserve_branch => replayable,
+		_ => replayable
+			.iter()
+			.copied()
+			.skip_while(|entry| {
+				matches!(entry.message.role.as_str(), "assistant" | "toolResult")
+			})
+			.collect(),
+	};
 
 	// Ensure replay avoids dangling calls, failing closed when unresolvable.
 	for (idx, entry) in replayable.iter().enumerate() {
@@ -4589,6 +4605,85 @@ mod projection_tests {
 			.filter_map(|(_, id)| id)
 			.collect();
 		assert_eq!(ids, vec!["u1", "a1", "t1"], "sibling result is replayed after its call");
+	}
+
+	#[test]
+	fn seed_skips_an_orphaned_lead_matching_normalized_replay() {
+		let assistant = entry(json!({
+			"type": "message",
+			"id": "a1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": { "role": "assistant", "content": "plain answer", "timestamp": 1 }
+		}));
+		let tool = entry(json!({
+			"type": "message",
+			"id": "t1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": {
+				"role": "toolResult",
+				"toolCallId": "c1",
+				"toolName": "bash",
+				"content": "ok",
+				"isError": false,
+				"timestamp": 1
+			}
+		}));
+		let branch = vec![assistant, tool, user("u1")];
+		let ids: Vec<String> = seed_entries(&branch, None, &branch, &[])
+			.expect("seed")
+			.into_iter()
+			.filter_map(|(_, id)| id)
+			.collect();
+		assert_eq!(
+			ids,
+			vec!["u1"],
+			"the resume seed matches the normalized replay lead"
+		);
+	}
+
+	#[test]
+	fn seed_keeps_the_retained_tail_under_a_compaction_projection() {
+		let assistant = entry(json!({
+			"type": "message",
+			"id": "a1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": { "role": "assistant", "content": "answer after the cut", "timestamp": 1 }
+		}));
+		let tool = entry(json!({
+			"type": "message",
+			"id": "t1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": {
+				"role": "toolResult",
+				"toolCallId": "c1",
+				"toolName": "bash",
+				"content": "ok",
+				"isError": false,
+				"timestamp": 1
+			}
+		}));
+		let projection = super::StoredProjection {
+			kept:            vec!["a1".to_string(), "t1".to_string()],
+			synthetic:       vec![json!({
+				"role": "user",
+				"content": "[System notice: pruned]",
+				"custom_type": "compaction-notice"
+			})],
+			anchor:          None,
+			rewrites:        Default::default(),
+			preserve_branch: false,
+		};
+		let branch = vec![assistant, tool];
+		let ids: Vec<String> = seed_entries(&branch, Some(&projection), &branch, &[])
+			.expect("seed")
+			.into_iter()
+			.filter_map(|(_, id)| id)
+			.collect();
+		assert_eq!(
+			ids,
+			vec!["a1", "t1"],
+			"a synthetic user notice anchors the retained tail; the seed keeps it"
+		);
 	}
 
 	#[test]

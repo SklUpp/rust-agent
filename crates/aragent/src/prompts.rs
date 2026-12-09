@@ -64,7 +64,7 @@ pub struct PromptAssembly {
 pub fn resolve_input(input: &str) -> String {
 	if input.contains('\n') {
 		let mut stack = Vec::new();
-		return expand_at_imports(input, Path::new("."), 0, &mut stack);
+		return expand_at_imports(input, Path::new("."), 0, &mut stack, None);
 	}
 	match fs::read_to_string(input) {
 		Ok(content) => {
@@ -72,11 +72,11 @@ pub fn resolve_input(input: &str) -> String {
 			// Seed the stack with the source file so a file that includes itself
 			// (directly or through a cycle) terminates immediately.
 			let mut stack = vec![Path::new(input).to_path_buf()];
-			expand_at_imports(&content, base, 0, &mut stack)
+			expand_at_imports(&content, base, 0, &mut stack, None)
 		},
 		Err(_) => {
 			let mut stack = Vec::new();
-			expand_at_imports(input, Path::new("."), 0, &mut stack)
+			expand_at_imports(input, Path::new("."), 0, &mut stack, None)
 		},
 	}
 }
@@ -96,6 +96,7 @@ fn expand_at_imports(
 	base: &Path,
 	depth: usize,
 	stack: &mut Vec<PathBuf>,
+	allowed_root: Option<&Path>,
 ) -> String {
 	if depth >= MAX_AT_IMPORT_DEPTH {
 		return text.to_string();
@@ -123,6 +124,11 @@ fn expand_at_imports(
 		let import = path
 			.as_deref()
 			.filter(|path| !stack.iter().any(|seen| seen == path))
+			// Workspace context files are untrusted content: never let a repo
+			// `@path` escape its trust boundary (absolute, `~`, or `../`).
+			.filter(|path| {
+				allowed_root.is_none_or(|root| import_within_root(path, root))
+			})
 			.and_then(|path| fs::read_to_string(path).ok().map(|content| (path.to_path_buf(), content)));
 		match import {
 			Some((path, content)) => {
@@ -133,6 +139,7 @@ fn expand_at_imports(
 					nested_base,
 					depth + 1,
 					stack,
+					allowed_root,
 				);
 				stack.pop();
 				out.push_str(&expanded);
@@ -184,6 +191,21 @@ fn at_import_target(line: &str) -> Option<(&str, &str)> {
 	}
 	let trailing = rest[end..].trim_start();
 	Some((target, trailing))
+}
+
+/// Canonical containment check for a discovered context file's imports.
+///
+/// Both sides are canonicalized so symlinks and `..` cannot smuggle an outside
+/// path in. A non-existent target (nothing to read) or uncanonicalizable root
+/// fails closed.
+fn import_within_root(path: &Path, root: &Path) -> bool {
+	let Ok(root) = fs::canonicalize(root) else {
+		return false;
+	};
+	let Ok(target) = fs::canonicalize(path) else {
+		return false;
+	};
+	target.starts_with(&root)
 }
 
 fn resolve_import_path(target: &str, base: &Path) -> Option<PathBuf> {
@@ -293,10 +315,21 @@ fn resolve_with_share_dirs(
 		system.push('\n');
 	}
 	let mut files = assembly.context_files;
+	// Trust boundary per discovered file: user/global files may include from
+	// the agent dir; everything else is confined to the session cwd.
+	let agent_roots: Vec<PathBuf> = [Some(dirs::agent_dir()), dirs::legacy_agent_dir()]
+		.into_iter()
+		.flatten()
+		.collect();
 	for file in &mut files {
 		let base = file.path.parent().unwrap_or_else(|| Path::new("."));
+		let root = agent_roots
+			.iter()
+			.find(|root| file.path.starts_with(root))
+			.cloned()
+			.unwrap_or_else(|| cwd.to_path_buf());
 		let mut stack = vec![file.path.clone()];
-		file.content = expand_at_imports(&file.content, base, 0, &mut stack);
+		file.content = expand_at_imports(&file.content, base, 0, &mut stack, Some(&root));
 	}
 	Ok(Prompts {
 		system: Some(system),
@@ -817,32 +850,71 @@ mod tests {
 
 	#[test]
 	fn context_dedupe_never_lets_an_ancestor_drop_a_closer_file() {
-		let ancestor = ContextFile {
+		// (a) A closer subset survives even when an earlier ancestor is its
+		// superset: dropping is only ever performed by a *later* file.
+		let ancestor_superset = ContextFile {
 			path:    PathBuf::from("/repo/AGENTS.md"),
-			content: "ancestor rule one.\n\nancestor rule two.".to_string(),
+			content: "rule a\n\nrule b\n\nrule c".to_string(),
 		};
-		let closer = ContextFile {
+		let intervening_rule = ContextFile {
+			path:    PathBuf::from("/repo/intervening.md"),
+			content: "rule a".to_string(),
+		};
+		let closer_subset = ContextFile {
 			path:    PathBuf::from("/repo/pkg/AGENTS.md"),
-			content: "ancestor rule one.\n\nancestor rule two.".to_string(),
+			content: "rule a\n\nrule b".to_string(),
 		};
-		let deduped = dedupe_context_files(vec![ancestor, closer]);
-		assert_eq!(
-			deduped.len(),
-			1,
-			"the later (higher-authority) copy is the one that survives"
+		let deduped = dedupe_context_files(vec![
+			ancestor_superset.clone(),
+			intervening_rule,
+			closer_subset.clone(),
+		]);
+		assert!(
+			deduped.iter().any(|file| file.path == closer_subset.path),
+			"an earlier ancestor superset must never drop the closer restatement"
 		);
-		assert!(deduped[0].path.ends_with("pkg/AGENTS.md"));
+		assert!(deduped.iter().any(|file| file.path == ancestor_superset.path));
+		assert_eq!(deduped.len(), 2, "only the contained intervening rule is dropped");
 
-		let simpler = ContextFile {
+		// (b) A later superset legitimately drops the earlier subset.
+		let ancestor_subset = ContextFile {
 			path:    PathBuf::from("/repo/AGENTS.md"),
 			content: "global only".to_string(),
 		};
-		let richer = ContextFile {
+		let later_superset = ContextFile {
 			path:    PathBuf::from("/repo/pkg/AGENTS.md"),
 			content: "global only\n\npackage extra".to_string(),
 		};
-		let deduped = dedupe_context_files(vec![simpler, richer]);
-		assert_eq!(deduped.len(), 2, "a later superset cannot drop the ancestor");
+		let deduped = dedupe_context_files(vec![ancestor_subset, later_superset.clone()]);
+		assert_eq!(deduped.len(), 1, "the earlier subset is superseded");
+		assert_eq!(deduped[0].path, later_superset.path);
+	}
+
+	#[test]
+	fn discovered_context_imports_cannot_escape_the_workspace() {
+		let _env = crate::TEST_ENV_LOCK.lock().expect("env lock");
+		let dir = temp_dir();
+		let _isolated = IsolatedEnv::new(&dir);
+		let work = dir.join("work");
+		let secret = dir.join("secret.txt");
+		write(&secret, "TOP-SECRET");
+		write(
+			&work.join(".aragent/AGENTS.md"),
+			&format!("@../../secret.txt\n@{}", secret.display()),
+		);
+		let resolved = resolve_with_share_dirs(None, None, &work, &[], Some("none"))
+			.expect("resolve");
+		let agents = resolved
+			.files
+			.iter()
+			.find(|file| file.path.ends_with("AGENTS.md"))
+			.expect("AGENTS.md is discovered");
+		assert!(
+			!agents.content.contains("TOP-SECRET"),
+			"relative `../../` and absolute escapes are both blocked"
+		);
+		assert!(agents.content.contains("@../../secret.txt"), "out-of-bounds token stays literal");
+		fs::remove_dir_all(dir).ok();
 	}
 
 	#[test]

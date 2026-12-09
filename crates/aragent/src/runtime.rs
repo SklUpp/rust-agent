@@ -4520,6 +4520,33 @@ pub fn build_switch_provider(
 	prompt_cache_key: Option<String>,
 	service_tier_by_family: &std::collections::BTreeMap<String, String>,
 ) -> std::result::Result<Arc<dyn ModelProvider>, String> {
+	build_switch_provider_with_cwd(
+		catalog,
+		config,
+		target,
+		api_key,
+		provider_session_id,
+		prompt_cache_key,
+		service_tier_by_family,
+		None,
+	)
+}
+
+/// [`build_switch_provider`] with the session's active working directory.
+///
+/// Switches happen at a turn boundary; the rebuilt provider must carry the
+/// session cwd (which may have moved since startup) into its per-request
+/// reminder instead of guessing from the process cwd.
+pub fn build_switch_provider_with_cwd(
+	catalog: &crate::catalog::Catalog,
+	config: &crate::config::Config,
+	target: &ModelSwitch,
+	api_key: Option<String>,
+	provider_session_id: Option<String>,
+	prompt_cache_key: Option<String>,
+	service_tier_by_family: &std::collections::BTreeMap<String, String>,
+	cwd: Option<&std::path::Path>,
+) -> std::result::Result<Arc<dyn ModelProvider>, String> {
 	let pattern = format!("{}/{}", target.provider, target.model);
 	let candidate = candidate_for(catalog, config, Some(&target.provider), &pattern)?;
 	let api_key = api_key
@@ -4559,9 +4586,16 @@ pub fn build_switch_provider(
 	)
 	.map(|provider| {
 		// Switches happen at a turn boundary: reinstall the request shaping so
-		// the new model gets the current reminder and image policy.
-		let cwd = std::env::current_dir()
+		// the new model gets the caller's cwd, the current reminder and the
+		// image policy. Fall back to the process cwd only when no session cwd
+		// was supplied (legacy callers).
+		let cwd = cwd
 			.map(|path| path.to_string_lossy().into_owned())
+			.or_else(|| {
+				std::env::current_dir()
+					.ok()
+					.map(|path| path.to_string_lossy().into_owned())
+			})
 			.unwrap_or_default();
 		wrap_request_provider(provider, cwd)
 	})
@@ -4809,14 +4843,20 @@ fn wrap_request_provider(inner: Arc<dyn ModelProvider>, cwd: String) -> Arc<dyn 
 /// retained an assistant/tool tail after the notice replays intact; only a
 /// genuinely orphaned lead is removed.
 pub fn normalize_history_lead(messages: &mut Vec<pi_agent::Message>) {
-	let leading = messages
+	// Leading system blocks are the provider's own prefix and are preserved;
+	// an orphaned assistant/tool run immediately after them is what must go.
+	let systems = messages
+		.iter()
+		.take_while(|message| message.role == pi_agent::Role::System)
+		.count();
+	let leading = messages[systems..]
 		.iter()
 		.take_while(|message| {
 			matches!(message.role, pi_agent::Role::Assistant | pi_agent::Role::Tool)
 		})
 		.count();
 	if leading > 0 {
-		messages.drain(..leading);
+		messages.drain(systems..systems + leading);
 	}
 }
 
@@ -13657,6 +13697,19 @@ mod tests_provider_request_shaping {
 		let mut orphaned = vec![Message::assistant("answer"), Message::tool("c", "result")];
 		normalize_history_lead(&mut orphaned);
 		assert!(orphaned.is_empty(), "a lead with no user anchor is dropped");
+
+		// Leading system blocks are preserved; only the orphaned run after them
+		// is removed, so the first non-system message is the user turn.
+		let mut with_system = vec![
+			Message::system("prefix"),
+			Message::assistant("answer"),
+			Message::tool("c", "result"),
+			Message::user("hi"),
+		];
+		normalize_history_lead(&mut with_system);
+		assert_eq!(with_system.len(), 2);
+		assert_eq!(with_system[0].role, pi_agent::Role::System);
+		assert_eq!(with_system[1].role, pi_agent::Role::User);
 	}
 
 	#[test]
