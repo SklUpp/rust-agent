@@ -4,6 +4,10 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+if (providers.gradleProperty("baselineProfile").orNull == "true") {
+    apply(plugin = "androidx.baselineprofile")
+}
+
 android {
     namespace = "dev.aragent.app"
     compileSdk = 37
@@ -87,4 +91,8 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+
+    if (providers.gradleProperty("baselineProfile").orNull == "true") {
+        add("baselineProfile", project(":benchmark"))
+    }
 }

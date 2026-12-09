@@ -124,6 +124,28 @@ a `contentDescription`; the only permitted `:core:ui` edit outside the owner is
 - Share/export uses the app `FileProvider` (`${applicationId}.files`,
   files+cache roots); SAF export stays.
 
+## 4.2 Profiling tooling (opt-in)
+
+`android/benchmark` (`com.android.test` + `androidx.baselineprofile` 1.5.0,
+macrobenchmark 1.5.0, uiautomator) is included only with
+`-PbaselineProfile=true`, so the normal 7-job CI never resolves or applies the
+profiling plugins. It ships a `BaselineProfileGenerator` (cold start + first
+chat frame) and a `StartupBenchmark`.
+
+Generate a profile on an API 29+ device/emulator **after** staging the native
+libraries exactly like `build-android-apk` does (`libaragent.so`,
+`librouter.so`, eval runtimes, `python314.zip`):
+
+```bash
+cd android && ./gradlew :benchmark:generateBenchmarkBaselineProfile -PbaselineProfile=true
+./gradlew :benchmark:connectedBenchmarkAndroidTest -PbaselineProfile=true
+```
+
+The generated `app/src/main/baseline-prof.txt` is consumed by
+`androidx.profileinstaller` and shipped inside the APK. Device time is the
+limitation: generation cannot run in the default GitHub job because `:app`
+needs the native libraries staged by the other workflows.
+
 ## 5. Verification
 
 - Each lane: parse/format its Kotlin with `kotlinc -no-stdlib -no-reflect`
