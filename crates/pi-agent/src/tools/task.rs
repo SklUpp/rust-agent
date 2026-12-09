@@ -81,12 +81,33 @@ struct ChildContext {
 	isolation: TaskIsolationSettings,
 }
 
+/// Selectors that mean "inherit the parent's active model"
+/// (`isSessionInheritedAgentPattern` in `model-resolver.ts`).
+fn is_session_inherited_selector(value: &str) -> bool {
+	matches!(value, "default" | "@default" | "*" | "pi/default")
+}
+
 impl ChildContext {
 	fn resolve_model(
 		&self,
 		agent: &AgentDefinition,
 		effort: Option<&str>,
 	) -> Result<Option<ChildModel>, String> {
+		// Session-inherited selectors (`default`, `@default`, `*`, `pi/default`)
+		// mean "use the parent's active model". Returning no child model makes
+		// the spawn inherit the parent provider, matching
+		// `isSessionInheritedAgentPattern` in `model-resolver.ts`. `@task`
+		// is deliberately NOT inherited: it resolves the `task` role.
+		let selectors: Vec<&str> = agent
+			.model
+			.iter()
+			.flat_map(|pattern| pattern.split(','))
+			.map(str::trim)
+			.filter(|pattern| !pattern.is_empty())
+			.collect();
+		if selectors.len() == 1 && is_session_inherited_selector(selectors[0]) {
+			return Ok(None);
+		}
 		match &self.catalog {
 			Some(catalog) => catalog.resolve_provider(
 				agent,

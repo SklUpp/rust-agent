@@ -9,9 +9,12 @@
 //! providers). `config.yml` plus the `--config` overlays decide availability:
 //! only providers with a configured key or explicit `auth: none` (keyless) are
 //! listed, and `disabledProviders` hides them, like upstream `getAvailable()`.
-//! There is no provider network registry or OAuth store in the headless build:
-//! `refresh` and `-e` reject with their prerequisite, and OAuth-only providers
-//! stay unlisted instead of silently degrading to a local re-read.
+//! `refresh` performs the live `GET <base>/models` fetch for every usable
+//! provider and merges the listing over the file catalog (upstream
+//! `models refresh`, which ignores the cache TTL); `-e` still rejects because
+//! it needs the TypeScript extension runtime. Listings are memoized in
+//! [`ModelsCache`] for the long-lived session so `/model` does not re-hit the
+//! endpoint on every turn.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -117,6 +120,183 @@ pub fn merge_endpoint_model(endpoint: &ModelInfo, catalog: Option<&ModelInfo>) -
 		merged.cost = endpoint.cost.clone();
 	}
 	merged
+}
+
+/// Default TTL for a live model listing. Upstream keeps a 24h `models.db`
+/// cache and only `models refresh` bypasses it (`models-cli.ts`).
+pub const DEFAULT_MODELS_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+#[derive(Debug, Clone)]
+struct CacheEntry {
+	fetched: std::time::Instant,
+	models:  std::collections::BTreeMap<String, ModelInfo>,
+}
+
+/// Process-local TTL cache for `GET <base>/models` listings.
+///
+/// The long-lived REPL/TUI session shares one instance through
+/// [`shared_cache`], so `/model` listings do not re-hit the endpoint on every
+/// turn; `models refresh` bypasses it with `force`.
+#[derive(Debug)]
+pub struct ModelsCache {
+	ttl:     std::time::Duration,
+	entries: std::sync::Mutex<std::collections::BTreeMap<String, CacheEntry>>,
+}
+
+impl Default for ModelsCache {
+	fn default() -> Self {
+		Self::new(DEFAULT_MODELS_CACHE_TTL)
+	}
+}
+
+impl ModelsCache {
+	#[must_use]
+	pub fn new(ttl: std::time::Duration) -> Self {
+		Self {
+			ttl,
+			entries: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+		}
+	}
+
+	#[must_use]
+	pub fn ttl(&self) -> std::time::Duration {
+		self.ttl
+	}
+
+	/// A fresh entry, or `None` when absent/stale.
+	#[must_use]
+	pub fn get(&self, key: &str) -> Option<std::collections::BTreeMap<String, ModelInfo>> {
+		let entries = self.entries.lock().ok()?;
+		let entry = entries.get(key)?;
+		(entry.fetched.elapsed() < self.ttl).then(|| entry.models.clone())
+	}
+
+	/// Any entry regardless of age (diagnostics/tests).
+	#[must_use]
+	pub fn get_stale(&self, key: &str) -> Option<std::collections::BTreeMap<String, ModelInfo>> {
+		self
+			.entries
+			.lock()
+			.ok()?
+			.get(key)
+			.map(|entry| entry.models.clone())
+	}
+
+	pub fn insert(&self, key: String, models: std::collections::BTreeMap<String, ModelInfo>) {
+		if let Ok(mut entries) = self.entries.lock() {
+			entries.insert(
+				key,
+				CacheEntry {
+					fetched: std::time::Instant::now(),
+					models,
+				},
+			);
+		}
+	}
+
+	pub fn invalidate(&self, key: &str) {
+		if let Ok(mut entries) = self.entries.lock() {
+			entries.remove(key);
+		}
+	}
+}
+
+/// Cache shared by the interactive session's `/model` discovery.
+#[must_use]
+pub fn shared_cache() -> &'static ModelsCache {
+	static CACHE: std::sync::LazyLock<ModelsCache> = std::sync::LazyLock::new(ModelsCache::default);
+	&CACHE
+}
+
+/// Cache key: the provider's configured endpoint, falling back to its name.
+#[must_use]
+pub fn cache_key(endpoint: &str, provider: &ProviderConfig) -> String {
+	match provider.base_url.as_deref().map(str::trim).filter(|url| !url.is_empty()) {
+		Some(base_url) => format!("{endpoint}|{base_url}"),
+		None => format!("{endpoint}|"),
+	}
+}
+
+/// TTL-cached live discovery. A fresh cache entry wins unless `force`; a miss
+/// (or `force`) awaits the endpoint and stores the result.
+///
+/// # Errors
+///
+/// Propagates the endpoint failure verbatim; the cache is left untouched so the
+/// next call retries.
+pub async fn discover_models_cached(
+	endpoint: &str,
+	provider: &ProviderConfig,
+	cache: &ModelsCache,
+	force: bool,
+) -> Result<std::collections::BTreeMap<String, ModelInfo>> {
+	let key = cache_key(endpoint, provider);
+	if !force
+		&& let Some(models) = cache.get(&key)
+	{
+		return Ok(models);
+	}
+	let models = fetch_models_for_endpoint(endpoint, provider).await?;
+	cache.insert(key, models.clone());
+	Ok(models)
+}
+
+/// Force a live listing for every usable provider and merge it over the file
+/// catalog (`models refresh`: ignore the cache TTL, then list).
+///
+/// Failures are returned as warnings and skipped; one unreachable provider must
+/// not hide the others. Returns an empty list when every refresh succeeded.
+#[must_use]
+pub fn refresh_catalog(catalog: &mut Catalog, config: &Config, cwd: &Path) -> Vec<String> {
+	let mut warnings = Vec::new();
+	let disabled = config.disabled_providers(cwd);
+	let mut names: BTreeSet<String> = catalog.providers.keys().cloned().collect();
+	names.extend(config.providers.keys().cloned());
+	let targets: Vec<(String, ProviderConfig)> = names
+		.into_iter()
+		.filter(|provider| !disabled.iter().any(|id| id == provider))
+		.filter(|provider| connection_is_usable(catalog, config, provider))
+		.filter_map(|provider| {
+			let connection = config
+				.providers
+				.get(&provider)
+				.or_else(|| catalog.connections.get(&provider))?
+				.clone();
+			let has_url = connection
+				.base_url
+				.as_deref()
+				.is_some_and(|url| !url.trim().is_empty());
+			has_url.then_some((provider, connection))
+		})
+		.collect();
+	if targets.is_empty() {
+		warnings.push("no configured provider endpoint to refresh".to_string());
+		return warnings;
+	}
+	let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.build()
+	else {
+		warnings.push("cannot start the model discovery runtime".to_string());
+		return warnings;
+	};
+	let cache = shared_cache();
+	for (provider, connection) in targets {
+		match runtime.block_on(discover_models_cached(&provider, &connection, cache, true)) {
+			Ok(models) if models.is_empty() => {
+				warnings.push(format!("{provider}: endpoint returned no models"));
+			},
+			Ok(models) => {
+				let entry = catalog.providers.entry(provider).or_default();
+				for (id, info) in models {
+					let merged = merge_endpoint_model(&info, entry.get(&id));
+					entry.insert(id, merged);
+				}
+			},
+			Err(error) => warnings.push(format!("{provider}: {error}")),
+		}
+	}
+	warnings
 }
 
 fn parse_openai_models_list(
@@ -249,10 +429,8 @@ pub fn run(request: &Request, cwd: &Path, out: &mut impl Write) -> Result<()> {
 			"`arag models -e` needs the TypeScript extension runtime, which the headless build does not ship: {paths}"
 		)));
 	}
-	if action == Action::Refresh {
-		return Err(Error::new(
-			"`arag models refresh` needs a live provider catalog fetch (network + provider auth), which the headless build does not implement; run `arag models` to list the local catalog",
-		));
+	if action == Action::Refresh && !request.json {
+		eprintln!("Refreshing models from configured providers…");
 	}
 	// `--no-extensions` asks for the file-backed catalog only: no ambient
 	// discovery and no settings `extensions:` (upstream `disableExtensionDiscovery`).
@@ -269,7 +447,13 @@ pub fn run(request: &Request, cwd: &Path, out: &mut impl Write) -> Result<()> {
 	// Settings drive availability, so they load even without `--config`:
 	// `disabledProviders` and provider credentials never get validate-and-dropped.
 	let config = Config::load_run(&request.config, Some(cwd))?;
-	let (catalog, warning) = Catalog::load_listing(cwd)?;
+	let (mut catalog, warning) = Catalog::load_listing(cwd)?;
+	if action == Action::Refresh {
+		// Best effort: an unreachable provider is a warning, not a failure.
+		for refresh_warning in refresh_catalog(&mut catalog, &config, cwd) {
+			eprintln!("warning: {refresh_warning}");
+		}
+	}
 	render(
 		&catalog,
 		&config,
@@ -749,7 +933,7 @@ mod tests {
 	}
 
 	#[test]
-	fn find_without_pattern_and_refresh_are_errors() {
+	fn find_without_pattern_is_an_error() {
 		let mut out = Vec::new();
 		let error = run(
 			&Request { action: Some("find".to_string()), ..Request::default() },
@@ -758,14 +942,41 @@ mod tests {
 		)
 		.expect_err("find needs a pattern");
 		assert!(error.to_string().contains("`arag models find` requires a search substring"));
+	}
 
-		let error = run(
-			&Request { action: Some("refresh".to_string()), ..Request::default() },
-			Path::new("."),
-			&mut out,
-		)
-		.expect_err("refresh needs a network registry");
-		assert!(error.to_string().contains("live provider catalog fetch"));
+	#[test]
+	fn models_cache_is_ttl_scoped_and_refresh_needs_an_endpoint() {
+		use std::time::Duration;
+
+		let stale = ModelsCache::new(Duration::from_millis(0));
+		let mut models = BTreeMap::new();
+		models.insert("m".to_string(), ModelInfo::default());
+		stale.insert("k".to_string(), models.clone());
+		assert!(stale.get("k").is_none(), "zero-ttl entry is stale");
+		assert!(stale.get_stale("k").is_some());
+
+		let fresh = ModelsCache::new(Duration::from_secs(60));
+		fresh.insert("k".to_string(), models);
+		assert!(fresh.get("k").is_some());
+		fresh.invalidate("k");
+		assert!(fresh.get("k").is_none());
+
+		// A configured provider without a usable key is skipped, so `refresh`
+		// reports the missing endpoint instead of attempting the network.
+		let mut config = Config::default();
+		config.providers.insert(
+			"p".to_string(),
+			ProviderConfig {
+				base_url: Some("http://127.0.0.1:1".to_string()),
+				..ProviderConfig::default()
+			},
+		);
+		let mut catalog = Catalog::default();
+		let warnings = refresh_catalog(&mut catalog, &config, Path::new("."));
+		assert!(
+			warnings.iter().any(|warning| warning.contains("no configured provider endpoint")),
+			"{warnings:?}"
+		);
 	}
 
 	#[test]

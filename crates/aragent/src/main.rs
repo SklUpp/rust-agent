@@ -2537,6 +2537,13 @@ fn advisor_scope_for(store: &SessionStore) -> (Option<String>, Option<PathBuf>) 
 	(store.enabled().then(|| store.id().to_string()), store.file().map(Path::to_path_buf))
 }
 
+/// Model ids from a discovery listing (`BTreeMap` iteration is already sorted).
+fn sorted_model_ids(
+	models: std::collections::BTreeMap<String, aragent::catalog::ModelInfo>,
+) -> Vec<String> {
+	models.into_keys().collect()
+}
+
 impl Session<'_> {
 	/// TS `sdk.ts:1505-1545`: with no explicit `--model`, a restored session
 	/// selects the first recorded model on its branch that exists in the
@@ -3049,9 +3056,65 @@ impl Session<'_> {
 			.unwrap_or(runtime::DEFAULT_CONTEXT_LIMIT)
 	}
 
-	/// Live `GET <base_url>/models` for the current provider. Errors are
-	/// surfaced verbatim; there is no silent catalog fallback.
+	/// Live `GET <base_url>/models` for the current provider.
+	///
+	/// Served from the shared TTL cache when fresh, so the interactive `/model`
+	/// listing does not re-hit the endpoint on every turn. Errors are surfaced
+	/// verbatim; there is no silent catalog fallback. Async callers should
+	/// prefer [`Self::discover_models_async`], which never blocks a runtime
+	/// worker.
 	fn discover_models(&self) -> Result<Vec<String>, String> {
+		let (provider, config) = self.discovery_target()?;
+		let cache = local_models::shared_cache();
+		let key = local_models::cache_key(&provider, &config);
+		if let Some(models) = cache.get(&key) {
+			return Ok(sorted_model_ids(models));
+		}
+		let future = local_models::discover_models_cached(&provider, &config, cache, false);
+		let models = match tokio::runtime::Handle::try_current() {
+			// Reuse the ambient runtime without nesting `block_on`: a
+			// multi-thread runtime yields the worker while the fetch runs.
+			Ok(handle)
+				if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
+			{
+				tokio::task::block_in_place(|| handle.block_on(future))
+			},
+			Ok(_) => {
+				return Err(
+					"model discovery cannot block a current-thread runtime; use the async discovery path"
+						.to_string(),
+				);
+			},
+			Err(_) => {
+				let runtime = tokio::runtime::Builder::new_current_thread()
+					.enable_all()
+					.build()
+					.map_err(|error| format!("cannot start model discovery runtime: {error}"))?;
+				runtime.block_on(future)
+			},
+		}
+		.map_err(|error| error.to_string())?;
+		Ok(sorted_model_ids(models))
+	}
+
+	/// Non-blocking discovery for async callers (RPC/JNI turn tasks). Wired by
+	/// the async hosts; the sync REPL/TUI path uses [`Self::discover_models`].
+	#[allow(dead_code, reason = "async hosts adopt this before the sync callers move")]
+	async fn discover_models_async(&self) -> Result<Vec<String>, String> {
+		let (provider, config) = self.discovery_target()?;
+		let models = local_models::discover_models_cached(
+			&provider,
+			&config,
+			local_models::shared_cache(),
+			false,
+		)
+		.await
+		.map_err(|error| error.to_string())?;
+		Ok(sorted_model_ids(models))
+	}
+
+	/// Provider name plus connection block for model discovery.
+	fn discovery_target(&self) -> Result<(String, aragent::config::ProviderConfig), String> {
 		let provider = self
 			.provider
 			.clone()
@@ -3063,16 +3126,7 @@ impl Session<'_> {
 			.get(&provider)
 			.cloned()
 			.ok_or_else(|| format!("provider `{provider}` is not configured"))?;
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.map_err(|error| format!("cannot start model discovery runtime: {error}"))?;
-		let models = runtime
-			.block_on(local_models::fetch_models_for_endpoint(&provider, &config))
-			.map_err(|error| error.to_string())?;
-		let mut ids: Vec<String> = models.into_keys().collect();
-		ids.sort();
-		Ok(ids)
+		Ok((provider, config))
 	}
 
 	/// Persist a selected model as `defaultModel: <provider>/<model>`.
