@@ -127,6 +127,8 @@ fn oauth(sequence: u64) -> Credential {
 		org_id: Some(format!("org-{sequence}")),
 		org_name: Some(format!("Workspace {sequence}")),
 		authorized_at: None,
+		client_id: None,
+		client_secret: None,
 	})
 }
 
