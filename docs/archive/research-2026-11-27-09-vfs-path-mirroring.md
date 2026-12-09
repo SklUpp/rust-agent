@@ -10,7 +10,7 @@ domain: runtime
 # Исследование: расширение VFS до единого формата зеркалирования путей (`PathSpace` / `RootMap`)
 
 Дата: 2026-11-27  
-Статус: исследование (`ScoutVfsMirroring`, только чтение кода) — не нормативное требование; пересматривает границы **D86** (`docs/agent-preliminary-implementation-plan.md:289`).
+Статус: исследование (`ScoutVfsMirroring`, только чтение кода) — не нормативное требование; пересматривает границы **D86** (`docs/status/implementation-plan.md:289`).
 
 ---
 

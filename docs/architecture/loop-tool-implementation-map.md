@@ -159,6 +159,6 @@ Final worker response, context reference и pending parent notification запи
 
 Проведено: чтение исходников donor pins и локальных research, проверка верхнеуровневых лицензий scouts; parent synthesis. Не проведено: сборка выбранной композиции, transitive license audit, benchmark, portability smoke. Source presence не доказывает runtime готовность.
 
-verify: `test -s docs/agent-loop-tool-implementation-map.md` из checkout. Дополнительно проверить UTF-8, локальные ссылки, pinned URL и отсутствие merge markers; эти проверки доказывают целостность документа, не работоспособность агента.
+verify: `test -s docs/architecture/loop-tool-implementation-map.md` из checkout. Дополнительно проверить UTF-8, локальные ссылки, pinned URL и отсутствие merge markers; эти проверки доказывают целостность документа, не работоспособность агента.
 
 Следующий шаг после согласования подхода: спроектировать точный extraction diff loop/registry/state и host boundary по выбранным исходникам, затем перейти к реализации только по отдельному разрешению. Не искать ещё один полный framework без обнаруженного пробела в этом срезе.

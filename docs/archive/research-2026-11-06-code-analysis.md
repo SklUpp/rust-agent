@@ -43,13 +43,13 @@ domain: core
 
 | # | Требование | Источник |
 |---|---|---|
-| R1 | LSP не планируется; встроенные анализаторы/готовые компоненты | D13, `docs/agent-architecture-decisions.md:69`; D35, `:171` |
-| R2 | Уровни: syntax, index/symbols, language semantics; глубина отложена | `docs/agent-architecture.md:150-151` |
+| R1 | LSP не планируется; встроенные анализаторы/готовые компоненты | D13, `docs/decisions/architecture-decisions.md:69`; D35, `:171` |
+| R2 | Уровни: syntax, index/symbols, language semantics; глубина отложена | `docs/architecture/agent-architecture.md:150-151` |
 | R3 | Максимум популярных языков; глубокая семантика не для всех | D35; D13 |
-| R4 | Repo map: структура + символы/сигнатуры, бюджет, on-demand | D75, `docs/agent-architecture-decisions.md:341`; `docs/agent-architecture.md:150` |
+| R4 | Repo map: структура + символы/сигнатуры, бюджет, on-demand | D75, `docs/decisions/architecture-decisions.md:341`; `docs/architecture/agent-architecture.md:150` |
 | R5 | Freshness после изменений, фильтрация путей, настраиваемость | D75; D66 |
 | R6 | Termux/Bionic — отдельный артефакт | D71 |
-| R7 | Fallback не выдавать за точную семантику; stale index не считать актуальным | `docs/rust-agent-component-verdicts-2026-11-05.md:28-31` |
+| R7 | Fallback не выдавать за точную семантику; stale index не считать актуальным | `docs/archive/rust-agent-component-verdicts-2026-11-05.md:28-31` |
 | R8 | Контракт работы с кодом: чтение, навигация, правки; не ограничивать syntax-only и не ограничивать несколькими языками | Новое требование пользователя, 2026-11-06 |
 | R9 | Правки: version guard, preview, format integration, явные semantic limits | Новое требование пользователя, 2026-11-06 |
 | R10 | Capability (`syntax`/`heuristic`/`semantic`) маркируется на результате/языке | Следствие R7/R8 |
@@ -565,11 +565,11 @@ Grammar licenses: spot-checked `tree-sitter-sequel` MIT, `tree-sitter-objc` MIT,
 
 ### Local docs/source
 
-- `docs/agent-architecture-decisions.md` — D13, D35, D66, D71, D75.
-- `docs/agent-architecture.md` — code intelligence, workspace, D75.
-- `docs/omp-original-foundation-research-2026-11-05.md:19-20,28` — `pi-ast`/`pi-edit`/`pi-walker` donors.
-- `docs/rust-agent-component-verdicts-2026-11-05.md:28-31` — tree-sitter/SCIP/Oxc boundaries.
-- `docs/rust-port-reuse-research-2026-11-05.md:65-69` — Aider repo map.
+- `docs/decisions/architecture-decisions.md` — D13, D35, D66, D71, D75.
+- `docs/architecture/agent-architecture.md` — code intelligence, workspace, D75.
+- `docs/archive/omp-original-foundation-research-2026-11-05.md:19-20,28` — `pi-ast`/`pi-edit`/`pi-walker` donors.
+- `docs/archive/rust-agent-component-verdicts-2026-11-05.md:28-31` — tree-sitter/SCIP/Oxc boundaries.
+- `docs/archive/rust-port-reuse-research-2026-11-05.md:65-69` — Aider repo map.
 - `docs/natives-text-search-pipeline.md`; `docs/fs-scan-cache-architecture.md`.
 - `docs/tools/ast-grep.md`; `docs/tools/ast-edit.md`; `docs/tools/read.md`.
 - `crates/pi-ast/src/{lib,ops,parse_cache,summary,block,language/mod,language/parsers}.rs`.

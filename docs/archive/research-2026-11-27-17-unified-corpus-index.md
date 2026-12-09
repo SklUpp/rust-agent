@@ -87,7 +87,7 @@ These are **investigation directions**, not implementation tasks. Each is read-o
 - `specs/epics/e01-r0-mcp/epic.yaml:6-7` (`in_progress`, active story `e01s04`).
 - `specs/release-plan.yaml:10,19-26` (R0.4 pending, e01 in progress, e02–e09 done).
 - `agent-work-handoff.md` (`54f0fb1`).
-- `docs/research-2026-11-27-01-omp-sync.md` (`3b021a58`).
+- `docs/archive/research-2026-11-27-01-omp-sync.md` (`3b021a58`).
 
 **Acceptance questions:**
 1. Which commit is the authoritative HEAD of `feat/standalone-runtime`, and do both `54f0fb1` and `3b021a58` exist in its history?
@@ -468,7 +468,7 @@ These are **investigation directions**, not implementation tasks. Each is read-o
 |---|---|---|---|
 |**M1**|Four ledgers disagree on active work: `state.yaml` says e10; `execution-status` says e01s02 and e01s04; `epic.yaml` says e01s04; `release-plan` says e01 in_progress.|`specs/state.yaml:2`; `specs/execution-status.yaml:2,4`; `specs/epics/e01-r0-mcp/epic.yaml:6-7`; `specs/release-plan.yaml:19-26`|Unresolved; status truth missing.|
 |**M2**|`e01s01`/`e01s03` tasks marked failing while stories/history say done; `e01s02` tasks done but execution-status in_progress.|`e01s01-tasks.yaml`; `e01s03-tasks.yaml`; `e01s02-tasks.yaml`; `execution-status.yaml:2`|Unresolved; story/task status models not reconciled.|
-|**M3**|HEAD ambiguity: handoff/state/release line uses `54f0fb1`; 11-27 research anchors `3b021a58`.|`agent-work-handoff.md`; `docs/research-2026-11-27-01-omp-sync.md`|Must resolve before trusting 11-27 findings.|
+|**M3**|HEAD ambiguity: handoff/state/release line uses `54f0fb1`; 11-27 research anchors `3b021a58`.|`agent-work-handoff.md`; `docs/archive/research-2026-11-27-01-omp-sync.md`|Must resolve before trusting 11-27 findings.|
 |**M4**|SCOPE says local ONNX/fastembed out of scope; release plan e06 implements opt-in `fastembed`; CI checks `--features local-embeddings`.|`SCOPE_LATEST.yaml:206`; `release-plan.yaml:66`; `agent-preliminary-implementation-plan.md:49,92`|Real scope contradiction.|
 |**M5**|SCOPE R3 includes seccomp-BPF + Linux landlock/bwrap; implementation defers kernel sandbox and `process-wrap`.|`SCOPE_LATEST.yaml:61-62,232`; `release-plan.yaml:50`; plan `:27,90,522`|Deferred without SCOPE amendment.|
 |**M6**|SCOPE R8 includes four-platform CI; implementation defers macOS/Windows; actual Linux + Android only.|SCOPE R8; `release-plan.yaml:90`; plan `:94`|Deferred without SCOPE amendment.|

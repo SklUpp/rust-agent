@@ -10,7 +10,7 @@ domain: android
 # Android APK Agent Design Spec
 
 **Date:** 2026-12-08  
-**Status:** Active implementation on `feat/android-apk` (see [`docs/agent-work-handoff.md`](../status/handoff.md) for current CI/code snapshot; `Phase 1–10B` landed).
+**Status:** Active implementation on `feat/android-apk` (see [`docs/status/handoff.md`](../status/handoff.md) for current CI/code snapshot; `Phase 1–10B` landed).
 **Target:** Android (`arm64-v8a`, `minSdk 26`, active `targetSdk = 28` + `jniLibs.useLegacyPackaging = true` with `targetSdk 34+` W^X pure-Rust profile deferred per Q3), built in GitHub Actions CI (`compileSdk 37`)
 ## 0. Document Relationships & Normative Mapping
 
@@ -24,8 +24,8 @@ This specification defines a **temporary product-focus pivot** onto a standalone
   - **D20, D27, D69 (Trust, secret boundary & redaction):** SAF-imported folders start untrusted (D20); `:router` shares the app UID so process separation is fault isolation, not a D27 OS sandbox; WebView must never display or log management secrets (D69).
   - **D32 & D97 (SQLite `SessionStore` v7):** Uses existing `SessionStore` v7 (`sessions.db`) unchanged; per-session SQLite DB refactor waits until post-APK.
   - **D71 & D83 (Packaging & licenses):** Adds `.so` + APK artifacts alongside existing Termux/Linux binaries and extends `cargo-deny`/`cargo-about` CI to audit MIT-licensed `CLIProxyAPI`, Go modules, and bundled `management.html`.
-  - **Journal [`docs/agent-omp-discussion-2026-11-29.md`](../decisions/omp-discussion-2026-11-29.md):** Aligns with no automatic endpoint retry (`:77`, single retry only after confirmed overflow compaction), no auto-run on startup (`:101`), explicit `PI_CONFIG_DIR` (no automatic personal `~/.omp` import), and scopes `russh` v1 to read/exec with SFTP/mount as follow-up (`:136`).
-- **Plan & state links:** [`docs/agent-preliminary-implementation-plan.md`](../status/implementation-plan.md), [`docs/agent-work-handoff.md`](../status/handoff.md), [`specs/release-plan.yaml`](../../specs/release-plan.yaml), [`specs/state.yaml`](../../specs/state.yaml).
+  - **Journal [`docs/decisions/omp-discussion-2026-11-29.md`](../decisions/omp-discussion-2026-11-29.md):** Aligns with no automatic endpoint retry (`:77`, single retry only after confirmed overflow compaction), no auto-run on startup (`:101`), explicit `PI_CONFIG_DIR` (no automatic personal `~/.omp` import), and scopes `russh` v1 to read/exec with SFTP/mount as follow-up (`:136`).
+- **Plan & state links:** [`docs/status/implementation-plan.md`](../status/implementation-plan.md), [`docs/status/handoff.md`](../status/handoff.md), [`specs/release-plan.yaml`](../../specs/release-plan.yaml), [`specs/state.yaml`](../../specs/state.yaml).
 - **Research foundations (historical evidence, not rewritten):** [`04-android-sdk-kernel`](../archive/research-2026-11-27-04-android-sdk-kernel.md), [`06-9router-fork-sync`](../archive/research-2026-11-27-06-9router-fork-sync.md), [`9router-integration`](../archive/9router-integration-research-2026-11-05.md), [`13-unified-domain3-providers-sec`](../archive/research-2026-11-27-13-unified-domain3-providers-sec.md), [`15-unified-domain5-frontends-ops`](../archive/research-2026-11-27-15-unified-domain5-frontends-ops.md), [`16-unified-domain6-platform-pkg`](../archive/research-2026-11-27-16-unified-domain6-platform-pkg.md), [`22-multi-os-containment`](../archive/research-2026-11-27-22-multi-os-containment.md), [`23-agent-containment-architecture`](../archive/research-2026-11-27-23-agent-containment-architecture.md).
 
 ## 1. Scope & Product Boundary

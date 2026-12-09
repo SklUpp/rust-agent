@@ -146,7 +146,7 @@ Source audit scouts подтвердил imports, signatures, конструкт
 
 Будущие обязательные проверки: core compilation без concrete engine imports; настоящий model→tool→answer; message commit до approvals; intent commit до эффекта; ошибка SQLite блокирует следующий вызов; stop ответа не отменяет worker; свой shell env/cwd не течёт другому агенту; direct name не обходит toolset; local и headless имеют один persistence path.
 
-verify: `test -s docs/agent-core-extraction-design.md`. Проверка UTF-8/ссылок/merge markers относится только к артефакту документа. Runtime готовность этим не доказана.
+verify: `test -s docs/architecture/core-extraction-design.md`. Проверка UTF-8/ссылок/merge markers относится только к артефакту документа. Runtime готовность этим не доказана.
 
 ## Источники
 

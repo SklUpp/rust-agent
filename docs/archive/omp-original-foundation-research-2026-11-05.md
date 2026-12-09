@@ -74,7 +74,7 @@ Root MIT не значит, что все transitive dependencies MIT. Зафи�
 | Можно пока оставить оригинальный OMP отдельным runtime для совместимости? | Да, через RPC и проверку конкретных версий; тогда Bun остаётся частью поставки |
 | Доказана готовность этих crates как единого native Android APK? | Нет; source audit не является NDK/device validation |
 
-Связанные результаты: [архитектурные варианты](rust-agent-research-2026-11-05.md), [компоненты](rust-agent-component-verdicts-2026-11-05.md), [9router](9router-integration-research-2026-11-05.md). Проверка документа: `test -s docs/omp-original-foundation-research-2026-11-05.md`.
+Связанные результаты: [архитектурные варианты](rust-agent-research-2026-11-05.md), [компоненты](rust-agent-component-verdicts-2026-11-05.md), [9router](9router-integration-research-2026-11-05.md). Проверка документа: `test -s docs/archive/omp-original-foundation-research-2026-11-05.md`.
 
 ## Проверенные tool/policy/hooks исходники оригинала
 

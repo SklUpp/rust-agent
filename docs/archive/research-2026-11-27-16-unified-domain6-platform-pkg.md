@@ -109,7 +109,7 @@ This is both a stale-artifact defect and a legal/release risk.
   - plan R12: tag matches README §Versioning, SHA artifacts, reproducible CI.
   - Three different thresholds; only the last maps to CI work.
 - Plan R8 says “part of feature profiles deferred”; SCOPE R8 requires Cargo feature profiles. Only `core-grammars`/`full-grammars`, `utok-all-families`, `local-embeddings`, `test-support` exist. `direct-providers`, `dap`, `security-scan`, `termux-slim` are absent from all manifests.
-- `docs/agent-work-handoff.md` says `THIRD-PARTY-NOTICES.txt` was updated at `08107cd`; the missing gix/ruzstd/tags/xutf/fastembed-7.8 entries prove it was not fully regenerated.
+- `docs/status/handoff.md` says `THIRD-PARTY-NOTICES.txt` was updated at `08107cd`; the missing gix/ruzstd/tags/xutf/fastembed-7.8 entries prove it was not fully regenerated.
 - Handoff says R11 (`arag doctor`) is next; doctor is already implemented. Code is ahead of plan.
 - README says `pi-vcs` absent; handoff says `pi-vcs` ported. Handoff correct, README stale.
 

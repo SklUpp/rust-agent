@@ -75,4 +75,4 @@ Rust gateway adapter обращается к закреплённому loopback
 
 Сборка/запуск этих сценариев в исследовании не выполнены. Это конечный критерий включения, не скрытый положительный verdict.
 
-Проверка документа: `test -s docs/9router-integration-research-2026-11-05.md` из корня checkout.
+Проверка документа: `test -s docs/archive/9router-integration-research-2026-11-05.md` из корня checkout.

@@ -79,4 +79,4 @@ Abort и transient retry есть, но общий hard deadline нельзя с
 
 ## Проверка
 
-Исследованы исходники и docs; никакие методы не запускались, recall/стоимость/latency не измерялись. Проверка артефакта: `test -s docs/omp-compaction-research-2026-11-05.md` из checkout.
+Исследованы исходники и docs; никакие методы не запускались, recall/стоимость/latency не измерялись. Проверка артефакта: `test -s docs/archive/omp-compaction-research-2026-11-05.md` из checkout.

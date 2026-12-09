@@ -50,9 +50,9 @@ No literal code identifier. Equivalent is closed-stdin immediate denial. An atta
 
 ## A5. Stale D50 passages
 
-- `docs/agent-architecture.md:91` — stale auto-answer timer text: «настраиваемый таймер до 10 минут может передать его отдельному агенту для автоответа… Точный backend, поведение при отказе и разрешение гонок ответов ещё открыты.» Contradicts the D50 revision.
-- `docs/agent-architecture-decisions.md:279` — superseded pre-revision direction, not marked historical.
-- `docs/agent-architecture-decisions.md:283` — still frames «поведение при отказе/недоступности автоагента, гонка ответа пользователя с таймером» as open. Revision at `:281` is authoritative: timer and auto-answerer cancelled, no-manager gate returns denial.
+- `docs/architecture/agent-architecture.md:91` — stale auto-answer timer text: «настраиваемый таймер до 10 минут может передать его отдельному агенту для автоответа… Точный backend, поведение при отказе и разрешение гонок ответов ещё открыты.» Contradicts the D50 revision.
+- `docs/decisions/architecture-decisions.md:279` — superseded pre-revision direction, not marked historical.
+- `docs/decisions/architecture-decisions.md:283` — still frames «поведение при отказе/недоступности автоагента, гонка ответа пользователя с таймером» as open. Revision at `:281` is authoritative: timer and auto-answerer cancelled, no-manager gate returns denial.
 
 ---
 
@@ -134,10 +134,10 @@ Execution:
 
 ## B6. Stale D57/D20 journal text
 
-- `docs/agent-architecture-decisions.md:317` (D57) — still normative: «Hooks (D57): пользовательские hooks … отложены … «механизм и hooks runtime» — отдельные решения.» No revision/closed note, contradicted by `:526` («R8 Hooks реализуется по единому JSON stdin/stdout контракту…») and `specs/release-plan.yaml` R8 close.
-- `docs/agent-preliminary-implementation-plan.md:226-230` (S6) — «**Статус 2026-11-18: partial.** … hooks-seams и исполняемый hooks runtime не сделаны» and «исполняемый hooks runtime (D57 целиком) — отдельный этап…». Stale relative to plan R8 row and state block (`R4–R8` complete).
-- `docs/agent-preliminary-implementation-plan.md:286` (§6 «Отложено») — still lists hooks runtime plus «trust-хранилище/revoke/config-reload reaction (D20/D29)» as deferred. Store/revoke/reload exist in code, so the list is stale.
-- `docs/agent-architecture-decisions.md:119` (D20, 2026-11-09) — «отдельного реестра/поле в конфиге не заводить». Superseded by the explicit implementation note at `:121` (`.omp/trust.json`, project MCP as untrusted, hooks gated), but `:119` remains unmarked normative text.
-- `docs/agent-architecture.md:185` — still says hook mechanisms/format/runtime are decided later; superseded by R8 subprocess-JSON choice.
+- `docs/decisions/architecture-decisions.md:317` (D57) — still normative: «Hooks (D57): пользовательские hooks … отложены … «механизм и hooks runtime» — отдельные решения.» No revision/closed note, contradicted by `:526` («R8 Hooks реализуется по единому JSON stdin/stdout контракту…») and `specs/release-plan.yaml` R8 close.
+- `docs/status/implementation-plan.md:226-230` (S6) — «**Статус 2026-11-18: partial.** … hooks-seams и исполняемый hooks runtime не сделаны» and «исполняемый hooks runtime (D57 целиком) — отдельный этап…». Stale relative to plan R8 row and state block (`R4–R8` complete).
+- `docs/status/implementation-plan.md:286` (§6 «Отложено») — still lists hooks runtime plus «trust-хранилище/revoke/config-reload reaction (D20/D29)» as deferred. Store/revoke/reload exist in code, so the list is stale.
+- `docs/decisions/architecture-decisions.md:119` (D20, 2026-11-09) — «отдельного реестра/поле в конфиге не заводить». Superseded by the explicit implementation note at `:121` (`.omp/trust.json`, project MCP as untrusted, hooks gated), but `:119` remains unmarked normative text.
+- `docs/architecture/agent-architecture.md:185` — still says hook mechanisms/format/runtime are decided later; superseded by R8 subprocess-JSON choice.
 
 Conclusion for D57 feasibility: implementation is technically feasible and already present; blockers are docs status, not the code contract (five events, serial subprocess JSON, failClosed, trust gating all implemented). Remaining contract defects: `stop_hook_active` never true, `SessionStart` ignores failClosed, `PreToolUse allow` is a no-op, hooks inherit full env.

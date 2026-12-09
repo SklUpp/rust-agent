@@ -370,4 +370,4 @@ CLI lifecycle согласован в D31; точные сигналы, timeout 
 
 ## Проверка документа
 
-Проверка артефакта из корня checkout: `test -s docs/agent-architecture.md`. Содержательная приёмка — согласованность с D01–D81, разделение proposals/open decisions и отсутствие runtime readiness promises. Реализация/сборка в этом шаге не выполняются.
+Проверка артефакта из корня checkout: `test -s docs/architecture/agent-architecture.md`. Содержательная приёмка — согласованность с D01–D81, разделение proposals/open decisions и отсутствие runtime readiness promises. Реализация/сборка в этом шаге не выполняются.

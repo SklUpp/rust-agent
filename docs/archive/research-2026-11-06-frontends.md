@@ -304,4 +304,4 @@ URL-префикс: `https://github.com/SklUpp/omp-rust-termux/blob/3008cfd0ca88
 
 ### Локальные docs (вторично, версия 18.0.9)
 
-- `docs/tui-core-renderer.md`, `docs/tui-runtime-internals.md`, `docs/tui.md`, `docs/keybindings.md`, `docs/settings.md`, `docs/agent-hub.md`, `docs/rpc.md`, `docs/cli-reference.md`, `docs/agent-architecture-decisions.md`, `docs/agent-implementation-research-plan.md`, `docs/planning-research.md`, `android/docs/port-architecture.md`.
+- `docs/tui-core-renderer.md`, `docs/tui-runtime-internals.md`, `docs/tui.md`, `docs/keybindings.md`, `docs/settings.md`, `docs/agent-hub.md`, `docs/rpc.md`, `docs/cli-reference.md`, `docs/decisions/architecture-decisions.md`, `docs/agent-implementation-research-plan.md`, `docs/planning-research.md`, `android/docs/port-architecture.md`.

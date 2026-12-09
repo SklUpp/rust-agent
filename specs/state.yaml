@@ -3,9 +3,9 @@ active_epic_id: e15
 active_story_id: e15s04
 git:
   branch: feat/android-apk
-  head: 651ddf5
+  head: 6ff5163
 handoff:
-  last_step_completed: "Base 651ddf5 on feat/android-apk (docs synced: handoff, decisions, android-apk design). Phase 11 in progress: docs/ unified into status/decisions/architecture/contracts/archive with YAML frontmatter, moved relative links rewritten, and specs references updated. No CI result is recorded for run 48314881278."
+  last_step_completed: "6ff5163 on feat/android-apk: Phase 11 complete — docs/ unified into status/decisions/architecture/contracts/archive with YAML frontmatter, links and specs paths rewritten, stale prose docs/ paths updated, and .github/workflows/docs-lint.yml + .github/scripts/check-docs.py added (lint OK: 56 docs). Wave-2 Rust fixes follow-up: ef333ce accepts remote auth/oauth MCP configs and fixes the fork leaf assertion; CI for ef333ce/6ff5163 pending."
   open_decisions:
     - "fastproot / Linux rootfs, Caps/ExecPlan/ExecutionBackend, R3 kernel sandbox, prewalk/readSummarize, and targetSdk 34+ marked deferred; targetSdk=28 + useLegacyPackaging=true + Yolo (+ DeniedUnattended) canonical."
     - "Provider OAuth /login remains on Router tab; MCP OAuth 2.1 approved for Phase 10."

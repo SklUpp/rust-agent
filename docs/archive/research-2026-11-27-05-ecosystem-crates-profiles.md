@@ -10,7 +10,7 @@ domain: cross-platform
 # Track 5: Экосистема крейтов, проектов и адаптивные Android-профили (2026-11-27)
 
 > **Источники:** `ResearchEcosystemProviders2` (обе части: снятие ограничений по сборке + строгий отбор под Android) + аудит `ResearchReviewCoreEcosystem`.
-> **Базовые якоря:** `~/rust-agent/Cargo.toml`, `~/rust-agent/docs/modular-reuse-blueprint.md`, `crates/aragent/src/wake_lock.rs:1–90`, `crates/pi-agent/src/{tls.rs:1–56, tools/process.rs:44, tools/task_isolation.rs:50}`, `crates/pi-ast/src/language/mod.rs:10`.
+> **Базовые якоря:** `~/rust-agent/Cargo.toml`, `~/rust-agent/docs/architecture/modular-reuse-blueprint.md`, `crates/aragent/src/wake_lock.rs:1–90`, `crates/pi-agent/src/{tls.rs:1–56, tools/process.rs:44, tools/task_isolation.rs:50}`, `crates/pi-ast/src/language/mod.rs:10`.
 > **Примечание:** уже интегрированные крейты (`gix`, `fastembed`, `tree-sitter-tags`, `ruzstd`, `xxhash-rust`, `rmcp`, `brush`, `ratatui`, `rusqlite`) исключены.
 > **Границы проверки:** только инспекция лицензий, исходников и `Cargo.toml`; сборки новых крейтов под NDK и замеры RAM/батареи на устройстве не запускались.
 

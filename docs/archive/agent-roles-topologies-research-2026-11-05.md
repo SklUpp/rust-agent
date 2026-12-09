@@ -109,7 +109,7 @@ Single-agent baseline обязателен для оценки. Сравнива
 
 Предложение для дальнейшего согласования: динамический выбор организации внутри лимитов плюс явный workflow по запросу пользователя. Runtime executor управляет lifecycle, агент выбирает декомпозицию; отдельный LLM-координатор не обязателен. Handoff владельца диалога и peer teams — отдельные опции. Сохраняются scope/permissions, владелец результата, лимиты потомков и сериализованная интеграция в общий workspace. Background/resumable/isolation — параметры исполнения, не роли.
 
-Проверка артефакта: `test -s docs/agent-roles-topologies-research-2026-11-05.md` из checkout. Runtime и benchmark проверки в исследовании не выполнялись.
+Проверка артефакта: `test -s docs/archive/agent-roles-topologies-research-2026-11-05.md` из checkout. Runtime и benchmark проверки в исследовании не выполнялись.
 
 ## Конкретный пример original OMP
 
