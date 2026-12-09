@@ -201,7 +201,10 @@ fun AppNavHost(
                         connection.getSettingsCatalog(workspace, configDirPath),
                     )
                     if (element.isErrorEnvelope()) {
-                        error(element.envelopeError() ?: unknownError)
+                        error(
+                            element.envelopeError()?.takeIf { it.isNotBlank() }
+                                ?: unknownError,
+                        )
                     }
                     element
                 }

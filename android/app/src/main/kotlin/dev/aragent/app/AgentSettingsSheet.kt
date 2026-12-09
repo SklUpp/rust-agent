@@ -483,26 +483,27 @@ fun AgentSettingsSheet(
                 }
             }
 
-            val catalogError = settingsError
             val showsCatalog = query.isNotBlank() || currentTab.id !in NATIVE_SHEET_TABS
+            // Any tab can fail to load the catalog, so the error and its retry stay
+            // above the pane switch instead of living inside the catalog branch.
+            settingsError?.let { message ->
+                ErrorStateCard(
+                    title = stringResource(R.string.settings_error_title),
+                    message = message,
+                    actionLabel = stringResource(R.string.settings_retry),
+                    onAction = onLoadSettings,
+                    modifier = Modifier.padding(
+                        horizontal = AragentSpacingTokens.lg,
+                        vertical = AragentSpacingTokens.sm,
+                    ),
+                )
+            }
             when {
                 showsCatalog -> Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                 ) {
-                    if (catalogError != null) {
-                        ErrorStateCard(
-                            title = stringResource(R.string.settings_error_title),
-                            message = catalogError,
-                            actionLabel = stringResource(R.string.settings_retry),
-                            onAction = onLoadSettings,
-                            modifier = Modifier.padding(
-                                horizontal = AragentSpacingTokens.lg,
-                                vertical = AragentSpacingTokens.sm,
-                            ),
-                        )
-                    }
                     when {
                         settingsCatalog == null && settingsLoading -> LoadingRow(
                             label = stringResource(R.string.settings_loading),
