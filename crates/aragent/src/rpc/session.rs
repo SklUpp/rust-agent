@@ -3689,6 +3689,48 @@ pub(crate) fn auto_compaction_action_for(compaction: &CompactionConfig) -> &'sta
 	}
 }
 
+/// Fraction of the window a mid-turn summary request must fit behind, so the
+/// recovery call cannot overflow the way the failed turn did.
+const SUMMARY_TARGET_PERCENT: usize = 70;
+
+/// Fit a summarizer request inside `ceiling` tokens.
+///
+/// The compaction engine's shake/soft passes rewrite tool output first; if that
+/// is not enough (it keeps a recency floor), the oldest non-system messages are
+/// dropped so the summary request always fits the hard ceiling.
+fn trim_to_ceiling(
+	messages: Vec<Message>,
+	ceiling: usize,
+	compaction: &CompactionConfig,
+) -> Vec<Message> {
+	let tokens = |messages: &[Message]| {
+		messages
+			.iter()
+			.map(pi_agent::Tokenizer::count_message)
+			.sum::<usize>()
+	};
+	if ceiling == 0 || tokens(&messages) <= ceiling {
+		return messages;
+	}
+	let mut options = compaction.agent_compaction_options();
+	options.threshold_tokens = Some(ceiling);
+	options.threshold_percent = None;
+	let (mut compacted, _) = pi_agent::compaction::Compactor::compact_outcome_with_options(
+		&messages, ceiling, &options,
+	);
+	while tokens(&compacted) > ceiling {
+		let system_prefix = compacted
+			.iter()
+			.take_while(|message| message.role == pi_agent::state::Role::System)
+			.count();
+		if compacted.len() <= system_prefix.max(1) {
+			break;
+		}
+		compacted.remove(system_prefix);
+	}
+	compacted
+}
+
 impl RpcSession {
 	/// Pop the next queued turn according to the follow-up mode.
 	///
@@ -3754,6 +3796,18 @@ impl RpcSession {
 	/// Run one isolated summarizer request (no tools, one turn, not persisted)
 	/// and return the streamed assistant text.
 	fn summarize(&mut self, prompt: String) -> Result<String> {
+		self.summarize_with(prompt, None, None)
+	}
+
+	/// [`Self::summarize`] with an optional cancellation token (so an `abort`
+	/// reaches the provider request) and an optional soft ceiling for the
+	/// request's own history.
+	fn summarize_with(
+		&mut self,
+		prompt: String,
+		cancellation: Option<CancellationToken>,
+		ceiling: Option<usize>,
+	) -> Result<String> {
 		let mut request = self.request(prompt, Vec::new(), false)?;
 		request.tools_enabled = false;
 		request.max_turns = 1;
@@ -3761,8 +3815,14 @@ impl RpcSession {
 		request.session_file = None;
 		request.session_id = None;
 		request.turn_ack = None;
-		request.cancellation_token = None;
+		request.cancellation_token = cancellation;
 		request.history = Vec::new();
+		if let Some(ceiling) = ceiling
+			&& let Some(messages) = request.history_messages.take()
+		{
+			request.history_messages =
+				Some(trim_to_ceiling(messages, ceiling, &self.config.compaction));
+		}
 		let runner = Arc::clone(&self.runner);
 		let events = runner.run(&request)?;
 		let mut text = String::new();
@@ -3967,7 +4027,11 @@ impl RpcSession {
 	/// Between provider attempts (`mid_turn == true`, a context-overflow retry)
 	/// the summary is always the path: it is the only method that deterministically
 	/// shrinks a request the provider already rejected as too large.
-	pub(crate) fn auto_compact(&mut self, mid_turn: bool) -> AutoCompaction {
+	pub(crate) fn auto_compact(
+		&mut self,
+		mid_turn: bool,
+		cancellation: Option<CancellationToken>,
+	) -> AutoCompaction {
 		let action = self.auto_compaction_action();
 		if !mid_turn && action != AUTO_SUMMARY_ACTION {
 			match self.compact_local(action) {
@@ -3981,7 +4045,7 @@ impl RpcSession {
 			}
 		}
 		let result = if mid_turn {
-			self.compact_between_attempts(None)
+			self.compact_between_attempts(None, cancellation)
 		} else {
 			self.compact(None)
 		};
@@ -4145,17 +4209,29 @@ impl RpcSession {
 
 	/// `compact`: replace the live context with a model-written summary.
 	pub fn compact(&mut self, custom: Option<String>) -> Result<Value> {
-		self.compact_summary(custom, false)
+		self.compact_summary(custom, false, None)
 	}
 
 	/// [`Self::compact`] between provider attempts of the live turn: the failed
 	/// stream is over, but `is_streaming` stays set until `finish_turn`, so the
 	/// interactive guard must not reject the overflow recovery.
-	pub(crate) fn compact_between_attempts(&mut self, custom: Option<String>) -> Result<Value> {
-		self.compact_summary(custom, true)
+	///
+	/// `cancellation` is the live turn's token, so an `abort` reaches the summary
+	/// provider request instead of waiting for the provider timeout.
+	pub(crate) fn compact_between_attempts(
+		&mut self,
+		custom: Option<String>,
+		cancellation: Option<CancellationToken>,
+	) -> Result<Value> {
+		self.compact_summary(custom, true, cancellation)
 	}
 
-	fn compact_summary(&mut self, custom: Option<String>, mid_turn: bool) -> Result<Value> {
+	fn compact_summary(
+		&mut self,
+		custom: Option<String>,
+		mid_turn: bool,
+		cancellation: Option<CancellationToken>,
+	) -> Result<Value> {
 		if self.is_streaming && !mid_turn {
 			return Err(Error::new("Cannot compact while a response is streaming"));
 		}
@@ -4163,7 +4239,15 @@ impl RpcSession {
 			return Err(Error::new("Compaction already in progress"));
 		}
 		self.is_compacting = true;
-		let result = self.summarize(compaction_prompt(custom.as_deref()));
+		// A recovery summary must fit the window it is recovering from: cap its
+		// own request well below the limit so it cannot fail the same way.
+		let ceiling = mid_turn
+			.then(|| {
+				self.context_limit()
+					.map(|window| window.saturating_mul(SUMMARY_TARGET_PERCENT) / 100)
+			})
+			.flatten();
+		let result = self.summarize_with(compaction_prompt(custom.as_deref()), cancellation, ceiling);
 		self.is_compacting = false;
 		let summary = result?;
 		// Upstream `prepareCompaction`: prompt-side occupancy of the newest

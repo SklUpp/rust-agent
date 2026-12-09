@@ -917,3 +917,45 @@ fn side_question_context_breakdown_and_queue_commands_respond() {
 	bridge.shutdown_runtime();
 	let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn blob_gc_refuses_a_root_that_is_not_a_sessions_directory() {
+	let dir = temp_dir("blob-gc-guard");
+	let blobs_dir = dir.join("blobs");
+	std::fs::create_dir_all(&blobs_dir).expect("blobs dir");
+	let hash = "d".repeat(64);
+	let blob = blobs_dir.join(&hash);
+	std::fs::write(&blob, b"referenced").expect("blob");
+	let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+	std::fs::File::options()
+		.write(true)
+		.open(&blob)
+		.expect("open blob")
+		.set_modified(old)
+		.expect("set mtime");
+
+	let bridge = Bridge::new();
+	// Deriving `<agent dir>` from a missing root would scan `<dir>/blobs`, so the
+	// call must fail before any reference scan or deletion.
+	let missing = dir.join("missing").to_string_lossy().to_string();
+	let refused = envelope(&bridge.run_blob_gc(&missing, true));
+	assert_eq!(refused["ok"], false, "{refused}");
+	assert!(
+		refused["error"]
+			.as_str()
+			.unwrap_or_default()
+			.contains("not a sessions directory"),
+		"{refused}"
+	);
+
+	// An existing directory that is not named `sessions` is refused as well.
+	let wrong = dir.join("wrong");
+	std::fs::create_dir_all(&wrong).expect("wrong dir");
+	let wrong = wrong.to_string_lossy().to_string();
+	let refused = envelope(&bridge.run_blob_gc(&wrong, true));
+	assert_eq!(refused["ok"], false, "{refused}");
+	assert!(refused["error"].as_str().unwrap_or_default().contains("sessions"), "{refused}");
+
+	assert!(blob.is_file(), "a refused run must not delete blobs");
+	let _ = std::fs::remove_dir_all(&dir);
+}

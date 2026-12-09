@@ -2701,8 +2701,25 @@ fn scan_sqlite_text_column(
 /// The Android bridge knows only its sessions root, so the owning agent
 /// directory is that root's parent and the blob, archive, history and lock
 /// locations follow the exact layout `gc` resolves for an explicit agent dir.
+/// The root is validated first: a typo must never run an empty reference scan
+/// against a real parent `blobs/` directory, which would garbage-collect blobs
+/// that a sibling sessions tree still references.
 pub fn run_blob_gc(sessions_dir: &Path, apply: bool) -> std::result::Result<Value, String> {
-	let sessions = sessions_dir.to_path_buf();
+	if !sessions_dir.is_dir() {
+		return Err(format!(
+			"{} is not a sessions directory; refusing to derive a blob store from it",
+			sessions_dir.display()
+		));
+	}
+	let sessions = sessions_dir
+		.canonicalize()
+		.map_err(|error| format!("{}: {error}", sessions_dir.display()))?;
+	if sessions.file_name() != Some(std::ffi::OsStr::new("sessions")) {
+		return Err(format!(
+			"{} is not an `<agent dir>/sessions` root",
+			sessions.display()
+		));
+	}
 	let agent_dir = sessions.parent().map_or_else(|| sessions.clone(), Path::to_path_buf);
 	let paths = GcPaths {
 		sessions,
@@ -2713,6 +2730,9 @@ pub fn run_blob_gc(sessions_dir: &Path, apply: bool) -> std::result::Result<Valu
 		lock_path: agent_dir.join("gc.lock"),
 		agent_dir,
 	};
+	// Same cooperative lock the CLI `gc` command takes, so a bridge-triggered
+	// pass cannot race a CLI pass over the same blob store.
+	let _lock = acquire_gc_lock(&paths.agent_dir)?;
 	run_blob_gc_paths(&paths, apply)
 }
 

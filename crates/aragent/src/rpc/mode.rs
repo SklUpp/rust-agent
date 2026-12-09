@@ -1960,7 +1960,7 @@ fn maybe_auto_compact(
 	}));
 	let outcome = {
 		let mut guard = session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-		guard.auto_compact(false)
+		guard.auto_compact(false, None)
 	};
 	match outcome.result {
 		Ok(value) => sink.send(json!({
@@ -2223,7 +2223,7 @@ fn run_turn(
 					let mut guard = session
 						.lock()
 						.unwrap_or_else(std::sync::PoisonError::into_inner);
-					guard.auto_compact(true)
+					guard.auto_compact(true, Some(prepared.token.clone()))
 				};
 				match compacted.result {
 					Ok(value) => {
