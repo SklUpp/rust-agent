@@ -3730,6 +3730,11 @@ fn message_cost(message: &Message) -> usize {
 				pi_agent::Tokenizer::count_text(data)
 			},
 			pi_agent::state::ContentPart::Image { .. } => IMAGE_TOKEN_COST,
+			// Anthropic replay serializes these parts ahead of
+			// `Message::tool_calls`, so their arguments must be priced too.
+			pi_agent::state::ContentPart::ToolCall { arguments, .. } => {
+				6 + pi_agent::Tokenizer::count_text(&arguments.to_string())
+			},
 			_ => 0,
 		})
 		.sum();
@@ -3782,14 +3787,10 @@ fn truncate_chars(text: &str, keep: usize) -> String {
 	format!("{head}{TRUNCATION_MARKER}{tail}")
 }
 
-/// Fit one message well under `cap` tokens.
-///
-/// Images and non-replayable reasoning are stripped unconditionally: the
-/// runtime tokenizer ignores parts, so an image-only message would otherwise
-/// look free and reach the provider unchanged. Oversized text and tool-call
-/// arguments then keep their head and tail. Role, tool-call ids and names
-/// survive, so a tool result can never end up orphaned from its call.
-fn fit_message(mut message: Message, cap: usize) -> Message {
+/// Strip what a summary request must never carry — images and non-replayable
+/// reasoning — without shortening any text. Shared by the upfront strip and
+/// [`fit_message`].
+fn strip_summary_parts(mut message: Message) -> Message {
 	message.parts = message
 		.parts
 		.into_iter()
@@ -3802,6 +3803,18 @@ fn fit_message(mut message: Message, cap: usize) -> Message {
 			other => Some(other),
 		})
 		.collect();
+	message
+}
+
+/// Fit one message well under `cap` tokens.
+///
+/// Images and non-replayable reasoning are stripped unconditionally: the
+/// runtime tokenizer ignores parts, so an image-only message would otherwise
+/// look free and reach the provider unchanged. Oversized text and tool-call
+/// arguments then keep their head and tail. Role, tool-call ids and names
+/// survive, so a tool result can never end up orphaned from its call.
+fn fit_message(message: Message, cap: usize) -> Message {
+	let mut message = strip_summary_parts(message);
 	if message_cost(&message) <= cap {
 		return message;
 	}
@@ -3809,6 +3822,9 @@ fn fit_message(mut message: Message, cap: usize) -> Message {
 	for part in &message.parts {
 		if let pi_agent::state::ContentPart::Text { text } = part {
 			keep = keep.max(text.chars().count());
+		}
+		if let pi_agent::state::ContentPart::ToolCall { arguments, .. } = part {
+			keep = keep.max(arguments.to_string().chars().count());
 		}
 	}
 	for call in &message.tool_calls {
@@ -3823,11 +3839,15 @@ fn fit_message(mut message: Message, cap: usize) -> Message {
 				pi_agent::state::ContentPart::Text { text } => pi_agent::state::ContentPart::Text {
 					text: truncate_chars(&text, keep),
 				},
+				pi_agent::state::ContentPart::ToolCall { id, name, mut arguments } => {
+					fit_arguments(&mut arguments, keep);
+					pi_agent::state::ContentPart::ToolCall { id, name, arguments }
+				},
 				other => other,
 			})
 			.collect();
 		for call in &mut message.tool_calls {
-			fit_tool_arguments(call, keep);
+			fit_arguments(&mut call.arguments, keep);
 		}
 		if message_cost(&message) <= cap || keep <= 64 {
 			return message;
@@ -3838,12 +3858,12 @@ fn fit_message(mut message: Message, cap: usize) -> Message {
 
 /// Keep a tool call's name and a valid JSON payload, shortening oversized
 /// arguments (a giant `write` body) to a head+tail string.
-fn fit_tool_arguments(call: &mut pi_agent::state::ToolCall, keep: usize) {
-	let rendered = call.arguments.to_string();
+fn fit_arguments(arguments: &mut Value, keep: usize) {
+	let rendered = arguments.to_string();
 	if rendered.chars().count() <= keep {
 		return;
 	}
-	call.arguments = json!({ "truncated": truncate_chars(&rendered, keep) });
+	*arguments = json!({ "truncated": truncate_chars(&rendered, keep) });
 }
 
 /// Force a whole request history under `ceiling` by shrinking every message
@@ -4143,11 +4163,12 @@ impl RpcSession {
 	///
 	/// Nothing is discarded and nothing is silently truncated: the oldest whole
 	/// turns are folded into `[Earlier context summary]` messages by real
-	/// provider calls, window after window, until the history fits. A message
-	/// that is itself larger than the ceiling is fitted down to a size the
-	/// summarizer can carry *before* it is summarized. Tool calls always travel
-	/// with their results. If the history cannot be shrunk, this fails loudly
-	/// instead of dropping or cutting unsummarized messages.
+	/// provider calls, window after window, until the history fits. Every
+	/// window that fits the ceiling reaches the summarizer byte-for-byte; only
+	/// a single unit that is itself larger than the ceiling is fitted down so it
+	/// can be summarized instead of lost. Tool calls always travel with their
+	/// results. If the history cannot be shrunk, this fails loudly instead of
+	/// dropping or cutting unsummarized messages.
 	fn shrink_history_for_summary(
 		&mut self,
 		ceiling: usize,
@@ -4156,13 +4177,12 @@ impl RpcSession {
 		if ceiling == 0 {
 			return Ok(self.context_messages());
 		}
-		// Every message must fit well below the ceiling on its own: the final
-		// summary has to succeed even when one message alone overflowed it.
-		let member_cap = (ceiling / 2).max(256);
+		// Upfront only strip payloads a summary must never carry; text that fits
+		// a window is left completely intact.
 		let mut messages: Vec<Message> = self
 			.context_messages()
 			.into_iter()
-			.map(|message| fit_message(message, member_cap))
+			.map(strip_summary_parts)
 			.collect();
 		let mut passes = 0;
 		while history_cost(&messages) > ceiling {
@@ -4184,7 +4204,7 @@ impl RpcSession {
 					 ceiling ({ceiling} tokens)"
 				)));
 			}
-			// Largest prefix of oldest whole units that fits the ceiling.
+			// Oldest contiguous prefix of whole units that fits the ceiling.
 			let system_tokens = history_cost(&messages[..system_len]);
 			let unit_tokens: Vec<usize> = units
 				.iter()
@@ -4201,29 +4221,53 @@ impl RpcSession {
 				end = units[folded].end;
 				folded += 1;
 			}
-			// Fold at least two units whenever there are two, so each pass
-			// makes real progress toward the newest turn.
-			if folded == 1 && units.len() >= 2 {
-				end = units[1].end;
-			}
-			// An oversized unit is fitted only so it can be summarized, never
-			// dropped: the fit happens on the prefix about to be folded.
-			let prefix = fit_history_to_ceiling(messages[..end].to_vec(), ceiling);
-			let summary = self.summarize_with(
+			// A unit that cannot fit the ceiling on its own is fitted only so it
+			// gets summarized; every other window goes through untouched.
+			let oversized_first = prefix_tokens > ceiling;
+			let fold_end = if oversized_first { units[0].end } else { end };
+			let prefix = if oversized_first {
+				fit_history_to_ceiling(messages[..fold_end].to_vec(), ceiling)
+			} else {
+				messages[..fold_end].to_vec()
+			};
+			let before = history_cost(&messages);
+			let mut summary = self.summarize_with(
 				FOLD_OLDER_TURNS_PROMPT.to_string(),
 				cancellation.clone(),
 				Some(prefix),
 			)?;
-			let before = history_cost(&messages);
-			messages = fold_older_turns(&messages, end, &summary);
-			let after = history_cost(&messages);
+			let mut next = fold_older_turns(&messages, fold_end, &summary);
+			let mut after = history_cost(&next);
+			let mut spent = 1;
 			if after >= before {
-				return Err(Error::new(format!(
-					"automatic compaction could not shrink the history ({before} -> {after} \
-					 tokens) to the summary ceiling ({ceiling} tokens)"
-				)));
+				// A cheap single-unit fold can fail to shrink the history; retry
+				// with two whole units fitted to the ceiling before failing.
+				if units.len() < 2 {
+					return Err(Error::new(format!(
+						"automatic compaction could not shrink the history ({before} -> \
+						 {after} tokens) to the summary ceiling ({ceiling} tokens)"
+					)));
+				}
+				let fallback_end = units[1].end;
+				let fallback =
+					fit_history_to_ceiling(messages[..fallback_end].to_vec(), ceiling);
+				summary = self.summarize_with(
+					FOLD_OLDER_TURNS_PROMPT.to_string(),
+					cancellation.clone(),
+					Some(fallback),
+				)?;
+				next = fold_older_turns(&messages, fallback_end, &summary);
+				after = history_cost(&next);
+				spent = 2;
+				if after >= before {
+					return Err(Error::new(format!(
+						"automatic compaction could not shrink the history ({before} -> \
+						 {after} tokens) to the summary ceiling ({ceiling} tokens)"
+					)));
+				}
 			}
-			passes += 1;
+			messages = next;
+			passes += spent;
 		}
 		Ok(messages)
 	}
@@ -6005,69 +6049,91 @@ mod tests {
 	}
 
 	#[test]
+	fn window_that_fits_the_ceiling_is_summarized_without_truncation() {
+		let seen: Arc<std::sync::Mutex<Vec<Vec<Message>>>> =
+			Arc::new(std::sync::Mutex::new(Vec::new()));
+		let mut session = test_session(Arc::new(RecordingSummaryRunner {
+			seen: Arc::clone(&seen),
+		}));
+
+		// One message costs ~70% of the ceiling: it must reach the summarizer
+		// byte-for-byte instead of being pre-truncated.
+		let mut big = String::new();
+		while pi_agent::Tokenizer::count_text(&big) < 280 {
+			big.push_str("alpha beta gamma delta epsilon zeta eta theta ");
+		}
+		let mut messages = vec![
+			Message::system("system prompt"),
+			Message::user(big.clone()),
+			Message::assistant("acknowledged"),
+		];
+		for index in 0..15 {
+			messages.push(Message::user(format!("follow up {index}")));
+			messages.push(Message::assistant(format!("reply {index}")));
+		}
+		session.in_memory_messages = Some(messages);
+
+		let shrunk = session
+			.shrink_history_for_summary(400, None)
+			.expect("fits the ceiling");
+		let folded = seen.lock().expect("seen lock");
+		assert!(
+			folded
+				.first()
+				.is_some_and(|request| request.iter().any(|message| message.content == big)),
+			"the wide message reached the summarizer untruncated"
+		);
+		assert!(
+			!folded
+				.iter()
+				.flatten()
+				.any(|message| message.content.contains(TRUNCATION_MARKER.trim())),
+			"a window that fits the ceiling must never be fitted"
+		);
+		assert!(history_cost(&shrunk) <= 400);
+		assert!(!shrunk
+			.iter()
+			.any(|message| message.content.contains(TRUNCATION_MARKER.trim())));
+	}
+
+	#[test]
+	fn oversized_tool_call_part_is_priced_and_truncated() {
+		let mut message = Message::assistant("calling write");
+		message.parts.push(pi_agent::state::ContentPart::ToolCall {
+			id: "call-1".to_string(),
+			name: "write".to_string(),
+			arguments: serde_json::json!({
+				"path": "big.txt",
+				"content": "x".repeat(200_000),
+			}),
+		});
+		// The tokenizer ignores parts, so pricing must come from `message_cost`.
+		assert!(pi_agent::Tokenizer::count_message(&message) < 100);
+		assert!(message_cost(&message) > 400);
+
+		let fitted = fit_message(message, 400);
+		assert!(message_cost(&fitted) <= 400);
+		let mut found = false;
+		for part in &fitted.parts {
+			if let pi_agent::state::ContentPart::ToolCall { name, arguments, .. } = part {
+				found = true;
+				assert_eq!(name, "write");
+				assert!(arguments.is_object(), "arguments stay valid JSON");
+				assert!(arguments
+					.to_string()
+					.contains(TRUNCATION_MARKER.trim()));
+			}
+		}
+		assert!(found, "the tool call part survives as a marker");
+	}
+
+	#[test]
 	fn multi_window_progressive_summarization_never_truncates_the_tail() {
 		let seen: Arc<std::sync::Mutex<Vec<Vec<Message>>>> =
 			Arc::new(std::sync::Mutex::new(Vec::new()));
-		let cwd = std::env::temp_dir().join(format!(
-			"aragent-progressive-windows-{}-{}",
-			std::process::id(),
-			std::time::SystemTime::now()
-				.duration_since(std::time::UNIX_EPOCH)
-				.unwrap_or_default()
-				.as_nanos()
-		));
-		std::fs::create_dir_all(&cwd).expect("mkdir");
-		let sink: Arc<dyn FrameSink> = Arc::new(NullSink);
-		let mut session = RpcSession::open(
-			RpcLaunch {
-				runner: Arc::new(RecordingSummaryRunner {
-					seen: Arc::clone(&seen),
-				}),
-				config: Config::default(),
-				cwd: cwd.clone(),
-				prompts: Prompts::default(),
-				skill_snapshot: SkillSnapshot::new(),
-				skill_options: LoadOptions::new(cwd.clone()),
-				catalog: Arc::new(Catalog::default()),
-				agent_db: cwd.join("agent.db"),
-				approval_mode: ApprovalMode::AlwaysAsk,
-				allow: Vec::new(),
-				model: None,
-				provider: None,
-				api_key: None,
-				thinking: None,
-				restore_model: false,
-				prewalk: None,
-				plan_yolo: None,
-				max_time: None,
-				max_turns: 4,
-				tools_enabled: false,
-				prompt_cache_key: None,
-				prompt_cache_key_inherited: false,
-				service_tier_explicit: false,
-				provider_session_id: None,
-				store_options: SessionOptions {
-					enabled: false,
-					cwd: cwd.clone(),
-					model: None,
-					provider: None,
-					dir: None,
-					id: None,
-					continue_latest: false,
-					parent_session: None,
-					no_title: true,
-				},
-				preopened_store: None,
-				steer: None,
-			},
-			Approvals::new(ApprovalMode::AlwaysAsk, Vec::new()),
-			Arc::new(HostToolBridge::new(Arc::clone(&sink))),
-			Arc::new(HostUriBridge::new(Arc::clone(&sink))),
-			Arc::new(InternalUrlRouter::new()),
-			Arc::new(NoopObserver),
-			Arc::new(NoopResolver),
-		)
-		.expect("open session");
+		let mut session = test_session(Arc::new(RecordingSummaryRunner {
+			seen: Arc::clone(&seen),
+		}));
 
 		let mut messages = vec![Message::system("system prompt")];
 		for index in 0..40 {
@@ -6134,37 +6200,9 @@ mod tests {
 		assert_eq!(folded[3].content, "new answer");
 	}
 
-	struct RecordingSummaryRunner {
-		seen: Arc<std::sync::Mutex<Vec<Vec<Message>>>>,
-	}
-
-	impl AgentRunner for RecordingSummaryRunner {
-		fn run(&self, request: &RunRequest) -> Result<crate::agent::EventStream> {
-			self.seen
-				.lock()
-				.expect("seen lock")
-				.push(request.history_messages.clone().unwrap_or_default());
-			let summary = "OLDER TURNS SUMMARY".to_string();
-			let events: Vec<Result<AgentEvent>> = vec![
-				Ok(AgentEvent::MessageUpdate {
-					delta: summary.clone(),
-				}),
-				Ok(AgentEvent::turn_end(
-					pi_agent::Message::assistant(&summary),
-					Vec::new(),
-					"stop",
-				)),
-			];
-			Ok(Box::new(events.into_iter()))
-		}
-	}
-
-	#[test]
-	fn progressive_summarization_folds_older_turns_and_fits_the_ceiling() {
-		let seen: Arc<std::sync::Mutex<Vec<Vec<Message>>>> =
-			Arc::new(std::sync::Mutex::new(Vec::new()));
+	fn test_session(runner: Arc<dyn AgentRunner>) -> RpcSession {
 		let cwd = std::env::temp_dir().join(format!(
-			"aragent-progressive-{}-{}",
+			"aragent-rpc-test-{}-{}",
 			std::process::id(),
 			std::time::SystemTime::now()
 				.duration_since(std::time::UNIX_EPOCH)
@@ -6173,11 +6211,9 @@ mod tests {
 		));
 		std::fs::create_dir_all(&cwd).expect("mkdir");
 		let sink: Arc<dyn FrameSink> = Arc::new(NullSink);
-		let mut session = RpcSession::open(
+		RpcSession::open(
 			RpcLaunch {
-				runner: Arc::new(RecordingSummaryRunner {
-					seen: Arc::clone(&seen),
-				}),
+				runner,
 				config: Config::default(),
 				cwd: cwd.clone(),
 				prompts: Prompts::default(),
@@ -6222,7 +6258,41 @@ mod tests {
 			Arc::new(NoopObserver),
 			Arc::new(NoopResolver),
 		)
-		.expect("open session");
+		.expect("open session")
+	}
+
+	struct RecordingSummaryRunner {
+		seen: Arc<std::sync::Mutex<Vec<Vec<Message>>>>,
+	}
+
+	impl AgentRunner for RecordingSummaryRunner {
+		fn run(&self, request: &RunRequest) -> Result<crate::agent::EventStream> {
+			self.seen
+				.lock()
+				.expect("seen lock")
+				.push(request.history_messages.clone().unwrap_or_default());
+			let summary = "OLDER TURNS SUMMARY".to_string();
+			let events: Vec<Result<AgentEvent>> = vec![
+				Ok(AgentEvent::MessageUpdate {
+					delta: summary.clone(),
+				}),
+				Ok(AgentEvent::turn_end(
+					pi_agent::Message::assistant(&summary),
+					Vec::new(),
+					"stop",
+				)),
+			];
+			Ok(Box::new(events.into_iter()))
+		}
+	}
+
+	#[test]
+	fn progressive_summarization_folds_older_turns_and_fits_the_ceiling() {
+		let seen: Arc<std::sync::Mutex<Vec<Vec<Message>>>> =
+			Arc::new(std::sync::Mutex::new(Vec::new()));
+		let mut session = test_session(Arc::new(RecordingSummaryRunner {
+			seen: Arc::clone(&seen),
+		}));
 
 		let mut messages = vec![Message::system("system prompt")];
 		for index in 0..60 {
