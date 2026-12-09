@@ -67,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
@@ -1247,8 +1248,9 @@ private fun InspectorPane(
     Column(modifier = modifier.fillMaxSize()) {
         SectionHeader(
             title = stringResource(R.string.inspector_title),
-            subtitle = stringResource(
-                R.string.inspector_summary,
+            subtitle = pluralStringResource(
+                R.plurals.inspector_summary,
+                inspector.totalCount,
                 inspector.totalCount,
                 stringResource(selectedSection.labelRes),
             ),
@@ -1430,7 +1432,11 @@ private fun McpServerCard(
             )
             if (server.toolCount > 0) {
                 Text(
-                    text = stringResource(R.string.inspector_tools, server.toolCount),
+                    text = pluralStringResource(
+                        R.plurals.inspector_tools,
+                        server.toolCount,
+                        server.toolCount,
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1553,7 +1559,7 @@ private fun InspectorContextFileCard(file: InspectorContextFile) {
             }
             Text(
                 text = listOfNotNull(
-                    stringResource(R.string.inspector_tokens, file.tokens),
+                    pluralStringResource(R.plurals.inspector_tokens, file.tokens, file.tokens),
                     file.kind,
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,
@@ -1780,10 +1786,12 @@ private fun valueLabel(setting: CatalogSetting, resolved: JsonElement?): String 
     if (setting.credential && setting.redacted) return stringResource(R.string.value_redacted)
     if (resolved == null || resolved is JsonNull) return stringResource(R.string.value_default)
     if (setting.type == "array") {
-        return stringResource(R.string.value_items, (resolved as? JsonArray)?.size ?: 0)
+        val count = (resolved as? JsonArray)?.size ?: 0
+        return pluralStringResource(R.plurals.value_items, count, count)
     }
     if (setting.type == "record") {
-        return stringResource(R.string.value_keys, (resolved as? JsonObject)?.size ?: 0)
+        val count = (resolved as? JsonObject)?.size ?: 0
+        return pluralStringResource(R.plurals.value_keys, count, count)
     }
     val text = when (resolved) {
         is JsonPrimitive -> resolved.contentOrNull ?: resolved.toString()

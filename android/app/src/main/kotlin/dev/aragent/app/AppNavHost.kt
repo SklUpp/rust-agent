@@ -210,9 +210,7 @@ fun AppNavHost(
                     settingsError = null
                 },
                 onFailure = { error ->
-                    settingsError = error.message?.takeIf(String::isNotBlank)
-                        ?: error::class.simpleName
-                        ?: unknownError
+                    settingsError = AragentErrors.message(error, unknownError)
                 },
             )
         }

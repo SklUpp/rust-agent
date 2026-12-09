@@ -66,6 +66,26 @@ class AragentDeepLinksTest {
     }
 
     @Test
+    fun toleratesTrailingSlashes() {
+        assertEquals(
+            AragentDeepLink.Destination("projects"),
+            AragentDeepLinks.parse("aragent://projects/"),
+        )
+        assertEquals(
+            AragentDeepLink.Destination("chat"),
+            AragentDeepLinks.parse("aragent://chat///"),
+        )
+    }
+
+    @Test
+    fun findsTheTabAmongOtherParameters() {
+        assertEquals(
+            AragentDeepLink.Settings("logs"),
+            AragentDeepLinks.parse("aragent://settings?x=1&tab=logs&y=2"),
+        )
+    }
+
+    @Test
     fun parsesSessionFallback() {
         assertEquals(
             AragentDeepLink.Session("abc123"),

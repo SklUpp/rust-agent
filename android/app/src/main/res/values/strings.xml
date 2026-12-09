@@ -116,7 +116,10 @@
     <string name="logs_level_error">ERROR</string>
 
     <string name="inspector_title">Runtime inspector</string>
-    <string name="inspector_summary">%1$d entries · %2$s</string>
+    <plurals name="inspector_summary">
+        <item quantity="one">%1$d entry · %2$s</item>
+        <item quantity="other">%1$d entries · %2$s</item>
+    </plurals>
     <string name="inspector_refresh">Refresh inspector</string>
     <string name="inspector_loading">Loading inspector…</string>
     <string name="inspector_error_title">Inspector unavailable</string>
@@ -132,8 +135,14 @@
     <string name="inspector_login">Login</string>
     <string name="inspector_logout">Logout</string>
     <string name="inspector_working">Working…</string>
-    <string name="inspector_tools">%1$d tools</string>
-    <string name="inspector_tokens">%1$d tokens</string>
+    <plurals name="inspector_tools">
+        <item quantity="one">%1$d tool</item>
+        <item quantity="other">%1$d tools</item>
+    </plurals>
+    <plurals name="inspector_tokens">
+        <item quantity="one">%1$d token</item>
+        <item quantity="other">%1$d tokens</item>
+    </plurals>
     <string name="inspector_oauth">OAuth</string>
     <string name="inspector_authenticated">authenticated</string>
     <string name="inspector_auth_required">auth required</string>
@@ -148,6 +157,12 @@
     <string name="value_default">Default</string>
     <string name="value_empty">Empty</string>
     <string name="value_redacted">••••</string>
-    <string name="value_items">%1$d items</string>
-    <string name="value_keys">%1$d keys</string>
+    <plurals name="value_items">
+        <item quantity="one">%1$d item</item>
+        <item quantity="other">%1$d items</item>
+    </plurals>
+    <plurals name="value_keys">
+        <item quantity="one">%1$d key</item>
+        <item quantity="other">%1$d keys</item>
+    </plurals>
 </resources>
