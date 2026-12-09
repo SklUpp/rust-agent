@@ -52,6 +52,11 @@ pub struct OpenAiCompatibleProvider {
 	/// requested. Rust models no prompt-cache mode, so callers enable this only
 	/// for the kimi-code dialect.
 	prompt_cache_enabled: bool,
+	/// Inject an Anthropic-style `cache_control` breakpoint on the newest
+	/// user/assistant/developer message. Gateways that serve Anthropic models
+	/// over the OpenAI dialect (OpenRouter `anthropic/*`) honour it; plain
+	/// OpenAI endpoints reject the field.
+	anthropic_cache_control: bool,
 	/// Whether the streaming dialect accepts `stream_options.include_usage`
 	/// (TS compat `supportsUsageInStreaming`, true unless a dialect opts out).
 	///
@@ -96,6 +101,13 @@ pub struct OpenAiCompatibleProvider {
 	max_tokens_field: MaxTokensField,
 	/// Output-token cap sent on every request (catalog `maxTokens`).
 	max_tokens: Option<u64>,
+	/// Inject an Anthropic `cache_control` breakpoint for Anthropic models
+	/// reached through an OpenAI-compatible gateway.
+	pub fn with_anthropic_cache_control(mut self, enabled: bool) -> Self {
+		self.anthropic_cache_control = enabled;
+		self
+	}
+
 	/// Accept OpenAI strict-mode tool schemas; when false `function.strict`
 	/// is stripped from every offered tool.
 	supports_strict_mode: bool,
@@ -162,6 +174,7 @@ impl OpenAiCompatibleProvider {
 			session_id: None,
 			prompt_cache_key: None,
 			prompt_cache_enabled: false,
+			anthropic_cache_control: false,
 			usage_in_streaming: true,
 			force_reasoning_off: false,
 			service_tier: None,
@@ -579,6 +592,15 @@ impl OpenAiCompatibleProvider {
 	) -> Result<(reqwest::Response, String), ProviderError> {
 		let mut force_refresh = false;
 		let mut attempt = 0u32;
+		// Anthropic-on-OpenAI gateways need the breakpoint injected into the
+		// serialized payload: the dialect's typed content parts stay plain.
+		let cache_payload = if self.anthropic_cache_control {
+			let mut value = serde_json::to_value(body)?;
+			super::apply_anthropic_cache_control(&mut value);
+			Some(value)
+		} else {
+			None
+		};
 		let mut key = match &self.credential {
 			Some(callback) => callback(false)
 				.map_err(|err| self.auth_refresh_error(err, &self.api_key))?,
@@ -589,11 +611,11 @@ impl OpenAiCompatibleProvider {
 			if stream {
 				request = request.header(reqwest::header::ACCEPT, "text/event-stream");
 			}
-			let response = request
-				.json(body)
-				.send()
-				.await
-				.map_err(|err| self.network_error(err, &key))?;
+			let response = match &cache_payload {
+				Some(value) => request.json(value).send().await,
+				None => request.json(body).send().await,
+			}
+			.map_err(|err| self.network_error(err, &key))?;
 			let status = response.status();
 			if status.is_success() {
 				return Ok((response, key));

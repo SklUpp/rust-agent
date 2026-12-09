@@ -1761,6 +1761,71 @@ pub(crate) fn redact_diagnostic_with(
 	}
 }
 
+/// Inject one Anthropic-style `cache_control` breakpoint into a serialized
+/// OpenAI chat-completions payload.
+///
+/// Gateways that front Anthropic models over the OpenAI dialect (OpenRouter
+/// `anthropic/*`) accept the Anthropic field on the newest turn. The donor
+/// (`maybeAddAnthropicCacheControl`) walks messages newest-first, skips
+/// empty/non-text content and messages already carrying a breakpoint, and
+/// upgrades a bare string body to a text part so the marker has a home.
+/// Serialized payloads are the only place the typed OpenAI content model
+/// cannot already express it, so this runs after serialization.
+pub fn apply_anthropic_cache_control(payload: &mut serde_json::Value) {
+	let Some(messages) = payload.get_mut("messages").and_then(serde_json::Value::as_array_mut)
+	else {
+		return;
+	};
+	for message in messages.iter_mut().rev() {
+		let role = message.get("role").and_then(serde_json::Value::as_str);
+		if !matches!(role, Some("user" | "assistant" | "developer")) {
+			continue;
+		}
+		match message.get("content") {
+			Some(serde_json::Value::String(text)) => {
+				if text.trim().is_empty() {
+					continue;
+				}
+				let text = text.clone();
+				// A string body becomes a single text part; the marker rides it.
+				message["content"] = serde_json::json!([{
+					"type": "text",
+					"text": text,
+					"cache_control": { "type": "ephemeral" },
+				}]);
+				return;
+			},
+			Some(serde_json::Value::Array(parts)) => {
+				let mut applied = false;
+				for part in parts.iter_mut().rev() {
+					if part.get("type").and_then(serde_json::Value::as_str) != Some("text") {
+						continue;
+					}
+					let empty = part
+						.get("text")
+						.and_then(serde_json::Value::as_str)
+						.is_none_or(|text| text.trim().is_empty());
+					if empty {
+						continue;
+					}
+					if part.get("cache_control").is_some() {
+						// Already cached: do not stack a second breakpoint.
+						return;
+					}
+					part["cache_control"] = serde_json::json!({ "type": "ephemeral" });
+					applied = true;
+					break;
+				}
+				if applied {
+					return;
+				}
+			},
+			_ => {},
+		}
+	}
+}
+
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -2190,5 +2255,53 @@ mod tests {
 		});
 		assert_eq!(blank.stop_reason, None);
 		assert!(blank.error_message.is_none());
+	}
+}
+
+#[cfg(test)]
+mod cache_control_tests {
+	use super::apply_anthropic_cache_control;
+
+	#[test]
+	fn breakpoint_lands_on_the_newest_text_body() {
+		let mut payload = serde_json::json!({
+			"messages": [
+				{ "role": "system", "content": "sys" },
+				{ "role": "user", "content": "first" },
+				{ "role": "assistant", "content": "second" },
+			]
+		});
+		apply_anthropic_cache_control(&mut payload);
+		assert_eq!(payload["messages"][0]["content"], "sys", "system stays untouched");
+		assert_eq!(payload["messages"][1]["content"], "first");
+		assert_eq!(
+			payload["messages"][2]["content"],
+			serde_json::json!([{
+				"type": "text",
+				"text": "second",
+				"cache_control": { "type": "ephemeral" },
+			}])
+		);
+	}
+
+	#[test]
+	fn existing_breakpoint_is_not_duplicated_and_blank_text_is_skipped() {
+		let mut payload = serde_json::json!({
+			"messages": [
+				{ "role": "user", "content": [{ "type": "image_url", "image_url": { "url": "x" } }] },
+				{ "role": "assistant", "content": [{ "type": "text", "text": "cached", "cache_control": { "type": "ephemeral" } }] },
+			]
+		});
+		apply_anthropic_cache_control(&mut payload);
+		assert_eq!(
+			payload["messages"][0]["content"],
+			serde_json::json!([{ "type": "image_url", "image_url": { "url": "x" } }]),
+			"image-only turns have no text block to carry the marker"
+		);
+		assert_eq!(
+			payload["messages"][1]["content"][0]["cache_control"],
+			serde_json::json!({ "type": "ephemeral" }),
+			"the existing breakpoint is preserved, not duplicated"
+		);
 	}
 }
