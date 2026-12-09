@@ -387,6 +387,7 @@ mod tests {
 			parts: vec![ContentPart::Image {
 				data:      "eA==".to_string(),
 				mime_type: "image/png".to_string(),
+				detail: None,
 			}],
 			..Message::assistant("")
 		}));

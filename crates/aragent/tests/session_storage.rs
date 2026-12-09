@@ -1251,6 +1251,7 @@ fn session_storage_preserves_and_replays_tool_result_images() {
 		assert_eq!(parts[1], pi_agent::OpenAiContentPart::ImageUrl {
 			image_url: pi_agent::OpenAiImageUrl {
 				url: "data:image/png;base64,aW1nMQ==".to_string(),
+				detail: None,
 			},
 		});
 	} else {
@@ -1506,7 +1507,7 @@ fn ts_v3_session_round_trip_preserves_ordered_parts_stop_reasons_and_resume_fork
 		.iter()
 		.map(|part| match part {
 			pi_agent::ContentPart::Text { text } => format!("text|{text}"),
-			pi_agent::ContentPart::Image { data, mime_type } => {
+			pi_agent::ContentPart::Image { data, mime_type, .. } => {
 				format!("image|{data}|{mime_type}")
 			},
 			pi_agent::ContentPart::Thinking { thinking, .. } => format!("thinking|{thinking}"),

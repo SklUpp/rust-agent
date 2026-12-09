@@ -2738,7 +2738,7 @@ fn map_event(event: &AgentEvent, map: &mut TurnMap, cwd: &Path, next_id: &Atomic
 					}));
 				}
 				for part in &message.parts {
-					if let AgentContentPart::Image { data, mime_type } = part {
+					if let AgentContentPart::Image { data, mime_type, .. } = part {
 						updates.push(json!({
 							"sessionUpdate": "agent_message_chunk",
 							"content": { "type": "image", "data": data, "mimeType": mime_type },
@@ -2789,7 +2789,7 @@ fn map_event(event: &AgentEvent, map: &mut TurnMap, cwd: &Path, next_id: &Atomic
 				}
 			}
 			for image in images {
-				if let AgentContentPart::Image { data, mime_type } = image {
+				if let AgentContentPart::Image { data, mime_type, .. } = image {
 					content.push(json!({
 						"type": "content",
 						"content": { "type": "image", "data": data, "mimeType": mime_type },

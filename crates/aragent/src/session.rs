@@ -8144,6 +8144,7 @@ mod tests {
 			assert_eq!(parts[1], pi_agent::OpenAiContentPart::ImageUrl {
 				image_url: pi_agent::OpenAiImageUrl {
 					url: "data:image/png;base64,aW1nMQ==".to_string(),
+					detail: None,
 				},
 			});
 		} else {

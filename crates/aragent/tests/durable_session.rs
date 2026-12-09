@@ -1581,6 +1581,7 @@ async fn tool_result_image_keeps_its_text_across_replay() {
 		vec![ContentPart::Image {
 			data: "aGVsbG8=".to_string(),
 			mime_type: "image/png".to_string(),
+			detail: None,
 		}],
 		false,
 	);

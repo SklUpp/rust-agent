@@ -2078,7 +2078,7 @@ impl RpcSession {
 		let mut parts: Vec<ContentPart> = Vec::new();
 		for image in images {
 			match AgentContentPart::image(&image.data, &image.mime_type) {
-				Ok(AgentContentPart::Image { data, mime_type }) => {
+				Ok(AgentContentPart::Image { data, mime_type, .. }) => {
 					parts.push(ContentPart::image(&data, &mime_type));
 				},
 				Ok(_) => {
@@ -2895,7 +2895,7 @@ pub fn finish_turn(&mut self, prepared: &mut PreparedTurn, outcome: &TurnOutcome
 		for part in parts {
 			match part {
 				AgentContentPart::Text { text: value } => text.push(value.clone()),
-				AgentContentPart::Image { data, mime_type } => {
+				AgentContentPart::Image { data, mime_type, .. } => {
 					images.push(ContentPart::image(data, mime_type));
 				},
 				// A user message never carries provider reasoning or tool calls.
@@ -2996,7 +2996,7 @@ pub fn finish_turn(&mut self, prepared: &mut PreparedTurn, outcome: &TurnOutcome
 					let converted: Vec<ContentPart> = images
 						.iter()
 						.filter_map(|part| match part {
-							AgentContentPart::Image { data, mime_type } => {
+							AgentContentPart::Image { data, mime_type, .. } => {
 								Some(ContentPart::image(data, mime_type))
 							},
 							AgentContentPart::Text { .. }
@@ -3882,6 +3882,7 @@ struct SnapcompactArchive {
 	frames:           usize,
 	text_tokens:      usize,
 	image_tokens:     usize,
+	caption_tokens:   usize,
 	archived_chars:   usize,
 	truncated_chars:  usize,
 	bytes:            usize,
@@ -3895,25 +3896,204 @@ fn png_base64(bytes: &[u8]) -> String {
 	base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// Local methods that may run when snapcompact declines: everything after it
-/// in the configured order, limited to methods this crate executes.
-fn local_methods_after_snapcompact(
+/// One step of an exact `compaction.methodOrder` walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalStep {
+	Snapcompact,
+	Core(&'static str),
+	/// A summarizer-class entry stops the local walk; the caller runs the
+	/// model summary instead of skipping ahead to a later local method.
+	Summary,
+}
+
+/// Methods to attempt when `action` fired, in configured order and starting at
+/// that action. Unknown names are ignored by the config mapping; a summarizer
+/// entry truncates the walk so `["snapcompact", "handoff", "soft"]` never
+/// reaches `soft`.
+fn local_method_sequence(
 	options: &pi_agent::compaction::CompactionOptions,
-) -> Vec<&'static str> {
-	let mut seen = false;
-	let mut methods = Vec::new();
+	action: &str,
+) -> Vec<LocalStep> {
+	use pi_agent::compaction::CompactionMethod;
+	let mut started = false;
+	let mut steps = Vec::new();
 	for method in &options.method_order {
-		if !seen {
-			seen = matches!(method, pi_agent::compaction::CompactionMethod::Snapcompact);
-			continue;
+		if !started {
+			if method.as_str() != action {
+				continue;
+			}
+			started = true;
 		}
 		match method {
-			pi_agent::compaction::CompactionMethod::Shake => methods.push("shake"),
-			pi_agent::compaction::CompactionMethod::Soft => methods.push("soft"),
-			_ => {},
+			CompactionMethod::Snapcompact => steps.push(LocalStep::Snapcompact),
+			CompactionMethod::Shake => steps.push(LocalStep::Core("shake")),
+			CompactionMethod::Soft => steps.push(LocalStep::Core("soft")),
+			CompactionMethod::Handoff | CompactionMethod::Remote => {
+				steps.push(LocalStep::Summary);
+				break;
+			},
 		}
 	}
-	methods
+	steps
+}
+
+/// A frame carried from an earlier archive or freshly rendered this pass.
+#[derive(Debug, Clone)]
+struct ArchiveFrame {
+	data:       String,
+	mime_type:  String,
+	cols:       usize,
+	rows:       usize,
+	chars:      usize,
+	detail:     Option<String>,
+}
+
+impl ArchiveFrame {
+	fn raw_len(&self) -> usize {
+		self.data.len() * 3 / 4
+	}
+}
+
+fn is_snapcompact_anchor(message: &Message) -> bool {
+	message.custom_type.as_deref() == Some("compaction") && message.has_image()
+}
+
+/// Prior frames embedded in an already-snapcompacted prefix. Captions are
+/// skipped by the serializer so their boilerplate never becomes archive text.
+fn prior_archive_frames(archived: &[Message], prior: Option<&Value>) -> Vec<ArchiveFrame> {
+	let metadata = prior
+		.and_then(|prior| prior.get("frames"))
+		.and_then(Value::as_array);
+	let mut frames = Vec::new();
+	for message in archived.iter().filter(|message| is_snapcompact_anchor(message)) {
+		for part in &message.parts {
+			let pi_agent::state::ContentPart::Image { data, mime_type, detail } = part else {
+				continue;
+			};
+			let index = frames.len();
+			let meta = metadata.and_then(|entries| entries.get(index));
+			let number = |key: &str| {
+				meta.and_then(|entry| entry.get(key))
+					.and_then(Value::as_u64)
+					.unwrap_or(0) as usize
+			};
+			frames.push(ArchiveFrame {
+				data: data.clone(),
+				mime_type: mime_type.clone(),
+				cols: number("cols"),
+				rows: number("rows"),
+				chars: number("chars"),
+				detail: meta
+					.and_then(|entry| entry.get("detail"))
+					.and_then(Value::as_str)
+					.map(str::to_string)
+					.or_else(|| detail.clone()),
+			});
+		}
+	}
+	frames
+}
+
+fn prior_archive_text(prior: Option<&Value>) -> Option<String> {
+	prior
+		.and_then(|prior| prior.get("text"))
+		.and_then(Value::as_str)
+		.map(str::to_string)
+}
+
+fn snapcompact_frame_cap(max_frames: usize) -> usize {
+	max_frames
+		.min(pi_agent::snapcompact::max_frames_for_data_budget(
+			pi_agent::snapcompact::FRAME_DATA_BYTES_BUDGET,
+		))
+		.max(1)
+}
+
+struct SnapcompactPlan {
+	frames:         usize,
+	new_frames:     usize,
+	caption_tokens: usize,
+	image_tokens:   usize,
+}
+
+/// Clamp frame count and price the net bill. Both the renderer and `/context`
+/// call this so they cannot disagree about whether imaging saves tokens.
+fn snapcompact_plan(
+	text: &str,
+	text_tokens: usize,
+	prior_frames: usize,
+	shape: &pi_agent::snapcompact::Shape,
+	max_frames: usize,
+) -> Option<SnapcompactPlan> {
+	let cap = snapcompact_frame_cap(max_frames);
+	let has_text = !text.trim().is_empty();
+	let prior_kept = if has_text {
+		prior_frames.min(cap.saturating_sub(1))
+	} else {
+		prior_frames.min(cap)
+	};
+	let new_frames = if has_text {
+		pi_agent::snapcompact::frames(text, shape).min(cap - prior_kept)
+	} else {
+		0
+	};
+	let frames = (prior_kept + new_frames).min(cap);
+	if frames == 0 {
+		return None;
+	}
+	let caption = pi_agent::snapcompact::archive_caption(shape, frames, 0);
+	let caption_tokens = pi_agent::Tokenizer::count_text(&caption);
+	let image_tokens = pi_agent::snapcompact::estimate_image_tokens(frames, shape);
+	if image_tokens.saturating_add(caption_tokens) >= text_tokens {
+		return None;
+	}
+	Some(SnapcompactPlan { frames, new_frames, caption_tokens, image_tokens })
+}
+
+/// Entries a new projection keeps after archiving `start` messages of the
+/// active projected context. Synthetic messages have no entry id; only the
+/// prior `kept` rows after that prefix survive.
+fn snapcompact_kept_ids(
+	projection: Option<&crate::durable_session::StoredProjection>,
+	start: usize,
+) -> Option<Vec<String>> {
+	let projection = projection.filter(|projection| !projection.preserve_branch)?;
+	let synthetic = projection.synthetic.len();
+	Some(if start <= synthetic {
+		projection.kept.clone()
+	} else {
+		projection.kept.iter().skip(start - synthetic).cloned().collect()
+	})
+}
+
+fn trim_archive_frames(frames: &mut Vec<ArchiveFrame>, cap: usize) {
+	if frames.len() <= cap {
+		return;
+	}
+	if cap == 1 {
+		let newest = frames.pop();
+		frames.clear();
+		frames.extend(newest);
+		return;
+	}
+	let head = frames.first().cloned();
+	let tail = frames[frames.len() - (cap - 1)..].to_vec();
+	frames.clear();
+	if let Some(head) = head {
+		frames.push(head);
+	}
+	frames.extend(tail);
+}
+
+fn trim_archive_bytes(frames: &mut Vec<ArchiveFrame>, max_bytes: usize) {
+	let mut bytes = frames.iter().map(ArchiveFrame::raw_len).sum::<usize>();
+	while frames.len() > 1 && bytes > max_bytes {
+		// Drop the oldest middle; the newest frame is never removed and the
+		// chronological head stays pinned unless only two frames remain.
+		let drop_at = if frames.len() > 2 { 1 } else { 0 };
+		bytes = bytes.saturating_sub(frames[drop_at].raw_len());
+		frames.remove(drop_at);
+	}
 }
 
 /// Render the archiveable prefix of `messages` into frames.
@@ -3928,7 +4108,19 @@ fn build_snapcompact_archive(
 	vision: Option<bool>,
 	max_frames: usize,
 ) -> Option<SnapcompactArchive> {
-	if vision == Some(false) {
+	build_snapcompact_archive_with_prior(messages, options, shape, vision, max_frames, None)
+}
+
+fn build_snapcompact_archive_with_prior(
+	messages: &[Message],
+	options: &pi_agent::compaction::CompactionOptions,
+	shape: &pi_agent::snapcompact::Shape,
+	vision: Option<bool>,
+	max_frames: usize,
+	prior: Option<&Value>,
+) -> Option<SnapcompactArchive> {
+	// Fail closed: only an explicit image capability earns a visual archive.
+	if vision != Some(true) {
 		return None;
 	}
 	let leading_system = messages
@@ -3940,70 +4132,94 @@ fn build_snapcompact_archive(
 		return None;
 	}
 	let archived = &messages[leading_system..start];
+	if archived.is_empty() {
+		return None;
+	}
 	let serialize_options = pi_agent::snapcompact::SerializeOptions {
 		// Frames replay as text into every later request; reasoning rendered
 		// back to Claude trips its reasoning-extraction classifier (#6093).
 		include_thinking: false,
 		..Default::default()
 	};
-	let text = pi_agent::snapcompact::serialize_messages(archived, &serialize_options);
-	if text.trim().is_empty() {
-		return None;
-	}
-	let text_tokens = pi_agent::Tokenizer::count_text(&text);
-	let total_frames = pi_agent::snapcompact::frames(&text, shape);
-	if total_frames == 0
-		|| pi_agent::snapcompact::estimate_image_tokens(total_frames, shape) >= text_tokens
-	{
-		return None;
-	}
-	let max_frames = max_frames
-		.min(pi_agent::snapcompact::max_frames_for_data_budget(
-			pi_agent::snapcompact::FRAME_DATA_BYTES_BUDGET,
-		))
-		.max(1);
-	let frames = pi_agent::snapcompact::render_pages_limited(
-		&text,
+	let serializable: Vec<Message> = archived
+		.iter()
+		.filter(|message| !is_snapcompact_anchor(message))
+		.cloned()
+		.collect();
+	let serialized = pi_agent::snapcompact::serialize_messages(&serializable, &serialize_options);
+	let mut prior_frames = prior_archive_frames(archived, prior);
+	let prior_text = prior_archive_text(prior);
+	let render_text = if prior_frames.is_empty() {
+		match prior_text.as_deref() {
+			Some(text) if !text.trim().is_empty() && !serialized.trim().is_empty() => {
+				format!("{text}\n{serialized}")
+			},
+			Some(text) if !text.trim().is_empty() => text.to_string(),
+			_ => serialized.clone(),
+		}
+	} else {
+		serialized.clone()
+	};
+	let text_tokens = archived
+		.iter()
+		.map(pi_agent::Tokenizer::count_message)
+		.sum::<usize>();
+	let plan = snapcompact_plan(
+		&render_text,
+		text_tokens,
+		prior_frames.len(),
 		shape,
 		max_frames,
-		pi_agent::snapcompact::FRAME_DATA_BYTES_BUDGET,
-	)
-	.ok()?;
+	)?;
+	let raw_budget = pi_agent::snapcompact::FRAME_DATA_BYTES_BUDGET * 3 / 4;
+	if plan.new_frames > 0 {
+		let rendered = pi_agent::snapcompact::render_pages_limited(
+			&render_text,
+			shape,
+			plan.new_frames,
+			raw_budget,
+		)
+		.ok()?;
+		for frame in rendered {
+			prior_frames.push(ArchiveFrame {
+				data: png_base64(&frame.png),
+				mime_type: "image/png".to_string(),
+				cols: frame.cols,
+				rows: frame.rows,
+				chars: frame.chars,
+				detail: shape.image_detail.map(str::to_string),
+			});
+		}
+	}
+	let mut frames = prior_frames;
+	trim_archive_frames(&mut frames, snapcompact_frame_cap(max_frames));
+	trim_archive_bytes(&mut frames, raw_budget);
 	if frames.is_empty() {
 		return None;
 	}
-	let total_chars = text.chars().count();
-	let rendered_chars = frames.iter().map(|frame| frame.chars).sum::<usize>();
-	let encoded: Vec<(String, &pi_agent::snapcompact::RenderedFrame)> =
-		frames.iter().map(|frame| (png_base64(&frame.png), frame)).collect();
-	// Drop the oldest frames until the base64 payload fits the request budget;
-	// keep the newest when even one frame exceeds it.
-	let mut from = 0usize;
-	let mut bytes = encoded.iter().map(|(data, _)| data.len()).sum::<usize>();
-	while from + 1 < encoded.len()
-		&& bytes > pi_agent::snapcompact::FRAME_DATA_BYTES_BUDGET
-	{
-		bytes -= encoded[from].0.len();
-		from += 1;
-	}
-	let kept = &encoded[from..];
-	let image_tokens = pi_agent::snapcompact::estimate_image_tokens(kept.len(), shape);
-	if image_tokens >= text_tokens {
+	let source_text = match prior_text {
+		Some(prior) if !prior.trim().is_empty() && !serialized.trim().is_empty() => {
+			format!("{prior}\n{serialized}")
+		},
+		Some(prior) if !prior.trim().is_empty() => prior,
+		_ => serialized,
+	};
+	let total_chars = source_text.chars().count();
+	let kept_chars = frames.iter().map(|frame| frame.chars).sum::<usize>();
+	let truncated_chars = total_chars.saturating_sub(kept_chars);
+	let caption = pi_agent::snapcompact::archive_caption(shape, frames.len(), truncated_chars);
+	let caption_tokens = pi_agent::Tokenizer::count_text(&caption);
+	let image_tokens = pi_agent::snapcompact::estimate_image_tokens(frames.len(), shape);
+	if image_tokens.saturating_add(caption_tokens) >= text_tokens {
 		return None;
 	}
-	let dropped_chars = frames[..from].iter().map(|frame| frame.chars).sum::<usize>();
-	let truncated_chars = total_chars
-		.saturating_sub(rendered_chars)
-		.saturating_add(dropped_chars);
-	let mut archive_frames = Vec::with_capacity(kept.len());
-	let mut parts = Vec::with_capacity(kept.len() + 1);
-	parts.push(AgentContentPart::Text {
-		text: pi_agent::snapcompact::archive_caption(shape, kept.len(), truncated_chars),
-	});
-	for (data, frame) in kept {
+	let mut archive_frames = Vec::with_capacity(frames.len());
+	let mut parts = Vec::with_capacity(frames.len() + 1);
+	parts.push(AgentContentPart::Text { text: caption });
+	for frame in &frames {
 		archive_frames.push(json!({
-			"data": data,
-			"mimeType": "image/png",
+			"data": &frame.data,
+			"mimeType": &frame.mime_type,
 			"cols": frame.cols,
 			"rows": frame.rows,
 			"chars": frame.chars,
@@ -4012,19 +4228,22 @@ fn build_snapcompact_archive(
 			"lineRepeat": shape.line_repeat,
 			"columns": shape.columns,
 			"stopwordDim": shape.stopword_dim,
+			"detail": &frame.detail,
 		}));
 		parts.push(AgentContentPart::Image {
-			data: data.clone(),
-			mime_type: "image/png".to_string(),
+			data: frame.data.clone(),
+			mime_type: frame.mime_type.clone(),
+			detail: frame.detail.clone(),
 		});
 	}
 	let mut anchor = Message::user_with_parts(parts);
 	anchor.custom_type = Some("compaction".to_string());
+	let bytes = frames.iter().map(ArchiveFrame::raw_len).sum::<usize>();
 	let preserve = json!({
 		"frames": archive_frames,
 		"totalChars": total_chars,
 		"truncatedChars": truncated_chars,
-		"text": text,
+		"text": source_text,
 		"shape": {
 			"font": shape.font.as_str(),
 			"variant": shape.variant.as_str(),
@@ -4034,20 +4253,45 @@ fn build_snapcompact_archive(
 			"columns": shape.columns,
 			"stopwordDim": shape.stopword_dim,
 			"frameSize": shape.frame_size,
+			"imageDetail": shape.image_detail,
 		},
 	});
 	Some(SnapcompactArchive {
 		anchor,
 		preserve,
-		frames: kept.len(),
+		frames: frames.len(),
 		text_tokens,
 		image_tokens,
-		archived_chars: rendered_chars.saturating_sub(dropped_chars),
+		caption_tokens,
+		archived_chars: kept_chars,
 		truncated_chars,
 		bytes,
 		start,
 		leading_system,
 	})
+}
+
+/// Snapcompact preserve payload carried by one compaction entry.
+fn snapcompact_preserve_from_entry(entry: &SessionEntry) -> Option<Value> {
+	if entry.kind != "custom_message"
+		|| entry.extra.get("customType").and_then(Value::as_str) != Some("compaction")
+	{
+		return None;
+	}
+	entry
+		.extra
+		.get("preserveData")?
+		.get("snapcompact")
+		.cloned()
+}
+
+/// Most recent snapcompact preserve payload on the active branch, if any.
+fn latest_snapcompact_preserve(store: &SessionStore) -> Option<Value> {
+	store
+		.branch_entries()
+		.iter()
+		.rev()
+		.find_map(|entry| snapcompact_preserve_from_entry(entry))
 }
 
 /// `/context` estimate for snapcompact, without rendering PNGs. Mirrors the
@@ -4061,6 +4305,18 @@ fn snapcompact_estimate(
 	configured: bool,
 	max_frames: usize,
 ) -> Value {
+	snapcompact_estimate_with_prior(messages, options, shape, vision, configured, max_frames, None)
+}
+
+fn snapcompact_estimate_with_prior(
+	messages: &[Message],
+	options: &pi_agent::compaction::CompactionOptions,
+	shape: &pi_agent::snapcompact::Shape,
+	vision: Option<bool>,
+	configured: bool,
+	max_frames: usize,
+	prior: Option<&Value>,
+) -> Value {
 	let leading_system = messages
 		.iter()
 		.take_while(|message| message.role == pi_agent::state::Role::System)
@@ -4071,26 +4327,53 @@ fn snapcompact_estimate(
 		include_thinking: false,
 		..Default::default()
 	};
-	let text = pi_agent::snapcompact::serialize_messages(archived, &serialize_options);
-	let text_tokens = pi_agent::Tokenizer::count_text(&text);
-	let cap = max_frames
-		.min(pi_agent::snapcompact::max_frames_for_data_budget(
-			pi_agent::snapcompact::FRAME_DATA_BYTES_BUDGET,
-		))
-		.max(1);
-	let frames = pi_agent::snapcompact::frames(&text, shape).min(cap);
-	let image_tokens = pi_agent::snapcompact::estimate_image_tokens(frames, shape);
-	let vision_capable = vision != Some(false);
+	let serializable: Vec<Message> = archived
+		.iter()
+		.filter(|message| !is_snapcompact_anchor(message))
+		.cloned()
+		.collect();
+	let serialized = pi_agent::snapcompact::serialize_messages(&serializable, &serialize_options);
+	let prior_frames = prior_archive_frames(archived, prior);
+	let prior_text = prior_archive_text(prior);
+	let render_text = if prior_frames.is_empty() {
+		match prior_text.as_deref() {
+			Some(text) if !text.trim().is_empty() && !serialized.trim().is_empty() => {
+				format!("{text}\n{serialized}")
+			},
+			Some(text) if !text.trim().is_empty() => text.to_string(),
+			_ => serialized.clone(),
+		}
+	} else {
+		serialized.clone()
+	};
+	let text_tokens = archived
+		.iter()
+		.map(pi_agent::Tokenizer::count_message)
+		.sum::<usize>();
+	let plan = snapcompact_plan(
+		&render_text,
+		text_tokens,
+		prior_frames.len(),
+		shape,
+		max_frames,
+	);
+	let frames = plan.as_ref().map_or(0, |plan| plan.frames);
+	let image_tokens = plan.as_ref().map_or(0, |plan| plan.image_tokens);
+	let caption_tokens = plan.as_ref().map_or(0, |plan| plan.caption_tokens);
+	let vision_capable = vision == Some(true);
 	let saved_tokens = if configured && vision_capable {
-		text_tokens.saturating_sub(image_tokens)
+		text_tokens.saturating_sub(image_tokens.saturating_add(caption_tokens))
 	} else {
 		0
 	};
+	let has_history = !serialized.trim().is_empty()
+		|| !prior_frames.is_empty()
+		|| prior_text.as_deref().is_some_and(|text| !text.trim().is_empty());
 	let reason = if !configured {
 		"disabled"
 	} else if !vision_capable {
 		"non-vision"
-	} else if archived.is_empty() || text.trim().is_empty() {
+	} else if !has_history {
 		"no-history"
 	} else if saved_tokens == 0 {
 		"no-savings"
@@ -4103,8 +4386,9 @@ fn snapcompact_estimate(
 		"frames": frames,
 		"textTokens": text_tokens,
 		"imageTokens": image_tokens,
+		"captionTokens": caption_tokens,
 		"savedTokens": saved_tokens,
-		"archivedChars": text.chars().count(),
+		"archivedChars": render_text.chars().count(),
 		"reason": reason,
 	})
 }
@@ -4526,12 +4810,13 @@ impl RpcSession {
 			}
 		};
 		let snapcompact = {
-			let configured = self
-				.config
-				.compaction
-				.method_order
-				.as_ref()
-				.is_some_and(|order| order.iter().any(|method| method.as_str() == "snapcompact"));
+			let configured = self.config.compaction.enabled()
+				&& self
+					.config
+					.compaction
+					.method_order
+					.as_ref()
+					.is_some_and(|order| order.iter().any(|method| method.as_str() == "snapcompact"));
 			let options = self.config.compaction.agent_compaction_options();
 			let (vision, shape, max_frames) = match self.active_model_route() {
 				Some((base, provider, api)) => (
@@ -4553,13 +4838,15 @@ impl RpcSession {
 					pi_agent::snapcompact::MAX_FRAMES_DEFAULT,
 				),
 			};
-			snapcompact_estimate(
+			let prior = latest_snapcompact_preserve(&self.store);
+			snapcompact_estimate_with_prior(
 				&self.context_messages(),
 				&options,
 				&shape,
 				vision,
 				configured,
 				max_frames,
+				prior.as_ref(),
 			)
 		};
 		json!({
@@ -4813,12 +5100,15 @@ impl RpcSession {
 			return Err(Error::new("Compaction already in progress"));
 		}
 		self.is_compacting = true;
-		let result = self.compact_local_pass(action);
+		let result = self.compact_local_sequence(action);
 		self.is_compacting = false;
 		result
 	}
 
-	fn compact_local_pass(&mut self, action: &'static str) -> Result<Option<Value>> {
+	/// Walk the configured order exactly once from `action`: each method gets a
+	/// turn, and a summarizer-class entry ends the local walk (`Ok(None)`) so the
+	/// caller runs the model summary instead of resurrecting a later local pass.
+	fn compact_local_sequence(&mut self, action: &'static str) -> Result<Option<Value>> {
 		let Some(window) = self.context_limit() else {
 			return Ok(None);
 		};
@@ -4831,10 +5121,31 @@ impl RpcSession {
 		// boundary pass that fired below it.
 		options.threshold_tokens = Some(self.config.compaction.resolve_threshold_tokens(window));
 		options.threshold_percent = None;
-		if action == "snapcompact" {
-			return self.compact_snapcompact_pass(&options);
+		for step in local_method_sequence(&options, action) {
+			let committed = match step {
+				LocalStep::Snapcompact => self.compact_snapcompact_pass(&options)?,
+				LocalStep::Core(name) => {
+					let mut one = options.clone();
+					one.method_order =
+						vec![pi_agent::compaction::CompactionMethod::parse(name)
+							.expect("local step names a known method")];
+					self.compact_core_pass(name, one, window)?
+				},
+				LocalStep::Summary => return Ok(None),
+			};
+			if committed.is_some() {
+				return Ok(committed);
+			}
 		}
+		Ok(None)
+	}
 
+	fn compact_core_pass(
+		&mut self,
+		action: &'static str,
+		options: pi_agent::compaction::CompactionOptions,
+		window: usize,
+	) -> Result<Option<Value>> {
 		if !self.store.enabled() {
 			// Ephemeral run: compact the in-memory model context directly. The
 			// host-visible wire transcript is display state and stays intact —
@@ -4995,7 +5306,7 @@ impl RpcSession {
 		options: &pi_agent::compaction::CompactionOptions,
 	) -> Result<Option<Value>> {
 		let Some((base, provider, api)) = self.active_model_route() else {
-			return self.compact_snapcompact_fallback(options);
+			return Ok(None);
 		};
 		let vision = self.catalog.supports_images(&provider, &base);
 		let shape = pi_agent::snapcompact::resolve_shape(
@@ -5010,7 +5321,7 @@ impl RpcSession {
 			let Some(archive) =
 				build_snapcompact_archive(&messages, options, &shape, vision, max_frames)
 			else {
-				return self.compact_snapcompact_fallback(options);
+				return Ok(None);
 			};
 			let tokens_before = messages
 				.iter()
@@ -5027,31 +5338,46 @@ impl RpcSession {
 				"archivedChars": archive.archived_chars,
 				"truncatedChars": archive.truncated_chars,
 				"bytes": archive.bytes,
-				"savedTokens": archive.text_tokens.saturating_sub(archive.image_tokens),
+				"savedTokens": archive
+					.text_tokens
+					.saturating_sub(archive.image_tokens.saturating_add(archive.caption_tokens)),
 				"messagesRemoved": archive.start.saturating_sub(archive.leading_system),
 				"tokensBefore": tokens_before,
 			})));
 		}
 
-		let entries: Vec<MessageEntry> =
-			self.store.branch_messages().into_iter().cloned().collect();
-		if entries.is_empty() {
-			return self.compact_snapcompact_fallback(options);
+		// Re-compact the conversation the next request would actually send: a
+		// prior snapcompact projection already hides the pre-anchor rows. Using
+		// raw branch rows here would resurrect that compacted history and make
+		// `/context` disagree with what compaction just archived.
+		let projection = self.store.projection().cloned();
+		let messages = self.context_messages();
+		if messages.is_empty() {
+			return Ok(None);
 		}
-		let replayable = session::replayable_message_entries(&entries);
-		let messages = runtime::history_messages_from_entries(&entries)
-			.map_err(|error| Error::new(error.to_string()))?;
-		let Some(archive) =
-			build_snapcompact_archive(&messages, options, &shape, vision, max_frames)
-		else {
-			return self.compact_snapcompact_fallback(options);
+		let prior = latest_snapcompact_preserve(&self.store);
+		let Some(archive) = build_snapcompact_archive_with_prior(
+			&messages,
+			options,
+			&shape,
+			vision,
+			max_frames,
+			prior.as_ref(),
+		) else {
+			return Ok(None);
 		};
-		let kept: Vec<String> = replayable
-			.get(archive.start.min(replayable.len())..)
-			.unwrap_or_default()
-			.iter()
-			.map(|entry| entry.id.clone())
-			.collect();
+		let kept = snapcompact_kept_ids(projection.as_ref(), archive.start)
+			.unwrap_or_else(|| {
+				let entries: Vec<MessageEntry> =
+					self.store.branch_messages().into_iter().cloned().collect();
+				let replayable = session::replayable_message_entries(&entries);
+				replayable
+					.get(archive.start.min(replayable.len())..)
+					.unwrap_or_default()
+					.iter()
+					.map(|entry| entry.id.clone())
+					.collect()
+			});
 		let messages_removed = archive.start.saturating_sub(archive.leading_system);
 		let tokens_before = messages
 			.iter()
@@ -5110,25 +5436,12 @@ impl RpcSession {
 			"archivedChars": archive.archived_chars,
 			"truncatedChars": archive.truncated_chars,
 			"bytes": archive.bytes,
-			"savedTokens": archive.text_tokens.saturating_sub(archive.image_tokens),
+			"savedTokens": archive
+				.text_tokens
+				.saturating_sub(archive.image_tokens.saturating_add(archive.caption_tokens)),
 			"messagesRemoved": messages_removed,
 			"tokensBefore": tokens_before,
 		})))
-	}
-
-	/// Try every local method configured after `snapcompact`. `handoff` and
-	/// `remote` are summarizer-class and intentionally absent: returning
-	/// `Ok(None)` lets [`Self::auto_compact`] run the model summary.
-	fn compact_snapcompact_fallback(
-		&mut self,
-		options: &pi_agent::compaction::CompactionOptions,
-	) -> Result<Option<Value>> {
-		for method in local_methods_after_snapcompact(options) {
-			if let Some(value) = self.compact_local_pass(method)? {
-				return Ok(Some(value));
-			}
-		}
-		Ok(None)
 	}
 
 	/// `compact`: replace the live context with a model-written summary.
@@ -6902,6 +7215,7 @@ mod tests {
 		message.parts.push(pi_agent::state::ContentPart::Image {
 			data: "aGVsbG8=".to_string(),
 			mime_type: "image/png".to_string(),
+			detail: None,
 		});
 		assert!(pi_agent::Tokenizer::count_message(&message) > 400);
 
@@ -6924,6 +7238,7 @@ mod tests {
 		message.parts.push(pi_agent::state::ContentPart::Image {
 			data: "aGVsbG8=".to_string(),
 			mime_type: "image/png".to_string(),
+			detail: None,
 		});
 		// Tokenizer accounts for image parts; fit_message still strips images under the budget.
 		assert!(pi_agent::Tokenizer::count_message(&message) > 0);
@@ -7457,23 +7772,173 @@ mod tests {
 	}
 
 	#[test]
-	fn snapcompact_falls_through_to_later_local_methods() {
+	fn replay_kept_ids_never_resurrect_archived_rows() {
+		let projection = crate::durable_session::StoredProjection {
+			kept: vec!["a".to_string(), "b".to_string(), "c".to_string()],
+			synthetic: vec![json!({ "role": "user", "content": "anchor" })],
+			..Default::default()
+		};
+		assert_eq!(
+			snapcompact_kept_ids(Some(&projection), 1),
+			Some(vec!["a".to_string(), "b".to_string(), "c".to_string()])
+		);
+		assert_eq!(
+			snapcompact_kept_ids(Some(&projection), 2),
+			Some(vec!["b".to_string(), "c".to_string()])
+		);
+		let preserve = crate::durable_session::StoredProjection {
+			preserve_branch: true,
+			..projection
+		};
+		assert_eq!(snapcompact_kept_ids(Some(&preserve), 2), None);
+	}
+
+	#[test]
+	fn preserve_payload_survives_the_compaction_entry() {
+		let entry = SessionEntry {
+			kind: "custom_message".to_string(),
+			id: "entry-compaction".to_string(),
+			parent_id: None,
+			timestamp: "2026-12-09T00:00:00Z".to_string(),
+			extra: json!({
+				"customType": "compaction",
+				"preserveData": { "snapcompact": { "text": "older history", "frames": [] } },
+			}),
+		};
+		let preserve = snapcompact_preserve_from_entry(&entry).expect("preserve payload");
+		assert_eq!(preserve["text"], "older history");
+	}
+
+	#[test]
+	fn projection_roundtrip_preserves_snapcompact_anchor_frames() {
+		let messages = snapcompact_history();
+		let options = snapcompact_options();
+		let shape = snapcompact_shape();
+		let archive = build_snapcompact_archive(&messages, &options, &shape, Some(true), 8)
+			.expect("archive");
+		let projection = crate::durable_session::StoredProjection {
+			synthetic: vec![serde_json::to_value(&archive.anchor).expect("anchor json")],
+			..Default::default()
+		};
+		let encoded = serde_json::to_string(&projection).expect("projection json");
+		let decoded: crate::durable_session::StoredProjection =
+			serde_json::from_str(&encoded).expect("projection roundtrip");
+		let restored: Message =
+			serde_json::from_value(decoded.synthetic[0].clone()).expect("anchor replay");
+		assert!(restored.has_image());
+		let images = restored
+			.parts
+			.iter()
+			.filter(|part| matches!(part, pi_agent::state::ContentPart::Image { .. }))
+			.count();
+		assert_eq!(images, archive.frames);
+	}
+
+	#[test]
+	fn recompaction_carries_prior_anchor_frames() {
+		let messages = snapcompact_history();
+		let options = snapcompact_options();
+		let shape = snapcompact_shape();
+		let first = build_snapcompact_archive(&messages, &options, &shape, Some(true), 8)
+			.expect("first archive");
+		assert!(first.frames > 1);
+		let mut again = messages[..first.leading_system].to_vec();
+		again.push(first.anchor.clone());
+		again.push(Message::user("recent question"));
+		let second = build_snapcompact_archive(&again, &options, &shape, Some(true), 8)
+			.expect("recompacted archive");
+		assert_eq!(
+			second.frames, first.frames,
+			"the anchor frames survive a second in-memory pass"
+		);
+		let image = |message: &Message| {
+			message
+				.parts
+				.iter()
+				.find_map(|part| match part {
+					pi_agent::state::ContentPart::Image { data, .. } => Some(data.clone()),
+					_ => None,
+				})
+				.expect("frame image")
+		};
+		assert_eq!(image(&second.anchor), image(&first.anchor));
+	}
+
+	#[test]
+	fn text_tokens_count_full_archived_messages_not_the_capped_serialization() {
+		let messages = vec![
+			Message::system("system"),
+			Message::user("old question"),
+			Message::tool("call-1", "x".repeat(12_000)),
+			Message::user("recent question"),
+		];
+		let options = snapcompact_options();
+		let shape = snapcompact_shape();
+		let archive = build_snapcompact_archive(&messages, &options, &shape, Some(true), 8)
+			.expect("archive");
+		let serialized = pi_agent::snapcompact::serialize_messages(
+			&messages[archive.leading_system..archive.start],
+			&pi_agent::snapcompact::SerializeOptions::default(),
+		);
+		assert!(
+			archive.text_tokens > pi_agent::Tokenizer::count_text(&serialized),
+			"the gate must price the archived messages, not the truncated transcript"
+		);
+	}
+
+	#[test]
+	fn openai_shape_requests_original_image_detail() {
+		let messages = snapcompact_history();
+		let options = snapcompact_options();
+		let mut shape = pi_agent::snapcompact::Shape::from_variant(
+			pi_agent::snapcompact::ShapeVariant::V8x13Bw,
+			pi_agent::snapcompact::BillingFamily::OpenAi,
+		);
+		shape.frame_size = 320;
+		shape.frame_token_estimate = 20;
+		let archive = build_snapcompact_archive(&messages, &options, &shape, Some(true), 8)
+			.expect("archive");
+		let detail = archive
+			.anchor
+			.parts
+			.iter()
+			.find_map(|part| match part {
+				pi_agent::state::ContentPart::Image { detail, .. } => Some(detail.clone()),
+				_ => None,
+			})
+			.expect("frame image");
+		assert_eq!(detail.as_deref(), Some("original"));
+	}
+
+	#[test]
+	fn method_order_runs_in_exact_sequence() {
 		use pi_agent::compaction::CompactionMethod;
 
 		let mut options = snapcompact_options();
+		options.method_order =
+			vec![CompactionMethod::Shake, CompactionMethod::Snapcompact];
+		assert_eq!(
+			local_method_sequence(&options, "shake"),
+			vec![LocalStep::Core("shake"), LocalStep::Snapcompact],
+			"a no-op shake must fall through to the next configured method"
+		);
+
 		options.method_order = vec![
 			CompactionMethod::Snapcompact,
 			CompactionMethod::Handoff,
-			CompactionMethod::Shake,
 			CompactionMethod::Soft,
 		];
-		assert_eq!(local_methods_after_snapcompact(&options), vec!["shake", "soft"]);
+		assert_eq!(
+			local_method_sequence(&options, "snapcompact"),
+			vec![LocalStep::Snapcompact, LocalStep::Summary],
+			"handoff stops the local walk; soft must not run after it"
+		);
 
 		options.method_order =
-			vec![CompactionMethod::Snapcompact, CompactionMethod::Handoff];
-		assert!(
-			local_methods_after_snapcompact(&options).is_empty(),
-			"handoff is summary-class; auto_compact falls back to the model summary"
+			vec![CompactionMethod::Snapcompact, CompactionMethod::Soft];
+		assert_eq!(
+			local_method_sequence(&options, "snapcompact"),
+			vec![LocalStep::Snapcompact, LocalStep::Core("soft")]
 		);
 	}
 }

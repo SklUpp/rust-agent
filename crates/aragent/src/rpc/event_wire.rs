@@ -34,7 +34,7 @@ pub fn content_block(part: &ContentPart) -> Value {
 		ContentPart::ToolCall { id, name, arguments } => {
 			json!({ "type": "toolCall", "id": id, "name": name, "arguments": arguments })
 		},
-		ContentPart::Image { data, mime_type } => {
+		ContentPart::Image { data, mime_type, .. } => {
 			json!({ "type": "image", "data": data, "mimeType": mime_type })
 		},
 	}
@@ -341,7 +341,7 @@ mod tests {
 	}
 
 	fn image(data: &str, mime: &str) -> ContentPart {
-		ContentPart::Image { data: data.to_string(), mime_type: mime.to_string() }
+		ContentPart::Image { data: data.to_string(), mime_type: mime.to_string(), detail: None }
 	}
 
 	fn assistant(parts: Vec<ContentPart>, content: &str) -> Message {

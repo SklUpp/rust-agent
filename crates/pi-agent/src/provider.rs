@@ -845,6 +845,8 @@ pub struct OpenAiToolChoiceFunction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenAiImageUrl {
 	pub url: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1208,12 +1210,13 @@ pub fn to_openai_messages_with_developer_role(
 						crate::state::ContentPart::Thinking { .. }
 						| crate::state::ContentPart::RedactedThinking { .. } => {}
 						crate::state::ContentPart::ToolCall { .. } => {}
-						crate::state::ContentPart::Image { data, mime_type } => {
+						crate::state::ContentPart::Image { data, mime_type, detail } => {
 							let (clean_b64, mime) = crate::state::normalize_image_payload(data, mime_type)
 								.map_err(|err| ProviderError::UnsupportedImage(format!("invalid image payload: {err}")))?;
 							this_tool_images.push(OpenAiContentPart::ImageUrl {
 								image_url: OpenAiImageUrl {
 									url: format!("data:{mime};base64,{clean_b64}"),
+									detail: detail.clone(),
 								},
 							});
 						}
@@ -1342,12 +1345,13 @@ pub fn to_openai_messages_with_developer_role(
 					crate::state::ContentPart::Thinking { .. }
 					| crate::state::ContentPart::RedactedThinking { .. }
 					| crate::state::ContentPart::ToolCall { .. } => {}
-					crate::state::ContentPart::Image { data, mime_type } => {
+					crate::state::ContentPart::Image { data, mime_type, detail } => {
 						let (clean_b64, mime) = crate::state::normalize_image_payload(data, mime_type)
 							.map_err(|err| ProviderError::UnsupportedImage(format!("invalid image payload: {err}")))?;
 						parts.push(OpenAiContentPart::ImageUrl {
 							image_url: OpenAiImageUrl {
 								url: format!("data:{mime};base64,{clean_b64}"),
+								detail: detail.clone(),
 							},
 						});
 					}
@@ -1977,11 +1981,28 @@ mod tests {
 			assert_eq!(parts[1], OpenAiContentPart::ImageUrl {
 				image_url: OpenAiImageUrl {
 					url: "data:image/png;base64,aW1hZ2Ux".to_string(),
+					detail: None,
 				},
 			});
 		} else {
 			panic!("expected OpenAiContent::Parts for user image message");
 		}
+	}
+
+	#[test]
+	fn to_openai_messages_carries_image_detail() {
+		let mut image = crate::state::ContentPart::image("aW1hZ2Ux", "image/png").unwrap();
+		if let crate::state::ContentPart::Image { detail, .. } = &mut image {
+			*detail = Some("original".to_string());
+		}
+		let wire = to_openai_messages(&[Message::user_with_parts(vec![image])]).expect("to wire");
+		let Some(OpenAiContent::Parts(parts)) = &wire[0].content else {
+			panic!("expected structured user content");
+		};
+		assert!(parts.iter().any(|part| matches!(
+			part,
+			OpenAiContentPart::ImageUrl { image_url } if image_url.detail.as_deref() == Some("original")
+		)));
 	}
 
 	#[test]
@@ -2008,6 +2029,7 @@ mod tests {
 			parts: vec![crate::state::ContentPart::Image {
 				data: "not-base64!".to_string(),
 				mime_type: "image/png".to_string(),
+				detail: None,
 			}],
 			name: Some("tool".to_string()),
 			tool_calls: Vec::new(),

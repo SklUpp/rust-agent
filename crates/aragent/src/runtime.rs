@@ -3922,6 +3922,7 @@ impl VisionModelCaller for CliVisionCaller {
 			parts.push(pi_agent::ContentPart::Image {
 				data: image.data_base64.clone(),
 				mime_type: image.mime_type.clone(),
+				detail: None,
 			});
 		}
 		let message = pi_agent::Message::user_with_parts(parts);
@@ -7872,7 +7873,7 @@ fn convert_content_parts(
 						"{context_label} contains invalid image part at index {index}: {err}"
 					))
 				})?;
-			pi_parts.push(pi_agent::ContentPart::Image { data: clean_b64, mime_type: norm_mime });
+			pi_parts.push(pi_agent::ContentPart::Image { data: clean_b64, mime_type: norm_mime, detail: None });
 		} else if p.kind == "text" {
 			let Some(text) = p.text.clone() else {
 				return Err(Error::new(format!(
@@ -13776,7 +13777,7 @@ mod tests_provider_request_shaping {
 	fn image_message() -> Message {
 		Message::user_with_parts(vec![
 			ContentPart::text("look at this"),
-			ContentPart::Image { data: "aGVsbG8=".to_string(), mime_type: "image/png".to_string() },
+			ContentPart::Image { data: "aGVsbG8=".to_string(), mime_type: "image/png".to_string(), detail: None },
 		])
 	}
 

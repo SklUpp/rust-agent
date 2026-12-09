@@ -261,7 +261,7 @@ impl<W: Write, E: Write> Reporter<W, E> {
 					let mut blocks =
 						vec![serde_json::json!({ "type": "text", "text": result })];
 					for part in images {
-						if let pi_agent::ContentPart::Image { data, mime_type } = part {
+						if let pi_agent::ContentPart::Image { data, mime_type, .. } = part {
 							blocks.push(serde_json::json!({
 								"type": "image",
 								"data": data,
@@ -632,7 +632,7 @@ fn format_ts_message(
 							"name": name,
 							"arguments": arguments,
 						}),
-						pi_agent::ContentPart::Image { data, mime_type } => serde_json::json!({
+						pi_agent::ContentPart::Image { data, mime_type, .. } => serde_json::json!({
 							"type": "image",
 							"data": data,
 							"mimeType": mime_type,

@@ -219,6 +219,7 @@ fn real_child_events_flow_only_while_the_child_is_running() {
 		images:   vec![ContentPart::Image {
 			data:      "aGk=".to_string(),
 			mime_type: "image/png".to_string(),
+			detail: None,
 		}],
 		details:  Some(serde_json::json!({ "matches": 1 })),
 	};

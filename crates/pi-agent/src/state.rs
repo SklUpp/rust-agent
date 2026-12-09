@@ -395,6 +395,8 @@ pub struct ImagePart {
 	pub mime_type: String,
 	#[serde(rename = "data_base64", alias = "data")]
 	pub data_base64: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub detail: Option<String>,
 }
 
 impl ImagePart {
@@ -405,11 +407,13 @@ impl ImagePart {
 			Self {
 				mime_type: norm_mime,
 				data_base64: clean_b64,
+				detail: None,
 			}
 		} else {
 			Self {
 				mime_type: mime,
 				data_base64: data,
+				detail: None,
 			}
 		}
 	}
@@ -454,6 +458,10 @@ pub enum ContentPart {
 		data: String,
 		#[serde(rename = "mimeType", alias = "mime_type")]
 		mime_type: String,
+		/// Provider detail hint (OpenAI `image_url.detail`, e.g. `"original"`).
+		/// Other dialects ignore it.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		detail: Option<String>,
 	},
 	/// Tool invocation in its streamed content position (TS `ToolCall` block).
 	/// [`Message::tool_calls`] is the execution projection of these blocks.
@@ -537,6 +545,7 @@ impl ContentPart {
 		Ok(Self::Image {
 			data: clean_b64,
 			mime_type: mime,
+			detail: None,
 		})
 	}
 
@@ -546,9 +555,10 @@ impl ContentPart {
 
 	pub fn as_image(&self) -> Option<ImagePart> {
 		match self {
-			Self::Image { data, mime_type } => Some(ImagePart {
+			Self::Image { data, mime_type, detail } => Some(ImagePart {
 				mime_type: mime_type.clone(),
 				data_base64: data.clone(),
+				detail: detail.clone(),
 			}),
 			_ => None,
 		}
@@ -574,6 +584,7 @@ where
 			parts.push(ContentPart::Image {
 				data: img.data_base64,
 				mime_type: img.mime_type,
+				detail: img.detail,
 			});
 		} else {
 			return Err(serde::de::Error::custom(format!(
@@ -863,6 +874,7 @@ impl Message {
 			parts.push(ContentPart::Image {
 				data: img.data_base64,
 				mime_type: img.mime_type,
+				detail: img.detail,
 			});
 		}
 		Self {

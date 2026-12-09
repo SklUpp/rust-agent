@@ -688,8 +688,8 @@ pub struct SnapcompactConfig {
 	pub system_prompt: Option<String>,
 	/// `snapcompact.toolResults`: image large historical tool results.
 	pub tool_results: Option<bool>,
-	/// `snapcompact.shape`: `auto`, a bitmap shape name, or `silver16-bw`
-	/// (accepted by the schema; the bitmap-only port resolves it to `auto`).
+	/// `snapcompact.shape`: `auto` or a bundled bitmap shape name. The donor's
+	/// `silver16-bw` is rejected because the TrueType face is not bundled.
 	pub shape: Option<String>,
 }
 
@@ -3314,14 +3314,18 @@ fn apply_nested_settings(config: &mut Config, value: &Value, path: &Path) -> Res
 		settings_leaf(value, "snapcompact", "toolResults", "snapcompact.toolResults")
 	{
 		config.snapcompact.tool_results =
-			Some(expect_bool(enabled, "snapcompact.toolResults", path)?);
+			Some(expect_bool(enabled, "snapcompact.toolResults", path)?.ok_or_else(|| {
+				Error::new(format!(
+					"{}: snapcompact.toolResults must be a boolean",
+					path.display()
+				))
+			})?);
 	}
 	if let Some(shape) = settings_leaf(value, "snapcompact", "shape", "snapcompact.shape") {
 		let shape = expect_text(shape, "snapcompact.shape", path)?.ok_or_else(|| {
 			Error::new(format!("{}: snapcompact.shape must be a shape name", path.display()))
 		})?;
 		let known = shape == "auto"
-			|| shape == "silver16-bw"
 			|| pi_agent::snapcompact::ShapeVariant::parse(&shape).is_some();
 		if !known {
 			return Err(Error::new(format!(
@@ -5851,10 +5855,12 @@ mod tests {
 		let dotted = parse_config(concat!(
 			"\"snapcompact.systemPrompt\": all\n",
 			"\"snapcompact.shape\": 6x12-dim\n",
+			"\"snapcompact.toolResults\": true\n",
 		))
 		.expect("dotted snapcompact");
 		assert_eq!(dotted.snapcompact.system_prompt(), "all");
 		assert_eq!(dotted.snapcompact.shape(), "6x12-dim");
+		assert!(dotted.snapcompact.tool_results());
 
 		let mut layered =
 			parse_config("snapcompact:\n  shape: 8x8u-bw\n").expect("snapcompact base");
@@ -5865,6 +5871,9 @@ mod tests {
 		for text in [
 			"snapcompact:\n  systemPrompt: sometimes\n",
 			"snapcompact:\n  shape: not-a-shape\n",
+			"snapcompact:\n  shape: silver16-bw\n",
+			"snapcompact:\n  toolResults: yes\n",
+			"snapcompact:\n  toolResults: null\n",
 		] {
 			let error = parse_config(text).expect_err(text);
 			assert!(error.to_string().contains("snapcompact"), "{error}");

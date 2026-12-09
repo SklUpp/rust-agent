@@ -1717,7 +1717,7 @@ fn plain_content(message: &Message, supports_images: bool) -> (String, Option<Ve
 	for part in &message.parts {
 		match part {
 			ContentPart::Text { text } => text_blocks.push(text.as_str()),
-			ContentPart::Image { data, mime_type } => {
+			ContentPart::Image { data, mime_type, .. } => {
 				if supports_images {
 					images.push(
 						normalize_image_payload(data, mime_type)

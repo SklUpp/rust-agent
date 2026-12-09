@@ -1419,7 +1419,7 @@ impl AnthropicMessagesProvider {
 						blocks.push(AnthropicBlock::Text { text: text.clone(), cache_control: None });
 					}
 				},
-				ContentPart::Image { data, mime_type } => {
+				ContentPart::Image { data, mime_type, .. } => {
 					blocks.push(AnthropicBlock::Image {
 						source: image_source(data, mime_type)?,
 						cache_control: None,
@@ -1548,7 +1548,7 @@ impl AnthropicMessagesProvider {
 						text.push_str(value);
 					}
 				},
-				ContentPart::Image { data, mime_type } => {
+				ContentPart::Image { data, mime_type, .. } => {
 					if !self.supports_images {
 						if !text.is_empty() {
 							text.push('\n');

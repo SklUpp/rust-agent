@@ -1661,7 +1661,7 @@ impl DurableSession {
 			.parts
 			.iter()
 			.filter_map(|part| match part {
-				pi_agent::state::ContentPart::Image { data, mime_type } => {
+				pi_agent::state::ContentPart::Image { data, mime_type, .. } => {
 					Some(SessionPart::image(data.clone(), mime_type.clone()))
 				},
 				part => SessionPart::from_agent_part(part),

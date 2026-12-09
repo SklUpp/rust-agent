@@ -1085,6 +1085,7 @@ mod tests {
 			images:   vec![ContentPart::Image {
 				data:      "aGk=".to_string(),
 				mime_type: "image/png".to_string(),
+				detail: None,
 			}],
 			details:  Some(json!({ "bytes": 4 })),
 		});
@@ -1149,6 +1150,7 @@ mod tests {
 						ContentPart::Image {
 							data:      "aGk=".to_string(),
 							mime_type: "image/png".to_string(),
+							detail: None,
 						},
 					],
 				},

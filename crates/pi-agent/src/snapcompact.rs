@@ -789,8 +789,9 @@ const HIGH_RES_ANTHROPIC: IdealShape =
 #[must_use]
 pub fn ideal_shape_variant(model_id: &str) -> Option<IdealShape> {
 	let lower = model_id.to_ascii_lowercase();
-	// Versionless Fable/Mythos aliases and Opus 4.7+ read high-res natively.
-	if lower.contains("fable") || lower.contains("mythos") {
+	// Versionless Claude Fable/Mythos aliases and Opus 4.7+ read high-res
+	// natively; a non-Claude model merely named "fable" keeps the default shape.
+	if lower.contains("claude") && (lower.contains("fable") || lower.contains("mythos")) {
 		return Some(HIGH_RES_ANTHROPIC);
 	}
 	if let Some(index) = lower.find("claude") {
@@ -1094,7 +1095,7 @@ fn strip_ansi(text: &str) -> Cow<'_, str> {
 	}
 	let mut out = String::with_capacity(text.len());
 	let mut chars = text.chars();
-	while let Some(ch) = chars.next() {
+	'outer: while let Some(ch) = chars.next() {
 		if ch != '\u{1b}' {
 			out.push(ch);
 			continue;
@@ -1108,13 +1109,26 @@ fn strip_ansi(text: &str) -> Cow<'_, str> {
 				}
 			},
 			Some(']') => {
-				while let Some(code) = chars.next() {
+				// Bound unterminated OSC payloads (window titles, hyperlinks, raw
+				// data URLs). Without a cap one stray ESC ] swallows the rest of the
+				// archive and turns cleanup into an O(n) scan of the whole history.
+				const OSC_LIMIT: usize = 4096;
+				let mut terminated = false;
+				for _ in 0..OSC_LIMIT {
+					let Some(code) = chars.next() else {
+						break;
+					};
 					if code == '\u{7}' {
+						terminated = true;
 						break;
 					}
 					if code == '\u{1b}' && chars.next() == Some('\\') {
+						terminated = true;
 						break;
 					}
+				}
+				if !terminated {
+					break 'outer;
 				}
 			},
 			Some('(' | ')' | '#' | '%') => {
@@ -2011,6 +2025,47 @@ fn strip_dim_markers(text: &str) -> String {
 		.collect()
 }
 
+/// Replace inline base64 data URLs with a compact metadata placeholder.
+///
+/// A char cap that slices inside a base64 payload leaves an image reference the
+/// provider rejects as invalid input, and that broken text persists in every
+/// later archive. Elide the whole atom before truncating so no cap can split it.
+fn elide_data_urls(text: &str) -> String {
+	if !text.to_ascii_lowercase().contains(";base64,") {
+		return text.to_string();
+	}
+	let lower = text.to_ascii_lowercase();
+	let mut out = String::with_capacity(text.len());
+	let mut cursor = 0usize;
+	let mut search = 0usize;
+	while let Some(relative) = lower[search..].find(";base64,") {
+		let marker = search + relative;
+		let Some(data_at) = lower[..marker].rfind("data:") else {
+			search = marker + 8;
+			continue;
+		};
+		if data_at < cursor {
+			search = marker + 8;
+			continue;
+		}
+		let payload_start = marker + 8;
+		let mut end = payload_start;
+		for (offset, ch) in text[payload_start..].char_indices() {
+			if ch.is_whitespace() || matches!(ch, '"' | '\'' | ')' | ']' | '>' | '<' | '`') {
+				break;
+			}
+			end = payload_start + offset + ch.len_utf8();
+		}
+		let mime = &text[data_at + 5..marker];
+		out.push_str(&text[cursor..data_at]);
+		out.push_str(&format!("[data URL omitted: {mime}, {} base64 chars]", end - payload_start));
+		cursor = end;
+		search = end;
+	}
+	out.push_str(&text[cursor..]);
+	out
+}
+
 /// Keep the head and tail of `text`, eliding the middle beyond `max_chars`.
 fn truncate_for_summary(text: &str, max_chars: usize, head_ratio: f64) -> String {
 	let length = text.chars().count();
@@ -2084,11 +2139,9 @@ impl Sections {
 }
 
 fn result_block(raw_text: &str, options: &SerializeOptions) -> String {
-	let body = truncate_for_summary(
-		&strip_dim_markers(raw_text),
-		options.tool_result_max_chars,
-		options.truncate_head_ratio,
-	);
+	let healed = elide_data_urls(&strip_dim_markers(raw_text));
+	let body =
+		truncate_for_summary(&healed, options.tool_result_max_chars, options.truncate_head_ratio);
 	if options.dim_tool_results {
 		format!("<out>\n{DIM_ON}{body}{DIM_OFF}\n</out>")
 	} else {
@@ -2115,7 +2168,7 @@ fn serialize_call(
 			.filter(|(key, _)| key.as_str() != "i")
 			.map(|(key, value)| {
 				let value = truncate_for_summary(
-					&value.to_string(),
+					&elide_data_urls(&value.to_string()),
 					options.tool_arg_max_chars,
 					options.truncate_head_ratio,
 				);
@@ -2321,12 +2374,43 @@ pub fn archive_caption(shape: &Shape, frame_count: usize, truncated_chars: usize
 	out
 }
 
+/// Paginate normalized text and carry an open dim span across every page
+/// boundary, for grid and doc layouts alike.
+fn page_texts(normalized: &str, geometry: &Geometry, shape: &Shape) -> Vec<String> {
+	let pages: Vec<String> = if shape.columns == 2 {
+		doc_pages(normalized, geometry)
+	} else {
+		paginate_cells(normalized, geometry.capacity)
+			.into_iter()
+			.map(|page| page.to_string())
+			.collect()
+	};
+	let mut dim_open = false;
+	pages
+		.into_iter()
+		.map(|page| {
+			let page = if dim_open {
+				format!("{DIM_ON}{page}")
+			} else {
+				page
+			};
+			dim_open = page.rfind(DIM_ON) > page.rfind(DIM_OFF);
+			if shape.stopword_dim {
+				dim_stopwords(&page)
+			} else {
+				page
+			}
+		})
+		.collect()
+}
+
 /// Render at most `max_frames` pages whose raw PNG bytes fit `max_bytes`.
 ///
-/// Pagination and per-page finishing match [`render_pages`]. Rendering stops at
-/// the first limit, so a very large archive never materializes every page. At
-/// least one frame is returned when the text has content (a single oversized
-/// frame is kept; the caller can price and drop it).
+/// Pagination and per-page finishing match [`render_pages`]. Under either cap
+/// the chronological head and the newest pages before the retained suffix stay
+/// pinned; the oldest middle is dropped. At least one frame is returned when
+/// the text has content (the newest frame survives an oversized bill so the
+/// caller can price and reject the archive).
 pub fn render_pages_limited(
 	text: &str,
 	shape: &Shape,
@@ -2341,48 +2425,30 @@ pub fn render_pages_limited(
 		return Ok(Vec::new());
 	}
 	let normalized = normalize(text, shape.font);
-	let pages: Vec<String> = if shape.columns == 2 {
-		let mut dim_open = false;
-		doc_pages(&normalized, &geometry)
-			.into_iter()
-			.map(|page| {
-				let page = if dim_open {
-					format!("{DIM_ON}{page}")
-				} else {
-					page
-				};
-				dim_open = page.rfind(DIM_ON) > page.rfind(DIM_OFF);
-				if shape.stopword_dim {
-					dim_stopwords(&page)
-				} else {
-					page
-				}
-			})
-			.collect()
+	let pages = page_texts(&normalized, &geometry, shape);
+	// Keep the chronological head and the newest pages immediately before the
+	// retained text suffix; the oldest middle is what ages out under a cap.
+	let indices: Vec<usize> = if pages.len() <= max_frames {
+		(0..pages.len()).collect()
+	} else if max_frames == 1 {
+		vec![pages.len() - 1]
 	} else {
-		paginate_cells(&normalized, geometry.capacity)
-			.into_iter()
-			.map(|page| {
-				if shape.stopword_dim {
-					dim_stopwords(page)
-				} else {
-					page.to_string()
-				}
-			})
+		std::iter::once(0)
+			.chain(pages.len() - (max_frames - 1)..pages.len())
 			.collect()
 	};
-	let mut frames = Vec::new();
+	let mut frames: Vec<RenderedFrame> = Vec::with_capacity(indices.len());
 	let mut bytes = 0usize;
-	for page in pages {
-		if frames.len() >= max_frames {
-			break;
-		}
-		let frame = render_page(&page, shape)?;
-		if !frames.is_empty() && bytes.saturating_add(frame.png.len()) > max_bytes {
-			break;
-		}
+	for index in indices {
+		let frame = render_page(&pages[index], shape)?;
 		bytes = bytes.saturating_add(frame.png.len());
 		frames.push(frame);
+	}
+	// Byte pressure also drops the oldest middle, never the newest frame.
+	while frames.len() > 1 && bytes > max_bytes {
+		let drop_at = if frames.len() > 2 { 1 } else { 0 };
+		bytes -= frames[drop_at].png.len();
+		frames.remove(drop_at);
 	}
 	Ok(frames)
 }
@@ -2595,34 +2661,10 @@ pub fn render_pages(text: &str, shape: &Shape) -> Result<Vec<RenderedFrame>, Sna
 		return Ok(Vec::new());
 	}
 	let normalized = normalize(text, shape.font);
-	let mut rendered = Vec::new();
-	if shape.columns == 2 {
-		let mut dim_open = false;
-		for page in doc_pages(&normalized, &geometry) {
-			let page = if dim_open {
-				format!("{DIM_ON}{page}")
-			} else {
-				page
-			};
-			dim_open = page.rfind(DIM_ON) > page.rfind(DIM_OFF);
-			let page = if shape.stopword_dim {
-				dim_stopwords(&page)
-			} else {
-				page
-			};
-			rendered.push(render_page(&page, shape)?);
-		}
-	} else {
-		for page in paginate_cells(&normalized, geometry.capacity) {
-			let page = if shape.stopword_dim {
-				dim_stopwords(page)
-			} else {
-				page.to_string()
-			};
-			rendered.push(render_page(&page, shape)?);
-		}
-	}
-	Ok(rendered)
+	page_texts(&normalized, &geometry, shape)
+		.iter()
+		.map(|page| render_page(page, shape))
+		.collect()
 }
 
 #[cfg(test)]
@@ -2852,6 +2894,16 @@ mod tests {
 	}
 
 	#[test]
+	fn high_res_aliases_require_a_claude_model_id() {
+		assert_eq!(ideal_shape_variant("fable-5"), None);
+		assert_eq!(ideal_shape_variant("mythos"), None);
+		assert_eq!(
+			ideal_shape_variant("claude-fable-5").map(|shape| shape.frame_size),
+			Some(Some(1932))
+		);
+	}
+
+	#[test]
 	fn provider_budgets_and_token_estimates() {
 		assert_eq!(provider_image_budget(Some("anthropic")), 90);
 		assert_eq!(provider_image_budget(Some("umans")), 10);
@@ -2958,6 +3010,65 @@ mod tests {
 		assert_eq!(frames.len(), 2);
 		let one = render_pages_limited(&text, &shape, 80, 1).unwrap();
 		assert_eq!(one.len(), 1, "the first frame is kept even over the byte cap");
+	}
+
+	#[test]
+	fn limited_rendering_keeps_the_newest_tail_before_the_suffix() {
+		let mut shape = Shape::from_variant(ShapeVariant::V8x8uBw, BillingFamily::Anthropic);
+		shape.frame_size = 160;
+		let text = (0..60)
+			.map(|line| format!("line {line:02} unique tail token"))
+			.collect::<Vec<_>>()
+			.join("\n");
+		let geometry = geometry(&shape, shape.frame_size);
+		let normalized = normalize(&text, shape.font);
+		let pages = page_texts(&normalized, &geometry, &shape);
+		assert!(pages.len() > 3, "need enough pages to drop a middle");
+		let frames = render_pages_limited(&text, &shape, 2, usize::MAX).unwrap();
+		assert_eq!(frames.len(), 2);
+		assert_eq!(
+			frames[0].png,
+			render_page(&pages[0], &shape).unwrap().png,
+			"the oldest edge stays pinned"
+		);
+		assert_eq!(
+			frames[1].png,
+			render_page(pages.last().unwrap(), &shape).unwrap().png,
+			"the newest page before the retained suffix is never dropped"
+		);
+	}
+
+	#[test]
+	fn grid_pages_carry_open_dim_across_breaks() {
+		let mut shape = Shape::from_variant(ShapeVariant::V8x8uBw, BillingFamily::Anthropic);
+		shape.frame_size = 160;
+		let geometry = geometry(&shape, shape.frame_size);
+		let text = format!("{DIM_ON}{}", "x".repeat(geometry.capacity + 8));
+		let normalized = normalize(&text, shape.font);
+		let pages = page_texts(&normalized, &geometry, &shape);
+		assert!(pages.len() >= 2);
+		assert!(
+			pages[1].starts_with(DIM_ON),
+			"a dim span opened on the previous grid page must continue"
+		);
+	}
+
+	#[test]
+	fn data_urls_are_elided_before_truncation() {
+		let payload = "A".repeat(5_000);
+		let text = format!("before data:image/png;base64,{payload} after");
+		let healed = elide_data_urls(&text);
+		assert!(healed.contains("data URL omitted: image/png"));
+		assert!(!healed.contains(&payload[..64]));
+		let capped = truncate_for_summary(&healed, 80, 0.6);
+		assert!(!capped.contains(&payload[..64]));
+	}
+
+	#[test]
+	fn strip_ansi_bounds_unterminated_osc() {
+		let text = format!("\u{1b}]{}", "x".repeat(10_000));
+		let stripped = strip_ansi(&text);
+		assert!(stripped.len() < 5_000, "an unterminated OSC must not consume the whole input");
 	}
 
 	#[test]

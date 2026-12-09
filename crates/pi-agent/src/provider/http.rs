@@ -1025,7 +1025,7 @@ mod tests {
 
 		let mut with_image = Message::system(child.clone());
 		with_image.parts = vec![
-			ContentPart::Image { data: "aGVsbG8=".to_string(), mime_type: "image/png".to_string() },
+			ContentPart::Image { data: "aGVsbG8=".to_string(), mime_type: "image/png".to_string(), detail: None },
 			ContentPart::Text { text: "stale prompt".to_string() },
 			ContentPart::Text { text: "more stale text".to_string() },
 		];

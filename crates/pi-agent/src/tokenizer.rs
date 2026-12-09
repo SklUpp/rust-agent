@@ -184,7 +184,7 @@ impl Tokenizer {
 					2u8.hash(&mut hasher);
 					data.hash(&mut hasher);
 				},
-				ContentPart::Image { data, mime_type } => {
+				ContentPart::Image { data, mime_type, .. } => {
 					3u8.hash(&mut hasher);
 					data.hash(&mut hasher);
 					mime_type.hash(&mut hasher);
@@ -380,7 +380,7 @@ mod tests {
 		let text_only = Message::user_with_parts(vec![ContentPart::Text { text: text.to_string() }]);
 		let with_image = Message::user_with_parts(vec![
 			ContentPart::Text { text: text.to_string() },
-			ContentPart::Image { data: "aGVsbG8=".to_string(), mime_type: "image/png".to_string() },
+			ContentPart::Image { data: "aGVsbG8=".to_string(), mime_type: "image/png".to_string(), detail: None },
 		]);
 		assert_eq!(
 			Tokenizer::count_message(&with_image),
