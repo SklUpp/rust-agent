@@ -6737,8 +6737,19 @@ mod tests {
 			1,
 			"rows after the target (assistant and sibling) must not be copied"
 		);
+		// Naming the fork appends a `title_change` entry after the copied message,
+		// so the active leaf is that metadata row; the message chain still ends at
+		// the copied target.
 		assert_eq!(
 			session.store.leaf_id(),
+			session.store.branch_entries().last().map(|entry| entry.id.as_str())
+		);
+		assert_eq!(
+			session
+				.store
+				.leaf_id()
+				.and_then(|leaf| session.store.entries().iter().find(|entry| entry.id == leaf))
+				.and_then(|entry| entry.parent_id.as_deref()),
 			targeted_branch.last().map(|entry| entry.id.as_str())
 		);
 		let tree = session.session_tree();

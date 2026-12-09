@@ -4350,19 +4350,17 @@ fn validate_mcp_server_value(
 		},
 	};
 
-	// MCP OAuth is not implemented in this runtime; accepting `auth`/`oauth`
-	// would silently drop the credentials at connect time.
-	let credential_hint = if transport_type == "stdio" {
-		"env"
-	} else {
-		"headers"
-	};
-	for field in ["auth", "oauth"] {
-		if obj.get(field).is_some_and(|value| !value.is_null()) {
-			return Err(format!(
-				"Server \"{name}\": unsupported `{field}` configuration; this runtime has no MCP \
-				 {field} flow. Configure credentials with explicit `{credential_hint}` instead"
-			));
+	// Remote transports carry `auth`/`oauth` through to the runtime OAuth flow;
+	// a stdio server has no OAuth endpoint, so accepting the fields there would
+	// silently drop the credentials instead of passing them via `env`.
+	if transport_type == "stdio" {
+		for field in ["auth", "oauth"] {
+			if obj.get(field).is_some_and(|value| !value.is_null()) {
+				return Err(format!(
+					"Server \"{name}\": unsupported `{field}` configuration for stdio; configure \
+					 credentials with explicit `env` instead"
+				));
+			}
 		}
 	}
 
@@ -6991,21 +6989,31 @@ mod tests {
 	}
 
 	#[test]
-	fn mcp_auth_fields_are_rejected_instead_of_ignored() {
-		for (value, field) in [
-			(
-				serde_json::json!({"url": "https://mcp.example/mcp", "auth": {"type": "bearer"}}),
-				"auth",
-			),
-			(serde_json::json!({"command": "server", "auth": {"type": "bearer"}}), "auth"),
-			(
-				serde_json::json!({"url": "https://mcp.example/mcp", "oauth": {"clientId": "x"}}),
-				"oauth",
-			),
-		] {
-			let error = parse_and_validate_mcp_server("remote", &value).expect_err(field);
+	fn mcp_auth_fields_require_a_remote_transport() {
+		let auth = serde_json::json!({"type": "oauth"});
+		let oauth = serde_json::json!({"clientId": "x"});
+		let http = parse_and_validate_mcp_server(
+			"remote",
+			&serde_json::json!({"url": "https://mcp.example/mcp", "auth": auth, "oauth": oauth}),
+		)
+		.expect("remote auth is carried by the OAuth flow");
+		match http {
+			MCPServerConfig::Http(config) => {
+				assert_eq!(config.auth.as_ref(), Some(&auth));
+				assert_eq!(config.oauth.as_ref(), Some(&oauth));
+			},
+			_ => panic!("url without type is an http transport"),
+		}
+
+		// A stdio server has no OAuth endpoint; the fields must not be dropped.
+		for field in ["auth", "oauth"] {
+			let error = parse_and_validate_mcp_server(
+				"stdio",
+				&serde_json::json!({"command": "server", field: {"type": "oauth"}}),
+			)
+			.expect_err(field);
 			assert!(error.contains(&format!("unsupported `{field}`")), "{error}");
-			assert!(error.contains("Server \"remote\""), "{error}");
+			assert!(error.contains("Server \"stdio\""), "{error}");
 		}
 
 		// An explicit null is absence, not a configuration attempt.
