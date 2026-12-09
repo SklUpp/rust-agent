@@ -5,18 +5,14 @@ import androidx.lifecycle.viewModelScope
 import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.router.RouterConfigFactory
 import dev.aragent.core.data.rpc.AgentRepository
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 data class OAuthCallbackPort(
     val provider: String,
@@ -37,10 +33,21 @@ data class RouterUiState(
     val running: Boolean get() = status == "running"
 }
 
+/** Stable codes for localized UI copy; raw exception messages pass through. */
+internal object RouterErrorCodes {
+    const val UNAVAILABLE = "router.unavailable"
+    const val CONFIG_UNAVAILABLE = "router.config_unavailable"
+    const val START_FAILED = "router.start_failed"
+    const val STOP_FAILED = "router.stop_failed"
+    const val NOT_READY = "router.not_ready"
+}
+
 class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private val _state = MutableStateFlow(RouterUiState())
     val state: StateFlow<RouterUiState> = _state.asStateFlow()
+
+    private var pollJob: Job? = null
 
     init {
         refresh()
@@ -51,13 +58,14 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
             repository.routerStatus()
                 .onSuccess(::applyStatus)
                 .onFailure { error ->
+                    AragentLog.w(AragentLog.TAG_UI, "RouterViewModel.refresh failed", error)
                     _state.update {
                         it.copy(
                             status = "stopped",
                             baseUrl = null,
                             panelUrl = null,
                             busy = false,
-                            error = error.message ?: "router unavailable",
+                            error = RouterErrorCodes.UNAVAILABLE,
                         )
                     }
                 }
@@ -68,67 +76,87 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
         if (_state.value.busy) return
         if (configJson == null) {
             AragentLog.w(AragentLog.TAG_UI, "RouterViewModel.start skipped: config unavailable")
-            _state.update { it.copy(error = "Router config unavailable") }
+            _state.update { it.copy(error = RouterErrorCodes.CONFIG_UNAVAILABLE) }
             return
         }
         AragentLog.i(AragentLog.TAG_UI, "RouterViewModel.start")
+        pollJob?.cancel()
+        pollJob = null
         _state.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
             repository.startRouter(configJson)
                 .onSuccess { status ->
                     applyStatus(status)
                     val ready = _state.value.status == "running" && _state.value.baseUrl != null
-                    AragentLog.i(AragentLog.TAG_UI, "RouterViewModel.start ready=$ready status=${_state.value.status}")
+                    AragentLog.i(
+                        AragentLog.TAG_UI,
+                        "RouterViewModel.start ready=$ready status=${_state.value.status}",
+                    )
                     if (ready) {
                         _state.update { it.copy(busy = false) }
                     } else {
-                        pollUntilRunning(attempt = 0)
+                        pollUntilRunning()
                     }
                 }
                 .onFailure { error ->
                     AragentLog.e(AragentLog.TAG_UI, "RouterViewModel.start failed", error)
                     _state.update {
-                        it.copy(busy = false, error = error.message ?: "router start failed")
+                        it.copy(
+                            busy = false,
+                            error = RouterErrorCodes.START_FAILED,
+                        )
                     }
                 }
         }
     }
 
-    private fun pollUntilRunning(attempt: Int) {
-        if (attempt >= MAX_POLLS) {
-            _state.update {
-                it.copy(busy = false, error = "router did not report a running base URL")
-            }
-            return
-        }
-        viewModelScope.launch {
-            kotlinx.coroutines.delay(POLL_INTERVAL_MS)
-            repository.routerStatus()
-                .onSuccess { status ->
-                    applyStatus(status)
-                    val running = _state.value.status == "running" &&
-                        _state.value.baseUrl != null
-                    if (running) {
-                        _state.update { it.copy(busy = false) }
-                    } else {
-                        pollUntilRunning(attempt + 1)
-                    }
-                }
-                .onFailure { error ->
+    private fun pollUntilRunning() {
+        pollJob?.cancel()
+        pollJob = viewModelScope.launch {
+            repeat(MAX_POLLS) {
+                delay(POLL_INTERVAL_MS)
+                val status = repository.routerStatus().getOrElse { error ->
+                    AragentLog.w(AragentLog.TAG_UI, "RouterViewModel.poll failed", error)
                     _state.update {
-                        it.copy(busy = false, error = error.message ?: "router unavailable")
+                        it.copy(
+                            busy = false,
+                            error = RouterErrorCodes.UNAVAILABLE,
+                        )
                     }
+                    return@launch
                 }
+                applyStatus(status)
+                if (_state.value.status == "running" && _state.value.baseUrl != null) {
+                    _state.update { it.copy(busy = false) }
+                    return@launch
+                }
+            }
+            _state.update {
+                it.copy(busy = false, error = RouterErrorCodes.NOT_READY)
+            }
         }
     }
 
     fun stop() {
         AragentLog.i(AragentLog.TAG_UI, "RouterViewModel.stop")
+        pollJob?.cancel()
+        pollJob = null
         _state.update { it.copy(busy = true) }
         viewModelScope.launch {
             repository.stopRouter()
-            _state.update { it.copy(busy = false) }
-            refresh()
+                .onSuccess {
+                    _state.update { it.copy(busy = false) }
+                    refresh()
+                }
+                .onFailure { error ->
+                    AragentLog.w(AragentLog.TAG_UI, "RouterViewModel.stop failed", error)
+                    _state.update {
+                        it.copy(
+                            busy = false,
+                            error = RouterErrorCodes.STOP_FAILED,
+                        )
+                    }
+                }
         }
     }
 
@@ -137,27 +165,14 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     private fun applyStatus(element: JsonElement) {
-        val objectValue = element as? JsonObject ?: return
-        val status = objectValue["status"]?.jsonPrimitive?.contentOrNull ?: "unknown"
-        val baseUrl = if (status == "running") {
-            objectValue["baseUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-        } else {
-            null
-        }
-        val ports = (objectValue["callbackPorts"] as? JsonArray)?.mapNotNull { item ->
-            val obj = item as? JsonObject ?: return@mapNotNull null
-            val provider = obj["provider"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val port = obj["port"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-            val bound = obj["bound"]?.jsonPrimitive?.booleanOrNull == true
-            val error = obj["error"]?.jsonPrimitive?.contentOrNull
-            OAuthCallbackPort(provider = provider, port = port, bound = bound, error = error)
-        }.orEmpty()
+        val snapshot = RouterStatusParser.parse(element, _state.value.expectedPort) ?: return
         _state.update {
             it.copy(
-                status = status,
-                baseUrl = baseUrl,
-                panelUrl = baseUrl?.let { url -> RouterUrlGuard.panelUrl(url, it.expectedPort) },
-                callbackPorts = ports,
+                status = snapshot.status,
+                baseUrl = snapshot.baseUrl,
+                panelUrl = snapshot.panelUrl,
+                callbackPorts = snapshot.callbackPorts,
+                error = null,
             )
         }
     }

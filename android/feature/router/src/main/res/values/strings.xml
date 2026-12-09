@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="router_status_working">Working</string>
+    <string name="router_status_running">Running</string>
+    <string name="router_status_stopped">Stopped</string>
+    <string name="router_status_description">Router status: %1$s</string>
+    <string name="router_port_value">Port %1$d</string>
+
+    <string name="router_action_start">Start</string>
+    <string name="router_action_stop">Stop</string>
+    <string name="router_action_open_in_browser">Open in browser</string>
+    <string name="router_action_panel_back">Panel back</string>
+    <string name="router_action_show_details">More details</string>
+    <string name="router_action_hide_details">Hide details</string>
+    <string name="router_action_copy_url">Copy URL</string>
+    <string name="router_action_copied_url">Copied URL</string>
+    <string name="router_action_reload_panel">Reload panel</string>
+    <string name="router_action_refresh_status">Refresh status</string>
+    <string name="router_action_retry">Retry</string>
+    <string name="router_action_start_router">Start router</string>
+
+    <string name="router_empty_title">Router is stopped</string>
+    <string name="router_empty_subtitle">Start the local router to manage OAuth accounts, API keys, and model routing.</string>
+
+    <string name="router_panel_crashed_title">Router panel crashed</string>
+    <string name="router_panel_crashed_message">The embedded panel stopped responding. Reload it to reconnect.</string>
+    <string name="router_panel_load_failed_title">Router panel unavailable</string>
+    <string name="router_panel_load_failed_message">The panel could not be loaded. Make sure the router is still running, then retry.</string>
+    <string name="router_panel_http_failed_title">Router panel error</string>
+    <string name="router_panel_http_failed_message">The router returned HTTP %1$d for the management page.</string>
+    <string name="router_panel_url_rejected_title">Panel URL rejected</string>
+    <string name="router_panel_url_rejected_message">The router reported an address that is not the local management panel. Refresh the status or restart the router.</string>
+
+    <string name="router_callback_port">%1$s :%2$d</string>
+    <string name="router_callback_bound">%1$s callback port %2$d is bound</string>
+    <string name="router_callback_unbound">%1$s callback port %2$d is not bound</string>
+    <string name="router_callback_error">%1$s callback port %2$d reported an error</string>
+
+    <string name="router_error_unavailable">Router service is unavailable. Check that the agent is running and retry.</string>
+    <string name="router_error_config_unavailable">Router configuration is unavailable. Reload the agent settings and retry.</string>
+    <string name="router_error_start_failed">The router failed to start.</string>
+    <string name="router_error_stop_failed">The router failed to stop.</string>
+    <string name="router_error_not_ready">The router did not report a running base URL.</string>
+</resources>

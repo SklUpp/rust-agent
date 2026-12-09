@@ -6,6 +6,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -20,7 +21,6 @@ import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,10 +32,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -46,11 +46,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,22 +61,33 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebResourceErrorCompat
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewClientCompat
+import androidx.webkit.WebViewFeature
 import dev.aragent.core.data.log.AragentLog
+import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.AragentPill
+import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.EmptyStateCard
 import dev.aragent.core.ui.ErrorBannerCard
+import dev.aragent.core.ui.ErrorStateCard
 import dev.aragent.core.ui.LocalStatusColors
-import dev.aragent.core.ui.StatusPill
-import dev.aragent.core.ui.StatusTone
+import dev.aragent.core.ui.StatusDot
+import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -90,26 +102,78 @@ fun RouterScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val panelUrl = state.baseUrl?.takeIf { state.running }?.let { "$it/management.html" }
+    val panelUrl = state.panelUrl?.takeIf {
+        RouterUrlGuard.isAllowedPanelUrl(it, state.expectedPort)
+    }
+    val appDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val statusColors = LocalStatusColors.current
+    val spacing = AragentSpacingTokens
+    val dimens = AragentDimensTokens
+
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
-    var pageProgress by remember { mutableIntStateOf(0) }
-    var renderEpoch by remember { mutableIntStateOf(0) }
+    var panelFailure by remember(panelUrl) { mutableStateOf<RouterPanelFailure?>(null) }
+    var renderEpoch by remember(panelUrl) { mutableIntStateOf(0) }
     var copiedUrl by remember(state.baseUrl) { mutableStateOf(false) }
     var showDetails by rememberSaveable { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
-    val statusColors = LocalStatusColors.current
+
+    LaunchedEffect(panelUrl) { canGoBack = false }
+    LaunchedEffect(copiedUrl) {
+        if (copiedUrl) {
+            delay(COPIED_URL_FEEDBACK_MS)
+            copiedUrl = false
+        }
+    }
 
     BackHandler(enabled = panelUrl != null && canGoBack) {
         webViewRef?.goBack()
     }
 
+    val statusLabel = stringResource(
+        when {
+            state.busy -> R.string.router_status_working
+            state.running -> R.string.router_status_running
+            else -> R.string.router_status_stopped
+        },
+    )
+    val statusDescription = stringResource(R.string.router_status_description, statusLabel)
+    val origin = remember(state.baseUrl) {
+        state.baseUrl?.let { RouterUrlGuard.host(it) } ?: MANAGED_LOOPBACK_HOST
+    }
+    val portDescription = stringResource(R.string.router_port_value, state.expectedPort)
+    val statusDotColor = when {
+        state.busy -> MaterialTheme.colorScheme.tertiary
+        state.running -> statusColors.success
+        state.error != null -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.outline
+    }
+    val statusContainer = when {
+        state.busy -> MaterialTheme.colorScheme.tertiaryContainer
+        state.running -> statusColors.successContainer
+        state.error != null -> MaterialTheme.colorScheme.errorContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val statusContent = when {
+        state.busy -> MaterialTheme.colorScheme.onTertiaryContainer
+        state.running -> statusColors.onSuccessContainer
+        state.error != null -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val mappedError = state.error?.let { routerErrorMessageRes(it) }
+    val routerError = when {
+        state.error == null -> null
+        mappedError != null -> stringResource(mappedError)
+        else -> state.error
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .imePadding()
+            .padding(horizontal = spacing.md, vertical = spacing.sm),
+        verticalArrangement = Arrangement.spacedBy(spacing.sm),
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -117,103 +181,178 @@ fun RouterScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = spacing.md, vertical = spacing.md),
+                verticalArrangement = Arrangement.spacedBy(spacing.sm),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                 ) {
                     Icon(
                         imageVector = AragentIcons.Outlined.Router,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(spacing.xl),
                     )
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    state.busy -> MaterialTheme.colorScheme.tertiary
-                                    state.running -> statusColors.success
-                                    else -> MaterialTheme.colorScheme.outline
-                                },
-                            ),
+                    Text(
+                        text = origin,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     Text(
                         text = ":${state.expectedPort}",
                         style = MaterialTheme.typography.titleSmall,
                         fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        modifier = Modifier.clearAndSetSemantics {
+                            contentDescription = portDescription
+                        },
                     )
-                    if (state.busy) {
-                        StatusPill(label = "Working", tone = StatusTone.Warning, loading = true)
-                    }
+                    AragentPill(
+                        text = statusLabel,
+                        leading = {
+                            StatusDot(color = statusDotColor, description = statusDescription)
+                        },
+                        container = statusContainer,
+                        contentColor = statusContent,
+                        modifier = Modifier.semantics { stateDescription = statusDescription },
+                    )
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                ) {
                     if (state.running) {
                         FilledTonalButton(
                             onClick = onStop,
                             enabled = !state.busy,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 32.dp),
+                            contentPadding = PaddingValues(
+                                horizontal = spacing.lg,
+                                vertical = spacing.xs,
+                            ),
+                            modifier = Modifier.heightIn(min = dimens.touchTarget),
                         ) {
-                            Text("Stop", maxLines = 1)
+                            Icon(
+                                imageVector = AragentIcons.Outlined.Stop,
+                                contentDescription = null,
+                                modifier = Modifier.size(spacing.lg),
+                            )
+                            Spacer(Modifier.width(spacing.xs))
+                            Text(stringResource(R.string.router_action_stop), maxLines = 1)
                         }
                     } else {
                         Button(
                             onClick = onStart,
                             enabled = !state.busy,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 32.dp),
+                            contentPadding = PaddingValues(
+                                horizontal = spacing.lg,
+                                vertical = spacing.xs,
+                            ),
+                            modifier = Modifier.heightIn(min = dimens.touchTarget),
                         ) {
-                            Text("Start", maxLines = 1)
+                            Icon(
+                                imageVector = Icons.Outlined.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(spacing.lg),
+                            )
+                            Spacer(Modifier.width(spacing.xs))
+                            Text(stringResource(R.string.router_action_start), maxLines = 1)
                         }
                     }
                     if (panelUrl != null) {
                         IconButton(
                             onClick = { openInBrowser(context, panelUrl) },
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(dimens.touchTarget),
                         ) {
                             Icon(
                                 imageVector = AragentIcons.Outlined.OpenInBrowser,
-                                contentDescription = "Open in browser",
-                                modifier = Modifier.size(18.dp),
+                                contentDescription = stringResource(R.string.router_action_open_in_browser),
+                                modifier = Modifier.size(spacing.xl),
                             )
                         }
                     }
                     if (panelUrl != null && canGoBack) {
                         IconButton(
                             onClick = { webViewRef?.goBack() },
-                            modifier = Modifier.size(28.dp),
+                            modifier = Modifier.size(dimens.touchTarget),
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = "Panel back",
-                                modifier = Modifier.size(17.dp),
+                                contentDescription = stringResource(R.string.router_action_panel_back),
+                                modifier = Modifier.size(spacing.xl),
                             )
                         }
                     }
                     IconButton(
                         onClick = { showDetails = !showDetails },
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(dimens.touchTarget),
                     ) {
                         Icon(
-                            imageVector = if (showDetails) AragentIcons.Outlined.ExpandMore else AragentIcons.Outlined.ExpandLess,
-                            contentDescription = if (showDetails) "Collapse details" else "More details",
-                            modifier = Modifier.size(18.dp),
+                            imageVector = if (showDetails) {
+                                AragentIcons.Outlined.ExpandLess
+                            } else {
+                                AragentIcons.Outlined.ExpandMore
+                            },
+                            contentDescription = stringResource(
+                                if (showDetails) {
+                                    R.string.router_action_hide_details
+                                } else {
+                                    R.string.router_action_show_details
+                                },
+                            ),
+                            modifier = Modifier.size(spacing.xl),
                         )
+                    }
+                    if (panelUrl != null && panelFailure == null) {
+                        IconButton(
+                            onClick = {
+                                webViewRef?.let { view ->
+                                    val current = view.url
+                                    if (current != null &&
+                                        RouterUrlGuard.isLocalManagementNavigation(current, state.expectedPort)
+                                    ) {
+                                        view.reload()
+                                    } else if (RouterUrlGuard.isAllowedPanelUrl(panelUrl, state.expectedPort)) {
+                                        view.loadUrl(panelUrl, panelAuthHeaders(managementKey))
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(dimens.touchTarget),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = stringResource(R.string.router_action_reload_panel),
+                                modifier = Modifier.size(spacing.xl),
+                            )
+                        }
+                    } else if (panelUrl == null) {
+                        IconButton(
+                            onClick = onRefresh,
+                            modifier = Modifier.size(dimens.touchTarget),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = stringResource(R.string.router_action_refresh_status),
+                                modifier = Modifier.size(spacing.xl),
+                            )
+                        }
                     }
                 }
 
                 AnimatedVisibility(visible = showDetails) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
                         state.baseUrl?.let { url ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                             ) {
                                 Text(
                                     text = url,
@@ -229,12 +368,18 @@ fun RouterScreen(
                                         clipboard.setText(AnnotatedString(url))
                                         copiedUrl = true
                                     },
-                                    modifier = Modifier.size(26.dp),
+                                    modifier = Modifier.size(dimens.touchTarget),
                                 ) {
                                     Icon(
                                         imageVector = AragentIcons.Outlined.ContentCopy,
-                                        contentDescription = if (copiedUrl) "Copied URL" else "Copy URL",
-                                        modifier = Modifier.size(15.dp),
+                                        contentDescription = stringResource(
+                                            if (copiedUrl) {
+                                                R.string.router_action_copied_url
+                                            } else {
+                                                R.string.router_action_copy_url
+                                            },
+                                        ),
+                                        modifier = Modifier.size(spacing.lg),
                                     )
                                 }
                             }
@@ -242,78 +387,49 @@ fun RouterScreen(
 
                         if (state.callbackPorts.isNotEmpty()) {
                             FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                                verticalArrangement = Arrangement.spacedBy(spacing.xs),
                             ) {
                                 state.callbackPorts.forEach { cb ->
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
-                                        shape = MaterialTheme.shapes.small,
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(6.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (cb.bound) statusColors.success else MaterialTheme.colorScheme.error,
-                                                    ),
-                                            )
-                                            Text(
-                                                text = "${cb.provider} :${cb.port}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
+                                    val callbackDotColor = when {
+                                        cb.error != null -> MaterialTheme.colorScheme.error
+                                        cb.bound -> statusColors.success
+                                        else -> MaterialTheme.colorScheme.error
                                     }
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = when {
-                                    state.busy -> "Working"
-                                    state.running -> "Running"
-                                    else -> "Stopped"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (panelUrl != null) {
-                                IconButton(
-                                    onClick = {
-                                        webViewRef?.let { view ->
-                                            val current = view.url
-                                            if (current != null &&
-                                                RouterUrlGuard.isLocalManagementNavigation(current, state.expectedPort)
-                                            ) {
-                                                view.reload()
-                                            } else if (RouterUrlGuard.isAllowedPanelUrl(panelUrl, state.expectedPort)) {
-                                                view.loadUrl(panelUrl, panelAuthHeaders(managementKey))
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(Icons.Outlined.Refresh, contentDescription = "Reload panel", modifier = Modifier.size(18.dp))
-                                }
-                            } else {
-                                IconButton(
-                                    onClick = onRefresh,
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh status", modifier = Modifier.size(18.dp))
+                                    val callbackContainer = when {
+                                        cb.error != null -> MaterialTheme.colorScheme.errorContainer
+                                        cb.bound -> statusColors.successContainer
+                                        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                                    }
+                                    val callbackContent = when {
+                                        cb.error != null -> MaterialTheme.colorScheme.onErrorContainer
+                                        cb.bound -> statusColors.onSuccessContainer
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    val callbackDescription = stringResource(
+                                        when {
+                                            cb.error != null -> R.string.router_callback_error
+                                            cb.bound -> R.string.router_callback_bound
+                                            else -> R.string.router_callback_unbound
+                                        },
+                                        cb.provider,
+                                        cb.port,
+                                    )
+                                    AragentPill(
+                                        text = stringResource(
+                                            R.string.router_callback_port,
+                                            cb.provider,
+                                            cb.port,
+                                        ),
+                                        leading = {
+                                            StatusDot(color = callbackDotColor)
+                                        },
+                                        container = callbackContainer,
+                                        contentColor = callbackContent,
+                                        modifier = Modifier.clearAndSetSemantics {
+                                            contentDescription = callbackDescription
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -321,58 +437,151 @@ fun RouterScreen(
                 }
             }
         }
-        state.error?.let { message ->
+
+        if (routerError != null) {
             ErrorBannerCard(
-                errorText = message,
+                errorText = routerError,
                 onDismiss = onDismissError,
-                actionLabel = "Retry",
-                onAction = onStart,
+                actionLabel = stringResource(R.string.router_action_retry),
+                onAction = if (state.running) onRefresh else onStart,
             )
         }
 
-        if (panelUrl != null) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = MaterialTheme.shapes.large,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (pageProgress in 1..99) {
-                        LinearProgressIndicator(
-                            progress = { pageProgress / 100f },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+        when {
+            panelUrl != null -> {
+                val activePanelUrl = panelUrl
+                val failure = panelFailure
+                if (failure != null) {
+                    val (failureTitle, failureMessage) = when (failure) {
+                        RouterPanelFailure.RendererCrash ->
+                            stringResource(R.string.router_panel_crashed_title) to
+                                stringResource(R.string.router_panel_crashed_message)
+                        RouterPanelFailure.LoadFailed ->
+                            stringResource(R.string.router_panel_load_failed_title) to
+                                stringResource(R.string.router_panel_load_failed_message)
+                        is RouterPanelFailure.HttpError ->
+                            stringResource(R.string.router_panel_http_failed_title) to
+                                stringResource(
+                                    R.string.router_panel_http_failed_message,
+                                    failure.statusCode,
+                                )
                     }
-                    key(renderEpoch) {
-                        RouterPanelWebView(
-                            panelUrl = panelUrl,
-                            expectedPort = state.expectedPort,
-                            managementKey = managementKey,
-                            onProgress = { pageProgress = it },
-                            onCanGoBackChange = { canGoBack = it },
-                            onWebViewCreated = { webViewRef = it },
-                            onRendererCrash = {
-                                canGoBack = false
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(spacing.lg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ErrorStateCard(
+                            title = failureTitle,
+                            message = failureMessage,
+                            actionLabel = stringResource(R.string.router_action_retry),
+                            onAction = {
+                                panelFailure = null
                                 renderEpoch += 1
                             },
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
                         )
+                    }
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = MaterialTheme.shapes.large,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    ) {
+                        key(renderEpoch) {
+                            RouterPanelBody(
+                                panelUrl = activePanelUrl,
+                                expectedPort = state.expectedPort,
+                                managementKey = managementKey,
+                                appDark = appDark,
+                                onWebViewCreated = { webViewRef = it },
+                                onCanGoBackChange = { canGoBack = it },
+                                onFailure = { failure ->
+                                    panelFailure = failure
+                                    webViewRef = null
+                                    canGoBack = false
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                     }
                 }
             }
-        } else {
-            Box(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                EmptyStateCard(
-                    icon = AragentIcons.Outlined.Router,
-                    title = "Router is stopped",
-                    subtitle = "Start the local router to manage OAuth accounts, API keys, and model routing.",
-                    actionLabel = "Start router",
-                    onAction = onStart,
-                )
+            state.running || state.panelUrl != null -> {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(spacing.lg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ErrorStateCard(
+                        title = stringResource(R.string.router_panel_url_rejected_title),
+                        message = stringResource(R.string.router_panel_url_rejected_message),
+                        actionLabel = stringResource(R.string.router_action_retry),
+                        onAction = onRefresh,
+                    )
+                }
             }
+            else -> {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    EmptyStateCard(
+                        icon = AragentIcons.Outlined.Router,
+                        title = stringResource(R.string.router_empty_title),
+                        subtitle = stringResource(R.string.router_empty_subtitle),
+                        actionLabel = stringResource(R.string.router_action_start_router),
+                        onAction = onStart,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private sealed interface RouterPanelFailure {
+    data object RendererCrash : RouterPanelFailure
+    data object LoadFailed : RouterPanelFailure
+    data class HttpError(val statusCode: Int) : RouterPanelFailure
+}
+
+@Composable
+private fun RouterPanelBody(
+    panelUrl: String,
+    expectedPort: Int,
+    managementKey: String,
+    appDark: Boolean,
+    onWebViewCreated: (WebView?) -> Unit,
+    onCanGoBackChange: (Boolean) -> Unit,
+    onFailure: (RouterPanelFailure) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var progress by remember { mutableIntStateOf(0) }
+    val showProgress by remember { derivedStateOf { progress in 1..99 } }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        RouterPanelWebView(
+            panelUrl = panelUrl,
+            expectedPort = expectedPort,
+            managementKey = managementKey,
+            appDark = appDark,
+            onProgress = { progress = it },
+            onStarted = { progress = 0 },
+            onCanGoBackChange = onCanGoBackChange,
+            onWebViewCreated = onWebViewCreated,
+            onFailure = onFailure,
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (showProgress) {
+            LinearProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth(),
+            )
         }
     }
 }
@@ -383,15 +592,26 @@ private fun RouterPanelWebView(
     panelUrl: String,
     expectedPort: Int,
     managementKey: String,
+    appDark: Boolean,
     onProgress: (Int) -> Unit,
+    onStarted: () -> Unit,
     onCanGoBackChange: (Boolean) -> Unit,
     onWebViewCreated: (WebView?) -> Unit,
-    onRendererCrash: () -> Unit,
+    onFailure: (RouterPanelFailure) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val background = MaterialTheme.colorScheme.surface
     var webView by remember { mutableStateOf<WebView?>(null) }
     var loadedPanelUrl by remember { mutableStateOf<String?>(null) }
+    var pageLoaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(appDark, pageLoaded) {
+        val view = webView
+        if (view != null && pageLoaded) {
+            view.evaluateJavascript(panelThemeAlignmentJs(appDark), null)
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -415,11 +635,8 @@ private fun RouterPanelWebView(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                settings.configurePanelWebView()
+                setBackgroundColor(background.toArgb())
                 settings.setSupportMultipleWindows(true)
                 settings.javaScriptCanOpenWindowsAutomatically = true
                 CookieManager.getInstance().setAcceptCookie(true)
@@ -446,7 +663,8 @@ private fun RouterPanelWebView(
                         val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                         val handled = AtomicBoolean(false)
                         val popup = WebView(hostView.context).apply {
-                            settings.javaScriptEnabled = true
+                            settings.configurePanelWebView()
+                            setBackgroundColor(background.toArgb())
                             webViewClient = object : WebViewClientCompat() {
                                 private fun routeTarget(popupView: WebView, target: String) {
                                     if (!handled.compareAndSet(false, true)) return
@@ -504,6 +722,16 @@ private fun RouterPanelWebView(
                     }
                 }
                 webViewClient = object : WebViewClientCompat() {
+                    override fun onPageStarted(
+                        view: WebView,
+                        url: String?,
+                        favicon: android.graphics.Bitmap?,
+                    ) {
+                        super.onPageStarted(view, url, favicon)
+                        pageLoaded = false
+                        onStarted()
+                    }
+
                     override fun onReceivedError(
                         view: WebView,
                         request: WebResourceRequest,
@@ -513,6 +741,9 @@ private fun RouterPanelWebView(
                             AragentLog.TAG_WEB,
                             "WebView error main=${request.isForMainFrame} url=${request.url} code=${error.errorCode} desc=${error.description}",
                         )
+                        if (request.isForMainFrame && !error.isNavigationAbort()) {
+                            onFailure(RouterPanelFailure.LoadFailed)
+                        }
                     }
 
                     override fun onReceivedHttpError(
@@ -524,6 +755,9 @@ private fun RouterPanelWebView(
                             AragentLog.TAG_WEB,
                             "WebView HTTP ${errorResponse.statusCode} main=${request.isForMainFrame} url=${request.url}",
                         )
+                        if (request.isForMainFrame) {
+                            onFailure(RouterPanelFailure.HttpError(errorResponse.statusCode))
+                        }
                     }
 
                     override fun onRenderProcessGone(
@@ -532,14 +766,15 @@ private fun RouterPanelWebView(
                     ): Boolean {
                         AragentLog.e(
                             AragentLog.TAG_WEB,
-                            "WebView render process gone didCrash=${detail.didCrash()} priority=${detail.rendererPriorityAtExit()}; recreating WebView",
+                            "WebView render process gone didCrash=${detail.didCrash()} priority=${detail.rendererPriorityAtExit()}; showing panel error",
                         )
                         onWebViewCreated(null)
                         (view.parent as? android.view.ViewGroup)?.removeView(view)
                         runCatching { view.destroy() }
                         webView = null
                         loadedPanelUrl = null
-                        onRendererCrash()
+                        pageLoaded = false
+                        onFailure(RouterPanelFailure.RendererCrash)
                         return true
                     }
 
@@ -553,6 +788,7 @@ private fun RouterPanelWebView(
                         onCanGoBackChange(view.canGoBack())
                         val current = view.url ?: return
                         if (!RouterUrlGuard.isLocalManagementNavigation(current, expectedPort)) return
+                        pageLoaded = true
                         view.evaluateJavascript(AUTO_SUBMIT_PANEL_JS, null)
                         view.evaluateJavascript(PANEL_MOBILE_PATCH_JS, null)
                     }
@@ -584,6 +820,7 @@ private fun RouterPanelWebView(
             }
         },
         update = { view ->
+            view.setBackgroundColor(background.toArgb())
             if (loadedPanelUrl != panelUrl && RouterUrlGuard.isAllowedPanelUrl(panelUrl, expectedPort)) {
                 AragentLog.i(AragentLog.TAG_WEB, "WebView panelUrl changed -> loadUrl $panelUrl")
                 loadedPanelUrl = panelUrl
@@ -597,6 +834,68 @@ private fun panelAuthHeaders(managementKey: String): Map<String, String> = mapOf
     "Authorization" to "Bearer $managementKey",
     "X-Management-Key" to managementKey,
 )
+
+private fun routerErrorMessageRes(message: String): Int? = when (message) {
+    RouterErrorCodes.UNAVAILABLE -> R.string.router_error_unavailable
+    RouterErrorCodes.CONFIG_UNAVAILABLE -> R.string.router_error_config_unavailable
+    RouterErrorCodes.START_FAILED -> R.string.router_error_start_failed
+    RouterErrorCodes.STOP_FAILED -> R.string.router_error_stop_failed
+    RouterErrorCodes.NOT_READY -> R.string.router_error_not_ready
+    else -> null
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Suppress("DEPRECATION")
+private fun WebSettings.configurePanelWebView() {
+    javaScriptEnabled = true
+    domStorageEnabled = true
+    allowFileAccess = false
+    allowContentAccess = false
+    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        forceDark = WebSettings.FORCE_DARK_OFF
+    }
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+        runCatching { WebSettingsCompat.setAlgorithmicDarkeningAllowed(this, false) }
+    }
+}
+
+private fun WebResourceErrorCompat.isNavigationAbort(): Boolean =
+    description?.toString()?.contains("ERR_ABORTED", ignoreCase = true) == true
+
+/**
+ * Aligns only the panel's automatic theme with the app theme. An explicit
+ * panel choice (`data-theme` or the persisted store) always wins, and any
+ * storage/API mismatch degrades to a no-op.
+ */
+private fun panelThemeAlignmentJs(appDark: Boolean): String {
+    val wantsDark = if (appDark) "true" else "false"
+    val themeValue = if (appDark) "'dark'" else "'white'"
+    return """
+        (function() {
+          try {
+            var stored = localStorage.getItem('cli-proxy-theme');
+            if (stored) {
+              var parsed = JSON.parse(stored);
+              var storedTheme = parsed && parsed.state ? parsed.state.theme : null;
+              if (storedTheme === 'dark' || storedTheme === 'white') return;
+            }
+          } catch (error) {
+            return;
+          }
+          try {
+            var root = document.documentElement;
+            if (root.getAttribute('data-theme') !== null) return;
+            var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+            if (prefersDark === $wantsDark) return;
+            root.setAttribute('data-theme', $themeValue);
+          } catch (error) {}
+        })();
+    """.trimIndent()
+}
+
+private const val MANAGED_LOOPBACK_HOST = "127.0.0.1"
+private const val COPIED_URL_FEEDBACK_MS = 2_000L
 
 // Submits the management panel's key prompt with a non-secret placeholder; the
 // local router swaps the HttpOnly session cookie back to the real key in
@@ -659,8 +958,8 @@ private const val PANEL_MOBILE_PATCH_JS = """
       '[class*="LogsPage-module__logPanel___"] { min-height: 220px !important; }',
       '.page-transition, .page-transition__layer { min-height: 100%; opacity: 1 !important; transform: none !important; }',
       '[data-reveal] { opacity: 1 !important; transform: none !important; }',
-      '.modal { max-width: 96vw !important; max-height: 88vh !important; }',
-      '.modal-body { overflow-y: auto !important; max-height: 68vh !important; -webkit-overflow-scrolling: touch; }'
+      '.modal { max-width: 96vw !important; max-height: 88vh !important; max-height: min(88dvh, calc(100dvh - 16px)) !important; }',
+      '.modal-body { overflow-y: auto !important; max-height: 68vh !important; max-height: min(68dvh, calc(100dvh - 112px)) !important; -webkit-overflow-scrolling: touch; }'
     ].join('\n');
     (document.head || document.documentElement).appendChild(style);
   }
@@ -682,6 +981,10 @@ private fun openInBrowser(context: Context, url: String) {
     runCatching {
         CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
     }.onFailure {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure { fallbackError ->
+            AragentLog.w(AragentLog.TAG_WEB, "No browser available for $url", fallbackError)
+        }
     }
 }
