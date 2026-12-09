@@ -248,9 +248,15 @@ where
 	let url = server_url(request.config)
 		.filter(|url| !url.is_empty())
 		.ok_or_else(|| "MCP server has no HTTP/SSE URL for OAuth".to_string())?;
+	if cancel.load(Ordering::SeqCst) {
+		return Err("MCP OAuth login cancelled".to_string());
+	}
 	let resource = request.settings.resource.clone().unwrap_or_else(|| url.to_string());
 	let client = McpOAuthClient::new(resource, url);
 	let metadata = client.discover(None).await.map_err(|error| error.to_string())?;
+	if cancel.load(Ordering::SeqCst) {
+		return Err("MCP OAuth login cancelled".to_string());
+	}
 	if !metadata.supports_s256() {
 		return Err(format!(
 			"MCP server {url} does not advertise PKCE S256 support"
@@ -303,6 +309,9 @@ where
 			request.settings.scope().as_deref(),
 		)
 		.map_err(|error| error.to_string())?;
+	if cancel.load(Ordering::SeqCst) {
+		return Err("MCP OAuth login cancelled".to_string());
+	}
 	server.set_pending_auth_url(&authorize);
 	open_url(&authorize, server.launch_url())?;
 	let started = Instant::now();
