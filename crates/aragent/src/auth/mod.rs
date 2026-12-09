@@ -36,6 +36,7 @@ pub mod error;
 pub mod flows;
 pub mod http;
 pub mod known_secrets;
+pub mod mcp_oauth;
 pub mod pkce;
 pub mod registry;
 pub mod security;

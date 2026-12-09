@@ -1,0 +1,357 @@
+//! MCP OAuth credentials and provider wiring.
+//!
+//! `pi-agent` owns the protocol (discovery, PKCE, registration, token exchange);
+//! this module owns the persistence side: a [`OAuthCredentialStore`] on the
+//! shared [`CredentialStore`] using the `mcp_oauth:` credential ids, plus the
+//! bridge from an MCP server config to a ready [`McpAuthProvider`].
+//!
+//! Credential ids match `oauth-flow.ts#getCredentialId`:
+//! `mcp_oauth:<url>` without a profile and
+//! `mcp_oauth:profile:<profile>:<url>` with one, so a profile can hold a second
+//! login for the same server and neither overwrites provider API keys.
+
+use std::sync::Arc;
+
+use pi_agent::mcp::oauth::{
+	McpAuthProvider, McpOAuthClient, OAuthAuthProvider, OAuthCredentialStore, OAuthTokens,
+	credential_id,
+};
+use pi_agent::mcp::MCPServerConfig;
+
+use super::store::{Credential, CredentialStore, OAuthCredentials};
+
+/// [`OAuthCredentialStore`] backed by the credential store.
+#[derive(Debug)]
+pub struct StoreOAuthCredentials {
+	store: Arc<CredentialStore>,
+}
+
+impl StoreOAuthCredentials {
+	#[must_use]
+	pub fn new(store: Arc<CredentialStore>) -> Self {
+		Self { store }
+	}
+
+	/// Credential id for a server URL under this store's convention.
+	#[must_use]
+	pub fn id_for(url: &str, profile: Option<&str>) -> String {
+		credential_id(url, profile)
+	}
+}
+
+impl OAuthCredentialStore for StoreOAuthCredentials {
+	fn load(&self, credential_id: &str) -> Option<OAuthTokens> {
+		let stored = self.store.get(credential_id).ok().flatten()?;
+		let Credential::OAuth(oauth) = stored.credential else {
+			return None;
+		};
+		let access = oauth.access.trim().to_string();
+		let refresh = oauth.refresh.trim().to_string();
+		if access.is_empty() && refresh.is_empty() {
+			return None;
+		}
+		Some(OAuthTokens {
+			access_token:  access,
+			refresh_token: (!refresh.is_empty()).then_some(refresh),
+			expires_at_ms: (oauth.expires > 0).then_some(oauth.expires as u64),
+			scope:         None,
+			token_type:    None,
+		})
+	}
+
+	fn save(&self, credential_id: &str, tokens: &OAuthTokens) {
+		let credential = Credential::OAuth(OAuthCredentials {
+			access:  tokens.access_token.clone(),
+			refresh: tokens.refresh_token.clone().unwrap_or_default(),
+			expires: tokens.expires_at_ms.map(|ms| ms as i64).unwrap_or(0),
+			..OAuthCredentials::default()
+		});
+		// Credential-store errors are surfaced by the login path; a failed
+		// refresh write must not crash an active session, and the next load
+		// simply re-refreshes.
+		let _ = self.store.upsert(credential_id, &credential);
+	}
+}
+
+/// `oauth` block of an MCP server config (`MCPOAuthConfig`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpOAuthSettings {
+	pub client_id:     Option<String>,
+	pub client_secret: Option<String>,
+	pub scopes:        Vec<String>,
+	/// OAuth resource indicator; defaults to the server URL.
+	pub resource:      Option<String>,
+	pub profile:       Option<String>,
+	/// Loopback callback port for the interactive login.
+	pub callback_port: Option<u16>,
+}
+
+impl McpOAuthSettings {
+	/// Credential id for a server URL, honouring the configured profile.
+	#[must_use]
+	pub fn credential_id(&self, url: &str) -> String {
+		credential_id(url, self.profile.as_deref())
+	}
+
+	/// Scope string to send when the server advertises none of its own.
+	#[must_use]
+	pub fn scope(&self) -> Option<String> {
+		(!self.scopes.is_empty()).then(|| self.scopes.join(" "))
+	}
+}
+
+fn text(value: &serde_json::Value, key: &str) -> Option<String> {
+	value
+		.get(key)
+		.and_then(serde_json::Value::as_str)
+		.map(str::trim)
+		.filter(|text| !text.is_empty())
+		.map(str::to_string)
+}
+
+/// Extract the OAuth settings from a server config, when OAuth is requested.
+///
+/// `auth.type == "oauth"` alone requests OAuth with defaults; an `oauth` block
+/// supplies the client id/scopes regardless of `auth.type`, matching the TS
+/// schema where both fields are independent.
+#[must_use]
+pub fn settings_from_config(
+	config: &MCPServerConfig,
+	profile: Option<&str>,
+) -> Option<McpOAuthSettings> {
+	let (auth, oauth) = match config {
+		MCPServerConfig::Http(http) => (http.auth.as_ref(), http.oauth.as_ref()),
+		MCPServerConfig::Sse(sse) => (sse.auth.as_ref(), sse.oauth.as_ref()),
+		MCPServerConfig::Stdio(_) => return None,
+	};
+	let oauth_type = auth
+		.and_then(|auth| auth.get("type"))
+		.and_then(serde_json::Value::as_str)
+		.is_some_and(|kind| kind.eq_ignore_ascii_case("oauth"));
+	if !oauth_type && oauth.is_none() {
+		return None;
+	}
+	let mut settings = McpOAuthSettings::default();
+	if let Some(oauth) = oauth.filter(|oauth| oauth.is_object()) {
+		settings.client_id = text(oauth, "clientId");
+		settings.client_secret = text(oauth, "clientSecret")
+			.or_else(|| oauth.get("clientSecret").and_then(serde_json::Value::as_str).map(str::to_string));
+		settings.scopes = oauth
+			.get("scopes")
+			.and_then(serde_json::Value::as_array)
+			.map(|scopes| {
+				scopes
+					.iter()
+					.filter_map(serde_json::Value::as_str)
+					.map(str::trim)
+					.filter(|scope| !scope.is_empty())
+					.map(str::to_string)
+					.collect()
+			})
+			.unwrap_or_default();
+		settings.resource = text(oauth, "resource");
+		settings.profile = text(oauth, "profile").or_else(|| profile.map(str::to_string));
+		settings.callback_port = oauth
+			.get("callbackPort")
+			.and_then(serde_json::Value::as_u64)
+			.and_then(|port| u16::try_from(port).ok());
+	}
+	if settings.profile.is_none() {
+		settings.profile = profile
+			.map(str::trim)
+			.filter(|profile| !profile.is_empty())
+			.map(str::to_string);
+	}
+	if settings.client_id.is_none() {
+		settings.client_id = auth.and_then(|auth| text(auth, "clientId"));
+	}
+	if settings.resource.is_none() {
+		settings.resource = auth.and_then(|auth| text(auth, "resource"));
+	}
+	Some(settings)
+}
+
+/// Server URL for an HTTP/SSE MCP entry.
+#[must_use]
+pub fn server_url(config: &MCPServerConfig) -> Option<&str> {
+	match config {
+		MCPServerConfig::Http(http) => Some(http.url.trim()),
+		MCPServerConfig::Sse(sse) => Some(sse.url.trim()),
+		MCPServerConfig::Stdio(_) => None,
+	}
+}
+
+/// Build a provider from already-stored tokens (no interactive login).
+///
+/// Returns `Ok(None)` when the server is not OAuth or has no stored credential;
+/// the caller then surfaces the server's own authorization error. An OAuth
+/// server with a credential but no client id is a configuration error.
+///
+/// # Errors
+///
+/// Fails when discovery cannot find valid metadata or when the credential
+/// exists without a client id.
+pub async fn provider_for_server(
+	store: Arc<CredentialStore>,
+	config: &MCPServerConfig,
+	profile: Option<&str>,
+) -> Result<Option<Arc<dyn McpAuthProvider>>, String> {
+	let Some(url) = server_url(config).filter(|url| !url.is_empty()) else {
+		return Ok(None);
+	};
+	let Some(settings) = settings_from_config(config, profile) else {
+		return Ok(None);
+	};
+	let credentials = StoreOAuthCredentials::new(Arc::clone(&store));
+	let id = settings.credential_id(url);
+	let Some(tokens) = credentials.load(&id) else {
+		return Ok(None);
+	};
+	let Some(client_id) = settings.client_id.clone() else {
+		return Err(format!(
+			"MCP server {url} has an OAuth credential but no oauth.clientId; set one or log in again"
+		));
+	};
+	let resource = settings
+		.resource
+		.clone()
+		.unwrap_or_else(|| url.to_string());
+	let client = McpOAuthClient::new(resource, url);
+	let metadata = client.discover(None).await.map_err(|error| error.to_string())?;
+	Ok(Some(Arc::new(OAuthAuthProvider::new(
+		client,
+		metadata,
+		client_id,
+		settings.client_secret.clone(),
+		Arc::new(credentials),
+		id,
+		tokens,
+	))))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn https_server(oauth: serde_json::Value) -> MCPServerConfig {
+		MCPServerConfig::Http(pi_agent::mcp::MCPHttpServerConfig {
+			url: "https://mcp.example/sse".to_string(),
+			headers: std::collections::HashMap::new(),
+			timeout: None,
+			request_id_format: None,
+			header_policy: None,
+			auth: Some(serde_json::json!({"type": "oauth"})),
+			oauth: Some(oauth),
+		})
+	}
+
+	#[test]
+	fn credentials_round_trip_under_the_mcp_id() {
+		let store = Arc::new(CredentialStore::in_memory().expect("store"));
+		let credentials = StoreOAuthCredentials::new(Arc::clone(&store));
+		let id = StoreOAuthCredentials::id_for("https://mcp.example/sse", Some("work"));
+		assert_eq!(id, "mcp_oauth:profile:work:https://mcp.example/sse");
+
+		assert!(credentials.load(&id).is_none());
+		credentials.save(&id, &OAuthTokens {
+			access_token: "access".to_string(),
+			refresh_token: Some("refresh".to_string()),
+			expires_at_ms: Some(1_700_000_000_000),
+			..OAuthTokens::default()
+		});
+		let loaded = credentials.load(&id).expect("stored");
+		assert_eq!(loaded.access_token, "access");
+		assert_eq!(loaded.refresh_token.as_deref(), Some("refresh"));
+		assert_eq!(loaded.expires_at_ms, Some(1_700_000_000_000));
+
+		// The credential lives under its own provider row, not the server name.
+		let stored = store.get(&id).expect("get").expect("row");
+		assert_eq!(stored.provider, id);
+		assert_eq!(stored.credential.credential_type(), "oauth");
+	}
+
+	#[test]
+	fn empty_credential_reads_as_absent() {
+		let store = Arc::new(CredentialStore::in_memory().expect("store"));
+		let credentials = StoreOAuthCredentials::new(Arc::clone(&store));
+		credentials.save("mcp_oauth:empty", &OAuthTokens::default());
+		assert!(credentials.load("mcp_oauth:empty").is_none());
+	}
+
+	#[test]
+	fn settings_parse_client_id_scopes_resource_and_profile() {
+		let config = https_server(serde_json::json!({
+			"clientId": "client-1",
+			"clientSecret": "secret-1",
+			"scopes": ["read", "write", " "],
+			"resource": "https://mcp.example/resource",
+			"profile": "work",
+			"callbackPort": 7777,
+		}));
+		let settings = settings_from_config(&config, None).expect("oauth settings");
+		assert_eq!(settings.client_id.as_deref(), Some("client-1"));
+		assert_eq!(settings.client_secret.as_deref(), Some("secret-1"));
+		assert_eq!(settings.scopes, vec!["read".to_string(), "write".to_string()]);
+		assert_eq!(settings.scope().as_deref(), Some("read write"));
+		assert_eq!(settings.resource.as_deref(), Some("https://mcp.example/resource"));
+		assert_eq!(settings.profile.as_deref(), Some("work"));
+		assert_eq!(settings.callback_port, Some(7777));
+		assert_eq!(
+			settings.credential_id("https://mcp.example/sse"),
+			"mcp_oauth:profile:work:https://mcp.example/sse"
+		);
+	}
+
+	#[test]
+	fn auth_type_oauth_without_a_block_is_enough() {
+		let config = MCPServerConfig::Http(pi_agent::mcp::MCPHttpServerConfig {
+			url: "https://mcp.example/sse".to_string(),
+			headers: std::collections::HashMap::new(),
+			timeout: None,
+			request_id_format: None,
+			header_policy: None,
+			auth: Some(serde_json::json!({"type": "oauth"})),
+			oauth: None,
+		});
+		let settings = settings_from_config(&config, Some("personal")).expect("settings");
+		assert!(settings.client_id.is_none());
+		assert_eq!(settings.profile.as_deref(), Some("personal"));
+	}
+
+	#[test]
+	fn bearer_and_stdio_servers_have_no_oauth_settings() {
+		let bearer = MCPServerConfig::Http(pi_agent::mcp::MCPHttpServerConfig {
+			url: "https://mcp.example/sse".to_string(),
+			headers: std::collections::HashMap::from([(
+				"Authorization".to_string(),
+				"Bearer static".to_string(),
+			)]),
+			timeout: None,
+			request_id_format: None,
+			header_policy: None,
+			auth: Some(serde_json::json!({"type": "bearer"})),
+			oauth: None,
+		});
+		assert!(settings_from_config(&bearer, None).is_none());
+		let stdio = MCPServerConfig::Stdio(pi_agent::mcp::MCPStdioServerConfig {
+			command: "echo".to_string(),
+			args: Vec::new(),
+			env: std::collections::HashMap::new(),
+			cwd: None,
+			timeout: None,
+			request_id_format: None,
+		});
+		assert!(settings_from_config(&stdio, None).is_none());
+		assert!(server_url(&stdio).is_none());
+	}
+
+	#[tokio::test]
+	async fn provider_is_none_without_a_stored_credential() {
+		let store = Arc::new(CredentialStore::in_memory().expect("store"));
+		let config = https_server(serde_json::json!({"clientId": "client-1"}));
+		let provider = provider_for_server(store, &config, None)
+			.await
+			.expect("no discovery without a credential");
+		assert!(provider.is_none());
+	}
+}
