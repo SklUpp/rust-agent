@@ -223,16 +223,13 @@ impl Tokenizer {
 						text_tokens += count(text);
 					}
 				},
-				// Public reasoning and its signature are billed on replay.
-				ContentPart::Thinking { thinking, thinking_signature } => {
+				// Visible reasoning is billed; the opaque signature is not. The
+				// donor excludes encrypted reasoning from the local compaction
+				// estimate (it is not visible prompt text).
+				ContentPart::Thinking { thinking, .. } => {
 					reasoning_tokens += count(thinking);
-					if let Some(signature) = thinking_signature {
-						reasoning_tokens += count(signature);
-					}
 				},
-				ContentPart::RedactedThinking { data } => {
-					reasoning_tokens += count(data);
-				},
+				ContentPart::RedactedThinking { .. } => {},
 				ContentPart::Image { .. } => {
 					images += 1;
 				},
@@ -417,6 +414,45 @@ mod tests {
 			Tokenizer::count_message(&without_thinking)
 				+ Tokenizer::count_text("deliberation"),
 			"the mirrored tool-call block must not be counted twice"
+		);
+	}
+
+	#[test]
+	fn encrypted_reasoning_is_not_billed_locally() {
+		let text = "visible planning";
+		let plain = Message::user_with_parts(vec![ContentPart::Text { text: text.to_string() }]);
+		let signed = {
+			let mut message = Message::assistant("");
+			message.parts = vec![ContentPart::Thinking {
+				thinking:            text.to_string(),
+				thinking_signature:  Some("opaque-signature-blob".to_string()),
+			}];
+			message
+		};
+		let unsigned = {
+			let mut message = Message::assistant("");
+			message.parts = vec![ContentPart::thinking(text)];
+			message
+		};
+		let redacted = {
+			let mut message = Message::assistant("");
+			message.parts = vec![ContentPart::redacted_thinking("opaque-redacted-payload")];
+			message
+		};
+		assert_eq!(
+			Tokenizer::count_message(&signed),
+			Tokenizer::count_message(&unsigned),
+			"the opaque thinking signature is not billed"
+		);
+		assert_eq!(
+			Tokenizer::count_message(&redacted),
+			Tokenizer::count_message(&Message::assistant("")),
+			"redacted reasoning payloads are not billed"
+		);
+		assert_eq!(
+			Tokenizer::count_message(&signed),
+			Tokenizer::count_message(&plain),
+			"visible thinking text is billed once"
 		);
 	}
 

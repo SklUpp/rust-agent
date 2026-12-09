@@ -1761,6 +1761,18 @@ pub(crate) fn redact_diagnostic_with(
 	}
 }
 
+/// Prompt-cache retention policy (TS `CacheRetention`). Lives in the
+/// feature-independent provider module so default `aragent` builds that do not
+/// enable `direct-providers` can still resolve it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CacheRetention {
+	/// No `cache_control` breakpoints.
+	#[default]
+	None,
+	Short,
+	Long,
+}
+
 /// Shared placeholder for an inline image sent to a model without vision
 /// support. Providers that cannot accept the image substitute this text rather
 /// than failing the request (donor `NON_VISION_IMAGE_PLACEHOLDER`).
@@ -1802,7 +1814,7 @@ pub fn apply_anthropic_cache_control(payload: &mut serde_json::Value) {
 				}]);
 				return;
 			},
-			Some(serde_json::Value::Array(parts)) => {
+			Some(serde_json::Value::Array(mut parts)) => {
 				let mut applied = false;
 				for part in parts.iter_mut().rev() {
 					if part.get("type").and_then(serde_json::Value::as_str) != Some("text") {
@@ -1824,6 +1836,9 @@ pub fn apply_anthropic_cache_control(payload: &mut serde_json::Value) {
 					break;
 				}
 				if applied {
+					// `parts` is a clone of the message content: write it back or
+					// the breakpoint is dropped on the floor.
+					message["content"] = serde_json::Value::Array(parts);
 					return;
 				}
 			},
@@ -2289,6 +2304,25 @@ mod cache_control_tests {
 				"cache_control": { "type": "ephemeral" },
 			}])
 		);
+	}
+
+	#[test]
+	fn structured_array_content_gets_the_breakpoint_written_back() {
+		let mut payload = serde_json::json!({
+			"messages": [
+				{ "role": "user", "content": [
+					{ "type": "text", "text": "first" },
+					{ "type": "image_url", "image_url": { "url": "x" } }
+				] },
+			]
+		});
+		apply_anthropic_cache_control(&mut payload);
+		assert_eq!(
+			payload["messages"][0]["content"][0]["cache_control"],
+			serde_json::json!({ "type": "ephemeral" }),
+			"the structured content write-back carries the marker into the payload"
+		);
+		assert_eq!(payload["messages"][0]["content"][1]["type"], "image_url");
 	}
 
 	#[test]

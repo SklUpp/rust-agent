@@ -14,6 +14,8 @@
 //!   with the OAuth beta profile. The credential is never placed in a body or
 //!   an error message.
 
+pub use crate::provider::CacheRetention;
+
 use std::{
 	sync::atomic::{AtomicBool, Ordering},
 	collections::{HashMap, VecDeque},
@@ -318,16 +320,6 @@ pub struct AnthropicMessagesProvider {
 	cache_scope: Option<String>,
 	strict_tools: bool,
 	disable_strict_tools: bool,
-}
-
-/// Prompt-cache retention policy (TS `CacheRetention`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CacheRetention {
-	/// No `cache_control` breakpoints.
-	#[default]
-	None,
-	Short,
-	Long,
 }
 
 /// Catalog-dispatch configuration for [`AnthropicMessagesProvider`].
