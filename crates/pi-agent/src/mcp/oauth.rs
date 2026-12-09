@@ -363,6 +363,10 @@ impl McpOAuthClient {
 		Self {
 			http: reqwest::Client::builder()
 				.timeout(Duration::from_secs(30))
+				// Redirects are never followed, matching the MCP transports: a
+				// same-origin metadata/token URL must not 302 discovery or
+				// tokens to an unvalidated origin.
+				.redirect(reqwest::redirect::Policy::none())
 				.build()
 				.unwrap_or_else(|_| reqwest::Client::new()),
 			resource: resource.into(),
@@ -373,6 +377,12 @@ impl McpOAuthClient {
 	#[must_use]
 	pub fn resource(&self) -> &str {
 		&self.resource
+	}
+
+	/// Plain `http://` endpoints are only tolerated when the MCP server itself
+	/// is loopback, so a remote server cannot point discovery at localhost.
+	fn allows_loopback_http(&self) -> bool {
+		is_loopback_url(&self.server_url)
 	}
 }
 
@@ -401,17 +411,34 @@ pub fn is_loopback_host(host: &str) -> bool {
 	host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
 }
 
+/// Whether `url` addresses a loopback host. Plain-loopback endpoints are only
+/// acceptable when the MCP server itself is loopback: a remote server must not
+/// be able to steer discovery at `http://127.0.0.1:…`.
+#[must_use]
+pub fn is_loopback_url(url: &str) -> bool {
+	let Some((_, authority)) = scheme_and_authority(url) else {
+		return false;
+	};
+	let authority = authority.rsplit('@').next().unwrap_or(authority);
+	is_loopback_host(host_of(authority))
+}
+
 /// Validate an OAuth URL before it is fetched or returned to the caller.
 ///
-/// Only `https://` is accepted, except plain `http://` on a loopback host.
-/// `file:`/`data:` schemes, empty hosts, non-absolute URLs and userinfo-bearing
-/// URLs are rejected so a discovered or announced endpoint cannot redirect the
-/// flow at a local file or a private service.
+/// Only `https://` is accepted. Plain `http://` is additionally accepted on a
+/// loopback host **only** when `allow_loopback_http` is set (the MCP server is
+/// loopback itself). `file:`/`data:` schemes, empty hosts, non-absolute URLs and
+/// userinfo-bearing URLs are rejected so a discovered or announced endpoint
+/// cannot redirect the flow at a local file or a private service.
 ///
 /// # Errors
 ///
 /// Returns [`McpError::Config`] naming the offending URL.
-pub fn validate_oauth_url(url: &str, what: &str) -> Result<(), McpError> {
+pub fn validate_oauth_url(
+	url: &str,
+	what: &str,
+	allow_loopback_http: bool,
+) -> Result<(), McpError> {
 	let Some((scheme, authority)) = scheme_and_authority(url) else {
 		return Err(McpError::Config(format!(
 			"{what} is not an absolute URL: {url}"
@@ -428,7 +455,10 @@ pub fn validate_oauth_url(url: &str, what: &str) -> Result<(), McpError> {
 	}
 	match scheme.to_ascii_lowercase().as_str() {
 		"https" => Ok(()),
-		"http" if is_loopback_host(host) => Ok(()),
+		"http" if allow_loopback_http && is_loopback_host(host) => Ok(()),
+		"http" if !allow_loopback_http => Err(McpError::Config(format!(
+			"{what} must use https: plain http is not allowed for a non-loopback MCP server: {url}"
+		))),
 		"http" => Err(McpError::Config(format!(
 			"{what} must use https; plain http is only allowed for loopback hosts: {url}"
 		))),
@@ -445,14 +475,22 @@ fn same_origin(left: &str, right: &str) -> bool {
 	)
 }
 
-fn validate_oauth_endpoints(metadata: &AuthorizationServerMetadata) -> Result<(), McpError> {
+fn validate_oauth_endpoints(
+	metadata: &AuthorizationServerMetadata,
+	allow_loopback_http: bool,
+) -> Result<(), McpError> {
 	validate_oauth_url(
 		&metadata.authorization_endpoint,
 		"OAuth authorization_endpoint",
+		allow_loopback_http,
 	)?;
-	validate_oauth_url(&metadata.token_endpoint, "OAuth token_endpoint")?;
+	validate_oauth_url(
+		&metadata.token_endpoint,
+		"OAuth token_endpoint",
+		allow_loopback_http,
+	)?;
 	if let Some(endpoint) = metadata.registration_endpoint.as_deref() {
-		validate_oauth_url(endpoint, "OAuth registration_endpoint")?;
+		validate_oauth_url(endpoint, "OAuth registration_endpoint", allow_loopback_http)?;
 	}
 	Ok(())
 }
@@ -475,8 +513,13 @@ impl McpOAuthClient {
 			.map(str::trim)
 			.filter(|hint| !hint.is_empty());
 		let mut last_error = None;
+		let allow_loopback_http = self.allows_loopback_http();
 		for url in resource_metadata_urls(&self.resource, hint) {
-			if let Err(error) = validate_oauth_url(&url, "OAuth protected-resource metadata URL") {
+			if let Err(error) = validate_oauth_url(
+				&url,
+				"OAuth protected-resource metadata URL",
+				allow_loopback_http,
+			) {
 				last_error = Some(error);
 				continue;
 			}
@@ -516,10 +559,13 @@ impl McpOAuthClient {
 		issuer: &str,
 	) -> Result<AuthorizationServerMetadata, McpError> {
 		let mut last_error = None;
+		let allow_loopback_http = self.allows_loopback_http();
 		for url in authorization_server_metadata_urls(issuer) {
-			if let Err(error) =
-				validate_oauth_url(&url, "OAuth authorization-server metadata URL")
-			{
+			if let Err(error) = validate_oauth_url(
+				&url,
+				"OAuth authorization-server metadata URL",
+				allow_loopback_http,
+			) {
 				last_error = Some(error);
 				continue;
 			}
@@ -537,7 +583,7 @@ impl McpOAuthClient {
 				)));
 				continue;
 			}
-			if let Err(error) = validate_oauth_endpoints(&metadata) {
+			if let Err(error) = validate_oauth_endpoints(&metadata, allow_loopback_http) {
 				// A document that advertises a non-HTTPS endpoint is treated as
 				// hostile: fail loudly instead of silently falling through to
 				// another candidate.
@@ -575,7 +621,11 @@ impl McpOAuthClient {
 				metadata.issuer
 			)));
 		};
-		validate_oauth_url(endpoint, "OAuth registration endpoint")?;
+		validate_oauth_url(
+			endpoint,
+			"OAuth registration endpoint",
+			self.allows_loopback_http(),
+		)?;
 		let body = serde_json::json!({
 			"client_name": client_name,
 			"redirect_uris": [redirect_uri],
@@ -612,6 +662,7 @@ impl McpOAuthClient {
 		validate_oauth_url(
 			&metadata.authorization_endpoint,
 			"OAuth authorization endpoint",
+			self.allows_loopback_http(),
 		)?;
 		let mut query: Vec<(&str, String)> = vec![
 			("response_type", "code".to_string()),
@@ -710,7 +761,7 @@ impl McpOAuthClient {
 		client_secret: Option<&str>,
 		form: &[(&str, String)],
 	) -> Result<OAuthTokens, McpError> {
-		validate_oauth_url(endpoint, "OAuth token endpoint")?;
+		validate_oauth_url(endpoint, "OAuth token endpoint", self.allows_loopback_http())?;
 		let mut request = self
 			.http
 			.post(endpoint)
@@ -1086,9 +1137,25 @@ mod tests {
 
 	// ---- local mock HTTP fixture -------------------------------------------
 
+	type Route = (String, String, u16, String);
+
 	struct Fixture {
 		base:   String,
+		routes: std::sync::Arc<std::sync::Mutex<Vec<Route>>>,
 		server: tokio::task::JoinHandle<()>,
+	}
+
+	impl Fixture {
+		/// Replace the served routes on the same bound port, so advertised
+		/// issuer/token/DCR URLs stay live across every request in a test.
+		fn set_routes(&self, routes: Vec<(&str, &str, u16, String)>) {
+			*self.routes.lock().expect("routes lock") = routes
+				.into_iter()
+				.map(|(method, path, status, body)| {
+					(method.to_string(), path.to_string(), status, body)
+				})
+				.collect();
+		}
 	}
 
 	impl Drop for Fixture {
@@ -1097,12 +1164,14 @@ mod tests {
 		}
 	}
 
-	/// Serve `routes` (method, path) -> (status, body) on a loopback port.
-	async fn fixture(
-		routes: Vec<(&'static str, &'static str, u16, String)>,
-	) -> Fixture {
+	/// Serve mutable routes (method, path) -> (status, body) on one persistent
+	/// loopback listener. A `302` route's body is sent back as its `Location`.
+	async fn fixture() -> Fixture {
 		let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
 		let base = format!("http://{}", listener.local_addr().expect("addr"));
+		let routes: std::sync::Arc<std::sync::Mutex<Vec<Route>>> =
+			std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+		let shared = std::sync::Arc::clone(&routes);
 		let server = tokio::spawn(async move {
 			loop {
 				let Ok((mut socket, _)) = listener.accept().await else {
@@ -1118,28 +1187,34 @@ mod tests {
 				let mut parts = request_line.split_whitespace();
 				let method = parts.next().unwrap_or_default();
 				let path = parts.next().unwrap_or_default();
-				let (status, body) = routes
-					.iter()
-					.find(|(route_method, route_path, _, _)| {
-						*route_method == method && *route_path == path
-					})
-					.map(|(_, _, status, body)| (*status, body.clone()))
-					.unwrap_or((404, "{}".to_string()));
+				let (status, body) = {
+					let routes = shared.lock().expect("routes lock");
+					routes
+						.iter()
+						.find(|(route_method, route_path, _, _)| {
+							route_method == method && route_path == path
+						})
+						.map(|(_, _, status, body)| (*status, body.clone()))
+						.unwrap_or((404, "{}".to_string()))
+				};
+				let location = if status == 302 {
+					format!("location: {body}\r\n")
+				} else {
+					String::new()
+				};
 				let response = format!(
-					"HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+					"HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\n{location}content-length: {}\r\nconnection: close\r\n\r\n{body}",
 					body.len()
 				);
 				let _ = socket.write_all(response.as_bytes()).await;
 				let _ = socket.shutdown().await;
 			}
 		});
-		Fixture { base, server }
+		Fixture { base, routes, server }
 	}
 
 	#[tokio::test]
 	async fn discovery_registration_and_token_flows_use_rfc_endpoints() {
-		let placeholder = String::new();
-		let mut routes: Vec<(&'static str, &'static str, u16, String)> = Vec::new();
 		let protected = serde_json::json!({
 			"resource": "RESOURCE",
 			"authorization_servers": ["ISSUER"],
@@ -1166,10 +1241,9 @@ mod tests {
 			"expires_in": 3600,
 			"token_type": "Bearer",
 		});
-		// First pass registers the placeholder routes, then the real ones are
-		// spliced in once the fixture base is known.
-		routes.push(("GET", "/.well-known/oauth-protected-resource", 200, placeholder.clone()));
-		let server = fixture(routes).await;
+		// One persistent listener: the advertised issuer/authorize/token/DCR
+		// URLs keep this port for the whole test, including the refresh phase.
+		let server = fixture().await;
 		let base = server.base.clone();
 		let issuer = base.clone();
 		let replace = |value: serde_json::Value| {
@@ -1186,16 +1260,12 @@ mod tests {
 		let registration_body = registration.to_string();
 		let token_body = token.to_string();
 		let refreshed_body = refreshed.to_string();
-		drop(server);
-		let server = fixture(vec![
+		server.set_routes(vec![
 			("GET", "/.well-known/oauth-protected-resource", 200, protected_body),
 			("GET", "/.well-known/oauth-authorization-server", 200, metadata_body),
 			("POST", "/register", 201, registration_body),
 			("POST", "/token", 200, token_body),
-		])
-		.await;
-		let base = server.base.clone();
-		let issuer = base.clone();
+		]);
 
 		let client = McpOAuthClient::new(format!("{base}/mcp"), format!("{base}/mcp"));
 		let metadata = client.discover(None).await.expect("discovery");
@@ -1225,14 +1295,9 @@ mod tests {
 		assert_eq!(tokens.refresh_token.as_deref(), Some("refresh-1"));
 		assert!(!tokens.is_expired(Duration::from_secs(60)));
 
-		// Second fixture generation rotates the access token and drops the
-		// refresh token, which the provider must preserve.
-		drop(server);
-		let server = fixture(vec![
-			("POST", "/token", 200, refreshed_body),
-		])
-		.await;
-		let base = server.base.clone();
+		// Same listener rotates the access token and drops the refresh token,
+		// which the provider must preserve.
+		server.set_routes(vec![("POST", "/token", 200, refreshed_body)]);
 		let metadata = AuthorizationServerMetadata {
 			issuer:    base.clone(),
 			authorization_endpoint: format!("{base}/authorize"),
@@ -1250,18 +1315,10 @@ mod tests {
 
 	#[tokio::test]
 	async fn discovery_skips_a_mismatched_issuer() {
-		let placeholder = String::new();
-		let server = fixture(vec![
-			("GET", "/.well-known/oauth-protected-resource", 200, serde_json::json!({
-				"authorization_servers": ["ISSUER"],
-			}).to_string()),
-		])
-		.await;
+		let server = fixture().await;
 		let base = server.base.clone();
-		let protected = serde_json::json!({"authorization_servers": [base]});
-		drop(server);
-		let _ = placeholder;
-		let server = fixture(vec![
+		let protected = serde_json::json!({"authorization_servers": [base.clone()]});
+		server.set_routes(vec![
 			("GET", "/.well-known/oauth-protected-resource", 200, protected.to_string()),
 			("GET", "/.well-known/oauth-authorization-server", 200, serde_json::json!({
 				"issuer": "https://attacker.example",
@@ -1273,9 +1330,7 @@ mod tests {
 				"authorization_endpoint": "https://attacker.example/authorize",
 				"token_endpoint": "https://attacker.example/token",
 			}).to_string()),
-		])
-		.await;
-		let base = server.base.clone();
+		]);
 		let client = McpOAuthClient::new(format!("{base}/mcp"), format!("{base}/mcp"));
 		let error = client.discover(None).await.expect_err("issuer mismatch");
 		assert!(error.to_string().contains("issuer"), "{error}");
@@ -1283,17 +1338,15 @@ mod tests {
 
 	#[tokio::test]
 	async fn provider_refreshes_with_rotated_refresh_token_and_persists() {
-		let placeholder = String::new();
-		let server = fixture(vec![
+		let server = fixture().await;
+		let base = server.base.clone();
+		server.set_routes(vec![
 			("POST", "/token", 200, serde_json::json!({
 				"access_token": "access-2",
 				"refresh_token": "refresh-2",
 				"expires_in": 3600,
 			}).to_string()),
-		])
-		.await;
-		let _ = placeholder;
-		let base = server.base.clone();
+		]);
 		let metadata = AuthorizationServerMetadata {
 			issuer:    base.clone(),
 			authorization_endpoint: format!("{base}/authorize"),
@@ -1326,11 +1379,16 @@ mod tests {
 
 	#[test]
 	fn oauth_urls_reject_unsafe_endpoints() {
-		assert!(validate_oauth_url("https://auth.example/token", "endpoint").is_ok());
-		assert!(validate_oauth_url("HTTPS://auth.example/token", "endpoint").is_ok());
-		assert!(validate_oauth_url("http://127.0.0.1:9/token", "endpoint").is_ok());
-		assert!(validate_oauth_url("http://localhost:9/token", "endpoint").is_ok());
-		assert!(validate_oauth_url("http://[::1]:9/token", "endpoint").is_ok());
+		assert!(validate_oauth_url("https://auth.example/token", "endpoint", false).is_ok());
+		assert!(validate_oauth_url("HTTPS://auth.example/token", "endpoint", false).is_ok());
+		assert!(validate_oauth_url("http://127.0.0.1:9/token", "endpoint", true).is_ok());
+		assert!(validate_oauth_url("http://localhost:9/token", "endpoint", true).is_ok());
+		assert!(validate_oauth_url("http://[::1]:9/token", "endpoint", true).is_ok());
+
+		// A remote MCP server never gets plain loopback http, even on a
+		// loopback host name.
+		assert!(validate_oauth_url("http://127.0.0.1:9/token", "endpoint", false).is_err());
+		assert!(validate_oauth_url("http://localhost:9/token", "endpoint", false).is_err());
 
 		for url in [
 			"http://auth.example/token",
@@ -1341,39 +1399,104 @@ mod tests {
 			"relative/path",
 			"",
 		] {
-			assert!(
-				validate_oauth_url(url, "endpoint").is_err(),
-				"expected rejection for {url}"
-			);
+			for allow_loopback_http in [true, false] {
+				assert!(
+					validate_oauth_url(url, "endpoint", allow_loopback_http).is_err(),
+					"expected rejection for {url} (allow_loopback_http={allow_loopback_http})"
+				);
+			}
 		}
+
+		assert!(is_loopback_url("http://127.0.0.1:9/mcp"));
+		assert!(is_loopback_url("https://localhost/mcp"));
+		assert!(!is_loopback_url("https://mcp.example/mcp"));
+		assert!(!is_loopback_url("http://mcp.example/mcp"));
 
 		assert!(!same_origin("https://hint.example/rm", "https://mcp.example/sse"));
 		assert!(same_origin("https://mcp.example/rm", "https://MCP.example/sse"));
 		assert!(!same_origin("http://mcp.example/rm", "https://mcp.example/sse"));
 	}
 
+	#[test]
+	fn remote_servers_cannot_use_loopback_http_endpoints() {
+		let mut metadata = AuthorizationServerMetadata {
+			issuer: "http://127.0.0.1:9".to_string(),
+			authorization_endpoint: "http://127.0.0.1:9/authorize".to_string(),
+			token_endpoint: "http://127.0.0.1:9/token".to_string(),
+			..AuthorizationServerMetadata::default()
+		};
+		assert!(validate_oauth_endpoints(&metadata, true).is_ok());
+		let error = validate_oauth_endpoints(&metadata, false).expect_err("remote loopback http");
+		assert!(error.to_string().contains("loopback"), "{error}");
+
+		// The client derives the policy from its MCP server URL.
+		metadata.token_endpoint = "https://auth.example/token".to_string();
+		let remote = McpOAuthClient::new("https://mcp.example/mcp", "https://mcp.example/sse");
+		let error = remote
+			.authorization_url(
+				&metadata,
+				"client-1",
+				"http://127.0.0.1:7777/callback",
+				&Pkce::new("verifier", "challenge"),
+				"state-1",
+				None,
+			)
+			.expect_err("remote loopback authorize");
+		assert!(error.to_string().contains("loopback"), "{error}");
+		let local = McpOAuthClient::new("http://127.0.0.1:9/mcp", "http://127.0.0.1:9/mcp");
+		assert!(
+			local
+				.authorization_url(
+					&metadata,
+					"client-1",
+					"http://127.0.0.1:7777/callback",
+					&Pkce::new("verifier", "challenge"),
+					"state-1",
+					None,
+				)
+				.is_ok()
+		);
+	}
+
 	#[tokio::test]
-	async fn discovery_rejects_plain_http_endpoints() {
-		let placeholder = String::new();
-		let server = fixture(vec![
-			("GET", "/.well-known/oauth-protected-resource", 200, placeholder),
-		])
-		.await;
+	async fn oauth_http_client_does_not_follow_redirects() {
+		let server = fixture().await;
 		let base = server.base.clone();
-		drop(server);
-		let server = fixture(vec![
-			("GET", "/.well-known/oauth-protected-resource", 200, serde_json::json!({
-				"authorization_servers": [base],
+		server.set_routes(vec![
+			("GET", "/.well-known/oauth-protected-resource", 302, "/real-metadata".to_string()),
+			("GET", "/real-metadata", 200, serde_json::json!({
+				"authorization_servers": [base.clone()],
 			}).to_string()),
 			("GET", "/.well-known/oauth-authorization-server", 200, serde_json::json!({
-				"issuer": base,
+				"issuer": base.clone(),
+				"authorization_endpoint": format!("{base}/authorize"),
+				"token_endpoint": format!("{base}/token"),
+				"code_challenge_methods_supported": ["S256"],
+			}).to_string()),
+		]);
+		let client = McpOAuthClient::new(format!("{base}/mcp"), format!("{base}/mcp"));
+		let error = client
+			.discover(None)
+			.await
+			.expect_err("302 must be rejected, not followed");
+		assert!(error.to_string().contains("302"), "{error}");
+	}
+
+	#[tokio::test]
+	async fn discovery_rejects_plain_http_endpoints() {
+		let server = fixture().await;
+		let base = server.base.clone();
+		server.set_routes(vec![
+			("GET", "/.well-known/oauth-protected-resource", 200, serde_json::json!({
+				"authorization_servers": [base.clone()],
+			}).to_string()),
+			("GET", "/.well-known/oauth-authorization-server", 200, serde_json::json!({
+				"issuer": base.clone(),
 				"authorization_endpoint": "http://attacker.example/authorize",
 				"token_endpoint": "http://attacker.example/token",
 				"code_challenge_methods_supported": ["S256"],
 			}).to_string()),
-		])
-		.await;
-		let base = server.base.clone();
+		]);
 		let client = McpOAuthClient::new(format!("{base}/mcp"), format!("{base}/mcp"));
 		let error = client.discover(None).await.expect_err("unsafe endpoint");
 		assert!(error.to_string().contains("must use https"), "{error}");

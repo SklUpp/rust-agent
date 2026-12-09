@@ -1633,17 +1633,13 @@ impl Config {
 	/// Script hooks from the user agent directory
 	/// (`<agent dir>/hooks/{pre,post}/<tool>`), profile-aware.
 	///
-	/// `PI_CODING_AGENT_DIR` can point inside the checkout; then the agent
-	/// directory is repository content and its scripts must pass the same
-	/// local-surface guard as project hooks.
+	/// `PI_CODING_AGENT_DIR` can point inside the checkout (directly or through
+	/// a symlink); then the agent directory is repository content and its
+	/// scripts must pass the same local-surface guard as project hooks.
 	#[must_use]
 	pub fn discover_user_script_hooks(cwd: &Path) -> HookConfig {
 		let agent_dir = dirs::agent_dir();
-		let project_root = absolute_canonical(cwd);
-		let guard = absolute_canonical(&agent_dir)
-			.starts_with(&project_root)
-			.then_some(project_root);
-		script_hooks(&agent_dir, guard.as_deref())
+		script_hooks(&agent_dir, agent_dir_guard(&agent_dir, cwd).as_deref())
 	}
 
 	/// Effective memory backend. An explicit `memory.backend` wins; otherwise
@@ -3727,6 +3723,25 @@ pub(crate) fn absolute_canonical(path: &Path) -> PathBuf {
 	fs::canonicalize(path)
 		.or_else(|_| std::path::absolute(path))
 		.unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Project root to guard `agent_dir` with, when the agent directory belongs to
+/// the checkout.
+///
+/// Containment is checked both lexically (the configured path, without
+/// resolving symlinks in `agent_dir` itself) and canonically, so an agent dir
+/// that *is* a symlink inside the workspace pointing outside still selects the
+/// guard. Per-script [`project_surface_is_local`] checks then reject the
+/// escaping targets.
+fn agent_dir_guard(agent_dir: &Path, cwd: &Path) -> Option<PathBuf> {
+	let project_root = absolute_canonical(cwd);
+	let lexical_root = std::path::absolute(cwd).unwrap_or_else(|_| project_root.clone());
+	let lexical_agent =
+		std::path::absolute(agent_dir).unwrap_or_else(|_| agent_dir.to_path_buf());
+	let inside = lexical_agent.starts_with(&lexical_root)
+		|| lexical_agent.starts_with(&project_root)
+		|| absolute_canonical(agent_dir).starts_with(&project_root);
+	inside.then_some(project_root)
 }
 
 /// Implicit config files (base config, legacy global settings) are trusted only
@@ -6645,6 +6660,30 @@ mod tests {
 		// Inside the checkout canonical `pre` escapes the project root, so every
 		// script is skipped, exactly like project script hooks.
 		assert!(script_hooks(&agent, Some(&project)).rules().is_empty());
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn agent_dir_symlink_inside_the_checkout_selects_the_guard() {
+		let temp = TempDir::new("agent-dir-symlink");
+		let project = temp.0.join("repo");
+		let outside = temp.0.join("outside-agent");
+		fs::create_dir_all(&project).expect("project");
+		fs::create_dir_all(outside.join("hooks/pre")).expect("outside hooks");
+		fs::write(outside.join("hooks/pre/bash"), "#!/bin/sh\nexit 0\n").expect("hook");
+		let agent = project.join(".agent");
+		std::os::unix::fs::symlink(&outside, &agent).expect("agent symlink");
+
+		// Lexically inside the checkout even though the canonical target is not:
+		// the guard is selected from the configured path, not the resolved one.
+		let guard = agent_dir_guard(&agent, &project).expect("guard selected");
+		assert_eq!(guard, absolute_canonical(&project));
+		assert!(!absolute_canonical(&agent).starts_with(absolute_canonical(&project)));
+		// Without the guard the escaping scripts load; with it they are skipped.
+		assert_eq!(script_hooks(&agent, None).rules().len(), 1);
+		assert!(script_hooks(&agent, Some(&guard)).rules().is_empty());
+		// A genuinely external agent directory keeps no guard.
+		assert!(agent_dir_guard(&outside, &project).is_none());
 	}
 
 	#[test]
