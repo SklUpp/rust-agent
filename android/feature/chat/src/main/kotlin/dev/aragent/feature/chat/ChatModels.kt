@@ -10,6 +10,11 @@ data class ChatMessage(
     val thinking: String = "",
     val streaming: Boolean = false,
     val customType: String? = null,
+    val tokensIn: Long? = null,
+    val tokensOut: Long? = null,
+    val cacheRead: Long? = null,
+    val durationMs: Long? = null,
+    val tokensPerSecond: Double? = null,
 )
 
 data class ToolRun(
@@ -34,7 +39,60 @@ data class ChatSlashCommand(
     val name: String,
     val description: String = "",
     val source: String? = null,
+    val trailingHint: String? = null,
 )
+
+/** Built-in commands available without asking the runtime. */
+val ChatBuiltinSlashCommands: List<ChatSlashCommand> = listOf(
+    ChatSlashCommand("new", "Start a new session"),
+    ChatSlashCommand("compact", "Compress the conversation context"),
+    ChatSlashCommand("thinking", "Set thinking level (off, minimal, low, medium, high)"),
+    ChatSlashCommand("model", "Select or show the active model"),
+    ChatSlashCommand("stats", "Show session statistics"),
+    ChatSlashCommand("export", "Export this session as HTML"),
+    ChatSlashCommand("handoff", "Hand off this session to a fresh context"),
+    ChatSlashCommand("rename", "Rename this session"),
+    ChatSlashCommand("help", "List available commands"),
+    ChatSlashCommand("fast", "Toggle fast mode (on/off)"),
+    ChatSlashCommand("retry", "Configure auto-retry (on/off/abort)"),
+    ChatSlashCommand("steer-mode", "Set steering queue mode (all/one-at-a-time)"),
+    ChatSlashCommand("follow-up-mode", "Set follow-up queue mode (all/one-at-a-time)"),
+    ChatSlashCommand("interrupt", "Set interrupt mode (immediate/wait)"),
+    ChatSlashCommand("branch", "List branch points or branch to an entry"),
+    ChatSlashCommand("advisor", "Show advisor status"),
+    ChatSlashCommand("cycle-model", "Cycle to the next available model"),
+    ChatSlashCommand("cycle-thinking", "Cycle to the next thinking level"),
+)
+
+/** Contextual right-aligned hint for [name], mirroring the current UI state. */
+fun slashTrailingHint(name: String, state: ChatUiState): String? =
+    when (name.removePrefix("/").lowercase()) {
+        "model", "cycle-model" -> state.currentModel
+        "thinking", "cycle-thinking" -> state.thinkingLevel
+        "fast" -> if (state.fastModeEnabled) "on" else "off"
+        "retry" -> if (state.autoRetry) "on" else "off"
+        else -> null
+    }
+
+/** Built-in plus runtime commands matching [input], with contextual trailing hints. */
+fun buildSlashSuggestions(input: String, state: ChatUiState): List<ChatSlashCommand> {
+    if (input.contains(' ')) return emptyList()
+    val query = input.trim().removePrefix("/").lowercase()
+    val seen = mutableSetOf<String>()
+    return (ChatBuiltinSlashCommands + state.availableCommands)
+        .mapNotNull { command ->
+            val name = command.name.removePrefix("/")
+            if (!seen.add(name.lowercase())) return@mapNotNull null
+            command.copy(
+                name = name,
+                trailingHint = slashTrailingHint(name, state)
+                    ?: command.trailingHint
+                    ?: command.source,
+            )
+        }
+        .filter { query.isEmpty() || it.name.lowercase().startsWith(query) }
+        .take(8)
+}
 
 /** A subagent spawned by the runtime, tracked from subagent_* frames. */
 data class SubagentItem(
@@ -160,6 +218,9 @@ data class ChatUiState(
     val subagentTranscriptLoading: Boolean = false,
     val branchMessages: List<BranchMessage> = emptyList(),
     val pendingOpenUrl: String? = null,
+    val messagesNextCursor: String? = null,
+    val totalMessagesCount: Int = 0,
+    val loadingMessagesPage: Boolean = false,
 ) {
     val messages: List<ChatMessage>
         get() = timeline.mapNotNull { (it as? ChatTimelineItem.Message)?.message }

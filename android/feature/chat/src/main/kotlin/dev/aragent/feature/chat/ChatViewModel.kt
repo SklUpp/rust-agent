@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -42,29 +43,10 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private var localEchoSeq = 0
     private var hasToolTodoPhases = false
+    private var messagesPageEpoch = 0
     private var bashSeq = 0
     private var imageSeq = 0
     private var dialogTimeoutJob: Job? = null
-
-    private val builtinCommands = listOf(
-        ChatSlashCommand("new", "Start a new session"),
-        ChatSlashCommand("compact", "Compress the conversation context"),
-        ChatSlashCommand("thinking", "Set thinking level (off, minimal, low, medium, high)"),
-        ChatSlashCommand("stats", "Show session statistics"),
-        ChatSlashCommand("export", "Export this session as HTML"),
-        ChatSlashCommand("handoff", "Hand off this session to a fresh context"),
-        ChatSlashCommand("rename", "Rename this session"),
-        ChatSlashCommand("help", "List available commands"),
-        ChatSlashCommand("fast", "Toggle fast mode (on/off)"),
-        ChatSlashCommand("retry", "Configure auto-retry (on/off/abort)"),
-        ChatSlashCommand("steer-mode", "Set steering queue mode (all/one-at-a-time)"),
-        ChatSlashCommand("follow-up-mode", "Set follow-up queue mode (all/one-at-a-time)"),
-        ChatSlashCommand("interrupt", "Set interrupt mode (immediate/wait)"),
-        ChatSlashCommand("branch", "List branch points or branch to an entry"),
-        ChatSlashCommand("advisor", "Show advisor status"),
-        ChatSlashCommand("cycle-model", "Cycle to the next available model"),
-        ChatSlashCommand("cycle-thinking", "Cycle to the next thinking level"),
-    )
 
     init {
         viewModelScope.launch { repository.frames.collect(::handleFrame) }
@@ -77,6 +59,10 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     fun refresh() {
+        messagesPageEpoch += 1
+        _state.update {
+            it.copy(messagesNextCursor = null, loadingMessagesPage = false)
+        }
         viewModelScope.launch {
             repository.messages()
                 .onSuccess(::applyMessageSnapshot)
@@ -114,6 +100,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val selected = _state.value.pendingImages
         val images = selected.toRpcImages()
         val selectedIds = selected.mapTo(HashSet()) { it.id }
+        invalidateMessagesPaging()
         AragentLog.i(
             AragentLog.TAG_UI,
             "ChatViewModel.sendPrompt chars=${message.length} images=${images.size}",
@@ -143,6 +130,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val selected = _state.value.pendingImages
         val images = selected.toRpcImages()
         val selectedIds = selected.mapTo(HashSet()) { it.id }
+        invalidateMessagesPaging()
         echoUserMessage(message)
         viewModelScope.launch {
             repository.send(
@@ -168,6 +156,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val selected = _state.value.pendingImages
         val images = selected.toRpcImages()
         val selectedIds = selected.mapTo(HashSet()) { it.id }
+        invalidateMessagesPaging()
         viewModelScope.launch {
             repository.send(
                 RpcCommand.Steer(
@@ -192,6 +181,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val selected = _state.value.pendingImages
         val images = selected.toRpcImages()
         val selectedIds = selected.mapTo(HashSet()) { it.id }
+        invalidateMessagesPaging()
         viewModelScope.launch {
             repository.send(
                 RpcCommand.FollowUp(
@@ -431,6 +421,24 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             "advisor" -> loadAdvisorStatus()
             "cycle-model" -> cycleModel()
             "cycle-thinking" -> cycleThinkingLevel()
+            "model" -> {
+                if (args.isBlank()) {
+                    val current = _state.value.currentModel
+                    _state.update {
+                        it.copy(
+                            notice = current?.let { model -> "Model: $model" }
+                                ?: "No model selected. Open the model picker to choose one.",
+                        )
+                    }
+                } else if ('/' in args) {
+                    selectModel(
+                        provider = args.substringBefore('/').trim(),
+                        modelId = args.substringAfter('/').trim(),
+                    )
+                } else {
+                    _state.update { it.copy(notice = "Usage: /model <provider>/<model>") }
+                }
+            }
             "help" -> showHelp()
             else -> {
                 val known = _state.value.availableCommands.any {
@@ -446,17 +454,8 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     /** Built-in plus runtime-provided commands matching [input], for autocomplete. */
-    fun slashSuggestions(input: String): List<ChatSlashCommand> {
-        val query = input.trim().removePrefix("/").lowercase()
-        val seen = mutableSetOf<String>()
-        val merged = (builtinCommands + _state.value.availableCommands)
-        return merged.mapNotNull { command ->
-            val name = command.name.removePrefix("/")
-            if (!seen.add(name.lowercase())) return@mapNotNull null
-            command.copy(name = name)
-        }.filter { query.isEmpty() || it.name.lowercase().startsWith(query) }
-            .take(8)
-    }
+    fun slashSuggestions(input: String): List<ChatSlashCommand> =
+        buildSlashSuggestions(input, _state.value)
 
     fun setThinkingLevel(level: String) {
         val normalized = level.trim().lowercase()
@@ -696,10 +695,14 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 RpcCommand.Branch(id = requestId, entryId = id)
             }
                 .onSuccess {
+                    messagesPageEpoch += 1
                     _state.update {
                         it.copy(
                             branchMessages = emptyList(),
                             streaming = false,
+                            messagesNextCursor = null,
+                            totalMessagesCount = 0,
+                            loadingMessagesPage = false,
                             notice = "Branched to selected message",
                         )
                     }
@@ -724,15 +727,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 .onSuccess { frame ->
                     val data = frame.data as? JsonObject
                     val messages = ((data?.get("messages") as? JsonArray) ?: emptyList()).mapNotNull { element ->
-                        toMessageWithTools(element)?.let { parsed ->
-                            ChatMessage(
-                                id = parsed.id,
-                                role = parsed.role,
-                                text = parsed.text,
-                                thinking = parsed.thinking,
-                                customType = parsed.customType,
-                            )
-                        }
+                        toMessageWithTools(element)?.toChatMessage()
                     }
                     _state.update {
                         it.copy(
@@ -763,6 +758,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     fun compactNow(customInstructions: String? = null) {
+        invalidateMessagesPaging()
         _state.update { it.copy(compacting = true, error = null) }
         viewModelScope.launch {
             repository.request(timeoutMs = 120_000L) { id ->
@@ -776,6 +772,59 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     fail(error)
                 }
         }
+    }
+
+    /**
+     * Loads one messages page. A null [cursor] starts paging and replaces the
+     * timeline with the first page; later cursors append deduplicated pages.
+     * The snapshot from [refresh] stays the normal source until this is called.
+     */
+    fun loadMessagesPage(cursor: String? = null) {
+        val current = _state.value
+        if (current.loadingMessagesPage || current.streaming || current.compacting) return
+        val requestCursor = cursor?.trim()?.takeIf { it.isNotEmpty() }
+        val requestEpoch = messagesPageEpoch
+        _state.update { it.copy(loadingMessagesPage = true) }
+        viewModelScope.launch {
+            repository.request(timeoutMs = 20_000L) { id ->
+                RpcCommand.GetMessagesPage(id = id, cursor = requestCursor)
+            }
+                .onSuccess { frame ->
+                    if (requestEpoch != messagesPageEpoch) return@onSuccess
+                    val current = _state.value
+                    if (current.streaming || current.compacting) {
+                        _state.update { it.copy(loadingMessagesPage = false) }
+                        return@onSuccess
+                    }
+                    applyMessagesPage(frame.data, replace = requestCursor == null)
+                }
+                .onFailure { error ->
+                    if (requestEpoch != messagesPageEpoch) {
+                        // A newer turn/session owns the timeline; only surface
+                        // transient busy feedback.
+                        if (error.message.orEmpty().contains("session_busy", ignoreCase = true)) {
+                            fail(error)
+                        }
+                        return@onFailure
+                    }
+                    val stale = error.message.orEmpty().contains("stale", ignoreCase = true)
+                    if (stale) {
+                        _state.update {
+                            it.copy(messagesNextCursor = null, loadingMessagesPage = false)
+                        }
+                        refresh()
+                    } else {
+                        // Keep the cursor so the user can retry the same page.
+                        _state.update { it.copy(loadingMessagesPage = false) }
+                        fail(error)
+                    }
+                }
+        }
+    }
+
+    fun loadNextMessagesPage() {
+        val cursor = _state.value.messagesNextCursor ?: return
+        loadMessagesPage(cursor)
     }
 
     fun loadStats() {
@@ -875,6 +924,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             repository.send(RpcCommand.NewSession())
                 .onSuccess {
                     hasToolTodoPhases = false
+                    messagesPageEpoch += 1
                     _state.update { current ->
                         current.copy(
                             timeline = emptyList(),
@@ -888,6 +938,9 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                             exportedHtmlPath = null,
                             queuedCount = 0,
                             pendingImages = emptyList(),
+                            messagesNextCursor = null,
+                            totalMessagesCount = 0,
+                            loadingMessagesPage = false,
                             notice = "New session started",
                             error = null,
                         )
@@ -928,7 +981,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     private fun showHelp() {
-        val names = (builtinCommands + _state.value.availableCommands)
+        val names = (ChatBuiltinSlashCommands + _state.value.availableCommands)
             .map { "/${it.name.removePrefix("/")}" }
             .distinct()
         _state.update { it.copy(notice = "Commands: ${names.joinToString(" ")}") }
@@ -960,7 +1013,16 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     private fun handleFrame(frame: RpcFrame) {
         when (frame.type) {
             RpcFrameTypes.READY -> {
-                _state.update { it.copy(ready = true, error = null) }
+                messagesPageEpoch += 1
+                _state.update {
+                    it.copy(
+                        ready = true,
+                        error = null,
+                        messagesNextCursor = null,
+                        totalMessagesCount = 0,
+                        loadingMessagesPage = false,
+                    )
+                }
                 refresh()
                 viewModelScope.launch {
                     repository.send(RpcCommand.GetAvailableModels())
@@ -968,7 +1030,11 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             }
             RpcFrameTypes.RESPONSE -> {
                 if (frame.success == false) {
-                    failMessage(frame.error ?: "command failed")
+                    // Page failures are owned by loadMessagesPage; they may be
+                    // session_busy and must not end an active turn.
+                    if (frame.command != "get_messages_page") {
+                        failMessage(frame.error ?: "command failed")
+                    }
                 } else {
                     when (frame.command) {
                         "get_available_models" -> applyAvailableModels(frame.data)
@@ -977,7 +1043,11 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     }
                 }
             }
-            RpcFrameTypes.MESSAGE_START -> frame.message?.let { upsertMessage(it, streaming = true) }
+            RpcFrameTypes.AGENT_START -> invalidateMessagesPaging()
+            RpcFrameTypes.MESSAGE_START -> {
+                invalidateMessagesPaging()
+                frame.message?.let { upsertMessage(it, streaming = true) }
+            }
             RpcFrameTypes.MESSAGE_UPDATE -> handleMessageUpdate(frame)
             RpcFrameTypes.MESSAGE_END -> frame.message?.let { upsertMessage(it, streaming = false) }
             RpcFrameTypes.AGENT_END -> _state.update { it.copy(streaming = false) }
@@ -1444,14 +1514,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 }
                 if (echo >= 0) timeline.removeAt(echo)
             }
-            val message = ChatMessage(
-                id = parsed.id,
-                role = parsed.role,
-                text = parsed.text,
-                thinking = parsed.thinking,
-                streaming = streaming,
-                customType = parsed.customType,
-            )
+            val message = parsed.toChatMessage(streaming = streaming)
             val streamingIndex = timeline.indexOfLast {
                 it is ChatTimelineItem.Message && it.message.streaming
             }
@@ -1578,6 +1641,72 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         }
     }
 
+    private fun applyMessagesPage(data: JsonElement?, replace: Boolean) {
+        val obj = data as? JsonObject
+        val array = when (data) {
+            is JsonArray -> data
+            is JsonObject -> data["messages"] as? JsonArray
+            else -> null
+        }
+        if (array == null) {
+            _state.update {
+                it.copy(messagesNextCursor = null, loadingMessagesPage = false)
+            }
+            return
+        }
+        _state.update { current ->
+            val timeline = if (replace) {
+                mutableListOf<ChatTimelineItem>()
+            } else {
+                current.timeline.toMutableList()
+            }
+            val seenMessages = timeline.mapNotNullTo(mutableSetOf()) {
+                (it as? ChatTimelineItem.Message)?.message?.id
+            }
+            val seenTools = timeline.mapNotNullTo(mutableSetOf()) {
+                (it as? ChatTimelineItem.Tool)?.tool?.id
+            }
+            for (raw in array) {
+                val element = raw as? JsonObject ?: continue
+                val role = element.str("role") ?: continue
+                if (role == "toolResult") {
+                    val callId = element.str("toolCallId") ?: continue
+                    val output = element["content"]?.textContent().orEmpty()
+                    val isError = element.bool("isError") ?: false
+                    val index = timeline.indexOfLast {
+                        it is ChatTimelineItem.Tool && it.tool.id == callId
+                    }
+                    if (index >= 0) {
+                        val tool = (timeline[index] as ChatTimelineItem.Tool).tool
+                        timeline[index] = ChatTimelineItem.Tool(
+                            tool.copy(output = output, running = false, isError = isError),
+                        )
+                    }
+                    continue
+                }
+                val parsed = toMessageWithTools(element) ?: continue
+                if (
+                    (parsed.text.isNotEmpty() || parsed.thinking.isNotEmpty()) &&
+                    seenMessages.add(parsed.id)
+                ) {
+                    timeline += ChatTimelineItem.Message(parsed.toChatMessage())
+                }
+                parsed.toolCalls.forEach { tool ->
+                    if (seenTools.add(tool.id)) {
+                        timeline += ChatTimelineItem.Tool(tool)
+                    }
+                }
+            }
+            current.copy(
+                timeline = timeline,
+                messagesNextCursor = obj?.str("nextCursor", "next_cursor"),
+                totalMessagesCount = obj?.int("totalMessages", "total_messages", "messageCount")
+                    ?: current.totalMessagesCount,
+                loadingMessagesPage = false,
+            )
+        }
+    }
+
     private fun applyMessageSnapshot(element: JsonElement) {
         val array = when (element) {
             is JsonArray -> element
@@ -1610,15 +1739,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             }
             val parsed = toMessageWithTools(obj) ?: continue
             if (parsed.text.isNotEmpty() || parsed.thinking.isNotEmpty()) {
-                rebuilt += ChatTimelineItem.Message(
-                    ChatMessage(
-                        id = parsed.id,
-                        role = parsed.role,
-                        text = parsed.text,
-                        thinking = parsed.thinking,
-                        customType = parsed.customType,
-                    ),
-                )
+                rebuilt += ChatTimelineItem.Message(parsed.toChatMessage())
             }
             for (tool in parsed.toolCalls) {
                 rebuilt += ChatTimelineItem.Tool(tool)
@@ -1789,7 +1910,26 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val thinking: String,
         val toolCalls: List<ToolRun>,
         val customType: String? = null,
-    )
+        val tokensIn: Long? = null,
+        val tokensOut: Long? = null,
+        val cacheRead: Long? = null,
+        val durationMs: Long? = null,
+        val tokensPerSecond: Double? = null,
+    ) {
+        fun toChatMessage(streaming: Boolean = false): ChatMessage = ChatMessage(
+            id = id,
+            role = role,
+            text = text,
+            thinking = thinking,
+            streaming = streaming,
+            customType = customType,
+            tokensIn = tokensIn,
+            tokensOut = tokensOut,
+            cacheRead = cacheRead,
+            durationMs = durationMs,
+            tokensPerSecond = tokensPerSecond,
+        )
+    }
 
     private fun toMessageWithTools(element: JsonElement): ParsedMessage? {
         val objectValue = element as? JsonObject ?: return null
@@ -1801,6 +1941,19 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val timestamp = objectValue["timestamp"]?.jsonPrimitive?.contentOrNull
         val id = objectValue["id"]?.jsonPrimitive?.contentOrNull
             ?: "message-$role-${timestamp ?: (text + thinking).hashCode()}"
+        val usage = objectValue["usage"] as? JsonObject
+        val tokensIn = usage?.long("input", "inputTokens", "promptTokens")
+        val tokensOut = usage?.long("output", "outputTokens", "completionTokens")
+        val cacheRead = usage?.long("cacheRead", "cache_read", "cacheReadTokens")
+        val durationMs = objectValue.long("durationMs", "elapsedMs", "duration")
+            ?: usage?.long("durationMs", "elapsedMs", "duration")
+        val tokensPerSecond = objectValue.double("tokensPerSecond")
+            ?: usage?.double("tokensPerSecond", "tps")
+            ?: if (tokensOut != null && durationMs != null && durationMs > 0L) {
+                tokensOut * 1000.0 / durationMs
+            } else {
+                null
+            }
         val toolCalls = (content as? JsonArray)?.mapNotNull { block ->
             val blockObj = block as? JsonObject ?: return@mapNotNull null
             if (blockObj["type"]?.jsonPrimitive?.contentOrNull != "toolCall") return@mapNotNull null
@@ -1822,13 +1975,23 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             thinking = thinking,
             toolCalls = toolCalls,
             customType = customType,
+            tokensIn = tokensIn,
+            tokensOut = tokensOut,
+            cacheRead = cacheRead,
+            durationMs = durationMs,
+            tokensPerSecond = tokensPerSecond,
         )
     }
 
     private fun summarizeToolArgs(toolName: String, args: JsonElement?): String {
-        val obj = args as? JsonObject ?: return args?.toString()?.take(64).orEmpty()
+        if (args == null || args is JsonNull) return ""
+        val patchStyle = toolName.lowercase() in PATCH_TOOL_NAMES
+        if (args !is JsonObject) {
+            val text = (args as? JsonPrimitive)?.contentOrNull ?: return ""
+            return cleanToolArgText(text, extractPatchHeader = patchStyle)
+        }
         val preferredKeys = when (toolName.lowercase()) {
-            "read", "write", "edit" -> listOf("path", "file", "filePath")
+            "read", "write", "edit" -> listOf("path", "file", "filePath", "input", "patch")
             "bash", "shell" -> listOf("command", "cmd")
             "grep", "glob" -> listOf("pattern", "path", "query")
             "eval" -> listOf("language", "title")
@@ -1837,20 +2000,48 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             else -> listOf("path", "command", "pattern", "query", "title", "url")
         }
         for (key in preferredKeys) {
-            val value = (obj[key] as? JsonPrimitive)?.contentOrNull?.trim()
+            val value = (args[key] as? JsonPrimitive)?.contentOrNull?.trim()
             if (!value.isNullOrEmpty()) {
-                return value.lineSequence().firstOrNull().orEmpty().take(72)
+                return cleanToolArgText(value, extractPatchHeader = patchStyle)
             }
         }
-        return obj.entries.firstOrNull()?.let { (k, v) ->
-            val str = (v as? JsonPrimitive)?.contentOrNull ?: v.toString()
-            "$k: ${str.lineSequence().firstOrNull().orEmpty().take(56)}"
+        return args.entries.firstOrNull()?.let { (key, value) ->
+            val text = (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
+            "$key: ${cleanToolArgText(text, extractPatchHeader = patchStyle).take(56)}"
         }.orEmpty()
+    }
+
+    /**
+     * Collapses raw tool arguments onto one line. Patch-style inputs such as
+     * `[example.txt#9788]\nPUT ...` keep only the file path.
+     */
+    private fun cleanToolArgText(raw: String, extractPatchHeader: Boolean = false): String {
+        val text = raw.trim()
+        if (text.isEmpty()) return ""
+        if (extractPatchHeader) {
+            val header = LEADING_PATCH_HEADER_REGEX.find(text)
+                ?: HASHED_PATCH_HEADER_REGEX.find(text)
+            if (header != null) {
+                val path = header.groupValues[1].trim()
+                if (path.isNotEmpty()) {
+                    return path.replace(WHITESPACE_REGEX, " ").take(72)
+                }
+            }
+        }
+        return text.replace(WHITESPACE_REGEX, " ").trim().take(72)
     }
 
     private fun refreshSessionState() {
         viewModelScope.launch {
             repository.state().onSuccess(::applyStateSnapshot).onFailure(::fail)
+        }
+    }
+
+    /** Invalidates any in-flight messages page when the conversation changes. */
+    private fun invalidateMessagesPaging() {
+        messagesPageEpoch += 1
+        if (_state.value.loadingMessagesPage) {
+            _state.update { it.copy(loadingMessagesPage = false) }
         }
     }
 
@@ -1870,6 +2061,10 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     }
     private companion object {
         const val MAX_PENDING_IMAGES = 5
+        val PATCH_TOOL_NAMES = setOf("edit", "apply_patch", "patch")
+        val LEADING_PATCH_HEADER_REGEX = Regex("""^\[([^\]\n#]+)(?:#[^\]\n]*)?\]""")
+        val HASHED_PATCH_HEADER_REGEX = Regex("""\[([^\]\n#]+)#[^\]\n]*\]""")
+        val WHITESPACE_REGEX = Regex("""\s+""")
     }
 }
 

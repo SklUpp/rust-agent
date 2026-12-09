@@ -336,6 +336,7 @@ object RpcFrameTypes {
     const val MESSAGE_START = "message_start"
     const val MESSAGE_UPDATE = "message_update"
     const val MESSAGE_END = "message_end"
+    const val AGENT_START = "agent_start"
     const val AGENT_END = "agent_end"
     const val TOOL_START = "tool_execution_start"
     const val TOOL_UPDATE = "tool_execution_update"

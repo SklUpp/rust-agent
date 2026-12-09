@@ -802,6 +802,323 @@ class ChatViewModelTest {
         )
     }
 
+    @Test
+    fun messagesPageReplacesOnFirstPageAppendsOnNextAndClearsOnFailure() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.messagesResult = """{"messages":[{"role":"user","content":"snapshot-only"}]}"""
+            val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+            advanceUntilIdle()
+            assertEquals(listOf("snapshot-only"), viewModel.state.value.messages.map { it.text })
+
+            // cursor == null: the first page replaces the older snapshot.
+            viewModel.loadMessagesPage()
+            runCurrent()
+            val firstRequest = requestIdFor(backend, "get_messages_page")
+            assertNotNull("get_messages_page must carry a request id", firstRequest)
+            backend.frames.emit(
+                """{"type":"response","id":"$firstRequest","command":"get_messages_page","success":true,""" +
+                    """"data":{"messages":[""" +
+                    """{"role":"user","content":"page-1","timestamp":1},""" +
+                    """{"role":"assistant","content":"page-2","timestamp":2}""" +
+                    """],"nextCursor":"cursor-1","totalMessages":4}}""",
+            )
+            advanceUntilIdle()
+
+            var state = viewModel.state.value
+            assertEquals(listOf("page-1", "page-2"), state.messages.map { it.text })
+            assertEquals("cursor-1", state.messagesNextCursor)
+            assertEquals(4, state.totalMessagesCount)
+            assertEquals(false, state.loadingMessagesPage)
+
+            // cursor != null: the next page appends.
+            viewModel.loadNextMessagesPage()
+            runCurrent()
+            val secondRequest = requestIdFor(backend, "get_messages_page")
+            assertNotNull("next page must carry a request id", secondRequest)
+            val secondCommand = backend.sent.last { it.contains("\"type\":\"get_messages_page\"") }
+            assertEquals(true, secondCommand.contains("\"cursor\":\"cursor-1\""))
+            backend.frames.emit(
+                """{"type":"response","id":"$secondRequest","command":"get_messages_page","success":true,""" +
+                    """"data":{"messages":[""" +
+                    """{"role":"user","content":"page-3","timestamp":3},""" +
+                    """{"role":"assistant","content":"page-4","timestamp":4}""" +
+                    """],"totalMessages":4}}""",
+            )
+            advanceUntilIdle()
+
+            state = viewModel.state.value
+            assertEquals(
+                listOf("page-1", "page-2", "page-3", "page-4"),
+                state.messages.map { it.text },
+            )
+            assertEquals(null, state.messagesNextCursor)
+            assertEquals(4, state.totalMessagesCount)
+
+            // Stale cursor: clear paging state and fall back to a snapshot refresh.
+            viewModel.loadMessagesPage("stale-cursor")
+            runCurrent()
+            val staleRequest = requestIdFor(backend, "get_messages_page")
+            assertNotNull("stale page must carry a request id", staleRequest)
+            backend.frames.emit(
+                """{"type":"response","id":"$staleRequest","command":"get_messages_page","success":false,""" +
+                    """"error":"RPC message cursor is stale","code":"stale_cursor"}""",
+            )
+            advanceUntilIdle()
+
+            state = viewModel.state.value
+            assertEquals(null, state.messagesNextCursor)
+            assertEquals(false, state.loadingMessagesPage)
+            assertEquals(listOf("snapshot-only"), state.messages.map { it.text })
+
+            // Non-stale failure: also clears paging state and surfaces the error.
+            viewModel.loadMessagesPage()
+            runCurrent()
+            val retryRequest = requestIdFor(backend, "get_messages_page")
+            assertNotNull("retry page must carry a request id", retryRequest)
+            backend.frames.emit(
+                """{"type":"response","id":"$retryRequest","command":"get_messages_page","success":true,""" +
+                    """"data":{"messages":[],"nextCursor":"cursor-2","totalMessages":1}}""",
+            )
+            advanceUntilIdle()
+            assertEquals("cursor-2", viewModel.state.value.messagesNextCursor)
+
+            viewModel.loadNextMessagesPage()
+            runCurrent()
+            val failedRequest = requestIdFor(backend, "get_messages_page")
+            assertNotNull("failing page must carry a request id", failedRequest)
+            backend.frames.emit(
+                """{"type":"response","id":"$failedRequest","command":"get_messages_page","success":false,""" +
+                    """"error":"message page rejected"}""",
+            )
+            advanceUntilIdle()
+
+            state = viewModel.state.value
+            assertEquals("cursor-2", state.messagesNextCursor)
+            assertEquals(false, state.loadingMessagesPage)
+            assertEquals(true, state.error?.contains("message page rejected") == true)
+        }
+
+    @Test
+    fun pageResponsesAreDiscardedAfterPagingReset() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        backend.messagesResult = """{"messages":[{"role":"user","content":"snapshot"}]}"""
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        suspend fun assertDiscarded(reset: suspend () -> Unit) {
+            viewModel.loadMessagesPage()
+            runCurrent()
+            val request = requestIdFor(backend, "get_messages_page")
+            assertNotNull("page must carry a request id", request)
+            reset()
+            runCurrent()
+            backend.frames.emit(
+                """{"type":"response","id":"$request","command":"get_messages_page","success":true,""" +
+                    """"data":{"messages":[{"role":"user","content":"stale-page","timestamp":999}],""" +
+                    """"nextCursor":"old-cursor","totalMessages":2}}""",
+            )
+            advanceUntilIdle()
+
+            val state = viewModel.state.value
+            assertEquals(listOf("snapshot"), state.messages.map { it.text })
+            assertEquals(null, state.messagesNextCursor)
+            assertEquals(false, state.loadingMessagesPage)
+        }
+
+        assertDiscarded { viewModel.refresh() }
+        assertDiscarded { viewModel.sendPrompt("/new") }
+        assertDiscarded { backend.frames.emit("""{"type":"ready"}""") }
+    }
+
+    @Test
+    fun inFlightPageIsDiscardedWhenPromptIsSent() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        backend.messagesResult = """{"messages":[{"role":"user","content":"snapshot"}]}"""
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.loadMessagesPage()
+        runCurrent()
+        val request = requestIdFor(backend, "get_messages_page")
+        assertNotNull("page must carry a request id", request)
+
+        viewModel.sendPrompt("hello")
+        runCurrent()
+
+        backend.frames.emit(
+            """{"type":"response","id":"$request","command":"get_messages_page","success":true,""" +
+                """"data":{"messages":[{"role":"user","content":"stale-page","timestamp":777}],""" +
+                """"nextCursor":"old-cursor","totalMessages":2}}""",
+        )
+        advanceUntilIdle()
+
+        val state = viewModel.state.value
+        assertEquals(true, state.messages.any { it.text == "hello" })
+        assertEquals(false, state.messages.any { it.text == "stale-page" })
+        assertEquals(null, state.messagesNextCursor)
+        assertEquals(false, state.loadingMessagesPage)
+    }
+
+    @Test
+    fun pageRequestsAreRefusedWhileStreamingAndBusyFailuresKeepCursor() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+            advanceUntilIdle()
+
+            viewModel.loadMessagesPage()
+            runCurrent()
+            val firstRequest = requestIdFor(backend, "get_messages_page")
+            assertNotNull("first page must carry a request id", firstRequest)
+            backend.frames.emit(
+                """{"type":"response","id":"$firstRequest","command":"get_messages_page","success":true,""" +
+                    """"data":{"messages":[{"role":"user","content":"one","timestamp":1}],""" +
+                    """"nextCursor":"cursor-1","totalMessages":3}}""",
+            )
+            advanceUntilIdle()
+            assertEquals("cursor-1", viewModel.state.value.messagesNextCursor)
+
+            // Start the next page, then begin streaming before it fails.
+            viewModel.loadNextMessagesPage()
+            runCurrent()
+            val busyRequest = requestIdFor(backend, "get_messages_page")
+            assertNotNull("next page must carry a request id", busyRequest)
+            backend.frames.emit(
+                """{"type":"message_start","message":{"role":"assistant","content":"working"}}""",
+            )
+            runCurrent()
+            assertEquals(true, viewModel.state.value.streaming)
+
+            backend.frames.emit(
+                """{"type":"response","id":"$busyRequest","command":"get_messages_page","success":false,""" +
+                    """"error":"session_busy"}""",
+            )
+            advanceUntilIdle()
+
+            val state = viewModel.state.value
+            assertEquals(true, state.streaming)
+            assertEquals("cursor-1", state.messagesNextCursor)
+            assertEquals(false, state.loadingMessagesPage)
+            assertEquals("session_busy", state.error)
+
+            // A fresh page load is refused while the turn is streaming.
+            val sentBefore = backend.sent.count { it.contains("\"type\":\"get_messages_page\"") }
+            viewModel.loadMessagesPage()
+            runCurrent()
+            assertEquals(
+                sentBefore,
+                backend.sent.count { it.contains("\"type\":\"get_messages_page\"") },
+            )
+        }
+
+    @Test
+    fun toolSummariesExtractEditPathAndCollapseNewlines() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+            advanceUntilIdle()
+
+            backend.frames.emit(
+                """{"type":"tool_execution_start","toolCallId":"tc-edit","toolName":"edit",""" +
+                    """"args":"[example.txt#9788]\nPUT new content"}""",
+            )
+            backend.frames.emit(
+                """{"type":"tool_execution_start","toolCallId":"tc-bash","toolName":"bash",""" +
+                    """"args":{"command":"echo one\ntwo"}}""",
+            )
+            backend.frames.emit(
+                """{"type":"tool_execution_start","toolCallId":"tc-read","toolName":"read",""" +
+                    """"args":{"path":"src/Foo.kt","oldText":"a"}}""",
+            )
+            advanceUntilIdle()
+
+            val tools = viewModel.state.value.timeline
+                .filterIsInstance<ChatTimelineItem.Tool>()
+                .associateBy { it.tool.id }
+            assertEquals("example.txt", tools.getValue("tc-edit").tool.argsSummary)
+            assertEquals("echo one two", tools.getValue("tc-bash").tool.argsSummary)
+            assertEquals("src/Foo.kt", tools.getValue("tc-read").tool.argsSummary)
+        }
+
+    @Test
+    fun messageEndParsesUsageMetrics() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        backend.frames.emit(
+            """{"type":"message_end","message":{"role":"assistant",""" +
+                """"content":[{"type":"text","text":"finished"}],""" +
+                """"usage":{"input":120,"output":45,"cacheRead":7,"totalTokens":172},""" +
+                """"durationMs":1500}}""",
+        )
+        advanceUntilIdle()
+
+        val message = viewModel.state.value.messages.single()
+        assertEquals("finished", message.text)
+        assertEquals(120L, message.tokensIn)
+        assertEquals(45L, message.tokensOut)
+        assertEquals(7L, message.cacheRead)
+        assertEquals(1500L, message.durationMs)
+        assertEquals(30.0, message.tokensPerSecond ?: 0.0, 0.001)
+    }
+
+    @Test
+    fun messageEndWithoutUsageKeepsMetricsNull() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        backend.frames.emit(
+            """{"type":"message_end","message":{"role":"assistant",""" +
+                """"content":[{"type":"text","text":"no usage"}]}}""",
+        )
+        advanceUntilIdle()
+
+        val message = viewModel.state.value.messages.single()
+        assertEquals("no usage", message.text)
+        assertEquals(null, message.tokensIn)
+        assertEquals(null, message.tokensOut)
+        assertEquals(null, message.cacheRead)
+        assertEquals(null, message.durationMs)
+        assertEquals(null, message.tokensPerSecond)
+    }
+
+    @Test
+    fun slashSuggestionsCarryContextHintsAndRuntimeSources() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.stateResult =
+                """{"isStreaming":false,"model":{"provider":"openai","id":"gpt-5"},""" +
+                    """"thinkingLevel":"high","fastModeEnabled":true}"""
+            val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+            advanceUntilIdle()
+
+            val commands = viewModel.slashSuggestions("/")
+            assertEquals(true, commands.any { it.name == "model" })
+            assertEquals(false, commands.any { it.name == "login" })
+            assertEquals("openai/gpt-5", commands.first { it.name == "model" }.trailingHint)
+
+            assertEquals("high", viewModel.slashSuggestions("/thinking").single().trailingHint)
+            assertEquals(
+                "openai/gpt-5",
+                viewModel.slashSuggestions("/cycle-model").single().trailingHint,
+            )
+            assertEquals("on", viewModel.slashSuggestions("/fast").single().trailingHint)
+            assertEquals("on", viewModel.slashSuggestions("/retry").single().trailingHint)
+            assertEquals(true, viewModel.slashSuggestions("/model gpt-5").isEmpty())
+            assertEquals(true, viewModel.slashSuggestions("/login").isEmpty())
+
+            backend.frames.emit(
+                """{"type":"response","command":"get_available_commands","success":true,""" +
+                    """"data":{"commands":[{"name":"deploy","description":"Deploy","source":"skill"}]}}""",
+            )
+            advanceUntilIdle()
+
+            assertEquals("skill", viewModel.slashSuggestions("/deploy").single().trailingHint)
+        }
+
     private fun requestIdFor(backend: FakeBackend, type: String): String? {
         val command = backend.sent.lastOrNull { it.contains("\"type\":\"$type\"") } ?: return null
         return Regex("\"id\":\"(req_\\d+)\"")

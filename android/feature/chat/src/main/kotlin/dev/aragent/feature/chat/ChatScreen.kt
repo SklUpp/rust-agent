@@ -62,7 +62,6 @@ import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
@@ -176,6 +175,10 @@ fun ChatScreen(
     onOpenSubagentTranscript: (String) -> Unit = {},
     onCloseSubagentTranscript: () -> Unit = {},
     onDismissOpenUrl: () -> Unit = {},
+    onAbortAndPrompt: (String) -> Unit = {},
+    onLoadNextMessagesPage: () -> Unit = {},
+    onLoadFirstMessagesPage: () -> Unit = {},
+    onOpenModelPicker: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -188,6 +191,7 @@ fun ChatScreen(
     var showThinkingSheet by remember { mutableStateOf(false) }
     var showStatsSheet by remember { mutableStateOf(false) }
     var showBranchSheet by remember { mutableStateOf(false) }
+    var showSubagentsSheet by remember { mutableStateOf(false) }
     var imageError by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -206,9 +210,16 @@ fun ChatScreen(
         }
     }
 
-    val slashSuggestions = remember(draft, state.availableCommands) {
+    val slashSuggestions = remember(
+        draft,
+        state.availableCommands,
+        state.currentModel,
+        state.thinkingLevel,
+        state.fastModeEnabled,
+        state.autoRetry,
+    ) {
         if (draft.startsWith("/")) {
-            buildSlashSuggestions(draft, state.availableCommands)
+            buildSlashSuggestions(draft, state)
         } else {
             emptyList()
         }
@@ -253,7 +264,6 @@ fun ChatScreen(
                 onLoadStats()
                 showStatsSheet = true
             },
-            onSettingsClick = onOpenSettings,
         )
 
         if (state.streaming) {
@@ -266,6 +276,7 @@ fun ChatScreen(
             SubagentsBar(
                 subagents = state.subagents,
                 onOpenTranscript = onOpenSubagentTranscript,
+                onOpenHub = { showSubagentsSheet = true },
             )
         }
 
@@ -356,7 +367,17 @@ fun ChatScreen(
                     },
                     verticalArrangement = Arrangement.spacedBy(if (terminalMode) 4.dp else 10.dp),
                 ) {
-                    items(state.timeline, key = { it.key }) { item ->
+                    items(
+                        items = state.timeline,
+                        key = { it.key },
+                        contentType = { item ->
+                            when (item) {
+                                is ChatTimelineItem.Message -> "message-${item.message.role}"
+                                is ChatTimelineItem.Tool -> "tool"
+                                is ChatTimelineItem.BashResult -> "bash"
+                            }
+                        },
+                    ) { item ->
                         when (item) {
                             is ChatTimelineItem.Message -> {
                                 if (item.message.role == "user") {
@@ -389,6 +410,17 @@ fun ChatScreen(
                             }
                         }
                     }
+                    if (state.messagesNextCursor != null) {
+                        item(key = "load-more-messages", contentType = "load-more") {
+                            LoadMoreMessagesRow(
+                                loading = state.loadingMessagesPage,
+                                enabled = !state.loadingMessagesPage &&
+                                    !state.streaming &&
+                                    !state.compacting,
+                                onClick = onLoadNextMessagesPage,
+                            )
+                        }
+                    }
                 }
                 if (!isNearBottom && state.timeline.isNotEmpty()) {
                     SmallFloatingActionButton(
@@ -414,7 +446,15 @@ fun ChatScreen(
             SlashAutocompleteBar(
                 suggestions = slashSuggestions,
                 onSelect = { command ->
-                    draft = "/${command.name.removePrefix("/")} "
+                    when (command.name.removePrefix("/").lowercase()) {
+                        "model" -> {
+                            draft = ""
+                            onRefreshModels()
+                            onOpenModelPicker()
+                            showModelSheet = true
+                        }
+                        else -> draft = "/${command.name.removePrefix("/")} "
+                    }
                 },
             )
         }
@@ -446,6 +486,12 @@ fun ChatScreen(
                 }
             },
             onAbort = onAbort,
+            onReplace = {
+                if (draft.isNotBlank()) {
+                    onAbortAndPrompt(draft)
+                    draft = ""
+                }
+            },
             onAbortBash = onAbortBash,
             onPickImage = { imagePicker.launch("image/*") },
             onRemoveImage = onRemoveImage,
@@ -499,6 +545,8 @@ fun ChatScreen(
                 onLoadBranchMessages()
                 showBranchSheet = true
             },
+            onLoadNextMessagesPage = onLoadNextMessagesPage,
+            onLoadFirstMessagesPage = onLoadFirstMessagesPage,
             onDismiss = { showStatsSheet = false },
         )
     }
@@ -512,6 +560,17 @@ fun ChatScreen(
             },
             onRefresh = onLoadBranchMessages,
             onDismiss = { showBranchSheet = false },
+        )
+    }
+
+    if (showSubagentsSheet) {
+        SubagentsHubSheet(
+            subagents = state.subagents,
+            onOpenTranscript = { subagentId ->
+                showSubagentsSheet = false
+                onOpenSubagentTranscript(subagentId)
+            },
+            onDismiss = { showSubagentsSheet = false },
         )
     }
 
@@ -554,14 +613,13 @@ private fun ChatContextBar(
     contextUsage: ContextUsageSummary?,
     onThinkingClick: () -> Unit,
     onStatsClick: () -> Unit,
-    onSettingsClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StatusPill(
@@ -610,7 +668,8 @@ private fun ChatContextBar(
             onClick = onModelClick,
             label = {
                 Text(
-                    text = modelLabel?.substringAfter('/') ?: "Select model",
+                    text = modelLabel?.substringAfter('/')?.takeIf { it.isNotBlank() }
+                        ?: "Select model",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -627,7 +686,7 @@ private fun ChatContextBar(
             onClick = onThinkingClick,
             label = {
                 Text(
-                    text = "Thinking: ${thinkingLevel ?: "default"}",
+                    text = thinkingLevel ?: "default",
                     maxLines = 1,
                 )
             },
@@ -646,17 +705,6 @@ private fun ChatContextBar(
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Outlined.BarChart,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
-                )
-            },
-        )
-        AssistChip(
-            onClick = onSettingsClick,
-            label = { Text("Settings") },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Outlined.Settings,
                     contentDescription = null,
                     modifier = Modifier.size(15.dp),
                 )
@@ -1050,8 +1098,31 @@ private fun AssistantMessageCard(message: ChatMessage) {
                     )
                 }
             }
+
+            AssistantMetricsFooter(message)
         }
     }
+}
+
+@Composable
+private fun AssistantMetricsFooter(message: ChatMessage) {
+    val parts = buildList {
+        message.tokensIn?.let { add("in ${formatTokens(it)}") }
+        message.tokensOut?.let { add("out ${formatTokens(it)}") }
+        message.cacheRead?.takeIf { it > 0L }?.let { add("cache ${formatTokens(it)}") }
+        message.durationMs?.takeIf { it > 0L }?.let {
+            add(if (it < 1000L) "${it}ms" else formatDuration(it))
+        }
+        message.tokensPerSecond?.takeIf { it > 0.0 }?.let { add("%.1f tok/s".format(it)) }
+    }
+    if (parts.isEmpty()) return
+    Text(
+        text = parts.joinToString(" · "),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable
@@ -1156,6 +1227,7 @@ private fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
 private fun SubagentsBar(
     subagents: List<SubagentItem>,
     onOpenTranscript: (String) -> Unit,
+    onOpenHub: () -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val running = subagents.count { it.running }
@@ -1188,6 +1260,17 @@ private fun SubagentsBar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.weight(1f))
+                IconButton(
+                    onClick = onOpenHub,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Groups,
+                        contentDescription = "All subagents",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
                 Icon(
                     imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                     contentDescription = null,
@@ -1198,6 +1281,88 @@ private fun SubagentsBar(
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     subagents.forEach { subagent ->
+                        SubagentRow(
+                            subagent = subagent,
+                            onOpenTranscript = onOpenTranscript,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SubagentsHubSheet(
+    subagents: List<SubagentItem>,
+    onOpenTranscript: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var filter by rememberSaveable { mutableStateOf("all") }
+    val running = subagents.count { it.running }
+    val done = subagents.size - running
+    val filtered = remember(subagents, filter) {
+        when (filter) {
+            "running" -> subagents.filter { it.running }
+            "done" -> subagents.filterNot { it.running }
+            else -> subagents
+        }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Subagents", style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close subagents")
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = filter == "all",
+                    onClick = { filter = "all" },
+                    label = { Text("All ${subagents.size}") },
+                )
+                FilterChip(
+                    selected = filter == "running",
+                    onClick = { filter = "running" },
+                    label = { Text("Running $running") },
+                )
+                FilterChip(
+                    selected = filter == "done",
+                    onClick = { filter = "done" },
+                    label = { Text("Done $done") },
+                )
+            }
+            if (filtered.isEmpty()) {
+                Text(
+                    text = if (subagents.isEmpty()) {
+                        "No subagents have been spawned in this session."
+                    } else {
+                        "No subagents match this filter."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(filtered, key = { it.id }) { subagent ->
                         SubagentRow(
                             subagent = subagent,
                             onOpenTranscript = onOpenTranscript,
@@ -1309,7 +1474,19 @@ private fun TodoTrackerBanner(phases: List<RpcTodoPhase>) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.weight(1f))
+                val activeTask = tasks.firstOrNull { it.status == "in_progress" }
+                if (!expanded && activeTask != null) {
+                    Text(
+                        text = activeTask.content,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
                 Icon(
                     imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                     contentDescription = null,
@@ -1484,10 +1661,51 @@ private fun SlashAutocompleteBar(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    command.trailingHint?.takeIf { it.isNotBlank() }?.let { hint ->
+                        Text(
+                            text = hint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 140.dp),
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LoadMoreMessagesRow(
+    loading: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled && !loading, onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text = if (loading) "Loading messages…" else "Load more messages",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
     }
 }
 
@@ -1660,6 +1878,7 @@ private fun ChatComposerDock(
     onSteer: () -> Unit,
     onFollowUp: () -> Unit,
     onAbort: () -> Unit,
+    onReplace: () -> Unit,
     onAbortBash: () -> Unit,
     onPickImage: () -> Unit,
     onRemoveImage: (String) -> Unit,
@@ -1754,6 +1973,11 @@ private fun ChatComposerDock(
                     }
                 }
                 if (streaming) {
+                    if (draft.isNotBlank()) {
+                        FilledTonalIconButton(onClick = onReplace) {
+                            Icon(Icons.Outlined.EditNote, contentDescription = "Replace running turn")
+                        }
+                    }
                     FilledIconButton(
                         onClick = onAbort,
                         colors = IconButtonDefaults.filledIconButtonColors(
@@ -2054,10 +2278,13 @@ private fun StatsSheet(
     onSetInterruptMode: (String) -> Unit,
     onLoadAdvisorStatus: () -> Unit,
     onOpenBranchPicker: () -> Unit,
+    onLoadNextMessagesPage: () -> Unit,
+    onLoadFirstMessagesPage: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val usage = state.contextUsage
     val stats = state.sessionStats
+    val messageCount = stats?.totalMessages ?: state.totalMessagesCount
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -2117,6 +2344,51 @@ private fun StatsSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            if (state.messagesNextCursor != null || messageCount > 100) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Message paging", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = when {
+                                state.streaming || state.compacting ->
+                                    "Paging is paused while the agent is running."
+                                state.messagesNextCursor != null -> "Browsing paged history."
+                                else -> "Load the conversation from the oldest message."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    val pagingEnabled =
+                        !state.loadingMessagesPage && !state.streaming && !state.compacting
+                    if (state.messagesNextCursor != null) {
+                        FilledTonalButton(
+                            onClick = onLoadNextMessagesPage,
+                            enabled = pagingEnabled,
+                        ) {
+                            Text(if (state.loadingMessagesPage) "Loading…" else "Load next page")
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = onLoadFirstMessagesPage,
+                            enabled = pagingEnabled,
+                        ) {
+                            Text(
+                                if (state.loadingMessagesPage) {
+                                    "Loading…"
+                                } else {
+                                    "Browse from start (paged)"
+                                },
+                            )
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -2682,34 +2954,6 @@ private fun DialogPrompt(
             TextButton(onClick = onCancel) { Text("Cancel") }
         },
     )
-}
-
-private val builtinSlashCommands = listOf(
-    ChatSlashCommand("new", "Start a new session"),
-    ChatSlashCommand("compact", "Compress the conversation context"),
-    ChatSlashCommand("thinking", "Set thinking level (off, minimal, low, medium, high)"),
-    ChatSlashCommand("stats", "Show session statistics"),
-    ChatSlashCommand("export", "Export this session as HTML"),
-    ChatSlashCommand("handoff", "Hand off this session to a fresh context"),
-    ChatSlashCommand("rename", "Rename this session"),
-    ChatSlashCommand("help", "List available commands"),
-)
-
-private fun buildSlashSuggestions(
-    input: String,
-    available: List<ChatSlashCommand>,
-): List<ChatSlashCommand> {
-    if (input.contains(' ')) return emptyList()
-    val query = input.trim().removePrefix("/").lowercase()
-    val seen = mutableSetOf<String>()
-    return (builtinSlashCommands + available)
-        .mapNotNull { command ->
-            val name = command.name.removePrefix("/")
-            if (!seen.add(name.lowercase())) return@mapNotNull null
-            command.copy(name = name)
-        }
-        .filter { query.isEmpty() || it.name.lowercase().startsWith(query) }
-        .take(6)
 }
 
 private fun formatTokens(tokens: Long): String = when {
