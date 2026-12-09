@@ -654,8 +654,9 @@ private const val PANEL_MOBILE_PATCH_JS = """
     style.id = 'aragent-mobile-fix';
     style.textContent = [
       'html, body, #root { min-height: 100% !important; }',
-      '.content.content-logs, .main-content.main-content-logs { min-height: 0 !important; height: 100% !important; overflow: auto !important; }',
-      '.LogsPage-module__logPanel { min-height: 220px !important; }',
+      '.content.content-logs { min-height: 0 !important; height: 100vh !important; height: 100dvh !important; overflow: auto !important; }',
+      '.main-content.main-content-logs { min-height: 0 !important; height: 100% !important; overflow: auto !important; }',
+      '[class*="LogsPage-module__logPanel___"] { min-height: 220px !important; }',
       '.page-transition, .page-transition__layer { min-height: 100%; opacity: 1 !important; transform: none !important; }',
       '[data-reveal] { opacity: 1 !important; transform: none !important; }',
       '.modal { max-width: 96vw !important; max-height: 88vh !important; }',
