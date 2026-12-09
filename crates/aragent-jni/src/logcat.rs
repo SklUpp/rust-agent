@@ -194,6 +194,17 @@ fn append_file(level: Level, tag: &str, message: &str) {
 	let Some(slot) = LOG_FILE.get() else {
 		return;
 	};
+	let mut guard = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+	let Some(log) = guard.as_mut() else {
+		return;
+	};
+	append_line(log, level, tag, message);
+}
+
+/// Format one line, rotate the segment when needed, and append it. Split from
+/// [`append_file`] so host tests can exercise writing/rotation without the
+/// process-global file slot.
+fn append_line(log: &mut LogFile, level: Level, tag: &str, message: &str) {
 	let line = format!(
 		"[{}] [{}] [{}] {}\n",
 		timestamp(),
@@ -201,10 +212,6 @@ fn append_file(level: Level, tag: &str, message: &str) {
 		tag.replace(['\n', '\r'], " "),
 		message.replace(['\n', '\r'], " "),
 	);
-	let mut guard = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-	let Some(log) = guard.as_mut() else {
-		return;
-	};
 	if log.size.saturating_add(line.len() as u64) > MAX_FILE_BYTES {
 		let _ = log.rotate();
 	}
@@ -333,6 +340,46 @@ mod tests {
 		assert!(!clean.contains("sk-abcdefgh123456"));
 		assert!(!clean.contains('\0'));
 		assert!(clean.ends_with("...(truncated)"));
+	}
+
+	#[test]
+	fn append_line_writes_redacted_timestamped_lines_and_rotates() {
+		let dir = std::env::temp_dir().join(format!(
+			"aragent-logcat-write-{}-{}",
+			std::process::id(),
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.unwrap_or_default()
+				.as_nanos()
+		));
+		std::fs::create_dir_all(&dir).expect("temp log dir");
+		let path = dir.join("aragent.log");
+		let mut log = LogFile::open(&dir).expect("open log");
+
+		super::append_line(
+			&mut log,
+			super::Level::Warn,
+			"FileTest",
+			&sanitize("Bearer tok-secret sk-abcdefgh123456"),
+		);
+		let text = std::fs::read_to_string(&path).expect("read log");
+		let line = text.lines().next().expect("one line");
+		assert!(line.starts_with('['), "{line}");
+		assert!(line.contains("[WARN] [FileTest]"), "{line}");
+		assert!(!line.contains("tok-secret"), "{line}");
+		assert!(!line.contains("sk-abcdefgh123456"), "{line}");
+
+		// 3500-byte payloads: 400 writes pass the 1 MiB cap and rotate once.
+		for _ in 0..400 {
+			super::append_line(&mut log, super::Level::Info, "Rotate", &"x".repeat(3_500));
+		}
+		assert!(dir.join("aragent.log.1").exists());
+		drop(log);
+		let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+		assert!(size > 0 && size < MAX_FILE_BYTES, "current segment is {size} bytes");
+		let rotated = std::fs::read_to_string(dir.join("aragent.log.1")).expect("rotated log");
+		assert!(rotated.contains("[WARN] [FileTest]"), "first line survived rotation");
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	#[test]
