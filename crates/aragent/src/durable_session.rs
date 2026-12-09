@@ -3196,16 +3196,19 @@ fn session_digest(message: &SessionMessage) -> u64 {
 	xxh64(&serde_json::to_vec(&canonical).unwrap_or_default(), 0)
 }
 
-/// Whether the synthetic prefix replayed before the first message row projects
-/// a `Role::User` message, mirroring `CheckpointHost::context_messages`.
+/// Whether the synthetic prefix replayed before the first message row keeps a
+/// leading assistant/tool run, mirroring `CheckpointHost::context_messages`
+/// plus [`crate::runtime::normalize_history_lead`].
 ///
-/// A non-preserving projection carries its prefix verbatim in
+/// `normalize_history_lead` drops a leading assistant/tool run that follows
+/// nothing but leading system blocks; a `Role::User` or `Role::Developer`
+/// message keeps it. A non-preserving projection carries its prefix verbatim in
 /// [`StoredProjection::synthetic`]. Under branch replay the prefix is derived
 /// from the path entries after the latest `/clear`: a non-empty
-/// `branch_summary` renders as a user message, a `compaction` custom message
-/// renders as a user message, and every other marker renders as system or
-/// developer guidance and therefore cannot anchor an orphaned assistant lead.
-fn synthetic_prefix_anchors_user(
+/// `branch_summary` and a non-empty `compaction` custom message render as user
+/// messages, prewalk continue/checklist guidance renders as developer guidance,
+/// and every other marker renders as a system message.
+fn synthetic_prefix_retains_lead(
 	projection: Option<&StoredProjection>,
 	path_entries: &[SessionEntry],
 ) -> bool {
@@ -3217,7 +3220,9 @@ fn synthetic_prefix_anchors_user(
 			if message.role == Role::System {
 				continue;
 			}
-			return message.role == Role::User;
+			// `normalize_history_lead` strips only a lead that follows nothing but
+			// leading system blocks; a user or developer message keeps it.
+			return matches!(message.role, Role::User | Role::Developer);
 		}
 		return false;
 	}
@@ -3225,10 +3230,20 @@ fn synthetic_prefix_anchors_user(
 		.iter()
 		.rposition(|entry| entry.kind == "reset_boundary")
 		.map_or(0, |index| index + 1);
+	let mut anchored = false;
 	for entry in &path_entries[start..] {
 		match entry.kind.as_str() {
-			// The first replayed message row ends the synthetic prefix.
-			"message" => return false,
+			"message" => {
+				// Archive-only rows never reach provider replay, so they cannot
+				// terminate the synthetic prefix.
+				if !path_message_replays(entry) {
+					continue;
+				}
+				if matches!(path_message_role(entry), Some("user" | "developer")) {
+					anchored = true;
+				}
+				break;
+			},
 			"branch_summary" => {
 				if entry
 					.extra
@@ -3236,7 +3251,7 @@ fn synthetic_prefix_anchors_user(
 					.and_then(Value::as_str)
 					.is_some_and(|summary| !summary.is_empty())
 				{
-					return true;
+					anchored = true;
 				}
 			},
 			"custom_message" => {
@@ -3245,17 +3260,66 @@ fn synthetic_prefix_anchors_user(
 				else {
 					continue;
 				};
+				// `context_messages` never resurrects the one-run plan nudge.
 				if custom_type == crate::prewalk::PREWALK_PLAN_TYPE {
 					continue;
 				}
-				if custom_type == "compaction" {
-					return true;
+				// Empty custom messages are not replayed at all.
+				let Some(text) = path_custom_message_text(entry) else {
+					continue;
+				};
+				if text.is_empty() {
+					continue;
+				}
+				if custom_type == "compaction"
+					|| custom_type == crate::prewalk::PREWALK_CONTINUE_TYPE
+					|| custom_type == crate::prewalk::PREWALK_CHECKLIST_TYPE
+				{
+					anchored = true;
 				}
 			},
 			_ => {},
 		}
 	}
-	false
+	anchored
+}
+
+fn path_message_role(entry: &SessionEntry) -> Option<&str> {
+	entry.extra.get("message")?.get("role")?.as_str()
+}
+
+/// The text `CheckpointHost::context_messages` replays for a custom message.
+fn path_custom_message_text(entry: &SessionEntry) -> Option<String> {
+	match entry.extra.get("content")? {
+		Value::String(text) => Some(text.clone()),
+		Value::Array(parts) => Some(
+			parts
+				.iter()
+				.filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+				.filter_map(|part| part.get("text").and_then(Value::as_str))
+				.collect::<Vec<_>>()
+				.join("\n"),
+		),
+		_ => None,
+	}
+}
+
+/// Whether a `"message"` path entry survives into provider replay. Mirrors
+/// [`crate::session::replayable_message_entries`] (bare aborted/errored partial
+/// assistants are archive-only) plus the developer-guidance empty-text skip in
+/// `CheckpointHost::context_messages`.
+fn path_message_replays(entry: &SessionEntry) -> bool {
+	let Ok(message_entry) =
+		serde_json::from_value::<MessageEntry>(serde_json::to_value(entry).unwrap_or(Value::Null))
+	else {
+		return true;
+	};
+	if message_entry.message.role == "developer"
+		&& message_entry.message.content.text().trim().is_empty()
+	{
+		return false;
+	}
+	!crate::session::replayable_message_entries(std::slice::from_ref(&message_entry)).is_empty()
 }
 
 /// Seed the resume cursor. A persisted projection selects the retained archive
@@ -3344,7 +3408,7 @@ fn seed_entries(
 	// `CheckpointHost::context_messages` emits ahead of the first message row
 	// actually projects a `Role::User` anchor (compaction summary/notice or
 	// branch summary); a system-only or absent prefix leaves the lead orphaned.
-	let replayable: Vec<&MessageEntry> = if synthetic_prefix_anchors_user(projection, path_entries) {
+	let replayable: Vec<&MessageEntry> = if synthetic_prefix_retains_lead(projection, path_entries) {
 		replayable
 	} else {
 		replayable
@@ -4631,6 +4695,20 @@ mod projection_tests {
 		serde_json::from_value(value).expect("path entry fixture")
 	}
 
+	fn path_of(message: &MessageEntry) -> SessionEntry {
+		path_entry(serde_json::to_value(message).expect("serialize message entry"))
+	}
+
+	fn guidance(custom_type: &str, id: &str) -> SessionEntry {
+		path_entry(json!({
+			"type": "custom_message",
+			"id": id,
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"customType": custom_type,
+			"content": "guidance text"
+		}))
+	}
+
 	fn user(id: &str) -> MessageEntry {
 		entry(json!({
 			"type": "message",
@@ -4846,6 +4924,158 @@ mod projection_tests {
 		assert!(
 			ids.is_empty(),
 			"preserve_branch alone does not anchor: the prefix is inspected, not guessed"
+		);
+	}
+
+	#[test]
+	fn seed_keeps_a_lead_anchored_by_replayed_developer_guidance() {
+		let assistant = entry(json!({
+			"type": "message",
+			"id": "a1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": { "role": "assistant", "content": "answer after the cut", "timestamp": 1 }
+		}));
+		let tool = entry(json!({
+			"type": "message",
+			"id": "t1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": {
+				"role": "toolResult",
+				"toolCallId": "c1",
+				"toolName": "bash",
+				"content": "ok",
+				"isError": false,
+				"timestamp": 1
+			}
+		}));
+		let branch = vec![assistant, tool];
+
+		let mut path = vec![guidance(crate::prewalk::PREWALK_CONTINUE_TYPE, "g1")];
+		path.extend(branch.iter().map(path_of));
+		let ids: Vec<String> = seed_entries(&branch, None, &branch, &path)
+			.expect("seed")
+			.into_iter()
+			.filter_map(|(_, id)| id)
+			.collect();
+		assert_eq!(
+			ids,
+			vec!["a1", "t1"],
+			"a replayed developer guidance message keeps the assistant lead"
+		);
+
+		// The one-run plan nudge is skipped by `context_messages`, so it cannot
+		// anchor a lead the live replay normalizes away.
+		let mut plan_path = vec![guidance(crate::prewalk::PREWALK_PLAN_TYPE, "g2")];
+		plan_path.extend(branch.iter().map(path_of));
+		let ids: Vec<String> = seed_entries(&branch, None, &branch, &plan_path)
+			.expect("seed")
+			.into_iter()
+			.filter_map(|(_, id)| id)
+			.collect();
+		assert!(ids.is_empty(), "prewalk-plan is never replayed and does not anchor");
+	}
+
+	#[test]
+	fn seed_ignores_empty_compaction_messages_when_anchoring() {
+		let assistant = entry(json!({
+			"type": "message",
+			"id": "a1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": { "role": "assistant", "content": "answer after the cut", "timestamp": 1 }
+		}));
+		let tool = entry(json!({
+			"type": "message",
+			"id": "t1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": {
+				"role": "toolResult",
+				"toolCallId": "c1",
+				"toolName": "bash",
+				"content": "ok",
+				"isError": false,
+				"timestamp": 1
+			}
+		}));
+		let branch = vec![assistant, tool];
+		let compaction = |content: &str| {
+			path_entry(json!({
+				"type": "custom_message",
+				"id": "c1",
+				"timestamp": "2026-01-01T00:00:00.000Z",
+				"customType": "compaction",
+				"content": content
+			}))
+		};
+
+		let mut empty_path = vec![compaction("   ")];
+		empty_path.extend(branch.iter().map(path_of));
+		let ids: Vec<String> = seed_entries(&branch, None, &branch, &empty_path)
+			.expect("seed")
+			.into_iter()
+			.filter_map(|(_, id)| id)
+			.collect();
+		assert!(ids.is_empty(), "an empty compaction message is not replayed and does not anchor");
+
+		let mut filled_path = vec![compaction("compacted summary")];
+		filled_path.extend(branch.iter().map(path_of));
+		let ids: Vec<String> = seed_entries(&branch, None, &branch, &filled_path)
+			.expect("seed")
+			.into_iter()
+			.filter_map(|(_, id)| id)
+			.collect();
+		assert_eq!(ids, vec!["a1", "t1"], "a non-empty compaction message anchors the lead");
+	}
+
+	#[test]
+	fn seed_keeps_a_branch_summary_after_an_archive_only_row() {
+		let aborted = entry(json!({
+			"type": "message",
+			"id": "x1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": {
+				"role": "assistant",
+				"content": "partial answer",
+				"stopReason": "aborted",
+				"timestamp": 1
+			}
+		}));
+		let assistant = entry(json!({
+			"type": "message",
+			"id": "a1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": { "role": "assistant", "content": "answer after the cut", "timestamp": 1 }
+		}));
+		let tool = entry(json!({
+			"type": "message",
+			"id": "t1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": {
+				"role": "toolResult",
+				"toolCallId": "c1",
+				"toolName": "bash",
+				"content": "ok",
+				"isError": false,
+				"timestamp": 1
+			}
+		}));
+		let branch = vec![aborted, assistant, tool];
+		let summary = path_entry(json!({
+			"type": "branch_summary",
+			"id": "s1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"summary": "earlier work condensed"
+		}));
+		let mut path = vec![path_of(&branch[0]), summary];
+		path.extend(branch[1..].iter().map(path_of));
+		let ids: Vec<String> = seed_entries(&branch, None, &branch, &path)
+			.expect("seed")
+			.into_iter()
+			.filter_map(|(_, id)| id)
+			.collect();
+		assert_eq!(
+			ids,
+			vec!["a1", "t1"],
+			"the archive-only row does not end the prefix, so the later branch summary anchors"
 		);
 	}
 

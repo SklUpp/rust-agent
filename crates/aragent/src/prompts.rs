@@ -76,19 +76,25 @@ pub fn resolve_input_within(input: &str, allowed_root: Option<&Path>) -> String 
 		let mut stack = Vec::new();
 		return expand_at_imports(input, Path::new("."), 0, &mut stack, allowed_root);
 	}
-	match fs::read_to_string(input) {
-		Ok(content) => {
-			let base = Path::new(input).parent().unwrap_or_else(|| Path::new("."));
-			// Seed the stack with the source file so a file that includes itself
-			// (directly or through a cycle) terminates immediately.
-			let mut stack = vec![Path::new(input).to_path_buf()];
-			expand_at_imports(&content, base, 0, &mut stack, allowed_root)
-		},
-		Err(_) => {
-			let mut stack = Vec::new();
-			expand_at_imports(input, Path::new("."), 0, &mut stack, allowed_root)
-		},
+	// A bounded caller resolves a relative candidate against its trust root and
+	// must never read outside it: `systemPrompt: "../secret.txt"` is literal
+	// text, not a file read, so a project config cannot exfiltrate files.
+	let candidate = match allowed_root {
+		Some(root) if Path::new(input).is_relative() => root.join(input),
+		_ => PathBuf::from(input),
+	};
+	let readable = allowed_root.is_none_or(|root| import_within_root(&candidate, root));
+	if readable
+		&& let Ok(content) = fs::read_to_string(&candidate)
+	{
+		let base = candidate.parent().unwrap_or_else(|| Path::new("."));
+		// Seed the stack with the source file so a file that includes itself
+		// (directly or through a cycle) terminates immediately.
+		let mut stack = vec![candidate.clone()];
+		return expand_at_imports(&content, base, 0, &mut stack, allowed_root);
 	}
+	let mut stack = Vec::new();
+	expand_at_imports(input, Path::new("."), 0, &mut stack, allowed_root)
 }
 
 /// Maximum include depth for `@path` imports (donor `at-imports.ts`).
@@ -420,32 +426,38 @@ fn assemble_with_share_dirs(
 	let base_system = match cli_system {
 		Some(input) => resolve_input_within(input, input_import_root),
 		None => {
-			let mut candidates =
-				vec![aragent.join("SYSTEM.md"), omp.join("SYSTEM.md"), agent.join("SYSTEM.md")];
-			candidates.extend(legacy_agent.as_ref().map(|dir| dir.join("SYSTEM.md")));
-			candidates.extend(share_dirs.iter().map(|dir| dir.join("system-prompt.md")));
-			first_prompt_file(candidates, |path| {
-				prompt_trust_root(path, cwd, &agent, legacy_agent.as_deref(), share_dirs)
-			})
-			.unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string())
+			// Trust root is tagged at the candidate's origin: a project file is
+			// bounded to `cwd` even when `cwd` itself lives inside the agent dir.
+			let mut candidates: Vec<(PathBuf, PathBuf)> = vec![
+				(aragent.join("SYSTEM.md"), cwd.to_path_buf()),
+				(omp.join("SYSTEM.md"), cwd.to_path_buf()),
+				(agent.join("SYSTEM.md"), agent.clone()),
+			];
+			if let Some(dir) = legacy_agent.as_ref() {
+				candidates.push((dir.join("SYSTEM.md"), dir.clone()));
+			}
+			candidates.extend(
+				share_dirs
+					.iter()
+					.map(|dir| (dir.join("system-prompt.md"), dir.clone())),
+			);
+			first_prompt_file(candidates).unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string())
 		},
 	};
 
 	let append_system = match cli_append {
 		Some(input) => Some(resolve_input_within(input, input_import_root)),
-		None => first_prompt_file_opt(
-			[
-				Some(aragent.join("APPEND_SYSTEM.md")),
-				Some(omp.join("APPEND_SYSTEM.md")),
-				Some(agent.join("APPEND_SYSTEM.md")),
-				legacy_agent
-					.as_ref()
-					.map(|dir| dir.join("APPEND_SYSTEM.md")),
-			]
-			.into_iter()
-			.flatten(),
-			|path| prompt_trust_root(path, cwd, &agent, legacy_agent.as_deref(), share_dirs),
-		),
+		None => first_prompt_file_opt({
+			let mut candidates: Vec<(PathBuf, PathBuf)> = vec![
+				(aragent.join("APPEND_SYSTEM.md"), cwd.to_path_buf()),
+				(omp.join("APPEND_SYSTEM.md"), cwd.to_path_buf()),
+				(agent.join("APPEND_SYSTEM.md"), agent.clone()),
+			];
+			if let Some(dir) = legacy_agent.as_ref() {
+				candidates.push((dir.join("APPEND_SYSTEM.md"), dir.clone()));
+			}
+			candidates
+		}),
 	};
 
 	let personality =
@@ -559,42 +571,14 @@ fn push_context_file(files: &mut Vec<ContextFile>, path: PathBuf) -> bool {
 	false
 }
 
-/// Trust root for a configured prompt file: agent files may include within the
-/// agent dir, share-dir templates within their share dir, and everything else
-/// is confined to the session cwd.
-fn prompt_trust_root(
-	path: &Path,
-	cwd: &Path,
-	agent: &Path,
-	legacy_agent: Option<&Path>,
-	share_dirs: &[PathBuf],
-) -> PathBuf {
-	if path.starts_with(agent) {
-		return agent.to_path_buf();
-	}
-	if let Some(legacy_agent) = legacy_agent
-		&& path.starts_with(legacy_agent)
-	{
-		return legacy_agent.to_path_buf();
-	}
-	if let Some(share) = share_dirs.iter().find(|share| path.starts_with(share)) {
-		return share.clone();
-	}
-	cwd.to_path_buf()
-}
-
-/// Read the first readable, non-empty configured prompt file and expand its
-/// `@path` includes inside `root_for(path)`.
-fn first_prompt_file(
-	candidates: impl IntoIterator<Item = PathBuf>,
-	root_for: impl Fn(&Path) -> PathBuf,
-) -> Option<String> {
-	for path in candidates {
+/// Read the first readable, non-empty configured `(path, trust_root)` candidate
+/// and expand its `@path` includes inside that origin-tagged root.
+fn first_prompt_file(candidates: impl IntoIterator<Item = (PathBuf, PathBuf)>) -> Option<String> {
+	for (path, root) in candidates {
 		if let Ok(content) = fs::read_to_string(&path) {
 			if content.trim().is_empty() {
 				continue;
 			}
-			let root = root_for(&path);
 			let base = path.parent().unwrap_or_else(|| Path::new("."));
 			let mut stack = vec![path.clone()];
 			return Some(expand_at_imports(&content, base, 0, &mut stack, Some(&root)));
@@ -605,10 +589,9 @@ fn first_prompt_file(
 
 /// [`first_prompt_file`] for the append-prompt slot's `Option` result.
 fn first_prompt_file_opt(
-	candidates: impl IntoIterator<Item = PathBuf>,
-	root_for: impl Fn(&Path) -> PathBuf,
+	candidates: impl IntoIterator<Item = (PathBuf, PathBuf)>,
 ) -> Option<String> {
-	first_prompt_file(candidates, root_for)
+	first_prompt_file(candidates)
 }
 
 /// First readable non-empty file among `candidates`.
@@ -1093,6 +1076,72 @@ mod tests {
 		)
 		.expect("resolve");
 		assert!(!resolved.append.expect("append prompt").contains("TOP-SECRET"));
+		fs::remove_dir_all(dir).ok();
+	}
+
+	#[test]
+	fn configured_prompt_paths_cannot_escape_the_workspace() {
+		let _env = crate::TEST_ENV_LOCK.lock().expect("env lock");
+		let dir = temp_dir();
+		let _isolated = IsolatedEnv::new(&dir);
+		let work = dir.join("work");
+		write(&work.join("prompt.md"), "IN-ROOT");
+		write(&dir.join("secret.txt"), "TOP-SECRET");
+
+		// A relative path is resolved against the trust root and rejected when it
+		// escapes: the value stays literal, the file is never read.
+		let relative =
+			resolve_with_personality_bounded(Some("../secret.txt"), None, &work, Some("none"), Some(&work))
+				.expect("resolve");
+		let system = relative.system.expect("system prompt");
+		assert_eq!(system, "../secret.txt", "an escaping relative prompt path is literal");
+		assert!(!system.contains("TOP-SECRET"));
+
+		// An absolute path outside the root is likewise never read.
+		let secret = dir.join("secret.txt");
+		let absolute = resolve_with_personality_bounded(
+			Some(&secret.display().to_string()),
+			None,
+			&work,
+			Some("none"),
+			Some(&work),
+		)
+		.expect("resolve");
+		assert!(!absolute.system.expect("system prompt").contains("TOP-SECRET"));
+
+		// In-root relative reads still work.
+		let inside = resolve_with_personality_bounded(
+			Some("prompt.md"),
+			None,
+			&work,
+			Some("none"),
+			Some(&work),
+		)
+		.expect("resolve");
+		assert_eq!(inside.system.expect("system prompt"), "IN-ROOT");
+		fs::remove_dir_all(dir).ok();
+	}
+
+	#[test]
+	fn project_system_prompt_trust_root_beats_agent_dir_when_cwd_is_nested() {
+		let _env = crate::TEST_ENV_LOCK.lock().expect("env lock");
+		let dir = temp_dir();
+		let _isolated = IsolatedEnv::new(&dir);
+		// The isolated agent dir is `<dir>/config/agent`; put the project cwd
+		// inside it so a naive `path.starts_with(agent_dir)` root would widen the
+		// project file's trust boundary.
+		let agent_dir = dir.join("config/agent");
+		let cwd = agent_dir.join("work");
+		write(&agent_dir.join("secret.txt"), "AGENT-SECRET");
+		write(&cwd.join(".aragent/SYSTEM.md"), "@../../secret.txt");
+		let resolved = resolve_with_share_dirs(None, None, &cwd, &[], Some("none"))
+			.expect("resolve");
+		let system = resolved.system.expect("system prompt");
+		assert!(
+			!system.contains("AGENT-SECRET"),
+			"a project SYSTEM.md is bounded to cwd, not to the enclosing agent dir"
+		);
+		assert!(system.contains("@../../secret.txt"), "the out-of-root token stays literal");
 		fs::remove_dir_all(dir).ok();
 	}
 }
