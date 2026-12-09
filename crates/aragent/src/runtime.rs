@@ -3632,6 +3632,29 @@ fn transport_retry_override(max_retries: u32) -> Option<u32> {
 	(max_retries == 0).then_some(0)
 }
 
+/// Anthropic models served through an OpenAI-compatible gateway accept
+/// Anthropic-style `cache_control` breakpoints (donor `cacheControlFormat:
+/// "anthropic"`, set for OpenRouter `anthropic/*`). Plain OpenAI models reject
+/// the field, so the flag follows the exact route.
+fn accepts_anthropic_cache_control(target: &WireTarget<'_>) -> bool {
+	target.provider == "openrouter" && target.model.to_ascii_lowercase().starts_with("anthropic/")
+}
+
+/// Cache retention for provider-level prompt caching.
+///
+/// Donor `resolveCacheRetention`: the per-request option wins, then
+/// `PI_CACHE_RETENTION` (`long` | `short` | `none`), then `short`. Anthropic
+/// caching is therefore on by default, matching the donor, while an operator
+/// can still disable or extend it.
+fn resolve_cache_retention() -> pi_agent::provider_anthropic::CacheRetention {
+	use pi_agent::provider_anthropic::CacheRetention;
+	match std::env::var("PI_CACHE_RETENTION").ok().as_deref() {
+		Some("long") => CacheRetention::Long,
+		Some("none") => CacheRetention::None,
+		_ => CacheRetention::Short,
+	}
+}
+
 /// Build the provider the resolved dialect names. This is the only place the
 /// CLI chooses an adapter, so the root turn and every child share one mapping.
 fn wire_provider(
@@ -3710,6 +3733,10 @@ fn wire_provider(
 				.with_effort(target.effort.map(str::to_string))
 				.with_images(target.supports_images)
 				.with_prompt_cache_enabled(target.provider == "kimi-code")
+				// Anthropic models served through an OpenAI-compatible gateway
+				// (OpenRouter) accept Anthropic `cache_control` breakpoints on the
+				// newest message; plain OpenAI models reject the field.
+				.with_anthropic_cache_control(accepts_anthropic_cache_control(target))
 				.with_usage_in_streaming(usage_in_streaming)
 				.with_session_id(session_id)
 				.with_prompt_cache_key(prompt_cache_key)
@@ -3795,6 +3822,9 @@ fn wire_provider(
 				.and_then(|info| info.max_tokens)
 				.map(|tokens| u32::try_from(tokens).unwrap_or(u32::MAX));
 			anthropic.supports_images = target.supports_images;
+			// Prompt caching defaults on (short TTL) as in the donor; the
+			// Anthropic adapter only applies it when this is not `None`.
+			anthropic.cache_retention = resolve_cache_retention();
 			anthropic.provider_id = Some(target.provider.to_string());
 			anthropic.claude_code_session_id = session_id;
 			// Caller headers from `config.yml` (the CLI's own override) or the

@@ -1108,6 +1108,24 @@ pub fn replayable_message_entries(entries: &[MessageEntry]) -> Vec<&MessageEntry
 		}
 		kept.remove(index);
 	}
+	trim_leading_non_user(kept)
+}
+
+/// Replay must never open with an assistant or tool turn: providers need a
+/// user turn to anchor the conversation, and an assistant-first prefix (a
+/// torn write, a `/clear` boundary landing mid-turn, or an old journal) is
+/// rejected by some APIs and confuses prefix caching on all of them.
+///
+/// Host-injected `developer` guidance is left alone — it is a valid lead and
+/// is mapped to a user turn by providers that have no developer role.
+fn trim_leading_non_user<'a>(mut kept: Vec<&'a MessageEntry>) -> Vec<&'a MessageEntry> {
+	let leading = kept
+		.iter()
+		.take_while(|entry| matches!(entry.message.role.as_str(), "assistant" | "toolResult"))
+		.count();
+	if leading > 0 {
+		kept.drain(..leading);
+	}
 	kept
 }
 
@@ -1174,7 +1192,7 @@ pub fn filter_messages_after_reset<'a>(
 			_ => kept.push(*message),
 		}
 	}
-	kept
+	trim_leading_non_user(kept)
 }
 
 impl MessageEntry {

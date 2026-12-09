@@ -952,13 +952,19 @@ impl RpcSession {
 	/// request on the branch reported usage.
 	#[must_use]
 	pub fn context_usage(&self) -> Option<Value> {
-		let tokens = match self.store.latest_context_tokens() {
-			Some(tokens) => tokens,
-			// `--no-session` never appends to the store, so read the last
-			// assistant usage mirrored from the loop: the reported occupancy,
-			// never a zero stand-in.
-			None => self.in_memory_context_tokens()?,
+		let provider_tokens =
+			self.store.latest_context_tokens().or_else(|| self.in_memory_context_tokens());
+		// Floor by the local stored estimate: provider usage anchors the newest
+		// *request*, which under-reports the stored history after a model switch,
+		// a tool burst, or an on-wire payload shrink. The donor uses the same
+		// `max(provider, storedEstimate)` floor for the compaction decision.
+		let tokens = match provider_tokens {
+			Some(tokens) => tokens.max(self.stored_context_tokens()),
+			None => self.stored_context_tokens(),
 		};
+		if tokens == 0 {
+			return None;
+		}
 		let limit = self.context_limit()?;
 		Some(json!({
 			"tokens": tokens,
@@ -969,6 +975,51 @@ impl RpcSession {
 				(tokens as f64 / limit as f64) * 100.0
 			},
 		}))
+	}
+
+	/// Local estimate of the stored conversation plus non-message overhead,
+	/// independent of provider-reported usage (donor
+	/// `estimateStoredContextTokens`).
+	fn stored_context_tokens(&self) -> u64 {
+		self.non_message_context_tokens() + self.context_message_tokens()
+	}
+
+	/// Token overhead outside the conversation: system prompt, tool schemas,
+	/// context files/personality/append prompt, and skills.
+	fn non_message_context_tokens(&self) -> u64 {
+		let (system_prompt, system_tools, system_context, skills) =
+			self.non_message_context_breakdown();
+		system_prompt + system_tools + system_context + skills
+	}
+
+	/// Per-category non-message overhead, shared by the usage floor and the
+	/// context breakdown so the two can never disagree.
+	fn non_message_context_breakdown(&self) -> (u64, u64, u64, u64) {
+		let count = |text: &str| pi_agent::Tokenizer::count_text(text) as u64;
+		let system_prompt = self.prompts.system.as_deref().map_or(0, |text| count(text));
+		let tools = self
+			.dump_tools()
+			.map(|tools| serde_json::to_string(&tools).unwrap_or_default())
+			.unwrap_or_default();
+		let mut context = String::new();
+		for file in &self.prompts.files {
+			context.push_str(&file.content);
+			context.push('\n');
+		}
+		if let Some(personality) = &self.prompts.personality {
+			context.push_str(personality);
+		}
+		if let Some(append) = self.runtime_append_prompt() {
+			context.push_str(&append);
+		}
+		let mut skills_text = String::new();
+		for skill in self.skill_snapshot.prompt_skills() {
+			skills_text.push_str(&skill.name);
+			skills_text.push_str(": ");
+			skills_text.push_str(&skill.description);
+			skills_text.push('\n');
+		}
+		(system_prompt, count(&tools), count(&context), count(&skills_text))
 	}
 
 	/// Occupancy of the newest reported request in the in-memory mirror.
@@ -4079,33 +4130,8 @@ impl RpcSession {
 	#[must_use]
 	pub fn context_breakdown(&self) -> Value {
 		let window = self.context_limit().unwrap_or(0) as u64;
-		let count = |text: &str| pi_agent::Tokenizer::count_text(text) as u64;
-		let system_prompt = self.prompts.system.as_deref().map_or(0, |text| count(text));
-		let tools = self
-			.dump_tools()
-			.map(|tools| serde_json::to_string(&tools).unwrap_or_default())
-			.unwrap_or_default();
-		let system_tools = count(&tools);
-		let mut context = String::new();
-		for file in &self.prompts.files {
-			context.push_str(&file.content);
-			context.push('\n');
-		}
-		if let Some(personality) = &self.prompts.personality {
-			context.push_str(personality);
-		}
-		if let Some(append) = self.runtime_append_prompt() {
-			context.push_str(&append);
-		}
-		let system_context = count(&context);
-		let mut skills_text = String::new();
-		for skill in self.skill_snapshot.prompt_skills() {
-			skills_text.push_str(&skill.name);
-			skills_text.push_str(": ");
-			skills_text.push_str(&skill.description);
-			skills_text.push('\n');
-		}
-		let skills = count(&skills_text);
+		let (system_prompt, system_tools, system_context, skills) =
+			self.non_message_context_breakdown();
 		let messages = self.context_message_tokens();
 		let total = system_prompt + system_tools + system_context + skills + messages;
 		let threshold = if window == 0 {
@@ -4430,7 +4456,12 @@ impl RpcSession {
 			.iter()
 			.take_while(|message| message.role == pi_agent::state::Role::System)
 			.count();
-		let compacted_suffix = &compacted[leading_system..];
+		// The prune notice is a user turn, so `leading_system` no longer covers
+		// the synthetic prefix. Start the retained suffix at `kept_at` (after the
+		// notice) so rewrites line up with the original kept tail; an
+		// under-budget prune has no report and starts at the first message.
+		let suffix_at = outcome.report.as_ref().map_or(leading_system, |report| report.kept_at);
+		let compacted_suffix = &compacted[suffix_at.min(compacted.len())..];
 		let original_suffix = &messages[kept_from.min(messages.len())..];
 		let kept: Vec<String> = replayable
 			.get(kept_from..)
@@ -4452,8 +4483,11 @@ impl RpcSession {
 			}
 		}
 		let rewritten = rewrites.len();
-		let synthetic: Vec<Value> = compacted[..leading_system]
+		// Runtime-only prefix: the user notice (leading system messages are
+		// re-injected by the next run and must not be duplicated here).
+		let synthetic: Vec<Value> = compacted[..suffix_at.min(compacted.len())]
 			.iter()
+			.filter(|message| message.role != pi_agent::state::Role::System)
 			.filter_map(|message| serde_json::to_value(message).ok())
 			.collect();
 		let tokens_before = messages
@@ -4474,6 +4508,7 @@ impl RpcSession {
 					"method": action,
 					"tokensBefore": tokens_before,
 					"messagesRemoved": kept_from,
+					"rewrittenToolResults": rewritten,
 				},
 			}),
 		};
@@ -4588,6 +4623,8 @@ impl RpcSession {
 					"display": false,
 					"attribution": "agent",
 					"details": {
+						"method": "summary",
+						"summary": summary.clone(),
 						"tokensBefore": tokens_before,
 						"messagesRemoved": messages_removed,
 					},

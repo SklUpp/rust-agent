@@ -653,6 +653,140 @@ pub struct StoredProjection {
 	pub preserve_branch: bool,
 }
 
+/// Structured provenance for one compaction entry.
+///
+/// Stored in the entry's `details` (the same place `tokensBefore` /
+/// `messagesRemoved` already live) so a reload can reconstruct what was
+/// compacted, how, and which anchor row the projection starts from without
+/// scraping free text. Unknown/legacy entries parse to all-`None` fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CompactionProvenance {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub method: Option<String>,
+	#[serde(
+		default,
+		rename = "tokensBefore",
+		skip_serializing_if = "Option::is_none"
+	)]
+	pub tokens_before: Option<u64>,
+	#[serde(
+		default,
+		rename = "tokensAfter",
+		skip_serializing_if = "Option::is_none"
+	)]
+	pub tokens_after: Option<u64>,
+	#[serde(
+		default,
+		rename = "messagesRemoved",
+		skip_serializing_if = "Option::is_none"
+	)]
+	pub messages_removed: Option<u64>,
+	/// Summary text for summarizer-class compactions; the notice text for
+	/// local prune/shake passes.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub summary: Option<String>,
+	/// Archive anchor: the compaction entry whose projection `kept`/`rewrites`
+	/// start from (`firstKeptEntryId` in the caller's result shape).
+	#[serde(
+		default,
+		rename = "firstKeptEntryId",
+		skip_serializing_if = "Option::is_none"
+	)]
+	pub first_kept: Option<String>,
+}
+
+impl CompactionProvenance {
+	/// Extract provenance from a persisted compaction entry.
+	#[must_use]
+	pub fn from_entry(entry: &SessionEntry) -> Option<Self> {
+		if entry.kind != "custom_message"
+			|| entry.extra.get("customType").and_then(Value::as_str) != Some("compaction")
+		{
+			return None;
+		}
+		let details = entry.extra.get("details");
+		let field_str = |key: &str| {
+			details
+				.and_then(|details| details.get(key))
+				.and_then(Value::as_str)
+				.map(str::to_string)
+		};
+		let field_u64 = |key: &str| details.and_then(|details| details.get(key)).and_then(Value::as_u64);
+		let method = field_str("method").or_else(|| Some("summary".to_string()));
+		let summary = field_str("summary").or_else(|| {
+			let content = entry.extra.get("content").and_then(Value::as_str)?;
+			// Local prune/shake entries store their notice as `content`; only
+			// summarizer-class methods own a model summary there.
+			(method.as_deref() == Some("summary")).then(|| content.to_string())
+		});
+		let provenance = Self {
+			method,
+			tokens_before: field_u64("tokensBefore"),
+			tokens_after: field_u64("tokensAfter"),
+			messages_removed: field_u64("messagesRemoved"),
+			summary,
+			first_kept: field_str("firstKeptEntryId"),
+		};
+		(provenance.method.is_some()
+			|| provenance.tokens_before.is_some()
+			|| provenance.messages_removed.is_some()
+			|| provenance.summary.is_some())
+		.then_some(provenance)
+	}
+
+	/// Merge provenance into a compaction entry's `details`, preserving fields
+	/// the caller already wrote. Idempotent: a replayed legacy entry gains the
+	/// fields it was missing without dropping its own.
+	pub fn apply_to_entry(&self, entry: &mut SessionEntry) {
+		entry
+			.extra
+			.entry("details")
+			.or_insert_with(|| Value::Object(serde_json::Map::new()));
+		let Some(details) = entry.extra.get_mut("details").and_then(Value::as_object_mut) else {
+			return;
+		};
+		if let Some(method) = &self.method {
+			details.entry("method").or_insert_with(|| Value::String(method.clone()));
+		}
+		if let Some(tokens) = self.tokens_before {
+			details.entry("tokensBefore").or_insert_with(|| Value::from(tokens));
+		}
+		if let Some(tokens) = self.tokens_after {
+			details.entry("tokensAfter").or_insert_with(|| Value::from(tokens));
+		}
+		if let Some(removed) = self.messages_removed {
+			details.entry("messagesRemoved").or_insert_with(|| Value::from(removed));
+		}
+		if let Some(summary) = &self.summary
+			&& self.method.as_deref() == Some("summary")
+		{
+			details.entry("summary").or_insert_with(|| Value::String(summary.clone()));
+		}
+		if let Some(anchor) = &self.first_kept {
+			details.entry("firstKeptEntryId").or_insert_with(|| Value::String(anchor.clone()));
+		}
+	}
+}
+
+/// Runtime-only synthetic prefix for a compaction projection: everything the
+/// next run must replay that has no archive row (the prune notice). Leading
+/// system messages are excluded — the next run re-injects the system prompt.
+fn compaction_synthetic_prefix(
+	messages: &[pi_agent::Message],
+	kept_at: usize,
+) -> Result<Vec<Value>, DurableError> {
+	let mut synthetic = Vec::new();
+	for message in messages.iter().take(kept_at) {
+		if message.role == Role::System || !pi_agent::compaction::is_compaction_notice(message) {
+			continue;
+		}
+		synthetic.push(
+			serde_json::to_value(message).map_err(|error| DurableError::new(error.to_string()))?,
+		);
+	}
+	Ok(synthetic)
+}
+
 /// Overlay in-place compaction rewrites onto archived entries.
 ///
 /// Archive rows stay immutable, so replay applies the selected projection's
@@ -1326,6 +1460,13 @@ impl DurableSession {
 			let parent = cursor.leaf.clone();
 			let mut stored = entry;
 			stored.parent_id = parent.clone();
+			// Make the entry self-describing: structured provenance travels with
+			// the row so a reload never has to scrape the notice text or infer
+			// which anchor the projection started from.
+			if let Some(mut provenance) = CompactionProvenance::from_entry(&stored) {
+				provenance.first_kept = provenance.first_kept.or_else(|| Some(stored.id.clone()));
+				provenance.apply_to_entry(&mut stored);
+			}
 			let msg = NewMessage {
 				id: stored.id.clone(),
 				session_id: session_id.clone(),
@@ -1357,6 +1498,29 @@ impl DurableSession {
 			Ok(())
 		})?;
 		Ok(id)
+	}
+
+	/// Structured provenance of the compaction that anchors the active
+	/// projection, if any. Reads the persisted entry so a session written
+	/// before provenance was structured still parses instead of erroring.
+	pub fn compaction_provenance(&self) -> StoreResult<Option<CompactionProvenance>> {
+		let Some(anchor) = lock(&self.projection)
+			.as_ref()
+			.and_then(|projection| projection.anchor.clone())
+		else {
+			return Ok(None);
+		};
+		self.writer.call(move |store| {
+			let Some(record) = store.message(&anchor)? else {
+				return Ok(None);
+			};
+			let entry: SessionEntry = serde_json::from_value(record.payload).map_err(|error| {
+				StoreError::Corrupt(format!(
+					"compaction anchor {anchor} is not a session entry: {error}"
+				))
+			})?;
+			Ok(CompactionProvenance::from_entry(&entry))
+		})
 	}
 
 	/// Unresolved executions for startup surfacing. Presence is not proof the
@@ -1854,19 +2018,7 @@ impl DurableBoundary for DurableSession {
 		}
 		// Runtime-only synthetic prefix (the compaction notice). The original
 		// system prompt is re-injected by the next run, so it is not stored.
-		let mut synthetic = Vec::new();
-		for message in &messages[..report.kept_at] {
-			if message.role == Role::System
-				&& !message
-					.content
-					.starts_with(pi_agent::compaction::COMPACTION_NOTICE_PREFIX)
-			{
-				continue;
-			}
-			synthetic.push(
-				serde_json::to_value(message).map_err(|error| DurableError::new(error.to_string()))?,
-			);
-		}
+		let synthetic = compaction_synthetic_prefix(messages, report.kept_at)?;
 		let previous_rewrites = lock(&self.projection)
 			.as_ref()
 			.map(|projection| projection.rewrites.clone())
@@ -1998,20 +2150,7 @@ impl DurableBoundary for DurableSession {
 				preserve_branch: true,
 			},
 			(true, _) => {
-				let mut synthetic = Vec::new();
-				for message in &messages[..report.kept_at] {
-					if message.role == Role::System
-						&& !message
-							.content
-							.starts_with(pi_agent::compaction::COMPACTION_NOTICE_PREFIX)
-					{
-						continue;
-					}
-					synthetic.push(
-						serde_json::to_value(message)
-							.map_err(|error| DurableError::new(error.to_string()))?,
-					);
-				}
+				let synthetic = compaction_synthetic_prefix(messages, report.kept_at)?;
 				StoredProjection {
 					kept,
 					synthetic,
@@ -3239,7 +3378,20 @@ mod runtime_replay_validation_tests {
 
 pub fn validate_runtime_replay(messages: &[pi_agent::Message]) -> StoreResult<()> {
 	let mut pending: HashMap<String, usize> = HashMap::new();
+	let mut lead: Option<pi_agent::Role> = None;
 	for message in messages {
+		if message.role != pi_agent::Role::System && lead.is_none() {
+			lead = Some(message.role);
+			// Providers anchor history on a user turn. A replay that opens with
+			// an assistant answer or a tool result is a torn/torn-projection
+			// artifact (or a mid-turn `/clear`), never something to send.
+			if matches!(message.role, pi_agent::Role::Assistant | pi_agent::Role::Tool) {
+				return Err(StoreError::Corrupt(format!(
+					"conversation starts with a {:?} message instead of a user turn",
+					message.role
+				)));
+			}
+		}
 		match message.role {
 			pi_agent::Role::Assistant => {
 				if !pending.is_empty() {
