@@ -1,5 +1,12 @@
 use crate::mcp::types::MCPServerConfig;
 
+/// Validate one MCP server entry.
+///
+/// OAuth is accepted: `auth.type == "oauth"` or an `oauth` block makes the
+/// connection resolve a bearer token through
+/// [`crate::mcp::oauth::McpAuthProvider`]. A static `Authorization` header and
+/// OAuth are mutually exclusive so a stale configured token cannot silently
+/// shadow a refreshable credential.
 pub fn validate_server_config(name: &str, config: &MCPServerConfig) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
 
@@ -13,45 +20,13 @@ pub fn validate_server_config(name: &str, config: &MCPServerConfig) -> Result<()
             if h.url.trim().is_empty() {
                 errors.push(format!("Server \"{}\": http server requires \"url\" field", name));
             }
-            if let Some(auth) = &h.auth {
-                if auth.get("type").and_then(|v| v.as_str()) == Some("oauth") {
-                    errors.push(format!(
-                        "Server \"{}\": OAuth authentication requires credential storage (step 5)",
-                        name
-                    ));
-                }
-            }
-            if h.oauth.is_some()
-                && !h.headers.contains_key("Authorization")
-                && !h.headers.contains_key("authorization")
-            {
-                errors.push(format!(
-                    "Server \"{}\": OAuth authentication requires credential storage (step 5)",
-                    name
-                ));
-            }
+            validate_auth(name, h.url.trim(), &h.headers, h.auth.as_ref(), h.oauth.as_ref(), &mut errors);
         }
         MCPServerConfig::Sse(s) => {
             if s.url.trim().is_empty() {
                 errors.push(format!("Server \"{}\": sse server requires \"url\" field", name));
             }
-            if let Some(auth) = &s.auth {
-                if auth.get("type").and_then(|v| v.as_str()) == Some("oauth") {
-                    errors.push(format!(
-                        "Server \"{}\": OAuth authentication requires credential storage (step 5)",
-                        name
-                    ));
-                }
-            }
-            if s.oauth.is_some()
-                && !s.headers.contains_key("Authorization")
-                && !s.headers.contains_key("authorization")
-            {
-                errors.push(format!(
-                    "Server \"{}\": OAuth authentication requires credential storage (step 5)",
-                    name
-                ));
-            }
+            validate_auth(name, s.url.trim(), &s.headers, s.auth.as_ref(), s.oauth.as_ref(), &mut errors);
         }
     }
 
@@ -59,5 +34,65 @@ pub fn validate_server_config(name: &str, config: &MCPServerConfig) -> Result<()
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+fn validate_auth(
+    name: &str,
+    url: &str,
+    headers: &std::collections::HashMap<String, String>,
+    auth: Option<&serde_json::Value>,
+    oauth: Option<&serde_json::Value>,
+    errors: &mut Vec<String>,
+) {
+    let auth_type = auth
+        .and_then(|auth| auth.get("type"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim);
+    match auth_type {
+        None | Some("oauth" | "bearer" | "none" | "apiKey") => {}
+        Some(other) => errors.push(format!(
+            "Server \"{name}\": unknown auth type \"{other}\" (expected oauth, bearer, apiKey, or none)"
+        )),
+    }
+
+    let oauth_requested = auth_type == Some("oauth") || oauth.is_some();
+    if let Some(oauth) = oauth {
+        if !oauth.is_object() {
+            errors.push(format!(
+                "Server \"{name}\": \"oauth\" must be an object (clientId, scopes, resource, callbackPort)"
+            ));
+        }
+    }
+    if oauth_requested {
+        if url.is_empty() {
+            errors.push(format!(
+                "Server \"{name}\": OAuth requires a server \"url\" to discover metadata"
+            ));
+        }
+        let has_static_auth = headers
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case("authorization"));
+        if has_static_auth {
+            errors.push(format!(
+                "Server \"{name}\": set either an Authorization header or OAuth, not both"
+            ));
+        }
+        if let Some(client_id) = oauth
+            .and_then(|oauth| oauth.get("clientId"))
+            .and_then(serde_json::Value::as_str)
+            && client_id.trim().is_empty()
+        {
+            errors.push(format!(
+                "Server \"{name}\": \"oauth.clientId\" must not be empty"
+            ));
+        }
+        if let Some(scopes) = oauth.and_then(|oauth| oauth.get("scopes"))
+            && !scopes.is_array()
+        {
+            errors.push(format!(
+                "Server \"{name}\": \"oauth.scopes\" must be an array of strings"
+            ));
+        }
     }
 }

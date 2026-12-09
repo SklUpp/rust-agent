@@ -153,8 +153,8 @@ fn mcp_config_debug_redacts_credentials() {
 	assert!(debug_sse.contains("[REDACTED]"));
 }
 
-#[tokio::test]
-async fn test_oauth_explicit_rejection() {
+#[test]
+fn test_oauth_config_validation() {
     let http_cfg = MCPServerConfig::Http(MCPHttpServerConfig {
         url: "https://example.com/mcp".to_string(),
         headers: HashMap::new(),
@@ -164,11 +164,49 @@ async fn test_oauth_explicit_rejection() {
         auth: Some(json!({ "type": "oauth" })),
         oauth: None,
     });
-    let err = validate_server_config("oauth_server", &http_cfg).unwrap_err();
-    assert!(err.iter().any(|e| e.contains("OAuth authentication requires credential storage")));
+    // OAuth is accepted: the token is resolved through the auth provider.
+    assert!(validate_server_config("oauth_server", &http_cfg).is_ok());
 
-    let res = connect_to_server("oauth_server", http_cfg).await;
-    assert!(res.is_err());
+    // An `oauth` block is accepted on its own too.
+    let mut block_only = http_cfg.clone();
+    if let MCPServerConfig::Http(http) = &mut block_only {
+        http.auth = None;
+        http.oauth = Some(json!({ "clientId": "client-1", "scopes": ["read"] }));
+    }
+    assert!(validate_server_config("oauth_server", &block_only).is_ok());
+
+    // A static Authorization header plus OAuth is ambiguous.
+    let mut with_static = http_cfg.clone();
+    if let MCPServerConfig::Http(http) = &mut with_static {
+        http.headers
+            .insert("authorization".to_string(), "Bearer static".to_string());
+    }
+    let err = validate_server_config("oauth_server", &with_static).unwrap_err();
+    assert!(err.iter().any(|e| e.contains("not both")), "{err:?}");
+
+    // Unknown auth types and malformed oauth blocks are rejected.
+    let mut bad_type = http_cfg.clone();
+    if let MCPServerConfig::Http(http) = &mut bad_type {
+        http.auth = Some(json!({ "type": "kerberos" }));
+        http.oauth = None;
+    }
+    let err = validate_server_config("oauth_server", &bad_type).unwrap_err();
+    assert!(err.iter().any(|e| e.contains("unknown auth type")), "{err:?}");
+
+    let mut bad_oauth = http_cfg.clone();
+    if let MCPServerConfig::Http(http) = &mut bad_oauth {
+        http.oauth = Some(json!("not-an-object"));
+    }
+    let err = validate_server_config("oauth_server", &bad_oauth).unwrap_err();
+    assert!(err.iter().any(|e| e.contains("must be an object")), "{err:?}");
+
+    // OAuth needs the server URL for RFC 9728 discovery.
+    let mut no_url = http_cfg.clone();
+    if let MCPServerConfig::Http(http) = &mut no_url {
+        http.url = "  ".to_string();
+    }
+    let err = validate_server_config("oauth_server", &no_url).unwrap_err();
+    assert!(err.iter().any(|e| e.contains("requires a server \"url\"")), "{err:?}");
 }
 
 #[tokio::test]

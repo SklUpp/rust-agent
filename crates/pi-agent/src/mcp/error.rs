@@ -6,7 +6,7 @@ pub enum McpError {
     #[error("Configuration error: {0}")]
     Config(String),
 
-    #[error("OAuth authentication requires credential storage (step 5): {0}")]
+    #[error("OAuth authentication is unavailable for this transport: {0}")]
     OAuthUnsupported(String),
 
     #[error("Transport error: {0}")]

@@ -99,6 +99,9 @@ pub struct McpConnection {
 	pub server_info: MCPServerInfo,
 	pub capabilities: MCPServerCapabilities,
 	pub instructions: Option<String>,
+	/// Bearer-token provider when the server authenticates with OAuth. Kept so a
+	/// later 401 can force one refresh without re-running discovery.
+	pub auth: Option<Arc<dyn crate::mcp::oauth::McpAuthProvider>>,
 	/// Teardown has started. Every request path checks this before dispatch, so
 	/// nothing new reaches a transport that is going away and a rejected
 	/// request is a definite "never executed".
@@ -230,12 +233,74 @@ pub async fn connect_to_server(
 ) -> Result<McpConnection, McpError> {
 	#[cfg(feature = "test-support")]
 	{
-		connect_to_server_internal(name, config, None).await
+		connect_to_server_internal(name, config, None, None).await
 	}
 	#[cfg(not(feature = "test-support"))]
 	{
-		connect_to_server_internal(name, config).await
+		connect_to_server_internal(name, config, None).await
 	}
+}
+
+/// Connect with an OAuth (or other bearer-token) provider.
+///
+/// The access token is injected as `Authorization: Bearer …` before the
+/// handshake. A 401/403 from the server triggers exactly one forced refresh
+/// ([`McpAuthProvider::refresh_after_failure`]) and one retry with the new
+/// token; a second auth failure is returned as-is.
+pub async fn connect_to_server_with_auth(
+	name: &str,
+	config: MCPServerConfig,
+	auth: Option<Arc<dyn crate::mcp::oauth::McpAuthProvider>>,
+) -> Result<McpConnection, McpError> {
+	let Some(provider) = auth else {
+		return connect_to_server(name, config).await;
+	};
+	let token = provider.access_token().await?;
+	let authorized = with_bearer(config.clone(), &token);
+	#[cfg(feature = "test-support")]
+	let first = {
+		connect_to_server_internal(name, authorized, Some(provider.clone()), None).await
+	};
+	#[cfg(not(feature = "test-support"))]
+	let first = { connect_to_server_internal(name, authorized, Some(provider.clone())).await };
+	match first {
+		Ok(connection) => Ok(connection),
+		Err(error) if crate::mcp::oauth::is_auth_failure(&error) => {
+			match provider.refresh_after_failure().await? {
+				Some(token) => {
+					let authorized = with_bearer(config, &token);
+					#[cfg(feature = "test-support")]
+					{
+						connect_to_server_internal(name, authorized, Some(provider), None).await
+					}
+					#[cfg(not(feature = "test-support"))]
+					{
+						connect_to_server_internal(name, authorized, Some(provider)).await
+					}
+				},
+				None => Err(error),
+			}
+		},
+		Err(error) => Err(error),
+	}
+}
+
+/// Replace any configured `Authorization` header with a provider token. The
+/// generated header wins over configuration, but validation already rejects the
+/// ambiguous combination.
+fn with_bearer(config: MCPServerConfig, token: &str) -> MCPServerConfig {
+	let header = format!("Bearer {}", token.trim());
+	let mut config = config;
+	let headers = match &mut config {
+		MCPServerConfig::Http(http) => Some(&mut http.headers),
+		MCPServerConfig::Sse(sse) => Some(&mut sse.headers),
+		MCPServerConfig::Stdio(_) => None,
+	};
+	if let Some(headers) = headers {
+		headers.retain(|key, _| !key.eq_ignore_ascii_case("authorization"));
+		headers.insert("Authorization".to_string(), header);
+	}
+	config
 }
 
 #[cfg(feature = "test-support")]
@@ -254,12 +319,19 @@ pub async fn connect_to_stdio_server_with_kill_seam(
 			let _ = tx.send(ctrl);
 		}),
 	};
-	let conn = connect_to_server_internal(name, MCPServerConfig::Stdio(config), Some(hook)).await?;
+	let conn = connect_to_server_internal(
+		name,
+		MCPServerConfig::Stdio(config),
+		None,
+		Some(hook),
+	)
+	.await?;
 	Ok((conn, rx))
 }
 async fn connect_to_server_internal(
 	name: &str,
 	config: MCPServerConfig,
+	auth: Option<Arc<dyn crate::mcp::oauth::McpAuthProvider>>,
 	#[cfg(feature = "test-support")]
 	test_hook: Option<crate::mcp::transports::rmcp_adapter::ChildKillHook>,
 ) -> Result<McpConnection, McpError> {
@@ -279,6 +351,7 @@ async fn connect_to_server_internal(
 		server_info: init_result.server_info,
 		capabilities: init_result.capabilities,
 		instructions: init_result.instructions,
+		auth,
 		closed: AtomicBool::new(false),
 		transport_epoch: AtomicU64::new(1),
 		failed_epoch: AtomicU64::new(0),
@@ -320,6 +393,7 @@ impl McpConnection {
 			server_info,
 			capabilities,
 			instructions,
+			auth: None,
 			closed: AtomicBool::new(false),
 			transport_epoch: AtomicU64::new(1),
 			failed_epoch: AtomicU64::new(0),
@@ -328,6 +402,16 @@ impl McpConnection {
 			state_barrier: Arc::new(AsyncMutex::new(())),
 			#[cfg(feature = "test-support")]
 			test_hook: None,
+		}
+	}
+
+	/// Force an OAuth refresh (used after a 401/403 from a live session). The
+	/// caller reconnects with the returned token; `None` means no provider or no
+	/// refresh token, so the auth failure stands.
+	pub async fn refresh_auth(&self) -> Result<Option<String>, McpError> {
+		match &self.auth {
+			Some(auth) => auth.refresh_after_failure().await,
+			None => Ok(None),
 		}
 	}
 
