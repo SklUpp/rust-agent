@@ -908,6 +908,204 @@ private fun RuntimeEnvironmentPane(
     }
 }
 
+/** Source chips: Agent covers the native agent + its runtime, Router covers the :router process and Go router. */
+private enum class LogSourceFilter(val label: String, val sources: Set<LogSource>) {
+    ALL("All", emptySet()),
+    APP("App", setOf(LogSource.APP)),
+    AGENT("Agent", setOf(LogSource.AGENT, LogSource.NATIVE)),
+    ROUTER("Router", setOf(LogSource.ROUTER, LogSource.ROUTER_SERVICE)),
+}
+
+private enum class LogLevelFilter(val label: String, val levels: Set<LogLevel>) {
+    ALL("ALL", emptySet()),
+    WARN_PLUS("WARN+", setOf(LogLevel.WARN, LogLevel.ERROR)),
+    ERROR("ERROR", setOf(LogLevel.ERROR)),
+}
+
+@Composable
+private fun LogsViewerPane(modifier: Modifier) {
+    val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val filesDir = remember(context) { context.applicationContext.filesDir }
+    val repository = remember(filesDir) { LogSnapshotRepository(filesDir) }
+
+    var sourceFilter by rememberSaveable { mutableStateOf(LogSourceFilter.ALL) }
+    var levelFilter by rememberSaveable { mutableStateOf(LogLevelFilter.ALL) }
+    var search by rememberSaveable { mutableStateOf("") }
+    var entries by remember { mutableStateOf<List<LogEntry>>(emptyList()) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var confirmClear by remember { mutableStateOf(false) }
+
+    val filter = remember(sourceFilter, levelFilter) {
+        LogFilter(
+            sources = sourceFilter.sources,
+            levels = levelFilter.levels,
+            limit = 500,
+        )
+    }
+    // Search only filters the loaded page, so typing never re-reads files.
+    val visibleEntries = remember(entries, search) {
+        if (search.isBlank()) {
+            entries
+        } else {
+            entries.filter { it.line.contains(search, ignoreCase = true) }
+        }
+    }
+
+    // Poll while the viewer is composed so appended lines show up without
+    // leaving the sheet; Refresh restarts the effect immediately.
+    LaunchedEffect(filter, refreshTick) {
+        while (true) {
+            entries = withContext(Dispatchers.IO) { repository.recent(filter) }
+            delay(3_000)
+        }
+    }
+
+    val exportText = visibleEntries.joinToString("\n") { "${it.source.label}: ${it.line}" }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Logs (${visibleEntries.size})", style = MaterialTheme.typography.titleSmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { refreshTick++ }) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh logs")
+                }
+                IconButton(
+                    onClick = { clipboard.setText(AnnotatedString(exportText)) },
+                    enabled = visibleEntries.isNotEmpty(),
+                ) {
+                    Icon(AragentIcons.Outlined.ContentCopy, contentDescription = "Copy logs")
+                }
+                IconButton(
+                    onClick = { shareText(context, exportText) },
+                    enabled = visibleEntries.isNotEmpty(),
+                ) {
+                    Icon(Icons.Outlined.Share, contentDescription = "Share logs")
+                }
+                IconButton(onClick = { confirmClear = true }) {
+                    Icon(Icons.Outlined.Delete, contentDescription = "Clear logs")
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LogSourceFilter.entries.forEach { option ->
+                FilterChip(
+                    selected = sourceFilter == option,
+                    onClick = { sourceFilter = option },
+                    label = { Text(option.label) },
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LogLevelFilter.entries.forEach { option ->
+                FilterChip(
+                    selected = levelFilter == option,
+                    onClick = { levelFilter = option },
+                    label = { Text(option.label) },
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            singleLine = true,
+            label = { Text("Search logs") },
+            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+        )
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (visibleEntries.isEmpty()) {
+                item {
+                    Text(
+                        text = "No log lines for this filter yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            items(visibleEntries) { entry ->
+                Text(
+                    text = "${entry.source.label}: ${entry.line}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = logLineColor(entry.level),
+                )
+            }
+        }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear logs?") },
+            text = { Text("Deletes the app, agent, and router log files.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClear = false
+                        entries = emptyList()
+                        scope.launch {
+                            withContext(Dispatchers.IO) { repository.clear() }
+                            refreshTick++
+                        }
+                    },
+                ) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun logLineColor(level: LogLevel?) = when (level) {
+    LogLevel.ERROR -> MaterialTheme.colorScheme.error
+    LogLevel.WARN -> MaterialTheme.colorScheme.tertiary
+    LogLevel.INFO -> MaterialTheme.colorScheme.onSurface
+    LogLevel.DEBUG, null -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+private fun shareText(context: Context, text: String) {
+    if (text.isBlank()) return
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    runCatching { context.startActivity(Intent.createChooser(intent, "Share logs")) }
+}
+
 private val InspectorSection.label: String
     get() = when (this) {
         InspectorSection.MCP -> "MCP & OAuth"
