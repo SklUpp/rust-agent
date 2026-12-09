@@ -80,11 +80,12 @@ impl AuthChallenge {
 	#[must_use]
 	pub fn parse(header: &str) -> Self {
 		let mut challenge = Self::default();
-		let rest = header
-			.trim()
-			.strip_prefix("Bearer")
-			.or_else(|| header.trim().strip_prefix("bearer"))
-			.unwrap_or(header);
+		let trimmed = header.trim();
+		let rest = trimmed
+			.split_once(char::is_whitespace)
+			.filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+			.map(|(_, rest)| rest)
+			.unwrap_or(trimmed);
 		for part in rest.split(',') {
 			let Some((key, value)) = part.split_once('=') else {
 				continue;
@@ -238,13 +239,13 @@ pub fn authorization_server_metadata_urls(issuer: &str) -> Vec<String> {
 /// scheme+host. A metadata document for another issuer is never accepted.
 #[must_use]
 pub fn issuer_matches(expected: &str, actual: &str) -> bool {
-	let normalize = |value: &str| {
+	fn normalize(value: &str) -> String {
 		let trimmed = value.trim().trim_end_matches('/');
-		match (origin(trimmed), ) {
-			(Some(origin),) => format!("{origin}{}", path_of(trimmed).trim_end_matches('/')),
-			(None,) => trimmed.to_ascii_lowercase(),
+		match origin(trimmed) {
+			Some(origin) => format!("{origin}{}", path_of(trimmed).trim_end_matches('/')),
+			None => trimmed.to_ascii_lowercase(),
 		}
-	};
+	}
 	normalize(expected) == normalize(actual)
 }
 
