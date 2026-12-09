@@ -42,6 +42,9 @@ android {
 
     buildTypes {
         release {
+            // Sign release builds with the debug key when no release keystore
+            // is configured so CI can verify and ship an installable R8 APK.
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

@@ -31,7 +31,7 @@ pi-iso = { workspace = true }
 pi-vcs.workspace = true
 ruzstd.workspace = true
 xutf.workspace = true
-pi-ast = { workspace = true, default-features = false, features = ["core-grammars"] }
+pi-ast = { path = "../pi-ast", default-features = false, features = ["core-grammars"] }
 portable-pty = { workspace = true }
 xxhash-rust = { workspace = true }
 webpki-roots = { workspace = true }
