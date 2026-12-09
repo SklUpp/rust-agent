@@ -874,7 +874,7 @@ jobs:
           test -s android/app/src/main/assets/python314.zip
           chmod +x android/gradlew
           ls -l "$jnilibs"
-          ls -l "$evaljnilibs" | head -40
+          ls -l "$evaljnilibs"
           ls -l android/app/src/main/assets
       - name: Assemble debug and R8 release APKs
         run: |
