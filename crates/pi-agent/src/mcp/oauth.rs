@@ -379,9 +379,10 @@ impl McpOAuthClient {
 		&self.resource
 	}
 
-	/// Plain `http://` endpoints are only tolerated when the MCP server itself
-	/// is loopback, so a remote server cannot point discovery at localhost.
-	fn allows_loopback_http(&self) -> bool {
+	/// Loopback endpoints (any scheme) are only tolerated when the MCP server
+	/// itself is loopback, so a remote server cannot point discovery at
+	/// localhost.
+	fn allows_loopback(&self) -> bool {
 		is_loopback_url(&self.server_url)
 	}
 }
@@ -411,9 +412,9 @@ pub fn is_loopback_host(host: &str) -> bool {
 	host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
 }
 
-/// Whether `url` addresses a loopback host. Plain-loopback endpoints are only
+/// Whether `url` addresses a loopback host. Loopback endpoints are only
 /// acceptable when the MCP server itself is loopback: a remote server must not
-/// be able to steer discovery at `http://127.0.0.1:…`.
+/// be able to steer discovery at `http://127.0.0.1:…` or `https://localhost/…`.
 #[must_use]
 pub fn is_loopback_url(url: &str) -> bool {
 	let Some((_, authority)) = scheme_and_authority(url) else {
@@ -425,11 +426,13 @@ pub fn is_loopback_url(url: &str) -> bool {
 
 /// Validate an OAuth URL before it is fetched or returned to the caller.
 ///
-/// Only `https://` is accepted. Plain `http://` is additionally accepted on a
-/// loopback host **only** when `allow_loopback_http` is set (the MCP server is
-/// loopback itself). `file:`/`data:` schemes, empty hosts, non-absolute URLs and
-/// userinfo-bearing URLs are rejected so a discovered or announced endpoint
-/// cannot redirect the flow at a local file or a private service.
+/// `https://` is required, except that plain `http://` is accepted on a loopback
+/// host. Any loopback host (`http` or `https`) is refused unless
+/// `allow_loopback` is set (the MCP server is loopback itself), so a remote
+/// server cannot point discovery, registration or tokens at a local service.
+/// `file:`/`data:` schemes, empty hosts, non-absolute URLs and userinfo-bearing
+/// URLs are rejected so a discovered or announced endpoint cannot redirect the
+/// flow at a local file or a private service.
 ///
 /// # Errors
 ///
@@ -437,7 +440,7 @@ pub fn is_loopback_url(url: &str) -> bool {
 pub fn validate_oauth_url(
 	url: &str,
 	what: &str,
-	allow_loopback_http: bool,
+	allow_loopback: bool,
 ) -> Result<(), McpError> {
 	let Some((scheme, authority)) = scheme_and_authority(url) else {
 		return Err(McpError::Config(format!(
@@ -453,12 +456,15 @@ pub fn validate_oauth_url(
 	if host.is_empty() {
 		return Err(McpError::Config(format!("{what} has no host: {url}")));
 	}
+	let loopback = is_loopback_host(host);
+	if loopback && !allow_loopback {
+		return Err(McpError::Config(format!(
+			"{what} points at a loopback host, which is not allowed for a non-loopback MCP server: {url}"
+		)));
+	}
 	match scheme.to_ascii_lowercase().as_str() {
 		"https" => Ok(()),
-		"http" if allow_loopback_http && is_loopback_host(host) => Ok(()),
-		"http" if !allow_loopback_http => Err(McpError::Config(format!(
-			"{what} must use https: plain http is not allowed for a non-loopback MCP server: {url}"
-		))),
+		"http" if loopback => Ok(()),
 		"http" => Err(McpError::Config(format!(
 			"{what} must use https; plain http is only allowed for loopback hosts: {url}"
 		))),
@@ -477,20 +483,20 @@ fn same_origin(left: &str, right: &str) -> bool {
 
 fn validate_oauth_endpoints(
 	metadata: &AuthorizationServerMetadata,
-	allow_loopback_http: bool,
+	allow_loopback: bool,
 ) -> Result<(), McpError> {
 	validate_oauth_url(
 		&metadata.authorization_endpoint,
 		"OAuth authorization_endpoint",
-		allow_loopback_http,
+		allow_loopback,
 	)?;
 	validate_oauth_url(
 		&metadata.token_endpoint,
 		"OAuth token_endpoint",
-		allow_loopback_http,
+		allow_loopback,
 	)?;
 	if let Some(endpoint) = metadata.registration_endpoint.as_deref() {
-		validate_oauth_url(endpoint, "OAuth registration_endpoint", allow_loopback_http)?;
+		validate_oauth_url(endpoint, "OAuth registration_endpoint", allow_loopback)?;
 	}
 	Ok(())
 }
@@ -513,12 +519,12 @@ impl McpOAuthClient {
 			.map(str::trim)
 			.filter(|hint| !hint.is_empty());
 		let mut last_error = None;
-		let allow_loopback_http = self.allows_loopback_http();
+		let allow_loopback = self.allows_loopback();
 		for url in resource_metadata_urls(&self.resource, hint) {
 			if let Err(error) = validate_oauth_url(
 				&url,
 				"OAuth protected-resource metadata URL",
-				allow_loopback_http,
+				allow_loopback,
 			) {
 				last_error = Some(error);
 				continue;
@@ -559,12 +565,12 @@ impl McpOAuthClient {
 		issuer: &str,
 	) -> Result<AuthorizationServerMetadata, McpError> {
 		let mut last_error = None;
-		let allow_loopback_http = self.allows_loopback_http();
+		let allow_loopback = self.allows_loopback();
 		for url in authorization_server_metadata_urls(issuer) {
 			if let Err(error) = validate_oauth_url(
 				&url,
 				"OAuth authorization-server metadata URL",
-				allow_loopback_http,
+				allow_loopback,
 			) {
 				last_error = Some(error);
 				continue;
@@ -583,7 +589,7 @@ impl McpOAuthClient {
 				)));
 				continue;
 			}
-			if let Err(error) = validate_oauth_endpoints(&metadata, allow_loopback_http) {
+			if let Err(error) = validate_oauth_endpoints(&metadata, allow_loopback) {
 				// A document that advertises a non-HTTPS endpoint is treated as
 				// hostile: fail loudly instead of silently falling through to
 				// another candidate.
@@ -624,7 +630,7 @@ impl McpOAuthClient {
 		validate_oauth_url(
 			endpoint,
 			"OAuth registration endpoint",
-			self.allows_loopback_http(),
+			self.allows_loopback(),
 		)?;
 		let body = serde_json::json!({
 			"client_name": client_name,
@@ -662,7 +668,7 @@ impl McpOAuthClient {
 		validate_oauth_url(
 			&metadata.authorization_endpoint,
 			"OAuth authorization endpoint",
-			self.allows_loopback_http(),
+			self.allows_loopback(),
 		)?;
 		let mut query: Vec<(&str, String)> = vec![
 			("response_type", "code".to_string()),
@@ -761,7 +767,7 @@ impl McpOAuthClient {
 		client_secret: Option<&str>,
 		form: &[(&str, String)],
 	) -> Result<OAuthTokens, McpError> {
-		validate_oauth_url(endpoint, "OAuth token endpoint", self.allows_loopback_http())?;
+		validate_oauth_url(endpoint, "OAuth token endpoint", self.allows_loopback())?;
 		let mut request = self
 			.http
 			.post(endpoint)
@@ -1385,10 +1391,23 @@ mod tests {
 		assert!(validate_oauth_url("http://localhost:9/token", "endpoint", true).is_ok());
 		assert!(validate_oauth_url("http://[::1]:9/token", "endpoint", true).is_ok());
 
-		// A remote MCP server never gets plain loopback http, even on a
-		// loopback host name.
-		assert!(validate_oauth_url("http://127.0.0.1:9/token", "endpoint", false).is_err());
-		assert!(validate_oauth_url("http://localhost:9/token", "endpoint", false).is_err());
+		// A remote MCP server never gets a loopback endpoint, whatever the
+		// scheme: `https://127.0.0.1` is as local as `http://localhost`.
+		for url in [
+			"http://127.0.0.1:9/token",
+			"http://localhost:9/token",
+			"https://127.0.0.1:9/token",
+			"https://localhost/token",
+			"https://[::1]:9/token",
+		] {
+			assert!(
+				validate_oauth_url(url, "endpoint", false).is_err(),
+				"remote server must reject loopback endpoint {url}"
+			);
+		}
+		// The same loopback endpoints are accepted for a loopback MCP server.
+		assert!(validate_oauth_url("https://127.0.0.1:9/token", "endpoint", true).is_ok());
+		assert!(validate_oauth_url("https://localhost/token", "endpoint", true).is_ok());
 
 		for url in [
 			"http://auth.example/token",
@@ -1399,10 +1418,10 @@ mod tests {
 			"relative/path",
 			"",
 		] {
-			for allow_loopback_http in [true, false] {
+			for allow_loopback in [true, false] {
 				assert!(
-					validate_oauth_url(url, "endpoint", allow_loopback_http).is_err(),
-					"expected rejection for {url} (allow_loopback_http={allow_loopback_http})"
+					validate_oauth_url(url, "endpoint", allow_loopback).is_err(),
+					"expected rejection for {url} (allow_loopback={allow_loopback})"
 				);
 			}
 		}
@@ -1418,7 +1437,7 @@ mod tests {
 	}
 
 	#[test]
-	fn remote_servers_cannot_use_loopback_http_endpoints() {
+	fn remote_servers_cannot_use_loopback_endpoints() {
 		let mut metadata = AuthorizationServerMetadata {
 			issuer: "http://127.0.0.1:9".to_string(),
 			authorization_endpoint: "http://127.0.0.1:9/authorize".to_string(),
@@ -1429,8 +1448,20 @@ mod tests {
 		let error = validate_oauth_endpoints(&metadata, false).expect_err("remote loopback http");
 		assert!(error.to_string().contains("loopback"), "{error}");
 
+		// HTTPS loopback is equally local: a remote server must not advertise
+		// `https://127.0.0.1` or `https://localhost` either.
+		for endpoint in ["https://127.0.0.1:9/token", "https://localhost/token"] {
+			metadata.token_endpoint = endpoint.to_string();
+			metadata.authorization_endpoint = "https://auth.example/authorize".to_string();
+			let error = validate_oauth_endpoints(&metadata, false)
+				.expect_err("remote loopback https");
+			assert!(error.to_string().contains("loopback"), "{error}");
+			assert!(validate_oauth_endpoints(&metadata, true).is_ok());
+		}
+
 		// The client derives the policy from its MCP server URL.
 		metadata.token_endpoint = "https://auth.example/token".to_string();
+		metadata.authorization_endpoint = "https://127.0.0.1:9/authorize".to_string();
 		let remote = McpOAuthClient::new("https://mcp.example/mcp", "https://mcp.example/sse");
 		let error = remote
 			.authorization_url(
@@ -1459,7 +1490,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn remote_server_rejects_loopback_http_discovery() {
+	async fn remote_server_rejects_loopback_discovery() {
 		let server = fixture().await;
 		let base = server.base.clone();
 		server.set_routes(vec![
