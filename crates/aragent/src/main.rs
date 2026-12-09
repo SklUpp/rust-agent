@@ -4514,7 +4514,7 @@ impl Session<'_> {
 									None,
 									cache_key,
 									&store.service_tier_by_family(),
-									Some(&cwd),
+									Some(&self.cwd),
 								) {
 									Ok(provider) => {
 										// Ephemeral role: resume/fork fall back to the
@@ -4658,7 +4658,7 @@ impl Session<'_> {
 									None,
 									cache_key,
 									&store.service_tier_by_family(),
-									Some(&cwd),
+									Some(&self.cwd),
 								)?;
 								Ok((provider, switch_target, switch_thinking, api_key))
 							});

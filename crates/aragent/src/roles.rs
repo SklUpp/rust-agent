@@ -722,9 +722,9 @@ mod tests {
 		config.model_roles.insert("advisor".to_string(), String::new());
 		let patterns = model_patterns(&config, "@advisor", None).unwrap();
 		assert_eq!(patterns, role_priority_defaults("slow"));
-		let config = config(&[("slow", "vendor/slow")], None);
+		let slow_cfg = config(&[("slow", "vendor/slow")], None);
 		assert_eq!(
-			model_patterns(&config, "@advisor", None).unwrap(),
+			model_patterns(&slow_cfg, "@advisor", None).unwrap(),
 			vec!["vendor/slow".to_string()]
 		);
 	}
@@ -736,9 +736,9 @@ mod tests {
 			title_patterns(&config, Some("vendor/current")),
 			vec!["vendor/commit".to_string()]
 		);
-		let config = config(&[("tiny", "vendor/tiny"), ("commit", "vendor/commit")], None);
+		let tiny_cfg = config(&[("tiny", "vendor/tiny"), ("commit", "vendor/commit")], None);
 		assert_eq!(
-			title_patterns(&config, Some("vendor/current")),
+			title_patterns(&tiny_cfg, Some("vendor/current")),
 			vec!["vendor/tiny".to_string()]
 		);
 		let config = Config::default();

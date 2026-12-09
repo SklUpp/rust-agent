@@ -797,7 +797,7 @@ mod tests {
 		let work = dir.join("work");
 		write(&work.join(".aragent/PERSONALITY.md"), "custom voice");
 
-		let assembly = assemble_with_share_dirs(None, None, &work, &[], Some("friendly"), None);
+		let assembly = assemble_with_share_dirs(None, None, &work, &[], Some("friendly"), None, None);
 		assert_eq!(assembly.personality.as_deref(), Some("custom voice"));
 
 		fs::remove_dir_all(dir).ok();
@@ -811,7 +811,7 @@ mod tests {
 		let work = dir.join("work");
 		fs::create_dir_all(&work).expect("mkdir");
 
-		let assembly = assemble_with_share_dirs(None, None, &work, &[], Some("pragmatic"), None);
+		let assembly = assemble_with_share_dirs(None, None, &work, &[], Some("pragmatic"), None, None);
 		assert_eq!(assembly.personality.as_deref(), Some(PERSONALITY_PRAGMATIC));
 
 		fs::remove_dir_all(dir).ok();
