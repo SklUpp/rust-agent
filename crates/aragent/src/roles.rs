@@ -636,7 +636,7 @@ pub fn normalize_generated_title(raw: &str) -> Option<String> {
 mod tests {
 	use super::*;
 
-	fn config(roles: &[(&str, &str)], default: Option<&str>) -> Config {
+	fn make_config(roles: &[(&str, &str)], default: Option<&str>) -> Config {
 		let mut config = Config::default();
 		for (role, pattern) in roles {
 			config.model_roles.insert((*role).to_string(), (*pattern).to_string());
@@ -676,7 +676,7 @@ mod tests {
 
 	#[test]
 	fn configured_role_expands_and_keeps_suffix() {
-		let config = config(&[("smol", "vendor/fast"), ("commit", "vendor/commit")], None);
+		let config = make_config(&[("smol", "vendor/fast"), ("commit", "vendor/commit")], None);
 		assert_eq!(
 			model_patterns(&config, "@smol", None).unwrap(),
 			vec!["vendor/fast".to_string()]
@@ -693,7 +693,7 @@ mod tests {
 
 	#[test]
 	fn default_inheritance_only_for_smol_slow_designer() {
-		let config = config(&[("default", "vendor/primary")], None);
+		let config = make_config(&[("default", "vendor/primary")], None);
 		assert_eq!(
 			model_patterns(&config, "@slow", None).unwrap(),
 			vec!["vendor/primary".to_string()]
@@ -704,7 +704,7 @@ mod tests {
 
 	#[test]
 	fn self_alias_default_does_not_loop() {
-		let config = config(&[("default", "@smol")], None);
+		let config = make_config(&[("default", "@smol")], None);
 		let patterns = model_patterns(&config, "@smol", None).unwrap();
 		assert_eq!(patterns, role_priority_defaults("smol"));
 	}
@@ -718,11 +718,11 @@ mod tests {
 
 	#[test]
 	fn advisor_defaults_to_slow_chain_but_never_inherits_default() {
-		let mut config = config(&[("default", "vendor/primary")], None);
+		let mut config = make_config(&[("default", "vendor/primary")], None);
 		config.model_roles.insert("advisor".to_string(), String::new());
 		let patterns = model_patterns(&config, "@advisor", None).unwrap();
 		assert_eq!(patterns, role_priority_defaults("slow"));
-		let slow_cfg = config(&[("slow", "vendor/slow")], None);
+		let slow_cfg = make_config(&[("slow", "vendor/slow")], None);
 		assert_eq!(
 			model_patterns(&slow_cfg, "@advisor", None).unwrap(),
 			vec!["vendor/slow".to_string()]
@@ -731,12 +731,12 @@ mod tests {
 
 	#[test]
 	fn title_chain_prefers_tiny_then_commit_then_smol() {
-		let config = config(&[("commit", "vendor/commit")], None);
+		let config = make_config(&[("commit", "vendor/commit")], None);
 		assert_eq!(
 			title_patterns(&config, Some("vendor/current")),
 			vec!["vendor/commit".to_string()]
 		);
-		let tiny_cfg = config(&[("tiny", "vendor/tiny"), ("commit", "vendor/commit")], None);
+		let tiny_cfg = make_config(&[("tiny", "vendor/tiny"), ("commit", "vendor/commit")], None);
 		assert_eq!(
 			title_patterns(&tiny_cfg, Some("vendor/current")),
 			vec!["vendor/tiny".to_string()]
@@ -751,7 +751,7 @@ mod tests {
 
 	#[test]
 	fn compaction_prefers_configured_target_then_current() {
-		let config = config(&[("smol", "vendor/fast")], None);
+		let config = make_config(&[("smol", "vendor/fast")], None);
 		assert_eq!(
 			compaction_patterns(&config, Some("@smol"), "vendor/current"),
 			vec!["vendor/fast".to_string()]
@@ -768,7 +768,7 @@ mod tests {
 
 	#[test]
 	fn task_patterns_inherit_only_session_selectors() {
-		let config = config(&[("task", "vendor/worker"), ("smol", "vendor/fast")], Some("vendor/default"));
+		let config = make_config(&[("task", "vendor/worker"), ("smol", "vendor/fast")], Some("vendor/default"));
 		assert_eq!(
 			task_patterns(&config, &["@task".to_string()], Some("vendor/active"), None),
 			vec!["vendor/worker".to_string()]
@@ -815,7 +815,7 @@ mod tests {
 
 	#[test]
 	fn explicit_role_survives_before_expansion() {
-		let mut config = config(&[("smol", "vendor/fast")], None);
+		let mut config = make_config(&[("smol", "vendor/fast")], None);
 		assert_eq!(explicit_role(&config, "@smol:high").as_deref(), Some("smol"));
 		assert_eq!(explicit_role(&config, "*").as_deref(), Some("default"));
 		assert_eq!(explicit_role(&config, "pi/advisor").as_deref(), Some("advisor"));
