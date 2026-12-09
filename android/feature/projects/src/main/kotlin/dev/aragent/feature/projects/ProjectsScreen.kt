@@ -72,6 +72,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -134,9 +136,10 @@ fun ProjectsScreen(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
+    val defaultImportName = stringResource(R.string.projects_default_import_name)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            onImport(uri, pendingProjectName.ifBlank { "imported-project" })
+            onImport(uri, pendingProjectName.ifBlank { defaultImportName })
             pendingProjectName = ""
         }
     }
@@ -153,8 +156,7 @@ fun ProjectsScreen(
         }
     }
     val filteredFiles = remember(state.files, fileQuery) {
-        val q = fileQuery.trim()
-        if (q.isEmpty()) state.files else state.files.filter { it.contains(q, ignoreCase = true) }
+        filterFilePaths(state.files, fileQuery)
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -205,7 +207,7 @@ fun ProjectsScreen(
                 ) { target ->
                     when (target) {
                         ProjectsPane.Preview -> FilePreviewPane(
-                            fileName = state.selectedFile ?: "Preview",
+                            fileName = state.selectedFile ?: stringResource(R.string.projects_preview_fallback_name),
                             content = state.preview,
                             loading = state.previewLoading,
                             error = state.previewError,
@@ -279,7 +281,7 @@ fun ProjectsScreen(
                         if (previewOpen) {
                             PaneDivider()
                             FilePreviewPane(
-                                fileName = state.selectedFile ?: "Preview",
+                                fileName = state.selectedFile ?: stringResource(R.string.projects_preview_fallback_name),
                                 content = state.preview,
                                 loading = state.previewLoading,
                                 error = state.previewError,
@@ -297,7 +299,7 @@ fun ProjectsScreen(
                         ) { preview ->
                             if (preview) {
                                 FilePreviewPane(
-                                    fileName = state.selectedFile ?: "Preview",
+                                    fileName = state.selectedFile ?: stringResource(R.string.projects_preview_fallback_name),
                                     content = state.preview,
                                     loading = state.previewLoading,
                                     error = state.previewError,
@@ -353,7 +355,7 @@ fun ProjectsScreen(
                         clipboard.setText(AnnotatedString(project.absolutePath))
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Copy path", modifier = Modifier.fillMaxWidth()) }
+                ) { Text(stringResource(R.string.projects_copy_path), modifier = Modifier.fillMaxWidth()) }
                 TextButton(
                     onClick = {
                         actionProject = null
@@ -361,7 +363,7 @@ fun ProjectsScreen(
                         onOpenChat()
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Ask agent (@path)", modifier = Modifier.fillMaxWidth()) }
+                ) { Text(stringResource(R.string.projects_ask_agent), modifier = Modifier.fillMaxWidth()) }
             }
         }
     }
@@ -391,14 +393,14 @@ fun ProjectsScreen(
                         onOpenFile(path)
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Preview", modifier = Modifier.fillMaxWidth()) }
+                ) { Text(stringResource(R.string.projects_preview), modifier = Modifier.fillMaxWidth()) }
                 TextButton(
                     onClick = {
                         actionFile = null
                         clipboard.setText(AnnotatedString(absolute))
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Copy path", modifier = Modifier.fillMaxWidth()) }
+                ) { Text(stringResource(R.string.projects_copy_path), modifier = Modifier.fillMaxWidth()) }
                 TextButton(
                     onClick = {
                         actionFile = null
@@ -406,7 +408,12 @@ fun ProjectsScreen(
                         onOpenChat()
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Ask agent (@$path)", modifier = Modifier.fillMaxWidth()) }
+                ) {
+                    Text(
+                        text = stringResource(R.string.projects_ask_agent_path, path),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
     }
@@ -414,13 +421,13 @@ fun ProjectsScreen(
     if (showImportDialog) {
         AlertDialog(
             onDismissRequest = { showImportDialog = false },
-            title = { Text("Import SAF folder") },
+            title = { Text(stringResource(R.string.projects_import_title)) },
             text = {
                 OutlinedTextField(
                     value = pendingProjectName,
                     onValueChange = { pendingProjectName = it },
-                    label = { Text("Project name") },
-                    placeholder = { Text("my-app") },
+                    label = { Text(stringResource(R.string.projects_project_name)) },
+                    placeholder = { Text(stringResource(R.string.projects_project_name_hint)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -433,18 +440,27 @@ fun ProjectsScreen(
                     },
                     enabled = pendingProjectName.isNotBlank(),
                 ) {
-                    Text("Choose folder")
+                    Text(stringResource(R.string.projects_choose_folder))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showImportDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showImportDialog = false }) {
+                    Text(stringResource(R.string.projects_cancel))
+                }
             },
         )
     }
     if (showLocalDialog) {
         AlertDialog(
             onDismissRequest = { showLocalDialog = false },
-            title = { Text(if (localIsNew) "New workspace" else "Open local directory") },
+            title = {
+                Text(
+                    stringResource(
+                        if (localIsNew) R.string.projects_new_workspace
+                        else R.string.projects_open_local,
+                    ),
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -453,21 +469,35 @@ fun ProjectsScreen(
                             onClick = { localIsNew = true },
                             shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                         ) {
-                            Text("New")
+                            Text(stringResource(R.string.projects_segment_new))
                         }
                         SegmentedButton(
                             selected = !localIsNew,
                             onClick = { localIsNew = false },
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                         ) {
-                            Text("Local path")
+                            Text(stringResource(R.string.projects_segment_local))
                         }
                     }
                     OutlinedTextField(
                         value = pendingLocalInput,
                         onValueChange = { pendingLocalInput = it },
-                        label = { Text(if (localIsNew) "Workspace name" else "Directory path") },
-                        placeholder = { Text(if (localIsNew) "my-project" else "/sdcard/Projects/app") },
+                        label = {
+                            Text(
+                                stringResource(
+                                    if (localIsNew) R.string.projects_workspace_name
+                                    else R.string.projects_directory_path,
+                                ),
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                stringResource(
+                                    if (localIsNew) R.string.projects_workspace_name_hint
+                                    else R.string.projects_directory_hint,
+                                ),
+                            )
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -481,7 +511,7 @@ fun ProjectsScreen(
                                 runCatching { context.startActivity(intent) }
                             },
                         ) {
-                            Text("Grant All Files Access (Android 11+)")
+                            Text(stringResource(R.string.projects_grant_all_files))
                         }
                     }
                 }
@@ -516,11 +546,18 @@ fun ProjectsScreen(
                     },
                     enabled = pendingLocalInput.isNotBlank(),
                 ) {
-                    Text(if (localIsNew) "Create" else "Open")
+                    Text(
+                        stringResource(
+                            if (localIsNew) R.string.projects_create
+                            else R.string.projects_open,
+                        ),
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showLocalDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showLocalDialog = false }) {
+                    Text(stringResource(R.string.projects_cancel))
+                }
             },
         )
     }
@@ -559,7 +596,7 @@ private fun ProjectListPane(
                 ) {
                     Icon(AragentIcons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Import", maxLines = 1)
+                    Text(stringResource(R.string.projects_import), maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onOpenLocal,
@@ -568,10 +605,13 @@ private fun ProjectListPane(
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("New / Path", maxLines = 1)
+                    Text(stringResource(R.string.projects_new_or_path), maxLines = 1)
                 }
                 IconButton(onClick = onRefresh) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh projects")
+                    Icon(
+                        Icons.Outlined.Refresh,
+                        contentDescription = stringResource(R.string.projects_refresh),
+                    )
                 }
             }
         }
@@ -580,9 +620,9 @@ private fun ProjectListPane(
             item(key = "projects-empty", contentType = "empty") {
                 EmptyStateCard(
                     icon = AragentIcons.Outlined.FolderOpen,
-                    title = "No workspaces yet",
-                    subtitle = "Import a folder via Storage Access Framework or start chatting in the default workspace.",
-                    actionLabel = "Import folder",
+                    title = stringResource(R.string.projects_empty_title),
+                    subtitle = stringResource(R.string.projects_empty_subtitle),
+                    actionLabel = stringResource(R.string.projects_import_folder),
                     onAction = onOpenImport,
                 )
             }
@@ -627,7 +667,10 @@ private fun ProjectListPane(
                         },
                         supportingContent = {
                             if (isActive) {
-                                StatusPill(label = "Active in Chat", tone = StatusTone.Success)
+                                StatusPill(
+                                    label = stringResource(R.string.projects_active_in_chat),
+                                    tone = StatusTone.Success,
+                                )
                             } else {
                                 Text(
                                     text = project.absolutePath,
@@ -645,13 +688,13 @@ private fun ProjectListPane(
                                     IconButton(onClick = onOpenChat) {
                                         Icon(
                                             imageVector = AragentIcons.AutoMirrored.Rounded.Chat,
-                                            contentDescription = "Open Chat",
+                                            contentDescription = stringResource(R.string.projects_open_chat),
                                         )
                                     }
                                 }
                                 Icon(
                                     imageVector = AragentIcons.Outlined.ChevronRight,
-                                    contentDescription = "Browse files",
+                                    contentDescription = stringResource(R.string.projects_browse_files),
                                 )
                             }
                         },
@@ -681,8 +724,8 @@ private fun ProjectFilesPane(
         Box(modifier = modifier.padding(16.dp), contentAlignment = Alignment.Center) {
             EmptyStateCard(
                 icon = AragentIcons.Outlined.Folder,
-                title = "Select a project",
-                subtitle = "Choose a workspace from the list to inspect its git branch and files.",
+                title = stringResource(R.string.projects_select_project),
+                subtitle = stringResource(R.string.projects_select_project_subtitle),
             )
         }
         return
@@ -708,7 +751,7 @@ private fun ProjectFilesPane(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back to projects",
+                                contentDescription = stringResource(R.string.projects_back),
                             )
                         }
                     }
@@ -720,30 +763,37 @@ private fun ProjectFilesPane(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "$totalFiles files",
+                            text = pluralStringResource(
+                                R.plurals.projects_file_count,
+                                totalFiles,
+                                totalFiles,
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     StatusPill(
-                        label = branch ?: "no git",
+                        label = branch ?: stringResource(R.string.projects_no_git),
                         tone = if (branch != null) StatusTone.Info else StatusTone.Neutral,
                         leadingDot = false,
                     )
                     FilledTonalButton(onClick = onOpenChat) {
-                        Text("Chat")
+                        Text(stringResource(R.string.projects_chat))
                     }
                 }
 
                 OutlinedTextField(
                     value = query,
                     onValueChange = onQueryChange,
-                    placeholder = { Text("Filter files…") },
+                    placeholder = { Text(stringResource(R.string.projects_filter_placeholder)) },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                     trailingIcon = if (query.isNotEmpty()) {
                         {
                             IconButton(onClick = { onQueryChange("") }) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Clear filter")
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.projects_clear_filter),
+                                )
                             }
                         }
                     } else {
@@ -760,8 +810,15 @@ private fun ProjectFilesPane(
             Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
                 EmptyStateCard(
                     icon = AragentIcons.Outlined.AccountTree,
-                    title = if (totalFiles == 0) "Empty workspace" else "No matching files",
-                    subtitle = if (totalFiles == 0) "No files found in ${project.name}." else "Try a different filter.",
+                    title = stringResource(
+                        if (totalFiles == 0) R.string.projects_empty_workspace
+                        else R.string.projects_no_matching_files,
+                    ),
+                    subtitle = if (totalFiles == 0) {
+                        stringResource(R.string.projects_no_files_found, project.name)
+                    } else {
+                        stringResource(R.string.projects_try_different_filter)
+                    },
                 )
             }
         } else {
@@ -848,7 +905,7 @@ private fun FilePreviewPane(
                 TextButton(onClick = onExport, enabled = canExport) {
                     Icon(AragentIcons.Outlined.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(AragentSpacingTokens.xs))
-                    Text("Export")
+                    Text(stringResource(R.string.projects_export))
                 }
                 IconButton(
                     onClick = onClose,
@@ -856,22 +913,25 @@ private fun FilePreviewPane(
                         .size(AragentDimensTokens.touchTarget)
                         .semantics { role = Role.Button },
                 ) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close preview")
+                    Icon(
+                        Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.projects_close_preview),
+                    )
                 }
             }
         }
         when {
-            loading -> LoadingRow(label = "Loading preview…")
+            loading -> LoadingRow(label = stringResource(R.string.projects_preview_loading))
             error != null -> ErrorStateCard(
-                title = "Preview unavailable",
+                title = stringResource(R.string.projects_preview_unavailable),
                 message = error,
-                actionLabel = "Retry",
+                actionLabel = stringResource(R.string.projects_retry),
                 onAction = onRetry,
             )
             content.isEmpty() -> EmptyStateCard(
                 icon = AragentIcons.Outlined.Description,
-                title = "Empty file",
-                subtitle = "There is nothing to preview in $fileName.",
+                title = stringResource(R.string.projects_preview_empty_title),
+                subtitle = stringResource(R.string.projects_preview_empty_subtitle, fileName),
             )
             else -> Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 CodeBlockCard(

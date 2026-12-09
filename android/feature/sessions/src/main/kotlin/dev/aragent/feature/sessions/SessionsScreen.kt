@@ -70,6 +70,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -138,6 +140,7 @@ fun SessionsScreen(
     val showWorkspaceFilter = state.activeWorkspaceCanonicalPath != null && hasAnyCwd
     val dateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val openDestinationError = stringResource(R.string.sessions_open_destination_failed)
     val zipExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
@@ -147,12 +150,15 @@ fun SessionsScreen(
                 resolver.openOutputStream(uri)?.use { destination ->
                     tempFile.inputStream().use { source -> source.copyTo(destination) }
                     destination.flush()
-                } ?: throw java.io.IOException("Unable to open destination document")
+                } ?: throw java.io.IOException(openDestinationError)
             }
         }
     }
     val scope = rememberCoroutineScope()
     var shareNotice by remember { mutableStateOf<String?>(null) }
+    val shareArchiveTitle = stringResource(R.string.sessions_share_archive)
+    val shareExportTitle = stringResource(R.string.sessions_share_export)
+    val shareFailedMessage = stringResource(R.string.sessions_share_failed)
 
     /** Copies [source] into the FileProvider cache root and opens the system share sheet. */
     suspend fun shareFile(source: File, mimeType: String, chooserTitle: String) {
@@ -175,15 +181,15 @@ fun SessionsScreen(
     val exportedHtml = state.exportedHtmlPath?.let(::File)?.takeIf { it.isFile }
     val shareZip: () -> Unit = {
         onExportZip { tempFile ->
-            shareFile(tempFile, "application/zip", "Share session archive")
+            shareFile(tempFile, "application/zip", shareArchiveTitle)
         }
     }
     val shareHtml: (() -> Unit)? = exportedHtml?.let { file ->
         val action: () -> Unit = {
             scope.launch {
-                runCatching { shareFile(file, "text/html", "Share session export") }
+                runCatching { shareFile(file, "text/html", shareExportTitle) }
                     .onFailure { error ->
-                        shareNotice = error.message ?: "Unable to share session export"
+                        shareNotice = error.message ?: shareFailedMessage
                     }
             }
         }
@@ -208,7 +214,7 @@ fun SessionsScreen(
                             ErrorBannerCard(
                                 errorText = message,
                                 onDismiss = onDismissError,
-                                actionLabel = "Refresh",
+                                actionLabel = stringResource(R.string.sessions_refresh),
                                 onAction = onRefresh,
                             )
                         }
@@ -240,7 +246,7 @@ fun SessionsScreen(
                 onMoveSession = onMoveSession,
                 onExportZip = {
                     zipExportLauncher.launch(
-                        "aragent-session-${System.currentTimeMillis()}.zip",
+                        sessionArchiveName(System.currentTimeMillis()),
                     )
                 },
                 onShareZip = shareZip,
@@ -265,7 +271,7 @@ fun SessionsScreen(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "Saved sessions (${visibleSessions.size})",
+                        text = stringResource(R.string.sessions_saved_count, visibleSessions.size),
                         style = MaterialTheme.typography.titleSmall,
                     )
                 }
@@ -274,12 +280,12 @@ fun SessionsScreen(
                         FilterChip(
                             selected = !filterCurrentWorkspace,
                             onClick = { onToggleWorkspaceFilter(false) },
-                            label = { Text("All") },
+                            label = { Text(stringResource(R.string.sessions_filter_all)) },
                         )
                         FilterChip(
                             selected = filterCurrentWorkspace,
                             onClick = { onToggleWorkspaceFilter(true) },
-                            label = { Text("Project") },
+                            label = { Text(stringResource(R.string.sessions_filter_project)) },
                         )
                     }
                 }
@@ -292,7 +298,7 @@ fun SessionsScreen(
                 onValueChange = onSearchQueryChange,
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("Search sessions") },
+                label = { Text(stringResource(R.string.sessions_search)) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Outlined.Search,
@@ -305,7 +311,7 @@ fun SessionsScreen(
                         IconButton(onClick = { onSearchQueryChange("") }) {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
-                                contentDescription = "Clear search",
+                                contentDescription = stringResource(R.string.sessions_clear_search),
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -316,23 +322,33 @@ fun SessionsScreen(
 
         if (state.loadingSessions && state.sessions.isEmpty()) {
             item(key = "sessions-loading", contentType = "loading") {
-                LoadingRow(label = "Loading sessions…")
+                LoadingRow(label = stringResource(R.string.sessions_loading))
             }
         } else if (visibleSessions.isEmpty()) {
             item(key = "sessions-empty", contentType = "empty") {
                 EmptyStateCard(
                     icon = AragentIcons.Outlined.History,
-                    title = if (filterCurrentWorkspace && state.sessions.isNotEmpty()) {
-                        "No sessions for this project"
-                    } else {
-                        "No saved sessions yet"
-                    },
-                    subtitle = if (filterCurrentWorkspace && state.sessions.isNotEmpty()) {
-                        "Switch to All to see sessions from other workspaces."
-                    } else {
-                        "Send a message in Chat or create a new session to see conversation history here."
-                    },
-                    actionLabel = if (filterCurrentWorkspace && state.sessions.isNotEmpty()) "Show all" else "Open Chat",
+                    title = stringResource(
+                        if (filterCurrentWorkspace && state.sessions.isNotEmpty()) {
+                            R.string.sessions_empty_project_title
+                        } else {
+                            R.string.sessions_empty_title
+                        },
+                    ),
+                    subtitle = stringResource(
+                        if (filterCurrentWorkspace && state.sessions.isNotEmpty()) {
+                            R.string.sessions_empty_project_subtitle
+                        } else {
+                            R.string.sessions_empty_subtitle
+                        },
+                    ),
+                    actionLabel = stringResource(
+                        if (filterCurrentWorkspace && state.sessions.isNotEmpty()) {
+                            R.string.sessions_show_all
+                        } else {
+                            R.string.sessions_open_chat
+                        },
+                    ),
                     onAction = if (filterCurrentWorkspace && state.sessions.isNotEmpty()) {
                         { onToggleWorkspaceFilter(false) }
                     } else {
@@ -387,12 +403,21 @@ fun SessionsScreen(
                             ) {
                                 val pinned = session.path in state.pinnedPaths
                                 if (pinned) {
-                                    StatusPill(label = "Pinned", tone = StatusTone.Info)
+                                    StatusPill(
+                                        label = stringResource(R.string.sessions_pinned),
+                                        tone = StatusTone.Info,
+                                    )
                                 }
                                 if (isCurrent) {
-                                    StatusPill(label = "Active", tone = StatusTone.Success)
+                                    StatusPill(
+                                        label = stringResource(R.string.sessions_active),
+                                        tone = StatusTone.Success,
+                                    )
                                 } else if (isSelected) {
-                                    StatusPill(label = "Selected", tone = StatusTone.Neutral)
+                                    StatusPill(
+                                        label = stringResource(R.string.sessions_selected),
+                                        tone = StatusTone.Neutral,
+                                    )
                                 }
                             }
                         }
@@ -445,7 +470,10 @@ fun SessionsScreen(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp),
                             )
-                            Text("Advanced session controls", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                stringResource(R.string.sessions_advanced_controls),
+                                style = MaterialTheme.typography.titleSmall,
+                            )
                         }
                         Icon(
                             imageVector = if (showAdvanced) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
@@ -466,13 +494,13 @@ fun SessionsScreen(
                                     value = pathInput,
                                     onValueChange = { pathInput = it },
                                     modifier = Modifier.weight(1f),
-                                    label = { Text("Session file path") },
+                                    label = { Text(stringResource(R.string.sessions_session_file_path)) },
                                     singleLine = true,
                                 )
                                 FilledTonalButton(
                                     onClick = { onSwitchSession(pathInput) },
                                     enabled = pathInput.isNotBlank(),
-                                ) { Text("Switch") }
+                                ) { Text(stringResource(R.string.sessions_switch)) }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -480,7 +508,10 @@ fun SessionsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Branch points (${state.branchPoints.size})",
+                                    text = stringResource(
+                                        R.string.sessions_branch_points_count,
+                                        state.branchPoints.size,
+                                    ),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -492,19 +523,19 @@ fun SessionsScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Refresh,
-                                        contentDescription = "Refresh branch points",
+                                        contentDescription = stringResource(R.string.sessions_refresh_branch_points),
                                         modifier = Modifier.size(16.dp),
                                     )
                                 }
                             }
                             when {
                                 state.loadingBranchPoints -> Text(
-                                    text = "Loading branch points…",
+                                    text = stringResource(R.string.sessions_loading_branch_points),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 state.branchPoints.isEmpty() -> Text(
-                                    text = "No user messages on this branch yet.",
+                                    text = stringResource(R.string.sessions_no_branch_points),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -518,13 +549,13 @@ fun SessionsScreen(
                                     value = branchInput,
                                     onValueChange = { branchInput = it },
                                     modifier = Modifier.weight(1f),
-                                    label = { Text("Branch entry ID (manual)") },
+                                    label = { Text(stringResource(R.string.sessions_branch_entry_id)) },
                                     singleLine = true,
                                 )
                                 FilledTonalButton(
                                     onClick = { onBranch(branchInput) },
                                     enabled = branchInput.isNotBlank(),
-                                ) { Text("Branch") }
+                                ) { Text(stringResource(R.string.sessions_branch)) }
                             }
                         }
                     }
@@ -549,11 +580,14 @@ fun SessionsScreen(
         }
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete session?") },
+            title = { Text(stringResource(R.string.sessions_delete_title)) },
             text = {
                 Text(
-                    "Delete \"$name\" (${formatSizeKb(session.sizeKb)})? " +
-                        "The session file is removed permanently.",
+                    stringResource(
+                        R.string.sessions_delete_message,
+                        name,
+                        formatSizeKb(session.sizeKb),
+                    ),
                 )
             },
             confirmButton = {
@@ -562,10 +596,12 @@ fun SessionsScreen(
                         deleteTarget = null
                         onDeleteSession(session.path)
                     },
-                ) { Text("Delete") }
+                ) { Text(stringResource(R.string.sessions_delete)) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text(stringResource(R.string.sessions_cancel))
+                }
             },
         )
     }
@@ -597,7 +633,7 @@ fun SessionsScreen(
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                 ActionRow(
                     icon = Icons.Outlined.PlayArrow,
-                    label = "Resume",
+                    label = stringResource(R.string.sessions_resume),
                     onClick = {
                         actionTarget = null
                         onSwitchSession(session.path)
@@ -605,7 +641,7 @@ fun SessionsScreen(
                 )
                 ActionRow(
                     icon = AragentIcons.Outlined.CallSplit,
-                    label = "Fork",
+                    label = stringResource(R.string.sessions_fork),
                     onClick = {
                         actionTarget = null
                         onSelectSession(session.path)
@@ -614,7 +650,7 @@ fun SessionsScreen(
                 )
                 ActionRow(
                     icon = Icons.Outlined.Edit,
-                    label = "Rename",
+                    label = stringResource(R.string.sessions_rename),
                     enabled = isCurrent,
                     onClick = {
                         actionTarget = null
@@ -624,7 +660,9 @@ fun SessionsScreen(
                 )
                 ActionRow(
                     icon = Icons.Outlined.Star,
-                    label = if (pinned) "Unpin" else "Pin",
+                    label = stringResource(
+                        if (pinned) R.string.sessions_unpin else R.string.sessions_pin,
+                    ),
                     onClick = {
                         actionTarget = null
                         onTogglePin(session.path)
@@ -632,7 +670,7 @@ fun SessionsScreen(
                 )
                 ActionRow(
                     icon = AragentIcons.Outlined.Folder,
-                    label = "Move project",
+                    label = stringResource(R.string.sessions_move_project),
                     enabled = isCurrent,
                     onClick = {
                         actionTarget = null
@@ -642,7 +680,7 @@ fun SessionsScreen(
                 )
                 ActionRow(
                     icon = AragentIcons.Outlined.OpenInNew,
-                    label = "Export HTML",
+                    label = stringResource(R.string.sessions_export_html),
                     enabled = isCurrent,
                     onClick = {
                         actionTarget = null
@@ -651,18 +689,18 @@ fun SessionsScreen(
                 )
                 ActionRow(
                     icon = AragentIcons.Outlined.FileUpload,
-                    label = "Export .zip",
+                    label = stringResource(R.string.sessions_export_zip),
                     enabled = isCurrent,
                     onClick = {
                         actionTarget = null
                         zipExportLauncher.launch(
-                            "aragent-session-${System.currentTimeMillis()}.zip",
+                            sessionArchiveName(System.currentTimeMillis()),
                         )
                     },
                 )
                 ActionRow(
                     icon = Icons.Outlined.Share,
-                    label = "Share .zip",
+                    label = stringResource(R.string.sessions_share_zip),
                     enabled = isCurrent && !state.exportingZip,
                     onClick = {
                         actionTarget = null
@@ -672,7 +710,7 @@ fun SessionsScreen(
                 if (shareHtml != null) {
                     ActionRow(
                         icon = Icons.Outlined.Share,
-                        label = "Share HTML",
+                        label = stringResource(R.string.sessions_share_html),
                         enabled = isCurrent,
                         onClick = {
                             actionTarget = null
@@ -682,7 +720,7 @@ fun SessionsScreen(
                 }
                 ActionRow(
                     icon = Icons.Outlined.Delete,
-                    label = "Delete",
+                    label = stringResource(R.string.sessions_delete),
                     destructive = true,
                     onClick = {
                         actionTarget = null
@@ -696,13 +734,13 @@ fun SessionsScreen(
     renameTarget?.let { session ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            title = { Text("Rename session") },
+            title = { Text(stringResource(R.string.sessions_rename_title)) },
             text = {
                 OutlinedTextField(
                     value = renameInput,
                     onValueChange = { renameInput = it },
                     singleLine = true,
-                    label = { Text("Session name") },
+                    label = { Text(stringResource(R.string.sessions_session_name)) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -716,10 +754,12 @@ fun SessionsScreen(
                         }
                     },
                     enabled = renameInput.isNotBlank(),
-                ) { Text("Rename") }
+                ) { Text(stringResource(R.string.sessions_rename)) }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { renameTarget = null }) {
+                    Text(stringResource(R.string.sessions_cancel))
+                }
             },
         )
     }
@@ -727,17 +767,17 @@ fun SessionsScreen(
     actionMoveTarget?.let {
         AlertDialog(
             onDismissRequest = { actionMoveTarget = null },
-            title = { Text("Move session to project") },
+            title = { Text(stringResource(R.string.sessions_move_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Update the working directory recorded for this session.",
+                        text = stringResource(R.string.sessions_move_description),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     OutlinedTextField(
                         value = actionMoveInput,
                         onValueChange = { actionMoveInput = it },
-                        label = { Text("Project directory") },
+                        label = { Text(stringResource(R.string.sessions_project_directory)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -753,10 +793,12 @@ fun SessionsScreen(
                         }
                     },
                     enabled = actionMoveInput.isNotBlank(),
-                ) { Text("Move") }
+                ) { Text(stringResource(R.string.sessions_move)) }
             },
             dismissButton = {
-                TextButton(onClick = { actionMoveTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { actionMoveTarget = null }) {
+                    Text(stringResource(R.string.sessions_cancel))
+                }
             },
         )
     }
@@ -788,7 +830,7 @@ private fun BranchPointRow(
                     text = point.text
                         .replace('\n', ' ')
                         .trim()
-                        .ifBlank { "(empty message)" },
+                        .ifBlank { stringResource(R.string.sessions_empty_message) },
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -856,13 +898,14 @@ private fun ActiveSessionCard(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = state.sessionName?.takeIf { it.isNotBlank() } ?: "Current session",
+                        text = state.sessionName?.takeIf { it.isNotBlank() }
+                            ?: stringResource(R.string.sessions_current_session),
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = state.sessionId ?: "Not started",
+                        text = state.sessionId ?: stringResource(R.string.sessions_not_started),
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -872,7 +915,9 @@ private fun ActiveSessionCard(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     StatusPill(
-                        label = if (state.streaming) "Streaming" else "Active",
+                        label = stringResource(
+                            if (state.streaming) R.string.sessions_streaming else R.string.sessions_active,
+                        ),
                         tone = if (state.streaming) StatusTone.Info else StatusTone.Success,
                         loading = state.streaming,
                     )
@@ -885,7 +930,7 @@ private fun ActiveSessionCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.MoreVert,
-                                contentDescription = "Session actions",
+                                contentDescription = stringResource(R.string.sessions_actions),
                             )
                         }
                         DropdownMenu(
@@ -893,7 +938,7 @@ private fun ActiveSessionCard(
                             onDismissRequest = { showActions = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Rename") },
+                                text = { Text(stringResource(R.string.sessions_rename)) },
                                 onClick = {
                                     showActions = false
                                     renameInput = state.sessionName.orEmpty()
@@ -901,7 +946,7 @@ private fun ActiveSessionCard(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Fork") },
+                                text = { Text(stringResource(R.string.sessions_fork)) },
                                 onClick = {
                                     showActions = false
                                     onForkSelected()
@@ -909,7 +954,7 @@ private fun ActiveSessionCard(
                                 enabled = state.selectedSessionPath != null,
                             )
                             DropdownMenuItem(
-                                text = { Text("Compact") },
+                                text = { Text(stringResource(R.string.sessions_compact)) },
                                 onClick = {
                                     showActions = false
                                     onCompactSession()
@@ -917,7 +962,7 @@ private fun ActiveSessionCard(
                                 enabled = !state.streaming,
                             )
                             DropdownMenuItem(
-                                text = { Text("Handoff") },
+                                text = { Text(stringResource(R.string.sessions_handoff)) },
                                 onClick = {
                                     showActions = false
                                     handoffInput = ""
@@ -926,7 +971,7 @@ private fun ActiveSessionCard(
                                 enabled = !state.streaming,
                             )
                             DropdownMenuItem(
-                                text = { Text("Move project") },
+                                text = { Text(stringResource(R.string.sessions_move_project)) },
                                 onClick = {
                                     showActions = false
                                     moveInput = state.sessionFile?.substringBeforeLast('/').orEmpty()
@@ -935,14 +980,21 @@ private fun ActiveSessionCard(
                                 enabled = !state.sessionId.isNullOrBlank(),
                             )
                             DropdownMenuItem(
-                                text = { Text("Export HTML") },
+                                text = { Text(stringResource(R.string.sessions_export_html)) },
                                 onClick = {
                                     showActions = false
                                     onExportHtml()
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text(if (state.exportingZip) "Exporting…" else "Export .zip") },
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            if (state.exportingZip) R.string.sessions_exporting
+                                            else R.string.sessions_export_zip,
+                                        ),
+                                    )
+                                },
                                 onClick = {
                                     showActions = false
                                     onExportZip()
@@ -950,7 +1002,7 @@ private fun ActiveSessionCard(
                                 enabled = !state.sessionId.isNullOrBlank() && !state.exportingZip,
                             )
                             DropdownMenuItem(
-                                text = { Text("Share .zip") },
+                                text = { Text(stringResource(R.string.sessions_share_zip)) },
                                 onClick = {
                                     showActions = false
                                     onShareZip()
@@ -959,7 +1011,7 @@ private fun ActiveSessionCard(
                             )
                             if (shareHtmlAction != null) {
                                 DropdownMenuItem(
-                                    text = { Text("Share HTML") },
+                                    text = { Text(stringResource(R.string.sessions_share_html)) },
                                     onClick = {
                                         showActions = false
                                         shareHtmlAction()
@@ -967,7 +1019,7 @@ private fun ActiveSessionCard(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("Copy path") },
+                                text = { Text(stringResource(R.string.sessions_copy_path)) },
                                 onClick = {
                                     showActions = false
                                     state.sessionFile?.let {
@@ -978,7 +1030,7 @@ private fun ActiveSessionCard(
                                 enabled = state.sessionFile != null,
                             )
                             DropdownMenuItem(
-                                text = { Text("Refresh") },
+                                text = { Text(stringResource(R.string.sessions_refresh)) },
                                 onClick = {
                                     showActions = false
                                     onRefresh()
@@ -990,27 +1042,51 @@ private fun ActiveSessionCard(
             }
 
             Text(
-                text = "Session stats",
+                text = stringResource(R.string.sessions_stats),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (state.contextTokens > 0L || state.contextWindow > 0L) {
                     item(key = "context", contentType = "stat") {
-                        StatChip("ctx ${formatTokens(state.contextTokens)}/${formatTokens(state.contextWindow)}")
+                        StatChip(
+                            stringResource(
+                                R.string.sessions_stat_context,
+                                formatTokens(state.contextTokens),
+                                formatTokens(state.contextWindow),
+                            ),
+                        )
                     }
                 }
                 state.thinkingLevel?.let { level ->
-                    item(key = "thinking", contentType = "stat") { StatChip("thinking $level") }
+                    item(key = "thinking", contentType = "stat") {
+                        StatChip(stringResource(R.string.sessions_stat_thinking, level))
+                    }
                 }
                 item(key = "messages", contentType = "stat") {
-                    StatChip("${state.messageCount} messages")
+                    StatChip(
+                        pluralStringResource(
+                            R.plurals.sessions_stat_messages,
+                            state.messageCount,
+                            state.messageCount,
+                        ),
+                    )
                 }
                 item(key = "auto-compact", contentType = "stat") {
-                    StatChip("auto-compact ${if (state.autoCompaction) "on" else "off"}")
+                    StatChip(
+                        stringResource(
+                            R.string.sessions_stat_auto_compact,
+                            stringResource(
+                                if (state.autoCompaction) R.string.sessions_on
+                                else R.string.sessions_off,
+                            ),
+                        ),
+                    )
                 }
                 if (state.fastModeEnabled) {
-                    item(key = "fast-mode", contentType = "stat") { StatChip("fast mode") }
+                    item(key = "fast-mode", contentType = "stat") {
+                        StatChip(stringResource(R.string.sessions_stat_fast_mode))
+                    }
                 }
             }
 
@@ -1036,14 +1112,22 @@ private fun ActiveSessionCard(
                     ) {
                         Icon(AragentIcons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (copiedPath) "Copied path" else "Copy path")
+                        Text(
+                            stringResource(
+                                if (copiedPath) R.string.sessions_copied_path
+                                else R.string.sessions_copy_path,
+                            ),
+                        )
                     }
                 }
             }
 
             state.exportedHtmlPath?.let { exported ->
                 Text(
-                    text = "Exported: ${exported.substringAfterLast('/')}",
+                    text = stringResource(
+                        R.string.sessions_exported,
+                        exported.substringAfterLast('/'),
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1059,16 +1143,19 @@ private fun ActiveSessionCard(
                 Button(onClick = onNewSession) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("New")
+                    Text(stringResource(R.string.sessions_new))
                 }
                 OutlinedButton(onClick = onOpenChat) {
                     Icon(AragentIcons.AutoMirrored.Rounded.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Chat")
+                    Text(stringResource(R.string.sessions_chat))
                 }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = onRefresh) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh sessions")
+                    Icon(
+                        Icons.Outlined.Refresh,
+                        contentDescription = stringResource(R.string.sessions_refresh_sessions),
+                    )
                 }
             }
         }
@@ -1077,13 +1164,13 @@ private fun ActiveSessionCard(
     if (showRename) {
         AlertDialog(
             onDismissRequest = { showRename = false },
-            title = { Text("Rename session") },
+            title = { Text(stringResource(R.string.sessions_rename_title)) },
             text = {
                 OutlinedTextField(
                     value = renameInput,
                     onValueChange = { renameInput = it },
                     singleLine = true,
-                    label = { Text("Session name") },
+                    label = { Text(stringResource(R.string.sessions_session_name)) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -1097,10 +1184,12 @@ private fun ActiveSessionCard(
                         }
                     },
                     enabled = renameInput.isNotBlank(),
-                ) { Text("Rename") }
+                ) { Text(stringResource(R.string.sessions_rename)) }
             },
             dismissButton = {
-                TextButton(onClick = { showRename = false }) { Text("Cancel") }
+                TextButton(onClick = { showRename = false }) {
+                    Text(stringResource(R.string.sessions_cancel))
+                }
             },
         )
     }
@@ -1108,17 +1197,17 @@ private fun ActiveSessionCard(
     if (showHandoff) {
         AlertDialog(
             onDismissRequest = { showHandoff = false },
-            title = { Text("Handoff session") },
+            title = { Text(stringResource(R.string.sessions_handoff_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Start a fresh session with a summary of this one.",
+                        text = stringResource(R.string.sessions_handoff_description),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     OutlinedTextField(
                         value = handoffInput,
                         onValueChange = { handoffInput = it },
-                        label = { Text("Optional instructions") },
+                        label = { Text(stringResource(R.string.sessions_handoff_instructions)) },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -1129,10 +1218,12 @@ private fun ActiveSessionCard(
                         onHandoff(handoffInput.trim().takeIf { it.isNotEmpty() })
                         showHandoff = false
                     },
-                ) { Text("Handoff") }
+                ) { Text(stringResource(R.string.sessions_handoff)) }
             },
             dismissButton = {
-                TextButton(onClick = { showHandoff = false }) { Text("Cancel") }
+                TextButton(onClick = { showHandoff = false }) {
+                    Text(stringResource(R.string.sessions_cancel))
+                }
             },
         )
     }
@@ -1140,17 +1231,17 @@ private fun ActiveSessionCard(
     if (showMove) {
         AlertDialog(
             onDismissRequest = { showMove = false },
-            title = { Text("Move session to project") },
+            title = { Text(stringResource(R.string.sessions_move_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Update the working directory recorded for this session.",
+                        text = stringResource(R.string.sessions_move_description),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     OutlinedTextField(
                         value = moveInput,
                         onValueChange = { moveInput = it },
-                        label = { Text("Project directory") },
+                        label = { Text(stringResource(R.string.sessions_project_directory)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1166,10 +1257,12 @@ private fun ActiveSessionCard(
                         }
                     },
                     enabled = moveInput.isNotBlank(),
-                ) { Text("Move") }
+                ) { Text(stringResource(R.string.sessions_move)) }
             },
             dismissButton = {
-                TextButton(onClick = { showMove = false }) { Text("Cancel") }
+                TextButton(onClick = { showMove = false }) {
+                    Text(stringResource(R.string.sessions_cancel))
+                }
             },
         )
     }

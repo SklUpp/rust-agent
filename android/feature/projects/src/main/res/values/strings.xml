@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="projects_copy_path">Copy path</string>
+    <string name="projects_ask_agent">Ask agent (@path)</string>
+    <string name="projects_ask_agent_path">Ask agent (@%1$s)</string>
+    <string name="projects_preview">Preview</string>
+    <string name="projects_import_title">Import SAF folder</string>
+    <string name="projects_project_name">Project name</string>
+    <string name="projects_project_name_hint">my-app</string>
+    <string name="projects_choose_folder">Choose folder</string>
+    <string name="projects_cancel">Cancel</string>
+    <string name="projects_new_workspace">New workspace</string>
+    <string name="projects_open_local">Open local directory</string>
+    <string name="projects_segment_new">New</string>
+    <string name="projects_segment_local">Local path</string>
+    <string name="projects_workspace_name">Workspace name</string>
+    <string name="projects_directory_path">Directory path</string>
+    <string name="projects_workspace_name_hint">my-project</string>
+    <string name="projects_directory_hint">/sdcard/Projects/app</string>
+    <string name="projects_grant_all_files">Grant All Files Access (Android 11+)</string>
+    <string name="projects_create">Create</string>
+    <string name="projects_open">Open</string>
+    <string name="projects_import">Import</string>
+    <string name="projects_new_or_path">New / Path</string>
+    <string name="projects_refresh">Refresh projects</string>
+    <string name="projects_empty_title">No workspaces yet</string>
+    <string name="projects_empty_subtitle">Import a folder via Storage Access Framework or start chatting in the default workspace.</string>
+    <string name="projects_import_folder">Import folder</string>
+    <string name="projects_active_in_chat">Active in Chat</string>
+    <string name="projects_open_chat">Open Chat</string>
+    <string name="projects_browse_files">Browse files</string>
+    <string name="projects_select_project">Select a project</string>
+    <string name="projects_select_project_subtitle">Choose a workspace from the list to inspect its git branch and files.</string>
+    <string name="projects_back">Back to projects</string>
+    <string name="projects_no_git">no git</string>
+    <string name="projects_chat">Chat</string>
+    <string name="projects_filter_placeholder">Filter files…</string>
+    <string name="projects_clear_filter">Clear filter</string>
+    <string name="projects_empty_workspace">Empty workspace</string>
+    <string name="projects_no_matching_files">No matching files</string>
+    <string name="projects_no_files_found">No files found in %1$s.</string>
+    <string name="projects_try_different_filter">Try a different filter.</string>
+    <string name="projects_export">Export</string>
+    <string name="projects_close_preview">Close preview</string>
+    <string name="projects_preview_loading">Loading preview…</string>
+    <string name="projects_preview_unavailable">Preview unavailable</string>
+    <string name="projects_retry">Retry</string>
+    <string name="projects_preview_empty_title">Empty file</string>
+    <string name="projects_preview_empty_subtitle">There is nothing to preview in %1$s.</string>
+    <string name="projects_preview_fallback_name">Preview</string>
+    <string name="projects_default_import_name">imported-project</string>
+    <plurals name="projects_file_count">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+</resources>
