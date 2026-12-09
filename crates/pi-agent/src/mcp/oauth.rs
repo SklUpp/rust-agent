@@ -23,6 +23,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Debug;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -405,16 +406,93 @@ fn host_of(authority: &str) -> &str {
 	authority.split(':').next().unwrap_or("")
 }
 
-/// Loopback hosts that may use plain `http://` (local development and the mock
-/// HTTP fixtures).
+/// Strip IPv6 brackets, any `%zone_id` suffix and a trailing DNS root dot, so
+/// `[::1]`, `[fe80::1%25eth0]` and `localhost.` classify like their bare
+/// forms. Case is preserved; name comparisons are ASCII-insensitive.
+fn normalized_host(host: &str) -> &str {
+	let host = host.trim();
+	let host = host
+		.strip_prefix('[')
+		.and_then(|rest| rest.split(']').next())
+		.unwrap_or(host);
+	let host = host.split('%').next().unwrap_or(host);
+	host.trim_end_matches('.')
+}
+
+fn host_ip(host: &str) -> Option<IpAddr> {
+	normalized_host(host).parse().ok()
+}
+
+fn ip_is_loopback(ip: IpAddr) -> bool {
+	match ip {
+		IpAddr::V4(v4) => v4.is_loopback(),
+		IpAddr::V6(v6) => {
+			v6.is_loopback()
+				|| v6
+					.to_ipv4_mapped()
+					.is_some_and(|v4| v4.is_loopback())
+		},
+	}
+}
+
+fn ip_is_unspecified(ip: IpAddr) -> bool {
+	match ip {
+		IpAddr::V4(v4) => v4.is_unspecified(),
+		IpAddr::V6(v6) => {
+			v6.is_unspecified()
+				|| v6
+					.to_ipv4_mapped()
+					.is_some_and(|v4| v4.is_unspecified())
+		},
+	}
+}
+
+fn ip_is_link_local(ip: IpAddr) -> bool {
+	match ip {
+		IpAddr::V4(v4) => v4.is_link_local(),
+		// `fe80::/10`; `Ipv6Addr::is_unicast_link_local` is not available on
+		// every supported toolchain, so mask the first segment directly.
+		IpAddr::V6(v6) => {
+			(v6.segments()[0] & 0xffc0) == 0xfe80
+				|| v6
+					.to_ipv4_mapped()
+					.is_some_and(|v4| v4.is_link_local())
+		},
+	}
+}
+
+/// Loopback hosts: `localhost`, subdomains of `localhost`, any `127.0.0.0/8`
+/// address, `::1`, and IPv4-mapped loopback. Unspecified addresses (`0.0.0.0`,
+/// `::`) are *not* loopback origins: they are not valid client destinations.
 #[must_use]
 pub fn is_loopback_host(host: &str) -> bool {
-	host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+	let host = normalized_host(host);
+	let lowered = host.to_ascii_lowercase();
+	if lowered == "localhost" || lowered.ends_with(".localhost") {
+		return true;
+	}
+	host_ip(host).is_some_and(ip_is_loopback)
+}
+
+/// Hosts an OAuth response must never point a remote MCP server at: loopback,
+/// unspecified (`0.0.0.0`, `::`) and link-local (`169.254.0.0/16`,
+/// `fe80::/10`, e.g. cloud metadata endpoints).
+fn is_local_host(host: &str) -> bool {
+	let host = normalized_host(host);
+	let lowered = host.to_ascii_lowercase();
+	if lowered == "localhost" || lowered.ends_with(".localhost") {
+		return true;
+	}
+	host_ip(host).is_some_and(|ip| {
+		ip_is_loopback(ip) || ip_is_unspecified(ip) || ip_is_link_local(ip)
+	})
 }
 
 /// Whether `url` addresses a loopback host. Loopback endpoints are only
 /// acceptable when the MCP server itself is loopback: a remote server must not
 /// be able to steer discovery at `http://127.0.0.1:…` or `https://localhost/…`.
+/// Unspecified addresses do not qualify, so a server bound to `0.0.0.0` cannot
+/// grant the loopback exemption.
 #[must_use]
 pub fn is_loopback_url(url: &str) -> bool {
 	let Some((_, authority)) = scheme_and_authority(url) else {
@@ -427,12 +505,13 @@ pub fn is_loopback_url(url: &str) -> bool {
 /// Validate an OAuth URL before it is fetched or returned to the caller.
 ///
 /// `https://` is required, except that plain `http://` is accepted on a loopback
-/// host. Any loopback host (`http` or `https`) is refused unless
-/// `allow_loopback` is set (the MCP server is loopback itself), so a remote
-/// server cannot point discovery, registration or tokens at a local service.
-/// `file:`/`data:` schemes, empty hosts, non-absolute URLs and userinfo-bearing
-/// URLs are rejected so a discovered or announced endpoint cannot redirect the
-/// flow at a local file or a private service.
+/// host. Any loopback, unspecified or link-local host (`http` or `https`) is
+/// refused unless `allow_loopback` is set (the MCP server is loopback itself),
+/// so a remote server cannot point discovery, registration or tokens at a local
+/// service or a cloud metadata endpoint. `file:`/`data:` schemes, empty hosts,
+/// non-absolute URLs and userinfo-bearing URLs are rejected so a discovered or
+/// announced endpoint cannot redirect the flow at a local file or a private
+/// service.
 ///
 /// # Errors
 ///
@@ -457,9 +536,9 @@ pub fn validate_oauth_url(
 		return Err(McpError::Config(format!("{what} has no host: {url}")));
 	}
 	let loopback = is_loopback_host(host);
-	if loopback && !allow_loopback {
+	if !allow_loopback && is_local_host(host) {
 		return Err(McpError::Config(format!(
-			"{what} points at a loopback host, which is not allowed for a non-loopback MCP server: {url}"
+			"{what} points at a loopback, unspecified or link-local host, which is not allowed for a non-loopback MCP server: {url}"
 		)));
 	}
 	match scheme.to_ascii_lowercase().as_str() {
@@ -1409,6 +1488,52 @@ mod tests {
 		assert!(validate_oauth_url("https://127.0.0.1:9/token", "endpoint", true).is_ok());
 		assert!(validate_oauth_url("https://localhost/token", "endpoint", true).is_ok());
 
+		// String-equal loopback is not enough: the whole 127.0.0.0/8 range,
+		// long-form/mapped IPv6, unspecified and trailing-dot names are local.
+		for url in [
+			"https://127.0.0.2/token",
+			"https://[0:0:0:0:0:0:0:1]/token",
+			"https://[::ffff:127.0.0.1]/token",
+			"https://0.0.0.0/token",
+			"https://[::]/token",
+			"https://localhost./token",
+			"https://169.254.169.254/token",
+		] {
+			assert!(
+				validate_oauth_url(url, "endpoint", false).is_err(),
+				"remote server must reject local endpoint {url}"
+			);
+		}
+		// Strict loopback still works for a loopback MCP server, including the
+		// alternate spellings.
+		for url in [
+			"https://127.0.0.2/token",
+			"https://[0:0:0:0:0:0:0:1]/token",
+			"https://[::ffff:127.0.0.1]/token",
+			"https://localhost./token",
+		] {
+			assert!(
+				validate_oauth_url(url, "endpoint", true).is_ok(),
+				"loopback server accepts {url}"
+			);
+		}
+
+		// Host classification normalizes brackets, zone ids and the root dot.
+		assert!(is_loopback_host("localhost"));
+		assert!(is_loopback_host("LOCALHOST"));
+		assert!(is_loopback_host("localhost."));
+		assert!(is_loopback_host("app.localhost"));
+		assert!(is_loopback_host("127.0.0.2"));
+		assert!(is_loopback_host("::1"));
+		assert!(is_loopback_host("[0:0:0:0:0:0:0:1]"));
+		assert!(is_loopback_host("[::ffff:127.0.0.1]"));
+		assert!(!is_loopback_host("0.0.0.0"));
+		assert!(!is_loopback_host("[::]"));
+		assert!(!is_loopback_host("::ffff:0.0.0.0"));
+		assert!(!is_loopback_host("fe80::1%25eth0"));
+		assert!(!is_loopback_host("169.254.169.254"));
+		assert!(!is_loopback_host("mcp.example"));
+
 		for url in [
 			"http://auth.example/token",
 			"file:///etc/passwd",
@@ -1427,7 +1552,15 @@ mod tests {
 		}
 
 		assert!(is_loopback_url("http://127.0.0.1:9/mcp"));
+		assert!(is_loopback_url("http://127.0.0.2:9/mcp"));
 		assert!(is_loopback_url("https://localhost/mcp"));
+		assert!(is_loopback_url("https://localhost./mcp"));
+		assert!(is_loopback_url("https://[0:0:0:0:0:0:0:1]/mcp"));
+		assert!(is_loopback_url("https://[::ffff:127.0.0.1]/mcp"));
+		// Unspecified and link-local origins never grant the exemption.
+		assert!(!is_loopback_url("http://0.0.0.0:9/mcp"));
+		assert!(!is_loopback_url("http://[::]:9/mcp"));
+		assert!(!is_loopback_url("https://169.254.169.254/mcp"));
 		assert!(!is_loopback_url("https://mcp.example/mcp"));
 		assert!(!is_loopback_url("http://mcp.example/mcp"));
 
@@ -1449,8 +1582,19 @@ mod tests {
 		assert!(error.to_string().contains("loopback"), "{error}");
 
 		// HTTPS loopback is equally local: a remote server must not advertise
-		// `https://127.0.0.1` or `https://localhost` either.
-		for endpoint in ["https://127.0.0.1:9/token", "https://localhost/token"] {
+		// any loopback spelling (`127.0.0.0/8`, long-form/mapped IPv6,
+		// trailing-dot names), unspecified or link-local addresses either.
+		for endpoint in [
+			"https://127.0.0.1:9/token",
+			"https://127.0.0.2/token",
+			"https://localhost/token",
+			"https://localhost./token",
+			"https://[0:0:0:0:0:0:0:1]/token",
+			"https://[::ffff:127.0.0.1]/token",
+			"https://0.0.0.0/token",
+			"https://[::]/token",
+			"https://169.254.169.254/token",
+		] {
 			metadata.token_endpoint = endpoint.to_string();
 			metadata.authorization_endpoint = "https://auth.example/authorize".to_string();
 			let error = validate_oauth_endpoints(&metadata, false)
