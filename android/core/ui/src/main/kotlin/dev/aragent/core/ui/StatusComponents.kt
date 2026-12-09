@@ -202,7 +202,7 @@ fun ErrorBannerCard(
                 }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
@@ -310,7 +310,10 @@ fun NoticeBanner(
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(AragentDimensTokens.touchTarget),
+            ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
                     contentDescription = "Dismiss",

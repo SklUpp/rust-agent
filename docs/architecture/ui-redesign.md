@@ -107,6 +107,23 @@ a `contentDescription`; the only permitted `:core:ui` edit outside the owner is
   and dark-mode handling, 48 dp controls, strings; `RouterUrlGuard` semantics
   frozen (tests must keep passing).
 
+## 4.1 Decisions taken after study
+
+- M3/platform conventions are the primary authority; the upstream agent UI is a
+  secondary reference for information architecture, wording and semantic colour
+  roles. Terminal glyph fidelity is intentionally dropped on touch screens.
+- Theme: static brand schemes by default (`system`/`light`/`dark`), `dynamic`
+  (wallpaper) is an explicit fourth mode; extended roles live in
+  `LocalAragentColors`, mono styles in `AragentMono`.
+- Panes: token breakpoints (600/840 dp) with verified APIs; experimental
+  `ListDetailPaneScaffold` is deferred until its artifact is available for API
+  grounding (no local dependency cache).
+- Deep links: destination routing (`aragent://chat|projects|sessions|router`,
+  `aragent://settings?tab=…`) with `launchMode="singleTop"`; per-session links
+  are deferred.
+- Share/export uses the app `FileProvider` (`${applicationId}.files`,
+  files+cache roots); SAF export stays.
+
 ## 5. Verification
 
 - Each lane: parse/format its Kotlin with `kotlinc -no-stdlib -no-reflect`
