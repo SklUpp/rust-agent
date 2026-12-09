@@ -5,19 +5,33 @@ use crate::{
 	tokenizer::Tokenizer,
 };
 
-/// Prefix of the system notice [`Compactor::compact`] inserts when it prunes the
-/// head. Callers that journal a conversation by index use it to find the new
-/// start: after compaction the old indices name different messages.
+/// Prefix of the notice [`Compactor::compact`] inserts when it prunes the head.
+/// Callers that journal a conversation by index use it to find the new start:
+/// after compaction the old indices name different messages.
 pub const COMPACTION_NOTICE_PREFIX: &str = "[System notice: ";
+
+/// `custom_type` carried by the prune notice. The notice is a *user* turn, not
+/// a system block: Anthropic hoists every `Role::System` message into the
+/// request's top-level `system` cache prefix, so a mid-history notice would
+/// invalidate the prompt cache. The identity lets owners recognize the
+/// runtime-only notice without depending on its exact text.
+pub const COMPACTION_NOTICE_CUSTOM_TYPE: &str = "compaction-notice";
 
 /// Exact placeholder written over a stale `read` result superseded by a newer
 /// read/write/edit on the same path. The text is stable because journals and
 /// tests compare it; never fold a token count into it.
 pub const SUPERSEDED_NOTICE: &str = "[Pruned: superseded by newer operation on <path>]";
 
+/// Reserve applied when a caller configured none (TS `DEFAULT_RESERVE_TOKENS`).
+pub const DEFAULT_RESERVE_TOKENS: usize = 16_384;
+
 /// Whether `message` is the prune notice inserted by [`Compactor::compact`].
+///
+/// The notice is role-agnostic on read (older journals stored it as a system
+/// message) but is always written as a user turn.
 pub fn is_compaction_notice(message: &Message) -> bool {
-	message.role == Role::System && message.content.starts_with(COMPACTION_NOTICE_PREFIX)
+	message.content.starts_with(COMPACTION_NOTICE_PREFIX)
+		|| message.custom_type.as_deref() == Some(COMPACTION_NOTICE_CUSTOM_TYPE)
 }
 
 /// One local context-reduction method, in the donor's `methodOrder` vocabulary.
@@ -495,17 +509,37 @@ fn is_staged_tool_result(message: &Message) -> bool {
 		|| message.content.contains("files NOT modified yet")
 }
 
-/// Donor `effectiveReserveTokens`: never reserve more than a quarter of the
-/// window, and always keep a little headroom for the response. A fixed reserve
-/// (16 384 by default) must not consume a small local model's whole budget.
-fn effective_reserve_tokens(reserve_tokens: usize, context_window: usize) -> usize {
-	if context_window == 0 {
-		return reserve_tokens;
+/// Donor budget reserve (`effectiveReserveTokens` + `resolveBudgetReserveTokens`
+/// in `compaction.ts`): at least 15 % of the context window or the configured
+/// floor, whichever is larger, with the donor's small-window recovery.
+///
+/// `reserve_tokens == 0` is the legacy "no reserve configured" marker used by
+/// [`CompactionOptions::legacy`]/[`CompactionOptions::manual`]; those callers
+/// pass an explicit budget and must keep their historical behaviour. Every
+/// settings-derived caller passes [`DEFAULT_RESERVE_TOKENS`] or more.
+///
+/// The donor distinguishes an *unset* reserve from one explicitly set to the
+/// default via provenance; this crate receives the already-resolved value, so
+/// a value at or below the default is treated as defaulted. The only divergent
+/// case is an explicit reserve equal to 16384 on a window where 16384 is
+/// impossible — both resolve to the same proportional floor there in practice.
+fn budget_reserve_tokens(reserve_tokens: usize, context_window: usize) -> usize {
+	if context_window == 0 || reserve_tokens == 0 {
+		return 0;
 	}
-	let proportional_cap = context_window / 4;
-	let safety_headroom = (context_window / 20).max(256);
-	let max_reserve = context_window.saturating_sub(safety_headroom);
-	reserve_tokens.min(proportional_cap).min(max_reserve)
+	let proportional = ((context_window as u128) * 15 / 100) as usize;
+	let proportional = proportional.max(1);
+	let configured = reserve_tokens.max(proportional);
+	let defaulted = reserve_tokens <= DEFAULT_RESERVE_TOKENS;
+	// Donor `resolveBudgetReserveTokens`: a defaulted reserve that leaves no
+	// practical prompt budget, or any reserve at/above the window, falls back to
+	// the proportional floor. Explicit valid reserves keep their provenance.
+	let impossible = defaulted && configured >= context_window.saturating_sub(proportional);
+	if impossible || configured >= context_window {
+		proportional
+	} else {
+		configured
+	}
 }
 
 fn prune_superseded_reads(
@@ -765,13 +799,8 @@ impl Compactor {
 			// reserve must not push a 50%-of-window threshold back to ~84%.
 			options.resolve_threshold_tokens(token_budget)
 		} else {
-			token_budget
-				.saturating_sub(effective_reserve_tokens(options.reserve_tokens, token_budget))
+			token_budget.saturating_sub(budget_reserve_tokens(options.reserve_tokens, token_budget))
 		};
-		let total_tokens = count_messages(messages);
-		if total_tokens <= token_budget {
-			return (messages.to_vec(), CompactionOutcome::default());
-		}
 
 		// Partition system messages at the start
 		let mut system_messages = Vec::new();
@@ -802,7 +831,9 @@ impl Compactor {
 		};
 
 		// Supersede pruning is correctness work, not a fallback: a stale read is
-		// dead weight whether or not the soft cut would later drop it.
+		// dead weight whether or not the soft cut would later drop it. The donor
+		// runs this every turn boundary *before* threshold gating, so it must not
+		// hide behind the budget check below.
 		let mut rewritten = Vec::new();
 		if options.prune_superseded_reads {
 			let protected = protected_start(&conversation, &options, &count_message);
@@ -810,6 +841,19 @@ impl Compactor {
 		}
 
 		let mut current_tokens = count_messages(&system_messages) + count_messages(&conversation);
+		if current_tokens <= token_budget {
+			if rewritten.is_empty() {
+				return (messages.to_vec(), CompactionOutcome::default());
+			}
+			// Under budget but pruned: hand back the rewritten projection so the
+			// owner journals it. No soft cut, so no report.
+			let leading = system_messages.len();
+			let rewritten_indices = rewritten.into_iter().map(|index| leading + index).collect();
+			let mut result = system_messages;
+			result.extend(conversation);
+			return (result, CompactionOutcome { report: None, rewritten_indices });
+		}
+
 		let mut method_rewritten = rewritten.clone();
 		let mut working = conversation;
 		let mut committed_any_method = false;
@@ -872,7 +916,12 @@ impl Compactor {
 							"{COMPACTION_NOTICE_PREFIX}{cut} earlier turn(s) were pruned to fit the context limit]"
 						)
 					};
-					result.push(Message::system(summary_notice));
+					// The notice is a user turn: Anthropic hoists every system
+					// message into the top-level `system` block, so a system notice
+					// here would land in the middle of the cached prefix and bust it.
+					let mut notice = Message::user(summary_notice);
+					notice.custom_type = Some(COMPACTION_NOTICE_CUSTOM_TYPE.to_string());
+					result.push(notice);
 					result.extend(working.into_iter().skip(cut));
 					return (
 						result,
@@ -946,6 +995,100 @@ mod tests {
 				.iter()
 				.any(|m| m.content.contains("earlier turn(s) were pruned"))
 		);
+	}
+
+	/// The prune notice is a user turn, never a mid-history system block:
+	/// Anthropic hoists systems into the top-level cached prefix.
+	#[test]
+	fn prune_notice_is_a_user_turn() {
+		let mut msgs = vec![Message::system("System prompt")];
+		for i in 0..20 {
+			msgs.push(Message::user(format!("Turn {i} question with some length")));
+			msgs.push(Message::assistant(format!("Turn {i} response with some length")));
+		}
+		let compacted = Compactor::compact(&msgs, 150, 4);
+		let notice = compacted
+			.iter()
+			.find(|m| is_compaction_notice(m))
+			.expect("soft cut writes a notice");
+		assert_eq!(notice.role, Role::User);
+		assert_eq!(notice.custom_type.as_deref(), Some(COMPACTION_NOTICE_CUSTOM_TYPE));
+		assert!(
+			!compacted.iter().skip(1).any(|m| m.role == Role::System),
+			"no system message may survive inside the conversation"
+		);
+		// The first non-system message is the user notice.
+		let first_non_system = compacted.iter().find(|m| m.role != Role::System).unwrap();
+		assert_eq!(first_non_system.role, Role::User);
+	}
+
+	/// Supersede pruning is correctness work: it runs even when the history is
+	/// under the compaction threshold, and the rewritten projection is returned
+	/// without a soft-cut report so the owner journals it.
+	#[test]
+	fn supersede_prune_runs_before_the_budget_gate() {
+		let read = |id: &str>| {
+			Message::assistant_with_tools(
+				"",
+				vec![ToolCall {
+					id: id.to_string(),
+					name: "read".to_string(),
+					arguments: serde_json::json!({ "path": "/cfg/src/lib.rs" }),
+				}],
+			)
+		};
+		let mut msgs = vec![Message::user("read the config twice")];
+		msgs.push(read("call_1"));
+		msgs.push(Message::tool("call_1", "/cfg/src/lib.rs"));
+		msgs.push(read("call_2"));
+		msgs.push(Message::tool("call_2", "/cfg/src/lib.rs"));
+		msgs.push(Message::user("what did you learn?"));
+		for index in 0..6 {
+			msgs.push(Message::user(format!("follow up {index}")));
+			msgs.push(Message::assistant(format!("answer {index}")));
+		}
+		let options = CompactionOptions {
+			keep_recent_tokens: 0,
+			min_recent_messages: 2,
+			prune_superseded_reads: true,
+			shake_tool_outputs: false,
+			method_order: vec![CompactionMethod::Soft],
+			..CompactionOptions::default()
+		};
+		// Far above the counted tokens: only the prune can change anything.
+		let (compacted, outcome) = Compactor::compact_outcome_with_options(&msgs, 100_000, &options);
+		assert_eq!(outcome.report, None, "no soft cut under budget");
+		assert_eq!(
+			outcome.rewritten_indices,
+			vec![2],
+			"the stale read must be pruned under budget and reported for journaling"
+		);
+		assert_eq!(compacted[2].content, SUPERSEDED_NOTICE);
+		assert_eq!(compacted[4].content, "/cfg/src/lib.rs");
+	}
+
+	#[test]
+	fn budget_reserve_matches_the_donor() {
+		// 200k window: 15 % (30k) beats the 16 384 default.
+		assert_eq!(budget_reserve_tokens(DEFAULT_RESERVE_TOKENS, 200_000), 30_000);
+		// 100k window: the default still wins over 15k.
+		assert_eq!(budget_reserve_tokens(DEFAULT_RESERVE_TOKENS, 100_000), DEFAULT_RESERVE_TOKENS);
+		// Legacy callers pass 0 = no reserve.
+		assert_eq!(budget_reserve_tokens(0, 200_000), 0);
+		// Defaulted reserve impossible for a tiny window: proportional floor.
+		assert_eq!(budget_reserve_tokens(DEFAULT_RESERVE_TOKENS, 10_000), 1_500);
+		// An explicit larger reserve is honoured.
+		assert_eq!(budget_reserve_tokens(40_000, 200_000), 40_000);
+	}
+
+	#[test]
+	fn threshold_budget_ignores_the_reserve() {
+		let options = CompactionOptions {
+			threshold_percent: Some(50),
+			reserve_tokens: DEFAULT_RESERVE_TOKENS,
+			..CompactionOptions::default()
+		};
+		assert_eq!(options.resolve_threshold_tokens(200_000), 100_000);
 	}
 
 	/// The report must describe exactly where the retained conversation starts:
