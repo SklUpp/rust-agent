@@ -19,8 +19,7 @@ use aragent::{
 	autolearn::{self, LocalLearnTool, ManageSkillTool, MemoryBackend},
 	catalog::Catalog,
 	check::{self, CleanseDiagnostic, CleanseDiagnosticReport, CleanseSeverity},
-	commit,
-	completions,
+	commit, completions,
 	config::Config,
 	config_cmd, daemon_broker,
 	deadline::{self, Deadline},
@@ -41,8 +40,8 @@ use aragent::{
 	runtime::{self, PiAgentRunner},
 	security_cmd,
 	session::{
-		self, ContentPart, MessageContent, MessageEntry, SessionMessage,
-		SessionOptions, SessionStore, TurnBuilder, TurnRecord,
+		self, ContentPart, MessageContent, MessageEntry, SessionMessage, SessionOptions,
+		SessionStore, TurnBuilder, TurnRecord,
 	},
 	session_checkpoint::CheckpointHost,
 	session_store::{SessionBundle, SqliteStore},
@@ -107,11 +106,11 @@ fn run_security_command(
 		return Err(CliError::usage("security dispatch requires a `security` command"));
 	};
 	let request = security_cmd::Request {
-		action:  action.clone(),
-		target:  target.clone(),
-		repo:    repo.clone(),
+		action: action.clone(),
+		target: target.clone(),
+		repo: repo.clone(),
 		scan_id: scan_id.clone(),
-		json:    *json,
+		json: *json,
 	};
 	security_cmd::run_with_state_root(&request, &base, state_root, out)
 		.map_err(|err| CliError::fail(err.to_string()))
@@ -152,7 +151,10 @@ fn register_startup_credentials_at(
 		for provider in config.providers.keys() {
 			let _ = config.resolve_api_key(provider);
 		}
-		if let Some(key) = config.memory_embeddings_api_key.as_deref().filter(|key| !key.is_empty())
+		if let Some(key) = config
+			.memory_embeddings_api_key
+			.as_deref()
+			.filter(|key| !key.is_empty())
 		{
 			aragent::auth::known_secrets::register(key);
 		}
@@ -314,9 +316,7 @@ fn run() -> std::result::Result<(), CliError> {
 	// logged; only the loaded names would be, and even that is dropped here.
 	// SAFETY: no worker or runtime thread exists yet on this path.
 	let dotenv_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-	let _ = unsafe {
-		aragent::env_loader::load_dotenv_layers(&dotenv_cwd, &dirs::agent_dir())
-	};
+	let _ = unsafe { aragent::env_loader::load_dotenv_layers(&dotenv_cwd, &dirs::agent_dir()) };
 	// Share this profile's exact runtime scope with `pi-agent` broker clients.
 	daemon_broker::share_runtime_root(&dirs::agent_dir());
 	let mut cli = parse_cli(bootstrap.argv.clone());
@@ -430,7 +430,10 @@ fn run() -> std::result::Result<(), CliError> {
 					.enable_all()
 					.build()
 					.map_err(|err| CliError::fail(format!("cannot start refresh runtime: {err}")))?;
-				let filter = request.pattern.as_deref().filter(|value| !value.trim().is_empty());
+				let filter = request
+					.pattern
+					.as_deref()
+					.filter(|value| !value.trim().is_empty());
 				let mut report = serde_json::Map::new();
 				for (provider, provider_config) in &config.providers {
 					if let Some(filter) = filter
@@ -461,10 +464,8 @@ fn run() -> std::result::Result<(), CliError> {
 						},
 						Err(error) => {
 							if request.json {
-								report.insert(
-									provider.clone(),
-									serde_json::Value::String(error.to_string()),
-								);
+								report
+									.insert(provider.clone(), serde_json::Value::String(error.to_string()));
 							} else {
 								writeln!(out, "{provider}: {error}")
 									.map_err(|err| CliError::fail(err.to_string()))?;
@@ -726,13 +727,7 @@ fn run() -> std::result::Result<(), CliError> {
 				Some(dir) => dirs::absolute(&base, dir),
 				None => base.clone(),
 			};
-			let report = run_import_command(
-				path,
-				*from,
-				&target_dir,
-				&record_cwd,
-				*detach_parent,
-			)?;
+			let report = run_import_command(path, *from, &target_dir, &record_cwd, *detach_parent)?;
 			if *json {
 				println!(
 					"{}",
@@ -740,8 +735,14 @@ fn run() -> std::result::Result<(), CliError> {
 						.map_err(|err| CliError::fail(err.to_string()))?
 				);
 			} else {
-				let path = report.get("path").and_then(|v| v.as_str()).unwrap_or_default();
-				let id = report.get("session_id").and_then(|v| v.as_str()).unwrap_or_default();
+				let path = report
+					.get("path")
+					.and_then(|v| v.as_str())
+					.unwrap_or_default();
+				let id = report
+					.get("session_id")
+					.and_then(|v| v.as_str())
+					.unwrap_or_default();
 				println!("Imported {id} to {path}");
 			}
 			return Ok(());
@@ -973,7 +974,8 @@ fn run() -> std::result::Result<(), CliError> {
 			let mut out = io::BufWriter::new(stdout.lock());
 			let code = doctor::run_doctor(&opts, &base, &mut out)
 				.map_err(|error| CliError::usage(error.to_string()))?;
-			out.flush().map_err(|error| CliError::usage(error.to_string()))?;
+			out.flush()
+				.map_err(|error| CliError::usage(error.to_string()))?;
 			return local_exit(code);
 		},
 		Some(Command::InternalProbe { syscall }) => {
@@ -1090,11 +1092,17 @@ fn run() -> std::result::Result<(), CliError> {
 	let prompt_inputs = (config.system_prompt.clone(), config.append_system_prompt.clone());
 	// No config personality preset exists in this build; `PERSONALITY.md` is
 	// still loaded as a context file by the resolver.
-	let mut loaded_prompts = prompts::resolve_with_personality(
+	let system_import_root = config.system_prompt_from_project.then_some(cwd.as_path());
+	let append_import_root = config
+		.append_system_prompt_from_project
+		.then_some(cwd.as_path());
+	let mut loaded_prompts = prompts::resolve_with_personality_bounded_split(
 		prompt_inputs.0.as_deref(),
 		prompt_inputs.1.as_deref(),
 		&cwd,
 		None,
+		system_import_root,
+		append_import_root,
 	)?;
 	// TS `system-prompt.ts` discovers project context files for every additional
 	// workspace root beyond `cwd`; root order follows `--add-dir`, duplicates by
@@ -1129,11 +1137,10 @@ fn run() -> std::result::Result<(), CliError> {
 	// D20: workspace-controlled `ssh.json` is a transport-redirect surface.
 	// The handler re-evaluates the trust verdict on every request cwd, so
 	// revocation and delegated child cwds take effect immediately.
-	let internal_urls = Arc::new(
-		pi_agent::tools::internal_urls::InternalUrlRouter::with_ssh_trust_policy(Arc::new(
+	let internal_urls =
+		Arc::new(pi_agent::tools::internal_urls::InternalUrlRouter::with_ssh_trust_policy(Arc::new(
 			aragent::trust::workspace_is_trusted,
-		)),
-	);
+		)));
 	let _ = internal_urls
 		.register(Arc::new(SkillUrlHandler::new(skill_snapshot.clone())))
 		.map_err(Error::new)?;
@@ -1143,8 +1150,14 @@ fn run() -> std::result::Result<(), CliError> {
 		.unwrap_or_else(dirs::agent_dir);
 	let catalog = Arc::new(Catalog::load(&cwd)?);
 	let mut approvals = Approvals::new(
-		config.approval_mode.unwrap_or_else(ApprovalMode::host_default),
-		config.allow.iter().chain(config.tools_allow.iter()).cloned(),
+		config
+			.approval_mode
+			.unwrap_or_else(ApprovalMode::host_default),
+		config
+			.allow
+			.iter()
+			.chain(config.tools_allow.iter())
+			.cloned(),
 	)
 	.with_tool_policies(config.tools_deny.iter().cloned(), config.tools_prompt.iter().cloned())
 	.with_bash_policy(config.bash_policy())
@@ -1393,8 +1406,8 @@ fn run() -> std::result::Result<(), CliError> {
 	// session slot; the store id is written into the slot after the store opens.
 	let memory_backend = config.memory_backend();
 	let memory_embedding = config.embedding_provider();
-	let memory_handler =
-		MemoryUrlHandler::new(memory_agent_dir, memory_backend).with_embedding_provider(memory_embedding);
+	let memory_handler = MemoryUrlHandler::new(memory_agent_dir, memory_backend)
+		.with_embedding_provider(memory_embedding);
 	let memory_session_slot = memory_handler.session_slot();
 	let (advisor_cards_tx, advisor_cards_rx) = std::sync::mpsc::channel();
 	let mut session = Session {
@@ -1531,7 +1544,10 @@ fn run() -> std::result::Result<(), CliError> {
 		);
 		// Default `AlwaysAsk` lets `AcpPermissionBroker` gate `bash/edit/delete/move`
 		// via `session/request_permission` unless `--approval-mode yolo` is set.
-		recipe.approval_mode = session.config.approval_mode.unwrap_or_else(ApprovalMode::host_default);
+		recipe.approval_mode = session
+			.config
+			.approval_mode
+			.unwrap_or_else(ApprovalMode::host_default);
 		recipe.allow = session.config.allow.clone();
 		recipe.model = session.model.clone();
 		recipe.provider = session.provider.clone();
@@ -1643,7 +1659,10 @@ fn run() -> std::result::Result<(), CliError> {
 			// One store for the whole process; the auth bridge opens it before the
 			// session exists and fails startup when it cannot.
 			agent_db: dirs::agent_dir().join("agent.db"),
-			approval_mode: session.config.approval_mode.unwrap_or_else(ApprovalMode::host_default),
+			approval_mode: session
+				.config
+				.approval_mode
+				.unwrap_or_else(ApprovalMode::host_default),
 			allow: session.config.allow.clone(),
 			model: session.model.clone(),
 			provider: session.provider.clone(),
@@ -1770,9 +1789,15 @@ fn run() -> std::result::Result<(), CliError> {
 	// (aborted stop, missing interrupted tool result, or an empty pre-assistant
 	// turn with durable evidence) so `/retry` works after restart. A later
 	// cleanly-completed turn with older intents stays non-retryable.
-	let unresolved = startup_intents.as_ref().is_ok_and(|intents| !intents.is_empty());
-	let recovered_fragment =
-		session.store.recovered_partial_text().ok().flatten().is_some();
+	let unresolved = startup_intents
+		.as_ref()
+		.is_ok_and(|intents| !intents.is_empty());
+	let recovered_fragment = session
+		.store
+		.recovered_partial_text()
+		.ok()
+		.flatten()
+		.is_some();
 	let reopened_interrupted = session
 		.history
 		.last()
@@ -1782,7 +1807,10 @@ fn run() -> std::result::Result<(), CliError> {
 	}
 	// `memory://` is mounted after the store opens so the handler can bind this
 	// conversation's id; session-scoped rows stay invisible to other sessions.
-	let memory_session_id = session.store.enabled().then(|| session.store.id().to_owned());
+	let memory_session_id = session
+		.store
+		.enabled()
+		.then(|| session.store.id().to_owned());
 	if let Ok(mut slot) = session.memory_session_slot.write() {
 		*slot = memory_session_id;
 	}
@@ -1891,7 +1919,11 @@ fn run() -> std::result::Result<(), CliError> {
 		if !combined.trim().is_empty() || !processed_cli_files.images.is_empty() {
 			initial_prompts.push((combined, processed_cli_files.images.clone()));
 		}
-		initial_prompts.extend(remaining_prompts.into_iter().map(|prompt| (prompt, Vec::new())));
+		initial_prompts.extend(
+			remaining_prompts
+				.into_iter()
+				.map(|prompt| (prompt, Vec::new())),
+		);
 		// Default interactive entry: a full-screen TUI when the terminal can
 		// host one. `arag repl`, piped stdin, `--print` and non-text modes keep
 		// their line/NDJSON behavior unchanged.
@@ -2165,7 +2197,10 @@ fn run_repl<W: Write, E: Write>(
 					.agent_dir
 					.clone()
 					.unwrap_or_else(dirs::agent_dir);
-				let session_id = session.store.enabled().then(|| session.store.id().to_owned());
+				let session_id = session
+					.store
+					.enabled()
+					.then(|| session.store.id().to_owned());
 				let embedding = session.config.embedding_provider();
 				let mut err = io::stderr();
 				if let Err(error) = aragent::memory_cmd::execute_with_session_and_embeddings(
@@ -2217,8 +2252,11 @@ fn run_repl<W: Write, E: Write>(
 					eprintln!("{message}");
 					if let Some(fragment) = session.interrupted_fragment.as_deref() {
 						let preview: String = fragment.chars().take(240).collect();
-						let ellipsis =
-							if fragment.chars().count() > 240 { "…" } else { "" };
+						let ellipsis = if fragment.chars().count() > 240 {
+							"…"
+						} else {
+							""
+						};
 						eprintln!(
 							"note: recovered an interrupted assistant fragment (not journaled; display only, not sent to the model): {preview}{ellipsis}"
 						);
@@ -2253,8 +2291,7 @@ fn run_repl<W: Write, E: Write>(
 					},
 				};
 				if let Some(plan) = plan
-					&& let Err(error) =
-						run_repl_turn(session, mode, reporter, plan.prompt, plan.parts)
+					&& let Err(error) = run_repl_turn(session, mode, reporter, plan.prompt, plan.parts)
 				{
 					eprintln!("{error}");
 					if let Some(warning) = session.interruption_warning.as_deref() {
@@ -2646,11 +2683,21 @@ impl Session<'_> {
 		self.cwd = std::fs::canonicalize(&candidate).map_err(|err| {
 			Error::with_source(format!("cwd {} is not accessible", candidate.display()), err)
 		})?;
-		self.prompts = prompts::resolve_with_personality(
+		let system_import_root = self
+			.config
+			.system_prompt_from_project
+			.then_some(self.cwd.as_path());
+		let append_import_root = self
+			.config
+			.append_system_prompt_from_project
+			.then_some(self.cwd.as_path());
+		self.prompts = prompts::resolve_with_personality_bounded_split(
 			self.prompt_inputs.0.as_deref(),
 			self.prompt_inputs.1.as_deref(),
 			&self.cwd,
 			None,
+			system_import_root,
+			append_import_root,
 		)?;
 		self.skill_options.cwd = self.cwd.clone();
 		let reloaded = skills::load_with(&self.skill_options)?;
@@ -2703,12 +2750,9 @@ impl Session<'_> {
 			}
 			let budget = self.model_context_window();
 			let options = pi_agent::compaction::CompactionOptions::manual(focus.clone());
-			let (compacted, outcome) =
-				pi_agent::compaction::Compactor::compact_outcome_with_options(
-					&messages,
-					budget,
-					&options,
-				);
+			let (compacted, outcome) = pi_agent::compaction::Compactor::compact_outcome_with_options(
+				&messages, budget, &options,
+			);
 			let kept_from = outcome.report.as_ref().map_or(0, |report| report.kept_from);
 			let focus_note = focus
 				.as_deref()
@@ -2716,9 +2760,7 @@ impl Session<'_> {
 				.map(|focus| format!("; focus: {focus}"))
 				.unwrap_or_default();
 			if outcome.report.is_none() && outcome.rewritten_indices.is_empty() {
-				return Ok(format!(
-					"nothing to compact: context fits in the {budget}-token window"
-				));
+				return Ok(format!("nothing to compact: context fits in the {budget}-token window"));
 			}
 			let notice = format!(
 				"compacted {} earlier message(s) into the active context{focus_note}",
@@ -2727,27 +2769,20 @@ impl Session<'_> {
 			self.in_memory_messages = Some(compacted);
 			return Ok(notice);
 		}
-		let entries: Vec<MessageEntry> =
-			self.store.branch_messages().into_iter().cloned().collect();
+		let entries: Vec<MessageEntry> = self.store.branch_messages().into_iter().cloned().collect();
 		if entries.is_empty() {
 			return Ok("nothing to compact: the session has no messages".to_string());
 		}
 		let replayable = session::replayable_message_entries(&entries);
-		let messages = runtime::history_messages_from_entries(&entries)
-			.map_err(|error| error.to_string())?;
+		let messages =
+			runtime::history_messages_from_entries(&entries).map_err(|error| error.to_string())?;
 		let budget = self.model_context_window();
 		let options = pi_agent::compaction::CompactionOptions::manual(focus.clone());
 		let (compacted, outcome) =
-			pi_agent::compaction::Compactor::compact_outcome_with_options(
-				&messages,
-				budget,
-				&options,
-			);
+			pi_agent::compaction::Compactor::compact_outcome_with_options(&messages, budget, &options);
 		let kept_from = outcome.report.as_ref().map_or(0, |report| report.kept_from);
 		if outcome.report.is_none() && outcome.rewritten_indices.is_empty() {
-			return Ok(format!(
-				"nothing to compact: context fits in the {budget}-token window"
-			));
+			return Ok(format!("nothing to compact: context fits in the {budget}-token window"));
 		}
 		let leading_system = compacted
 			.iter()
@@ -2762,8 +2797,10 @@ impl Session<'_> {
 			.map(|entry| entry.id.clone())
 			.collect();
 		let mut rewrites = std::collections::BTreeMap::new();
-		for (index, (before, after)) in
-			original_suffix.iter().zip(compacted_suffix.iter()).enumerate()
+		for (index, (before, after)) in original_suffix
+			.iter()
+			.zip(compacted_suffix.iter())
+			.enumerate()
 		{
 			if before.content == after.content && before.parts.len() == after.parts.len() {
 				continue;
@@ -2783,10 +2820,8 @@ impl Session<'_> {
 			.filter(|focus| !focus.trim().is_empty())
 			.map(|focus| format!("; focus: {focus}"))
 			.unwrap_or_default();
-		let notice = format!(
-			"compacted {} earlier message(s) into the active context{focus_note}",
-			kept_from
-		);
+		let notice =
+			format!("compacted {} earlier message(s) into the active context{focus_note}", kept_from);
 		if self.store.enabled() {
 			let entry = session::SessionEntry {
 				kind: "custom_message".to_string(),
@@ -2812,7 +2847,8 @@ impl Session<'_> {
 				rewrites,
 				preserve_branch: false,
 			};
-			self.store
+			self
+				.store
 				.compact_session(entry, projection)
 				.map_err(|error| format!("cannot persist compaction: {error}"))?;
 			self.refresh_branch_view()?;
@@ -2825,8 +2861,12 @@ impl Session<'_> {
 
 	/// `/tree`: render every session entry with the active branch marked.
 	fn session_tree(&self) -> String {
-		let active: std::collections::HashSet<&str> =
-			self.store.branch_entries().iter().map(|entry| entry.id.as_str()).collect();
+		let active: std::collections::HashSet<&str> = self
+			.store
+			.branch_entries()
+			.iter()
+			.map(|entry| entry.id.as_str())
+			.collect();
 		let leaf = self.store.leaf_id();
 		let mut lines = Vec::new();
 		lines.push(format!(
@@ -2836,8 +2876,16 @@ impl Session<'_> {
 			leaf.unwrap_or("(none)")
 		));
 		for entry in self.store.entries() {
-			let marker = if active.contains(entry.id.as_str()) { "●" } else { "○" };
-			let leaf_marker = if leaf == Some(entry.id.as_str()) { " (leaf)" } else { "" };
+			let marker = if active.contains(entry.id.as_str()) {
+				"●"
+			} else {
+				"○"
+			};
+			let leaf_marker = if leaf == Some(entry.id.as_str()) {
+				" (leaf)"
+			} else {
+				""
+			};
 			let label = entry
 				.extra
 				.get("customType")
@@ -2847,7 +2895,11 @@ impl Session<'_> {
 				"{marker} [{}] {}{leaf_marker}{}",
 				entry.kind,
 				entry.id,
-				if label.is_empty() { String::new() } else { format!(" ({label})") }
+				if label.is_empty() {
+					String::new()
+				} else {
+					format!(" ({label})")
+				}
 			));
 		}
 		lines.join("\n")
@@ -2870,13 +2922,11 @@ impl Session<'_> {
 	/// `/fork [name]`: copy this session into a new durable session. `name` is
 	/// applied as the fork title when the new store can be opened.
 	fn fork_current(&mut self, name: Option<String>) -> Result<String, String> {
-		let source = self
-			.store
-			.file()
-			.map(Path::to_path_buf)
-			.ok_or_else(|| "fork requires a persisted session (this run is ephemeral)".to_string())?;
-		let new_path =
-			session::fork_session(&source, Some(&self.cwd), self.session_dir.as_deref())?;
+		let source =
+			self.store.file().map(Path::to_path_buf).ok_or_else(|| {
+				"fork requires a persisted session (this run is ephemeral)".to_string()
+			})?;
+		let new_path = session::fork_session(&source, Some(&self.cwd), self.session_dir.as_deref())?;
 		if let Some(name) = name.filter(|name| !name.trim().is_empty()) {
 			let dir = new_path.parent().map(Path::to_path_buf);
 			let id = new_path
@@ -3074,9 +3124,7 @@ impl Session<'_> {
 		let models = match tokio::runtime::Handle::try_current() {
 			// Reuse the ambient runtime without nesting `block_on`: a
 			// multi-thread runtime yields the worker while the fetch runs.
-			Ok(handle)
-				if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
-			{
+			Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
 				tokio::task::block_in_place(|| handle.block_on(future))
 			},
 			Ok(_) => {
@@ -3118,7 +3166,12 @@ impl Session<'_> {
 		let provider = self
 			.provider
 			.clone()
-			.or_else(|| self.model.as_deref().and_then(|model| self.catalog.provider_of(model).map(str::to_string)))
+			.or_else(|| {
+				self
+					.model
+					.as_deref()
+					.and_then(|model| self.catalog.provider_of(model).map(str::to_string))
+			})
 			.ok_or_else(|| "no active provider: pass /model <id> first".to_string())?;
 		let config = self
 			.config
@@ -3513,22 +3566,22 @@ impl Session<'_> {
 	fn unresolved_tool_intents(
 		&self,
 	) -> std::result::Result<Vec<aragent::session_store::UnresolvedIntent>, String> {
-		self.store.unresolved_intents().map_err(|error| error.to_string())
+		self
+			.store
+			.unresolved_intents()
+			.map_err(|error| error.to_string())
 	}
 
 	/// Trusted warning for the current interruption state. A failed read never
 	/// downgrades to "clean": the text says the runtime could not verify.
 	fn current_interruption_warning(&self, retry: bool) -> String {
 		match self.unresolved_tool_intents() {
-			Ok(intents) => session::interruption_warning(
-				&intents,
-				self.last_turn_durable_unknown,
-				retry,
-			),
+			Ok(intents) => {
+				session::interruption_warning(&intents, self.last_turn_durable_unknown, retry)
+			},
 			Err(error) => {
-				let mut text = String::from(
-					"The previous turn was interrupted or failed before it completed.",
-				);
+				let mut text =
+					String::from("The previous turn was interrupted or failed before it completed.");
 				text.push_str(&format!(
 					" The runtime could not read unresolved tool executions ({error}); treat their \
 					 effect state as unconfirmed."
@@ -3588,11 +3641,7 @@ impl Session<'_> {
 			let mut message = String::from("no interrupted turn to retry");
 			if gate {
 				message.push_str("; ");
-				message.push_str(&session::interruption_warning(
-					&intents,
-					durable_unknown,
-					false,
-				));
+				message.push_str(&session::interruption_warning(&intents, durable_unknown, false));
 			}
 			return RetryDecision::Refused(message);
 		};
@@ -4456,7 +4505,7 @@ impl Session<'_> {
 								} else {
 									prewalk_cache_key.clone()
 								};
-								match runtime::build_switch_provider(
+								match runtime::build_switch_provider_with_cwd(
 									&prewalk_catalog,
 									session_config,
 									&switch_target,
@@ -4465,6 +4514,7 @@ impl Session<'_> {
 									None,
 									cache_key,
 									&store.service_tier_by_family(),
+									Some(&cwd),
 								) {
 									Ok(provider) => {
 										// Ephemeral role: resume/fork fall back to the
@@ -4600,7 +4650,7 @@ impl Session<'_> {
 								} else {
 									prewalk_cache_key.clone()
 								};
-								let provider = runtime::build_switch_provider(
+								let provider = runtime::build_switch_provider_with_cwd(
 									&prewalk_catalog,
 									session_config,
 									&switch_target,
@@ -4608,6 +4658,7 @@ impl Session<'_> {
 									None,
 									cache_key,
 									&store.service_tier_by_family(),
+									Some(&cwd),
 								)?;
 								Ok((provider, switch_target, switch_thinking, api_key))
 							});
@@ -4719,30 +4770,31 @@ impl Session<'_> {
 			for event in stream {
 				match event {
 					Ok(event) => {
-					builder.observe(&event);
-					let _ = handle_event(
-						&event,
-						&mut self.store,
-						&self.checkpoint_host,
-						&turn_ack,
-						&mut self.in_memory_messages,
-						&mut rewind_history,
-						&mut current_parent_id,
-						&mut tool_name_by_id,
-						model_opt.as_deref(),
-						provider_opt.as_deref(),
-						&mut prewalk_state,
-						&mut prewalk_switch,
-						&mut priority_downgraded,
-					);
-					if !reporter_failed {
-						let _ = reporter.event(&event);
-					}
-					while let Ok((content, details)) = self.advisor_cards_rx.try_recv() {
-						if persist_advisor_card(&mut self.store, reporter, &content, &details).is_err() {
-							reporter_failed = true;
+						builder.observe(&event);
+						let _ = handle_event(
+							&event,
+							&mut self.store,
+							&self.checkpoint_host,
+							&turn_ack,
+							&mut self.in_memory_messages,
+							&mut rewind_history,
+							&mut current_parent_id,
+							&mut tool_name_by_id,
+							model_opt.as_deref(),
+							provider_opt.as_deref(),
+							&mut prewalk_state,
+							&mut prewalk_switch,
+							&mut priority_downgraded,
+						);
+						if !reporter_failed {
+							let _ = reporter.event(&event);
 						}
-					}
+						while let Ok((content, details)) = self.advisor_cards_rx.try_recv() {
+							if persist_advisor_card(&mut self.store, reporter, &content, &details).is_err()
+							{
+								reporter_failed = true;
+							}
+						}
 					},
 					// The error that ended the turn may surface here instead of
 					// `drive_result`; preserve a durable unknown outcome so the
@@ -5527,9 +5579,9 @@ fn run_import_command(
 			let db_path = aragent::durable_session::database_path(target_dir);
 			let store = SqliteStore::open(db_path.as_path())
 				.map_err(|err| CliError::fail(format!("cannot open {}: {err}", db_path.display())))?;
-			let report = store.import_session_bundle(&bundle, detach_parent).map_err(|err| {
-				CliError::fail(format!("cannot import session bundle: {err}"))
-			})?;
+			let report = store
+				.import_session_bundle(&bundle, detach_parent)
+				.map_err(|err| CliError::fail(format!("cannot import session bundle: {err}")))?;
 			let session_id = report.session_id.clone();
 			let path = aragent::durable_session::session_path(target_dir, &session_id);
 			Ok(serde_json::json!({
@@ -5594,10 +5646,7 @@ fn sniff_import_format(path: &Path) -> std::result::Result<ImportFormat, CliErro
 		.filter(|line| !line.trim().is_empty())
 		.filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
 		.find(|value| {
-			matches!(
-				value.get("type").and_then(|v| v.as_str()),
-				Some("header" | "session")
-			)
+			matches!(value.get("type").and_then(|v| v.as_str()), Some("header" | "session"))
 		})
 		.ok_or_else(|| {
 			CliError::fail(format!(
@@ -5605,7 +5654,10 @@ fn sniff_import_format(path: &Path) -> std::result::Result<ImportFormat, CliErro
 				path.display()
 			))
 		})?;
-	let kind = header.get("type").and_then(|v| v.as_str()).unwrap_or_default();
+	let kind = header
+		.get("type")
+		.and_then(|v| v.as_str())
+		.unwrap_or_default();
 	let version = header.get("version").and_then(|v| v.as_u64());
 	match (kind, version) {
 		("header", Some(1)) => Ok(ImportFormat::V1),
@@ -5642,23 +5694,18 @@ fn run_foreign_import(
 		})
 		.or_else(|| infos.iter().find(|info| info.id == wanted.as_ref()))
 		.ok_or_else(|| {
-			CliError::fail(format!(
-				"{} session \"{}\" not found",
-				source.name(),
-				path.display()
-			))
+			CliError::fail(format!("{} session \"{}\" not found", source.name(), path.display()))
 		})?;
-	let loaded = store
-		.load(info)
-		.map_err(|err| CliError::fail(format!("failed to import {} session: {err}", source.name())))?;
+	let loaded = store.load(info).map_err(|err| {
+		CliError::fail(format!("failed to import {} session: {err}", source.name()))
+	})?;
 	let target_cwd = if loaded.cwd.as_os_str().is_empty() || !loaded.cwd.exists() {
 		record_cwd.to_path_buf()
 	} else {
 		loaded.cwd.clone()
 	};
-	aragent::session_store::create_private_dir(target_dir).map_err(|err| {
-		CliError::fail(format!("cannot create {}: {err}", target_dir.display()))
-	})?;
+	aragent::session_store::create_private_dir(target_dir)
+		.map_err(|err| CliError::fail(format!("cannot create {}: {err}", target_dir.display())))?;
 	let mut imported = SessionStore::open(&SessionOptions {
 		enabled: true,
 		cwd: target_cwd,
@@ -5732,22 +5779,17 @@ fn resolve_durable_inspect(
 			if aragent::durable_session::session_exists(&db_path, arg).unwrap_or(false) {
 				return Ok((db_path, arg.to_string()));
 			}
-			if let Ok(Some(path)) =
-				session::resolve_resumable_session(arg, cwd, session_dir, true)
-			{
-				if let (Some(parent), Some(id)) = (
-					path.parent(),
-					path.file_stem().and_then(|stem| stem.to_str()),
-				) {
+			if let Ok(Some(path)) = session::resolve_resumable_session(arg, cwd, session_dir, true) {
+				if let (Some(parent), Some(id)) =
+					(path.parent(), path.file_stem().and_then(|stem| stem.to_str()))
+				{
 					let parent_db = aragent::durable_session::database_path(parent);
 					if aragent::durable_session::session_exists(&parent_db, id).unwrap_or(false) {
 						return Ok((parent_db, id.to_string()));
 					}
 				}
 			}
-			Err(CliError::fail(format!(
-				"session \"{arg}\" not found in a durable session database"
-			)))
+			Err(CliError::fail(format!("session \"{arg}\" not found in a durable session database")))
 		},
 		None => {
 			let latest = aragent::durable_session::list_session_summaries(&dir)
@@ -5775,10 +5817,7 @@ fn run_inspect_command(
 	let db_path = aragent::durable_session::database_path(&dir);
 	if db {
 		if !db_path.is_file() {
-			return Err(CliError::fail(format!(
-				"session database not found: {}",
-				db_path.display()
-			)));
+			return Err(CliError::fail(format!("session database not found: {}", db_path.display())));
 		}
 		let store = SqliteStore::open_read_only(db_path.as_path())
 			.map_err(|err| CliError::fail(format!("cannot open {}: {err}", db_path.display())))?;
@@ -5786,8 +5825,12 @@ fn run_inspect_command(
 			.inspect_database()
 			.map_err(|err| CliError::fail(format!("cannot inspect database: {err}")))?;
 		if json {
-			writeln!(out, "{}", serde_json::to_string_pretty(&report).map_err(|err| CliError::fail(err.to_string()))?)
-				.map_err(|err| CliError::fail(err.to_string()))?;
+			writeln!(
+				out,
+				"{}",
+				serde_json::to_string_pretty(&report).map_err(|err| CliError::fail(err.to_string()))?
+			)
+			.map_err(|err| CliError::fail(err.to_string()))?;
 			return Ok(());
 		}
 		writeln!(out, "Database: {}", db_path.display())
@@ -5797,8 +5840,7 @@ fn run_inspect_command(
 		writeln!(out, "Sessions: {}", report.sessions.len())
 			.map_err(|err| CliError::fail(err.to_string()))?;
 		for (table, count) in &report.table_counts {
-			writeln!(out, "  {table:<20} {count}")
-				.map_err(|err| CliError::fail(err.to_string()))?;
+			writeln!(out, "  {table:<20} {count}").map_err(|err| CliError::fail(err.to_string()))?;
 		}
 		return Ok(());
 	}
@@ -5809,8 +5851,12 @@ fn run_inspect_command(
 		.inspect_session(&id)
 		.map_err(|err| CliError::fail(format!("cannot inspect session {id}: {err}")))?;
 	if json {
-		writeln!(out, "{}", serde_json::to_string_pretty(&report).map_err(|err| CliError::fail(err.to_string()))?)
-			.map_err(|err| CliError::fail(err.to_string()))?;
+		writeln!(
+			out,
+			"{}",
+			serde_json::to_string_pretty(&report).map_err(|err| CliError::fail(err.to_string()))?
+		)
+		.map_err(|err| CliError::fail(err.to_string()))?;
 		return Ok(());
 	}
 	writeln!(out, "Session: {}", report.id).map_err(|err| CliError::fail(err.to_string()))?;
@@ -5820,27 +5866,45 @@ fn run_inspect_command(
 	if let Some(cwd) = &report.cwd {
 		writeln!(out, "Cwd:     {cwd}").map_err(|err| CliError::fail(err.to_string()))?;
 	}
-	writeln!(out, "Branches: {}  Messages: {}  Active branch: {}",
-		report.branches, report.messages, report.active_branch_messages)
-		.map_err(|err| CliError::fail(err.to_string()))?;
-	writeln!(out, "Executions: {} (unresolved {})  Deliveries: {} (pending {})",
-		report.executions, report.unresolved_executions,
-		report.deliveries, report.pending_deliveries)
-		.map_err(|err| CliError::fail(err.to_string()))?;
-	writeln!(out, "Artifacts: {} (missing on disk {})  Drafts: {}",
-		report.artifacts, report.missing_artifacts_on_disk, report.stream_drafts)
-		.map_err(|err| CliError::fail(err.to_string()))?;
+	writeln!(
+		out,
+		"Branches: {}  Messages: {}  Active branch: {}",
+		report.branches, report.messages, report.active_branch_messages
+	)
+	.map_err(|err| CliError::fail(err.to_string()))?;
+	writeln!(
+		out,
+		"Executions: {} (unresolved {})  Deliveries: {} (pending {})",
+		report.executions, report.unresolved_executions, report.deliveries, report.pending_deliveries
+	)
+	.map_err(|err| CliError::fail(err.to_string()))?;
+	writeln!(
+		out,
+		"Artifacts: {} (missing on disk {})  Drafts: {}",
+		report.artifacts, report.missing_artifacts_on_disk, report.stream_drafts
+	)
+	.map_err(|err| CliError::fail(err.to_string()))?;
 	if context {
 		let estimate = &report.context_estimate;
-		writeln!(out, "Context estimate: {} tokens (system {}, user {}, assistant {}, tools {}, thinking {})",
-			estimate.total, estimate.system_prompt, estimate.user,
-			estimate.assistant, estimate.tool_calls_and_results, estimate.thinking)
-			.map_err(|err| CliError::fail(err.to_string()))?;
+		writeln!(
+			out,
+			"Context estimate: {} tokens (system {}, user {}, assistant {}, tools {}, thinking {})",
+			estimate.total,
+			estimate.system_prompt,
+			estimate.user,
+			estimate.assistant,
+			estimate.tool_calls_and_results,
+			estimate.thinking
+		)
+		.map_err(|err| CliError::fail(err.to_string()))?;
 	}
 	if let Some(usage) = &report.provider_usage {
-		writeln!(out, "Provider usage: input {} output {} cache read {} cache write {} total {}",
-			usage.input, usage.output, usage.cache_read, usage.cache_write, usage.total_tokens)
-			.map_err(|err| CliError::fail(err.to_string()))?;
+		writeln!(
+			out,
+			"Provider usage: input {} output {} cache read {} cache write {} total {}",
+			usage.input, usage.output, usage.cache_read, usage.cache_write, usage.total_tokens
+		)
+		.map_err(|err| CliError::fail(err.to_string()))?;
 	}
 	Ok(())
 }
@@ -6226,10 +6290,7 @@ fn run_check_command(
 	out: &mut dyn Write,
 ) -> std::result::Result<bool, CliError> {
 	if !project.is_dir() {
-		return Err(CliError::usage(format!(
-			"check path is not a directory: {}",
-			project.display()
-		)));
+		return Err(CliError::usage(format!("check path is not a directory: {}", project.display())));
 	}
 	let runtime = tokio::runtime::Builder::new_current_thread()
 		.enable_all()
@@ -6249,8 +6310,7 @@ fn run_check_command(
 			.map_err(|err| CliError::fail(format!("cannot write check report: {err}")))?;
 		writeln!(out).map_err(|err| CliError::fail(err.to_string()))?;
 	} else {
-		write_check_report_text(&report, &mut *out)
-			.map_err(|err| CliError::fail(err.to_string()))?;
+		write_check_report_text(&report, &mut *out).map_err(|err| CliError::fail(err.to_string()))?;
 	}
 	out.flush().map_err(|err| CliError::fail(err.to_string()))?;
 	Ok(!report.diagnostics.is_empty())
@@ -6286,7 +6346,11 @@ fn write_check_report_text(
 		let noun = if checks == 1 { "checker" } else { "checkers" };
 		writeln!(out, "Clean: {checks} {noun} passed.")?;
 	} else {
-		let noun = if count == 1 { "diagnostic" } else { "diagnostics" };
+		let noun = if count == 1 {
+			"diagnostic"
+		} else {
+			"diagnostics"
+		};
 		writeln!(out, "Unresolved: {count} {noun}.")?;
 	}
 	Ok(())
@@ -6448,8 +6512,7 @@ mod tests {
 		let id = "cli-session-1";
 		let secret = "sk-cli-session-secret-2b4e6f8a";
 		aragent::auth::known_secrets::register(secret);
-		let mut store =
-			SqliteStore::open(dir.join("sessions.db")).expect("open cli source database");
+		let mut store = SqliteStore::open(dir.join("sessions.db")).expect("open cli source database");
 		store
 			.create_session(NewSession {
 				id: id.to_string(),
@@ -6500,14 +6563,8 @@ mod tests {
 		assert!(!document.contains(secret), "CLI JSON export leaked a secret");
 
 		let target = dir.join("target");
-		let imported = run_import_command(
-			&export_path,
-			ImportFormat::Bundle,
-			&target,
-			&dir,
-			false,
-		)
-		.expect("cli bundle import");
+		let imported = run_import_command(&export_path, ImportFormat::Bundle, &target, &dir, false)
+			.expect("cli bundle import");
 		assert_eq!(imported["session_id"], id);
 
 		let mut inspect = Vec::new();
@@ -6518,10 +6575,7 @@ mod tests {
 		assert_eq!(report["id"].as_str(), Some(id));
 		assert_eq!(report["messages"].as_u64(), Some(1));
 		assert_eq!(report["context_estimate"]["total"].as_u64().is_some(), true);
-		assert!(
-			!String::from_utf8_lossy(&inspect).contains(secret),
-			"CLI inspect leaked a secret"
-		);
+		assert!(!String::from_utf8_lossy(&inspect).contains(secret), "CLI inspect leaked a secret");
 
 		let mut database = Vec::new();
 		run_inspect_command(None, true, false, true, &target, Some(&target), &mut database)
@@ -6545,11 +6599,8 @@ mod tests {
 		aragent::session_store::create_private_dir(&dir).expect("create redact temp dir");
 		let secret = "sk-config-markdown-secret-71c9d3";
 		let config_path = dir.join("config.yml");
-		std::fs::write(
-			&config_path,
-			format!("providers:\n  testprovider:\n    apiKey: {secret}\n"),
-		)
-		.expect("write config");
+		std::fs::write(&config_path, format!("providers:\n  testprovider:\n    apiKey: {secret}\n"))
+			.expect("write config");
 		let config = Config::load_run(&[config_path], Some(&dir)).expect("load test config");
 		register_startup_credentials(Some(&config), None);
 
@@ -6595,20 +6646,11 @@ mod tests {
 		let session_arg = pseudo_path.to_string_lossy().into_owned();
 		for format in [ExportFormat::Md, ExportFormat::Html] {
 			let out_path = dir.join(format!("out.{}", format.extension()));
-			run_export_command(
-				Some(&session_arg),
-				Some(&out_path),
-				format,
-				&dir,
-				Some(&dir),
-			)
-			.expect("redacted export")
-			.expect("redacted export writes a file");
+			run_export_command(Some(&session_arg), Some(&out_path), format, &dir, Some(&dir))
+				.expect("redacted export")
+				.expect("redacted export writes a file");
 			let document = std::fs::read_to_string(&out_path).expect("read redacted export");
-			assert!(
-				!document.contains(secret),
-				"{format:?} export leaked a configured credential"
-			);
+			assert!(!document.contains(secret), "{format:?} export leaked a configured credential");
 			assert!(document.contains("[REDACTED]"), "{format:?} export was not redacted");
 		}
 
@@ -6836,7 +6878,13 @@ mod tests {
 		.expect("import-sarif");
 		let imported: serde_json::Value = serde_json::from_slice(&out).expect("import json");
 		assert_eq!(imported["id"], "secscan_cli01");
-		assert_eq!(imported["findingIds"].as_array().expect("finding ids").len(), 1);
+		assert_eq!(
+			imported["findingIds"]
+				.as_array()
+				.expect("finding ids")
+				.len(),
+			1
+		);
 
 		let mut out = Vec::new();
 		security(
@@ -6846,7 +6894,13 @@ mod tests {
 		.expect("import-codex");
 		let imported: serde_json::Value = serde_json::from_slice(&out).expect("codex json");
 		assert_eq!(imported["id"], "secscan_cli02");
-		assert_eq!(imported["findingIds"].as_array().expect("finding ids").len(), 1);
+		assert_eq!(
+			imported["findingIds"]
+				.as_array()
+				.expect("finding ids")
+				.len(),
+			1
+		);
 
 		let mut out = Vec::new();
 		security(&["security", "list", "--json"], &mut out).expect("list");
@@ -6872,8 +6926,8 @@ mod tests {
 		assert!(text.contains("secscan_cli02 [completed]"), "{text}");
 		assert!(text.contains("[src/a.rs:2]"), "{text}");
 
-		let error =
-			security(&["security", "show", "secscan_missing"], &mut Vec::new()).expect_err("unknown scan");
+		let error = security(&["security", "show", "secscan_missing"], &mut Vec::new())
+			.expect_err("unknown scan");
 		assert_eq!(error.code, aragent::EXIT_FAILURE);
 		assert!(error.message.contains("Unknown security scan"), "{}", error.message);
 
@@ -6883,11 +6937,9 @@ mod tests {
 		assert!(error.message.contains("takes no operand"), "{}", error.message);
 
 		let missing = root.join("missing.sarif");
-		let error = security(
-			&["security", "import-sarif", missing.to_str().expect("utf8")],
-			&mut Vec::new(),
-		)
-		.expect_err("missing sarif");
+		let error =
+			security(&["security", "import-sarif", missing.to_str().expect("utf8")], &mut Vec::new())
+				.expect_err("missing sarif");
 		assert_eq!(error.code, aragent::EXIT_FAILURE);
 
 		let missing_bundle = root.join("missing-bundle");

@@ -12,24 +12,22 @@
 
 use std::sync::Arc;
 
+use pi_agent::mcp::MCPServerConfig;
 use pi_agent::mcp::oauth::{
 	McpAuthProvider, McpOAuthClient, OAuthAuthProvider, OAuthCredentialStore, OAuthTokens,
 	credential_id,
 };
-use pi_agent::mcp::MCPServerConfig;
 
 use super::store::{Credential, CredentialStore, OAuthCredentials};
 
-/// [`OAuthCredentialStore`] backed by the credential store.
-#[derive(Debug)]
 pub struct StoreOAuthCredentials {
-	store: Arc<CredentialStore>,
+	store: std::sync::Mutex<Arc<CredentialStore>>,
 }
 
 impl StoreOAuthCredentials {
 	#[must_use]
 	pub fn new(store: Arc<CredentialStore>) -> Self {
-		Self { store }
+		Self { store: std::sync::Mutex::new(store) }
 	}
 
 	/// Credential id for a server URL under this store's convention.
@@ -39,9 +37,20 @@ impl StoreOAuthCredentials {
 	}
 }
 
+impl std::fmt::Debug for StoreOAuthCredentials {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("StoreOAuthCredentials")
+			.finish_non_exhaustive()
+	}
+}
+
 impl OAuthCredentialStore for StoreOAuthCredentials {
 	fn load(&self, credential_id: &str) -> Option<OAuthTokens> {
-		let stored = self.store.get(credential_id).ok().flatten()?;
+		let store = self
+			.store
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		let stored = store.get(credential_id).ok().flatten()?;
 		let Credential::OAuth(oauth) = stored.credential else {
 			return None;
 		};
@@ -51,17 +60,17 @@ impl OAuthCredentialStore for StoreOAuthCredentials {
 			return None;
 		}
 		Some(OAuthTokens {
-			access_token:  access,
+			access_token: access,
 			refresh_token: (!refresh.is_empty()).then_some(refresh),
 			expires_at_ms: (oauth.expires > 0).then_some(oauth.expires as u64),
-			scope:         None,
-			token_type:    None,
+			scope: None,
+			token_type: None,
 		})
 	}
 
 	fn save(&self, credential_id: &str, tokens: &OAuthTokens) {
 		let credential = Credential::OAuth(OAuthCredentials {
-			access:  tokens.access_token.clone(),
+			access: tokens.access_token.clone(),
 			refresh: tokens.refresh_token.clone().unwrap_or_default(),
 			expires: tokens.expires_at_ms.map(|ms| ms as i64).unwrap_or(0),
 			..OAuthCredentials::default()
@@ -69,19 +78,22 @@ impl OAuthCredentialStore for StoreOAuthCredentials {
 		// Credential-store errors are surfaced by the login path; a failed
 		// refresh write must not crash an active session, and the next load
 		// simply re-refreshes.
-		let _ = self.store.upsert(credential_id, &credential);
+		let store = self
+			.store
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		let _ = store.upsert(credential_id, &credential);
 	}
 }
-
 /// `oauth` block of an MCP server config (`MCPOAuthConfig`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McpOAuthSettings {
-	pub client_id:     Option<String>,
+	pub client_id: Option<String>,
 	pub client_secret: Option<String>,
-	pub scopes:        Vec<String>,
+	pub scopes: Vec<String>,
 	/// OAuth resource indicator; defaults to the server URL.
-	pub resource:      Option<String>,
-	pub profile:       Option<String>,
+	pub resource: Option<String>,
+	pub profile: Option<String>,
 	/// Loopback callback port for the interactive login.
 	pub callback_port: Option<u16>,
 }
@@ -195,14 +207,43 @@ pub async fn provider_for_server(
 	config: &MCPServerConfig,
 	profile: Option<&str>,
 ) -> Result<Option<Arc<dyn McpAuthProvider>>, String> {
+	provider_for_credentials(StoreOAuthCredentials::new(store), config, profile).await
+}
+
+/// Open `agent_db` lazily only when `config` requests OAuth and `agent_db`
+/// already exists, so non-OAuth servers or fresh directories never create an
+/// empty credential database.
+///
+/// # Errors
+///
+/// Fails when `agent.db` cannot be opened, discovery fails, or a stored
+/// credential lacks `oauth.clientId`.
+pub async fn provider_for_server_at(
+	agent_db: &std::path::Path,
+	config: &MCPServerConfig,
+	profile: Option<&str>,
+) -> Result<Option<Arc<dyn McpAuthProvider>>, String> {
+	let Some(_) = server_url(config).filter(|url| !url.is_empty()) else {
+		return Ok(None);
+	};
+	if settings_from_config(config, profile).is_none() || !agent_db.is_file() {
+		return Ok(None);
+	}
+	let store = CredentialStore::open(agent_db).map_err(|error| error.to_string())?;
+	provider_for_credentials(StoreOAuthCredentials::new(Arc::new(store)), config, profile).await
+}
+
+async fn provider_for_credentials(
+	credentials: StoreOAuthCredentials,
+	config: &MCPServerConfig,
+	profile: Option<&str>,
+) -> Result<Option<Arc<dyn McpAuthProvider>>, String> {
 	let Some(url) = server_url(config).filter(|url| !url.is_empty()) else {
 		return Ok(None);
 	};
 	let Some(settings) = settings_from_config(config, profile) else {
 		return Ok(None);
 	};
-	let credentials = StoreOAuthCredentials::new(Arc::clone(&store));
-	let id = settings.credential_id(url);
 	let Some(tokens) = credentials.load(&id) else {
 		return Ok(None);
 	};
@@ -211,12 +252,12 @@ pub async fn provider_for_server(
 			"MCP server {url} has an OAuth credential but no oauth.clientId; set one or log in again"
 		));
 	};
-	let resource = settings
-		.resource
-		.clone()
-		.unwrap_or_else(|| url.to_string());
+	let resource = settings.resource.clone().unwrap_or_else(|| url.to_string());
 	let client = McpOAuthClient::new(resource, url);
-	let metadata = client.discover(None).await.map_err(|error| error.to_string())?;
+	let metadata = client
+		.discover(None)
+		.await
+		.map_err(|error| error.to_string())?;
 	Ok(Some(Arc::new(OAuthAuthProvider::new(
 		client,
 		metadata,
@@ -252,12 +293,15 @@ mod tests {
 		assert_eq!(id, "mcp_oauth:profile:work:https://mcp.example/sse");
 
 		assert!(credentials.load(&id).is_none());
-		credentials.save(&id, &OAuthTokens {
-			access_token: "access".to_string(),
-			refresh_token: Some("refresh".to_string()),
-			expires_at_ms: Some(1_700_000_000_000),
-			..OAuthTokens::default()
-		});
+		credentials.save(
+			&id,
+			&OAuthTokens {
+				access_token: "access".to_string(),
+				refresh_token: Some("refresh".to_string()),
+				expires_at_ms: Some(1_700_000_000_000),
+				..OAuthTokens::default()
+			},
+		);
 		let loaded = credentials.load(&id).expect("stored");
 		assert_eq!(loaded.access_token, "access");
 		assert_eq!(loaded.refresh_token.as_deref(), Some("refresh"));

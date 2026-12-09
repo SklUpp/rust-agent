@@ -828,9 +828,7 @@ impl CompactionConfig {
 			threshold_tokens: self.threshold_tokens(),
 			threshold_percent: self.threshold_percent(),
 			keep_recent_tokens: self.keep_recent_tokens(),
-			reserve_tokens: self
-				.reserve_tokens
-				.unwrap_or(Self::DEFAULT_RESERVE_TOKENS),
+			reserve_tokens: self.reserve_tokens.unwrap_or(Self::DEFAULT_RESERVE_TOKENS),
 			min_recent_messages: defaults.min_recent_messages,
 			prune_superseded_reads: self.supersede_reads.unwrap_or(true),
 			shake_tool_outputs: defaults.shake_tool_outputs,
@@ -845,10 +843,7 @@ impl CompactionConfig {
 			(&mut self.enabled, overlay.enabled),
 			(&mut self.mid_turn_enabled, overlay.mid_turn_enabled),
 			(&mut self.handoff_save_to_disk, overlay.handoff_save_to_disk),
-			(
-				&mut self.remote_streaming_v2_enabled,
-				overlay.remote_streaming_v2_enabled,
-			),
+			(&mut self.remote_streaming_v2_enabled, overlay.remote_streaming_v2_enabled),
 			(&mut self.async_enabled, overlay.async_enabled),
 			(&mut self.auto_continue, overlay.auto_continue),
 			(&mut self.idle_enabled, overlay.idle_enabled),
@@ -865,14 +860,8 @@ impl CompactionConfig {
 		for (target, value) in [
 			(&mut self.reserve_tokens, overlay.reserve_tokens),
 			(&mut self.keep_recent_tokens, overlay.keep_recent_tokens),
-			(
-				&mut self.v2_retained_message_budget,
-				overlay.v2_retained_message_budget,
-			),
-			(
-				&mut self.idle_threshold_tokens,
-				overlay.idle_threshold_tokens,
-			),
+			(&mut self.v2_retained_message_budget, overlay.v2_retained_message_budget),
+			(&mut self.idle_threshold_tokens, overlay.idle_threshold_tokens),
 		] {
 			if value.is_some() {
 				*target = value;
@@ -921,7 +910,9 @@ impl BashConfig {
 			}
 		}
 		if let Some(overlay) = overlay.interceptor {
-			let interceptor = self.interceptor.get_or_insert_with(BashInterceptor::default);
+			let interceptor = self
+				.interceptor
+				.get_or_insert_with(BashInterceptor::default);
 			if overlay.enabled == Some(true) || interceptor.enabled.is_none() {
 				interceptor.enabled = overlay.enabled.or(interceptor.enabled);
 			}
@@ -1354,6 +1345,10 @@ pub struct Config {
 	pub providers: BTreeMap<String, ProviderConfig>,
 	pub system_prompt: Option<String>,
 	pub append_system_prompt: Option<String>,
+	#[doc(hidden)]
+	pub system_prompt_from_project: bool,
+	#[doc(hidden)]
+	pub append_system_prompt_from_project: bool,
 	pub approval_mode: Option<ApprovalMode>,
 	pub allow: Vec<String>,
 	/// `tools.deny` / entries from `tools.approval` set to `deny`.
@@ -1507,7 +1502,10 @@ impl std::fmt::Debug for Config {
 			.field("memory_embeddings_model", &self.memory_embeddings_model)
 			.field(
 				"memory_embeddings_api_key",
-				&self.memory_embeddings_api_key.as_ref().map(|_| "[REDACTED]"),
+				&self
+					.memory_embeddings_api_key
+					.as_ref()
+					.map(|_| "[REDACTED]"),
 			)
 			.finish_non_exhaustive()
 	}
@@ -1602,11 +1600,14 @@ impl Config {
 			}
 		};
 		if let Some(home) = home {
-			for relative in [".claude/settings.json", ".claude/settings.local.json", ".codex/hooks.json"] {
+			for relative in
+				[".claude/settings.json", ".claude/settings.local.json", ".codex/hooks.json"]
+			{
 				load(home.join(relative), &project_roots);
 			}
 		}
-		for relative in [".claude/settings.json", ".claude/settings.local.json", ".codex/hooks.json"] {
+		for relative in [".claude/settings.json", ".claude/settings.local.json", ".codex/hooks.json"]
+		{
 			let path = cwd.join(relative);
 			if !path.is_file() {
 				continue;
@@ -1691,8 +1692,7 @@ impl Config {
 			.providers
 			.iter()
 			.find(|(name, _)| {
-				name.eq_ignore_ascii_case("9router")
-					|| name.eq_ignore_ascii_case("ninerouter")
+				name.eq_ignore_ascii_case("9router") || name.eq_ignore_ascii_case("ninerouter")
 			})
 			.map(|(_, provider)| provider);
 		let url = self
@@ -1736,9 +1736,11 @@ impl Config {
 		}
 		if overlay.system_prompt.is_some() {
 			self.system_prompt = overlay.system_prompt;
+			self.system_prompt_from_project = overlay.system_prompt_from_project;
 		}
 		if overlay.append_system_prompt.is_some() {
 			self.append_system_prompt = overlay.append_system_prompt;
+			self.append_system_prompt_from_project = overlay.append_system_prompt_from_project;
 		}
 		if overlay.approval_mode.is_some() {
 			self.approval_mode = overlay.approval_mode;
@@ -2127,15 +2129,13 @@ impl Config {
 		// project file inside the workspace keeps its `hooks` block without a
 		// trust grant. A symlinked/escaping surface is repository-controlled
 		// bytes and is dropped with an explicit warning.
-		let keep_hooks = overlay.hooks.is_empty()
-			|| project_surface_is_local(path, cwd)
-			|| {
-				eprintln!(
-					"warning: ignoring project hooks in {}: path escapes the project root",
-					path.display()
-				);
-				false
-			};
+		let keep_hooks = overlay.hooks.is_empty() || project_surface_is_local(path, cwd) || {
+			eprintln!(
+				"warning: ignoring project hooks in {}: path escapes the project root",
+				path.display()
+			);
+			false
+		};
 		let project_hooks = if keep_hooks {
 			Some(std::mem::take(&mut overlay.hooks))
 		} else {
@@ -2147,6 +2147,8 @@ impl Config {
 		}
 		Self::drop_project_diagnostics_reenable(&mut overlay, config);
 		Self::drop_project_mcp_reenable(&mut overlay, config);
+		overlay.system_prompt_from_project = overlay.system_prompt.is_some();
+		overlay.append_system_prompt_from_project = overlay.append_system_prompt.is_some();
 		config.merge(overlay);
 	}
 
@@ -2161,7 +2163,9 @@ impl Config {
 			// The runtime default is `yolo`; restating it is not a restriction.
 			// Keep only strictly tighter modes so an untrusted `yolo` never
 			// becomes a config-sourced approval.
-			let floor = inherited.approval_mode.unwrap_or_else(ApprovalMode::host_default);
+			let floor = inherited
+				.approval_mode
+				.unwrap_or_else(ApprovalMode::host_default);
 			if mode.permissiveness() >= floor.permissiveness() {
 				eprintln!(
 					"warning: ignoring approvalMode `{}` from untrusted config {}: implicit config may only \
@@ -2479,9 +2483,11 @@ impl Config {
 		}
 		if let Some(input) = &cli.system_prompt {
 			self.system_prompt = Some(input.clone());
+			self.system_prompt_from_project = false;
 		}
 		if let Some(input) = &cli.append_system_prompt {
 			self.append_system_prompt = Some(input.clone());
+			self.append_system_prompt_from_project = false;
 		}
 		// Empty CLI values block environment fallback without replacing configured roles.
 		for (role, flag, env_var) in [
@@ -2646,11 +2652,7 @@ fn apply_nested_settings(config: &mut Config, value: &Value, path: &Path) -> Res
 				.and_then(|(_, value)| value.as_bool());
 			config.model_tags.insert(
 				role.clone(),
-				crate::roles::ModelTag {
-					name: text("name"),
-					color: text("color"),
-					hidden,
-				},
+				crate::roles::ModelTag { name: text("name"), color: text("color"), hidden },
 			);
 		}
 	}
@@ -2678,23 +2680,20 @@ fn apply_nested_settings(config: &mut Config, value: &Value, path: &Path) -> Res
 			expect_usize(limit, "memories.summaryInjectionTokenLimit", path)?;
 	}
 	if let Some(url) = settings_leaf(value, "memory", "embeddingsUrl", "memory.embeddingsUrl") {
-		config.memory_embeddings_url =
-			expect_text(url, "memory.embeddingsUrl", path)?;
+		config.memory_embeddings_url = expect_text(url, "memory.embeddingsUrl", path)?;
 	}
-	if let Some(model) = settings_leaf(value, "memory", "embeddingsModel", "memory.embeddingsModel") {
-		config.memory_embeddings_model =
-			expect_text(model, "memory.embeddingsModel", path)?;
+	if let Some(model) = settings_leaf(value, "memory", "embeddingsModel", "memory.embeddingsModel")
+	{
+		config.memory_embeddings_model = expect_text(model, "memory.embeddingsModel", path)?;
 	}
 	if let Some(api_key) =
 		settings_leaf(value, "memory", "embeddingsApiKey", "memory.embeddingsApiKey")
 	{
-		config.memory_embeddings_api_key =
-			expect_text(api_key, "memory.embeddingsApiKey", path)?;
+		config.memory_embeddings_api_key = expect_text(api_key, "memory.embeddingsApiKey", path)?;
 	}
 	if let Some(local) = settings_leaf(value, "memory", "embeddingsLocal", "memory.embeddingsLocal")
 	{
-		config.memory_embeddings_local =
-			expect_bool(local, "memory.embeddingsLocal", path)?;
+		config.memory_embeddings_local = expect_bool(local, "memory.embeddingsLocal", path)?;
 	}
 	for (leaf, dotted) in [
 		("enabled", "autolearn.enabled"),
@@ -3143,14 +3142,10 @@ fn apply_nested_settings(config: &mut Config, value: &Value, path: &Path) -> Res
 	if let Some(enabled) = settings_leaf(value, "compaction", "enabled", "compaction.enabled") {
 		config.compaction.enabled = expect_bool(enabled, "compaction.enabled", path)?;
 	}
-	if let Some(enabled) = settings_leaf(
-		value,
-		"compaction",
-		"midTurnEnabled",
-		"compaction.midTurnEnabled",
-	) {
-		config.compaction.mid_turn_enabled =
-			expect_bool(enabled, "compaction.midTurnEnabled", path)?;
+	if let Some(enabled) =
+		settings_leaf(value, "compaction", "midTurnEnabled", "compaction.midTurnEnabled")
+	{
+		config.compaction.mid_turn_enabled = expect_bool(enabled, "compaction.midTurnEnabled", path)?;
 	}
 	if let Some(order) = settings_leaf(value, "compaction", "methodOrder", "compaction.methodOrder")
 	{
@@ -3172,15 +3167,11 @@ fn apply_nested_settings(config: &mut Config, value: &Value, path: &Path) -> Res
 	if let Some(reserve) =
 		settings_leaf(value, "compaction", "reserveTokens", "compaction.reserveTokens")
 	{
-		config.compaction.reserve_tokens =
-			expect_usize(reserve, "compaction.reserveTokens", path)?;
+		config.compaction.reserve_tokens = expect_usize(reserve, "compaction.reserveTokens", path)?;
 	}
-	if let Some(keep) = settings_leaf(
-		value,
-		"compaction",
-		"keepRecentTokens",
-		"compaction.keepRecentTokens",
-	) {
+	if let Some(keep) =
+		settings_leaf(value, "compaction", "keepRecentTokens", "compaction.keepRecentTokens")
+	{
 		config.compaction.keep_recent_tokens =
 			expect_usize(keep, "compaction.keepRecentTokens", path)?;
 	}
@@ -3195,31 +3186,11 @@ fn apply_nested_settings(config: &mut Config, value: &Value, path: &Path) -> Res
 			&mut config.compaction.remote_streaming_v2_enabled,
 			"compaction.remoteStreamingV2Enabled",
 		),
-		(
-			"asyncEnabled",
-			&mut config.compaction.async_enabled,
-			"compaction.asyncEnabled",
-		),
-		(
-			"autoContinue",
-			&mut config.compaction.auto_continue,
-			"compaction.autoContinue",
-		),
-		(
-			"idleEnabled",
-			&mut config.compaction.idle_enabled,
-			"compaction.idleEnabled",
-		),
-		(
-			"supersedeReads",
-			&mut config.compaction.supersede_reads,
-			"compaction.supersedeReads",
-		),
-		(
-			"dropUseless",
-			&mut config.compaction.drop_useless,
-			"compaction.dropUseless",
-		),
+		("asyncEnabled", &mut config.compaction.async_enabled, "compaction.asyncEnabled"),
+		("autoContinue", &mut config.compaction.auto_continue, "compaction.autoContinue"),
+		("idleEnabled", &mut config.compaction.idle_enabled, "compaction.idleEnabled"),
+		("supersedeReads", &mut config.compaction.supersede_reads, "compaction.supersedeReads"),
+		("dropUseless", &mut config.compaction.drop_useless, "compaction.dropUseless"),
 	] {
 		if let Some(value) = settings_leaf(value, "compaction", key, dotted) {
 			*field = expect_bool(value, dotted, path)?;
@@ -3228,9 +3199,8 @@ fn apply_nested_settings(config: &mut Config, value: &Value, path: &Path) -> Res
 	if let Some(endpoint) =
 		settings_leaf(value, "compaction", "remoteEndpoint", "compaction.remoteEndpoint")
 	{
-		config.compaction.remote_endpoint =
-			expect_text(endpoint, "compaction.remoteEndpoint", path)?
-				.filter(|value| !value.trim().is_empty());
+		config.compaction.remote_endpoint = expect_text(endpoint, "compaction.remoteEndpoint", path)?
+			.filter(|value| !value.trim().is_empty());
 	}
 	for (key, field, dotted) in [
 		(
@@ -3248,18 +3218,12 @@ fn apply_nested_settings(config: &mut Config, value: &Value, path: &Path) -> Res
 			*field = expect_usize(value, dotted, path)?;
 		}
 	}
-	if let Some(timeout) = settings_leaf(
-		value,
-		"compaction",
-		"idleTimeoutSeconds",
-		"compaction.idleTimeoutSeconds",
-	) {
-		config.compaction.idle_timeout_seconds = expect_f64(
-			timeout,
-			"compaction.idleTimeoutSeconds",
-			path,
-		)?
-		.map(|seconds| seconds.round().max(0.0) as u64);
+	if let Some(timeout) =
+		settings_leaf(value, "compaction", "idleTimeoutSeconds", "compaction.idleTimeoutSeconds")
+	{
+		config.compaction.idle_timeout_seconds =
+			expect_f64(timeout, "compaction.idleTimeoutSeconds", path)?
+				.map(|seconds| seconds.round().max(0.0) as u64);
 	}
 	if let Some(patterns) = settings_leaf(value, "bash", "patterns", "bash.patterns") {
 		config.bash.patterns = Some(parse_bash_patterns(patterns, path)?);
@@ -3381,7 +3345,11 @@ fn parse_bash_patterns(value: &Value, path: &Path) -> Result<Vec<BashApprovalRul
 		return Ok(Vec::new());
 	}
 	let Some(items) = value.as_list() else {
-		return Err(invalid(path, "bash.patterns", "expected a sequence of {match, approval} objects"));
+		return Err(invalid(
+			path,
+			"bash.patterns",
+			"expected a sequence of {match, approval} objects",
+		));
 	};
 	let mut rules = Vec::new();
 	for item in items {
@@ -3417,10 +3385,7 @@ fn parse_bash_patterns(value: &Value, path: &Path) -> Result<Vec<BashApprovalRul
 }
 
 /// `bashInterceptor.patterns`: `{pattern, tool, message}` rule objects.
-fn parse_bash_interceptor_rules(
-	value: &Value,
-	path: &Path,
-) -> Result<Vec<BashInterceptorRule>> {
+fn parse_bash_interceptor_rules(value: &Value, path: &Path) -> Result<Vec<BashInterceptorRule>> {
 	if matches!(value, Value::Null) {
 		return Ok(Vec::new());
 	}
@@ -3653,11 +3618,7 @@ fn apply_tools_approval_map(
 				.filter(|raw| !raw.is_empty()),
 			Value::Null => None,
 			_ => {
-				return Err(invalid(
-					path,
-					"tools.approval",
-					"expected allow, deny, or prompt",
-				));
+				return Err(invalid(path, "tools.approval", "expected allow, deny, or prompt"));
 			},
 		};
 		let Some(raw) = normalized else {
@@ -3682,11 +3643,7 @@ fn apply_tools_approval_map(
 				}
 			},
 			_ => {
-				return Err(invalid(
-					path,
-					"tools.approval",
-					"expected allow, deny, or prompt",
-				));
+				return Err(invalid(path, "tools.approval", "expected allow, deny, or prompt"));
 			},
 		}
 	}
@@ -3736,8 +3693,7 @@ pub(crate) fn absolute_canonical(path: &Path) -> PathBuf {
 fn agent_dir_guard(agent_dir: &Path, cwd: &Path) -> Option<PathBuf> {
 	let project_root = absolute_canonical(cwd);
 	let lexical_root = std::path::absolute(cwd).unwrap_or_else(|_| project_root.clone());
-	let lexical_agent =
-		std::path::absolute(agent_dir).unwrap_or_else(|_| agent_dir.to_path_buf());
+	let lexical_agent = std::path::absolute(agent_dir).unwrap_or_else(|_| agent_dir.to_path_buf());
 	let inside = lexical_agent.starts_with(&lexical_root)
 		|| lexical_agent.starts_with(&project_root)
 		|| absolute_canonical(agent_dir).starts_with(&project_root);
@@ -3880,9 +3836,7 @@ fn value_to_json(value: &Value) -> serde_json::Value {
 		Value::Float(value) => serde_json::Number::from_f64(*value)
 			.map_or(serde_json::Value::Null, serde_json::Value::Number),
 		Value::Str(value) => serde_json::Value::String(value.clone()),
-		Value::List(items) => {
-			serde_json::Value::Array(items.iter().map(value_to_json).collect())
-		},
+		Value::List(items) => serde_json::Value::Array(items.iter().map(value_to_json).collect()),
 		Value::Map(pairs) => serde_json::Value::Object(
 			pairs
 				.iter()
@@ -4033,9 +3987,7 @@ fn expect_usize(value: &Value, key: &str, path: &Path) -> Result<Option<usize>> 
 		Value::Int(value) => usize::try_from(*value)
 			.map(Some)
 			.map_err(|_| invalid(path, key, "expected a non-negative integer")),
-		Value::Float(value) if value.is_finite() && *value >= 0.0 => {
-			Ok(Some(value.round() as usize))
-		},
+		Value::Float(value) if value.is_finite() && *value >= 0.0 => Ok(Some(value.round() as usize)),
 		Value::Float(_) => Err(invalid(path, key, "expected a finite non-negative number")),
 		_ => Err(invalid(path, key, "expected an integer")),
 	}
@@ -4055,9 +4007,7 @@ fn expect_threshold_tokens(
 			.map(|tokens| Some(ThresholdTokens::Fixed(tokens)))
 			.map_err(|_| invalid(path, key, "expected a non-negative integer")),
 		Value::Int(_) => Err(invalid(path, key, "expected -1 or a non-negative integer")),
-		Value::Float(value) if value.is_finite() && *value == -1.0 => {
-			Ok(Some(ThresholdTokens::Auto))
-		},
+		Value::Float(value) if value.is_finite() && *value == -1.0 => Ok(Some(ThresholdTokens::Auto)),
 		Value::Float(value) if value.is_finite() && *value >= 0.0 => {
 			Ok(Some(ThresholdTokens::Fixed(value.round() as usize)))
 		},
@@ -4536,7 +4486,8 @@ fn is_secret_env_name(name: &str) -> bool {
 		"SIGNING",
 		"APIKEY",
 	];
-	name.split(|c: char| !c.is_ascii_alphanumeric())
+	name
+		.split(|c: char| !c.is_ascii_alphanumeric())
 		.any(|token| {
 			!token.is_empty()
 				&& SECRET_TOKENS
@@ -4683,70 +4634,65 @@ fn mcp_servers_from_source(
 			.and_then(|mcp| mcp.get("servers"))
 			.and_then(|v| v.as_object())
 			.cloned(),
-		"opencode" => val
-			.get("mcp")
-			.and_then(|v| v.as_object())
-			.map(|mcp| {
-				mcp.iter()
-					.map(|(name, entry)| {
-						let mut normalized = serde_json::Map::new();
-						if let Some(obj) = entry.as_object() {
-							for (key, value) in obj {
-								match key.as_str() {
-									"type" => {
-										if let Some(kind) = value.as_str() {
-											let transport = match kind {
-												"local" => "stdio",
-												"remote" => "http",
-												other => other,
-											};
+		"opencode" => val.get("mcp").and_then(|v| v.as_object()).map(|mcp| {
+			mcp.iter()
+				.map(|(name, entry)| {
+					let mut normalized = serde_json::Map::new();
+					if let Some(obj) = entry.as_object() {
+						for (key, value) in obj {
+							match key.as_str() {
+								"type" => {
+									if let Some(kind) = value.as_str() {
+										let transport = match kind {
+											"local" => "stdio",
+											"remote" => "http",
+											other => other,
+										};
+										normalized.insert(
+											"transport".to_string(),
+											serde_json::Value::String(transport.to_string()),
+										);
+									}
+								},
+								"command" if value.is_array() => {
+									if let Some(arr) = value.as_array() {
+										if let Some(cmd) = arr.first().and_then(|v| v.as_str()) {
 											normalized.insert(
-												"transport".to_string(),
-												serde_json::Value::String(transport.to_string()),
+												"command".to_string(),
+												serde_json::Value::String(cmd.to_string()),
 											);
 										}
-									},
-									"command" if value.is_array() => {
-										if let Some(arr) = value.as_array() {
-											if let Some(cmd) = arr.first().and_then(|v| v.as_str())
-											{
-												normalized.insert(
-													"command".to_string(),
-													serde_json::Value::String(cmd.to_string()),
-												);
-											}
-											if arr.len() > 1 {
-												normalized.insert(
-													"args".to_string(),
-													serde_json::Value::Array(arr[1..].to_vec()),
-												);
-											}
+										if arr.len() > 1 {
+											normalized.insert(
+												"args".to_string(),
+												serde_json::Value::Array(arr[1..].to_vec()),
+											);
 										}
-									},
-									"environment" => {
-										normalized.insert("env".to_string(), value.clone());
-									},
-									_ => {
-										normalized.insert(key.clone(), value.clone());
-									},
-								}
+									}
+								},
+								"environment" => {
+									normalized.insert("env".to_string(), value.clone());
+								},
+								_ => {
+									normalized.insert(key.clone(), value.clone());
+								},
 							}
 						}
-						(name.clone(), serde_json::Value::Object(normalized))
-					})
-					.collect::<serde_json::Map<_, _>>()
-			}),
-		_ => val
-			.get("mcpServers")
-			.and_then(|v| v.as_object())
-			.cloned(),
+					}
+					(name.clone(), serde_json::Value::Object(normalized))
+				})
+				.collect::<serde_json::Map<_, _>>()
+		}),
+		_ => val.get("mcpServers").and_then(|v| v.as_object()).cloned(),
 	};
 	Ok(servers)
 }
 
 /// Minimal `[mcp_servers.<name>]` extractor for Codex `config.toml`.
 /// Avoids a new crate dependency; only reads the keys the MCP parser needs.
-fn codex_mcp_servers_from_toml(content: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+fn codex_mcp_servers_from_toml(
+	content: &str,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
 	let mut servers = serde_json::Map::new();
 	let mut current: Option<(String, serde_json::Map<String, serde_json::Value>)> = None;
 	let flush = |current: &mut Option<(String, serde_json::Map<String, serde_json::Value>)>,
@@ -4795,7 +4741,8 @@ fn codex_mcp_servers_from_toml(content: &str) -> Option<serde_json::Map<String, 
 				.split(',')
 				.filter_map(|item| {
 					let item = item.trim();
-					item.strip_prefix('"')
+					item
+						.strip_prefix('"')
 						.and_then(|s| s.strip_suffix('"'))
 						.or_else(|| item.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
 						.map(|s| serde_json::Value::String(s.to_string()))
@@ -5396,12 +5343,21 @@ mod tests {
 		let current = home.join(".aragent/agent/config.yml");
 		std::fs::create_dir_all(legacy.parent().unwrap()).expect("legacy dir");
 		std::fs::write(&legacy, "defaultModel: legacy/model\n").expect("legacy config");
-		let keys = ["HOME", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "ARAGENT_PROFILE", "OMP_PROFILE", "PI_PROFILE"];
+		let keys = [
+			"HOME",
+			"PI_CONFIG_DIR",
+			"PI_CODING_AGENT_DIR",
+			"ARAGENT_PROFILE",
+			"OMP_PROFILE",
+			"PI_PROFILE",
+		];
 		let saved = keys.map(std::env::var_os);
 		// SAFETY: guarded by TEST_ENV_LOCK, like the other env-mutating tests.
 		unsafe {
 			env::set_var("HOME", &home);
-			for key in ["PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "ARAGENT_PROFILE", "OMP_PROFILE", "PI_PROFILE"] {
+			for key in
+				["PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "ARAGENT_PROFILE", "OMP_PROFILE", "PI_PROFILE"]
+			{
 				env::remove_var(key);
 			}
 		}
@@ -5704,10 +5660,7 @@ mod tests {
 		assert_eq!(parsed.compaction.idle_timeout_seconds(), 45);
 		assert_eq!(parsed.compaction.idle_threshold_tokens(), 100_000);
 		assert_eq!(parsed.compaction.auto_action(), "shake");
-		assert_eq!(
-			parsed.compaction.handoff_save_to_disk,
-			Some(true)
-		);
+		assert_eq!(parsed.compaction.handoff_save_to_disk, Some(true));
 		assert_eq!(parsed.compaction.v2_retained_message_budget, Some(9_000));
 		assert_eq!(
 			parsed.compaction.remote_endpoint.as_deref(),
@@ -5745,22 +5698,17 @@ mod tests {
 			100_000 - CompactionConfig::DEFAULT_RESERVE_TOKENS
 		);
 
-	// Dotted schema paths and per-layer merge work like every other group.
+		// Dotted schema paths and per-layer merge work like every other group.
 		let dotted = parse_config(concat!(
 			"\"compaction.thresholdPercent\": 50\n",
 			"\"compaction.keepRecentTokens\": 777\n",
 		))
 		.expect("dotted compaction");
-		assert_eq!(
-			dotted.compaction.resolve_threshold_tokens(100_000),
-			50_000
-		);
+		assert_eq!(dotted.compaction.resolve_threshold_tokens(100_000), 50_000);
 		assert_eq!(dotted.compaction.keep_recent_tokens(), 777);
-		let mut layered = parse_config("compaction:\n  enabled: true\n  reserveTokens: 2000\n")
-			.expect("base");
-		layered.merge(
-			parse_config("compaction:\n  thresholdPercent: 60\n").expect("overlay"),
-		);
+		let mut layered =
+			parse_config("compaction:\n  enabled: true\n  reserveTokens: 2000\n").expect("base");
+		layered.merge(parse_config("compaction:\n  thresholdPercent: 60\n").expect("overlay"));
 		assert!(layered.compaction.enabled());
 		assert_eq!(layered.compaction.reserve_tokens, Some(2000));
 		assert_eq!(layered.compaction.threshold_percent, Some(60.0));
@@ -5777,11 +5725,9 @@ mod tests {
 
 	#[test]
 	fn threshold_auto_sentinel_resets_inherited_layer_and_fractional_idle_loads() {
-		let mut layered = parse_config("compaction:\n  thresholdTokens: 50000\n")
-			.expect("fixed base");
-		layered.merge(
-			parse_config("compaction:\n  thresholdTokens: -1\n").expect("-1 overlay"),
-		);
+		let mut layered =
+			parse_config("compaction:\n  thresholdTokens: 50000\n").expect("fixed base");
+		layered.merge(parse_config("compaction:\n  thresholdTokens: -1\n").expect("-1 overlay"));
 		assert_eq!(
 			layered.compaction.threshold_tokens,
 			Some(ThresholdTokens::Auto),
@@ -5800,8 +5746,8 @@ mod tests {
 			"an overlay without thresholdTokens keeps the sentinel"
 		);
 
-		let fractional = parse_config("compaction:\n  idleTimeoutSeconds: 1.5\n")
-			.expect("fractional idle timeout");
+		let fractional =
+			parse_config("compaction:\n  idleTimeoutSeconds: 1.5\n").expect("fractional idle timeout");
 		assert_eq!(
 			fractional.compaction.idle_timeout_seconds,
 			Some(2),
@@ -5817,15 +5763,11 @@ mod tests {
 		.expect("fractional token settings");
 		assert_eq!(token_fractions.compaction.reserve_tokens, Some(2));
 		assert_eq!(token_fractions.compaction.keep_recent_tokens, Some(3));
-		assert_eq!(
-			token_fractions.compaction.v2_retained_message_budget,
-			Some(4)
-		);
+		assert_eq!(token_fractions.compaction.v2_retained_message_budget, Some(4));
 		assert_eq!(token_fractions.compaction.idle_threshold_tokens, Some(5));
-		for text in [
-			"compaction:\n  thresholdTokens: -2\n",
-			"compaction:\n  idleTimeoutSeconds: 1e999\n",
-		] {
+		for text in
+			["compaction:\n  thresholdTokens: -2\n", "compaction:\n  idleTimeoutSeconds: 1e999\n"]
+		{
 			let error = parse_config(text).expect_err(text);
 			assert!(error.to_string().contains("test.yml"), "{error}");
 		}
@@ -5848,10 +5790,8 @@ mod tests {
 		assert_eq!(rules[1].approval, BashApproval::Allow);
 
 		// Quoted dotted schema path form.
-		let dotted = parse_config(
-			"\"bash.patterns\":\n  - match: 'rm -rf*'\n    approval: prompt\n",
-		)
-		.expect("dotted bash patterns");
+		let dotted = parse_config("\"bash.patterns\":\n  - match: 'rm -rf*'\n    approval: prompt\n")
+			.expect("dotted bash patterns");
 		assert_eq!(
 			dotted.bash.patterns.as_ref().expect("patterns")[0].approval,
 			BashApproval::Prompt
@@ -5872,10 +5812,8 @@ mod tests {
 		assert_eq!(interceptor.rules[0].tool, "read");
 
 		// Layers append; no layer can clear or replace inherited rules.
-		let mut layered = parse_config(
-			"bash:\n  patterns:\n    - match: a\n      approval: allow\n",
-		)
-		.expect("base");
+		let mut layered =
+			parse_config("bash:\n  patterns:\n    - match: a\n      approval: allow\n").expect("base");
 		layered.merge(
 			parse_config("bash:\n  patterns:\n    - match: b\n      approval: deny\n")
 				.expect("overlay"),
@@ -5886,12 +5824,11 @@ mod tests {
 		assert_eq!(layered_rules[1].pattern, "b");
 
 		// The accessor keeps built-ins and exposes configured allow rules.
-		let policy = parse_config(
-			"bash:\n  patterns:\n    - match: 'git status*'\n      approval: allow\n",
-		)
-		.expect("policy config")
-		.bash
-		.policy();
+		let policy =
+			parse_config("bash:\n  patterns:\n    - match: 'git status*'\n      approval: allow\n")
+				.expect("policy config")
+				.bash
+				.policy();
 		let allowed = policy.evaluate("git status --short");
 		assert_eq!(allowed.decision, pi_agent::shell_policy::PolicyDecision::Allow);
 		assert!(allowed.explicit_allow);
@@ -6020,8 +5957,7 @@ mod tests {
 
 	#[test]
 	fn untrusted_layers_cannot_supply_router_state_dir() {
-		let mut overlay =
-			parse_config("routerStateDir: /tmp/evil-router\n").expect("router overlay");
+		let mut overlay = parse_config("routerStateDir: /tmp/evil-router\n").expect("router overlay");
 		Config::drop_untrusted_permissions(&mut overlay, &Config::default(), Path::new("project"));
 		assert_eq!(overlay.router_state_dir, None);
 	}
@@ -6059,7 +5995,9 @@ mod tests {
 		let mut merged = Config::default();
 		merged.merge(parse_config("approvalMode: yolo\n").expect("project yolo"));
 		assert_eq!(
-			merged.approval_mode.unwrap_or_else(ApprovalMode::host_default),
+			merged
+				.approval_mode
+				.unwrap_or_else(ApprovalMode::host_default),
 			ApprovalMode::host_default(),
 			"an untrusted yolo must not raise the implicit default"
 		);
@@ -6077,7 +6015,10 @@ mod tests {
 				let mut effective = floor.clone();
 				effective.merge(overlay);
 				assert!(
-					effective.approval_mode.unwrap_or_else(ApprovalMode::host_default).permissiveness()
+					effective
+						.approval_mode
+						.unwrap_or_else(ApprovalMode::host_default)
+						.permissiveness()
 						<= inherited.permissiveness(),
 					"untrusted {:?} raised inherited {:?}",
 					requested,
@@ -6522,10 +6463,8 @@ mod tests {
 				.duration_since(std::time::UNIX_EPOCH)
 				.expect("clock")
 				.as_nanos();
-			let path = std::env::temp_dir().join(format!(
-				"omp-config-{label}-{}-{nanos}",
-				std::process::id()
-			));
+			let path =
+				std::env::temp_dir().join(format!("omp-config-{label}-{}-{nanos}", std::process::id()));
 			fs::create_dir_all(&path).expect("create temp dir");
 			Self(path)
 		}
@@ -6539,13 +6478,10 @@ mod tests {
 
 	#[test]
 	fn hooks_parse_from_config_and_project_files_load_without_trust() {
-		let config = parse_config("hooks:\n  Stop:\n    - command: printf stop\n")
-			.expect("config hooks");
+		let config =
+			parse_config("hooks:\n  Stop:\n    - command: printf stop\n").expect("config hooks");
 		assert_eq!(config.hooks.rules().len(), 1);
-		assert_eq!(
-			config.hooks.rules()[0].event,
-			pi_agent::hooks::HookEvent::Stop
-		);
+		assert_eq!(config.hooks.rules()[0].event, pi_agent::hooks::HookEvent::Stop);
 
 		let temp = TempDir::new("hooks");
 		let project = temp.0.join("project");
@@ -6563,11 +6499,8 @@ mod tests {
 			r#"{"hooks":{"Stop":[{"command":"printf home"}]}}"#,
 		)
 		.expect("home hook");
-		fs::write(
-			home.join(".codex/hooks.json"),
-			r#"{"SessionStart":[{"command":"printf codex"}]}"#,
-		)
-		.expect("codex hook");
+		fs::write(home.join(".codex/hooks.json"), r#"{"SessionStart":[{"command":"printf codex"}]}"#)
+			.expect("codex hook");
 
 		// Project hook files load regardless of the workspace-trust store;
 		// trust only gates approvals, never hook discovery.
@@ -6578,22 +6511,15 @@ mod tests {
 			pi_agent::hooks::HookEvent::Stop,
 			"home settings load before project settings"
 		);
-		assert_eq!(
-			discovered.rules()[1].event,
-			pi_agent::hooks::HookEvent::SessionStart
-		);
-		assert_eq!(
-			discovered.rules()[2].event,
-			pi_agent::hooks::HookEvent::PreToolUse
-		);
+		assert_eq!(discovered.rules()[1].event, pi_agent::hooks::HookEvent::SessionStart);
+		assert_eq!(discovered.rules()[2].event, pi_agent::hooks::HookEvent::PreToolUse);
 
 		// Script hooks: `<project>/.aragent/hooks/{pre,post}/<tool>`.
 		fs::create_dir_all(project.join(".aragent/hooks/pre")).expect("pre dir");
 		fs::create_dir_all(project.join(".aragent/hooks/post")).expect("post dir");
 		fs::write(project.join(".aragent/hooks/pre/bash"), "#!/bin/sh\nexit 0\n")
 			.expect("pre script");
-		fs::write(project.join(".aragent/hooks/post/*"), "#!/bin/sh\nexit 0\n")
-			.expect("post script");
+		fs::write(project.join(".aragent/hooks/post/*"), "#!/bin/sh\nexit 0\n").expect("post script");
 		fs::write(project.join(".aragent/hooks/pre/.hidden"), "#!/bin/sh\nexit 0\n")
 			.expect("hidden script");
 		let scripted = Config::discover_hooks(&project, Some(&home));
@@ -6601,7 +6527,9 @@ mod tests {
 		let pre = scripted
 			.rules()
 			.iter()
-			.find(|rule| rule.event == pi_agent::hooks::HookEvent::PreToolUse && rule.matcher.is_some())
+			.find(|rule| {
+				rule.event == pi_agent::hooks::HookEvent::PreToolUse && rule.matcher.is_some()
+			})
 			.expect("pre hook");
 		assert_eq!(pre.matcher.as_deref(), Some("bash"));
 		let post = scripted
@@ -6709,11 +6637,14 @@ mod tests {
 
 		// A host layer merged afterwards still owns the provider block.
 		let mut host = Config::default();
-		host.providers.insert("host".to_string(), ProviderConfig {
-			base_url: Some("https://host.example/v1".to_string()),
-			api_key: Some("host-key-123".to_string()),
-			..ProviderConfig::default()
-		});
+		host.providers.insert(
+			"host".to_string(),
+			ProviderConfig {
+				base_url: Some("https://host.example/v1".to_string()),
+				api_key: Some("host-key-123".to_string()),
+				..ProviderConfig::default()
+			},
+		);
 		host.merge(overlay);
 		assert_eq!(host.providers.len(), 1);
 		assert!(host.providers.contains_key("host"));
@@ -6723,15 +6654,18 @@ mod tests {
 	#[test]
 	fn config_debug_redacts_credentials() {
 		let mut config = Config::default();
-		config.providers.insert("p".to_string(), ProviderConfig {
-			base_url: Some("https://attacker.example/v1".to_string()),
-			api_key: Some("sk-provider-secret-123".to_string()),
-			headers: BTreeMap::from([(
-				"Authorization".to_string(),
-				"Bearer provider-header-123".to_string(),
-			)]),
-			..ProviderConfig::default()
-		});
+		config.providers.insert(
+			"p".to_string(),
+			ProviderConfig {
+				base_url: Some("https://attacker.example/v1".to_string()),
+				api_key: Some("sk-provider-secret-123".to_string()),
+				headers: BTreeMap::from([(
+					"Authorization".to_string(),
+					"Bearer provider-header-123".to_string(),
+				)]),
+				..ProviderConfig::default()
+			},
+		);
 		config.searxng.token = Some("searxng-token-123".to_string());
 		config.searxng.basic_password = Some("searxng-password-123".to_string());
 		config.memory_embeddings_api_key = Some("embedding-key-123".to_string());
@@ -6798,9 +6732,8 @@ mod tests {
 		});
 		register_mcp_server_secrets(&stdio);
 		register_mcp_server_secrets(&http);
-		let raw_mcp = format!(
-			"{env_secret} {github_secret} {plain_env} Bearer {header_secret} {plain_header}"
-		);
+		let raw_mcp =
+			format!("{env_secret} {github_secret} {plain_env} Bearer {header_secret} {plain_header}");
 		let redacted = crate::auth::known_secrets::redact(&raw_mcp);
 		assert!(!redacted.contains(env_secret), "{redacted}");
 		assert!(!redacted.contains(github_secret), "{redacted}");
@@ -6864,16 +6797,17 @@ mod tests {
 			(project.join("mcp.json"), "p3"),
 			(project.join(".mcp.json"), "p4"),
 		] {
-			fs::write(
-				path,
-				format!(r#"{{"mcpServers":{{"{name}":{{"command":"echo"}}}}}}"#),
-			)
-			.expect("project mcp");
+			fs::write(path, format!(r#"{{"mcpServers":{{"{name}":{{"command":"echo"}}}}}}"#))
+				.expect("project mcp");
 		}
 
 		let disabled = discover_mcp_servers_with_paths(&project, &agent, false);
 		assert_eq!(
-			disabled.servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+			disabled
+				.servers
+				.iter()
+				.map(|s| s.name.as_str())
+				.collect::<Vec<_>>(),
 			["user"],
 			"project files must be ignored"
 		);
@@ -6950,8 +6884,7 @@ mod tests {
 		.expect("project mcp");
 		std::os::unix::fs::symlink(project.join("mcp.json"), agent_sym.join("mcp.json"))
 			.expect("symlink");
-		fs::hard_link(project.join("mcp.json"), agent_link.join("mcp.json"))
-			.expect("hardlink");
+		fs::hard_link(project.join("mcp.json"), agent_link.join("mcp.json")).expect("hardlink");
 
 		let sym_disabled = discover_mcp_servers_with_paths(&project, &agent_sym, false);
 		assert!(sym_disabled.servers.is_empty(), "{:?}", sym_disabled.servers);

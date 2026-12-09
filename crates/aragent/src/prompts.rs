@@ -84,9 +84,7 @@ pub fn resolve_input_within(input: &str, allowed_root: Option<&Path>) -> String 
 		_ => PathBuf::from(input),
 	};
 	let readable = allowed_root.is_none_or(|root| import_within_root(&candidate, root));
-	if readable
-		&& let Ok(content) = fs::read_to_string(&candidate)
-	{
+	if readable && let Ok(content) = fs::read_to_string(&candidate) {
 		let base = candidate.parent().unwrap_or_else(|| Path::new("."));
 		// Seed the stack with the source file so a file that includes itself
 		// (directly or through a cycle) terminates immediately.
@@ -142,10 +140,12 @@ fn expand_at_imports(
 			.filter(|path| !stack.iter().any(|seen| seen == path))
 			// Workspace context files are untrusted content: never let a repo
 			// `@path` escape its trust boundary (absolute, `~`, or `../`).
-			.filter(|path| {
-				allowed_root.is_none_or(|root| import_within_root(path, root))
-			})
-			.and_then(|path| fs::read_to_string(path).ok().map(|content| (path.to_path_buf(), content)));
+			.filter(|path| allowed_root.is_none_or(|root| import_within_root(path, root)))
+			.and_then(|path| {
+				fs::read_to_string(path)
+					.ok()
+					.map(|content| (path.to_path_buf(), content))
+			});
 		match import {
 			Some((path, content)) => {
 				stack.push(path.clone());
@@ -174,7 +174,7 @@ fn expand_at_imports(
 /// An open fenced code block: fence character and opening run length.
 #[derive(Debug, Clone, Copy)]
 struct Fence {
-	ch:  char,
+	ch: char,
 	len: usize,
 }
 
@@ -184,8 +184,14 @@ impl Fence {
 	/// the opening run (CommonMark).
 	fn toggle(current: &Option<Fence>, line: &str) -> Option<Option<Fence>> {
 		let trimmed = line.trim_start();
-		let ch = trimmed.chars().next().filter(|ch| *ch == '`' || *ch == '~')?;
-		let len = trimmed.chars().take_while(|candidate| *candidate == ch).count();
+		let ch = trimmed
+			.chars()
+			.next()
+			.filter(|ch| *ch == '`' || *ch == '~')?;
+		let len = trimmed
+			.chars()
+			.take_while(|candidate| *candidate == ch)
+			.count();
 		if len < 3 {
 			return None;
 		}
@@ -229,7 +235,11 @@ fn resolve_import_path(target: &str, base: &Path) -> Option<PathBuf> {
 		return dirs::home_dir().map(|home| home.join(rest));
 	}
 	let path = Path::new(target);
-	Some(if path.is_absolute() { path.to_path_buf() } else { base.join(path) })
+	Some(if path.is_absolute() {
+		path.to_path_buf()
+	} else {
+		base.join(path)
+	})
 }
 
 /// Drop context files whose normalized paragraph run is fully contained in a
@@ -264,7 +274,8 @@ fn dedupe_context_files(files: Vec<ContextFile>) -> Vec<ContextFile> {
 }
 
 fn paragraphs(text: &str) -> Vec<String> {
-	text.split("\n\n")
+	text
+		.split("\n\n")
 		.map(|block| block.split_whitespace().collect::<Vec<_>>().join(" "))
 		.filter(|block| !block.is_empty())
 		.collect()
@@ -273,7 +284,9 @@ fn paragraphs(text: &str) -> Vec<String> {
 fn contains_paragraphs(haystack: &[String], needle: &[String]) -> bool {
 	needle.is_empty()
 		|| haystack.len() >= needle.len()
-			&& haystack.windows(needle.len()).any(|window| window == needle)
+			&& haystack
+				.windows(needle.len())
+				.any(|window| window == needle)
 }
 
 pub fn resolve(cli_system: Option<&str>, cli_append: Option<&str>, cwd: &Path) -> Result<Prompts> {
@@ -305,13 +318,35 @@ pub fn resolve_with_personality_bounded(
 	personality_preset: Option<&str>,
 	input_import_root: Option<&Path>,
 ) -> Result<Prompts> {
+	resolve_with_personality_bounded_split(
+		cli_system,
+		cli_append,
+		cwd,
+		personality_preset,
+		input_import_root,
+		input_import_root,
+	)
+}
+
+/// [`resolve_with_personality`] with independent trust boundaries for
+/// `systemPrompt` and `appendSystemPrompt` when one comes from a project
+/// config layer and the other from an operator/user config.
+pub fn resolve_with_personality_bounded_split(
+	cli_system: Option<&str>,
+	cli_append: Option<&str>,
+	cwd: &Path,
+	personality_preset: Option<&str>,
+	system_import_root: Option<&Path>,
+	append_import_root: Option<&Path>,
+) -> Result<Prompts> {
 	resolve_with_share_dirs_bounded(
 		cli_system,
 		cli_append,
 		cwd,
 		&dirs::share_dirs(),
 		personality_preset,
-		input_import_root,
+		system_import_root,
+		append_import_root,
 	)
 }
 
@@ -333,6 +368,7 @@ pub fn assemble(
 		&dirs::share_dirs(),
 		personality_preset,
 		None,
+		None,
 	)
 }
 
@@ -352,6 +388,7 @@ fn resolve_with_share_dirs(
 		share_dirs,
 		personality_preset,
 		None,
+		None,
 	)
 }
 
@@ -361,7 +398,8 @@ fn resolve_with_share_dirs_bounded(
 	cwd: &Path,
 	share_dirs: &[PathBuf],
 	personality_preset: Option<&str>,
-	input_import_root: Option<&Path>,
+	system_import_root: Option<&Path>,
+	append_import_root: Option<&Path>,
 ) -> Result<Prompts> {
 	let assembly = assemble_with_share_dirs(
 		cli_system,
@@ -369,9 +407,9 @@ fn resolve_with_share_dirs_bounded(
 		cwd,
 		share_dirs,
 		personality_preset,
-		input_import_root,
+		system_import_root,
+		append_import_root,
 	);
-	// Render the personality block inside the default system prompt (donor
 	// `# Personality` slot). A custom system prompt owns its own shape and gets
 	// no injected block, matching the donor's custom-prompt template.
 	let mut system = assembly.base_system;
@@ -416,7 +454,8 @@ fn assemble_with_share_dirs(
 	cwd: &Path,
 	share_dirs: &[PathBuf],
 	personality_preset: Option<&str>,
-	input_import_root: Option<&Path>,
+	system_import_root: Option<&Path>,
+	append_import_root: Option<&Path>,
 ) -> PromptAssembly {
 	let aragent = dirs::project_aragent_dir(cwd);
 	let omp = dirs::project_config_dir(cwd);
@@ -424,7 +463,7 @@ fn assemble_with_share_dirs(
 	let legacy_agent = dirs::legacy_agent_dir().filter(|dir| *dir != agent);
 
 	let base_system = match cli_system {
-		Some(input) => resolve_input_within(input, input_import_root),
+		Some(input) => resolve_input_within(input, system_import_root),
 		None => {
 			// Trust root is tagged at the candidate's origin: a project file is
 			// bounded to `cwd` even when `cwd` itself lives inside the agent dir.
@@ -446,7 +485,7 @@ fn assemble_with_share_dirs(
 	};
 
 	let append_system = match cli_append {
-		Some(input) => Some(resolve_input_within(input, input_import_root)),
+		Some(input) => Some(resolve_input_within(input, append_import_root)),
 		None => first_prompt_file_opt({
 			let mut candidates: Vec<(PathBuf, PathBuf)> = vec![
 				(aragent.join("APPEND_SYSTEM.md"), cwd.to_path_buf()),
@@ -745,10 +784,7 @@ mod tests {
 		);
 
 		let prompts = resolve_with_share_dirs(None, None, &nested, &[], None).expect("resolve");
-		assert!(
-			prompts.files.iter().any(|f| f.content == "omp agents"),
-			".omp/AGENTS.md must load"
-		);
+		assert!(prompts.files.iter().any(|f| f.content == "omp agents"), ".omp/AGENTS.md must load");
 
 		fs::remove_dir_all(dir).ok();
 	}
@@ -904,8 +940,16 @@ mod tests {
 		};
 		let deduped = dedupe_context_files(vec![ancestor, closer, extra]);
 		assert_eq!(deduped.len(), 2, "identical restatement keeps the closer copy");
-		assert!(deduped.iter().any(|file| file.path.ends_with("pkg/AGENTS.md")));
-		assert!(!deduped.iter().any(|file| file.path == PathBuf::from("/repo/AGENTS.md")));
+		assert!(
+			deduped
+				.iter()
+				.any(|file| file.path.ends_with("pkg/AGENTS.md"))
+		);
+		assert!(
+			!deduped
+				.iter()
+				.any(|file| file.path == PathBuf::from("/repo/AGENTS.md"))
+		);
 	}
 
 	#[test]
@@ -915,23 +959,25 @@ mod tests {
 		let _isolated = IsolatedEnv::new(&dir);
 		let work = dir.join("work");
 		write(&work.join("AGENTS.md"), "project rules");
-		let resolved = resolve_with_share_dirs(None, None, &work, &[], Some("friendly"))
-			.expect("resolve");
+		let resolved =
+			resolve_with_share_dirs(None, None, &work, &[], Some("friendly")).expect("resolve");
 		let system = resolved.system.expect("system");
 		assert!(system.contains("# Personality"), "default prompt carries the block");
 		assert!(
-			system.contains(
-				resolved.personality.as_deref().expect("preset").trim()
-			),
+			system.contains(resolved.personality.as_deref().expect("preset").trim()),
 			"preset body is rendered"
 		);
 		assert!(
-			!resolved.files.iter().any(|file| file.path.ends_with("PERSONALITY.md")),
+			!resolved
+				.files
+				.iter()
+				.any(|file| file.path.ends_with("PERSONALITY.md")),
 			"personality is no longer duplicated as a context file"
 		);
 
-		let custom = resolve_with_share_dirs(Some("my custom prompt"), None, &work, &[], Some("friendly"))
-			.expect("resolve");
+		let custom =
+			resolve_with_share_dirs(Some("my custom prompt"), None, &work, &[], Some("friendly"))
+				.expect("resolve");
 		let custom_system = custom.system.expect("system");
 		assert_eq!(custom_system, "my custom prompt", "custom prompt keeps its shape");
 		fs::remove_dir_all(dir).ok();
@@ -940,14 +986,10 @@ mod tests {
 	fn at_import_keeps_trailing_prose_and_tilde_fences() {
 		let dir = temp_dir();
 		write(&dir.join("rules.md"), "rule body");
-		write(
-			&dir.join("prompt.md"),
-			"@rules.md and also run tests\n~~~\n@rules.md\n~~~\n",
-		);
+		write(&dir.join("prompt.md"), "@rules.md and also run tests\n~~~\n@rules.md\n~~~\n");
 		let expanded = resolve_input(dir.join("prompt.md").to_str().expect("utf8"));
 		assert_eq!(
-			expanded,
-			"rule body\nand also run tests\n~~~\n@rules.md\n~~~\n",
+			expanded, "rule body\nand also run tests\n~~~\n@rules.md\n~~~\n",
 			"trailing prose survives expansion and tilde-fenced imports stay verbatim"
 		);
 		fs::remove_dir_all(dir).ok();
@@ -958,15 +1000,13 @@ mod tests {
 		// (a) A closer subset survives even when an earlier ancestor is its
 		// superset: dropping is only ever performed by a *later* file.
 		let ancestor_superset = ContextFile {
-			path:    PathBuf::from("/repo/AGENTS.md"),
+			path: PathBuf::from("/repo/AGENTS.md"),
 			content: "rule a\n\nrule b\n\nrule c".to_string(),
 		};
-		let intervening_rule = ContextFile {
-			path:    PathBuf::from("/repo/intervening.md"),
-			content: "rule a".to_string(),
-		};
+		let intervening_rule =
+			ContextFile { path: PathBuf::from("/repo/intervening.md"), content: "rule a".to_string() };
 		let closer_subset = ContextFile {
-			path:    PathBuf::from("/repo/pkg/AGENTS.md"),
+			path: PathBuf::from("/repo/pkg/AGENTS.md"),
 			content: "rule a\n\nrule b".to_string(),
 		};
 		let deduped = dedupe_context_files(vec![
@@ -978,16 +1018,18 @@ mod tests {
 			deduped.iter().any(|file| file.path == closer_subset.path),
 			"an earlier ancestor superset must never drop the closer restatement"
 		);
-		assert!(deduped.iter().any(|file| file.path == ancestor_superset.path));
+		assert!(
+			deduped
+				.iter()
+				.any(|file| file.path == ancestor_superset.path)
+		);
 		assert_eq!(deduped.len(), 2, "only the contained intervening rule is dropped");
 
 		// (b) A later superset legitimately drops the earlier subset.
-		let ancestor_subset = ContextFile {
-			path:    PathBuf::from("/repo/AGENTS.md"),
-			content: "global only".to_string(),
-		};
+		let ancestor_subset =
+			ContextFile { path: PathBuf::from("/repo/AGENTS.md"), content: "global only".to_string() };
 		let later_superset = ContextFile {
-			path:    PathBuf::from("/repo/pkg/AGENTS.md"),
+			path: PathBuf::from("/repo/pkg/AGENTS.md"),
 			content: "global only\n\npackage extra".to_string(),
 		};
 		let deduped = dedupe_context_files(vec![ancestor_subset, later_superset.clone()]);
@@ -1003,12 +1045,9 @@ mod tests {
 		let work = dir.join("work");
 		let secret = dir.join("secret.txt");
 		write(&secret, "TOP-SECRET");
-		write(
-			&work.join(".aragent/AGENTS.md"),
-			&format!("@../../secret.txt\n@{}", secret.display()),
-		);
-		let resolved = resolve_with_share_dirs(None, None, &work, &[], Some("none"))
-			.expect("resolve");
+		write(&work.join(".aragent/AGENTS.md"), &format!("@../../secret.txt\n@{}", secret.display()));
+		let resolved =
+			resolve_with_share_dirs(None, None, &work, &[], Some("none")).expect("resolve");
 		let agents = resolved
 			.files
 			.iter()
@@ -1031,8 +1070,8 @@ mod tests {
 		let aragent = work.join(".aragent");
 		write(&aragent.join("extra.md"), "imported rules");
 		write(&aragent.join("AGENTS.md"), "local rules\n@extra.md\n");
-		let resolved = resolve_with_share_dirs(None, None, &work, &[], Some("none"))
-			.expect("resolve");
+		let resolved =
+			resolve_with_share_dirs(None, None, &work, &[], Some("none")).expect("resolve");
 		let agents = resolved
 			.files
 			.iter()
@@ -1075,7 +1114,12 @@ mod tests {
 			Some(&work),
 		)
 		.expect("resolve");
-		assert!(!resolved.append.expect("append prompt").contains("TOP-SECRET"));
+		assert!(
+			!resolved
+				.append
+				.expect("append prompt")
+				.contains("TOP-SECRET")
+		);
 		fs::remove_dir_all(dir).ok();
 	}
 
@@ -1090,9 +1134,14 @@ mod tests {
 
 		// A relative path is resolved against the trust root and rejected when it
 		// escapes: the value stays literal, the file is never read.
-		let relative =
-			resolve_with_personality_bounded(Some("../secret.txt"), None, &work, Some("none"), Some(&work))
-				.expect("resolve");
+		let relative = resolve_with_personality_bounded(
+			Some("../secret.txt"),
+			None,
+			&work,
+			Some("none"),
+			Some(&work),
+		)
+		.expect("resolve");
 		let system = relative.system.expect("system prompt");
 		assert_eq!(system, "../secret.txt", "an escaping relative prompt path is literal");
 		assert!(!system.contains("TOP-SECRET"));
@@ -1107,7 +1156,12 @@ mod tests {
 			Some(&work),
 		)
 		.expect("resolve");
-		assert!(!absolute.system.expect("system prompt").contains("TOP-SECRET"));
+		assert!(
+			!absolute
+				.system
+				.expect("system prompt")
+				.contains("TOP-SECRET")
+		);
 
 		// In-root relative reads still work.
 		let inside = resolve_with_personality_bounded(
@@ -1134,8 +1188,7 @@ mod tests {
 		let cwd = agent_dir.join("work");
 		write(&agent_dir.join("secret.txt"), "AGENT-SECRET");
 		write(&cwd.join(".aragent/SYSTEM.md"), "@../../secret.txt");
-		let resolved = resolve_with_share_dirs(None, None, &cwd, &[], Some("none"))
-			.expect("resolve");
+		let resolved = resolve_with_share_dirs(None, None, &cwd, &[], Some("none")).expect("resolve");
 		let system = resolved.system.expect("system prompt");
 		assert!(
 			!system.contains("AGENT-SECRET"),
