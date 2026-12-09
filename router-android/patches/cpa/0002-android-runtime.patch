@@ -1,0 +1,751 @@
+--- orig/internal/androidenv/android.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/androidenv/android.go	2026-12-09 17:19:38.762069879 +0500
+@@ -0,0 +1,212 @@
++//go:build android
++
++package androidenv
++
++import (
++	"context"
++	"net"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"runtime"
++	"runtime/debug"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++)
++
++const (
++	termuxResolvConf     = "/data/data/com.termux/files/usr/etc/resolv.conf"
++	systemResolvConf     = "/etc/resolv.conf"
++	getpropTimeout       = 500 * time.Millisecond
++	androidMaxProcs      = 4
++	androidMemLimitBytes = 192 << 20
++	androidGCPercent     = 75
++)
++
++var (
++	configureOnce sync.Once
++	dnsCache      *nameserverCache
++)
++
++var fallbackDNS = []string{
++	net.JoinHostPort("1.1.1.1", dnsPort),
++	net.JoinHostPort("8.8.8.8", dnsPort),
++}
++
++// Configure applies Android/Termux TLS, temp-dir, and DNS workarounds once.
++func Configure() {
++	configureOnce.Do(configureAndroid)
++}
++
++func configureAndroid() {
++	prefix := strings.TrimSpace(os.Getenv("PREFIX"))
++	home := strings.TrimSpace(os.Getenv("HOME"))
++
++	if os.Getenv("SSL_CERT_FILE") == "" {
++		if certFile := PickCertFile(prefix, isRegularFile); certFile != "" {
++			_ = os.Setenv("SSL_CERT_FILE", certFile)
++		}
++	}
++
++	if os.Getenv("SSL_CERT_DIR") == "" {
++		if dirs := PickCertDirs(prefix, isDir); len(dirs) > 0 {
++			_ = os.Setenv("SSL_CERT_DIR", strings.Join(dirs, string(os.PathListSeparator)))
++		}
++	}
++
++	if os.Getenv("TMPDIR") == "" && !isWritableDir("/tmp") {
++		if tmpDir := PickTempDir(prefix, home, isWritableDir, ensureDir); tmpDir != "" {
++			_ = os.Setenv("TMPDIR", tmpDir)
++		}
++	}
++
++	configureRuntimeTuning()
++
++	if _, err := os.Stat(systemResolvConf); !os.IsNotExist(err) {
++		return
++	}
++	dnsCache = newNameserverCache(
++		func() []string { return readResolvNameservers(prefix) },
++		readGetpropNameservers,
++		fallbackDNS,
++	)
++
++	net.DefaultResolver.PreferGo = true
++	net.DefaultResolver.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
++		return dnsCache.dial(ctx, network)
++	}
++}
++
++// ApplyRuntimeTuning applies Android GOMAXPROCS, GOMEMLIMIT, and GOGC defaults.
++// Unlike Configure, it does not touch TLS, TMPDIR, or the DNS resolver, so an
++// embedder that installs its own Bionic-backed resolver keeps it.
++func ApplyRuntimeTuning() {
++	configureRuntimeTuning()
++}
++func configureRuntimeTuning() {
++	if v := strings.TrimSpace(os.Getenv("GOMAXPROCS")); v != "" {
++		if n, err := strconv.Atoi(v); err == nil && n > 0 {
++			runtime.GOMAXPROCS(n)
++		}
++	} else if runtime.GOMAXPROCS(0) > androidMaxProcs {
++		runtime.GOMAXPROCS(androidMaxProcs)
++	}
++
++	if v := strings.TrimSpace(os.Getenv("GOMEMLIMIT")); v != "" {
++		if limit, ok := parseGoMemLimit(v); ok {
++			debug.SetMemoryLimit(limit)
++		}
++	} else {
++		debug.SetMemoryLimit(androidMemLimitBytes)
++	}
++
++	if v := strings.TrimSpace(os.Getenv("GOGC")); v != "" {
++		if strings.EqualFold(v, "off") {
++			debug.SetGCPercent(-1)
++		} else if pct, err := strconv.Atoi(v); err == nil {
++			debug.SetGCPercent(pct)
++		}
++	} else {
++		debug.SetGCPercent(androidGCPercent)
++	}
++}
++
++func parseGoMemLimit(raw string) (int64, bool) {
++	s := strings.TrimSpace(raw)
++	if s == "" {
++		return 0, false
++	}
++	i := 0
++	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
++		i++
++	}
++	if i == 0 {
++		return 0, false
++	}
++	val, err := strconv.ParseInt(s[:i], 10, 64)
++	if err != nil || val < 0 {
++		return 0, false
++	}
++	var mult int64
++	switch s[i:] {
++	case "", "B":
++		mult = 1
++	case "KiB":
++		mult = 1 << 10
++	case "MiB":
++		mult = 1 << 20
++	case "GiB":
++		mult = 1 << 30
++	case "TiB":
++		mult = 1 << 40
++	default:
++		return 0, false
++	}
++	if val > (1<<63-1)/mult {
++		return 0, false
++	}
++	return val * mult, true
++}
++
++func readResolvNameservers(prefix string) []string {
++	var prefixServers []string
++	if prefix != "" {
++		prefixServers = ParseResolvConf(readFileString(filepath.Join(prefix, "etc", "resolv.conf")))
++	}
++	termuxServers := ParseResolvConf(readFileString(termuxResolvConf))
++	return mergeNameservers(prefixServers, termuxServers)
++}
++
++func readGetpropNameservers() []string {
++	return ParseGetpropDNS(runGetprop("net.dns1"), runGetprop("net.dns2"))
++}
++
++func runGetprop(key string) string {
++	ctx, cancel := context.WithTimeout(context.Background(), getpropTimeout)
++	defer cancel()
++
++	cmd := exec.CommandContext(ctx, "getprop", key)
++	out, err := cmd.Output()
++	if err != nil {
++		return ""
++	}
++	return strings.TrimSpace(string(out))
++}
++
++func readFileString(path string) string {
++	data, err := os.ReadFile(path)
++	if err != nil {
++		return ""
++	}
++	return string(data)
++}
++
++func isRegularFile(path string) bool {
++	info, err := os.Stat(path)
++	return err == nil && info.Mode().IsRegular()
++}
++
++func isDir(path string) bool {
++	info, err := os.Stat(path)
++	return err == nil && info.IsDir()
++}
++
++func isWritableDir(path string) bool {
++	if !isDir(path) {
++		return false
++	}
++	f, err := os.CreateTemp(path, ".cliproxyapi-write-check-*")
++	if err != nil {
++		return false
++	}
++	name := f.Name()
++	_ = f.Close()
++	_ = os.Remove(name)
++	return true
++}
++
++func ensureDir(path string) error {
++	return os.MkdirAll(path, 0o700)
++}
+--- orig/internal/androidenv/cache.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/androidenv/cache.go	2026-12-09 17:16:15.478069956 +0500
+@@ -0,0 +1,150 @@
++package androidenv
++
++import (
++	"context"
++	"net"
++	"slices"
++	"strings"
++	"sync"
++	"time"
++)
++
++const (
++	resolvCacheTTL  = 30 * time.Second
++	getpropCacheTTL = 3 * time.Minute
++)
++
++type nameserverCache struct {
++	mu               sync.Mutex
++	resolvExpiry     time.Time
++	getpropExpiry    time.Time
++	resolvServers    []string
++	getpropServers   []string
++	fallback         []string
++	readResolv       func() []string
++	readGetprop      func() []string
++	ifaceFingerprint func() string
++	lastIfaceFP      string
++	now              func() time.Time
++	dialer           *failoverDialer
++}
++
++func newNameserverCache(readResolv, readGetprop func() []string, fallback []string) *nameserverCache {
++	c := &nameserverCache{
++		fallback:         append([]string(nil), fallback...),
++		readResolv:       readResolv,
++		readGetprop:      readGetprop,
++		ifaceFingerprint: defaultIfaceFingerprint,
++		now:              time.Now,
++		dialer:           newFailoverDialer(fallback, nil),
++	}
++	c.dialer.onFail = c.invalidateGetprop
++	return c
++}
++
++func defaultIfaceFingerprint() string {
++	addrs, err := net.InterfaceAddrs()
++	if err != nil || len(addrs) == 0 {
++		return ""
++	}
++	parts := make([]string, 0, len(addrs))
++	for _, addr := range addrs {
++		parts = append(parts, addr.String())
++	}
++	slices.Sort(parts)
++	return strings.Join(parts, ",")
++}
++
++func (c *nameserverCache) invalidateGetprop() {
++	c.mu.Lock()
++	c.getpropExpiry = time.Time{}
++	c.mu.Unlock()
++}
++
++func (c *nameserverCache) dial(ctx context.Context, network string) (net.Conn, error) {
++	c.refreshIfExpired()
++	return c.dialer.DialContext(ctx, network)
++}
++
++func (c *nameserverCache) refreshIfExpired() {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++
++	now := c.now()
++	changed := false
++	ifaceChanged := false
++
++	if c.ifaceFingerprint != nil {
++		if fp := c.ifaceFingerprint(); fp != "" {
++			if c.lastIfaceFP != "" && fp != c.lastIfaceFP {
++				c.resolvExpiry = time.Time{}
++				c.getpropExpiry = time.Time{}
++				ifaceChanged = true
++			}
++			c.lastIfaceFP = fp
++		}
++	}
++	if c.resolvExpiry.IsZero() || !now.Before(c.resolvExpiry) {
++		if c.readResolv != nil {
++			c.resolvServers = c.readResolv()
++		} else {
++			c.resolvServers = nil
++		}
++		c.resolvExpiry = now.Add(resolvCacheTTL)
++		changed = true
++	}
++
++	if c.getpropExpiry.IsZero() || !now.Before(c.getpropExpiry) {
++		if c.readGetprop != nil {
++			c.getpropServers = c.readGetprop()
++		} else {
++			c.getpropServers = nil
++		}
++		c.getpropExpiry = now.Add(getpropCacheTTL)
++		changed = true
++	}
++
++	if !changed && !ifaceChanged {
++		return
++	}
++
++	servers, primaryCount := mergeNameserversWithFallback(c.resolvServers, c.getpropServers, c.fallback)
++	c.dialer.setServers(servers, primaryCount, ifaceChanged)
++}
++
++// mergeNameserversWithFallback merges primary server groups ahead of fallback
++// servers and reports how many leading entries came from the primary groups.
++func mergeNameserversWithFallback(first, second, fallback []string) ([]string, int) {
++	primary := mergeNameservers(first, second)
++	primarySet := make(map[string]struct{}, len(primary))
++	for _, server := range primary {
++		primarySet[server] = struct{}{}
++	}
++	servers := mergeNameservers(primary, fallback)
++	primaryCount := 0
++	for _, server := range servers {
++		if _, ok := primarySet[server]; !ok {
++			break
++		}
++		primaryCount++
++	}
++	return servers, primaryCount
++}
++
++func mergeNameservers(groups ...[]string) []string {
++	seen := make(map[string]struct{})
++	out := make([]string, 0, 8)
++	for _, group := range groups {
++		for _, server := range group {
++			if server == "" {
++				continue
++			}
++			if _, ok := seen[server]; ok {
++				continue
++			}
++			seen[server] = struct{}{}
++			out = append(out, server)
++		}
++	}
++	return out
++}
+--- orig/internal/androidenv/dns_dialer.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/androidenv/dns_dialer.go	2026-12-09 17:16:15.482069956 +0500
+@@ -0,0 +1,225 @@
++package androidenv
++
++import (
++	"context"
++	"errors"
++	"net"
++	"slices"
++	"sync"
++)
++
++type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
++
++type failoverDialer struct {
++	mu               sync.Mutex
++	servers          []string
++	primaryCount     int
++	idx              int
++	consecutiveFails int
++	gen              uint64
++	dial             dialFunc
++	onFail           func()
++}
++
++func newFailoverDialer(servers []string, dial dialFunc) *failoverDialer {
++	if dial == nil {
++		var d net.Dialer
++		dial = d.DialContext
++	}
++	return &failoverDialer{
++		servers: append([]string(nil), servers...),
++		dial:    dial,
++	}
++}
++
++func (f *failoverDialer) setServers(servers []string, primaryCount int, reset bool) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	if !reset && slices.Equal(f.servers, servers) {
++		return
++	}
++	f.servers = append([]string(nil), servers...)
++	if primaryCount < 0 {
++		primaryCount = 0
++	}
++	if primaryCount > len(f.servers) {
++		primaryCount = len(f.servers)
++	}
++	f.primaryCount = primaryCount
++	f.idx = 0
++	f.consecutiveFails = 0
++	f.gen++
++}
++
++func (f *failoverDialer) stateSnapshot() ([]string, int, uint64) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	return append([]string(nil), f.servers...), f.idx, f.gen
++}
++
++func (f *failoverDialer) DialContext(ctx context.Context, network string) (net.Conn, error) {
++	servers, start, dialGen := f.stateSnapshot()
++	n := len(servers)
++	if n == 0 {
++		return nil, errors.New("androidenv: no DNS servers available")
++	}
++
++	var firstErr error
++	for offset := range n {
++		i := (start + offset) % n
++		conn, err := f.dial(ctx, network, servers[i])
++		if err == nil {
++			connGen := f.commitDialSelection(dialGen, i)
++			fc := &failoverConn{Conn: conn, dialer: f, gen: connGen}
++			if pc, ok := conn.(net.PacketConn); ok {
++				return &failoverPacketConn{failoverConn: fc, pc: pc}, nil
++			}
++			return fc, nil
++		}
++		if firstErr == nil {
++			firstErr = err
++		}
++	}
++	return nil, firstErr
++}
++
++func (f *failoverDialer) commitDialSelection(dialGen uint64, selectedIdx int) uint64 {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	if f.gen != dialGen {
++		// Another lookup already advanced or refreshed servers while this dial was in flight.
++		return dialGen
++	}
++	if len(f.servers) > 0 && selectedIdx != f.idx {
++		f.idx = selectedIdx
++		f.consecutiveFails = 0
++		f.gen++
++	}
++	return f.gen
++}
++
++func (f *failoverDialer) markFailed(connGen uint64) {
++	f.mu.Lock()
++	if len(f.servers) <= 1 || f.gen != connGen {
++		f.mu.Unlock()
++		return
++	}
++	f.idx = (f.idx + 1) % len(f.servers)
++	f.consecutiveFails++
++	if f.consecutiveFails >= 2 && f.primaryCount > 0 && f.primaryCount < len(f.servers) && f.idx < f.primaryCount {
++		f.idx = f.primaryCount
++	}
++	f.gen++
++	onFail := f.onFail
++	f.mu.Unlock()
++
++	if onFail != nil {
++		onFail()
++	}
++}
++
++func (f *failoverDialer) markSuccess(connGen uint64) {
++	f.mu.Lock()
++	if f.gen == connGen {
++		f.consecutiveFails = 0
++	}
++	f.mu.Unlock()
++}
++
++type failoverConn struct {
++	net.Conn
++	dialer        *failoverDialer
++	gen           uint64
++	once          sync.Once
++	streamMu      sync.Mutex
++	streamBuf     [14]byte
++	streamN       int
++	streamChecked bool
++}
++
++func (c *failoverConn) triggerFailover() {
++	c.once.Do(func() { c.dialer.markFailed(c.gen) })
++}
++
++func (c *failoverConn) noteErr(err error) {
++	if err != nil {
++		c.triggerFailover()
++	}
++}
++
++func (c *failoverConn) checkTCPDNSHeader(chunk []byte) {
++	c.streamMu.Lock()
++	defer c.streamMu.Unlock()
++	if c.streamChecked || len(chunk) == 0 {
++		return
++	}
++	copied := copy(c.streamBuf[c.streamN:], chunk)
++	c.streamN += copied
++	if c.streamN < len(c.streamBuf) {
++		return
++	}
++	c.streamChecked = true
++	msgLen := int(c.streamBuf[0])<<8 | int(c.streamBuf[1])
++	if msgLen >= 12 && isDNSServerFailurePacket(c.streamBuf[2:14]) {
++		c.triggerFailover()
++	}
++}
++
++func (c *failoverConn) Read(b []byte) (int, error) {
++	n, err := c.Conn.Read(b)
++	if err != nil {
++		c.triggerFailover()
++	} else if n > 0 {
++		c.checkTCPDNSHeader(b[:n])
++		c.dialer.markSuccess(c.gen)
++	}
++	return n, err
++}
++
++func (c *failoverConn) Write(b []byte) (int, error) {
++	n, err := c.Conn.Write(b)
++	c.noteErr(err)
++	return n, err
++}
++
++type failoverPacketConn struct {
++	*failoverConn
++	pc net.PacketConn
++}
++
++func isDNSServerFailurePacket(pkt []byte) bool {
++	if len(pkt) < 12 {
++		return false
++	}
++	if pkt[2]&0x80 == 0 {
++		return false
++	}
++	rcode := pkt[3] & 0x0f
++	return rcode != 0 && rcode != 3
++}
++
++func (c *failoverPacketConn) Read(b []byte) (int, error) {
++	n, err := c.Conn.Read(b)
++	if err != nil || isDNSServerFailurePacket(b[:n]) {
++		c.triggerFailover()
++	} else {
++		c.dialer.markSuccess(c.gen)
++	}
++	return n, err
++}
++
++func (c *failoverPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
++	n, addr, err := c.pc.ReadFrom(p)
++	if err != nil || isDNSServerFailurePacket(p[:n]) {
++		c.triggerFailover()
++	} else {
++		c.dialer.markSuccess(c.gen)
++	}
++	return n, addr, err
++}
++
++func (c *failoverPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
++	n, err := c.pc.WriteTo(p, addr)
++	c.noteErr(err)
++	return n, err
++}
+--- orig/internal/androidenv/helpers.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/androidenv/helpers.go	2026-12-09 17:16:15.486069956 +0500
+@@ -0,0 +1,140 @@
++package androidenv
++
++import (
++	"net"
++	"net/netip"
++	"path/filepath"
++	"strings"
++)
++
++const (
++	termuxCertFile = "/data/data/com.termux/files/usr/etc/tls/cert.pem"
++	termuxTempDir  = "/data/data/com.termux/files/usr/tmp"
++	dnsPort        = "53"
++)
++
++var androidCACertDirs = []string{
++	"/apex/com.android.conscrypt/cacerts",
++	"/system/etc/security/cacerts",
++	"/data/misc/keychain/certs-added",
++}
++
++// ParseResolvConf extracts unique nameserver addresses from resolv.conf content.
++// Invalid, blank, and comment lines are skipped. Each address is returned as host:53.
++func ParseResolvConf(content string) []string {
++	seen := make(map[string]struct{})
++	out := make([]string, 0)
++	for _, raw := range strings.Split(content, "\n") {
++		line := strings.TrimSpace(raw)
++		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
++			continue
++		}
++		fields := strings.Fields(line)
++		if len(fields) < 2 || !strings.EqualFold(fields[0], "nameserver") {
++			continue
++		}
++		addr, err := netip.ParseAddr(fields[1])
++		if err != nil {
++			continue
++		}
++		hostPort := net.JoinHostPort(addr.String(), dnsPort)
++		if _, ok := seen[hostPort]; ok {
++			continue
++		}
++		seen[hostPort] = struct{}{}
++		out = append(out, hostPort)
++	}
++	return out
++}
++
++// PickCertFile returns the first existing TLS CA bundle among
++// <prefix>/etc/tls/cert.pem and the Termux default cert.pem path.
++func PickCertFile(prefix string, isRegularFile func(string) bool) string {
++	if isRegularFile == nil {
++		return ""
++	}
++	candidates := make([]string, 0, 2)
++	if prefix != "" {
++		candidates = append(candidates, filepath.Join(prefix, "etc", "tls", "cert.pem"))
++	}
++	candidates = append(candidates, termuxCertFile)
++	for _, path := range candidates {
++		if isRegularFile(path) {
++			return path
++		}
++	}
++	return ""
++}
++
++// PickCertDirs collects existing Android/Termux CA certificate directories.
++// When prefix is non-empty, <prefix>/etc/tls/certs is included if present.
++func PickCertDirs(prefix string, isDir func(string) bool) []string {
++	if isDir == nil {
++		return nil
++	}
++	candidates := make([]string, 0, len(androidCACertDirs)+1)
++	candidates = append(candidates, androidCACertDirs...)
++	if prefix != "" {
++		candidates = append(candidates, filepath.Join(prefix, "etc", "tls", "certs"))
++	}
++	seen := make(map[string]struct{}, len(candidates))
++	out := make([]string, 0, len(candidates))
++	for _, dir := range candidates {
++		if _, ok := seen[dir]; ok {
++			continue
++		}
++		seen[dir] = struct{}{}
++		if isDir(dir) {
++			out = append(out, dir)
++		}
++	}
++	return out
++}
++
++// ParseGetpropDNS parses getprop DNS values into unique host:53 entries.
++func ParseGetpropDNS(vals ...string) []string {
++	seen := make(map[string]struct{})
++	out := make([]string, 0, len(vals))
++	for _, raw := range vals {
++		addr, err := netip.ParseAddr(strings.TrimSpace(raw))
++		if err != nil {
++			continue
++		}
++		hostPort := net.JoinHostPort(addr.String(), dnsPort)
++		if _, ok := seen[hostPort]; ok {
++			continue
++		}
++		seen[hostPort] = struct{}{}
++		out = append(out, hostPort)
++	}
++	return out
++}
++
++// PickTempDir selects a writable temporary directory for Android/Termux.
++// Order: <prefix>/tmp, Termux usr/tmp, then <home>/.cache/cliproxyapi-tmp (created via ensureDir).
++func PickTempDir(prefix, home string, isWritableDir func(string) bool, ensureDir func(string) error) string {
++	if isWritableDir == nil {
++		return ""
++	}
++	if prefix != "" {
++		candidate := filepath.Join(prefix, "tmp")
++		if isWritableDir(candidate) {
++			return candidate
++		}
++	}
++	if isWritableDir(termuxTempDir) {
++		return termuxTempDir
++	}
++	if home != "" {
++		candidate := filepath.Join(home, ".cache", "cliproxyapi-tmp")
++		if ensureDir != nil {
++			if err := ensureDir(candidate); err != nil {
++				return ""
++			}
++		}
++		if isWritableDir(candidate) {
++			return candidate
++		}
++	}
++	return ""
++}
+--- orig/internal/androidenv/other.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/androidenv/other.go	2026-12-09 17:17:59.182069917 +0500
+@@ -0,0 +1,9 @@
++//go:build !android
++
++package androidenv
++
++// Configure is a no-op on non-Android platforms.
++func Configure() {}
++
++// ApplyRuntimeTuning is a no-op on non-Android platforms.
++func ApplyRuntimeTuning() {}

@@ -1,0 +1,1467 @@
+--- orig/internal/pluginhost/host_callbacks_unix.go	2026-12-08 04:09:09.240868043 +0500
++++ new/internal/pluginhost/host_callbacks_unix.go	2026-12-09 17:17:03.962069938 +0500
+@@ -1,4 +1,4 @@
+-//go:build cgo && (linux || darwin || freebsd)
++//go:build cgo && ((linux && !android) || darwin || freebsd)
+ 
+ package pluginhost
+ 
+--- orig/internal/pluginhost/loader_android.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/pluginhost/loader_android.go	2026-12-09 17:19:38.746069879 +0500
+@@ -0,0 +1,768 @@
++//go:build android && !noplugin
++
++package pluginhost
++
++import (
++	"bufio"
++	"bytes"
++	"context"
++	"crypto/sha256"
++	"encoding/binary"
++	"encoding/hex"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"time"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
++	log "github.com/sirupsen/logrus"
++)
++
++const (
++	androidShimHeaderSize     = 24
++	androidShimMaxMethodLen   = 64 * 1024
++	androidShimMaxPayloadLen  = 128 * 1024 * 1024
++	androidShimMaxStderrBytes = 64 * 1024
++	androidShimStderrLineLen  = 4 * 1024
++	androidShimStartupTimeout = 30 * time.Second
++	androidShimShutdownGrace  = 20 * time.Second
++
++	androidShimMsgReady          uint32 = 1
++	androidShimMsgPluginCallReq  uint32 = 2
++	androidShimMsgPluginCallResp uint32 = 3
++	androidShimMsgHostCallReq    uint32 = 4
++	androidShimMsgHostCallResp   uint32 = 5
++	androidShimMsgShutdownReq    uint32 = 6
++	androidShimMsgShutdownResp   uint32 = 7
++)
++
++var (
++	androidShimExtractMu sync.Mutex
++	androidShimExecPath  string
++)
++
++type androidShimLoader struct{}
++
++type androidShimCallResult struct {
++	rc      int32
++	payload []byte
++	err     error
++}
++
++type androidShimClient struct {
++	pluginID     string
++	tempPath     string
++	host         *Host
++	instance     *hostCallbackInstance
++	releaseGuard func()
++
++	cmd        *exec.Cmd
++	conn       net.Conn
++	stderr     *androidLimitedBuffer
++	stderrDone chan struct{}
++	waitDone   chan struct{}
++	waitErr    error
++
++	writeMu sync.Mutex
++
++	mu          sync.Mutex
++	pending     map[uint64]chan androidShimCallResult
++	shutdownCh  map[uint64]chan struct{}
++	nextID      atomic.Uint64
++	closed      atomic.Bool
++	closeOnce   sync.Once
++	cleanupOnce sync.Once
++	readerDone  chan struct{}
++	readerErr   error
++	readyCh     chan struct{}
++	readyOnce   sync.Once
++	callbackWG  sync.WaitGroup
++}
++
++type androidLimitedBuffer struct {
++	mu    sync.Mutex
++	buf   bytes.Buffer
++	limit int
++}
++
++func newAndroidLimitedBuffer(limit int) *androidLimitedBuffer {
++	if limit <= 0 {
++		limit = androidShimMaxStderrBytes
++	}
++	return &androidLimitedBuffer{limit: limit}
++}
++
++func (b *androidLimitedBuffer) Write(p []byte) (int, error) {
++	total := len(p)
++	if b == nil || b.limit <= 0 {
++		return total, nil
++	}
++	b.mu.Lock()
++	remaining := b.limit - b.buf.Len()
++	if remaining > 0 {
++		if len(p) > remaining {
++			p = p[:remaining]
++		}
++		_, _ = b.buf.Write(p)
++	}
++	b.mu.Unlock()
++	return total, nil
++}
++
++func (b *androidLimitedBuffer) String() string {
++	if b == nil {
++		return ""
++	}
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	return b.buf.String()
++}
++
++// forwardStderr drains the shim's stderr pipe for the lifetime of the
++// subprocess. Every complete line is retained in the bounded buffer for startup
++// diagnostics and forwarded to logrus, which places it in main.log and (via the
++// router's logrus hook) logcat. Long lines are truncated rather than skipped so
++// security-relevant warnings stay visible.
++func (c *androidShimClient) forwardStderr(pipe *os.File) {
++	defer close(c.stderrDone)
++	defer func() { _ = pipe.Close() }()
++
++	reader := bufio.NewReaderSize(pipe, androidShimStderrLineLen)
++	line := make([]byte, 0, androidShimStderrLineLen)
++	for {
++		chunk, errRead := reader.ReadSlice('\n')
++		if len(chunk) > 0 {
++			if room := androidShimStderrLineLen - len(line); room > 0 {
++				if len(chunk) > room {
++					chunk = chunk[:room]
++				}
++				line = append(line, chunk...)
++			}
++		}
++		if errors.Is(errRead, bufio.ErrBufferFull) {
++			continue
++		}
++		if len(line) > 0 {
++			c.handleStderrLine(string(line))
++			line = line[:0]
++		}
++		if errRead != nil {
++			return
++		}
++	}
++}
++
++func (c *androidShimClient) handleStderrLine(raw string) {
++	line := strings.TrimSpace(raw)
++	if line == "" {
++		return
++	}
++	if c.stderr != nil {
++		_, _ = c.stderr.Write([]byte(line + "\n"))
++	}
++	log.WithField("plugin_id", c.pluginID).Warnf("plugin shim stderr: %s", line)
++}
++
++// waitStderr bounds how long teardown waits for the pipe reader to observe EOF.
++// The subprocess is already dead at every call site, so this normally returns
++// immediately.
++func (c *androidShimClient) waitStderr() {
++	if c == nil || c.stderrDone == nil {
++		return
++	}
++	timer := time.NewTimer(2 * time.Second)
++	defer timer.Stop()
++	select {
++	case <-c.stderrDone:
++	case <-timer.C:
++	}
++}
++
++func defaultPluginLoader() pluginLoader {
++	return androidShimLoader{}
++}
++
++func ensureAndroidShimBinary() (string, error) {
++	if len(androidPluginShimBinary) == 0 {
++		return "", fmt.Errorf("android plugin shim binary is not embedded for this architecture")
++	}
++
++	androidShimExtractMu.Lock()
++	defer androidShimExtractMu.Unlock()
++
++	if androidShimExecPath != "" {
++		if info, errStat := os.Stat(androidShimExecPath); errStat == nil &&
++			info.Mode().IsRegular() &&
++			info.Size() == int64(len(androidPluginShimBinary)) &&
++			info.Mode()&0o111 != 0 {
++			return androidShimExecPath, nil
++		}
++		androidShimExecPath = ""
++	}
++
++	sum := sha256.Sum256(androidPluginShimBinary)
++	name := "cliproxy-plugin-shim-" + hex.EncodeToString(sum[:8])
++	dirs := []string{shadowPluginBaseDir(), os.TempDir()}
++	var lastErr error
++	for _, dir := range dirs {
++		if strings.TrimSpace(dir) == "" {
++			continue
++		}
++		if errMkdir := os.MkdirAll(dir, 0o700); errMkdir != nil {
++			lastErr = errMkdir
++			continue
++		}
++		target := filepath.Join(dir, name)
++		if info, errStat := os.Stat(target); errStat == nil &&
++			info.Mode().IsRegular() &&
++			info.Size() == int64(len(androidPluginShimBinary)) &&
++			info.Mode()&0o111 != 0 {
++			androidShimExecPath = target
++			return target, nil
++		}
++
++		tmp, errTemp := os.CreateTemp(dir, ".cliproxy-shim-*")
++		if errTemp != nil {
++			lastErr = errTemp
++			continue
++		}
++		tmpName := tmp.Name()
++		_, errWrite := tmp.Write(androidPluginShimBinary)
++		errChmod := tmp.Chmod(0o700)
++		errClose := tmp.Close()
++		if errWrite != nil || errChmod != nil || errClose != nil {
++			_ = os.Remove(tmpName)
++			lastErr = errors.Join(errWrite, errChmod, errClose)
++			continue
++		}
++		if errRename := os.Rename(tmpName, target); errRename != nil {
++			_ = os.Remove(tmpName)
++			if info, errStat := os.Stat(target); errStat == nil &&
++				info.Mode().IsRegular() &&
++				info.Size() == int64(len(androidPluginShimBinary)) &&
++				info.Mode()&0o111 != 0 {
++				androidShimExecPath = target
++				return target, nil
++			}
++			lastErr = errRename
++			continue
++		}
++		androidShimExecPath = target
++		return target, nil
++	}
++	if lastErr != nil {
++		return "", fmt.Errorf("extract android plugin shim: %w", lastErr)
++	}
++	return "", fmt.Errorf("extract android plugin shim: no writable temp directory")
++}
++
++func (androidShimLoader) Open(file pluginFile, host *Host) (pluginClient, error) {
++	shimPath, errShim := ensureAndroidShimBinary()
++	if errShim != nil {
++		return nil, errShim
++	}
++
++	loadPath, releaseGuard, errShadow := acquireShadowPluginLoad(file)
++	if errShadow != nil {
++		return nil, errShadow
++	}
++
++	client, errOpen := startAndroidShimClient(shimPath, file, loadPath, releaseGuard, host)
++	if errOpen == nil {
++		return client, nil
++	}
++	if releaseGuard != nil {
++		releaseGuard()
++	}
++	removeShadowPlugin(loadPath)
++
++	fallbackPath, fallbackGuard, errFallback := acquireShadowPluginFallbackLoad(file, loadPath)
++	if errFallback != nil {
++		return nil, errOpen
++	}
++	clientFallback, errOpenFallback := startAndroidShimClient(shimPath, file, fallbackPath, fallbackGuard, host)
++	if errOpenFallback != nil {
++		if fallbackGuard != nil {
++			fallbackGuard()
++		}
++		removeShadowPlugin(fallbackPath)
++		return nil, errOpen
++	}
++	return clientFallback, nil
++}
++
++func startAndroidShimClient(
++	shimPath string,
++	file pluginFile,
++	loadPath string,
++	releaseGuard func(),
++	host *Host,
++) (*androidShimClient, error) {
++	fds, errPair := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
++	if errPair != nil {
++		return nil, fmt.Errorf("create plugin shim socketpair: %w", errPair)
++	}
++	syscall.CloseOnExec(fds[0])
++	syscall.CloseOnExec(fds[1])
++
++	parentFile := os.NewFile(uintptr(fds[0]), "plugin-shim-parent")
++	childFile := os.NewFile(uintptr(fds[1]), "plugin-shim-child")
++	if parentFile == nil || childFile == nil {
++		if parentFile != nil {
++			_ = parentFile.Close()
++		} else {
++			_ = syscall.Close(fds[0])
++		}
++		if childFile != nil {
++			_ = childFile.Close()
++		} else {
++			_ = syscall.Close(fds[1])
++		}
++		return nil, fmt.Errorf("wrap plugin shim socketpair")
++	}
++
++	conn, errConn := net.FileConn(parentFile)
++	_ = parentFile.Close()
++	if errConn != nil {
++		_ = childFile.Close()
++		return nil, fmt.Errorf("attach plugin shim socket: %w", errConn)
++	}
++
++	devNull, errNull := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
++	if errNull != nil {
++		_ = conn.Close()
++		_ = childFile.Close()
++		return nil, fmt.Errorf("open %s: %w", os.DevNull, errNull)
++	}
++
++	stderrBuf := newAndroidLimitedBuffer(androidShimMaxStderrBytes)
++	stderrRead, stderrWrite, errStderrPipe := os.Pipe()
++	if errStderrPipe != nil {
++		_ = devNull.Close()
++		_ = conn.Close()
++		_ = childFile.Close()
++		return nil, fmt.Errorf("create plugin shim stderr pipe: %w", errStderrPipe)
++	}
++	cmd := exec.Command(shimPath, loadPath, "3")
++	cmd.Env = androidShimEnv(os.Environ())
++	cmd.Stdout = devNull
++	cmd.Stderr = stderrWrite
++	cmd.ExtraFiles = []*os.File{childFile}
++	instance := &hostCallbackInstance{}
++	if host != nil {
++		host.registerHostCallbackInstance(file.ID, instance)
++	}
++
++	errStart := cmd.Start()
++	_ = devNull.Close()
++	_ = childFile.Close()
++	_ = stderrWrite.Close()
++	if errStart != nil {
++		_ = stderrRead.Close()
++		_ = conn.Close()
++		instance.closed.Store(true)
++		if host != nil {
++			host.closeHostHTTPCallbackInstance(file.ID, instance)
++		}
++		return nil, fmt.Errorf("start plugin shim for %s: %w", file.Path, errStart)
++	}
++
++	client := &androidShimClient{
++		pluginID:     file.ID,
++		tempPath:     loadPath,
++		host:         host,
++		instance:     instance,
++		releaseGuard: releaseGuard,
++		cmd:          cmd,
++		conn:         conn,
++		stderr:       stderrBuf,
++		stderrDone:   make(chan struct{}),
++		waitDone:     make(chan struct{}),
++		pending:      make(map[uint64]chan androidShimCallResult),
++		shutdownCh:   make(map[uint64]chan struct{}),
++		readerDone:   make(chan struct{}),
++		readyCh:      make(chan struct{}),
++	}
++
++	go func() {
++		client.waitErr = cmd.Wait()
++		close(client.waitDone)
++	}()
++
++	go client.forwardStderr(stderrRead)
++	go client.readLoop()
++
++	timer := time.NewTimer(androidShimStartupTimeout)
++	defer timer.Stop()
++
++	select {
++	case <-client.readyCh:
++		return client, nil
++	case <-client.readerDone:
++		errInit := client.readerErr
++		client.forceKillAndCleanup()
++		detail := strings.TrimSpace(stderrBuf.String())
++		if detail != "" {
++			return nil, fmt.Errorf("dlopen %s: %s", file.Path, detail)
++		}
++		if errInit != nil {
++			return nil, fmt.Errorf("dlopen %s: %w", file.Path, errInit)
++		}
++		return nil, fmt.Errorf("dlopen %s: plugin shim exited during startup", file.Path)
++	case <-timer.C:
++		client.forceKillAndCleanup()
++		detail := strings.TrimSpace(stderrBuf.String())
++		if detail != "" {
++			return nil, fmt.Errorf("dlopen %s: startup timed out: %s", file.Path, detail)
++		}
++		return nil, fmt.Errorf("dlopen %s: plugin shim startup timed out", file.Path)
++	}
++}
++
++func (c *androidShimClient) forceKillAndCleanup() {
++	if c == nil {
++		return
++	}
++	c.closeOnce.Do(func() {
++		c.closed.Store(true)
++		if c.conn != nil {
++			_ = c.conn.Close()
++		}
++		if c.cmd != nil && c.cmd.Process != nil {
++			select {
++			case <-c.waitDone:
++			default:
++				_ = c.cmd.Process.Kill()
++				<-c.waitDone
++			}
++		}
++		c.cleanupOnExit()
++	})
++}
++
++// cleanupOnExit releases every per-client resource exactly once. It runs both
++// from Shutdown and from readLoop when the subprocess exits unexpectedly, so
++// abandoned clients do not leak the socket, callback registration, shadow
++// plugin, or guard.
++func (c *androidShimClient) cleanupOnExit() {
++	if c == nil {
++		return
++	}
++	c.cleanupOnce.Do(func() {
++		c.waitStderr()
++		if c.instance != nil {
++			c.instance.closed.Store(true)
++		}
++		if c.host != nil {
++			c.host.closeHostHTTPCallbackInstance(c.pluginID, c.instance)
++		}
++		if c.conn != nil {
++			_ = c.conn.Close()
++		}
++		c.failAllPending(errors.New("plugin client is closed"))
++		c.callbackWG.Wait()
++		if c.releaseGuard != nil {
++			c.releaseGuard()
++			c.releaseGuard = nil
++		}
++		removeShadowPlugin(c.tempPath)
++	})
++}
++
++func (c *androidShimClient) callbackInstance() *hostCallbackInstance {
++	if c == nil {
++		return nil
++	}
++	return c.instance
++}
++
++func (c *androidShimClient) Call(ctx context.Context, method string, request []byte) ([]byte, error) {
++	if c == nil || c.closed.Load() {
++		return nil, fmt.Errorf("plugin client is closed")
++	}
++	if ctx != nil {
++		select {
++		case <-ctx.Done():
++			return nil, ctx.Err()
++		default:
++		}
++	}
++	if len(method) > androidShimMaxMethodLen {
++		return nil, fmt.Errorf("plugin method name too long (%d bytes)", len(method))
++	}
++	if len(request) > androidShimMaxPayloadLen {
++		return nil, fmt.Errorf("plugin request too large (%d bytes)", len(request))
++	}
++
++	id := c.nextID.Add(1)
++	ch := make(chan androidShimCallResult, 1)
++
++	c.mu.Lock()
++	if c.closed.Load() {
++		c.mu.Unlock()
++		return nil, fmt.Errorf("plugin client is closed")
++	}
++	c.pending[id] = ch
++	c.mu.Unlock()
++
++	if errSend := c.writeFrame(androidShimMsgPluginCallReq, 0, id, method, request); errSend != nil {
++		c.mu.Lock()
++		delete(c.pending, id)
++		c.mu.Unlock()
++		return nil, fmt.Errorf("send plugin call %s: %w", method, errSend)
++	}
++
++	var doneCh <-chan struct{}
++	if ctx != nil {
++		doneCh = ctx.Done()
++	}
++
++	select {
++	case res := <-ch:
++		if res.err != nil {
++			return nil, res.err
++		}
++		if res.rc != 0 {
++			if isPluginErrorEnvelope(res.payload) {
++				return res.payload, nil
++			}
++			return nil, fmt.Errorf("plugin call %s returned %d: %s", method, int(res.rc), string(res.payload))
++		}
++		return res.payload, nil
++	case <-doneCh:
++		c.mu.Lock()
++		delete(c.pending, id)
++		c.mu.Unlock()
++		return nil, ctx.Err()
++	}
++}
++
++func (c *androidShimClient) Shutdown() {
++	if c == nil {
++		return
++	}
++	c.closeOnce.Do(func() {
++		c.closed.Store(true)
++
++		id := c.nextID.Add(1)
++		ackCh := make(chan struct{})
++		c.mu.Lock()
++		c.shutdownCh[id] = ackCh
++		c.mu.Unlock()
++
++		go func() {
++			_ = c.writeFrame(androidShimMsgShutdownReq, 0, id, "", nil)
++		}()
++
++		timer := time.NewTimer(androidShimShutdownGrace)
++		select {
++		case <-ackCh:
++		case <-c.waitDone:
++		case <-timer.C:
++		}
++		timer.Stop()
++
++		c.mu.Lock()
++		delete(c.shutdownCh, id)
++		c.mu.Unlock()
++
++		if c.conn != nil {
++			_ = c.conn.Close()
++		}
++		if c.cmd != nil && c.cmd.Process != nil {
++			waitTimer := time.NewTimer(2 * time.Second)
++			select {
++			case <-c.waitDone:
++			case <-waitTimer.C:
++				_ = c.cmd.Process.Kill()
++				<-c.waitDone
++			}
++			waitTimer.Stop()
++		}
++		<-c.readerDone
++		c.cleanupOnExit()
++	})
++}
++
++func androidShimEnv(base []string) []string {
++	maxProcs := "4"
++	if override := strings.TrimSpace(os.Getenv("CLIPROXY_PLUGIN_GOMAXPROCS")); override != "" {
++		maxProcs = override
++	} else if cur := strings.TrimSpace(os.Getenv("GOMAXPROCS")); cur != "" {
++		if n, errParse := strconv.Atoi(cur); errParse == nil && n > 0 && n <= 4 {
++			maxProcs = cur
++		}
++	}
++	memLimit := "64MiB"
++	if override := strings.TrimSpace(os.Getenv("CLIPROXY_PLUGIN_GOMEMLIMIT")); override != "" {
++		memLimit = override
++	}
++	gogc := "75"
++	if override := strings.TrimSpace(os.Getenv("CLIPROXY_PLUGIN_GOGC")); override != "" {
++		gogc = override
++	}
++
++	out := make([]string, 0, len(base)+3)
++	for _, kv := range base {
++		if strings.HasPrefix(kv, "GOMAXPROCS=") ||
++			strings.HasPrefix(kv, "GOMEMLIMIT=") ||
++			strings.HasPrefix(kv, "GOGC=") {
++			continue
++		}
++		out = append(out, kv)
++	}
++	out = append(out,
++		"GOMAXPROCS="+maxProcs,
++		"GOMEMLIMIT="+memLimit,
++		"GOGC="+gogc,
++	)
++	return out
++}
++
++func (c *androidShimClient) writeFrame(kind uint32, rc int32, id uint64, method string, payload []byte) error {
++	var hdr [androidShimHeaderSize]byte
++	binary.LittleEndian.PutUint32(hdr[0:4], kind)
++	binary.LittleEndian.PutUint32(hdr[4:8], uint32(rc))
++	binary.LittleEndian.PutUint64(hdr[8:16], id)
++	binary.LittleEndian.PutUint32(hdr[16:20], uint32(len(method)))
++	binary.LittleEndian.PutUint32(hdr[20:24], uint32(len(payload)))
++
++	c.writeMu.Lock()
++	defer c.writeMu.Unlock()
++
++	if c.conn == nil {
++		return errors.New("plugin shim connection closed")
++	}
++	bufs := make(net.Buffers, 0, 3)
++	bufs = append(bufs, hdr[:])
++	if len(method) > 0 {
++		bufs = append(bufs, []byte(method))
++	}
++	if len(payload) > 0 {
++		bufs = append(bufs, payload)
++	}
++	for len(bufs) > 0 {
++		n, errWrite := bufs.WriteTo(c.conn)
++		if errWrite != nil {
++			return errWrite
++		}
++		if n == 0 {
++			return io.ErrShortWrite
++		}
++	}
++	return nil
++}
++
++func (c *androidShimClient) readLoop() {
++	defer close(c.readerDone)
++
++	var hdr [androidShimHeaderSize]byte
++	for {
++		if _, errRead := io.ReadFull(c.conn, hdr[:]); errRead != nil {
++			c.readerErr = errRead
++			break
++		}
++
++		kind := binary.LittleEndian.Uint32(hdr[0:4])
++		rc := int32(binary.LittleEndian.Uint32(hdr[4:8]))
++		id := binary.LittleEndian.Uint64(hdr[8:16])
++		methodLen := binary.LittleEndian.Uint32(hdr[16:20])
++		payloadLen := binary.LittleEndian.Uint32(hdr[20:24])
++
++		if methodLen > androidShimMaxMethodLen || payloadLen > androidShimMaxPayloadLen {
++			c.readerErr = fmt.Errorf("invalid shim frame header: method=%d payload=%d", methodLen, payloadLen)
++			break
++		}
++
++		var method string
++		if methodLen > 0 {
++			methodBytes := make([]byte, methodLen)
++			if _, errMethod := io.ReadFull(c.conn, methodBytes); errMethod != nil {
++				c.readerErr = errMethod
++				break
++			}
++			method = string(methodBytes)
++		}
++
++		var payload []byte
++		if payloadLen > 0 {
++			payload = make([]byte, payloadLen)
++			if _, errPayload := io.ReadFull(c.conn, payload); errPayload != nil {
++				c.readerErr = errPayload
++				break
++			}
++		}
++
++		switch kind {
++		case androidShimMsgReady:
++			c.readyOnce.Do(func() {
++				close(c.readyCh)
++			})
++		case androidShimMsgPluginCallResp:
++			c.mu.Lock()
++			ch := c.pending[id]
++			delete(c.pending, id)
++			c.mu.Unlock()
++			if ch != nil {
++				ch <- androidShimCallResult{rc: rc, payload: payload}
++			}
++		case androidShimMsgHostCallReq:
++			c.callbackWG.Add(1)
++			go func(reqID uint64, reqMethod string, reqPayload []byte) {
++				defer c.callbackWG.Done()
++				c.handleHostCall(reqID, reqMethod, reqPayload)
++			}(id, method, payload)
++		case androidShimMsgShutdownResp:
++			c.mu.Lock()
++			ackCh := c.shutdownCh[id]
++			delete(c.shutdownCh, id)
++			c.mu.Unlock()
++			if ackCh != nil {
++				close(ackCh)
++			}
++		}
++	}
++
++	<-c.waitDone
++	errMsg := "plugin subprocess exited"
++	if c.waitErr != nil {
++		errMsg = fmt.Sprintf("plugin subprocess exited: %v", c.waitErr)
++	}
++	c.failAllPending(errors.New(errMsg))
++	c.cleanupOnExit()
++}
++
++func (c *androidShimClient) handleHostCall(id uint64, method string, payload []byte) {
++	if c.closed.Load() || c.host == nil {
++		_ = c.writeFrame(androidShimMsgHostCallResp, 1, id, "", nil)
++		return
++	}
++	ctx := withHostCallbackIdentity(context.Background(), c.pluginID, c.instance)
++	resp, errCall := c.host.callFromPlugin(ctx, method, payload)
++	if errCall != nil {
++		resp = marshalRPCError("host_call_failed", errCall.Error(), clienterror.HTTPStatusFromError(errCall))
++	}
++	if errSend := c.writeFrame(androidShimMsgHostCallResp, 0, id, "", resp); errSend != nil {
++		log.WithError(errSend).Debug("pluginhost: failed to send android shim host call response")
++	}
++}
++
++func (c *androidShimClient) failAllPending(err error) {
++	c.mu.Lock()
++	c.closed.Store(true)
++	pending := c.pending
++	c.pending = make(map[uint64]chan androidShimCallResult)
++	c.mu.Unlock()
++	for _, ch := range pending {
++		ch <- androidShimCallResult{err: err}
++	}
++}
+--- orig/internal/pluginhost/loader_android_arm64.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/pluginhost/loader_android_arm64.go	2026-12-09 17:16:15.454069956 +0500
+@@ -0,0 +1,8 @@
++//go:build android && !noplugin && arm64
++
++package pluginhost
++
++import _ "embed"
++
++//go:embed plugin_shim_android_arm64
++var androidPluginShimBinary []byte
+--- orig/internal/pluginhost/loader_android_other.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/pluginhost/loader_android_other.go	2026-12-09 17:16:15.458069956 +0500
+@@ -0,0 +1,5 @@
++//go:build android && !noplugin && !arm64
++
++package pluginhost
++
++var androidPluginShimBinary []byte
+--- orig/internal/pluginhost/loader_unix.go	2026-12-08 04:09:09.240868043 +0500
++++ new/internal/pluginhost/loader_unix.go	2026-12-09 17:17:03.962069938 +0500
+@@ -1,10 +1,11 @@
+-//go:build cgo && (linux || darwin || freebsd)
++//go:build cgo && ((linux && !android) || darwin || freebsd)
+ 
+ package pluginhost
+ 
+ /*
+ #cgo linux LDFLAGS: -ldl
+ #cgo freebsd LDFLAGS: -ldl
++#cgo android LDFLAGS: -ldl
+ #include <dlfcn.h>
+ #include <stdint.h>
+ #include <stdlib.h>
+--- orig/internal/pluginhost/loader_unsupported.go	2026-12-08 04:09:09.244868043 +0500
++++ new/internal/pluginhost/loader_unsupported.go	2026-12-09 17:17:03.966069938 +0500
+@@ -1,4 +1,4 @@
+-//go:build !cgo && !windows
++//go:build !cgo && !windows && (!android || noplugin)
+ 
+ package pluginhost
+ 
+--- orig/internal/pluginhost/shadow.go	2026-12-08 04:09:09.248868043 +0500
++++ new/internal/pluginhost/shadow.go	2026-12-09 17:17:03.970069938 +0500
+@@ -1,4 +1,4 @@
+-//go:build windows || (cgo && (linux || darwin || freebsd))
++//go:build windows || (android && !noplugin) || (cgo && (linux || darwin || freebsd))
+ 
+ package pluginhost
+ 
+--- orig/internal/pluginhost/shadow_unix.go	2026-12-08 04:09:09.248868043 +0500
++++ new/internal/pluginhost/shadow_unix.go	2026-12-09 17:17:14.754069934 +0500
+@@ -1,10 +1,11 @@
+-//go:build cgo && (linux || darwin || freebsd)
++//go:build (android && !noplugin) || (cgo && (linux || darwin || freebsd))
+ 
+ package pluginhost
+ 
+ import (
+ 	"errors"
+ 	"os"
++	"runtime"
+ 	"syscall"
+ )
+ 
+@@ -29,6 +30,12 @@
+ }
+ 
+ func publishShadowPlugin(tmpPath, targetPath string) error {
++	if runtime.GOOS == "android" {
++		if _, errStat := os.Lstat(targetPath); errStat == nil {
++			return os.ErrExist
++		}
++		return os.Rename(tmpPath, targetPath)
++	}
+ 	if errLink := os.Link(tmpPath, targetPath); errLink != nil {
+ 		return errLink
+ 	}
+--- orig/internal/pluginhost/shim/plugin_shim_android.c	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/pluginhost/shim/plugin_shim_android.c	2026-12-09 17:16:15.466069956 +0500
+@@ -0,0 +1,591 @@
++#define _GNU_SOURCE
++#include <dlfcn.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <signal.h>
++#include <stdatomic.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++ #include <sys/prctl.h>
++ #include <sys/socket.h>
++ #include <sys/uio.h>
++ #include <time.h>
++#include <unistd.h>
++
++#define CLIPROXY_ABI_VERSION 1U
++#define HEADER_SIZE 24U
++#define MAX_METHOD_LEN (64U * 1024U)
++#define MAX_PAYLOAD_LEN (128U * 1024U * 1024U)
++#define SHUTDOWN_CALL_WAIT_SEC 15
++
++enum {
++	MSG_READY = 1,
++	MSG_PLUGIN_CALL_REQ = 2,
++	MSG_PLUGIN_CALL_RESP = 3,
++	MSG_HOST_CALL_REQ = 4,
++	MSG_HOST_CALL_RESP = 5,
++	MSG_SHUTDOWN_REQ = 6,
++	MSG_SHUTDOWN_RESP = 7
++};
++
++typedef struct {
++	void* ptr;
++	size_t len;
++} cliproxy_buffer;
++
++typedef int (*cliproxy_host_call_fn)(void*, const char*, const uint8_t*, size_t, cliproxy_buffer*);
++typedef void (*cliproxy_host_free_fn)(void*, size_t);
++
++typedef struct {
++	uint32_t abi_version;
++	void* host_ctx;
++	cliproxy_host_call_fn call;
++	cliproxy_host_free_fn free_buffer;
++} cliproxy_host_api;
++
++typedef int (*cliproxy_plugin_call_fn)(const char*, const uint8_t*, size_t, cliproxy_buffer*);
++typedef void (*cliproxy_plugin_free_fn)(void*, size_t);
++typedef void (*cliproxy_plugin_shutdown_fn)(void);
++
++typedef struct {
++	uint32_t abi_version;
++	cliproxy_plugin_call_fn call;
++	cliproxy_plugin_free_fn free_buffer;
++	cliproxy_plugin_shutdown_fn shutdown;
++} cliproxy_plugin_api;
++
++typedef int (*cliproxy_plugin_init_fn)(const cliproxy_host_api*, cliproxy_plugin_api*);
++
++typedef struct pending_host_call {
++	uint64_t id;
++	int done;
++	int32_t rc;
++	uint8_t* resp;
++	uint32_t resp_len;
++	pthread_cond_t cond;
++	struct pending_host_call* next;
++} pending_host_call;
++
++typedef struct {
++	uint64_t id;
++	char* method;
++	uint8_t* payload;
++	uint32_t payload_len;
++} plugin_call_task;
++
++static int g_sock_fd = -1;
++static cliproxy_plugin_api g_plugin_api;
++static pthread_mutex_t g_write_mu = PTHREAD_MUTEX_INITIALIZER;
++static pthread_mutex_t g_pending_mu = PTHREAD_MUTEX_INITIALIZER;
++static pending_host_call* g_pending_head = NULL;
++static int g_sock_closed = 0;
++static atomic_int g_shutting_down = 0;
++static atomic_uint_fast64_t g_next_host_call_id = 1;
++static pthread_mutex_t g_calls_mu = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t g_calls_cond = PTHREAD_COND_INITIALIZER;
++static int g_active_calls = 0;
++
++static void calls_begin(void) {
++	pthread_mutex_lock(&g_calls_mu);
++	g_active_calls++;
++	pthread_mutex_unlock(&g_calls_mu);
++}
++
++static void calls_end(void) {
++	pthread_mutex_lock(&g_calls_mu);
++	g_active_calls--;
++	pthread_cond_broadcast(&g_calls_cond);
++	pthread_mutex_unlock(&g_calls_mu);
++}
++
++static void calls_wait_idle(void) {
++	struct timespec ts;
++	clock_gettime(CLOCK_REALTIME, &ts);
++	ts.tv_sec += SHUTDOWN_CALL_WAIT_SEC;
++	pthread_mutex_lock(&g_calls_mu);
++	while (g_active_calls > 0) {
++		if (pthread_cond_timedwait(&g_calls_cond, &g_calls_mu, &ts) == ETIMEDOUT) {
++			break;
++		}
++	}
++	pthread_mutex_unlock(&g_calls_mu);
++}
++
++static void put_u32(uint8_t* b, uint32_t v) {
++	b[0] = (uint8_t)(v & 0xffU);
++	b[1] = (uint8_t)((v >> 8) & 0xffU);
++	b[2] = (uint8_t)((v >> 16) & 0xffU);
++	b[3] = (uint8_t)((v >> 24) & 0xffU);
++}
++
++static void put_i32(uint8_t* b, int32_t v) {
++	put_u32(b, (uint32_t)v);
++}
++
++static void put_u64(uint8_t* b, uint64_t v) {
++	b[0] = (uint8_t)(v & 0xffU);
++	b[1] = (uint8_t)((v >> 8) & 0xffU);
++	b[2] = (uint8_t)((v >> 16) & 0xffU);
++	b[3] = (uint8_t)((v >> 24) & 0xffU);
++	b[4] = (uint8_t)((v >> 32) & 0xffU);
++	b[5] = (uint8_t)((v >> 40) & 0xffU);
++	b[6] = (uint8_t)((v >> 48) & 0xffU);
++	b[7] = (uint8_t)((v >> 56) & 0xffU);
++}
++
++static uint32_t get_u32(const uint8_t* b) {
++	return ((uint32_t)b[0]) |
++	       ((uint32_t)b[1] << 8) |
++	       ((uint32_t)b[2] << 16) |
++	       ((uint32_t)b[3] << 24);
++}
++
++static int32_t get_i32(const uint8_t* b) {
++	return (int32_t)get_u32(b);
++}
++
++static uint64_t get_u64(const uint8_t* b) {
++	return ((uint64_t)b[0]) |
++	       ((uint64_t)b[1] << 8) |
++	       ((uint64_t)b[2] << 16) |
++	       ((uint64_t)b[3] << 24) |
++	       ((uint64_t)b[4] << 32) |
++	       ((uint64_t)b[5] << 40) |
++	       ((uint64_t)b[6] << 48) |
++	       ((uint64_t)b[7] << 56);
++}
++
++static int read_exact(int fd, uint8_t* buf, size_t n) {
++	size_t off = 0;
++	while (off < n) {
++		ssize_t r = recv(fd, buf + off, n - off, 0);
++		if (r < 0) {
++			if (errno == EINTR) {
++				continue;
++			}
++			return -1;
++		}
++		if (r == 0) {
++			return -1;
++		}
++		off += (size_t)r;
++	}
++	return 0;
++}
++
++ static int writev_exact(int fd, struct iovec* iov, int iovcnt) {
++ 	int idx = 0;
++ 	while (idx < iovcnt) {
++ 		if (iov[idx].iov_len == 0) {
++ 			idx++;
++ 			continue;
++ 		}
++ 		struct msghdr msg;
++ 		memset(&msg, 0, sizeof(msg));
++ 		msg.msg_iov = &iov[idx];
++ 		msg.msg_iovlen = (size_t)(iovcnt - idx);
++ 		ssize_t w = sendmsg(fd, &msg, MSG_NOSIGNAL);
++ 		if (w < 0) {
++ 			if (errno == EINTR) {
++ 				continue;
++ 			}
++ 			return -1;
++ 		}
++ 		if (w == 0) {
++ 			return -1;
++ 		}
++ 		size_t rem = (size_t)w;
++ 		while (idx < iovcnt && rem >= iov[idx].iov_len) {
++ 			rem -= iov[idx].iov_len;
++ 			idx++;
++ 		}
++ 		if (idx < iovcnt && rem > 0) {
++ 			iov[idx].iov_base = (uint8_t*)iov[idx].iov_base + rem;
++ 			iov[idx].iov_len -= rem;
++ 		}
++ 	}
++ 	return 0;
++ }
++
++ static int send_frame(
++ 	uint32_t kind,
++ 	int32_t rc,
++ 	uint64_t id,
++ 	const char* method,
++ 	uint32_t method_len,
++ 	const uint8_t* payload,
++ 	uint32_t payload_len
++ ) {
++ 	uint8_t hdr[HEADER_SIZE];
++ 	put_u32(hdr + 0, kind);
++ 	put_i32(hdr + 4, rc);
++ 	put_u64(hdr + 8, id);
++ 	put_u32(hdr + 16, method_len);
++ 	put_u32(hdr + 20, payload_len);
++
++ 	struct iovec iov[3];
++ 	int iovcnt = 0;
++ 	iov[iovcnt].iov_base = hdr;
++ 	iov[iovcnt].iov_len = HEADER_SIZE;
++ 	iovcnt++;
++ 	if (method_len > 0 && method != NULL) {
++ 		iov[iovcnt].iov_base = (void*)method;
++ 		iov[iovcnt].iov_len = method_len;
++ 		iovcnt++;
++ 	}
++ 	if (payload_len > 0 && payload != NULL) {
++ 		iov[iovcnt].iov_base = (void*)payload;
++ 		iov[iovcnt].iov_len = payload_len;
++ 		iovcnt++;
++ 	}
++
++ 	pthread_mutex_lock(&g_write_mu);
++ 	int res = writev_exact(g_sock_fd, iov, iovcnt);
++ 	pthread_mutex_unlock(&g_write_mu);
++ 	return res;
++ }
++
++static int shim_host_call(
++	void* host_ctx,
++	const char* method,
++	const uint8_t* request,
++	size_t request_len,
++	cliproxy_buffer* response
++) {
++	(void)host_ctx;
++	if (response != NULL) {
++		response->ptr = NULL;
++		response->len = 0;
++	}
++	if (method == NULL) {
++		return 1;
++	}
++	size_t method_len_sz = strlen(method);
++	if (method_len_sz > MAX_METHOD_LEN || request_len > MAX_PAYLOAD_LEN) {
++		return 1;
++	}
++
++	pending_host_call entry;
++	memset(&entry, 0, sizeof(entry));
++	entry.id = (uint64_t)atomic_fetch_add_explicit(&g_next_host_call_id, 1, memory_order_relaxed);
++	pthread_cond_init(&entry.cond, NULL);
++
++	pthread_mutex_lock(&g_pending_mu);
++	if (g_sock_closed) {
++		pthread_mutex_unlock(&g_pending_mu);
++		pthread_cond_destroy(&entry.cond);
++		return 1;
++	}
++	entry.next = g_pending_head;
++	g_pending_head = &entry;
++	pthread_mutex_unlock(&g_pending_mu);
++
++	if (send_frame(
++		    MSG_HOST_CALL_REQ,
++		    0,
++		    entry.id,
++		    method,
++		    (uint32_t)method_len_sz,
++		    request,
++		    (uint32_t)request_len
++	    ) != 0) {
++		pthread_mutex_lock(&g_pending_mu);
++		pending_host_call** cur = &g_pending_head;
++		while (*cur != NULL) {
++			if (*cur == &entry) {
++				*cur = entry.next;
++				break;
++			}
++			cur = &(*cur)->next;
++		}
++		pthread_mutex_unlock(&g_pending_mu);
++		free(entry.resp);
++		pthread_cond_destroy(&entry.cond);
++		return 1;
++	}
++
++	pthread_mutex_lock(&g_pending_mu);
++	while (!entry.done && !g_sock_closed) {
++		pthread_cond_wait(&entry.cond, &g_pending_mu);
++	}
++	int32_t rc = entry.done ? entry.rc : 1;
++	uint8_t* resp = entry.resp;
++	uint32_t resp_len = entry.resp_len;
++	pthread_mutex_unlock(&g_pending_mu);
++	pthread_cond_destroy(&entry.cond);
++
++	if (response != NULL && resp != NULL && resp_len > 0) {
++		response->ptr = resp;
++		response->len = (size_t)resp_len;
++	} else {
++		free(resp);
++	}
++	return (int)rc;
++}
++
++static void shim_host_free(void* ptr, size_t len) {
++	(void)len;
++	free(ptr);
++}
++
++static void* plugin_call_worker(void* arg) {
++	plugin_call_task* task = (plugin_call_task*)arg;
++	cliproxy_buffer resp = {NULL, 0};
++	int rc = g_plugin_api.call(task->method, task->payload, (size_t)task->payload_len, &resp);
++
++ 	if (resp.ptr != NULL && resp.len > MAX_PAYLOAD_LEN) {
++ 		rc = 1;
++ 		static const char over_msg[] = "plugin response exceeds maximum frame size";
++ 		(void)send_frame(MSG_PLUGIN_CALL_RESP, (int32_t)rc, task->id, NULL, 0,
++ 		                 (const uint8_t*)over_msg, (uint32_t)(sizeof(over_msg) - 1));
++ 	} else {
++ 		const uint8_t* out_ptr = NULL;
++ 		uint32_t out_len = 0;
++ 		if (resp.ptr != NULL && resp.len > 0) {
++ 			out_ptr = (const uint8_t*)resp.ptr;
++ 			out_len = (uint32_t)resp.len;
++ 		}
++ 		(void)send_frame(MSG_PLUGIN_CALL_RESP, (int32_t)rc, task->id, NULL, 0, out_ptr, out_len);
++ 	}
++ 	if (resp.ptr != NULL && g_plugin_api.free_buffer != NULL) {
++ 		g_plugin_api.free_buffer(resp.ptr, resp.len);
++ 	}
++
++ 	free(task->method);
++ 	free(task->payload);
++ 	free(task);
++ 	calls_end();
++	return NULL;
++}
++
++static void* shutdown_worker(void* arg) {
++	uint64_t* id_ptr = (uint64_t*)arg;
++	uint64_t id = *id_ptr;
++	free(id_ptr);
++
++	calls_wait_idle();
++	if (g_plugin_api.shutdown != NULL) {
++		g_plugin_api.shutdown();
++	}
++	(void)send_frame(MSG_SHUTDOWN_RESP, 0, id, NULL, 0, NULL, 0);
++	shutdown(g_sock_fd, SHUT_RDWR);
++	return NULL;
++}
++
++static void spawn_detached(void* (*fn)(void*), void* arg) {
++	pthread_t tid;
++	pthread_attr_t attr;
++	pthread_attr_init(&attr);
++	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++	if (pthread_create(&tid, &attr, fn, arg) != 0) {
++		pthread_attr_destroy(&attr);
++		if (fn == plugin_call_worker) {
++			plugin_call_task* task = (plugin_call_task*)arg;
++			(void)send_frame(MSG_PLUGIN_CALL_RESP, 1, task->id, NULL, 0, NULL, 0);
++			free(task->method);
++			free(task->payload);
++			free(task);
++			calls_end();
++		} else if (fn == shutdown_worker) {
++			uint64_t* id_ptr = (uint64_t*)arg;
++			uint64_t id = *id_ptr;
++			free(id_ptr);
++			(void)send_frame(MSG_SHUTDOWN_RESP, 1, id, NULL, 0, NULL, 0);
++			shutdown(g_sock_fd, SHUT_RDWR);
++		}
++		return;
++	}
++	pthread_attr_destroy(&attr);
++}
++
++static void* reader_loop(void* arg) {
++	(void)arg;
++	uint8_t hdr[HEADER_SIZE];
++	for (;;) {
++		if (read_exact(g_sock_fd, hdr, HEADER_SIZE) != 0) {
++			break;
++		}
++		uint32_t kind = get_u32(hdr + 0);
++		int32_t rc = get_i32(hdr + 4);
++		uint64_t id = get_u64(hdr + 8);
++		uint32_t method_len = get_u32(hdr + 16);
++		uint32_t payload_len = get_u32(hdr + 20);
++
++		if (method_len > MAX_METHOD_LEN || payload_len > MAX_PAYLOAD_LEN) {
++			break;
++		}
++
++		char* method = NULL;
++		if (method_len > 0) {
++			method = (char*)malloc((size_t)method_len + 1);
++			if (method == NULL || read_exact(g_sock_fd, (uint8_t*)method, method_len) != 0) {
++				free(method);
++				break;
++			}
++			method[method_len] = '\0';
++		}
++
++		uint8_t* payload = NULL;
++		if (payload_len > 0) {
++			payload = (uint8_t*)malloc(payload_len);
++			if (payload == NULL || read_exact(g_sock_fd, payload, payload_len) != 0) {
++				free(method);
++				free(payload);
++				break;
++			}
++		}
++
++		if (kind == MSG_PLUGIN_CALL_REQ) {
++			if (method == NULL) {
++				method = strdup("");
++			}
++			plugin_call_task* task = (plugin_call_task*)malloc(sizeof(plugin_call_task));
++			if (task == NULL || method == NULL) {
++				free(task);
++				free(method);
++				free(payload);
++				(void)send_frame(MSG_PLUGIN_CALL_RESP, 1, id, NULL, 0, NULL, 0);
++				continue;
++			}
++			task->id = id;
++			task->method = method;
++			task->payload = payload;
++			task->payload_len = payload_len;
++			calls_begin();
++			spawn_detached(plugin_call_worker, task);
++		} else if (kind == MSG_HOST_CALL_RESP) {
++			free(method);
++			pthread_mutex_lock(&g_pending_mu);
++			pending_host_call** cur = &g_pending_head;
++			pending_host_call* found = NULL;
++			while (*cur != NULL) {
++				if ((*cur)->id == id) {
++					found = *cur;
++					*cur = found->next;
++					break;
++				}
++				cur = &(*cur)->next;
++			}
++			if (found != NULL) {
++				found->rc = rc;
++				found->resp = payload;
++				found->resp_len = payload_len;
++				found->done = 1;
++				pthread_cond_signal(&found->cond);
++			} else {
++				free(payload);
++			}
++			pthread_mutex_unlock(&g_pending_mu);
++		} else if (kind == MSG_SHUTDOWN_REQ) {
++			free(method);
++			free(payload);
++			atomic_store_explicit(&g_shutting_down, 1, memory_order_release);
++			uint64_t* id_ptr = (uint64_t*)malloc(sizeof(uint64_t));
++			if (id_ptr == NULL) {
++				(void)send_frame(MSG_SHUTDOWN_RESP, 1, id, NULL, 0, NULL, 0);
++				break;
++			}
++			*id_ptr = id;
++			spawn_detached(shutdown_worker, id_ptr);
++		} else {
++			free(method);
++			free(payload);
++		}
++	}
++
++	pthread_mutex_lock(&g_pending_mu);
++	g_sock_closed = 1;
++	pending_host_call* p = g_pending_head;
++	g_pending_head = NULL;
++	while (p != NULL) {
++		pending_host_call* next = p->next;
++		p->done = 1;
++		p->rc = 1;
++		pthread_cond_signal(&p->cond);
++		p = next;
++	}
++	pthread_mutex_unlock(&g_pending_mu);
++	return NULL;
++}
++
++int main(int argc, char** argv) {
++	if (argc < 2) {
++		fprintf(stderr, "usage: %s <plugin.so> [sock_fd]\n", argv[0]);
++		return 1;
++	}
++	const char* plugin_path = argv[1];
++	g_sock_fd = (argc >= 3) ? atoi(argv[2]) : 3;
++	if (g_sock_fd < 0) {
++		fprintf(stderr, "invalid socket fd: %d\n", g_sock_fd);
++		return 1;
++	}
++	fcntl(g_sock_fd, F_SETFD, FD_CLOEXEC);
++
++	signal(SIGPIPE, SIG_IGN);
++	prctl(PR_SET_PDEATHSIG, SIGTERM);
++
++	pthread_t reader_tid;
++	if (pthread_create(&reader_tid, NULL, reader_loop, NULL) != 0) {
++		fprintf(stderr, "pthread_create reader_loop failed\n");
++		return 1;
++	}
++
++	void* handle = dlopen(plugin_path, RTLD_NOW | RTLD_LOCAL);
++	if (handle == NULL) {
++		const char* err = dlerror();
++		fprintf(stderr, "dlopen failed: %s\n", err ? err : "unknown error");
++		shutdown(g_sock_fd, SHUT_RDWR);
++		pthread_join(reader_tid, NULL);
++		return 2;
++	}
++
++	dlerror();
++	void* init_sym = dlsym(handle, "cliproxy_plugin_init");
++	const char* sym_err = dlerror();
++	if (init_sym == NULL || sym_err != NULL) {
++		fprintf(stderr, "missing cliproxy_plugin_init: %s\n", sym_err ? sym_err : "not found");
++		shutdown(g_sock_fd, SHUT_RDWR);
++		pthread_join(reader_tid, NULL);
++		return 3;
++	}
++
++	cliproxy_host_api host_api;
++	host_api.abi_version = CLIPROXY_ABI_VERSION;
++	host_api.host_ctx = NULL;
++	host_api.call = shim_host_call;
++	host_api.free_buffer = shim_host_free;
++
++	memset(&g_plugin_api, 0, sizeof(g_plugin_api));
++	cliproxy_plugin_init_fn init_fn = (cliproxy_plugin_init_fn)init_sym;
++	int rc = init_fn(&host_api, &g_plugin_api);
++	if (rc != 0 ||
++	    g_plugin_api.abi_version != CLIPROXY_ABI_VERSION ||
++	    g_plugin_api.call == NULL ||
++	    g_plugin_api.free_buffer == NULL) {
++		fprintf(stderr, "cliproxy_plugin_init failed: rc=%d abi=%u\n", rc, g_plugin_api.abi_version);
++		if (rc == 0 && g_plugin_api.shutdown != NULL) {
++			g_plugin_api.shutdown();
++		}
++		shutdown(g_sock_fd, SHUT_RDWR);
++		pthread_join(reader_tid, NULL);
++		return 4;
++	}
++
++	if (send_frame(MSG_READY, 0, 0, NULL, 0, NULL, 0) != 0) {
++		if (g_plugin_api.shutdown != NULL) {
++			g_plugin_api.shutdown();
++		}
++		shutdown(g_sock_fd, SHUT_RDWR);
++		pthread_join(reader_tid, NULL);
++		return 5;
++	}
++
++	pthread_join(reader_tid, NULL);
++	if (!atomic_load_explicit(&g_shutting_down, memory_order_acquire) && g_plugin_api.shutdown != NULL) {
++		g_plugin_api.shutdown();
++	}
++	_exit(0);
++}
+--- orig/internal/pluginhost/support_cgo.go	2026-12-08 04:09:09.248868043 +0500
++++ new/internal/pluginhost/support_cgo.go	2026-12-09 17:17:03.978069938 +0500
+@@ -1,4 +1,4 @@
+-//go:build cgo || windows
++//go:build cgo || windows || (android && !noplugin)
+ 
+ package pluginhost
+ 
+--- orig/internal/pluginhost/support_nocgo.go	2026-12-08 04:09:09.248868043 +0500
++++ new/internal/pluginhost/support_nocgo.go	2026-12-09 17:17:03.970069938 +0500
+@@ -1,4 +1,4 @@
+-//go:build !cgo && !windows
++//go:build !cgo && !windows && (!android || noplugin)
+ 
+ package pluginhost
+ 

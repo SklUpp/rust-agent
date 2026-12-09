@@ -4,6 +4,8 @@ go 1.26.10
 
 require github.com/router-for-me/CLIProxyAPI/v8 v8.1.17
 
+replace github.com/router-for-me/CLIProxyAPI/v8 => ./.cpa-src
+
 require (
 	github.com/gin-gonic/gin v1.10.1
 	github.com/sirupsen/logrus v1.9.3

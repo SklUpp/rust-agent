@@ -380,6 +380,7 @@ func (r *routerRuntime) finishAbortedStart(generation uint64) {
 // resetStoppedLocked clears the active instance while preserving lastErr. The
 // caller must hold r.mu unless documented otherwise.
 func (r *routerRuntime) resetStoppedLocked() {
+	restoreRouterTMPDIR()
 	r.state = stateStopped
 	r.rawInput = ""
 	r.cancel = nil
@@ -648,9 +649,23 @@ func enforceConfig(cfg *sdkconfig.Config, stateDir string) error {
 	cfg.RequestRetry = 0
 	cfg.AuthDir = filepath.Join(stateDir, "auth")
 	cfg.LoggingToFile = true
+	if strings.TrimSpace(cfg.Plugins.Dir) == "" || !filepath.IsAbs(cfg.Plugins.Dir) {
+		cfg.Plugins.Dir = filepath.Join(stateDir, "plugins")
+	}
 	if cfg.LogsMaxTotalSizeMB <= 0 || cfg.LogsMaxTotalSizeMB > 5 {
 		cfg.LogsMaxTotalSizeMB = 5
 	}
+
+	// Process-wide settings are only changed after validation, so an invalid
+	// StartRouter call cannot redirect logging or retune the Go runtime.
+	// WRITABLE_PATH must be set before ConfigureLogging so ResolveLogDirectory
+	// anchors main.log and the management log endpoints at <stateDir>/logs.
+	_ = os.Setenv(envWritablePath, stateDir)
+	cliproxy.ApplyAndroidRuntimeTuning()
+	if err := cliproxy.ConfigureLogging(cfg); err != nil {
+		return fmt.Errorf("configure logging: %w", err)
+	}
+	ensureRouterLogcatHook()
 	return nil
 }
 
@@ -661,6 +676,8 @@ func prepareStateDir(stateDir string) error {
 		filepath.Join(stateDir, "auth"),
 		filepath.Join(stateDir, "logs"),
 		filepath.Join(stateDir, "home"),
+		filepath.Join(stateDir, "plugins"),
+		filepath.Join(stateDir, "tmp"),
 	} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create %s: %w", dir, err)
@@ -678,6 +695,9 @@ func prepareProcessEnv(stateDir string, fallbackDNS []string) error {
 	}
 	_ = os.Setenv("HOME", home)
 	_ = os.Setenv(envWritablePath, stateDir)
+	// Keep plugin shim extraction and shadow copies out of /data/local/tmp,
+	// which is not writable from the app sandbox on recent Android releases.
+	setRouterTMPDIR(filepath.Join(stateDir, "tmp"))
 	if len(fallbackDNS) > 0 {
 		_ = os.Setenv(envAndroidFallbackDNS, strings.Join(fallbackDNS, ","))
 	} else {
@@ -685,6 +705,41 @@ func prepareProcessEnv(stateDir string, fallbackDNS []string) error {
 		_ = os.Unsetenv(envAndroidFallbackDNS)
 	}
 	return nil
+}
+
+// TMPDIR is process-wide, so the router remembers the value it replaced and
+// restores it when the instance stops. That keeps an embedding process (and
+// its tests) from inheriting a TMPDIR that points into a deleted state dir.
+var routerTMPDir struct {
+	mu       sync.Mutex
+	previous string
+	saved    bool
+}
+
+func setRouterTMPDIR(dir string) {
+	routerTMPDir.mu.Lock()
+	if !routerTMPDir.saved {
+		routerTMPDir.previous = os.Getenv("TMPDIR")
+		routerTMPDir.saved = true
+	}
+	routerTMPDir.mu.Unlock()
+	_ = os.Setenv("TMPDIR", dir)
+}
+
+func restoreRouterTMPDIR() {
+	routerTMPDir.mu.Lock()
+	previous, saved := routerTMPDir.previous, routerTMPDir.saved
+	routerTMPDir.saved = false
+	routerTMPDir.previous = ""
+	routerTMPDir.mu.Unlock()
+	if !saved {
+		return
+	}
+	if previous == "" {
+		_ = os.Unsetenv("TMPDIR")
+		return
+	}
+	_ = os.Setenv("TMPDIR", previous)
 }
 
 func ensureManagementPanel(stateDir string) error {

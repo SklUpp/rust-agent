@@ -23,11 +23,13 @@ const (
 )
 
 var (
-	installLogOnce sync.Once
-	reBearer       = regexp.MustCompile(`(?i)(authorization:\s*bearer\s+|bearer\s+)([^\s"';]+)`)
-	reMgmtHeader   = regexp.MustCompile(`(?i)(x-management-key:\s*)([^\s"';]+)`)
-	reSkToken      = regexp.MustCompile(`\bsk-[A-Za-z0-9._-]{8,}`)
-	reCookieToken  = regexp.MustCompile(`(aragent_mgmt_session=)([^;\s]+)`)
+	installLogOnce      sync.Once
+	logcatHookMu        sync.Mutex
+	logcatHookInstalled bool
+	reBearer            = regexp.MustCompile(`(?i)(authorization:\s*bearer\s+|bearer\s+)([^\s"';]+)`)
+	reMgmtHeader        = regexp.MustCompile(`(?i)(x-management-key:\s*)([^\s"';]+)`)
+	reSkToken           = regexp.MustCompile(`\bsk-[A-Za-z0-9._-]{8,}`)
+	reCookieToken       = regexp.MustCompile(`(aragent_mgmt_session=)([^;\s]+)`)
 )
 
 func installRouterLogcat() {
@@ -38,17 +40,38 @@ func installRouterLogcat() {
 		gin.DefaultErrorWriter = routerLogWriter{level: logLevelError}
 
 		logger := logrus.StandardLogger()
-		logger.SetFormatter(&logrus.TextFormatter{
-			DisableColors:    true,
-			DisableTimestamp: true,
-		})
-		logger.AddHook(logrusLogcatHook{})
+		// Keep debug entries so routerDebug also reaches main.log and logcat;
+		// the file destination is bounded by LogsMaxTotalSizeMB.
+		logger.SetLevel(logrus.DebugLevel)
+		// The logcat hook serializes entries itself, so logrus must not also
+		// write them to stderr on Android. ConfigureLogging later replaces
+		// this output with the rotating main.log writer.
 		if routerDiscardStdoutStderr() {
 			logger.SetOutput(io.Discard)
 		} else {
 			logger.SetOutput(os.Stderr)
 		}
+		ensureRouterLogcatHook()
 	})
+}
+
+// ensureRouterLogcatHook installs the logcat hook when logrus output would
+// otherwise be invisible. cliproxy.ConfigureLogging replaces the logrus
+// destination but never the hook set, so calling this before and after logging
+// configuration keeps every entry in logcat without duplicating lines.
+func ensureRouterLogcatHook() {
+	if !routerDiscardStdoutStderr() {
+		return
+	}
+	logger := logrus.StandardLogger()
+	logger.SetLevel(logrus.DebugLevel)
+	logcatHookMu.Lock()
+	defer logcatHookMu.Unlock()
+	if logcatHookInstalled {
+		return
+	}
+	logger.AddHook(logrusLogcatHook{})
+	logcatHookInstalled = true
 }
 
 func routerDebug(format string, args ...any) {
@@ -75,7 +98,22 @@ func emitRouterLog(level int, format string, args ...any) {
 	if len(msg) > maxLogBytes {
 		msg = msg[:maxLogBytes] + "...(truncated)"
 	}
-	routerLogWrite(level, routerLogTag, msg)
+	// One logrus entry feeds both destinations: the active output
+	// (main.log after ConfigureLogging) and, on Android, the logcat hook.
+	logrus.StandardLogger().Log(logrusLevel(level), msg)
+}
+
+func logrusLevel(level int) logrus.Level {
+	switch level {
+	case logLevelDebug:
+		return logrus.DebugLevel
+	case logLevelWarn:
+		return logrus.WarnLevel
+	case logLevelError:
+		return logrus.ErrorLevel
+	default:
+		return logrus.InfoLevel
+	}
 }
 
 func sprintf(format string, args ...any) string {
@@ -137,6 +175,15 @@ func (logrusLogcatHook) Fire(entry *logrus.Entry) error {
 		}
 		msg = b.String()
 	}
-	emitRouterLog(level, "%s", msg)
+	// Write straight to logcat: routing through emitRouterLog would log a
+	// second logrus entry and duplicate every line.
+	msg = redactRouterLog(strings.TrimSpace(strings.ReplaceAll(msg, "\x00", "?")))
+	if msg == "" {
+		return nil
+	}
+	if len(msg) > maxLogBytes {
+		msg = msg[:maxLogBytes] + "...(truncated)"
+	}
+	routerLogWrite(level, routerLogTag, msg)
 	return nil
 }

@@ -1,0 +1,198 @@
+--- orig/internal/config/config_file.go	2026-12-08 04:09:09.204868043 +0500
++++ new/internal/config/config_file.go	2026-12-09 17:17:26.074069929 +0500
+@@ -8,6 +8,7 @@
+ 	"io"
+ 	"os"
+ 	"path/filepath"
++	"runtime"
+ 	"strings"
+ 	"syscall"
+ )
+@@ -95,8 +96,13 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	removeTemp := true
+ 	defer func() {
+-		err = errors.Join(err, file.Close(), location.remove(name))
++		var errRemove error
++		if removeTemp {
++			errRemove = location.remove(name)
++		}
++		err = errors.Join(err, file.Close(), errRemove)
+ 	}()
+ 	if errLock := lockConfigFile(file, true); errLock != nil {
+ 		return fmt.Errorf("lock new config file: %w", errLock)
+@@ -111,6 +117,9 @@
+ 		}
+ 		return errLink
+ 	}
++	if runtime.GOOS == "android" {
++		removeTemp = false
++	}
+ 	return nil
+ }
+ 
+@@ -273,13 +282,10 @@
+ }
+ 
+ func (l configFileLocation) link(name string) error {
+-	if l.root == nil {
+-		return os.Link(name, l.path)
+-	}
+ 	if errParents := l.parents(false); errParents != nil {
+ 		return errParents
+ 	}
+-	return l.root.Link(name, l.path)
++	return linkConfigFile(l, name)
+ }
+ 
+ func (l configFileLocation) remove(name string) error {
+--- orig/internal/config/config_file_android.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/config/config_file_android.go	2026-12-09 17:16:15.502069956 +0500
+@@ -0,0 +1,39 @@
++//go:build android
++
++package config
++
++import (
++	"errors"
++	"os"
++
++	"golang.org/x/sys/unix"
++)
++
++// linkConfigFile publishes name at the destination without replacing an
++// existing file. Android's shared storage lacks usable hard links, and a
++// separate existence check would race with another writer, so publish with a
++// single no-replace rename instead.
++func linkConfigFile(l configFileLocation, name string) (err error) {
++	if l.root == nil {
++		return configLinkError(unix.Renameat2(unix.AT_FDCWD, name, unix.AT_FDCWD, l.path, unix.RENAME_NOREPLACE))
++	}
++	dir, err := l.root.OpenFile(".", os.O_RDONLY, 0)
++	if err != nil {
++		return err
++	}
++	defer func() {
++		if errClose := dir.Close(); errClose != nil {
++			err = errors.Join(err, errClose)
++		}
++	}()
++	return configLinkError(unix.Renameat2(int(dir.Fd()), name, int(dir.Fd()), l.path, unix.RENAME_NOREPLACE))
++}
++
++// configLinkError reports a no-replace collision as os.ErrExist so callers can
++// distinguish it from other rename failures.
++func configLinkError(err error) error {
++	if errors.Is(err, unix.EEXIST) {
++		return os.ErrExist
++	}
++	return err
++}
+--- orig/internal/config/config_file_flock.go	2026-12-08 04:09:09.204868043 +0500
++++ new/internal/config/config_file_flock.go	2026-12-09 17:17:03.978069938 +0500
+@@ -1,4 +1,4 @@
+-//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd
++//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || android
+ 
+ package config
+ 
+--- orig/internal/config/config_file_other.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/config/config_file_other.go	2026-12-09 17:16:15.502069956 +0500
+@@ -0,0 +1,14 @@
++//go:build !android
++
++package config
++
++import "os"
++
++// linkConfigFile publishes name at the destination without replacing an
++// existing file.
++func linkConfigFile(l configFileLocation, name string) error {
++	if l.root == nil {
++		return os.Link(name, l.path)
++	}
++	return l.root.Link(name, l.path)
++}
+--- orig/internal/config/config_file_shared.go	2026-12-08 04:09:09.204868043 +0500
++++ new/internal/config/config_file_shared.go	2026-12-09 17:17:03.982069938 +0500
+@@ -1,4 +1,4 @@
+-//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || windows
++//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || windows || android
+ 
+ package config
+ 
+--- orig/internal/config/config_file_unsupported.go	2026-12-08 04:09:09.204868043 +0500
++++ new/internal/config/config_file_unsupported.go	2026-12-09 17:16:48.350069944 +0500
+@@ -1,4 +1,4 @@
+-//go:build !aix && !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris && !windows
++//go:build !aix && !android && !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !solaris && !windows
+ 
+ package config
+ 
+--- orig/internal/store/git_checkout.go	2026-12-08 04:09:09.456868043 +0500
++++ new/internal/store/git_checkout.go	2026-12-09 17:17:35.414069926 +0500
+@@ -381,9 +381,13 @@
+ 	}
+ 	if u.before == nil {
+ 		// Unlike rename, link cannot replace a concurrently created file.
+-		if errLink := root.Link(temp, u.name); errLink != nil {
++		consumed, errLink := publishGitCheckout(root, temp, u.name)
++		if errLink != nil {
+ 			return nil, errLink
+ 		}
++		if consumed {
++			temp = ""
++		}
+ 	} else {
+ 		if errCheck := u.check(root); errCheck != nil {
+ 			return nil, errCheck
+--- orig/internal/store/git_checkout_android.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/store/git_checkout_android.go	2026-12-09 17:16:15.506069956 +0500
+@@ -0,0 +1,32 @@
++//go:build android
++
++package store
++
++import (
++	"errors"
++	"os"
++
++	"golang.org/x/sys/unix"
++)
++
++// publishGitCheckout publishes temp at name without replacing an existing file.
++// Android's shared storage lacks usable hard links, so publish with a single
++// no-replace rename and report that the temp name no longer exists.
++func publishGitCheckout(root *os.Root, temp, name string) (consumed bool, err error) {
++	dir, err := root.OpenFile(".", os.O_RDONLY, 0)
++	if err != nil {
++		return false, err
++	}
++	defer func() {
++		if errClose := dir.Close(); errClose != nil {
++			err = errors.Join(err, errClose)
++		}
++	}()
++	if errRename := unix.Renameat2(int(dir.Fd()), temp, int(dir.Fd()), name, unix.RENAME_NOREPLACE); errRename != nil {
++		if errors.Is(errRename, unix.EEXIST) {
++			return false, os.ErrExist
++		}
++		return false, errRename
++	}
++	return true, nil
++}
+--- orig/internal/store/git_checkout_other.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/store/git_checkout_other.go	2026-12-09 17:16:15.506069956 +0500
+@@ -0,0 +1,10 @@
++//go:build !android
++
++package store
++
++import "os"
++
++// publishGitCheckout publishes temp at name without replacing an existing file.
++func publishGitCheckout(root *os.Root, temp, name string) (bool, error) {
++	return false, root.Link(temp, name)
++}

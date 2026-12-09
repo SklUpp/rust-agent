@@ -1,0 +1,26 @@
+--- orig/sdk/cliproxy/logging.go	2026-12-09 17:20:20.846069863 +0500
++++ new/sdk/cliproxy/logging.go	2026-12-09 17:18:10.074069912 +0500
+@@ -0,0 +1,23 @@
++package cliproxy
++
++import (
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/androidenv"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
++	config "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
++)
++
++// ConfigureLogging installs the shared logrus pipeline for an embedded server:
++// LogFormatter output to <logDir>/main.log when cfg.LoggingToFile is set,
++// lumberjack rotation, and the directory cleaner bounded by
++// cfg.LogsMaxTotalSizeMB. The management log endpoints read the same
++// directory, which ResolveLogDirectory anchors at WRITABLE_PATH when set.
++func ConfigureLogging(cfg *config.Config) error {
++	return logging.ConfigureLogOutput(cfg)
++}
++
++// ApplyAndroidRuntimeTuning applies the Android GOMAXPROCS, GOMEMLIMIT, and
++// GOGC defaults. It deliberately does not call androidenv.Configure, so the
++// embedding process keeps its own Bionic-backed DNS resolver.
++func ApplyAndroidRuntimeTuning() {
++	androidenv.ApplyRuntimeTuning()
++}

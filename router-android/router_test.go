@@ -602,6 +602,84 @@ func TestPanelSessionCookieExchange(t *testing.T) {
 	}
 }
 
+func TestManagementLogEndpointsServeMainLog(t *testing.T) {
+	stateDir := t.TempDir()
+	port := freePort(t)
+	secret := "log-endpoint-secret"
+	raw := envelopeJSON(t, stateDir, port, "127.0.0.1", secret)
+
+	status := decodeStatus(t, startRouterPayload(raw))
+	if status.Status != stateRunning {
+		t.Fatalf("start status = %q (%s)", status.Status, status.Error)
+	}
+	t.Cleanup(func() { _ = stopRouterPayload() })
+
+	mainLog := filepath.Join(stateDir, "logs", "main.log")
+	if info, err := os.Stat(mainLog); err != nil || info.Size() == 0 {
+		t.Fatalf("main.log missing or empty after start: %v", err)
+	}
+
+	base := "http://127.0.0.1:" + strconv.Itoa(port)
+	client := &http.Client{Timeout: 5 * time.Second}
+	get := func(path string) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, base+path, nil)
+		if err != nil {
+			t.Fatalf("build GET %s: %v", path, err)
+		}
+		req.Header.Set("Authorization", "Bearer "+secret)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		return resp.StatusCode, body
+	}
+
+	// Legacy v0 log endpoint and the v8 observability endpoint must both serve
+	// lines from <stateDir>/logs/main.log.
+	for _, path := range []string{"/v0/management/logs", "/v8/management/observability/logs"} {
+		code, body := get(path)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s status = %d: %s", path, code, body)
+		}
+		var payload struct {
+			Lines []string `json:"lines"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatalf("decode %s: %v (%s)", path, err, body)
+		}
+		if len(payload.Lines) == 0 {
+			t.Fatalf("%s returned no lines: %s", path, body)
+		}
+	}
+
+	// The panel gates its Logs UI on observability.logs.logging-to-file.
+	code, body := get("/v8/management/config")
+	if code != http.StatusOK {
+		t.Fatalf("GET /v8/management/config status = %d: %s", code, body)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("decode v8 config: %v (%s)", err, body)
+	}
+	observability, ok := doc["observability"].(map[string]any)
+	if !ok {
+		t.Fatalf("v8 config missing observability: %s", body)
+	}
+	logs, ok := observability["logs"].(map[string]any)
+	if !ok {
+		t.Fatalf("v8 config missing observability.logs: %s", body)
+	}
+	if enabled, ok := logs["logging-to-file"].(bool); !ok || !enabled {
+		t.Fatalf("observability.logs.logging-to-file = %v, want true (%s)", logs["logging-to-file"], body)
+	}
+}
+
 func TestRedactRouterLog(t *testing.T) {
 	raw := "Authorization: Bearer super-secret-jwt X-Management-Key: mgmt-123 sk-abcdef123456 aragent_mgmt_session=cookie-xyz"
 	redacted := redactRouterLog(raw)
