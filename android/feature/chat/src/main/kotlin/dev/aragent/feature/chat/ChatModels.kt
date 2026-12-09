@@ -1,7 +1,10 @@
 package dev.aragent.feature.chat
 
 import dev.aragent.core.data.rpc.ExtensionUiRequest
+import dev.aragent.core.data.rpc.InspectorSection
+import dev.aragent.core.data.rpc.InspectorSnapshot
 import dev.aragent.core.data.rpc.RpcTodoPhase
+import dev.aragent.core.data.rpc.SessionTreeEntry
 
 data class ChatMessage(
     val id: String,
@@ -66,6 +69,14 @@ val ChatBuiltinSlashCommands: List<ChatSlashCommand> = listOf(
     ChatSlashCommand("btw", "Ask a side question without changing the session"),
     ChatSlashCommand("cycle-model", "Cycle to the next available model"),
     ChatSlashCommand("cycle-thinking", "Cycle to the next thinking level"),
+    ChatSlashCommand("fork", "Fork the current session"),
+    ChatSlashCommand("tree", "Show the session branch tree"),
+    ChatSlashCommand("mcp", "Open MCP servers in the inspector"),
+    ChatSlashCommand("skills", "Open skills in the inspector"),
+    ChatSlashCommand("memory", "Open memory entries in the inspector"),
+    ChatSlashCommand("context", "Show context usage and breakdown"),
+    ChatSlashCommand("usage", "Show session usage statistics"),
+    ChatSlashCommand("inspector", "Open the runtime inspector"),
 )
 
 /** Contextual right-aligned hint for [name], mirroring the current UI state. */
@@ -238,6 +249,8 @@ sealed interface ChatTimelineItem {
         val running: Boolean = true,
         val exitCode: Int? = null,
         val isError: Boolean = false,
+        /** `!!cmd` output stays out of the model context. */
+        val excludedFromContext: Boolean = false,
     ) : ChatTimelineItem {
         override val key: String get() = "bash-$id"
     }
@@ -298,6 +311,14 @@ data class ChatUiState(
     val btw: BtwAsk? = null,
     val todoReminder: String? = null,
     val errorBannerDismissedFor: String? = null,
+    val inspector: InspectorSnapshot = InspectorSnapshot(),
+    val pendingInspectorSection: InspectorSection? = null,
+    val mcpBusyServer: String? = null,
+    val mcpErrors: Map<String, String> = emptyMap(),
+    val sessionTree: List<SessionTreeEntry> = emptyList(),
+    val sessionTreeLoading: Boolean = false,
+    val sessionTreeRequested: Boolean = false,
+    val statsSheetRequested: Boolean = false,
 ) {
     val messages: List<ChatMessage>
         get() = timeline.mapNotNull { (it as? ChatTimelineItem.Message)?.message }

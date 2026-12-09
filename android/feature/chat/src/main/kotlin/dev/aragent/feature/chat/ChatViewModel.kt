@@ -6,6 +6,7 @@ import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.rpc.AgentRepository
 import dev.aragent.core.data.rpc.ExtensionUiRequest
 import dev.aragent.core.data.rpc.ExtensionUiResponse
+import dev.aragent.core.data.rpc.InspectorSection
 import dev.aragent.core.data.rpc.RpcCommand
 import dev.aragent.core.data.rpc.RpcFrame
 import dev.aragent.core.data.rpc.RpcFrameTypes
@@ -13,6 +14,8 @@ import dev.aragent.core.data.rpc.RpcImage
 import dev.aragent.core.data.rpc.RpcTodoItem
 import dev.aragent.core.data.rpc.RpcTodoPhase
 import dev.aragent.core.data.rpc.delta
+import dev.aragent.core.data.rpc.parseInspectorSnapshot
+import dev.aragent.core.data.rpc.parseSessionTree
 import dev.aragent.core.data.rpc.textContent
 import dev.aragent.core.data.rpc.thinkingContent
 import kotlinx.coroutines.Job
@@ -83,12 +86,11 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         viewModelScope.launch {
             repository.send(RpcCommand.GetAvailableCommands()).onFailure(::fail)
         }
-        viewModelScope.launch {
-            repository.send(RpcCommand.GetSubagents()).onFailure(::fail)
-        }
+        loadSubagents()
+        loadInspector()
     }
 
-    /** Single entry point for the composer: routes queue shorthand, `!` bash and `/` commands. */
+    /** Single entry point for the composer: routes queue shorthand, `!`/`!!` bash and `/` commands. */
     fun submit(text: String) {
         val raw = text.trim()
         when {
@@ -102,8 +104,12 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val message = text.trim()
         if (message.isEmpty()) return
         when {
+            message.startsWith("!!") -> {
+                runBash(message.removePrefix("!!"), excludeFromContext = true)
+                return
+            }
             message.startsWith("!") -> {
-                runBash(message.removePrefix("!"))
+                runBash(message.removePrefix("!"), excludeFromContext = false)
                 return
             }
             message.startsWith("/") -> {
@@ -406,7 +412,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         }
     }
 
-    fun runBash(command: String) {
+    fun runBash(command: String, excludeFromContext: Boolean = false) {
         val cmd = command.trim().removePrefix("!").trim()
         if (cmd.isEmpty()) return
         val localId = "bash-${bashSeq++}"
@@ -417,6 +423,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     id = localId,
                     command = cmd,
                     running = true,
+                    excludedFromContext = excludeFromContext,
                 ),
                 bashRunning = true,
                 error = null,
@@ -424,7 +431,11 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         }
         viewModelScope.launch {
             repository.request(timeoutMs = 120_000L) { id ->
-                RpcCommand.Bash(id = id, command = cmd)
+                RpcCommand.Bash(
+                    id = id,
+                    command = cmd,
+                    excludeFromContext = excludeFromContext,
+                )
             }
                 .onSuccess { frame -> finishBash(localId, frame) }
                 .onFailure { error ->
@@ -564,6 +575,13 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             "advisor" -> loadAdvisorStatus()
             "cycle-model" -> cycleModel()
             "cycle-thinking" -> cycleThinkingLevel()
+            "fork" -> forkSession()
+            "tree" -> openSessionTree()
+            "mcp" -> openInspector(InspectorSection.MCP)
+            "skills" -> openInspector(InspectorSection.SKILLS)
+            "memory" -> openInspector(InspectorSection.MEMORY)
+            "context", "usage" -> openStatsAndUsage()
+            "inspector" -> openInspector(InspectorSection.MCP)
             "model" -> {
                 if (args.isBlank()) {
                     val current = _state.value.currentModel
@@ -943,6 +961,120 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         _state.update { it.copy(branchPickerRequested = false) }
     }
 
+    /** Refreshes the subagent list shown by the Subagents Hub. */
+    fun loadSubagents() {
+        viewModelScope.launch {
+            repository.send(RpcCommand.GetSubagents()).onFailure(::fail)
+        }
+    }
+
+    /** Refreshes MCP servers, skills, context files and memory counts. */
+    fun loadInspector() {
+        // Optional until the native handler ships: never surface a send failure.
+        viewModelScope.launch {
+            repository.send(RpcCommand.GetInspector())
+        }
+    }
+
+    /** Asks the screen to open Settings on [section] and refreshes its data. */
+    fun openInspector(section: InspectorSection) {
+        _state.update {
+            it.copy(pendingInspectorSection = section, notice = null)
+        }
+        loadInspector()
+    }
+
+    fun consumeInspectorRequest() {
+        _state.update { it.copy(pendingInspectorSection = null) }
+    }
+
+    /** Opens the `/tree` sheet and asks the runtime for the branch tree. */
+    fun openSessionTree() {
+        _state.update {
+            it.copy(sessionTreeRequested = true, sessionTreeLoading = true)
+        }
+        loadSessionTree()
+    }
+
+    fun loadSessionTree() {
+        _state.update { it.copy(sessionTreeLoading = true) }
+        viewModelScope.launch {
+            repository.send(RpcCommand.GetSessionTree()).onFailure {
+                _state.update { it.copy(sessionTreeLoading = false) }
+            }
+        }
+    }
+
+    fun consumeSessionTreeRequest() {
+        _state.update { it.copy(sessionTreeRequested = false) }
+    }
+
+    /** Refreshes stats plus context breakdown, then opens the stats sheet. */
+    fun openStatsAndUsage() {
+        _state.update { it.copy(statsSheetRequested = true) }
+        loadStats()
+        loadContextBreakdown()
+    }
+
+    fun consumeStatsSheetRequest() {
+        _state.update { it.copy(statsSheetRequested = false) }
+    }
+
+    /** Clones the active session; the `fork` response triggers a refresh. */
+    fun forkSession() {
+        viewModelScope.launch {
+            repository.send(RpcCommand.Fork())
+                .onSuccess {
+                    _state.update { it.copy(notice = "Forking session…") }
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    /** Starts the MCP OAuth/login flow for [serverName]. */
+    fun mcpLogin(serverName: String) {
+        performMcpAction(serverName) { name -> RpcCommand.McpLogin(serverName = name) }
+    }
+
+    /** Clears stored credentials for [serverName]. */
+    fun mcpLogout(serverName: String) {
+        performMcpAction(serverName) { name -> RpcCommand.McpLogout(serverName = name) }
+    }
+
+    private fun performMcpAction(
+        serverName: String,
+        build: (String) -> RpcCommand,
+    ) {
+        val name = serverName.trim()
+        if (name.isEmpty()) return
+        _state.update {
+            it.copy(
+                mcpBusyServer = name,
+                mcpErrors = it.mcpErrors - name,
+            )
+        }
+        viewModelScope.launch {
+            repository.send(build(name)).onFailure { error ->
+                finishMcpAction(name, error.message ?: "MCP action failed")
+            }
+        }
+    }
+
+    /** Clears the busy flag and records/removes the per-server error. */
+    private fun finishMcpAction(serverName: String? = null, error: String? = null) {
+        _state.update { current ->
+            val name = serverName ?: current.mcpBusyServer ?: return@update current
+            current.copy(
+                mcpBusyServer = if (current.mcpBusyServer == name) null else current.mcpBusyServer,
+                mcpErrors = if (error == null) {
+                    current.mcpErrors - name
+                } else {
+                    current.mcpErrors + (name to error)
+                },
+            )
+        }
+    }
+
     fun openSubagentTranscript(subagentId: String) {
         val id = subagentId.trim()
         if (id.isEmpty()) return
@@ -1198,6 +1330,9 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                             bashRunning = false,
                             subagents = emptyList(),
                             sessionStats = null,
+                            sessionTree = emptyList(),
+                            sessionTreeLoading = false,
+                            sessionTreeRequested = false,
                             exportedHtmlPath = null,
                             queuedCount = 0,
                             pendingImages = emptyList(),
@@ -1296,15 +1431,38 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             RpcFrameTypes.RESPONSE -> {
                 if (frame.success == false) {
                     // Page failures are owned by loadMessagesPage; they may be
-                    // session_busy and must not end an active turn.
-                    if (frame.command != "get_messages_page") {
-                        failMessage(frame.error ?: "command failed")
+                    // session_busy and must not end an active turn. Inspector
+                    // commands are optional until the native side ships them.
+                    when (frame.command) {
+                        "get_messages_page" -> Unit
+                        "get_inspector" -> Unit
+                        "get_session_tree" -> _state.update {
+                            it.copy(sessionTreeLoading = false)
+                        }
+                        "mcp_login", "mcp_logout" -> {
+                            finishMcpAction(error = frame.error ?: "MCP action failed")
+                        }
+                        else -> failMessage(frame.error ?: "command failed")
                     }
                 } else {
                     when (frame.command) {
                         "get_available_models" -> applyAvailableModels(frame.data)
                         "get_available_commands" -> applyAvailableCommands(frame.data)
                         "get_subagents" -> applySubagents(frame.data)
+                        "get_inspector" -> applyInspector(frame.data ?: frame.result)
+                        "get_session_tree" -> applySessionTree(frame.data ?: frame.result)
+                        "mcp_login", "mcp_logout" -> {
+                            finishMcpAction()
+                            if (frame.command == "mcp_login") {
+                                val authUrl = frame.launchUrl
+                                    ?: frame.url
+                                    ?: (frame.data as? JsonObject)?.str("authUrl", "auth_url", "url")
+                                if (authUrl != null && authUrl.startsWith("https://", ignoreCase = true)) {
+                                    _state.update { it.copy(pendingOpenUrl = authUrl) }
+                                }
+                            }
+                            loadInspector()
+                        }
                     }
                     if (frame.command in SESSION_TRANSITION_COMMANDS) {
                         branchGeneration += 1
@@ -1482,6 +1640,19 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         }
         if (commands.isNotEmpty()) {
             _state.update { it.copy(availableCommands = commands) }
+        }
+    }
+
+    private fun applyInspector(data: JsonElement?) {
+        _state.update { it.copy(inspector = parseInspectorSnapshot(data)) }
+    }
+
+    private fun applySessionTree(data: JsonElement?) {
+        _state.update {
+            it.copy(
+                sessionTree = parseSessionTree(data),
+                sessionTreeLoading = false,
+            )
         }
     }
 

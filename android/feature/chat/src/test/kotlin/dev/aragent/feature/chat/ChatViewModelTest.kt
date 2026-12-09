@@ -2,6 +2,7 @@ package dev.aragent.feature.chat
 
 import dev.aragent.core.data.rpc.AgentBackend
 import dev.aragent.core.data.rpc.AgentRepository
+import dev.aragent.core.data.rpc.InspectorSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -13,7 +14,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -1382,6 +1385,152 @@ class ChatViewModelTest {
         advanceUntilIdle()
 
         assertTrue(backend.messagesCalls > before)
+    }
+
+    @Test
+    fun doubleBangBashExcludesCommandFromContext() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.sendPrompt("!!printf hi")
+        runCurrent()
+
+        val bash = viewModel.state.value.timeline
+            .filterIsInstance<ChatTimelineItem.BashResult>()
+            .single()
+        assertEquals(true, bash.excludedFromContext)
+        assertTrue(
+            backend.sent.any { command ->
+                command.contains("\"type\":\"bash\"") &&
+                    command.contains("\"excludeFromContext\":true")
+            },
+        )
+    }
+
+    @Test
+    fun singleBangBashStaysInContext() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.sendPrompt("!printf hi")
+        runCurrent()
+
+        val bash = viewModel.state.value.timeline
+            .filterIsInstance<ChatTimelineItem.BashResult>()
+            .single()
+        assertEquals(false, bash.excludedFromContext)
+        assertTrue(
+            backend.sent.any { command ->
+                command.contains("\"type\":\"bash\"") &&
+                    command.contains("\"excludeFromContext\":false")
+            },
+        )
+    }
+
+    @Test
+    fun extendedSlashCommandsRouteInspectorTreeAndStats() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.executeSlashCommand("/mcp")
+        runCurrent()
+        assertEquals(InspectorSection.MCP, viewModel.state.value.pendingInspectorSection)
+        viewModel.consumeInspectorRequest()
+        assertNull(viewModel.state.value.pendingInspectorSection)
+
+        viewModel.executeSlashCommand("/skills")
+        runCurrent()
+        assertEquals(InspectorSection.SKILLS, viewModel.state.value.pendingInspectorSection)
+
+        viewModel.executeSlashCommand("/memory")
+        runCurrent()
+        assertEquals(InspectorSection.MEMORY, viewModel.state.value.pendingInspectorSection)
+
+        viewModel.executeSlashCommand("/inspector")
+        runCurrent()
+        assertEquals(InspectorSection.MCP, viewModel.state.value.pendingInspectorSection)
+        assertTrue(backend.sent.any { it.contains("\"type\":\"get_inspector\"") })
+
+        viewModel.executeSlashCommand("/tree")
+        runCurrent()
+        assertTrue(viewModel.state.value.sessionTreeRequested)
+        assertTrue(viewModel.state.value.sessionTreeLoading)
+        assertTrue(backend.sent.any { it.contains("\"type\":\"get_session_tree\"") })
+        viewModel.consumeSessionTreeRequest()
+        assertFalse(viewModel.state.value.sessionTreeRequested)
+
+        viewModel.executeSlashCommand("/usage")
+        runCurrent()
+        assertTrue(viewModel.state.value.statsSheetRequested)
+        assertTrue(backend.sent.any { it.contains("\"type\":\"get_session_stats\"") })
+        assertTrue(backend.sent.any { it.contains("\"type\":\"get_context_breakdown\"") })
+        viewModel.consumeStatsSheetRequest()
+        assertFalse(viewModel.state.value.statsSheetRequested)
+    }
+
+    @Test
+    fun slashForkSendsForkCommand() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.executeSlashCommand("/fork")
+        runCurrent()
+
+        assertTrue(backend.sent.any { it.contains("\"type\":\"fork\"") })
+    }
+
+    @Test
+    fun treeResponsePopulatesEntriesAndBranchSelectionUsesEntryId() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+            advanceUntilIdle()
+
+            viewModel.executeSlashCommand("/tree")
+            runCurrent()
+            backend.frames.emit(
+                """{"type":"response","command":"get_session_tree","success":true,""" +
+                    """"data":{"entries":[{"id":"root","label":"Root",""" +
+                    """"children":[{"id":"leaf","label":"Leaf"}]}]}}""",
+            )
+            advanceUntilIdle()
+
+            val root = viewModel.state.value.sessionTree.single()
+            assertEquals("root", root.id)
+            assertEquals("leaf", root.children.single().id)
+            assertFalse(viewModel.state.value.sessionTreeLoading)
+
+            viewModel.branchTo("leaf")
+            runCurrent()
+
+            val branch = backend.sent.last { it.contains("\"type\":\"branch\"") }
+            assertTrue(branch.contains("\"entryId\":\"leaf\""))
+        }
+
+    @Test
+    fun inspectorResponseUpdatesWelcomeCounts() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        backend.frames.emit(
+            """{"type":"response","command":"get_inspector","success":true,""" +
+                """"data":{"mcp":{"servers":[{"name":"files","status":"connected"}]},""" +
+                """"skills":["review"],"context":{"files":[{"path":"AGENTS.md"}]},""" +
+                """"memory":[{"text":"note"}]}}""",
+        )
+        advanceUntilIdle()
+
+        val inspector = viewModel.state.value.inspector
+        assertEquals(1, inspector.mcpServers.size)
+        assertEquals(1, inspector.skills.size)
+        assertEquals(1, inspector.contextFiles.size)
+        assertEquals(1, inspector.memoryEntries.size)
+        assertEquals(4, inspector.totalCount)
     }
 
     private fun requestIdFor(backend: FakeBackend, type: String): String? {

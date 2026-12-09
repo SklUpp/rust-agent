@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -50,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +73,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import dev.aragent.core.data.rpc.InspectorContextFile
+import dev.aragent.core.data.rpc.InspectorMcpServer
+import dev.aragent.core.data.rpc.InspectorMemoryEntry
+import dev.aragent.core.data.rpc.InspectorSection
+import dev.aragent.core.data.rpc.InspectorSkill
+import dev.aragent.core.data.rpc.InspectorSnapshot
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
@@ -81,6 +90,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 
 private val APPROVAL_MODES = listOf(
@@ -154,6 +166,7 @@ private data class SheetTab(val id: String, val label: String, val icon: ImageVe
 private val SHEET_TABS: List<SheetTab> = buildList {
     add(SheetTab("agent", "Agent", AragentIcons.Outlined.Tune))
     OMP_TABS.forEach { add(SheetTab(it.id, it.label, it.icon)) }
+    add(SheetTab("inspector", "Inspector", AragentIcons.Outlined.Security))
     add(SheetTab("storage", "Storage", AragentIcons.Outlined.Folder))
     add(SheetTab("diagnostics", "Diagnostics", AragentIcons.Outlined.BarChart))
 }
@@ -295,9 +308,25 @@ fun AgentSettingsSheet(
     blobGcResult: JsonElement? = null,
     blobGcLoading: Boolean = false,
     onRunBlobGc: (Boolean) -> Unit = {},
+    initialTab: String? = null,
+    initialInspectorSection: InspectorSection? = null,
+    inspector: InspectorSnapshot = InspectorSnapshot(),
+    mcpBusyServer: String? = null,
+    mcpErrors: Map<String, String> = emptyMap(),
+    onRefreshInspector: () -> Unit = {},
+    onMcpLogin: (String) -> Unit = {},
+    onMcpLogout: (String) -> Unit = {},
 ) {
     var refreshTick by remember { mutableIntStateOf(0) }
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable(initialTab) {
+        val index = initialTab?.let { id -> SHEET_TABS.indexOfFirst { it.id == id } } ?: -1
+        mutableIntStateOf(index.coerceAtLeast(0))
+    }
+    var inspectorSectionName by rememberSaveable(initialInspectorSection) {
+        mutableStateOf((initialInspectorSection ?: InspectorSection.MCP).name)
+    }
+    val inspectorSection = InspectorSection.values()
+        .firstOrNull { it.name == inspectorSectionName } ?: InspectorSection.MCP
     var query by rememberSaveable { mutableStateOf("") }
     var editing by remember { mutableStateOf<CatalogSetting?>(null) }
     var details by remember { mutableStateOf<CatalogSetting?>(null) }
@@ -306,6 +335,12 @@ fun AgentSettingsSheet(
     }
     val settings = remember(settingsCatalog) { parseCatalogSettings(settingsCatalog) }
     val resolvedByPath = remember(settings) { settings.associate { it.path to it.resolved() } }
+
+    LaunchedEffect(selectedTab) {
+        if (SHEET_TABS.getOrNull(selectedTab)?.id == "inspector") {
+            onRefreshInspector()
+        }
+    }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -437,6 +472,18 @@ fun AgentSettingsSheet(
                     onSetSubagentSubscription = onSetSubagentSubscription,
                     onLoadAdvisorStatus = onLoadAdvisorStatus,
                     onSelectThemeMode = onSelectThemeMode,
+                )
+
+                currentTab.id == "inspector" -> InspectorPane(
+                    modifier = Modifier.weight(1f),
+                    inspector = inspector,
+                    selectedSection = inspectorSection,
+                    onSelectSection = { inspectorSectionName = it.name },
+                    mcpBusyServer = mcpBusyServer,
+                    mcpErrors = mcpErrors,
+                    onRefresh = onRefreshInspector,
+                    onMcpLogin = onMcpLogin,
+                    onMcpLogout = onMcpLogout,
                 )
 
                 currentTab.id == "storage" -> StoragePane(
@@ -806,6 +853,337 @@ private fun DiagnosticsPane(
             }
         }
     }
+}
+
+private val InspectorSection.label: String
+    get() = when (this) {
+        InspectorSection.MCP -> "MCP & OAuth"
+        InspectorSection.SKILLS -> "Skills"
+        InspectorSection.CONTEXT -> "Context files"
+        InspectorSection.MEMORY -> "Memory"
+    }
+
+@Composable
+private fun InspectorPane(
+    modifier: Modifier,
+    inspector: InspectorSnapshot,
+    selectedSection: InspectorSection,
+    onSelectSection: (InspectorSection) -> Unit,
+    mcpBusyServer: String?,
+    mcpErrors: Map<String, String>,
+    onRefresh: () -> Unit,
+    onMcpLogin: (String) -> Unit,
+    onMcpLogout: (String) -> Unit,
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Runtime inspector", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "${inspector.totalCount} entries · ${selectedSection.label}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh inspector")
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            InspectorSection.values().forEach { section ->
+                FilterChip(
+                    selected = section == selectedSection,
+                    onClick = { onSelectSection(section) },
+                    label = { Text("${section.label} ${inspector.count(section)}") },
+                )
+            }
+        }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (selectedSection) {
+                InspectorSection.MCP -> if (inspector.mcpServers.isEmpty()) {
+                    item { InspectorEmpty("No MCP servers configured.") }
+                } else {
+                    items(inspector.mcpServers) { server ->
+                        McpServerCard(
+                            server = server,
+                            busy = mcpBusyServer == server.name,
+                            error = mcpErrors[server.name],
+                            onLogin = { onMcpLogin(server.name) },
+                            onLogout = { onMcpLogout(server.name) },
+                        )
+                    }
+                }
+
+                InspectorSection.SKILLS -> if (inspector.skills.isEmpty()) {
+                    item { InspectorEmpty("No skills discovered.") }
+                } else {
+                    items(inspector.skills) { skill ->
+                        InspectorSkillCard(skill)
+                    }
+                }
+
+                InspectorSection.CONTEXT -> if (inspector.contextFiles.isEmpty()) {
+                    item { InspectorEmpty("No context files attached.") }
+                } else {
+                    items(inspector.contextFiles) { file ->
+                        InspectorContextFileCard(file)
+                    }
+                }
+
+                InspectorSection.MEMORY -> if (inspector.memoryEntries.isEmpty()) {
+                    item { InspectorEmpty("No memory entries stored.") }
+                } else {
+                    items(inspector.memoryEntries) { entry ->
+                        InspectorMemoryCard(entry)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InspectorEmpty(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(vertical = 12.dp),
+    )
+}
+
+@Composable
+private fun McpServerCard(
+    server: InspectorMcpServer,
+    busy: Boolean,
+    error: String?,
+    onLogin: () -> Unit,
+    onLogout: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = server.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (server.oauth) {
+                    StatusPill(label = "OAuth", tone = StatusTone.Neutral)
+                }
+                StatusPill(
+                    label = if (server.authenticated) "authenticated" else "auth required",
+                    tone = if (server.authenticated) StatusTone.Success else StatusTone.Warning,
+                )
+            }
+            val detail = listOfNotNull(
+                server.status.ifBlank { "unknown" },
+                server.transport,
+                server.url,
+            ).joinToString(" · ")
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (server.toolCount > 0) {
+                Text(
+                    text = "${server.toolCount} tools",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            error?.let { message ->
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Text(
+                        text = "Working…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = onLogin, enabled = !busy) { Text("Login") }
+                TextButton(
+                    onClick = onLogout,
+                    enabled = !busy && server.authenticated,
+                ) { Text("Logout") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InspectorSkillCard(skill: InspectorSkill) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = skill.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                StatusPill(
+                    label = if (skill.enabled) "enabled" else "disabled",
+                    tone = if (skill.enabled) StatusTone.Success else StatusTone.Neutral,
+                )
+            }
+            if (skill.description.isNotBlank()) {
+                Text(
+                    text = skill.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            skill.source?.takeIf { it.isNotBlank() }?.let { source ->
+                Text(
+                    text = source,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InspectorContextFileCard(file: InspectorContextFile) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = file.path,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                StatusPill(
+                    label = if (file.exists) "present" else "missing",
+                    tone = if (file.exists) StatusTone.Success else StatusTone.Warning,
+                )
+            }
+            Text(
+                text = listOfNotNull(
+                    "${file.tokens} tokens",
+                    file.kind,
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun InspectorMemoryCard(entry: InspectorMemoryEntry) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = entry.text.ifBlank { entry.id },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                text = listOfNotNull(
+                    entry.scope,
+                    formatInspectorTimestamp(entry.createdAt),
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun formatInspectorTimestamp(value: Long?): String? {
+    if (value == null || value <= 0L) return null
+    val millis = if (value < 1_000_000_000_000L) value * 1_000L else value
+    return runCatching {
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
+    }.getOrNull()
 }
 
 /**

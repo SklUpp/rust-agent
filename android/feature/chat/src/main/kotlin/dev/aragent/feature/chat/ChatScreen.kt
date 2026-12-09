@@ -3,12 +3,14 @@ package dev.aragent.feature.chat
 import dev.aragent.core.ui.AragentIcons
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -96,13 +98,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.data.rpc.ExtensionUiRequest
+import dev.aragent.core.data.rpc.InspectorSection
+import dev.aragent.core.data.rpc.InspectorSnapshot
+import dev.aragent.core.data.rpc.SessionTreeEntry
+import dev.aragent.core.data.rpc.nestSessionTree
+import dev.aragent.core.data.workspace.WorkspaceFileIndex
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -121,6 +127,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -181,6 +188,13 @@ fun ChatScreen(
     onAskBtw: (String) -> Unit = {},
     onDismissBtw: () -> Unit = {},
     onForkSession: () -> Unit = {},
+    onOpenInspector: (InspectorSection) -> Unit = {},
+    onRefreshSubagents: () -> Unit = {},
+    onLoadSessionTree: () -> Unit = {},
+    onConsumeTreeSheetRequest: () -> Unit = {},
+    onConsumeInspectorRequest: () -> Unit = {},
+    onConsumeStatsSheetRequest: () -> Unit = {},
+    workspaceRoot: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -194,6 +208,7 @@ fun ChatScreen(
     var showStatsSheet by remember { mutableStateOf(false) }
     var showBranchSheet by remember { mutableStateOf(false) }
     var showSubagentsSheet by remember { mutableStateOf(false) }
+    var showTreeSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
     var copyRequest by remember { mutableStateOf<ChatMessage?>(null) }
@@ -231,6 +246,20 @@ fun ChatScreen(
         }
     }
 
+    var workspaceFiles by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(workspaceRoot) {
+        val root = workspaceRoot?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        workspaceFiles = WorkspaceFileIndex.scan(File(root))
+    }
+    val atToken = remember(draft) { WorkspaceFileIndex.extractAtToken(draft) }
+    val atSuggestions = remember(atToken, workspaceFiles) {
+        if (atToken == null) {
+            emptyList()
+        } else {
+            WorkspaceFileIndex.filterMatches(workspaceFiles, atToken.query)
+        }
+    }
+
     LaunchedEffect(state.composerDraftSeq) {
         if (state.composerDraftSeq > 0L) {
             draft = state.composerDraft
@@ -251,6 +280,26 @@ fun ChatScreen(
         if (state.branchPickerRequested) {
             showBranchSheet = true
             onConsumeBranchPickerRequest()
+        }
+    }
+
+    LaunchedEffect(state.sessionTreeRequested) {
+        if (state.sessionTreeRequested) {
+            showTreeSheet = true
+            onConsumeTreeSheetRequest()
+        }
+    }
+
+    LaunchedEffect(state.pendingInspectorSection) {
+        val section = state.pendingInspectorSection ?: return@LaunchedEffect
+        onOpenInspector(section)
+        onConsumeInspectorRequest()
+    }
+
+    LaunchedEffect(state.statsSheetRequested) {
+        if (state.statsSheetRequested) {
+            showStatsSheet = true
+            onConsumeStatsSheetRequest()
         }
     }
 
@@ -381,7 +430,12 @@ fun ChatScreen(
                         title = "Ready in $workspaceName",
                         subtitle = state.currentModel?.let { "Active model: $it" }
                             ?: "Connecting to runtime and discovering models…",
-                    )
+                    ) {
+                        WelcomeInspectorChips(
+                            inspector = state.inspector,
+                            onOpenInspector = onOpenInspector,
+                        )
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Quick prompts",
@@ -524,6 +578,15 @@ fun ChatScreen(
                         }
                         else -> draft = "/${command.name.removePrefix("/")} "
                     }
+                },
+            )
+        }
+
+        if (atSuggestions.isNotEmpty()) {
+            AtFileAutocompleteBar(
+                suggestions = atSuggestions,
+                onSelect = { path ->
+                    draft = WorkspaceFileIndex.applyAtCompletion(draft, path)
                 },
             )
         }
@@ -707,7 +770,25 @@ fun ChatScreen(
                 showSubagentsSheet = false
                 onOpenSubagentTranscript(subagentId)
             },
+            onRefresh = onRefreshSubagents,
             onDismiss = { showSubagentsSheet = false },
+        )
+    }
+
+    if (showTreeSheet) {
+        SessionTreeSheet(
+            entries = state.sessionTree,
+            loading = state.sessionTreeLoading,
+            onBranch = { entryId ->
+                onBranchTo(entryId)
+                showTreeSheet = false
+            },
+            onFork = {
+                onForkSession()
+                showTreeSheet = false
+            },
+            onRefresh = onLoadSessionTree,
+            onDismiss = { showTreeSheet = false },
         )
     }
 
@@ -734,6 +815,27 @@ fun ChatScreen(
             onDismiss = onDismissOpenUrl,
         )
     }
+}
+
+/**
+ * Opens [url] in a Custom Tab, falling back to a plain `ACTION_VIEW` intent.
+ * Returns true when a handler accepted the URL.
+ */
+fun launchCustomTabUrl(context: Context, url: String): Boolean {
+    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+    val customTabOpened = runCatching {
+        CustomTabsIntent.Builder().build().launchUrl(context, uri)
+    }.isSuccess
+    if (customTabOpened) return true
+    return runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+        true
+    }.recoverCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        true
+    }.getOrDefault(false)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1556,6 +1658,7 @@ private fun SubagentsBar(
 private fun SubagentsHubSheet(
     subagents: List<SubagentItem>,
     onOpenTranscript: (String) -> Unit,
+    onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var filter by rememberSaveable { mutableStateOf("all") }
@@ -1564,7 +1667,7 @@ private fun SubagentsHubSheet(
     val filtered = remember(subagents, filter) {
         when (filter) {
             "running" -> subagents.filter { it.running }
-            "done" -> subagents.filterNot { it.running }
+            "finished" -> subagents.filterNot { it.running }
             else -> subagents
         }
     }
@@ -1582,8 +1685,13 @@ private fun SubagentsHubSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Subagents", style = MaterialTheme.typography.titleMedium)
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close subagents")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh subagents")
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close subagents")
+                    }
                 }
             }
             Row(
@@ -1601,9 +1709,9 @@ private fun SubagentsHubSheet(
                     label = { Text("Running $running") },
                 )
                 FilterChip(
-                    selected = filter == "done",
-                    onClick = { filter = "done" },
-                    label = { Text("Done $done") },
+                    selected = filter == "finished",
+                    onClick = { filter = "finished" },
+                    label = { Text("Finished $done") },
                 )
             }
             if (filtered.isEmpty()) {
@@ -1691,6 +1799,261 @@ private fun SubagentRow(
             contentDescription = "Open transcript",
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(14.dp),
+        )
+    }
+}
+
+private data class SessionTreeRow(val entry: SessionTreeEntry, val depth: Int)
+
+/** Flattens nested children so parent links can be rebuilt uniformly. */
+private fun flattenTreeEntries(entries: List<SessionTreeEntry>): List<SessionTreeEntry> {
+    val flat = mutableListOf<SessionTreeEntry>()
+    fun visit(entry: SessionTreeEntry, parentId: String?) {
+        flat += entry.copy(
+            parentId = entry.parentId ?: parentId,
+            children = emptyList(),
+        )
+        entry.children.forEach { child -> visit(child, entry.id) }
+    }
+    entries.forEach { visit(it, null) }
+    return flat
+}
+
+/** Depth-first rows (entry + indentation depth) from flat or nested input. */
+private fun buildSessionTreeRows(entries: List<SessionTreeEntry>): List<SessionTreeRow> {
+    val roots = nestSessionTree(flattenTreeEntries(entries))
+    val rows = mutableListOf<SessionTreeRow>()
+    fun visit(entry: SessionTreeEntry, depth: Int) {
+        rows += SessionTreeRow(entry, depth)
+        entry.children.forEach { child -> visit(child, depth + 1) }
+    }
+    roots.forEach { visit(it, 0) }
+    return rows
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SessionTreeSheet(
+    entries: List<SessionTreeEntry>,
+    loading: Boolean,
+    onBranch: (String) -> Unit,
+    onFork: () -> Unit,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var filter by rememberSaveable { mutableStateOf("all") }
+    var query by rememberSaveable { mutableStateOf("") }
+    val rows = remember(entries) { buildSessionTreeRows(entries) }
+    val activeIds = remember(rows) {
+        val byId = rows.associateBy { it.entry.id }
+        val ids = mutableSetOf<String>()
+        rows.filter { it.entry.active }.forEach { row ->
+            var current: SessionTreeEntry? = row.entry
+            var guard = 0
+            while (current != null && guard < 64) {
+                ids += current.id
+                current = current.parentId?.let { byId[it]?.entry }
+                guard += 1
+            }
+        }
+        ids
+    }
+    val userCount = rows.count { it.entry.role.equals("user", ignoreCase = true) }
+    val activeCount = rows.count { it.entry.active }
+    val filtered = remember(rows, filter, query, activeIds) {
+        val search = query.trim()
+        rows.filter { row ->
+            val matchesFilter = when (filter) {
+                "active" -> row.entry.id in activeIds
+                "user" -> row.entry.role.equals("user", ignoreCase = true)
+                else -> true
+            }
+            val matchesQuery = search.isEmpty() ||
+                row.entry.label.contains(search, ignoreCase = true) ||
+                row.entry.preview.contains(search, ignoreCase = true) ||
+                row.entry.id.contains(search, ignoreCase = true)
+            matchesFilter && matchesQuery
+        }
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Session tree", style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh session tree")
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close session tree")
+                    }
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = filter == "all",
+                    onClick = { filter = "all" },
+                    label = { Text("All ${rows.size}") },
+                )
+                FilterChip(
+                    selected = filter == "active",
+                    onClick = { filter = "active" },
+                    label = { Text("Active $activeCount") },
+                )
+                FilterChip(
+                    selected = filter == "user",
+                    onClick = { filter = "user" },
+                    label = { Text("User $userCount") },
+                )
+            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("Search entries…") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+            )
+            if (loading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            when {
+                filtered.isEmpty() -> Text(
+                    text = when {
+                        loading -> "Loading branch tree…"
+                        entries.isEmpty() -> "No branch tree available for this session."
+                        else -> "No entries match this filter."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                else -> LazyColumn(
+                    modifier = Modifier.heightIn(max = 440.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(filtered) { row ->
+                        SessionTreeRowItem(
+                            row = row,
+                            onBranch = onBranch,
+                            onFork = onFork,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "Tap to branch · long-press to fork",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SessionTreeRowItem(
+    row: SessionTreeRow,
+    onBranch: (String) -> Unit,
+    onFork: () -> Unit,
+) {
+    val entry = row.entry
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = { onBranch(entry.id) },
+                onLongClick = onFork,
+            )
+            .padding(
+                start = (row.depth * 14).dp,
+                top = 6.dp,
+                bottom = 6.dp,
+                end = 4.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = if (entry.children.isEmpty()) {
+                AragentIcons.Outlined.Description
+            } else {
+                AragentIcons.Outlined.CallSplit
+            },
+            contentDescription = null,
+            tint = if (entry.active) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.size(14.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = entry.label.ifBlank { entry.id },
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (entry.active) {
+                    TreeBadge("active")
+                }
+                if (entry.active && entry.children.isEmpty()) {
+                    TreeBadge("leaf")
+                }
+            }
+            if (entry.preview.isNotBlank() && entry.preview != entry.label) {
+                Text(
+                    text = entry.preview.replace('\n', ' '),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Text(
+            text = entry.role.orEmpty(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun TreeBadge(text: String) {
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        shape = RoundedCornerShape(4.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
         )
     }
 }
@@ -2046,6 +2409,82 @@ private fun RetryBanner(state: ChatUiState, onAbortRetry: () -> Unit) {
 }
 
 @Composable
+private fun WelcomeInspectorChips(
+    inspector: InspectorSnapshot,
+    onOpenInspector: (InspectorSection) -> Unit,
+) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        InspectorSummaryChip(
+            label = "MCP: ${inspector.mcpServers.size}",
+            onClick = { onOpenInspector(InspectorSection.MCP) },
+        )
+        InspectorSummaryChip(
+            label = "Skills: ${inspector.skills.size}",
+            onClick = { onOpenInspector(InspectorSection.SKILLS) },
+        )
+        InspectorSummaryChip(
+            label = "Context: ${inspector.contextFiles.size}",
+            onClick = { onOpenInspector(InspectorSection.CONTEXT) },
+        )
+        InspectorSummaryChip(
+            label = "Memory: ${inspector.memoryEntries.size}",
+            onClick = { onOpenInspector(InspectorSection.MEMORY) },
+        )
+    }
+}
+
+@Composable
+private fun InspectorSummaryChip(label: String, onClick: () -> Unit) {
+    SuggestionChip(
+        onClick = onClick,
+        label = { Text(label, maxLines = 1) },
+    )
+}
+
+@Composable
+private fun AtFileAutocompleteBar(
+    suggestions: List<String>,
+    onSelect: (String) -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+            suggestions.forEach { path ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(path) }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.Description,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = "@$path",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SlashAutocompleteBar(
     suggestions: List<ChatSlashCommand>,
     onSelect: (ChatSlashCommand) -> Unit,
@@ -2167,6 +2606,7 @@ private fun BashResultCard(bash: ChatTimelineItem.BashResult) {
                     color = if (bash.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
+                BashContextBadge(excluded = bash.excludedFromContext)
                 when {
                     bash.running -> CircularProgressIndicator(
                         modifier = Modifier.size(15.dp),
@@ -2242,7 +2682,7 @@ private fun TerminalBashLine(bash: ChatTimelineItem.BashResult) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "!",
+                    text = if (bash.excludedFromContext) "!!" else "!",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
@@ -2256,6 +2696,7 @@ private fun TerminalBashLine(bash: ChatTimelineItem.BashResult) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                BashContextBadge(excluded = bash.excludedFromContext)
                 Text(
                     text = when {
                         bash.running -> "…"
@@ -2281,6 +2722,31 @@ private fun TerminalBashLine(bash: ChatTimelineItem.BashResult) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BashContextBadge(excluded: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        color = if (excluded) {
+            colors.surfaceContainerHighest.copy(alpha = 0.6f)
+        } else {
+            colors.primaryContainer.copy(alpha = 0.45f)
+        },
+        shape = RoundedCornerShape(4.dp),
+    ) {
+        Text(
+            text = if (excluded) "excluded from context" else "in context",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (excluded) {
+                colors.onSurfaceVariant.copy(alpha = 0.6f)
+            } else {
+                colors.onPrimaryContainer
+            },
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+        )
     }
 }
 
@@ -3191,7 +3657,7 @@ private fun TranscriptMessageRow(message: ChatMessage) {
 
 @Composable
 private fun PendingOpenUrlDialog(url: String, onDismiss: () -> Unit) {
-    val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val safeUrl = url.trim()
@@ -3220,7 +3686,7 @@ private fun PendingOpenUrlDialog(url: String, onDismiss: () -> Unit) {
         confirmButton = {
             TextButton(
                 onClick = {
-                    runCatching { uriHandler.openUri(safeUrl) }
+                    launchCustomTabUrl(context, safeUrl)
                     onDismiss()
                 },
             ) {

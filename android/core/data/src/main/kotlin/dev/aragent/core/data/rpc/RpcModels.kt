@@ -163,6 +163,8 @@ sealed interface RpcCommand {
     data class Bash(
         val id: String? = null,
         val command: String,
+        /** `!!cmd` runs locally without adding the command or its output to the context. */
+        val excludeFromContext: Boolean? = null,
     ) : RpcCommand
 
     @Serializable
@@ -325,6 +327,30 @@ sealed interface RpcCommand {
         val id: String? = null,
         val queue: String,
         val index: Int,
+    ) : RpcCommand
+
+    /** Branch/entry tree for the `/tree` sheet. */
+    @Serializable
+    @SerialName("get_session_tree")
+    data class GetSessionTree(val id: String? = null) : RpcCommand
+
+    /** Runtime inspector: MCP servers, skills, context files and memory. */
+    @Serializable
+    @SerialName("get_inspector")
+    data class GetInspector(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("mcp_login")
+    data class McpLogin(
+        val id: String? = null,
+        val serverName: String,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("mcp_logout")
+    data class McpLogout(
+        val id: String? = null,
+        val serverName: String,
     ) : RpcCommand
 }
 fun RpcCommand.toJson(): String = RpcJson.encodeToString(RpcCommand.serializer(), this)

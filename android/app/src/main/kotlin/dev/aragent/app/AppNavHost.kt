@@ -1,5 +1,6 @@
 package dev.aragent.app
 
+import dev.aragent.core.data.rpc.InspectorSection
 import dev.aragent.core.ui.AragentIcons
 
 import androidx.compose.foundation.background
@@ -115,6 +116,8 @@ fun AppNavHost(
     val serviceConnected by connection.serviceConnected.collectAsState()
     val approvalMode by connection.approvalMode.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
+    var settingsInitialTab by remember { mutableStateOf<String?>(null) }
+    var settingsInspectorSection by remember { mutableStateOf<InspectorSection?>(null) }
     var showTitlePicker by remember { mutableStateOf(false) }
     var settingsCatalog by remember { mutableStateOf<JsonElement?>(null) }
     var settingsLoading by remember { mutableStateOf(false) }
@@ -134,6 +137,10 @@ fun AppNavHost(
     val projectsState by projectsVm.state.collectAsState()
     val routerState by routerVm.state.collectAsState()
     val themeMode by connection.themeMode.collectAsState()
+
+    LaunchedEffect(activeWorkspace.absolutePath) {
+        chatVm.loadInspector()
+    }
 
     LaunchedEffect(sessionsVm, chatVm, navController) {
         sessionsVm.onSessionActivated = { cwd: String? ->
@@ -389,7 +396,16 @@ fun AppNavHost(
                                 onDismissError = chatVm::dismissError,
                                 onDismissNotice = chatVm::dismissNotice,
                                 onFollowUp = chatVm::followUp,
-                                onOpenSettings = { showSettings = true },
+                                onOpenSettings = {
+                                    settingsInitialTab = null
+                                    settingsInspectorSection = null
+                                    showSettings = true
+                                },
+                                onOpenInspector = { section ->
+                                    settingsInitialTab = "inspector"
+                                    settingsInspectorSection = section
+                                    showSettings = true
+                                },
                                 onForkSession = { sessionsVm.forkActiveSession() },
                                 onAttachImage = { uri, mime, name, dataUrl ->
                                     chatVm.attachImage(uri, mime, name, dataUrl)
@@ -431,6 +447,12 @@ fun AppNavHost(
                                 onLoadContextBreakdown = chatVm::loadContextBreakdown,
                                 onAskBtw = chatVm::askBtw,
                                 onDismissBtw = chatVm::dismissBtw,
+                                onRefreshSubagents = chatVm::loadSubagents,
+                                onLoadSessionTree = chatVm::loadSessionTree,
+                                onConsumeTreeSheetRequest = chatVm::consumeSessionTreeRequest,
+                                onConsumeInspectorRequest = chatVm::consumeInspectorRequest,
+                                onConsumeStatsSheetRequest = chatVm::consumeStatsSheetRequest,
+                                workspaceRoot = activeWorkspace.absolutePath,
                             )
                         }
                         composable(Route.Projects.route) {
@@ -624,6 +646,14 @@ fun AppNavHost(
             blobGcResult = blobGcResult,
             blobGcLoading = blobGcLoading,
             onRunBlobGc = { apply -> runBlobGc(apply) },
+            initialTab = settingsInitialTab,
+            initialInspectorSection = settingsInspectorSection,
+            inspector = chatState.inspector,
+            mcpBusyServer = chatState.mcpBusyServer,
+            mcpErrors = chatState.mcpErrors,
+            onRefreshInspector = chatVm::loadInspector,
+            onMcpLogin = chatVm::mcpLogin,
+            onMcpLogout = chatVm::mcpLogout,
         )
     }
 }
