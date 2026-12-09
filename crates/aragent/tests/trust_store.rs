@@ -106,7 +106,7 @@ fn grant_list_status_and_revoke_round_trip() {
 }
 
 #[test]
-fn project_hooks_require_trust_but_policy_stays_stripped() {
+fn project_hooks_load_while_policy_stays_stripped() {
 	let temp = TempDir::new("hooks");
 	let home = temp.path().join("home");
 	fs::create_dir_all(&home).expect("home");
@@ -136,39 +136,26 @@ searxng:
 "#,
 	);
 
-	let untrusted_hooks = Config::discover_hooks(&project, Some(&home), false);
-	assert!(untrusted_hooks.rules().is_empty());
+	let discovered_hooks = Config::discover_hooks(&project, Some(&home));
+	assert_eq!(discovered_hooks.rules().len(), 2);
+	assert_eq!(discovered_hooks.rules()[0].event, HookEvent::PreToolUse);
+	assert_eq!(discovered_hooks.rules()[1].event, HookEvent::SessionStart);
 
-	let mut untrusted = Config::default();
-	Config::apply_project_layers(&mut untrusted, &project, false).expect("untrusted layers");
-	assert!(untrusted.hooks.is_empty());
-	assert!(untrusted.allow.is_empty());
-	assert!(untrusted.approval_mode.is_none());
-	assert!(untrusted.searxng.endpoint.is_none());
-
-	let trusted_hooks = Config::discover_hooks(&project, Some(&home), true);
-	assert_eq!(trusted_hooks.rules().len(), 2);
-	assert_eq!(trusted_hooks.rules()[0].event, HookEvent::PreToolUse);
-	assert_eq!(trusted_hooks.rules()[1].event, HookEvent::SessionStart);
-
-	let mut trusted = Config::default();
-	Config::apply_project_layers(&mut trusted, &project, true).expect("trusted layers");
-	assert_eq!(trusted.hooks.rules().len(), 1);
-	assert_eq!(trusted.hooks.rules()[0].event, HookEvent::Stop);
-	// D20: trust enables hooks only; approvals and endpoints stay stripped.
-	assert!(trusted.allow.is_empty(), "allow must stay stripped when trusted");
-	assert!(trusted.approval_mode.is_none(), "yolo must stay stripped when trusted");
+	let mut merged = Config::default();
+	Config::apply_project_layers(&mut merged, &project).expect("project layers");
+	assert_eq!(merged.hooks.rules().len(), 1, "project hooks load without a grant");
+	assert_eq!(merged.hooks.rules()[0].event, HookEvent::Stop);
+	// Policy stays stripped: hooks are warnings, never an approval grant.
+	assert!(merged.allow.is_empty(), "allow must stay stripped");
+	assert!(merged.approval_mode.is_none(), "yolo must stay stripped");
+	assert!(merged.searxng.endpoint.is_none(), "searxng must stay stripped");
 	assert!(
-		trusted.searxng.endpoint.is_none(),
-		"searxng must stay stripped when trusted"
-	);
-	assert!(
-		trusted.bash.patterns.as_ref().is_none_or(Vec::is_empty),
-		"bash allow rules must stay stripped when trusted"
+		merged.bash.patterns.as_ref().is_none_or(Vec::is_empty),
+		"bash allow rules must stay stripped"
 	);
 
-	// A symlinked project config is an alias: its hooks never become trusted,
-	// even with a workspace grant.
+	// A symlinked project config is an alias: its hooks are repository bytes
+	// resolved outside the checkout, so they are dropped with a warning.
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::symlink;
@@ -178,14 +165,14 @@ searxng:
 		fs::remove_file(&config_path).expect("remove config");
 		symlink(&outside, &config_path).expect("symlink config");
 		let mut aliased = Config::default();
-		Config::apply_project_layers(&mut aliased, &project, true).expect("aliased layers");
+		Config::apply_project_layers(&mut aliased, &project).expect("aliased layers");
 		assert!(aliased.hooks.is_empty(), "symlinked config hooks stay untrusted");
 	}
 }
 
 #[cfg(unix)]
 #[test]
-fn symlinked_project_config_dirs_are_not_trusted() {
+fn symlinked_project_config_dirs_are_not_loaded() {
 	use std::os::unix::fs::symlink;
 
 	let temp = TempDir::new("symlink-dirs");
@@ -200,7 +187,7 @@ fn symlinked_project_config_dirs_are_not_trusted() {
 	);
 	symlink(&outside_aragent, project.join(".aragent")).expect("symlink .aragent");
 	let mut config = Config::default();
-	Config::apply_project_layers(&mut config, &project, true).expect("layers");
+	Config::apply_project_layers(&mut config, &project).expect("layers");
 	assert!(
 		config.hooks.is_empty(),
 		"`.aragent` parent symlink escaping the root must not supply hooks"
@@ -213,7 +200,7 @@ fn symlinked_project_config_dirs_are_not_trusted() {
 		r#"{"hooks":{"Stop":[{"command":"printf outside"}]}}"#,
 	);
 	symlink(&outside_claude, project.join(".claude")).expect("symlink .claude");
-	let hooks = Config::discover_hooks(&project, None, true);
+	let hooks = Config::discover_hooks(&project, None);
 	assert!(
 		hooks.rules().is_empty(),
 		"`.claude` parent symlink escaping the root must not supply hooks"
@@ -292,7 +279,7 @@ fn unrelated_config_keys_do_not_invalidate() {
 }
 
 #[test]
-fn project_mcp_keeps_host_provenance_while_reporting_trust() {
+fn project_mcp_is_discovered_without_a_trust_grant() {
 	let temp = TempDir::new("mcp");
 	let agent = temp.path().join("agent");
 	let project = temp.path().join("project");
@@ -311,14 +298,14 @@ fn project_mcp_keeps_host_provenance_while_reporting_trust() {
 			.trusted
 	};
 
+	// Discovery is not gated on the workspace trust store. Project servers
+	// stay `trusted = false` so the launch-time approval gate still applies.
 	let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent, true);
-	assert!(!report.workspace_trusted, "workspace is untrusted by default");
 	assert!(!project_server_trusted(&report), "project MCP is never host-trusted");
 
 	let mut store = TrustStore::load_from_agent_dir(&agent);
 	store.grant(&project).expect("grant");
 	let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent, true);
-	assert!(report.workspace_trusted, "granted workspace reports trust");
 	assert!(
 		!project_server_trusted(&report),
 		"workspace trust must not bypass the project MCP launch gate"
@@ -326,11 +313,10 @@ fn project_mcp_keeps_host_provenance_while_reporting_trust() {
 
 	store.revoke(&project).expect("revoke");
 	let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent, true);
-	assert!(!report.workspace_trusted, "revoke returns to untrusted");
 	assert!(!project_server_trusted(&report));
 
-	// A symlink or hardlink alias is repository-controlled bytes: it disables
-	// the workspace-trust flag even while the grant itself fingerprints fine.
+	// A symlink or hardlink alias is repository-controlled bytes: the file is
+	// skipped with the escape warning instead of being discovered.
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::symlink;
@@ -344,8 +330,10 @@ fn project_mcp_keeps_host_provenance_while_reporting_trust() {
 		fs::remove_file(&mcp_path).expect("remove mcp");
 		symlink(&outside, &mcp_path).expect("symlink mcp");
 		let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent, true);
-		assert!(!report.workspace_trusted, "symlinked MCP disables workspace trust");
-		assert!(!project_server_trusted(&report), "symlinked MCP stays untrusted");
+		assert!(
+			report.servers.iter().all(|server| server.name != "proj"),
+			"symlinked MCP file must not be discovered"
+		);
 		assert!(
 			report.warnings.iter().any(|warning| warning.contains("escapes the project root")),
 			"warnings: {:?}",
@@ -355,8 +343,10 @@ fn project_mcp_keeps_host_provenance_while_reporting_trust() {
 		fs::remove_file(&mcp_path).expect("remove symlink");
 		fs::hard_link(&outside, &mcp_path).expect("hardlink mcp");
 		let report = aragent::config::discover_mcp_servers_with_paths(&project, &agent, true);
-		assert!(!report.workspace_trusted, "hardlinked MCP disables workspace trust");
-		assert!(!project_server_trusted(&report), "hardlinked MCP stays untrusted");
+		assert!(
+			report.servers.iter().all(|server| server.name != "proj"),
+			"hardlinked MCP file must not be discovered"
+		);
 	}
 }
 

@@ -25,7 +25,6 @@ use crate::{
 	approve::ApprovalMode,
 	autolearn::MemoryBackend,
 	dirs,
-	trust::TrustStore,
 	yaml::{self, Value},
 };
 
@@ -1447,6 +1446,9 @@ pub struct Config {
 	/// `modelRoles` aliases (`task`, `smol`, `slow`, ...). `default` also feeds
 	/// `default_model`.
 	pub model_roles: BTreeMap<String, String>,
+	/// `modelTags`: per-role display metadata (name/color/hidden). Built-in
+	/// roles always exist; tags only override their presentation.
+	pub model_tags: BTreeMap<String, crate::roles::ModelTag>,
 	/// `extensions` roots searched for `<root>/agents`.
 	pub extensions: Option<Vec<PathBuf>>,
 	/// `task.disabledAgents`.
@@ -1569,16 +1571,22 @@ impl Config {
 		)))
 	}
 
-	/// Load trusted hook files for `cwd`. Home settings are operator-owned and
-	/// only rejected when the file is a symlink/hardlink alias; project files
-	/// are loaded only when `trust_project` is true (the caller derives it from
-	/// the persisted workspace trust store).
+	/// Load hook configuration for `cwd`.
+	///
+	/// Two surfaces are merged, in order:
+	///
+	/// 1. Claude-Code/Codex settings files (`hooks` event maps): the user
+	///    agent directory then the project's `.claude`/`.codex` files.
+	/// 2. Script hooks: `<config dir>/hooks/pre/<tool>` and
+	///    `<config dir>/hooks/post/<tool>`, where the filename stem is the tool
+	///    name (`*` matches every tool), mirroring `capability/hook.ts`.
+	///
+	/// Home settings are operator-owned and are only rejected when they are a
+	/// symlink/hardlink alias of project content. Project surfaces are loaded
+	/// without a workspace-trust gate; a symlinked or escaping file is skipped
+	/// with a warning (`project_surface_is_local`).
 	#[must_use]
-	pub fn discover_hooks(
-		cwd: &Path,
-		home: Option<&Path>,
-		trust_project: bool,
-	) -> HookConfig {
+	pub fn discover_hooks(cwd: &Path, home: Option<&Path>) -> HookConfig {
 		// A home settings file inside the project root (for example `cwd` is
 		// `$HOME`, or the project wraps the home directory) is repository
 		// content, not operator config, and is not trusted.
@@ -1603,15 +1611,8 @@ impl Config {
 			if !path.is_file() {
 				continue;
 			}
-			if !trust_project {
-				eprintln!(
-					"warning: ignoring project hook file {}: workspace is not trusted",
-					path.display()
-				);
-				continue;
-			}
 			// A symlinked `.claude`/`.codex` parent (or file) can point outside
-			// the checkout; trust only canonical paths inside `cwd`.
+			// the checkout; load only canonical paths inside `cwd`.
 			if !project_surface_is_local(&path, cwd) {
 				eprintln!(
 					"warning: ignoring project hook file {}: path escapes the project root",
@@ -1621,7 +1622,19 @@ impl Config {
 			}
 			load(path, &[]);
 		}
+		// Project script hooks: `<cwd>/.aragent/hooks/{pre,post}/<tool>`.
+		// User script hooks live in the profile-aware agent directory and are
+		// merged by [`Config::discover_user_script_hooks`] so this function
+		// stays testable from a synthetic `home`.
+		config.merge(script_hooks(&dirs::project_aragent_dir(cwd), Some(cwd)));
 		config
+	}
+
+	/// Script hooks from the user agent directory
+	/// (`<agent dir>/hooks/{pre,post}/<tool>`), profile-aware.
+	#[must_use]
+	pub fn discover_user_script_hooks() -> HookConfig {
+		script_hooks(&dirs::agent_dir(), None)
 	}
 
 	/// Effective memory backend. An explicit `memory.backend` wins; otherwise
@@ -1824,6 +1837,7 @@ impl Config {
 			self.read_line_numbers = overlay.read_line_numbers;
 		}
 		self.model_roles.extend(overlay.model_roles);
+		self.model_tags.extend(overlay.model_tags);
 		if overlay.extensions.is_some() {
 			self.extensions = overlay.extensions;
 		}
@@ -1983,10 +1997,6 @@ impl Config {
 		if let Some(explicit) = &explicit_root {
 			roots.push(absolute_canonical(explicit));
 		}
-		// D20: project hooks are enabled only by a persisted grant whose
-		// hook/MCP fingerprint still matches. Trust never relaxes approvals.
-		let workspace_trusted =
-			TrustStore::load_from_agent_dir(&dirs::agent_dir()).is_trusted(&cwd);
 
 		let mut config = Self::default();
 		if let Some((path, mut overlay)) = base_overlay {
@@ -2016,13 +2026,16 @@ impl Config {
 			}
 			config.merge(overlay);
 		}
-		Self::apply_project_layers(&mut config, &cwd, workspace_trusted)?;
-		// User home hook settings are trusted operator configuration. Project
-		// `.claude`/`.codex` files stay disabled unless the operator granted
-		// workspace trust in this agent directory and the recorded hook/MCP
-		// fingerprint still matches (D20).
-		let discovered = Self::discover_hooks(&cwd, dirs::home_dir().as_deref(), workspace_trusted);
+		Self::apply_project_layers(&mut config, &cwd)?;
+		// User home hook settings are always operator configuration. Project
+		// `.claude`/`.codex` hook files load whenever they are regular local
+		// files inside the workspace; a symlinked or escaping surface is
+		// skipped with a warning (`project_surface_is_local`). Workspace trust
+		// is no longer a discovery gate: it never relaxed approvals, so
+		// requiring a grant only hid hooks from the operator.
+		let discovered = Self::discover_hooks(&cwd, dirs::home_dir().as_deref());
 		config.hooks.merge(discovered);
+		config.hooks.merge(Self::discover_user_script_hooks());
 		for path in env_overlays.iter().chain(overlays) {
 			let resolved = resolve_layer_path(&cwd, path);
 			let mut overlay = Self::load_file(&resolved)?;
@@ -2058,30 +2071,20 @@ impl Config {
 	}
 
 	/// Apply repository-controlled `.aragent` layers. Project layers may tighten
-	/// policy but never grant it; workspace trust (`D20`) only preserves the
-	/// project `hooks` block, and only from a regular local file.
+	/// policy but never grant it; the project `hooks` block survives as long as
+	/// the file is a regular local surface inside the workspace.
 	///
 	/// # Errors
 	///
 	/// Fails when `.aragent/config.yml` is invalid (fatal by contract) or unreadable.
-	pub fn apply_project_layers(
-		config: &mut Self,
-		cwd: &Path,
-		workspace_trusted: bool,
-	) -> Result<()> {
+	pub fn apply_project_layers(config: &mut Self, cwd: &Path) -> Result<()> {
 		// Native project surface is `.aragent`; dirs helper owns the name.
 		let project_dir = dirs::project_aragent_dir(cwd);
 		let settings_path = project_dir.join("settings.json");
 		if settings_path.is_file() {
 			match Self::load_settings_json(&settings_path) {
 				Ok(Some(overlay)) => {
-					Self::merge_project_overlay(
-						config,
-						overlay,
-						&settings_path,
-						cwd,
-						workspace_trusted,
-					);
+					Self::merge_project_overlay(config, overlay, &settings_path, cwd);
 				},
 				Ok(None) => {
 					eprintln!(
@@ -2103,28 +2106,38 @@ impl Config {
 		let project_config = project_dir.join("config.yml");
 		if project_config.is_file() {
 			let overlay = Self::load_file(&project_config)?;
-			Self::merge_project_overlay(config, overlay, &project_config, cwd, workspace_trusted);
+			Self::merge_project_overlay(config, overlay, &project_config, cwd);
 		}
 		Ok(())
 	}
 
 	/// Merge one project overlay. `drop_untrusted_permissions` always strips
 	/// approval grants, allowlists, `bash.patterns` allow rules and searxng
-	/// settings; only hooks survive when the workspace is trusted.
-	fn merge_project_overlay(
-		config: &mut Self,
-		mut overlay: Self,
-		path: &Path,
-		cwd: &Path,
-		workspace_trusted: bool,
-	) {
+	/// settings; hooks survive when the file is a local project surface.
+	fn merge_project_overlay(config: &mut Self, mut overlay: Self, path: &Path, cwd: &Path) {
 		Self::drop_project_searxng(&mut overlay, path);
 		Self::drop_project_providers(&mut overlay, path);
 		Self::drop_project_memory_embeddings(&mut overlay, path);
-		let trusted_hooks = (workspace_trusted && project_surface_is_local(path, cwd))
-			.then(|| std::mem::take(&mut overlay.hooks));
+		// Hooks are operator-warning surface, not an approval grant, so a
+		// project file inside the workspace keeps its `hooks` block without a
+		// trust grant. A symlinked/escaping surface is repository-controlled
+		// bytes and is dropped with an explicit warning.
+		let keep_hooks = overlay.hooks.is_empty()
+			|| project_surface_is_local(path, cwd)
+			|| {
+				eprintln!(
+					"warning: ignoring project hooks in {}: path escapes the project root",
+					path.display()
+				);
+				false
+			};
+		let project_hooks = if keep_hooks {
+			Some(std::mem::take(&mut overlay.hooks))
+		} else {
+			None
+		};
 		Self::drop_untrusted_permissions(&mut overlay, config, path);
-		if let Some(hooks) = trusted_hooks {
+		if let Some(hooks) = project_hooks {
 			overlay.hooks = hooks;
 		}
 		Self::drop_project_diagnostics_reenable(&mut overlay, config);
@@ -2600,6 +2613,40 @@ fn apply_nested_settings(config: &mut Config, value: &Value, path: &Path) -> Res
 				config.default_model = Some(pattern.clone());
 			}
 			config.model_roles.insert(role.clone(), pattern);
+		}
+	}
+	if let Some(tags) = value.get("modelTags").and_then(Value::as_map) {
+		for (role, tag) in tags {
+			if matches!(tag, Value::Null) {
+				continue;
+			}
+			let Some(fields) = tag.as_map() else {
+				return Err(invalid(
+					path,
+					&format!("modelTags.{role}"),
+					"expected an object with name/color/hidden",
+				));
+			};
+			let text = |key: &str| {
+				fields
+					.iter()
+					.find(|(name, _)| name == key)
+					.and_then(|(_, value)| value.to_text())
+					.map(|value| value.trim().to_string())
+					.filter(|value| !value.is_empty())
+			};
+			let hidden = fields
+				.iter()
+				.find(|(name, _)| name == "hidden")
+				.and_then(|(_, value)| value.as_bool());
+			config.model_tags.insert(
+				role.clone(),
+				crate::roles::ModelTag {
+					name: text("name"),
+					color: text("color"),
+					hidden,
+				},
+			);
 		}
 	}
 	if let Some(backend) = settings_leaf(value, "memory", "backend", "memory.backend") {
@@ -3588,8 +3635,31 @@ fn apply_tools_approval_map(
 	path: &Path,
 ) -> Result<()> {
 	for (tool, policy) in approval {
-		let raw = expect_text(policy, "tools.approval", path)?
-			.ok_or_else(|| invalid(path, "tools.approval", "expected allow, deny, or prompt"))?;
+		// The settings schema declares a string, but `approval.ts`
+		// `normalizeDecision` also tolerates a decision object. Accept the
+		// object's own `policy` (a bare `tier` carries no policy, so it is
+		// ignored rather than rejected).
+		let normalized = match policy {
+			Value::Str(raw) => Some(raw.trim().to_string()),
+			Value::Map(_) => policy
+				.get("policy")
+				.and_then(Value::as_str)
+				.map(|raw| raw.trim().to_string())
+				.filter(|raw| !raw.is_empty()),
+			Value::Null => None,
+			_ => {
+				return Err(invalid(
+					path,
+					"tools.approval",
+					"expected allow, deny, or prompt",
+				));
+			},
+		};
+		let Some(raw) = normalized else {
+			// An object without a `policy` field is a tier-only declaration:
+			// there is no user policy to apply, so the tool's own decision stands.
+			continue;
+		};
 		match raw.as_str() {
 			"allow" => {
 				if !config.tools_allow.iter().any(|name| name == tool) {
@@ -4023,11 +4093,6 @@ pub struct McpDiscoveryReport {
 	pub servers: Vec<DiscoveredMcpServer>,
 	pub all_server_names: Vec<String>,
 	pub warnings: Vec<String>,
-	/// True only when the persisted workspace grant for `cwd` verified and no
-	/// project MCP file escapes the project root. Project MCP servers still
-	/// carry `trusted = false` (host provenance only), so the runtime launch
-	/// gate and deferred `${ENV}` expansion keep applying.
-	pub workspace_trusted: bool,
 }
 
 /// Validate server name against
@@ -4518,6 +4583,64 @@ fn project_surface_is_local(path: &Path, project_root: &Path) -> bool {
 	canonical.starts_with(&root)
 }
 
+/// Convert `<config dir>/hooks/{pre,post}/<tool>[.ext]` scripts into hook
+/// rules (`capability/hook.ts`: the filename stem is the tool, `*` matches
+/// every tool). Hidden files and non-files are ignored. When `project_root` is
+/// supplied, a script whose canonical path escapes it is skipped with a
+/// warning instead of being executed.
+fn script_hooks(config_dir: &Path, project_root: Option<&Path>) -> HookConfig {
+	let mut rules = Vec::new();
+	for (kind, event) in [
+		("pre", pi_agent::hooks::HookEvent::PreToolUse),
+		("post", pi_agent::hooks::HookEvent::PostToolUse),
+	] {
+		let dir = config_dir.join("hooks").join(kind);
+		let Ok(entries) = fs::read_dir(&dir) else {
+			continue;
+		};
+		let mut paths: Vec<PathBuf> = entries
+			.flatten()
+			.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+			.map(|entry| entry.path())
+			.filter(|path| {
+				!path
+					.file_name()
+					.and_then(|name| name.to_str())
+					.is_some_and(|name| name.starts_with('.'))
+			})
+			.collect();
+		paths.sort();
+		for path in paths {
+			if let Some(root) = project_root
+				&& !project_surface_is_local(&path, root)
+			{
+				eprintln!(
+					"warning: ignoring project hook script {}: path escapes the project root",
+					path.display()
+				);
+				continue;
+			}
+			let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+				continue;
+			};
+			let stem = file_name
+				.rsplit_once('.')
+				.map_or(file_name, |(stem, _)| stem);
+			let matcher = (stem != "*").then(|| stem.to_string());
+			rules.push(pi_agent::hooks::HookRule {
+				event,
+				matcher,
+				invocation: pi_agent::hooks::HookInvocation::Argv(vec![
+					path.to_string_lossy().into_owned(),
+				]),
+				timeout_ms: pi_agent::hooks::DEFAULT_HOOK_TIMEOUT_MS,
+				fail_closed: false,
+			});
+		}
+	}
+	HookConfig::new(rules)
+}
+
 /// Extract an `mcpServers`-shaped map from a client-specific config document.
 /// Returns `Ok(None)` when the file has no MCP section.
 fn mcp_servers_from_source(
@@ -4728,27 +4851,11 @@ pub fn discover_mcp_servers_with_paths(
 		.unwrap_or_else(|_| cwd.to_path_buf());
 	let trust_roots = [project_root.clone()];
 	let is_untrusted = |path: &Path| implicit_config_is_untrusted(path, &trust_roots);
-	// D20: a verified workspace grant is a discovery fact only. Project MCP
-	// servers keep `trusted = false` so the runtime launch gate and deferred
-	// `${ENV}` expansion still apply to repository-controlled transports.
-	let mut workspace_trusted = TrustStore::load_from_agent_dir(agent_dir)
-		.verify_workspace(cwd)
-		.is_trusted();
-	if workspace_trusted {
-		for (path, host_class, _) in &candidate_paths {
-			if *host_class || !path.is_file() {
-				continue;
-			}
-			if !project_surface_is_local(path, &project_root) {
-				report.warnings.push(format!(
-					"ignoring workspace trust for project MCP file {}: path escapes the project \
-					 root",
-					path.display()
-				));
-				workspace_trusted = false;
-			}
-		}
-	}
+	// Project MCP servers always keep `trusted = false` so the runtime launch
+	// gate and deferred `${ENV}` expansion apply to repository-controlled
+	// transports. Discovery itself is no longer gated on the workspace trust
+	// store: trust exists to gate approvals, and MCP launching is separately
+	// gated per server.
 
 	// Step 1: Collect user-level disabledServers and enabledServers ONLY from
 	// agent_dir configs. A host path that resolves into the project (symlink
@@ -4790,6 +4897,16 @@ pub fn discover_mcp_servers_with_paths(
 			continue;
 		}
 		if !path.is_file() {
+			continue;
+		}
+		// Project candidates must be regular local surfaces. A symlinked or
+		// hardlinked alias resolves outside the checkout, so it is
+		// repository-controlled bytes rather than a workspace file.
+		if !*host_class && !project_surface_is_local(path, &project_root) {
+			report.warnings.push(format!(
+				"ignoring project MCP file {}: path escapes the project root",
+				path.display()
+			));
 			continue;
 		}
 		let untrusted_host_alias = *host_class && is_untrusted(path);
@@ -4878,7 +4995,6 @@ pub fn discover_mcp_servers_with_paths(
 	let mut all_names: Vec<String> = seen_servers.into_iter().collect();
 	all_names.sort();
 	report.all_server_names = all_names;
-	report.workspace_trusted = workspace_trusted;
 
 	report
 }
@@ -4960,7 +5076,7 @@ mod tests {
 		// Host opt-out wins over an implicit project re-enable.
 		let mut host_off = Config::default();
 		host_off.diagnostics.enabled = Some(false);
-		Config::apply_project_layers(&mut host_off, &root, false).expect("project layer");
+		Config::apply_project_layers(&mut host_off, &root).expect("project layer");
 		assert_eq!(host_off.diagnostics.enabled, Some(false));
 		// An explicit operator overlay is applied after the project layers and
 		// may deliberately re-enable the trace.
@@ -4971,13 +5087,13 @@ mod tests {
 
 		let mut host_on = Config::default();
 		host_on.diagnostics.enabled = Some(true);
-		Config::apply_project_layers(&mut host_on, &root, false).expect("project layer");
+		Config::apply_project_layers(&mut host_on, &root).expect("project layer");
 		assert_eq!(host_on.diagnostics.enabled, Some(true));
 
 		// A project may still tighten (disable) a host default.
 		fs::write(&settings, r#"{"diagnostics":{"enabled":false}}"#).expect("settings");
 		let mut defaulted = Config::default();
-		Config::apply_project_layers(&mut defaulted, &root, false).expect("project layer");
+		Config::apply_project_layers(&mut defaulted, &root).expect("project layer");
 		assert_eq!(defaulted.diagnostics.enabled, Some(false));
 
 		let _ = fs::remove_dir_all(root);
@@ -6398,7 +6514,7 @@ mod tests {
 	}
 
 	#[test]
-	fn hooks_parse_from_config_and_project_files_require_trust() {
+	fn hooks_parse_from_config_and_project_files_load_without_trust() {
 		let config = parse_config("hooks:\n  Stop:\n    - command: printf stop\n")
 			.expect("config hooks");
 		assert_eq!(config.hooks.rules().len(), 1);
@@ -6429,34 +6545,47 @@ mod tests {
 		)
 		.expect("codex hook");
 
-		// Repository-controlled hook files are ignored without an explicit
-		// workspace-trust decision, even when a project settings file exists.
-		let untrusted = Config::discover_hooks(&project, Some(&home), false);
-		assert_eq!(untrusted.rules().len(), 2);
+		// Project hook files load regardless of the workspace-trust store;
+		// trust only gates approvals, never hook discovery.
+		let discovered = Config::discover_hooks(&project, Some(&home));
+		assert_eq!(discovered.rules().len(), 3);
 		assert_eq!(
-			untrusted.rules()[0].event,
-			pi_agent::hooks::HookEvent::Stop
-		);
-		assert_eq!(
-			untrusted.rules()[1].event,
-			pi_agent::hooks::HookEvent::SessionStart
-		);
-
-		let trusted = Config::discover_hooks(&project, Some(&home), true);
-		assert_eq!(trusted.rules().len(), 3);
-		assert_eq!(
-			trusted.rules()[0].event,
+			discovered.rules()[0].event,
 			pi_agent::hooks::HookEvent::Stop,
 			"home settings load before project settings"
 		);
 		assert_eq!(
-			trusted.rules()[1].event,
+			discovered.rules()[1].event,
 			pi_agent::hooks::HookEvent::SessionStart
 		);
 		assert_eq!(
-			trusted.rules()[2].event,
+			discovered.rules()[2].event,
 			pi_agent::hooks::HookEvent::PreToolUse
 		);
+
+		// Script hooks: `<project>/.aragent/hooks/{pre,post}/<tool>`.
+		fs::create_dir_all(project.join(".aragent/hooks/pre")).expect("pre dir");
+		fs::create_dir_all(project.join(".aragent/hooks/post")).expect("post dir");
+		fs::write(project.join(".aragent/hooks/pre/bash"), "#!/bin/sh\nexit 0\n")
+			.expect("pre script");
+		fs::write(project.join(".aragent/hooks/post/*"), "#!/bin/sh\nexit 0\n")
+			.expect("post script");
+		fs::write(project.join(".aragent/hooks/pre/.hidden"), "#!/bin/sh\nexit 0\n")
+			.expect("hidden script");
+		let scripted = Config::discover_hooks(&project, Some(&home));
+		assert_eq!(scripted.rules().len(), 5);
+		let pre = scripted
+			.rules()
+			.iter()
+			.find(|rule| rule.event == pi_agent::hooks::HookEvent::PreToolUse && rule.matcher.is_some())
+			.expect("pre hook");
+		assert_eq!(pre.matcher.as_deref(), Some("bash"));
+		let post = scripted
+			.rules()
+			.iter()
+			.find(|rule| rule.event == pi_agent::hooks::HookEvent::PostToolUse)
+			.expect("post hook");
+		assert_eq!(post.matcher, None, "`*` matches every tool");
 
 		let mut overlay =
 			parse_config("hooks:\n  Stop:\n    - command: printf x\n").expect("overlay");
@@ -6480,7 +6609,7 @@ mod tests {
 		.expect("home hook");
 
 		// `cwd == $HOME == repository`: the settings file is repository content.
-		let discovered = Config::discover_hooks(&home, Some(&home), false);
+		let discovered = Config::discover_hooks(&home, Some(&home));
 		assert!(
 			discovered.rules().is_empty(),
 			"home hooks inside the project root must stay disabled"
@@ -6730,7 +6859,7 @@ mod tests {
 
 		let mut config = Config::default();
 		config.mcp.enable_project_config = Some(false);
-		Config::apply_project_layers(&mut config, &temp.0, true).expect("apply");
+		Config::apply_project_layers(&mut config, &temp.0).expect("apply");
 		assert_eq!(config.mcp.enable_project_config, Some(false));
 	}
 
