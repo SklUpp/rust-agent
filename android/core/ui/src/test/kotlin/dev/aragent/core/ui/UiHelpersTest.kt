@@ -34,4 +34,194 @@ class UiHelpersTest {
         assertTrue(parsed.summary.contains("gemini-3.5-flash-lite"))
         assertTrue(parsed.hasDetails)
     }
+
+    @Test
+    fun parseMarkdownBlocksParsesGfmTableWithAlignmentAndNormalisedRows() {
+        val input = """
+            | Name | Score | Note |
+            | --- | :---: | ---: |
+            | alpha | 1 |
+            | beta | 2 | ok | dropped |
+        """.trimIndent()
+        val blocks = parseMarkdownBlocks(input)
+        assertEquals(1, blocks.size)
+        assertEquals(
+            MarkdownBlock.Table(
+                header = listOf("Name", "Score", "Note"),
+                rows = listOf(
+                    listOf("alpha", "1", ""),
+                    listOf("beta", "2", "ok"),
+                ),
+            ),
+            blocks[0],
+        )
+    }
+
+    @Test
+    fun parseMarkdownBlocksParsesTableWithoutOuterPipesAndEscapedPipes() {
+        val input = """
+            expr | value
+            --- | ---
+            a \| b | 1
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                MarkdownBlock.Table(
+                    header = listOf("expr", "value"),
+                    rows = listOf(listOf("a | b", "1")),
+                ),
+            ),
+            parseMarkdownBlocks(input),
+        )
+    }
+
+    @Test
+    fun parseMarkdownBlocksKeepsPipeLinesWithoutSeparatorAsParagraph() {
+        val shortSeparator = "| a | b |\n| -- | -- |"
+        assertEquals(
+            listOf(MarkdownBlock.Paragraph(shortSeparator)),
+            parseMarkdownBlocks(shortSeparator),
+        )
+        val noSeparator = "| not | a | table |\nfollowing text"
+        assertEquals(
+            listOf(MarkdownBlock.Paragraph(noSeparator)),
+            parseMarkdownBlocks(noSeparator),
+        )
+    }
+
+    @Test
+    fun parseMarkdownBlocksEndsTableAtNonPipeLine() {
+        val input = """
+            | h | i |
+            | --- | --- |
+            | 1 | 2 |
+            after
+        """.trimIndent()
+        val blocks = parseMarkdownBlocks(input)
+        assertEquals(2, blocks.size)
+        assertEquals(
+            MarkdownBlock.Table(
+                header = listOf("h", "i"),
+                rows = listOf(listOf("1", "2")),
+            ),
+            blocks[0],
+        )
+        assertEquals(MarkdownBlock.Paragraph("after"), blocks[1])
+    }
+
+    @Test
+    fun parseMarkdownBlocksParsesBlockquotes() {
+        val input = """
+            > first line
+            > second **bold**
+            >
+            > after gap
+            Following text
+        """.trimIndent()
+        val blocks = parseMarkdownBlocks(input)
+        assertEquals(2, blocks.size)
+        assertEquals(
+            MarkdownBlock.Blockquote("first line\nsecond **bold**\n\nafter gap"),
+            blocks[0],
+        )
+        assertEquals(MarkdownBlock.Paragraph("Following text"), blocks[1])
+    }
+
+    @Test
+    fun parseMarkdownBlocksParsesDividerVariantsBetweenParagraphs() {
+        val input = """
+            before
+            ---
+            ***
+            _ _ _
+            after
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                MarkdownBlock.Paragraph("before"),
+                MarkdownBlock.Divider,
+                MarkdownBlock.Divider,
+                MarkdownBlock.Divider,
+                MarkdownBlock.Paragraph("after"),
+            ),
+            parseMarkdownBlocks(input),
+        )
+    }
+
+    @Test
+    fun parseMarkdownBlocksRejectsTableWithMismatchedSeparatorColumns() {
+        val input = "a | b | c\n--- | ---\n1 | 2"
+        assertEquals(
+            listOf(MarkdownBlock.Paragraph(input)),
+            parseMarkdownBlocks(input),
+        )
+    }
+
+    @Test
+    fun parseMarkdownBlocksStopsTableBeforeOtherMarkdownBlocks() {
+        val table = "| h |\n| --- |\n| x |"
+        val expectedTable = MarkdownBlock.Table(
+            header = listOf("h"),
+            rows = listOf(listOf("x")),
+        )
+        assertEquals(
+            listOf(expectedTable, MarkdownBlock.Bullet("•", "item | pipe")),
+            parseMarkdownBlocks("$table\n- item | pipe"),
+        )
+        assertEquals(
+            listOf(expectedTable, MarkdownBlock.Blockquote("quote | pipe")),
+            parseMarkdownBlocks("$table\n> quote | pipe"),
+        )
+        assertEquals(
+            listOf(expectedTable, MarkdownBlock.Heading(2, "head | pipe")),
+            parseMarkdownBlocks("$table\n## head | pipe"),
+        )
+        assertEquals(
+            listOf(expectedTable, MarkdownBlock.CodeFence("| pipe", "")),
+            parseMarkdownBlocks("$table\n``` | pipe"),
+        )
+    }
+
+    @Test
+    fun parseMarkdownBlocksHandlesBackslashParityInTableCells() {
+        val input = """
+            h1 | h2
+            --- | ---
+            x \\| y
+            x \| y | z
+            x \\\| y
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                MarkdownBlock.Table(
+                    header = listOf("h1", "h2"),
+                    rows = listOf(
+                        listOf("x \\\\", "y"),
+                        listOf("x | y", "z"),
+                        listOf("x \\\\| y", ""),
+                    ),
+                ),
+            ),
+            parseMarkdownBlocks(input),
+        )
+    }
+
+    @Test
+    fun parseMarkdownBlocksPreservesBackslashesInTableCodeSpans() {
+        val input = """
+            | path | note |
+            | --- | --- |
+            | `C:\\temp` | keep |
+        """.trimIndent()
+        val expectedCell = """`C:\\temp`"""
+        assertEquals(
+            listOf(
+                MarkdownBlock.Table(
+                    header = listOf("path", "note"),
+                    rows = listOf(listOf(expectedCell, "keep")),
+                ),
+            ),
+            parseMarkdownBlocks(input),
+        )
+    }
 }
