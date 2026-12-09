@@ -228,7 +228,7 @@ internal fun SubagentsHubSheet(
 }
 
 private data class SessionTreeRow(val entry: SessionTreeEntry, val depth: Int, val index: Int) {
-    /** Stable across tree refreshes that only reorder siblings. */
+    /** Unique per DFS position; rows are stateless, so reordering only resets scroll state. */
     val rowKey: String get() = "$index:${entry.id}"
 }
 

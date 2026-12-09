@@ -379,8 +379,21 @@ private fun stableBoundary(input: String, from: Int): Int {
     var lastBoundary = from
     var inFence = false
     while (index <= input.length) {
-        val newline = input.indexOf('\n', index)
-        val lineEnd = if (newline < 0) input.length else newline
+        var lineEnd = index
+        while (lineEnd < input.length && input[lineEnd] != '\n' && input[lineEnd] != '\r') {
+            lineEnd++
+        }
+        val hasBreak = lineEnd < input.length
+        val breakLength = if (
+            hasBreak &&
+            input[lineEnd] == '\r' &&
+            lineEnd + 1 < input.length &&
+            input[lineEnd + 1] == '\n'
+        ) {
+            2
+        } else {
+            1
+        }
         var first = index
         while (first < lineEnd && input[first].isWhitespace()) first++
         val fenceLine = lineEnd - first >= 3 &&
@@ -389,11 +402,11 @@ private fun stableBoundary(input: String, from: Int): Int {
             input[first + 2] == '`'
         if (fenceLine) {
             inFence = !inFence
-        } else if (!inFence && first == lineEnd && newline >= 0) {
-            lastBoundary = newline + 1
+        } else if (!inFence && first == lineEnd && hasBreak) {
+            lastBoundary = lineEnd + breakLength
         }
-        if (newline < 0) break
-        index = newline + 1
+        if (!hasBreak) break
+        index = lineEnd + breakLength
     }
     return lastBoundary
 }
@@ -415,7 +428,11 @@ private fun parseMarkdownBlocksCached(input: String): List<MarkdownBlock> {
             }
             val tail = parseMarkdownBlocks(input.substring(boundary))
             stablePrefixCache.record(StableMarkdownPrefix(input, boundary, prefixBlocks))
-            return if (tail.isEmpty()) prefixBlocks else prefixBlocks + tail
+            val blocks = if (tail.isEmpty()) prefixBlocks else prefixBlocks + tail
+            if (boundary == input.length) {
+                markdownBlockCache.put(input, input.length, blocks)
+            }
+            return blocks
         }
         val boundary = stableBoundary(input, 0)
         if (boundary == 0) {
