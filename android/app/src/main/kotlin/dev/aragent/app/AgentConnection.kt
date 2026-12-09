@@ -32,6 +32,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -72,7 +76,12 @@ internal fun sessionStateRecordPath(
     stateJson: String,
     activeWorkspacePath: String?,
 ): String? {
-    val cwd = runCatching { JSONObject(stateJson).optString("cwd") }.getOrNull()
+    val cwd = runCatching {
+        Json.parseToJsonElement(stateJson)
+            .jsonObject["cwd"]
+            ?.jsonPrimitive
+            ?.contentOrNull
+    }.getOrNull()
     return sessionWorkspaceKey("get_state", cwd, activeWorkspacePath)
 }
 
