@@ -299,6 +299,8 @@ pub struct RpcSession {
 	pub(crate) resolver: Arc<dyn crate::rpc::auth::CredentialResolver>,
 	pub(crate) config:   Config,
 	pub(crate) cwd:      PathBuf,
+	/// Process credential database, used by the inspector's OAuth status.
+	pub(crate) agent_db: PathBuf,
 	pub(crate) prompts:  Prompts,
 	/// One snapshot per top-level session; discovery settings feed refreshes.
 	pub(crate) skill_snapshot: SkillSnapshot,
@@ -425,7 +427,7 @@ impl RpcSession {
 			skill_snapshot,
 			skill_options,
 			catalog,
-			agent_db: _,
+			agent_db,
 			approval_mode: _,
 			allow: _,
 			model,
@@ -572,6 +574,7 @@ impl RpcSession {
 			resolver,
 			config,
 			cwd,
+			agent_db,
 			prompts,
 			skill_snapshot,
 			skill_options,
@@ -1957,6 +1960,125 @@ impl RpcSession {
 		} else {
 			session_tree_from_memory(self.in_memory_messages.as_deref().unwrap_or_default())
 		}
+	}
+
+	/// Read-only inspector snapshot: configured MCP servers (with credential
+	/// status), loaded skills, assembled context files and visible memory rows.
+	#[must_use]
+	pub fn inspector(&self) -> Value {
+		let agent_dir = self
+			.skill_options
+			.agent_dir
+			.clone()
+			.unwrap_or_else(crate::dirs::agent_dir);
+		let report = crate::config::discover_mcp_servers_with_paths(
+			&self.cwd,
+			&agent_dir,
+			self.config.mcp.enable_project_config(),
+		);
+		let mut servers = report.servers;
+		for extra in &self.mcp_servers {
+			if !servers.iter().any(|server| server.name == extra.name) {
+				servers.push(extra.clone());
+			}
+		}
+		let credentials = self
+			.agent_db
+			.is_file()
+			.then(|| crate::auth::store::CredentialStore::open(&self.agent_db).ok())
+			.flatten();
+		let mcp_servers: Vec<Value> = servers
+			.iter()
+			.map(|server| {
+				let settings = crate::auth::mcp_oauth::settings_from_config(&server.config, None);
+				let url = crate::auth::mcp_oauth::server_url(&server.config);
+				let authenticated = match (&settings, url, &credentials) {
+					(Some(settings), Some(url), Some(store)) => {
+						let id = settings.credential_id(url);
+						store.get(&id).ok().flatten().is_some_and(|stored| {
+							match &stored.credential {
+								crate::auth::store::Credential::OAuth(oauth) => {
+									!oauth.access.trim().is_empty()
+										|| !oauth.refresh.trim().is_empty()
+								},
+								_ => false,
+							}
+						})
+					},
+					_ => false,
+				};
+				json!({
+					"name": server.name,
+					"transport": mcp_transport(&server.config),
+					"target": mcp_target(&server.config),
+					"authType": mcp_auth_type(&server.config),
+					"oauthConfigured": settings.is_some(),
+					"oauthAuthenticated": authenticated,
+					// RPC runs spawn MCP sessions per turn and do not keep a live
+					// handle between turns; config discovery has no connection yet.
+					"connected": false,
+					"toolCount": 0,
+					"error": Value::Null,
+					"source": server.source_path.display().to_string(),
+				})
+			})
+			.collect();
+		let skills: Vec<Value> = self
+			.skill_snapshot
+			.entries()
+			.iter()
+			.map(|entry| {
+				json!({
+					"name": entry.skill.name,
+					"description": entry.skill.description,
+					"source": entry.source,
+					"path": entry.skill.path.display().to_string(),
+				})
+			})
+			.collect();
+		let project_root = std::fs::canonicalize(&self.cwd).unwrap_or_else(|_| self.cwd.clone());
+		let context_files: Vec<Value> = self
+			.prompts
+			.files
+			.iter()
+			.map(|file| {
+				let path = std::fs::canonicalize(&file.path).unwrap_or_else(|_| file.path.clone());
+				json!({
+					"path": file.path.display().to_string(),
+					"source": file.path.file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(""),
+					"scope": if path.starts_with(&project_root) { "project" } else { "user" },
+					"bytes": file.content.len(),
+				})
+			})
+			.collect();
+		let session_id = self
+			.memory_session
+			.as_ref()
+			.and_then(|slot| slot.read().ok().and_then(|slot| slot.clone()));
+		let memory = crate::memory_store::list_visible_with_session(
+			&agent_dir,
+			&self.cwd,
+			session_id.as_deref(),
+		)
+		.unwrap_or_default();
+		let memory_entries: Vec<Value> = memory
+			.iter()
+			.map(|record| {
+				json!({
+					"id": record.id,
+					"scope": crate::memory_protocol::scope_label(record),
+					"kind": record.origin.as_str(),
+					"summary": preview_text(&record.body),
+					"updatedAt": record.updated_at,
+				})
+			})
+			.collect();
+		json!({
+			"mcpServers": mcp_servers,
+			"skills": skills,
+			"contextFiles": context_files,
+			"memoryEntries": memory_entries,
+		})
 	}
 
 	/// `branch` selection result. The store owns the leaf mutation: a durable
@@ -6083,6 +6205,59 @@ fn preview_json_text(value: &Value) -> String {
 		String::new()
 	} else {
 		value.to_string()
+	}
+}
+
+fn mcp_transport(config: &pi_agent::mcp::MCPServerConfig) -> &'static str {
+	match config {
+		pi_agent::mcp::MCPServerConfig::Stdio(_) => "stdio",
+		pi_agent::mcp::MCPServerConfig::Http(_) => "http",
+		pi_agent::mcp::MCPServerConfig::Sse(_) => "sse",
+	}
+}
+
+fn mcp_target(config: &pi_agent::mcp::MCPServerConfig) -> String {
+	match config {
+		pi_agent::mcp::MCPServerConfig::Stdio(stdio) => {
+			if stdio.args.is_empty() {
+				stdio.command.clone()
+			} else {
+				format!("{} {}", stdio.command, stdio.args.join(" "))
+			}
+		},
+		pi_agent::mcp::MCPServerConfig::Http(http) => http.url.clone(),
+		pi_agent::mcp::MCPServerConfig::Sse(sse) => sse.url.clone(),
+	}
+}
+
+fn mcp_auth_type(config: &pi_agent::mcp::MCPServerConfig) -> &'static str {
+	fn from_parts(
+		auth: Option<&Value>,
+		oauth: Option<&Value>,
+		headers: &std::collections::HashMap<String, String>,
+	) -> &'static str {
+		if oauth.is_some() {
+			return "oauth";
+		}
+		match auth.and_then(|auth| auth.get("type")).and_then(Value::as_str) {
+			Some(kind) if kind.eq_ignore_ascii_case("oauth") => "oauth",
+			Some(kind) if kind.eq_ignore_ascii_case("bearer") => "bearer",
+			Some(kind) if kind.eq_ignore_ascii_case("apikey") => "apiKey",
+			Some(_) => "other",
+			None if headers.keys().any(|name| name.eq_ignore_ascii_case("authorization")) => {
+				"bearer"
+			},
+			None => "none",
+		}
+	}
+	match config {
+		pi_agent::mcp::MCPServerConfig::Stdio(_) => "none",
+		pi_agent::mcp::MCPServerConfig::Http(http) => {
+			from_parts(http.auth.as_ref(), http.oauth.as_ref(), &http.headers)
+		},
+		pi_agent::mcp::MCPServerConfig::Sse(sse) => {
+			from_parts(sse.auth.as_ref(), sse.oauth.as_ref(), &sse.headers)
+		},
 	}
 }
 

@@ -21,6 +21,7 @@
 //!   pending dialog; dropping a future is not cancellation.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -33,6 +34,9 @@ use super::session::FrameSink;
 use super::types::RpcResponse;
 use crate::auth::error::{AuthError, AuthErrorKind};
 use crate::auth::http::Cancel;
+use crate::auth::mcp_oauth::{McpInteractiveLogin, server_url, settings_from_config};
+use crate::auth::store::{Credential, OAuthCredentials};
+use crate::config::DiscoveredMcpServer;
 use crate::auth::{
 	AuthBackend, AuthUrlInfo, InputPrompt, InputReply, LoginCallbacks, LoginOutcome, LoginProvider,
 };
@@ -394,6 +398,160 @@ impl AuthBridge {
 		}
 	}
 
+	/// Start an interactive MCP OAuth login. `None` means the response arrives
+	/// later through the sink, like [`AuthBridge::login`]; `Some` is an
+	/// immediate rejection (unknown server / not OAuth / cannot spawn).
+	#[must_use]
+	pub fn mcp_login(
+		&self,
+		id: Option<&str>,
+		server_name: &str,
+		cwd: &Path,
+		enable_project_config: bool,
+		extra: &[DiscoveredMcpServer],
+	) -> Option<RpcResponse> {
+		let Some(server) = find_mcp_server(server_name, cwd, enable_project_config, extra) else {
+			return Some(RpcResponse::error(
+				id,
+				"mcp_login",
+				format!("Unknown MCP server: {server_name}"),
+			));
+		};
+		let Some(settings) = settings_from_config(&server.config, None) else {
+			return Some(RpcResponse::error(
+				id,
+				"mcp_login",
+				format!("MCP server `{server_name}` does not use OAuth"),
+			));
+		};
+		let Some(url) = server_url(&server.config).filter(|url| !url.is_empty()) else {
+			return Some(RpcResponse::error(
+				id,
+				"mcp_login",
+				format!("MCP server `{server_name}` has no HTTP/SSE URL"),
+			));
+		};
+		let credential_id = settings.credential_id(url);
+		let sink = Arc::clone(&self.sink);
+		let backend = Arc::clone(&self.backend);
+		let response_id = id.map(str::to_string);
+		let login_name = server_name.to_string();
+		let frame_name = login_name.clone();
+		let config = server.config.clone();
+		let frame_sink = Arc::clone(&sink);
+		let spawned = std::thread::Builder::new()
+			.name("omp-rpc-mcp-login".to_string())
+			.spawn(move || {
+				let result = catch_unwind(AssertUnwindSafe(|| -> Result<Value, String> {
+					let runtime = tokio::runtime::Builder::new_current_thread()
+						.enable_all()
+						.build()
+						.map_err(|error| format!("cannot start MCP OAuth runtime: {error}"))?;
+					let open = move |url: &str, launch_url: Option<&str>| {
+						frame_sink.send(mcp_open_url_frame(&frame_name, url, launch_url));
+						Ok(())
+					};
+					let tokens = runtime.block_on(crate::auth::mcp_oauth::interactive_login(
+						McpInteractiveLogin {
+							server_name: &login_name,
+							config:      &config,
+							settings:    &settings,
+						},
+						open,
+					))?;
+					let authorized_at = std::time::SystemTime::now()
+						.duration_since(std::time::UNIX_EPOCH)
+						.map(|elapsed| elapsed.as_millis() as i64)
+						.unwrap_or(0);
+					let credential = Credential::OAuth(OAuthCredentials {
+						access: tokens.access_token,
+						refresh: tokens.refresh_token.unwrap_or_default(),
+						expires: tokens.expires_at_ms.map(|ms| ms as i64).unwrap_or(0),
+						authorized_at: Some(authorized_at),
+						..OAuthCredentials::default()
+					});
+					let guard = lock_backend(&backend, None, "mcp").map_err(|error| error.message)?;
+					guard
+						.store()
+						.upsert(&credential_id, &credential)
+						.map_err(|error| error.message)?;
+					Ok(json!({ "serverName": login_name, "authenticated": true }))
+				}));
+				let response = match result {
+					Ok(Ok(data)) => {
+						RpcResponse::success_data(response_id.as_deref(), "mcp_login", data)
+					},
+					Ok(Err(message)) => {
+						RpcResponse::error(response_id.as_deref(), "mcp_login", message)
+					},
+					Err(_) => RpcResponse::error(
+						response_id.as_deref(),
+						"mcp_login",
+						"auth worker panicked",
+					),
+				};
+				sink.send_response(response);
+			});
+		match spawned {
+			Ok(_) => None,
+			Err(error) => Some(RpcResponse::error(
+				id,
+				"mcp_login",
+				format!("cannot spawn auth worker: {error}"),
+			)),
+		}
+	}
+
+	/// Delete the stored OAuth credential for one configured MCP server.
+	#[must_use]
+	pub fn mcp_logout(
+		&self,
+		id: Option<&str>,
+		server_name: &str,
+		cwd: &Path,
+		enable_project_config: bool,
+		extra: &[DiscoveredMcpServer],
+	) -> RpcResponse {
+		let Some(server) = find_mcp_server(server_name, cwd, enable_project_config, extra) else {
+			return RpcResponse::error(
+				id,
+				"mcp_logout",
+				format!("Unknown MCP server: {server_name}"),
+			);
+		};
+		let Some(settings) = settings_from_config(&server.config, None) else {
+			return RpcResponse::error(
+				id,
+				"mcp_logout",
+				format!("MCP server `{server_name}` does not use OAuth"),
+			);
+		};
+		let Some(url) = server_url(&server.config).filter(|url| !url.is_empty()) else {
+			return RpcResponse::error(
+				id,
+				"mcp_logout",
+				format!("MCP server `{server_name}` has no HTTP/SSE URL"),
+			);
+		};
+		let credential_id = settings.credential_id(url);
+		let removed = lock_backend(&self.backend, None, "mcp")
+			.map_err(|error| error.message)
+			.and_then(|guard| {
+				guard
+					.store()
+					.delete_provider(&credential_id)
+					.map_err(|error| error.message)
+			});
+		match removed {
+			Ok(_) => RpcResponse::success_data(
+				id,
+				"mcp_logout",
+				json!({ "serverName": server_name, "authenticated": false }),
+			),
+			Err(message) => RpcResponse::error(id, "mcp_logout", message),
+		}
+	}
+
 	/// Cancel the in-flight login (abort/finish).
 	///
 	/// Only this login's own dialog closes: the flow hands the token to
@@ -458,6 +616,44 @@ fn retire_login(login: &Mutex<Option<ActiveLogin>>, id: u64) {
 	if slot.as_ref().is_some_and(|active| active.id == id) {
 		*slot = None;
 	}
+}
+
+fn find_mcp_server(
+	name: &str,
+	cwd: &Path,
+	enable_project_config: bool,
+	extra: &[DiscoveredMcpServer],
+) -> Option<DiscoveredMcpServer> {
+	let agent_dir = crate::dirs::agent_dir();
+	let report = crate::config::discover_mcp_servers_with_paths(cwd, &agent_dir, enable_project_config);
+	report
+		.servers
+		.into_iter()
+		.chain(extra.iter().cloned())
+		.find(|server| server.name == name)
+}
+
+/// `extension_ui_request` `open_url` used by the interactive MCP login.
+fn mcp_open_url_frame(server_name: &str, url: &str, launch_url: Option<&str>) -> Value {
+	let now_ms = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map(|elapsed| elapsed.as_millis())
+		.unwrap_or(0);
+	let mut frame = serde_json::Map::new();
+	frame.insert("type".to_string(), json!("extension_ui_request"));
+	frame.insert("id".to_string(), json!(format!("mcp-login-{server_name}-{now_ms}")));
+	frame.insert("method".to_string(), json!("open_url"));
+	frame.insert("url".to_string(), json!(url));
+	if let Some(launch_url) = launch_url {
+		frame.insert("launchUrl".to_string(), json!(launch_url));
+	}
+	frame.insert(
+		"instructions".to_string(),
+		json!(format!(
+			"Complete the OAuth sign-in for MCP server `{server_name}` in the browser, then return to OMP."
+		)),
+	);
+	Value::Object(frame)
 }
 
 fn login_success_data(outcome: &LoginOutcome) -> Value {

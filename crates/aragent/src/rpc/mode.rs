@@ -1572,6 +1572,37 @@ impl RpcHost {
 				Some(ok_data(json!({ "messages": messages })))
 			},
 			RpcCommand::GetSessionTree { .. } => Some(ok_data(self.lock_session().session_tree())),
+			RpcCommand::GetInspector { .. } => Some(ok_data(self.lock_session().inspector())),
+			RpcCommand::McpLogin { server_name, .. } => {
+				let (cwd, enable_project_config, extra) = {
+					let session = self.lock_session();
+					(
+						session.cwd.clone(),
+						session.config.mcp.enable_project_config(),
+						session.mcp_servers.clone(),
+					)
+				};
+				self
+					.auth
+					.mcp_login(id.as_deref(), &server_name, &cwd, enable_project_config, &extra)
+			},
+			RpcCommand::McpLogout { server_name, .. } => {
+				let (cwd, enable_project_config, extra) = {
+					let session = self.lock_session();
+					(
+						session.cwd.clone(),
+						session.config.mcp.enable_project_config(),
+						session.mcp_servers.clone(),
+					)
+				};
+				Some(self.auth.mcp_logout(
+					id.as_deref(),
+					&server_name,
+					&cwd,
+					enable_project_config,
+					&extra,
+				))
+			},
 			RpcCommand::GetLastAssistantText { .. } => {
 				let text = self.lock_session().last_assistant_text().map(str::to_string);
 				Some(ok_data(json!({ "text": text })))

@@ -425,6 +425,25 @@ pub enum RpcCommand {
 		#[serde(default)]
 		id: Option<String>,
 	},
+	/// MCP servers, skills, context files and memory visible to this session.
+	GetInspector {
+		#[serde(default)]
+		id: Option<String>,
+	},
+	/// Interactive OAuth login for one configured MCP server.
+	#[serde(rename_all = "camelCase")]
+	McpLogin {
+		#[serde(default)]
+		id:           Option<String>,
+		server_name:  String,
+	},
+	/// Remove the stored MCP OAuth credential for one configured server.
+	#[serde(rename_all = "camelCase")]
+	McpLogout {
+		#[serde(default)]
+		id:           Option<String>,
+		server_name:  String,
+	},
 	GetLastAssistantText {
 		#[serde(default)]
 		id: Option<String>,
@@ -518,6 +537,9 @@ impl RpcCommand {
 			| Self::Branch { id, .. }
 			| Self::GetBranchMessages { id }
 			| Self::GetSessionTree { id }
+			| Self::GetInspector { id }
+			| Self::McpLogin { id, .. }
+			| Self::McpLogout { id, .. }
 			| Self::GetLastAssistantText { id }
 			| Self::SetSessionName { id, .. }
 			| Self::Handoff { id, .. }
@@ -574,6 +596,9 @@ impl RpcCommand {
 			Self::Branch { .. } => "branch",
 			Self::GetBranchMessages { .. } => "get_branch_messages",
 			Self::GetSessionTree { .. } => "get_session_tree",
+			Self::GetInspector { .. } => "get_inspector",
+			Self::McpLogin { .. } => "mcp_login",
+			Self::McpLogout { .. } => "mcp_logout",
 			Self::GetLastAssistantText { .. } => "get_last_assistant_text",
 			Self::SetSessionName { .. } => "set_session_name",
 			Self::Handoff { .. } => "handoff",
@@ -918,14 +943,16 @@ mod tests {
 			"set_interrupt_mode", "btw", "get_context_breakdown", "get_queue", "remove_queued",
 			"compact", "set_auto_compaction", "set_auto_retry", "abort_retry", "bash", "abort_bash",
 			"get_session_stats", "export_html", "switch_session", "fork", "branch",
-			"get_branch_messages", "get_session_tree", "get_last_assistant_text", "set_session_name",
-			"handoff", "get_messages", "get_messages_page", "get_login_providers", "login",
+			"get_branch_messages", "get_session_tree", "get_inspector", "get_last_assistant_text",
+			"set_session_name", "handoff", "get_messages", "get_messages_page",
+			"get_login_providers", "login", "mcp_login", "mcp_logout",
 		];
-		// Six additions on top of the 42-member TypeScript union (`fork`,
+		// Nine additions on top of the 42-member TypeScript union (`fork`,
 		// `btw`, `get_context_breakdown`, `get_queue`, `remove_queued`,
-		// `get_session_tree`): the guard is the count, so a new upstream command
-		// cannot be silently dropped here.
-		assert_eq!(types.len(), 48);
+		// `get_session_tree`, `get_inspector`, `mcp_login`, `mcp_logout`): the
+		// guard is the count, so a new upstream command cannot be silently
+		// dropped here.
+		assert_eq!(types.len(), 51);
 		for kind in types {
 			let mut frame = json!({ "type": kind });
 			let level = if kind == "set_subagent_subscription" { "events" } else { "high" };
@@ -940,6 +967,7 @@ mod tests {
 				("providerId", json!("p")),
 				("sessionPath", json!("/tmp/s.jsonl")),
 				("entryId", json!("e")),
+				("serverName", json!("s")),
 				("level", json!(level)),
 				("mode", json!(mode)),
 				("enabled", json!(false)),

@@ -11,13 +11,16 @@
 //! login for the same server and neither overwrites provider API keys.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use pi_agent::mcp::MCPServerConfig;
 use pi_agent::mcp::oauth::{
-	McpAuthProvider, McpOAuthClient, OAuthAuthProvider, OAuthCredentialStore, OAuthTokens,
+	McpAuthProvider, McpOAuthClient, OAuthAuthProvider, OAuthCredentialStore, OAuthTokens, Pkce,
 	credential_id,
 };
 
+use super::callback::{CallbackConfig, CallbackServer};
+use super::pkce;
 use super::store::{Credential, CredentialStore, OAuthCredentials};
 
 pub struct StoreOAuthCredentials {
@@ -190,6 +193,117 @@ pub fn server_url(config: &MCPServerConfig) -> Option<&str> {
 		MCPServerConfig::Sse(sse) => Some(sse.url.trim()),
 		MCPServerConfig::Stdio(_) => None,
 	}
+}
+
+/// One interactive MCP login target.
+pub struct McpInteractiveLogin<'a> {
+	pub server_name: &'a str,
+	pub config:     &'a MCPServerConfig,
+	pub settings:   &'a McpOAuthSettings,
+}
+
+/// RFC 9728/8414 discovery + PKCE S256 + DCR, loopback callback, token exchange.
+///
+/// `open_url` publishes the authorize URL (RPC `extension_ui_request`); the
+/// caller persists the returned tokens under `settings.credential_id(url)`.
+///
+/// # Errors
+///
+/// Fails on discovery/registration/state/timeout/exchange errors.
+pub async fn interactive_login<F>(
+	request: McpInteractiveLogin<'_>,
+	open_url: F,
+) -> Result<OAuthTokens, String>
+where
+	F: FnOnce(&str, Option<&str>) -> Result<(), String>,
+{
+	let url = server_url(request.config)
+		.filter(|url| !url.is_empty())
+		.ok_or_else(|| "MCP server has no HTTP/SSE URL for OAuth".to_string())?;
+	let resource = request.settings.resource.clone().unwrap_or_else(|| url.to_string());
+	let client = McpOAuthClient::new(resource, url);
+	let metadata = client.discover(None).await.map_err(|error| error.to_string())?;
+	if !metadata.supports_s256() {
+		return Err(format!(
+			"MCP server {url} does not advertise PKCE S256 support"
+		));
+	}
+	let state = pkce::random_state().map_err(|error| error.message)?;
+	let verifier = pkce::Pkce::generate().map_err(|error| error.message)?;
+	let challenge = Pkce::new(verifier.verifier, verifier.challenge);
+	let callback = CallbackConfig::new(request.settings.callback_port.unwrap_or(0), "/callback")
+		.with_hostname("127.0.0.1");
+	let server =
+		CallbackServer::start(&callback, &state, "mcp").map_err(|error| error.message)?;
+	let redirect_uri = server.redirect_uri().to_string();
+	let (client_id, client_secret) = match request.settings.client_id.clone() {
+		Some(client_id) => (client_id, request.settings.client_secret.clone()),
+		None => {
+			// DCR: the registration is scoped to this login; a client that
+			// requires a stable client id should configure `oauth.clientId`.
+			let registered = client
+				.register(&metadata, &redirect_uri, &format!("omp-{}", request.server_name))
+				.await
+				.map_err(|error| error.to_string())?;
+			(
+				registered.client_id,
+				registered.client_secret.or_else(|| request.settings.client_secret.clone()),
+			)
+		},
+	};
+	let authorize = client
+		.authorization_url(
+			&metadata,
+			&client_id,
+			&redirect_uri,
+			&challenge,
+			&state,
+			request.settings.scope().as_deref(),
+		)
+		.map_err(|error| error.to_string())?;
+	server.set_pending_auth_url(&authorize);
+	open_url(&authorize, server.launch_url())?;
+	let started = Instant::now();
+	let outcome = loop {
+		if let Some(signal) = server.poll() {
+			let outcome = signal.map_err(|error| error.message)?;
+			if !state.is_empty() && !pkce::constant_time_eq(&outcome.state, &state) {
+				return Err("OAuth state mismatch".to_string());
+			}
+			break outcome;
+		}
+		if started.elapsed() >= Duration::from_secs(300) {
+			return Err("MCP OAuth login timed out".to_string());
+		}
+		tokio::time::sleep(Duration::from_millis(40)).await;
+	};
+	client
+		.exchange_code(
+			&metadata,
+			&client_id,
+			client_secret.as_deref(),
+			&outcome.code,
+			&redirect_uri,
+			&challenge,
+			request.settings.scope().as_deref(),
+		)
+		.await
+		.map_err(|error| error.to_string())
+}
+
+/// Remove the stored OAuth token row for `credential_id`.
+///
+/// # Errors
+///
+/// Fails when the credential database cannot be written.
+pub fn remove_credential(
+	store: &Arc<std::sync::Mutex<CredentialStore>>,
+	credential_id: &str,
+) -> Result<(), String> {
+	let store = store
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner);
+	store.delete_provider(credential_id).map(|_| ()).map_err(|error| error.message)
 }
 
 /// Build a provider from already-stored tokens (no interactive login).
