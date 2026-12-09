@@ -100,6 +100,7 @@ internal fun sessionStateCwd(stateJson: String): String? = runCatching {
 internal class SessionOwnership {
     private val idsByWorkspace = mutableMapOf<String, String>()
     private val unattributed = mutableSetOf<String>()
+    private var pendingTransitions = 0
 
     @Synchronized
     fun sessionIdFor(workspacePath: String?): String? =
@@ -113,6 +114,24 @@ internal class SessionOwnership {
 
     @Synchronized
     fun isUnattributed(sessionId: String): Boolean = sessionId in unattributed
+
+    @Synchronized
+    fun beginTransition() {
+        pendingTransitions += 1
+    }
+
+    @Synchronized
+    fun endTransition() {
+        if (pendingTransitions > 0) pendingTransitions -= 1
+    }
+
+    @Synchronized
+    fun clearPendingTransitions() {
+        pendingTransitions = 0
+    }
+
+    @Synchronized
+    fun hasPendingTransition(): Boolean = pendingTransitions > 0
 
     @Synchronized
     fun attribute(sessionId: String?, workspacePath: String?) {
@@ -133,7 +152,7 @@ internal class SessionOwnership {
         sessionId: String,
         explicitCwd: Boolean,
     ): Boolean {
-        if (!explicitCwd && sessionId in unattributed) return false
+        if (!explicitCwd && (pendingTransitions > 0 || sessionId in unattributed)) return false
         val mappedElsewhere = idsByWorkspace.entries.any { entry ->
             entry.key != workspacePath && entry.value == sessionId
         }
@@ -229,6 +248,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             _serviceConnected.value = false
             serviceBinder.value = null
             clearActiveRuntime()
+            synchronized(sessionLock) { sessionOwnership.clearPendingTransitions() }
             _phase.value = ConnectionPhase.STOPPED
             frameJob?.cancel()
             frameJob = null
@@ -251,6 +271,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
     fun stopAgent() {
         AragentLog.i(AragentLog.TAG_APP, "AgentConnection.stopAgent")
         pendingBootstrap.set(false)
+        synchronized(sessionLock) { sessionOwnership.clearPendingTransitions() }
         _serviceConnected.value = false
         serviceBinder.value = null
         frameJob?.cancel()
@@ -586,12 +607,27 @@ class AgentConnection(private val context: Context) : AgentBackend {
         val cmdType = runCatching { JSONObject(commandJson).optString("type") }.getOrDefault("")
         val binder = awaitBackend(requireRuntime = true) ?: return unavailableEnvelope()
         return commandLock.read {
+            val transition = cmdType == "switch_session" || cmdType == "fork"
             synchronized(sessionLock) {
                 if (cmdType in SESSION_MUTATING_COMMANDS) {
                     sessionEpoch += 1L
                 }
+                if (transition) sessionOwnership.beginTransition()
             }
-            binder.sendCommand(commandJson)
+            val result = try {
+                binder.sendCommand(commandJson)
+            } catch (t: Throwable) {
+                if (transition) {
+                    synchronized(sessionLock) { sessionOwnership.endTransition() }
+                }
+                throw t
+            }
+            if (transition &&
+                !runCatching { JSONObject(result).optBoolean("ok") }.getOrDefault(false)
+            ) {
+                synchronized(sessionLock) { sessionOwnership.endTransition() }
+            }
+            result
         }
     }
     fun setApprovalMode(mode: String) {
@@ -625,8 +661,10 @@ class AgentConnection(private val context: Context) : AgentBackend {
         runCatching {
             val frame = JSONObject(frameJson)
             if (frame.optString("type") != "response") return
-            if (!frame.optBoolean("success", false)) return
             val command = frame.optString("command")
+            val transition = command == "switch_session" || command == "fork"
+            try {
+            if (!frame.optBoolean("success", false)) return
             val data = frame.optJSONObject("data")
             if ((command == "set_model" || command == "cycle_model") && data != null) {
                 val modelObj = data.optJSONObject("model") ?: data
@@ -720,6 +758,11 @@ class AgentConnection(private val context: Context) : AgentBackend {
                             }
                         }
                     }
+                }
+            }
+            } finally {
+                if (transition) {
+                    synchronized(sessionLock) { sessionOwnership.endTransition() }
                 }
             }
         }

@@ -91,6 +91,39 @@ class AgentConnectionSessionTrackingTest {
     }
 
     @Test
+    fun inFlightTransitionBlocksImplicitStateRefresh() {
+        val previous = temp.newFolder("previous")
+        val target = temp.newFolder("target")
+        val ownership = SessionOwnership()
+        ownership.attribute("old-session", previous.canonicalPath)
+
+        // sendCommand has gone out, but its RESPONSE has not been processed.
+        ownership.beginTransition()
+        assertTrue(ownership.hasPendingTransition())
+        assertFalse(
+            ownership.record(
+                workspacePath = previous.canonicalPath,
+                sessionId = "new-session",
+                explicitCwd = false,
+            ),
+        )
+        assertEquals("old-session", ownership.sessionIdFor(previous.canonicalPath))
+
+        // RESPONSE arrives; cwd is absent, so the new id waits for activation.
+        ownership.endTransition()
+        assertFalse(ownership.hasPendingTransition())
+        ownership.markUnattributed("new-session")
+        assertFalse(
+            ownership.record(previous.canonicalPath, "new-session", explicitCwd = false),
+        )
+        assertEquals("old-session", ownership.sessionIdFor(previous.canonicalPath))
+
+        ownership.attribute("new-session", target.canonicalPath)
+        assertEquals("old-session", ownership.sessionIdFor(previous.canonicalPath))
+        assertEquals("new-session", ownership.sessionIdFor(target.canonicalPath))
+    }
+
+    @Test
     fun explicitCwdAttributesUnattributedSession() {
         val target = temp.newFolder("target")
         val ownership = SessionOwnership()

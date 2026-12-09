@@ -148,7 +148,10 @@ fun AppNavHost(
             val sessionId = sessionsVm.state.value.sessionFile
                 ?.let { path -> File(path).name.removeSuffix(".jsonl") }
                 ?.takeIf { it.isNotBlank() }
-            connection.attributeSession(sessionId, target?.absolutePath)
+            connection.attributeSession(
+                sessionId,
+                target?.absolutePath ?: current.absolutePath,
+            )
             if (target != null && !sameWorkspace) {
                 connection.switchWorkspace(
                     target,
