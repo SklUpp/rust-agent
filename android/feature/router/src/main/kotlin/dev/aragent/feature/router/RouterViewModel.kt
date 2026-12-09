@@ -33,7 +33,7 @@ data class RouterUiState(
     val running: Boolean get() = status == "running"
 }
 
-/** Stable codes for localized UI copy; raw exception messages pass through. */
+/** Stable codes for localized UI copy; exception detail is logged separately. */
 internal object RouterErrorCodes {
     const val UNAVAILABLE = "router.unavailable"
     const val CONFIG_UNAVAILABLE = "router.config_unavailable"
@@ -166,13 +166,18 @@ class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private fun applyStatus(element: JsonElement) {
         val snapshot = RouterStatusParser.parse(element, _state.value.expectedPort) ?: return
-        _state.update {
-            it.copy(
+        _state.update { current ->
+            val clearsOperationFailure = when (current.error) {
+                RouterErrorCodes.START_FAILED -> snapshot.status == "running"
+                RouterErrorCodes.STOP_FAILED -> snapshot.status != "running"
+                else -> false
+            }
+            current.copy(
                 status = snapshot.status,
                 baseUrl = snapshot.baseUrl,
                 panelUrl = snapshot.panelUrl,
                 callbackPorts = snapshot.callbackPorts,
-                error = null,
+                error = if (clearsOperationFailure) null else current.error,
             )
         }
     }

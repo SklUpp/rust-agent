@@ -864,31 +864,31 @@ private fun WebResourceErrorCompat.isNavigationAbort(): Boolean =
     description?.toString()?.contains("ERR_ABORTED", ignoreCase = true) == true
 
 /**
- * Aligns only the panel's automatic theme with the app theme. An explicit
- * panel choice (`data-theme` or the persisted store) always wins, and any
- * storage/API mismatch degrades to a no-op.
+ * Aligns only the panel's automatic theme with the app theme. A persisted
+ * explicit choice (`dark`, `white`, or `light`) always wins, and any storage or
+ * API failure degrades to a no-op.
  */
 private fun panelThemeAlignmentJs(appDark: Boolean): String {
-    val wantsDark = if (appDark) "true" else "false"
     val themeValue = if (appDark) "'dark'" else "'white'"
     return """
         (function() {
           try {
             var stored = localStorage.getItem('cli-proxy-theme');
+            var storedTheme = null;
             if (stored) {
               var parsed = JSON.parse(stored);
-              var storedTheme = parsed && parsed.state ? parsed.state.theme : null;
-              if (storedTheme === 'dark' || storedTheme === 'white') return;
+              storedTheme = parsed && parsed.state ? parsed.state.theme : null;
             }
-          } catch (error) {
-            return;
-          }
-          try {
-            var root = document.documentElement;
-            if (root.getAttribute('data-theme') !== null) return;
-            var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-            if (prefersDark === $wantsDark) return;
-            root.setAttribute('data-theme', $themeValue);
+            if (storedTheme === 'dark' || storedTheme === 'white' || storedTheme === 'light') return;
+
+            function applyTheme() {
+              try {
+                document.documentElement.setAttribute('data-theme', $themeValue);
+              } catch (error) {}
+            }
+
+            applyTheme();
+            setTimeout(applyTheme, 250);
           } catch (error) {}
         })();
     """.trimIndent()

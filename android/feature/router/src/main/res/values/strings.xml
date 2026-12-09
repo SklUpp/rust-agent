@@ -31,7 +31,7 @@
     <string name="router_panel_url_rejected_title">Panel URL rejected</string>
     <string name="router_panel_url_rejected_message">The router reported an address that is not the local management panel. Refresh the status or restart the router.</string>
 
-    <string name="router_callback_port">%1$s :%2$d</string>
+    <string name="router_callback_port">%1$s:%2$d</string>
     <string name="router_callback_bound">%1$s callback port %2$d is bound</string>
     <string name="router_callback_unbound">%1$s callback port %2$d is not bound</string>
     <string name="router_callback_error">%1$s callback port %2$d reported an error</string>

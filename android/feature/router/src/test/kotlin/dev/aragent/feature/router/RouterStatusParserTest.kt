@@ -10,8 +10,8 @@ import org.junit.Test
 
 class RouterStatusParserTest {
 
-    private fun parse(json: String): RouterStatusSnapshot? =
-        RouterStatusParser.parse(Json.parseToJsonElement(json))
+    private fun parse(json: String, expectedPort: Int = 8199): RouterStatusSnapshot? =
+        RouterStatusParser.parse(Json.parseToJsonElement(json), expectedPort)
 
     @Test
     fun parsesRunningStatusPanelUrlAndCallbackPorts() {
@@ -64,6 +64,22 @@ class RouterStatusParserTest {
         snapshot ?: return
         assertEquals("http://127.0.0.1:9000/", snapshot.baseUrl)
         assertNull(snapshot.panelUrl)
+    }
+
+    @Test
+    fun honorsNonDefaultExpectedPort() {
+        val json = """{"status":"running","baseUrl":"http://127.0.0.1:9100/","callbackPorts":[]}"""
+
+        val accepted = parse(json, expectedPort = 9100)
+        assertNotNull(accepted)
+        accepted ?: return
+        assertEquals("http://127.0.0.1:9100/management.html", accepted.panelUrl)
+
+        val rejected = parse(json)
+        assertNotNull(rejected)
+        rejected ?: return
+        assertEquals("http://127.0.0.1:9100/", rejected.baseUrl)
+        assertNull(rejected.panelUrl)
     }
 
     @Test
