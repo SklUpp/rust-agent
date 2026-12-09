@@ -87,7 +87,29 @@ fun nestSessionTree(entries: List<SessionTreeEntry>): List<SessionTreeEntry> {
         }
         return entry.copy(children = children)
     }
-    return roots.map { attach(it, mutableSetOf(), 0) }
+    fun collectIds(entry: SessionTreeEntry, target: MutableSet<String>) {
+        target += entry.id
+        entry.children.forEach { collectIds(it, target) }
+    }
+    val emitted = mutableSetOf<String>()
+    val result = mutableListOf<SessionTreeEntry>()
+    roots.forEach { root ->
+        if (emitted.add(root.id)) {
+            val tree = attach(root, mutableSetOf(), 0)
+            result += tree
+            collectIds(tree, emitted)
+        }
+    }
+    // Rootless cycles (A <-> B) are unreachable from any root; surface them at
+    // depth 0 (cycle-cut) instead of silently dropping their nodes.
+    for (entry in normalized) {
+        if (entry.id !in emitted) {
+            val tree = attach(entry, mutableSetOf(), 0)
+            result += tree
+            collectIds(tree, emitted)
+        }
+    }
+    return result
 }
 
 private class TreeParseState {

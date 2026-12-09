@@ -109,6 +109,8 @@ sealed interface RpcCommand {
         val id: String? = null,
         val sessionPath: String? = null,
         val name: String? = null,
+        /** Branch tree entry to fork from; null forks the active branch. */
+        val entryId: String? = null,
     ) : RpcCommand
 
     @Serializable

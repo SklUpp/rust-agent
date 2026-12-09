@@ -275,6 +275,8 @@ fun AppNavHost(
                     },
                     actions = {
                         IconButton(onClick = {
+                            settingsInitialTab = null
+                            settingsInspectorSection = null
                             showSettings = true
                             if (settingsCatalog == null) reloadSettingsCatalog()
                         }) {
@@ -407,6 +409,7 @@ fun AppNavHost(
                                     showSettings = true
                                 },
                                 onForkSession = { sessionsVm.forkActiveSession() },
+                                onForkEntry = { entryId -> chatVm.forkSession(entryId) },
                                 onAttachImage = { uri, mime, name, dataUrl ->
                                     chatVm.attachImage(uri, mime, name, dataUrl)
                                 },
@@ -617,9 +620,15 @@ fun AppNavHost(
             onSelectApprovalMode = connection::setApprovalMode,
             onRestartAgent = {
                 showSettings = false
+                settingsInitialTab = null
+                settingsInspectorSection = null
                 connection.startOrRestartAgent()
             },
-            onDismiss = { showSettings = false },
+            onDismiss = {
+                showSettings = false
+                settingsInitialTab = null
+                settingsInspectorSection = null
+            },
             fastModeEnabled = chatState.fastModeEnabled,
             autoRetryEnabled = chatState.autoRetry,
             autoCompactionEnabled = chatState.autoCompaction,
@@ -649,7 +658,7 @@ fun AppNavHost(
             initialTab = settingsInitialTab,
             initialInspectorSection = settingsInspectorSection,
             inspector = chatState.inspector,
-            mcpBusyServer = chatState.mcpBusyServer,
+            mcpBusyServers = chatState.mcpBusyServers,
             mcpErrors = chatState.mcpErrors,
             onRefreshInspector = chatVm::loadInspector,
             onMcpLogin = chatVm::mcpLogin,

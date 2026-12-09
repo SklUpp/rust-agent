@@ -8,6 +8,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -260,6 +261,24 @@ class ChatViewModelTest {
         assertEquals(0, done.exitCode ?: -1)
         assertEquals(false, done.isError)
         assertEquals(false, viewModel.state.value.bashRunning)
+    }
+
+    @Test
+    fun tripleBangKeepsLeadingBangInCommand() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.sendPrompt("!!!printf hi")
+
+        val running = viewModel.state.value.timeline
+            .filterIsInstance<ChatTimelineItem.BashResult>()
+            .single()
+        assertEquals("!printf hi", running.command)
+        assertEquals(true, running.excludedFromContext)
+        val wire = backend.sent.last { it.contains("\"type\":\"bash\"") }
+        assertTrue(wire.contains("\"command\":\"!printf hi\""))
+        assertTrue(wire.contains("\"excludeFromContext\":true"))
     }
 
     @Test
@@ -1481,6 +1500,53 @@ class ChatViewModelTest {
         runCurrent()
 
         assertTrue(backend.sent.any { it.contains("\"type\":\"fork\"") })
+    }
+
+    @Test
+    fun sessionTreeLoadingClearsAfterTimeout() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.loadSessionTree()
+        runCurrent()
+        assertTrue(viewModel.state.value.sessionTreeLoading)
+
+        advanceTimeBy(4_001)
+        runCurrent()
+        assertFalse(viewModel.state.value.sessionTreeLoading)
+    }
+
+    @Test
+    fun mcpActionsCorrelateByRequestId() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.mcpLogin("alpha")
+        runCurrent()
+        viewModel.mcpLogout("beta")
+        runCurrent()
+
+        val alphaRequest = backend.sent.first { it.contains("\"type\":\"mcp_login\"") }
+        val betaRequest = backend.sent.first { it.contains("\"type\":\"mcp_logout\"") }
+        val alphaId = Regex("\"id\":\"(mcp-\\d+)\"").find(alphaRequest)?.groupValues?.get(1)
+        val betaId = Regex("\"id\":\"(mcp-\\d+)\"").find(betaRequest)?.groupValues?.get(1)
+        assertNotNull(alphaId)
+        assertNotNull(betaId)
+        assertEquals("alpha", viewModel.mcpPendingRequestServers[alphaId])
+        assertEquals("beta", viewModel.mcpPendingRequestServers[betaId])
+        assertEquals(setOf("alpha", "beta"), viewModel.state.value.mcpBusyServers)
+
+        backend.frames.emit(
+            """{"type":"response","id":"$alphaId","command":"mcp_login","success":true,""" +
+                """"data":{"serverName":"alpha"}}""",
+        )
+        advanceUntilIdle()
+
+        assertEquals(setOf("beta"), viewModel.state.value.mcpBusyServers)
+        assertNull(viewModel.mcpPendingRequestServers[alphaId])
+        assertEquals("beta", viewModel.mcpPendingRequestServers[betaId])
     }
 
     @Test

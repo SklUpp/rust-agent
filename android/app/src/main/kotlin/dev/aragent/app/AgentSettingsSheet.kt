@@ -311,18 +311,18 @@ fun AgentSettingsSheet(
     initialTab: String? = null,
     initialInspectorSection: InspectorSection? = null,
     inspector: InspectorSnapshot = InspectorSnapshot(),
-    mcpBusyServer: String? = null,
+    mcpBusyServers: Set<String> = emptySet(),
     mcpErrors: Map<String, String> = emptyMap(),
     onRefreshInspector: () -> Unit = {},
     onMcpLogin: (String) -> Unit = {},
     onMcpLogout: (String) -> Unit = {},
 ) {
     var refreshTick by remember { mutableIntStateOf(0) }
-    var selectedTab by rememberSaveable(initialTab) {
+    var selectedTab by remember(initialTab) {
         val index = initialTab?.let { id -> SHEET_TABS.indexOfFirst { it.id == id } } ?: -1
         mutableIntStateOf(index.coerceAtLeast(0))
     }
-    var inspectorSectionName by rememberSaveable(initialInspectorSection) {
+    var inspectorSectionName by remember(initialInspectorSection) {
         mutableStateOf((initialInspectorSection ?: InspectorSection.MCP).name)
     }
     val inspectorSection = InspectorSection.values()
@@ -479,7 +479,7 @@ fun AgentSettingsSheet(
                     inspector = inspector,
                     selectedSection = inspectorSection,
                     onSelectSection = { inspectorSectionName = it.name },
-                    mcpBusyServer = mcpBusyServer,
+                    mcpBusyServers = mcpBusyServers,
                     mcpErrors = mcpErrors,
                     onRefresh = onRefreshInspector,
                     onMcpLogin = onMcpLogin,
@@ -869,7 +869,7 @@ private fun InspectorPane(
     inspector: InspectorSnapshot,
     selectedSection: InspectorSection,
     onSelectSection: (InspectorSection) -> Unit,
-    mcpBusyServer: String?,
+    mcpBusyServers: Set<String>,
     mcpErrors: Map<String, String>,
     onRefresh: () -> Unit,
     onMcpLogin: (String) -> Unit,
@@ -922,10 +922,10 @@ private fun InspectorPane(
                 InspectorSection.MCP -> if (inspector.mcpServers.isEmpty()) {
                     item { InspectorEmpty("No MCP servers configured.") }
                 } else {
-                    items(inspector.mcpServers) { server ->
+                    items(inspector.mcpServers, key = { "mcp:${it.name}" }) { server ->
                         McpServerCard(
                             server = server,
-                            busy = mcpBusyServer == server.name,
+                            busy = server.name in mcpBusyServers,
                             error = mcpErrors[server.name],
                             onLogin = { onMcpLogin(server.name) },
                             onLogout = { onMcpLogout(server.name) },
@@ -936,7 +936,7 @@ private fun InspectorPane(
                 InspectorSection.SKILLS -> if (inspector.skills.isEmpty()) {
                     item { InspectorEmpty("No skills discovered.") }
                 } else {
-                    items(inspector.skills) { skill ->
+                    items(inspector.skills, key = { "skill:${it.name}" }) { skill ->
                         InspectorSkillCard(skill)
                     }
                 }
@@ -944,7 +944,7 @@ private fun InspectorPane(
                 InspectorSection.CONTEXT -> if (inspector.contextFiles.isEmpty()) {
                     item { InspectorEmpty("No context files attached.") }
                 } else {
-                    items(inspector.contextFiles) { file ->
+                    items(inspector.contextFiles, key = { "ctx:${it.path}" }) { file ->
                         InspectorContextFileCard(file)
                     }
                 }
@@ -952,7 +952,10 @@ private fun InspectorPane(
                 InspectorSection.MEMORY -> if (inspector.memoryEntries.isEmpty()) {
                     item { InspectorEmpty("No memory entries stored.") }
                 } else {
-                    items(inspector.memoryEntries) { entry ->
+                    items(
+                        inspector.memoryEntries,
+                        key = { "mem:${it.id.ifBlank { it.text }}" },
+                    ) { entry ->
                         InspectorMemoryCard(entry)
                     }
                 }

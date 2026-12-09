@@ -78,6 +78,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -103,6 +104,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.aragent.core.data.net.isSafeHttpsUrl
 import dev.aragent.core.data.rpc.ExtensionUiRequest
 import dev.aragent.core.data.rpc.InspectorSection
 import dev.aragent.core.data.rpc.InspectorSnapshot
@@ -188,6 +190,7 @@ fun ChatScreen(
     onAskBtw: (String) -> Unit = {},
     onDismissBtw: () -> Unit = {},
     onForkSession: () -> Unit = {},
+    onForkEntry: (String) -> Unit = {},
     onOpenInspector: (InspectorSection) -> Unit = {},
     onRefreshSubagents: () -> Unit = {},
     onLoadSessionTree: () -> Unit = {},
@@ -783,8 +786,8 @@ fun ChatScreen(
                 onBranchTo(entryId)
                 showTreeSheet = false
             },
-            onFork = {
-                onForkSession()
+            onFork = { entryId ->
+                onForkEntry(entryId)
                 showTreeSheet = false
             },
             onRefresh = onLoadSessionTree,
@@ -822,7 +825,12 @@ fun ChatScreen(
  * Returns true when a handler accepted the URL.
  */
 fun launchCustomTabUrl(context: Context, url: String): Boolean {
-    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+    if (!isSafeHttpsUrl(url)) return false
+    val trimmed = url.trim()
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
+    // Defence in depth: Android's Uri is more permissive than java.net.URI.
+    if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank()) return false
+    if (uri.userInfo != null) return false
     val customTabOpened = runCatching {
         CustomTabsIntent.Builder().build().launchUrl(context, uri)
     }.isSuccess
@@ -1803,7 +1811,10 @@ private fun SubagentRow(
     }
 }
 
-private data class SessionTreeRow(val entry: SessionTreeEntry, val depth: Int)
+private data class SessionTreeRow(val entry: SessionTreeEntry, val depth: Int, val index: Int) {
+    /** Stable across tree refreshes that only reorder siblings. */
+    val rowKey: String get() = "$index:${entry.id}"
+}
 
 /** Flattens nested children so parent links can be rebuilt uniformly. */
 private fun flattenTreeEntries(entries: List<SessionTreeEntry>): List<SessionTreeEntry> {
@@ -1823,24 +1834,26 @@ private fun flattenTreeEntries(entries: List<SessionTreeEntry>): List<SessionTre
 private fun buildSessionTreeRows(entries: List<SessionTreeEntry>): List<SessionTreeRow> {
     val roots = nestSessionTree(flattenTreeEntries(entries))
     val rows = mutableListOf<SessionTreeRow>()
+    var index = 0
     fun visit(entry: SessionTreeEntry, depth: Int) {
-        rows += SessionTreeRow(entry, depth)
+        rows += SessionTreeRow(entry, depth, index++)
         entry.children.forEach { child -> visit(child, depth + 1) }
     }
     roots.forEach { visit(it, 0) }
     return rows
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun SessionTreeSheet(
     entries: List<SessionTreeEntry>,
     loading: Boolean,
     onBranch: (String) -> Unit,
-    onFork: () -> Unit,
+    onFork: (String) -> Unit,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var filter by rememberSaveable { mutableStateOf("all") }
     var query by rememberSaveable { mutableStateOf("") }
     val rows = remember(entries) { buildSessionTreeRows(entries) }
@@ -1859,7 +1872,7 @@ private fun SessionTreeSheet(
         ids
     }
     val userCount = rows.count { it.entry.role.equals("user", ignoreCase = true) }
-    val activeCount = rows.count { it.entry.active }
+    val activeCount = activeIds.size
     val filtered = remember(rows, filter, query, activeIds) {
         val search = query.trim()
         rows.filter { row ->
@@ -1875,7 +1888,7 @@ private fun SessionTreeSheet(
             matchesFilter && matchesQuery
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1949,7 +1962,7 @@ private fun SessionTreeSheet(
                     modifier = Modifier.heightIn(max = 440.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    items(filtered) { row ->
+                    items(filtered, key = { it.rowKey }) { row ->
                         SessionTreeRowItem(
                             row = row,
                             onBranch = onBranch,
@@ -1972,7 +1985,7 @@ private fun SessionTreeSheet(
 private fun SessionTreeRowItem(
     row: SessionTreeRow,
     onBranch: (String) -> Unit,
-    onFork: () -> Unit,
+    onFork: (String) -> Unit,
 ) {
     val entry = row.entry
     Row(
@@ -1980,7 +1993,7 @@ private fun SessionTreeRowItem(
             .fillMaxWidth()
             .combinedClickable(
                 onClick = { onBranch(entry.id) },
-                onLongClick = onFork,
+                onLongClick = { onFork(entry.id) },
             )
             .padding(
                 start = (row.depth * 14).dp,
@@ -3661,7 +3674,7 @@ private fun PendingOpenUrlDialog(url: String, onDismiss: () -> Unit) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val safeUrl = url.trim()
-    if (!safeUrl.startsWith("https://", ignoreCase = true)) {
+    if (!isSafeHttpsUrl(safeUrl)) {
         LaunchedEffect(safeUrl) { onDismiss() }
         return
     }

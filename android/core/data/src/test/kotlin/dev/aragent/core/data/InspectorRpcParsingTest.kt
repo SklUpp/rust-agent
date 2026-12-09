@@ -165,6 +165,35 @@ class InspectorRpcParsingTest {
     }
 
     @Test
+    fun sessionTreeSurfacesRootlessCycles() {
+        val roots = nestSessionTree(
+            listOf(
+                SessionTreeEntry(id = "a", parentId = "b", label = "A"),
+                SessionTreeEntry(id = "b", parentId = "a", label = "B"),
+                SessionTreeEntry(id = "root", label = "R"),
+            ),
+        )
+
+        assertEquals(listOf("root", "a"), roots.map { it.id })
+        val cycle = roots.last().children.single()
+        assertEquals("b", cycle.id)
+        assertEquals("a", cycle.children.single().id)
+        assertTrue(cycle.children.single().children.isEmpty())
+    }
+
+    @Test
+    fun forkEncodesOptionalEntryId() {
+        val withEntry = RpcJson.parseToJsonElement(
+            RpcCommand.Fork(entryId = "branch-7").toJson(),
+        ).jsonObject
+        assertEquals("fork", withEntry["type"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("branch-7", withEntry["entryId"]?.jsonPrimitive?.contentOrNull)
+
+        val defaultFork = RpcCommand.Fork().toJson()
+        assertFalse(defaultFork.contains("entryId"))
+    }
+
+    @Test
     fun newCommandsEncodeDiscriminatorsAndBashContextFlag() {
         fun encoded(command: RpcCommand): String =
             RpcJson.parseToJsonElement(command.toJson()).jsonObject["type"]

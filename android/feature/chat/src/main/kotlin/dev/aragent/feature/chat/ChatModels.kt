@@ -313,7 +313,7 @@ data class ChatUiState(
     val errorBannerDismissedFor: String? = null,
     val inspector: InspectorSnapshot = InspectorSnapshot(),
     val pendingInspectorSection: InspectorSection? = null,
-    val mcpBusyServer: String? = null,
+    val mcpBusyServers: Set<String> = emptySet(),
     val mcpErrors: Map<String, String> = emptyMap(),
     val sessionTree: List<SessionTreeEntry> = emptyList(),
     val sessionTreeLoading: Boolean = false,
