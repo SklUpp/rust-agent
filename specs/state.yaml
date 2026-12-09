@@ -3,16 +3,16 @@ active_epic_id: e15
 active_story_id: e15s04
 git:
   branch: feat/android-apk
-  head: 5b698a5fe7
+  head: f924a8c32e
 handoff:
-  last_step_completed: "Completed targetSdk 28 migration, durable session listing/deletion, full omp RPC parity, per-workspace session preservation, and ANR-safe RuntimeConfig locking; CI run 48066235100 (5b698a5fe7) green across all 5 jobs; verified APK saved at /sdcard/Download/aragent-debug-5b698a5fe7.apk. Phase 6 UI optimization, Markdown tables, session cwd filtering, 3-tab settings/themeMode, and Rust metrics/thinking/auto_compaction fixes in progress."
+  last_step_completed: "Completed Phase 6 (CI 48218677444 green) and integrated Phases 7-8 (9c852df..f924a8c) with independent PASS reviews: native & DEX APK slimming (android-apk profile, pi-ast android-grammars, syntect under tui feature, material-icons-core + AragentIcons, R8 release), Rust compaction.methodOrder + progressive overflow auto-retry, /btw + context breakdown + queue commands, schema-driven settings/blob-gc/move/zip JNI bridge, and Android TUI UX ports."
   open_decisions:
-    - "fastproot / Linux rootfs deferred by user decision; keep Android brush shell."
-    - "OAuth /login UI in Android app deferred by user decision; keep provider login on Router tab."
-    - "APK device install cancelled by user; verify via local checks + CI + APK inspection."
-    - "Compaction methodOrder (shake/soft/handoff) and context-overflow single-retry loop open in crates/aragent/src/rpc/mode.rs:1906."
-    - "Schema-driven Settings expansion (config.yml fields: edit.mode, readLineNumbers, tools.maxTimeout, compaction.*, memory.backend) awaiting scope confirmation."
-    - "R0.4 live Termux filesystem MCP smoke (cf1e673) and R12 v0.2.0 release closure deferred until post-APK."
+    - "fastproot / Linux rootfs, Caps/ExecPlan/ExecutionBackend, R3 kernel sandbox, prewalk/readSummarize, and targetSdk 34+ marked deferred; targetSdk=28 + useLegacyPackaging=true + Yolo (+ DeniedUnattended) canonical."
+    - "Provider OAuth /login remains on Router tab; MCP OAuth 2.1 approved for Phase 10."
+    - "APK device install cancelled by user; verify via local throttled checks + CI + APK inspection."
+    - "Phase 10 approved (Q1/Q4/Q5/Q6/Q7/Q8): ApprovalMode::Write parity, remove TrustStore gate on project hooks/MCP discovery, MCP OAuth 2.1, snapcompact, title/compaction/task roles + live selector (fix local_models.rs:251), context & prompt-cache audit fixes."
+    - "Phase 11 approved (Q10): unify docs/ by domain/entity/contract/ADR with YAML frontmatter and CI doc-lint."
+    - "R0.4 live Termux filesystem MCP smoke (cf1e673), Android host_tools registration, and R12 v0.2.0 release closure deferred until post-APK."
 next_skill: verify-work
 next_work:
-  - "Re-review and integrate feature-chat-parity, complete AppNavHost wiring, review commits with reviewer agent, and verify green CI + APK."
+  - "Push feat/android-apk, verify green CI and measure slimmed APK size, then execute Phase 10-11."
