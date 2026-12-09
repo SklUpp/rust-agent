@@ -38,7 +38,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
@@ -76,13 +75,79 @@ internal fun sessionStateRecordPath(
     stateJson: String,
     activeWorkspacePath: String?,
 ): String? {
-    val cwd = runCatching {
-        Json.parseToJsonElement(stateJson)
-            .jsonObject["cwd"]
-            ?.jsonPrimitive
-            ?.contentOrNull
-    }.getOrNull()
+    val cwd = sessionStateCwd(stateJson)
     return sessionWorkspaceKey("get_state", cwd, activeWorkspacePath)
+}
+
+/** Explicit `cwd` carried by a `get_state` payload, when present. */
+internal fun sessionStateCwd(stateJson: String): String? = runCatching {
+    Json.parseToJsonElement(stateJson)
+        .jsonObject["cwd"]
+        ?.jsonPrimitive
+        ?.contentOrNull
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+}.getOrNull()
+
+/**
+ * Workspace -> session-id ledger plus the ids whose workspace is still unknown.
+ *
+ * A cross-cwd `switch_session`/`fork` response does not carry a cwd. Until the
+ * UI activates the new workspace, refreshes of the still-active old runtime
+ * can observe the new session id; those refreshes must not attribute it to the
+ * old workspace.
+ */
+internal class SessionOwnership {
+    private val idsByWorkspace = mutableMapOf<String, String>()
+    private val unattributed = mutableSetOf<String>()
+
+    @Synchronized
+    fun sessionIdFor(workspacePath: String?): String? =
+        workspacePath?.let(idsByWorkspace::get)
+
+    @Synchronized
+    fun markUnattributed(sessionId: String?) {
+        val id = sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        unattributed.add(id)
+    }
+
+    @Synchronized
+    fun isUnattributed(sessionId: String): Boolean = sessionId in unattributed
+
+    @Synchronized
+    fun attribute(sessionId: String?, workspacePath: String?) {
+        val id = sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val path = workspacePath?.takeIf { it.isNotBlank() } ?: return
+        unattributed.remove(id)
+        idsByWorkspace[path] = id
+    }
+
+    /**
+     * Records [sessionId] under [workspacePath]. With [explicitCwd] the caller
+     * knows the session's own workspace; otherwise an id waiting for its
+     * workspace must not be claimed as the active runtime's session.
+     */
+    @Synchronized
+    fun record(
+        workspacePath: String,
+        sessionId: String,
+        explicitCwd: Boolean,
+    ): Boolean {
+        if (!explicitCwd && sessionId in unattributed) return false
+        val mappedElsewhere = idsByWorkspace.entries.any { entry ->
+            entry.key != workspacePath && entry.value == sessionId
+        }
+        if (mappedElsewhere) return false
+        idsByWorkspace[workspacePath] = sessionId
+        if (explicitCwd) unattributed.remove(sessionId)
+        return true
+    }
+
+    @Synchronized
+    fun removeSession(sessionId: String) {
+        idsByWorkspace.entries.removeIf { it.value == sessionId }
+        unattributed.remove(sessionId)
+    }
 }
 
 /**
@@ -136,7 +201,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
     private var activeRuntimePath: String? = null
     private var runtimeGeneration: Long = 0L
     private var sessionEpoch: Long = 0L
-    private val sessionIdsByWorkspace = ConcurrentHashMap<String, String>()
+    private val sessionOwnership = SessionOwnership()
     @Volatile
     private var foregroundActive = false
     private val connection = object : ServiceConnection {
@@ -268,6 +333,18 @@ class AgentConnection(private val context: Context) : AgentBackend {
     }
 
     /**
+     * Attributes a session to the workspace the UI just activated. This also
+     * resolves a session that was held unattributed because its transition
+     * response carried no cwd.
+     */
+    fun attributeSession(sessionId: String?, cwd: String?) {
+        val path = cwd?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            canonicalPathOf(File(it))
+        } ?: return
+        synchronized(sessionLock) { sessionOwnership.attribute(sessionId, path) }
+    }
+
+    /**
      * Re-initializes the runtime for a selected workspace. Serialized with
      * [bootstrap] so a workspace switch cannot race the initial startup.
      */
@@ -281,12 +358,12 @@ class AgentConnection(private val context: Context) : AgentBackend {
         _activeWorkspace.value = workspace
         workspace.mkdirs()
         val targetPath = canonicalPathOf(workspace)
+        if (sessionId != null) {
+            synchronized(sessionLock) { sessionOwnership.attribute(sessionId, targetPath) }
+        }
         scope.launch(Dispatchers.IO) {
             lifecycleMutex.withLock {
                 val agent = serviceBinder.value ?: awaitBinder() ?: return@withLock
-                if (sessionId != null) {
-                    synchronized(sessionLock) { sessionIdsByWorkspace[targetPath] = sessionId }
-                }
                 val snap = snapshotRuntime()
                 if (!forceRestart && snap.path == targetPath) {
                     AragentLog.i(AragentLog.TAG_APP, "switchWorkspace skipped: runtime already active in ${workspace.name}")
@@ -299,7 +376,11 @@ class AgentConnection(private val context: Context) : AgentBackend {
                         runCatching { agent.getState() }.getOrNull()?.let { prevState ->
                             extractSessionId(prevState)?.let { prevId ->
                                 synchronized(sessionLock) {
-                                    sessionIdsByWorkspace[snap.path] = prevId
+                                    sessionOwnership.record(
+                                        workspacePath = snap.path,
+                                        sessionId = prevId,
+                                        explicitCwd = true,
+                                    )
                                 }
                             }
                         }
@@ -453,7 +534,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             provider = savedProvider,
             thinking = savedThinking,
             approvalMode = _approvalMode.value,
-            sessionId = synchronized(sessionLock) { sessionIdsByWorkspace[targetPath] },
+            sessionId = synchronized(sessionLock) { sessionOwnership.sessionIdFor(targetPath) },
         )
         val result = runCatching { agent.startRuntime(config.toJson()) }.getOrElse { t ->
             AragentLog.e(AragentLog.TAG_APP, "startRuntime threw", t)
@@ -484,7 +565,13 @@ class AgentConnection(private val context: Context) : AgentBackend {
             )
             val startedGen = markActiveRuntime(targetPath)
             runCatching { agent.getState() }.getOrNull()?.let { stateJson ->
-                recordSessionId(targetPath, startedGen, expectedEpoch = null, stateJson)
+                recordSessionId(
+                    targetPath,
+                    startedGen,
+                    expectedEpoch = null,
+                    stateJson = stateJson,
+                    explicitCwd = true,
+                )
             }
             _bootstrapError.value = null
             proxyFrames.tryEmit("""{"type":"ready"}""")
@@ -614,7 +701,22 @@ class AgentConnection(private val context: Context) : AgentBackend {
                                     expectedEpoch = if (command == "get_state") epochBefore else null,
                                     stateJson = stateJson,
                                     allowInactiveWorkspace = recordPath != workspacePath,
+                                    explicitCwd = dataCwd != null,
                                 )
+                            } else if (command == "switch_session" || command == "fork") {
+                                val newSessionId = data?.optString("sessionId")
+                                    ?.trim()
+                                    ?.takeIf { it.isNotEmpty() }
+                                    ?: extractSessionId(stateJson)
+                                if (newSessionId != null) {
+                                    synchronized(sessionLock) {
+                                        if (runtimeGeneration == genBefore &&
+                                            activeRuntimePath == workspacePath
+                                        ) {
+                                            sessionOwnership.markUnattributed(newSessionId)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -629,18 +731,15 @@ class AgentConnection(private val context: Context) : AgentBackend {
         expectedEpoch: Long?,
         stateJson: String,
         allowInactiveWorkspace: Boolean = false,
+        explicitCwd: Boolean = false,
     ) {
         val sessionId = extractSessionId(stateJson) ?: return
         synchronized(sessionLock) {
-            val mappedElsewhere = sessionIdsByWorkspace.entries.any { entry ->
-                entry.key != workspacePath && entry.value == sessionId
-            }
-            if (!mappedElsewhere &&
-                runtimeGeneration == expectedGen &&
+            if (runtimeGeneration == expectedGen &&
                 (allowInactiveWorkspace || activeRuntimePath == workspacePath) &&
-                (expectedEpoch == null || sessionEpoch == expectedEpoch)
+                (expectedEpoch == null || sessionEpoch == expectedEpoch) &&
+                sessionOwnership.record(workspacePath, sessionId, explicitCwd)
             ) {
-                sessionIdsByWorkspace[workspacePath] = sessionId
                 if (expectedEpoch == null) {
                     sessionEpoch += 1L
                 }
@@ -659,6 +758,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         val raw = binder.getState()
         val activePath = snap.path
         if (activePath != null) {
+            val stateCwd = sessionStateCwd(raw)
             val recordPath = sessionStateRecordPath(raw, activePath)
             if (recordPath != null) {
                 recordSessionId(
@@ -667,6 +767,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
                     expectedEpoch = snap.sessionEpoch,
                     stateJson = raw,
                     allowInactiveWorkspace = recordPath != activePath,
+                    explicitCwd = stateCwd != null,
                 )
             }
         }
@@ -684,9 +785,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
 
     override fun deleteSession(sessionsDir: String, sessionId: String): String {
         val binder = awaitBackend(requireRuntime = false) ?: return unavailableEnvelope()
-        synchronized(sessionLock) {
-            sessionIdsByWorkspace.entries.removeIf { it.value == sessionId }
-        }
+        synchronized(sessionLock) { sessionOwnership.removeSession(sessionId) }
         return binder.deleteSession(sessionsDir, sessionId)
     }
 
