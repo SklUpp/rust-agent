@@ -63,9 +63,152 @@ pub struct PromptAssembly {
 #[must_use]
 pub fn resolve_input(input: &str) -> String {
 	if input.contains('\n') {
-		return input.to_string();
+		let mut stack = Vec::new();
+		return expand_at_imports(input, Path::new("."), 0, &mut stack);
 	}
-	fs::read_to_string(input).unwrap_or_else(|_| input.to_string())
+	match fs::read_to_string(input) {
+		Ok(content) => {
+			let base = Path::new(input).parent().unwrap_or_else(|| Path::new("."));
+			// Seed the stack with the source file so a file that includes itself
+			// (directly or through a cycle) terminates immediately.
+			let mut stack = vec![Path::new(input).to_path_buf()];
+			expand_at_imports(&content, base, 0, &mut stack)
+		},
+		Err(_) => {
+			let mut stack = Vec::new();
+			expand_at_imports(input, Path::new("."), 0, &mut stack)
+		},
+	}
+}
+
+/// Maximum include depth for `@path` imports (donor `at-imports.ts`).
+const MAX_AT_IMPORT_DEPTH: usize = 5;
+
+/// Expand line-level `@path` includes in a prompt body.
+///
+/// A line whose first non-space token is `@path` (and `path` resolves to a
+/// readable file) is replaced by that file's contents, recursively. Fenced code
+/// blocks are preserved verbatim, unreadable tokens stay untouched verbatim,
+/// depth is capped, and a file already on the include stack is skipped so a
+/// cycle cannot hang the loader.
+fn expand_at_imports(
+	text: &str,
+	base: &Path,
+	depth: usize,
+	stack: &mut Vec<PathBuf>,
+) -> String {
+	if depth >= MAX_AT_IMPORT_DEPTH {
+		return text.to_string();
+	}
+	let mut out = String::with_capacity(text.len());
+	let mut in_fence = false;
+	for (index, line) in text.split('\n').enumerate() {
+		if index > 0 {
+			out.push('\n');
+		}
+		let trimmed = line.trim_start();
+		if trimmed.starts_with("```") {
+			in_fence = !in_fence;
+			out.push_str(line);
+			continue;
+		}
+		if in_fence {
+			out.push_str(line);
+			continue;
+		}
+		let Some(target) = at_import_target(trimmed) else {
+			out.push_str(line);
+			continue;
+		};
+		let path = resolve_import_path(target, base);
+		let import = path
+			.as_deref()
+			.filter(|path| !stack.iter().any(|seen| seen == path))
+			.and_then(|path| fs::read_to_string(path).ok().map(|content| (path.to_path_buf(), content)));
+		match import {
+			Some((path, content)) => {
+				stack.push(path.clone());
+				let nested_base = path.parent().unwrap_or(base);
+				let expanded = expand_at_imports(
+					content.trim_end_matches('\n'),
+					nested_base,
+					depth + 1,
+					stack,
+				);
+				stack.pop();
+				out.push_str(&expanded);
+			},
+			None => out.push_str(line),
+		}
+	}
+	out
+}
+
+/// The `path` of a line-level `@path` token, if the line is exactly one import.
+fn at_import_target(line: &str) -> Option<&str> {
+	let rest = line.strip_prefix('@')?;
+	let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
+	let target = &rest[..end];
+	if target.is_empty() || target.starts_with('@') {
+		return None;
+	}
+	Some(target)
+}
+
+fn resolve_import_path(target: &str, base: &Path) -> Option<PathBuf> {
+	if let Some(rest) = target.strip_prefix("~/") {
+		return dirs::home_dir().map(|home| home.join(rest));
+	}
+	let path = Path::new(target);
+	Some(if path.is_absolute() { path.to_path_buf() } else { base.join(path) })
+}
+
+/// Drop context files whose normalized paragraph run is fully contained in a
+/// more authoritative (later) file. Mirrors the donor's paragraph containment
+/// dedupe: a closer AGENTS.md that restates an ancestor keeps only one copy.
+fn dedupe_context_files(files: Vec<ContextFile>) -> Vec<ContextFile> {
+	let blocks: Vec<Vec<String>> = files.iter().map(|file| paragraphs(&file.content)).collect();
+	let mut dropped = vec![false; files.len()];
+	for index in 0..files.len() {
+		if blocks[index].is_empty() {
+			continue;
+		}
+		for other in 0..files.len() {
+			if index == other || dropped[other] || blocks[other].is_empty() {
+				continue;
+			}
+			if !contains_paragraphs(&blocks[other], &blocks[index]) {
+				continue;
+			}
+			let strictly_smaller = blocks[index].len() < blocks[other].len();
+			let identical = blocks[index] == blocks[other];
+			// A superset keeps the larger file; identical copies keep the later
+			// (closer-to-cwd / user) one.
+			if strictly_smaller || (identical && index < other) {
+				dropped[index] = true;
+				break;
+			}
+		}
+	}
+	files
+		.into_iter()
+		.enumerate()
+		.filter(|(index, _)| !dropped[*index])
+		.map(|(_, file)| file)
+		.collect()
+}
+
+fn paragraphs(text: &str) -> Vec<String> {
+	text.split("\n\n")
+		.map(|block| block.split_whitespace().collect::<Vec<_>>().join(" "))
+		.filter(|block| !block.is_empty())
+		.collect()
+}
+
+fn contains_paragraphs(haystack: &[String], needle: &[String]) -> bool {
+	needle.is_empty()
+		|| haystack.len() >= needle.len()
+			&& haystack.windows(needle.len()).any(|window| window == needle)
 }
 
 pub fn resolve(cli_system: Option<&str>, cli_append: Option<&str>, cwd: &Path) -> Result<Prompts> {
@@ -108,15 +251,25 @@ fn resolve_with_share_dirs(
 ) -> Result<Prompts> {
 	let assembly =
 		assemble_with_share_dirs(cli_system, cli_append, cwd, share_dirs, personality_preset);
-	let mut files = Vec::new();
-	// Keep PERSONALITY.md visible as a context file for existing callers.
-	collect_personality_files(cwd, &mut files);
-	files.extend(assembly.context_files);
+	// Render the personality block inside the default system prompt (donor
+	// `# Personality` slot). A custom system prompt owns its own shape and gets
+	// no injected block, matching the donor's custom-prompt template.
+	let mut system = assembly.base_system;
+	if system == DEFAULT_SYSTEM_PROMPT
+		&& let Some(personality) = assembly
+			.personality
+			.as_deref()
+			.filter(|text| !text.trim().is_empty())
+	{
+		system.push_str("\n\n# Personality\n");
+		system.push_str(personality.trim());
+		system.push('\n');
+	}
 	Ok(Prompts {
-		system: Some(assembly.base_system),
+		system: Some(system),
 		append: assembly.append_system,
 		personality: assembly.personality,
-		files,
+		files: dedupe_context_files(assembly.context_files),
 	})
 }
 
@@ -196,26 +349,6 @@ fn assemble_with_share_dirs(
 	}
 
 	PromptAssembly { base_system, append_system, personality, context_files }
-}
-
-fn collect_personality_files(cwd: &Path, files: &mut Vec<ContextFile>) {
-	let aragent = dirs::project_aragent_dir(cwd);
-	let omp = dirs::project_config_dir(cwd);
-	let agent = dirs::agent_dir();
-	let legacy_agent = dirs::legacy_agent_dir().filter(|dir| *dir != agent);
-	if push_context_file(files, aragent.join("PERSONALITY.md")) {
-		return;
-	}
-	if push_context_file(files, omp.join("PERSONALITY.md")) {
-		return;
-	}
-	let current_user = agent.join("PERSONALITY.md");
-	let user = if current_user.is_file() {
-		current_user
-	} else {
-		legacy_agent.map_or(current_user, |dir| dir.join("PERSONALITY.md"))
-	};
-	push_context_file(files, user);
 }
 
 fn resolve_personality(
@@ -558,5 +691,76 @@ mod tests {
 		assert!(PERSONALITY_SPECS.iter().any(|(k, _)| *k == "default"));
 		assert!(PERSONALITY_SPECS.iter().any(|(k, _)| *k == "friendly"));
 		assert!(PERSONALITY_SPECS.iter().any(|(k, _)| *k == "pragmatic"));
+	}
+	#[test]
+	fn at_imports_expand_relative_to_the_importing_file() {
+		let dir = temp_dir();
+		write(&dir.join("inner.md"), "inner body\n");
+		write(&dir.join("main.md"), "head\n@inner.md\ntail\n");
+		let expanded = resolve_input(dir.join("main.md").to_str().expect("utf8"));
+		assert_eq!(expanded, "head\ninner body\ntail\n");
+		fs::remove_dir_all(dir).ok();
+	}
+
+	#[test]
+	fn at_imports_skip_cycles_and_preserve_fences() {
+		let dir = temp_dir();
+		write(&dir.join("a.md"), "a start\n@b.md\n");
+		write(&dir.join("b.md"), "b start\n@a.md\n");
+		write(&dir.join("fenced.md"), "```\n@b.md\n```\n");
+		let a = resolve_input(dir.join("a.md").to_str().expect("utf8"));
+		assert!(a.contains("a start"));
+		assert!(a.contains("b start"));
+		assert_eq!(a.matches("a start").count(), 1, "cycle must not recurse forever");
+		let fenced = resolve_input(dir.join("fenced.md").to_str().expect("utf8"));
+		assert_eq!(fenced, "```\n@b.md\n```\n");
+		fs::remove_dir_all(dir).ok();
+	}
+
+	#[test]
+	fn context_dedupe_drops_a_contained_restatement() {
+		let ancestor = ContextFile {
+			path: PathBuf::from("/repo/AGENTS.md"),
+			content: "Style: tabs.\n\nTests: run them.".to_string(),
+		};
+		let closer = ContextFile {
+			path: PathBuf::from("/repo/pkg/AGENTS.md"),
+			content: "Style: tabs.\n\nTests: run them.".to_string(),
+		};
+		let extra = ContextFile {
+			path: PathBuf::from("/repo/EXTRA.md"),
+			content: "unique paragraph".to_string(),
+		};
+		let deduped = dedupe_context_files(vec![ancestor, closer, extra]);
+		assert_eq!(deduped.len(), 2, "identical restatement keeps the closer copy");
+		assert!(deduped.iter().any(|file| file.path.ends_with("pkg/AGENTS.md")));
+		assert!(!deduped.iter().any(|file| file.path == PathBuf::from("/repo/AGENTS.md")));
+	}
+
+	#[test]
+	fn personality_renders_inside_the_default_system_prompt_only() {
+		let dir = temp_dir();
+		let work = dir.join("work");
+		write(&work.join("AGENTS.md"), "project rules");
+		let resolved = resolve_with_share_dirs(None, None, &work, &[], Some("friendly"))
+			.expect("resolve");
+		let system = resolved.system.expect("system");
+		assert!(system.contains("# Personality"), "default prompt carries the block");
+		assert!(
+			system.contains(
+				resolved.personality.as_deref().expect("preset").trim()
+			),
+			"preset body is rendered"
+		);
+		assert!(
+			!resolved.files.iter().any(|file| file.path.ends_with("PERSONALITY.md")),
+			"personality is no longer duplicated as a context file"
+		);
+
+		let custom = resolve_with_share_dirs(Some("my custom prompt"), None, &work, &[], Some("friendly"))
+			.expect("resolve");
+		let custom_system = custom.system.expect("system");
+		assert_eq!(custom_system, "my custom prompt", "custom prompt keeps its shape");
+		fs::remove_dir_all(dir).ok();
 	}
 }
