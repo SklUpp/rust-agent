@@ -146,10 +146,17 @@ The generated `app/src/main/baseline-prof.txt` is consumed by
 limitation: generation cannot run in the default GitHub job because `:app`
 needs the native libraries staged by the other workflows.
 
+### 4.3 Verification budget (Termux)
+
+Phone-side checks stay low-load: no Gradle/cargo/go builds; `nice -n 10` on every
+command; a single compiler invocation at a time; `kotlinc` over the touched files
+only; JVM harnesses limited to `-Xmx512m`, single-threaded; a check is not
+re-run when no code changed. Heavier verification is CI's job.
+
 ## 5. Verification
 
 - Each lane: parse/format its Kotlin with `kotlinc -no-stdlib -no-reflect`
-  (syntax only), keep or add pure-JVM unit tests for extracted logic
+  (syntax only; one invocation at a time, touched files only, `nice -n 10`), keep or add pure-JVM unit tests for extracted logic
   (error parsing, deep-link parsing, filtering), and report exact checks.
 - Parent: independent `reviewer` per lane, integration onto `feat/android-apk`,
   then `.github/workflows/android-apk.yml` (`android-unit-tests` compiles every
