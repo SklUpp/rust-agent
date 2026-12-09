@@ -1809,6 +1809,13 @@ impl RpcSession {
 	/// migrates into a durable one. `name` titles the fork; otherwise the
 	/// source title is inherited.
 	pub fn fork(&mut self, source: Option<&Path>, name: Option<&str>) -> Result<Value> {
+		// A fork always materializes a durable log; with `--no-session` there is
+		// nowhere to put it, so reject before touching the filesystem.
+		if !self.store_options.enabled {
+			return Err(Error::new(
+				"cannot fork a session while session persistence is disabled",
+			));
+		}
 		// Settle this session's queued writes before any read-only snapshot of
 		// the same database opens; a fork of another path pays nothing for it.
 		self.store.flush().map_err(Error::new)?;
@@ -1858,13 +1865,25 @@ impl RpcSession {
 			.or_else(|| self.store_options.dir.clone());
 		let forked = session::fork_session(&source_path, Some(&self.cwd), target_dir.as_deref())
 			.map_err(Error::new)?;
-		self.switch_session(&forked)?;
-		if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
-			// Title the new log itself (like the TUI fork), so list views and
-			// resumes read it from the durable header, not a replay-only marker.
-			self.store.set_title(name, Some("user")).map_err(Error::new)?;
-			self.session_name = Some(name.to_string());
+		// Name the fork before switching: the entry is replay-authoritative (a
+		// copied source `title_change` would otherwise win on reopen), and a
+		// failure here leaves the live session completely untouched.
+		if let Some(title) = name.map(clean_title).filter(|title| !title.is_empty()) {
+			let mut options = self.store_options.clone();
+			options.dir = forked.parent().map(Path::to_path_buf);
+			options.id = forked.file_stem().and_then(|stem| stem.to_str()).map(str::to_string);
+			options.continue_latest = false;
+			options.parent_session = None;
+			let mut store = session::SessionStore::open(&options);
+			if !store.enabled() {
+				return Err(Error::new(format!(
+					"cannot name the forked session {}: the session log cannot be persisted",
+					forked.display()
+				)));
+			}
+			record_title_change(&mut store, &title, "user", None).map_err(Error::new)?;
 		}
+		self.switch_session(&forked)?;
 		Ok(json!({
 			"sessionPath": self.store_file_string(),
 			"sessionId": self.session_id(),
@@ -1880,23 +1899,9 @@ impl RpcSession {
 			return Err(Error::new("Session name cannot be empty"));
 		}
 		let previous = self.session_name.clone();
-		let now = SystemTime::now();
-		let iso = output::iso8601(now);
 		if self.store.enabled() {
-			let mut extra = serde_json::Map::new();
-			extra.insert("title".to_string(), json!(title));
-			extra.insert("source".to_string(), json!("user"));
-			if let Some(previous) = &previous {
-				extra.insert("previousTitle".to_string(), json!(previous));
-			}
-			let entry = session::SessionEntry {
-				kind: "title_change".to_string(),
-				id: format!("entry-{}", output::session_id()),
-				parent_id: self.store.leaf_id().map(str::to_string),
-				timestamp: iso.clone(),
-				extra: Value::Object(extra),
-			};
-			self.store.append_entry(entry).map_err(Error::new)?;
+			record_title_change(&mut self.store, &title, "user", previous.as_deref())
+				.map_err(Error::new)?;
 		}
 		self.session_name = Some(title);
 		Ok(())
@@ -3759,6 +3764,31 @@ fn clean_title(name: &str) -> String {
 	truncated.trim().to_string()
 }
 
+/// Append a `title_change` entry: unlike the header slot, entries replay in
+/// order on reopen, so the latest one wins even after a fork copied an older
+/// rename from the source session.
+fn record_title_change(
+	store: &mut session::SessionStore,
+	title: &str,
+	source: &str,
+	previous: Option<&str>,
+) -> Result<(), String> {
+	let mut extra = serde_json::Map::new();
+	extra.insert("title".to_string(), json!(title));
+	extra.insert("source".to_string(), json!(source));
+	if let Some(previous) = previous {
+		extra.insert("previousTitle".to_string(), json!(previous));
+	}
+	let entry = session::SessionEntry {
+		kind: "title_change".to_string(),
+		id: format!("entry-{}", output::session_id()),
+		parent_id: store.leaf_id().map(str::to_string),
+		timestamp: output::iso8601(SystemTime::now()),
+		extra: Value::Object(extra),
+	};
+	store.append_entry(entry)
+}
+
 /// Live turn bookkeeping owned by the pump.
 pub struct PreparedTurn {
 	pub token:      CancellationToken,
@@ -5354,6 +5384,150 @@ mod tests {
 			no_title: true,
 		});
 		assert_eq!(source.messages().len(), 2);
+
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// A fork's `name` must survive reopening even when the source had been
+	/// renamed earlier: the copied `title_change` entry must not win over the
+	/// fork's own title on replay.
+	#[tokio::test]
+	async fn fork_rpc_preserves_custom_name_across_reopen_after_source_rename() {
+		use pi_agent::DurableBoundary as _;
+
+		let sink: Arc<dyn FrameSink> = Arc::new(NullSink);
+		let cwd = std::env::temp_dir();
+		let dir = cwd.join(format!(
+			"omp-rpc-fork-name-{}-{}",
+			std::process::id(),
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.unwrap_or_default()
+				.as_nanos()
+		));
+		std::fs::create_dir_all(&dir).expect("session dir");
+		let mut config = Config::default();
+		config.checkpoint.enabled = Some(true);
+		let mut session = RpcSession::open(
+			RpcLaunch {
+				runner: Arc::new(NoopRunner),
+				config,
+				cwd: cwd.clone(),
+				prompts: Prompts::default(),
+				skill_snapshot: SkillSnapshot::new(),
+				skill_options: LoadOptions::new(cwd.clone()),
+				catalog: Arc::new(Catalog::default()),
+				agent_db: cwd.join("agent.db"),
+				approval_mode: ApprovalMode::Yolo,
+				allow: Vec::new(),
+				model: Some("local/mock-model".to_string()),
+				provider: Some("local".to_string()),
+				api_key: Some("sk-test".to_string()),
+				thinking: None,
+				restore_model: false,
+				prewalk: None,
+				plan_yolo: None,
+				max_time: None,
+				max_turns: 8,
+				tools_enabled: true,
+				prompt_cache_key: None,
+				prompt_cache_key_inherited: false,
+				service_tier_explicit: false,
+				provider_session_id: None,
+				store_options: SessionOptions {
+					enabled: true,
+					cwd: cwd.clone(),
+					model: None,
+					provider: None,
+					dir: Some(dir.clone()),
+					id: Some("rpc-fork-rename-source".to_string()),
+					continue_latest: false,
+					parent_session: None,
+					no_title: true,
+				},
+				preopened_store: None,
+				steer: None,
+			},
+			Approvals::new(ApprovalMode::Yolo, Vec::new()),
+			Arc::new(HostToolBridge::new(Arc::clone(&sink))),
+			Arc::new(HostUriBridge::new(Arc::clone(&sink))),
+			Arc::new(InternalUrlRouter::new()),
+			Arc::new(NoopObserver),
+			Arc::new(NoopResolver),
+		)
+		.expect("open session");
+
+		let mut prepared = start_turn(&mut session, "rename me");
+		session
+			.store
+			.durable_boundary()
+			.expect("durable boundary")
+			.persist_messages(&[
+				pi_agent::Message::user("rename me"),
+				pi_agent::Message::assistant("renamed answer"),
+			])
+			.await
+			.expect("persist history");
+		session
+			.finish_turn(&mut prepared, &TurnOutcome::default())
+			.expect("finish turn");
+		session.set_session_name("Source renamed").expect("rename source");
+
+		let forked = session.fork(None, Some("Fork title")).expect("fork");
+		let new_id = forked["sessionId"].as_str().expect("forked id").to_string();
+		assert_eq!(forked["name"], "Fork title");
+		assert_eq!(session.session_name.as_deref(), Some("Fork title"));
+		drop(session);
+
+		let reopened = crate::session::SessionStore::open(&SessionOptions {
+			enabled: true,
+			cwd: cwd.clone(),
+			model: None,
+			provider: None,
+			dir: Some(dir.clone()),
+			id: Some(new_id),
+			continue_latest: false,
+			parent_session: None,
+			no_title: true,
+		});
+		assert_eq!(
+			reopened.title_slot().map(|slot| slot.title.as_str()),
+			Some("Fork title")
+		);
+		assert_eq!(
+			reopened.header().and_then(|header| header.title.as_deref()),
+			Some("Fork title")
+		);
+
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// `fork` must not materialize a log when the run has persistence disabled,
+	/// even when the caller supplies an explicit source path.
+	#[test]
+	fn fork_rpc_rejects_when_persistence_disabled() {
+		let dir = std::env::temp_dir().join(format!(
+			"omp-rpc-fork-disabled-{}-{}",
+			std::process::id(),
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.unwrap_or_default()
+				.as_nanos()
+		));
+		std::fs::create_dir_all(&dir).expect("session dir");
+		let existing = dir.join("legacy.jsonl");
+		std::fs::write(&existing, "{}\n").expect("write source");
+
+		let mut session = no_session();
+		let error = match session.fork(Some(&existing), Some("blocked")) {
+			Ok(_) => panic!("fork must fail without persistence"),
+			Err(error) => error.to_string(),
+		};
+		assert!(error.contains("persistence is disabled"), "{error}");
+		let implicit = session.fork(None, None);
+		assert!(implicit.is_err());
+		// The explicit source must not have produced a forked log beside it.
+		assert_eq!(std::fs::read_dir(&dir).expect("session dir").count(), 1);
 
 		let _ = std::fs::remove_dir_all(&dir);
 	}
