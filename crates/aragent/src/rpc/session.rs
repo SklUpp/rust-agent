@@ -3715,32 +3715,47 @@ const FOLD_OLDER_TURNS_PROMPT: &str = "Summarize the earlier part of this conver
 	replace those turns. Keep every decision, fact, identifier, file path, command and open task; \
 	drop pleasantries and repeated output. Do not invent anything that is not in the transcript.";
 
+/// What `Tokenizer::count_message` charges for one tool call, used both to
+/// isolate the `tool_calls` projection and to price mirrored parts.
+fn tool_call_cost(call: &pi_agent::state::ToolCall) -> usize {
+	6 + pi_agent::Tokenizer::count_text(&call.id)
+		+ pi_agent::Tokenizer::count_text(&call.name)
+		+ pi_agent::Tokenizer::count_text(&call.arguments.to_string())
+}
+
 /// Tokens a summary request spends on one message, including content parts the
 /// runtime tokenizer never sees (text parts, images, thinking blocks).
 fn message_cost(message: &Message) -> usize {
-	let parts: usize = message
-		.parts
-		.iter()
-		.map(|part| match part {
-			pi_agent::state::ContentPart::Text { text } => pi_agent::Tokenizer::count_text(text),
+	let mut text_parts = 0;
+	let mut part_tool_calls = 0;
+	for part in &message.parts {
+		match part {
+			pi_agent::state::ContentPart::Text { text } => {
+				text_parts += pi_agent::Tokenizer::count_text(text);
+			},
 			pi_agent::state::ContentPart::Thinking { thinking, .. } => {
-				pi_agent::Tokenizer::count_text(thinking)
+				text_parts += pi_agent::Tokenizer::count_text(thinking);
 			},
 			pi_agent::state::ContentPart::RedactedThinking { data } => {
-				pi_agent::Tokenizer::count_text(data)
+				text_parts += pi_agent::Tokenizer::count_text(data);
 			},
-			pi_agent::state::ContentPart::Image { .. } => IMAGE_TOKEN_COST,
-			// Anthropic replay serializes these parts ahead of
-			// `Message::tool_calls`, so their arguments must be priced too.
-			pi_agent::state::ContentPart::ToolCall { arguments, .. } => {
-				6 + pi_agent::Tokenizer::count_text(&arguments.to_string())
+			pi_agent::state::ContentPart::Image { .. } => text_parts += IMAGE_TOKEN_COST,
+			// Anthropic serializes these parts instead of `Message::tool_calls`.
+			pi_agent::state::ContentPart::ToolCall { id, name, arguments } => {
+				part_tool_calls += 6
+					+ pi_agent::Tokenizer::count_text(id)
+					+ pi_agent::Tokenizer::count_text(name)
+					+ pi_agent::Tokenizer::count_text(&arguments.to_string());
 			},
-			_ => 0,
-		})
-		.sum();
-	// `count_message` covers content, role framing and tool calls; parts are
-	// added here because it ignores them.
-	pi_agent::Tokenizer::count_message(message).saturating_add(parts)
+		}
+	}
+	let projection: usize = message.tool_calls.iter().map(tool_call_cost).sum();
+	// `count_message` already charges the `tool_calls` projection, and the parts
+	// mirror it on Anthropic replay: charge the larger side once, never both.
+	pi_agent::Tokenizer::count_message(message)
+		.saturating_sub(projection)
+		.saturating_add(projection.max(part_tool_calls))
+		.saturating_add(text_parts)
 }
 
 fn history_cost(messages: &[Message]) -> usize {
@@ -6125,6 +6140,52 @@ mod tests {
 			}
 		}
 		assert!(found, "the tool call part survives as a marker");
+	}
+
+	#[test]
+	fn mirrored_tool_calls_are_counted_once_and_stay_untruncated() {
+		let arguments = serde_json::json!({
+			"path": "big.txt",
+			"content": "alpha beta gamma delta epsilon zeta eta theta ".repeat(30),
+		});
+		let mut message = Message::assistant("calling write");
+		message
+			.parts
+			.push(pi_agent::state::ContentPart::ToolCall {
+				id: "call-1".to_string(),
+				name: "write".to_string(),
+				arguments: arguments.clone(),
+			});
+		message.tool_calls.push(pi_agent::state::ToolCall {
+			id: "call-1".to_string(),
+			name: "write".to_string(),
+			arguments: arguments.clone(),
+		});
+
+		let once = pi_agent::Tokenizer::count_message(&message);
+		let cost = message_cost(&message);
+		// The part mirrors the projection; charging both would land near 500 and
+		// trigger truncation at the 400-token ceiling below.
+		assert!(cost >= once, "{cost} vs {once}");
+		assert!(
+			cost <= once + 16,
+			"mirrored tool calls double counted: {cost} vs {once}"
+		);
+		assert!(cost <= 400, "{cost}");
+
+		let fitted = fit_message(message, 400);
+		assert!(!fitted.tool_calls.is_empty());
+		assert!(!fitted.tool_calls[0]
+			.arguments
+			.to_string()
+			.contains(TRUNCATION_MARKER.trim()));
+		for part in &fitted.parts {
+			if let pi_agent::state::ContentPart::ToolCall { arguments, .. } = part {
+				assert!(!arguments
+					.to_string()
+					.contains(TRUNCATION_MARKER.trim()));
+			}
+		}
 	}
 
 	#[test]
