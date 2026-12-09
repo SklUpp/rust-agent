@@ -10,9 +10,8 @@ import androidx.compose.ui.unit.dp
 /**
  * Material icons that are not shipped by `androidx.compose.material:material-icons-core`.
  *
- * The path commands below are extracted verbatim from the compiled
- * `material-icons-extended` icon classes, so rendering matches `Icons.*` while the
- * app no longer links the extended icon artifact.
+ * The path commands below are extracted verbatim from the compiled extended icon
+ * classes, so rendering matches `Icons.*` while the app no longer links that artifact.
  */
 object AragentIcons {
     object AutoMirrored {

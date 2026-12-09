@@ -57,6 +57,26 @@ class SessionsViewModelTest {
         var listSessionsResult = """{"ok":true,"sessions":[]}"""
         var deleteSessionResult: String? = null
         val deletedIds = mutableListOf<String>()
+        val moved = mutableListOf<Triple<String, String, String>>()
+        val exported = mutableListOf<Triple<String, String, String>>()
+
+        override fun moveSession(
+            sessionsDir: String,
+            sessionId: String,
+            targetCwd: String,
+        ): String {
+            moved += Triple(sessionsDir, sessionId, targetCwd)
+            return """{"ok":true}"""
+        }
+
+        override fun exportSessionZip(
+            sessionsDir: String,
+            sessionId: String,
+            outputPath: String,
+        ): String {
+            exported += Triple(sessionsDir, sessionId, outputPath)
+            return """{"ok":true}"""
+        }
 
         override fun sendCommand(commandJson: String): String {
             sent += commandJson
@@ -95,6 +115,45 @@ class SessionsViewModelTest {
         override fun startRouter(configJson: String): String = """{"status":"running"}"""
         override fun stopRouter(): Int = 0
     }
+
+    @Test
+    fun searchAndPinUpdateState() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            viewModel.setSearchQuery("needle")
+            assertEquals("needle", viewModel.state.value.searchQuery)
+
+            val path = "/sessions/a.jsonl"
+            viewModel.togglePin(path)
+            assertTrue(path in viewModel.state.value.pinnedPaths)
+            viewModel.togglePin(path)
+            assertFalse(path in viewModel.state.value.pinnedPaths)
+        }
+
+    @Test
+    fun moveAndExportCallNativeForActiveSession() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.stateResult = """{"isStreaming":false,"sessionId":"s1"}"""
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            viewModel.moveActiveSession("/tmp/project")
+            advanceUntilIdle()
+            assertEquals(1, backend.moved.size)
+            assertEquals("s1", backend.moved.single().second)
+            assertEquals("/tmp/project", backend.moved.single().third)
+            assertTrue(viewModel.state.value.status.orEmpty().contains("moved"))
+
+            viewModel.exportSessionZip("/tmp/out.zip")
+            advanceUntilIdle()
+            assertEquals("/tmp/out.zip", viewModel.state.value.exportedZipPath)
+            assertEquals(1, backend.exported.size)
+            assertEquals("s1", backend.exported.single().second)
+        }
 
     private fun createViewModel(
         backend: FakeBackend,

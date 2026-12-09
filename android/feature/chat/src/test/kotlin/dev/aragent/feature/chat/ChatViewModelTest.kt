@@ -1119,6 +1119,72 @@ class ChatViewModelTest {
             assertEquals("skill", viewModel.slashSuggestions("/deploy").single().trailingHint)
         }
 
+    @Test
+    fun queueShorthandRoutesSteerAndFollowUp() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+            advanceUntilIdle()
+
+            viewModel.submit("-> focus on tests")
+            viewModel.submit("=> then run them")
+            runCurrent()
+
+            val wire = backend.sent.joinToString("\n")
+            assertEquals(true, wire.contains("\"type\":\"steer\""))
+            assertEquals(true, wire.contains("\"message\":\"focus on tests\""))
+            assertEquals(true, wire.contains("\"type\":\"follow_up\""))
+            assertEquals(true, wire.contains("\"message\":\"then run them\""))
+        }
+
+    @Test
+    fun assistantMessageParsesStopReasonAndCacheWrite() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+            advanceUntilIdle()
+
+            backend.frames.emit(
+                """{"type":"message_end","message":{"id":"m1","role":"assistant","content":"done",""" +
+                    """"stopReason":"length","usage":{"cacheWrite":12}}}""",
+            )
+            advanceUntilIdle()
+
+            val message = viewModel.state.value.messages.single()
+            assertEquals("length", message.stopReason)
+            assertEquals(12L, message.cacheWrite)
+        }
+
+    @Test
+    fun branchToUserMessagePrefillsComposerDraft() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+            advanceUntilIdle()
+
+            viewModel.loadBranchMessages()
+            runCurrent()
+            val listId = requestIdFor(backend, "get_branch_messages")
+            assertNotNull("branch list must carry a request id", listId)
+            backend.frames.emit(
+                """{"type":"response","id":"$listId","command":"get_branch_messages","success":true,""" +
+                    """"data":{"messages":[{"entryId":"e1","role":"user","text":"earlier ask"}]}}""",
+            )
+            advanceUntilIdle()
+
+            viewModel.branchTo("e1")
+            runCurrent()
+            val branchId = requestIdFor(backend, "branch")
+            assertNotNull("branch must carry a request id", branchId)
+            backend.frames.emit(
+                """{"type":"response","id":"$branchId","command":"branch","success":true}""",
+            )
+            advanceUntilIdle()
+
+            assertEquals("earlier ask", viewModel.state.value.composerDraft)
+            assertEquals(true, viewModel.state.value.composerDraftSeq > 0L)
+        }
+
     private fun requestIdFor(backend: FakeBackend, type: String): String? {
         val command = backend.sent.lastOrNull { it.contains("\"type\":\"$type\"") } ?: return null
         return Regex("\"id\":\"(req_\\d+)\"")

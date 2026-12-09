@@ -3295,7 +3295,8 @@ private fun DialogPrompt(
             ) {
                 dialog.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 when (dialog.method) {
-                    "select" -> dialog.options.forEachIndexed { index, option ->
+                    "select" -> {
+                    dialog.options.forEachIndexed { index, option ->
                         val recommended = option.contains("recommended", ignoreCase = true)
                         val description = optionDescription(dialog.optionDetails.getOrNull(index))
                         val isOther = option == otherOption
@@ -3344,6 +3345,7 @@ private fun DialogPrompt(
                             label = { Text("Your answer") },
                             singleLine = true,
                         )
+                    }
                     }
                     "input", "editor" -> OutlinedTextField(
                         value = input,

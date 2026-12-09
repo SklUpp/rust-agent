@@ -14,6 +14,7 @@ import dev.aragent.core.data.rpc.toWireJson
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -109,6 +110,55 @@ class RpcModelsTest {
         val todosObj = RpcJson.parseToJsonElement(todosJson).jsonObject
         assertEquals("set_todos", todosObj["type"]?.jsonPrimitive?.contentOrNull)
         assertEquals(1, todosObj["phases"]?.jsonArray?.size)
+    }
+
+    @Test
+    fun queueAndSideQuestionCommandsEncodeExpectedFields() {
+        val btw = RpcJson.parseToJsonElement(
+            RpcCommand.Btw(id = "b1", question = "why?").toJson(),
+        ).jsonObject
+        assertEquals("btw", btw["type"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("why?", btw["question"]?.jsonPrimitive?.contentOrNull)
+
+        val queue = RpcJson.parseToJsonElement(RpcCommand.GetQueue(id = "q1").toJson()).jsonObject
+        assertEquals("get_queue", queue["type"]?.jsonPrimitive?.contentOrNull)
+
+        val breakdown = RpcJson.parseToJsonElement(
+            RpcCommand.GetContextBreakdown(id = "c1").toJson(),
+        ).jsonObject
+        assertEquals("get_context_breakdown", breakdown["type"]?.jsonPrimitive?.contentOrNull)
+
+        val remove = RpcJson.parseToJsonElement(
+            RpcCommand.RemoveQueued(id = "q2", queue = "steering", index = 1).toJson(),
+        ).jsonObject
+        assertEquals("remove_queued", remove["type"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("steering", remove["queue"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(1, remove["index"]?.jsonPrimitive?.int)
+    }
+
+    @Test
+    fun sessionStateQueuesAndDialogOptionDetailsDecode() {
+        val state = RpcJson.decodeFromString(
+            dev.aragent.core.data.rpc.RpcSessionState.serializer(),
+            """{"sessionId":"s1","queuedMessageCount":2,"queuedSteering":["steer"],""" +
+                """"queuedFollowUp":["follow"]}""",
+        )
+        assertEquals("s1", state.sessionId)
+        assertEquals(2, state.queuedMessageCount)
+        assertEquals(listOf("steer"), state.queuedSteering)
+        assertEquals(listOf("follow"), state.queuedFollowUp)
+
+        val request = RpcJson.decodeFromString(
+            ExtensionUiRequest.serializer(),
+            """{"type":"extension_ui_request","id":"ui-3","method":"select","options":["Fast","Other (type your own)"],""" +
+                """"optionDetails":[{"description":"Lowest latency"},{}]}""",
+        )
+        assertEquals(2, request.optionDetails.size)
+        assertEquals(
+            "Lowest latency",
+            (request.optionDetails.first() as kotlinx.serialization.json.JsonObject)["description"]
+                ?.jsonPrimitive?.contentOrNull,
+        )
     }
 
     @Test
