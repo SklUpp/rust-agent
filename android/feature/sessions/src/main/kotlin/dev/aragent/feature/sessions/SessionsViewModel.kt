@@ -182,12 +182,27 @@ class SessionsViewModel(
             repository.exportSessionZip(sessionsDir.absolutePath, sessionId, outputPath)
                 .onSuccess {
                     _state.update {
-                        it.copy(exportedZipPath = outputPath, status = "Exported session zip", error = null)
+                        it.copy(exportedZipPath = outputPath, error = null)
                     }
                 }
                 .onFailure { error ->
                     _state.update { it.copy(error = error.message ?: "Unable to export session zip") }
                 }
+        }
+    }
+
+    /**
+     * Records the outcome of copying the prepared ZIP to the SAF document.
+     * [pathOrError] is the display name on success, or the retained temp path
+     * plus the failure message on error.
+     */
+    fun onZipCopiedToSaf(success: Boolean, pathOrError: String) {
+        _state.update {
+            if (success) {
+                it.copy(status = "Saved session zip", error = null)
+            } else {
+                it.copy(status = null, error = pathOrError)
+            }
         }
     }
 

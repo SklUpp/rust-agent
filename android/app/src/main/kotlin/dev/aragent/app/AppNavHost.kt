@@ -410,6 +410,7 @@ fun AppNavHost(
                                 onTogglePin = sessionsVm::togglePin,
                                 onMoveSession = sessionsVm::moveActiveSession,
                                 onExportZip = sessionsVm::exportSessionZip,
+                                onZipCopyResult = sessionsVm::onZipCopiedToSaf,
                             )
                         }
                         composable(Route.Router.route) {

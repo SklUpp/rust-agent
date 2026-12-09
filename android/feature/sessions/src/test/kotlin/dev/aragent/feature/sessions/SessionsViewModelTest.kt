@@ -155,6 +155,22 @@ class SessionsViewModelTest {
             assertEquals("s1", backend.exported.single().second)
         }
 
+    @Test
+    fun zipCopyResultUpdatesStatusHonestly() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            viewModel.onZipCopiedToSaf(false, "Unable to save zip; temp: /tmp/a.zip")
+            assertEquals(null, viewModel.state.value.status)
+            assertTrue(viewModel.state.value.error.orEmpty().contains("/tmp/a.zip"))
+
+            viewModel.onZipCopiedToSaf(true, "a.zip")
+            assertEquals("Saved session zip", viewModel.state.value.status)
+            assertEquals(null, viewModel.state.value.error)
+        }
+
     private fun createViewModel(
         backend: FakeBackend,
         sessionsDir: File,

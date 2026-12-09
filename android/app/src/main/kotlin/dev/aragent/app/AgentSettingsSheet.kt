@@ -513,8 +513,9 @@ private fun SchemaSettingRow(
     var text by remember(path, effective?.toString(), credential) {
         mutableStateOf(if (credential) "" else effective?.asDisplayString().orEmpty())
     }
-    val sendable = text.isNotBlank() &&
-        !(credential && (text.equals("redacted", ignoreCase = true) || text.all { it == '•' }))
+    val trimmed = text.trim()
+    val sendable = trimmed.isNotEmpty() &&
+        !(credential && (trimmed.equals("redacted", ignoreCase = true) || trimmed.all { it == '•' }))
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
@@ -589,7 +590,7 @@ private fun SchemaSettingRow(
                     TextButton(
                         onClick = {
                             if (sendable) {
-                                onSet(path, JsonPrimitive(text.trim()).toString())
+                                onSet(path, JsonPrimitive(trimmed).toString())
                                 text = ""
                             }
                         },

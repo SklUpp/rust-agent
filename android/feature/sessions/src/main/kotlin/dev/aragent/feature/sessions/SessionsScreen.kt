@@ -99,6 +99,7 @@ fun SessionsScreen(
     onTogglePin: (String) -> Unit = {},
     onMoveSession: (String) -> Unit = {},
     onExportZip: (String) -> Unit = {},
+    onZipCopyResult: (Boolean, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     var pathInput by rememberSaveable { mutableStateOf("") }
@@ -131,13 +132,31 @@ fun SessionsScreen(
         val uri = pendingZipUri
         val path = state.exportedZipPath
         if (uri != null && path != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { output ->
-                    File(path).inputStream().use { input -> input.copyTo(output) }
+            val copyResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val output = context.contentResolver.openOutputStream(uri)
+                        ?: throw java.io.IOException("Unable to open destination document")
+                    output.use { destination ->
+                        File(path).inputStream().use { source ->
+                            source.copyTo(destination)
+                            destination.flush()
+                        }
+                    }
                 }
             }
-            runCatching { File(path).delete() }
             pendingZipUri = null
+            copyResult.fold(
+                onSuccess = {
+                    runCatching { File(path).delete() }
+                    onZipCopyResult(true, File(path).name)
+                },
+                onFailure = { error ->
+                    onZipCopyResult(
+                        false,
+                        "Unable to save zip (${error.message ?: "copy failed"}); temp: $path",
+                    )
+                },
+            )
         }
     }
 
