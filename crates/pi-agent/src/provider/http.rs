@@ -101,13 +101,6 @@ pub struct OpenAiCompatibleProvider {
 	max_tokens_field: MaxTokensField,
 	/// Output-token cap sent on every request (catalog `maxTokens`).
 	max_tokens: Option<u64>,
-	/// Inject an Anthropic `cache_control` breakpoint for Anthropic models
-	/// reached through an OpenAI-compatible gateway.
-	pub fn with_anthropic_cache_control(mut self, enabled: bool) -> Self {
-		self.anthropic_cache_control = enabled;
-		self
-	}
-
 	/// Accept OpenAI strict-mode tool schemas; when false `function.strict`
 	/// is stripped from every offered tool.
 	supports_strict_mode: bool,
@@ -372,6 +365,13 @@ impl OpenAiCompatibleProvider {
 	/// Set the output-token cap sent on every request.
 	pub fn with_max_tokens(mut self, max_tokens: Option<u64>) -> Self {
 		self.max_tokens = max_tokens;
+		self
+	}
+
+	/// Inject an Anthropic `cache_control` breakpoint for Anthropic models
+	/// reached through an OpenAI-compatible gateway.
+	pub fn with_anthropic_cache_control(mut self, enabled: bool) -> Self {
+		self.anthropic_cache_control = enabled;
 		self
 	}
 

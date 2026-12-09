@@ -1786,12 +1786,14 @@ pub fn apply_anthropic_cache_control(payload: &mut serde_json::Value) {
 		if !matches!(role, Some("user" | "assistant" | "developer")) {
 			continue;
 		}
-		match message.get("content") {
+		// Clone the candidate content so the mutable write below never overlaps
+		// the immutable lookup borrow.
+		let content = message.get("content").cloned();
+		match content {
 			Some(serde_json::Value::String(text)) => {
 				if text.trim().is_empty() {
 					continue;
 				}
-				let text = text.clone();
 				// A string body becomes a single text part; the marker rides it.
 				message["content"] = serde_json::json!([{
 					"type": "text",
