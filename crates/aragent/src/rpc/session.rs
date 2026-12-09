@@ -5665,5 +5665,30 @@ mod tests {
 		let _ = server.join();
 		let _ = std::fs::remove_dir_all(&cwd);
 	}
+
+	#[test]
+	fn trim_to_ceiling_fits_the_summary_request_below_the_cap() {
+		let compaction = CompactionConfig::default();
+		let mut messages = vec![Message::system("system prompt")];
+		for index in 0..100 {
+			messages.push(Message::user(format!("question {index}")));
+			messages.push(Message::assistant(format!("answer {index}")));
+		}
+		let tokens = |messages: &[Message]| {
+			messages
+				.iter()
+				.map(pi_agent::Tokenizer::count_message)
+				.sum::<usize>()
+		};
+		assert!(tokens(&messages) > 300);
+
+		let trimmed = trim_to_ceiling(messages, 300, &compaction);
+		assert!(tokens(&trimmed) <= 300, "{} tokens", tokens(&trimmed));
+		assert!(trimmed.iter().any(|message| message.role == pi_agent::state::Role::System));
+		// Oldest conversation is dropped, the newest work survives.
+		assert!(trimmed
+			.last()
+			.is_some_and(|message| message.content.contains("answer 99")));
+	}
 }
 
