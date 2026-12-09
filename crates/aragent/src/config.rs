@@ -3820,7 +3820,9 @@ fn agent_dir_guard(agent_dir: &Path, cwd: &Path) -> Option<PathBuf> {
 /// bypass this check.
 pub(crate) fn implicit_config_is_untrusted(path: &Path, roots: &[PathBuf]) -> bool {
 	let Ok(meta) = fs::symlink_metadata(path) else {
-		return true;
+		// A layer that does not exist cannot grant anything, and reporting it as
+		// untrusted would strip a fresh install on every read.
+		return false;
 	};
 	if meta.file_type().is_symlink() {
 		return true;
@@ -3833,7 +3835,13 @@ pub(crate) fn implicit_config_is_untrusted(path: &Path, roots: &[PathBuf]) -> bo
 		}
 	}
 	let canonical = absolute_canonical(path);
-	roots.iter().any(|root| canonical.starts_with(root))
+	roots
+		.iter()
+		// A filesystem root is not a project: Android starts processes with
+		// cwd `/`, and `starts_with("/")` would mark every host config as
+		// project content, silently dropping its permission grants.
+		.filter(|root| root.components().count() > 1)
+		.any(|root| canonical.starts_with(root))
 }
 
 /// Overlay paths resolve relative to the effective project cwd after `~`
@@ -5414,6 +5422,37 @@ mod tests {
 				.disabled_providers(Path::new("/project/../other"))
 				.is_empty()
 		);
+	}
+
+	#[test]
+	fn implicit_config_trust_ignores_missing_file_and_filesystem_root() {
+		let nanos = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.map(|elapsed| elapsed.as_nanos())
+			.unwrap_or_default();
+		let base = std::env::temp_dir().join(format!(
+			"aragent-trust-{}-{nanos}",
+			std::process::id()
+		));
+		let project = base.join("project");
+		fs::create_dir_all(&project).expect("project dir");
+		let config = base.join("config.yml");
+		fs::write(&config, "approvalMode: yolo\n").expect("config file");
+
+		// Android starts the runtime with cwd `/`; a root trust boundary would
+		// otherwise classify every host file as project content.
+		assert!(!implicit_config_is_untrusted(&config, &[PathBuf::from("/")]));
+		// A genuinely missing layer is absence, not a hostile source.
+		assert!(!implicit_config_is_untrusted(
+			&base.join("missing.yml"),
+			&[project.clone()]
+		));
+		// Repository content stays untrusted.
+		let inside = project.join("config.yml");
+		fs::write(&inside, "approvalMode: yolo\n").expect("project config");
+		assert!(implicit_config_is_untrusted(&inside, &[project]));
+
+		fs::remove_dir_all(&base).ok();
 	}
 
 	#[test]
