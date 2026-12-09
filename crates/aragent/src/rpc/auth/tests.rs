@@ -463,3 +463,71 @@ fn resolver_returns_none_without_a_credential() {
 	}
 	assert_eq!(resolver.api_key("not-a-provider", None, &cancel).expect("lookup"), None);
 }
+
+#[test]
+fn mcp_logout_removes_the_stored_credential_and_login_validates_config() {
+	use crate::auth::mcp_oauth::StoreOAuthCredentials;
+
+	let nanos = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.expect("clock")
+		.as_nanos();
+	let cwd = std::env::temp_dir().join(format!("omp-rpc-mcp-{}-{nanos}", std::process::id()));
+	std::fs::create_dir_all(cwd.join(".omp")).expect("project .omp");
+	std::fs::write(
+		cwd.join(".omp/mcp.json"),
+		r#"{"mcpServers":{"demo-oauth":{"type":"http","url":"https://mcp.example/mcp","auth":{"type":"oauth"},"oauth":{"clientId":"client-1"}},"demo-stdio":{"command":"echo"}}}"#,
+	)
+	.expect("mcp config");
+
+	let (bridge, _sink, _ui) = bridge();
+	let url = "https://mcp.example/mcp";
+	let credential_id = StoreOAuthCredentials::id_for(url, None);
+	{
+		bridge
+			.backend
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.store()
+			.upsert(
+				&credential_id,
+				&crate::auth::store::Credential::OAuth(crate::auth::store::OAuthCredentials {
+					access: "access".to_string(),
+					refresh: "refresh".to_string(),
+					..crate::auth::store::OAuthCredentials::default()
+				}),
+			)
+			.expect("store credential");
+	}
+
+	let response = bridge.mcp_logout(None, "demo-oauth", &cwd, true, &[]);
+	assert!(response.success, "{:?}", response.error);
+	assert_eq!(response.command, "mcp_logout");
+	assert_eq!(response.data.as_ref().expect("data")["serverName"], json!("demo-oauth"));
+	assert_eq!(response.data.as_ref().expect("data")["authenticated"], json!(false));
+	assert!(
+		bridge
+			.backend
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.store()
+			.get(&credential_id)
+			.expect("read credential")
+			.is_none(),
+		"logout must delete the credential row"
+	);
+
+	let unknown = bridge
+		.mcp_login(None, "missing-server", &cwd, true, &[])
+		.expect("unknown server is rejected immediately");
+	assert!(!unknown.success);
+	assert!(unknown.error.unwrap_or_default().contains("Unknown MCP server"));
+
+	let stdio = bridge
+		.mcp_login(None, "demo-stdio", &cwd, true, &[])
+		.expect("non-OAuth server is rejected immediately");
+	assert!(!stdio.success);
+	assert!(stdio.error.unwrap_or_default().contains("does not use OAuth"));
+
+	let _ = std::fs::remove_dir_all(&cwd);
+}
