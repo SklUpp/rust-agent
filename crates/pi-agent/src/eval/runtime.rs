@@ -90,7 +90,7 @@ impl Interpreters {
 			EvalLanguage::Py => self.python.as_deref(),
 			EvalLanguage::Rb => self.ruby.as_deref(),
 			EvalLanguage::Jl => self.julia.as_deref(),
-			// Bun is discovered from PATH; there is no JS override.
+			// Bun/Node/Deno/QuickJS are discovered from PATH; there is no JS override.
 			EvalLanguage::Js => None,
 		}
 	}

@@ -1,10 +1,12 @@
 name: Android APK
 
 # Standalone Android APK agent: Rust host tests, Go router tests, 16 KB-aligned
-# native libs (libaragent.so + librouter.so), D83 license audit, and the debug
-# APK built by Gradle. Mirrors standalone-runtime.yml toolchain/NDK pins. Go is
-# pinned to 1.26.10 matching CLIProxyAPI v8.1.17; Android builds pass
-# -checklinkname=0 because wlynxg/anet uses //go:linkname for net.zoneCache.
+# native libs (libaragent.so + librouter.so), PEP 738 CPython and QuickJS-ng
+# eval runtimes (libaragent_py.so/libaragent_qjs.so + python314.zip), D83
+# license audit, and the debug APK built by Gradle. Mirrors
+# standalone-runtime.yml toolchain/NDK pins. Go is pinned to 1.26.10 matching
+# CLIProxyAPI v8.1.17; Android builds pass -checklinkname=0 because
+# wlynxg/anet uses //go:linkname for net.zoneCache.
 on:
   push:
     branches: [feat/android-apk]
@@ -220,6 +222,201 @@ jobs:
           name: android-aragent-lib
           path: dist-native/libaragent.so
           if-no-files-found: error
+  build-native-eval:
+    name: Build Python & QuickJS eval runtimes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PYTHON_ANDROID_VERSION: "3.14.11"
+      PYTHON_ANDROID_URL: "https://www.python.org/ftp/python/3.14.11/python-3.14.11-aarch64-linux-android.tar.gz"
+      QUICKJS_NG_VERSION: "v0.18.0"
+      QUICKJS_NG_URL: "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install NDK ${{ env.NDK_VERSION }}
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+      - name: Cache Python Android package
+        id: python-cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/python-android/python-3.14.11-aarch64-linux-android.tar.gz
+          key: ${{ runner.os }}-python-android-${{ env.PYTHON_ANDROID_VERSION }}-v1
+      - name: Download Python Android package
+        if: steps.python-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p .cache/python-android
+          curl -fL --retry 3 --retry-delay 5 \
+            -o .cache/python-android/python-3.14.11-aarch64-linux-android.tar.gz \
+            "$PYTHON_ANDROID_URL"
+      - name: Cache QuickJS-ng source
+        id: quickjs-cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/quickjs-ng/v0.18.0.tar.gz
+          key: ${{ runner.os }}-quickjs-ng-${{ env.QUICKJS_NG_VERSION }}-src-v1
+      - name: Download QuickJS-ng source
+        if: steps.quickjs-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p .cache/quickjs-ng
+          curl -fL --retry 3 --retry-delay 5 \
+            -o .cache/quickjs-ng/v0.18.0.tar.gz "$QUICKJS_NG_URL"
+      - name: Build eval runtimes and stdlib asset
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          API="$ANDROID_API"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android${API}-clang"
+          STRIP="$TOOLCHAIN/llvm-strip"
+          READELF="$TOOLCHAIN/llvm-readelf"
+          JNI="android/app/src/main/jniLibs/arm64-v8a"
+          ASSETS="android/app/src/main/assets"
+          mkdir -p "$JNI" "$ASSETS"
+
+          # --- Python (PEP 738) -------------------------------------------------
+          PY_ROOT="$(mktemp -d)"
+          tar -xzf .cache/python-android/python-3.14.11-aarch64-linux-android.tar.gz \
+            -C "$PY_ROOT"
+          LIBPY="$(find "$PY_ROOT" \( -type f -o -type l \) \
+            -path '*/lib/libpython3.14*.so*' -print -quit)"
+          test -n "$LIBPY" || { echo "FAIL: libpython3.14.so not found in package"; exit 1; }
+          PY_PREFIX="$(dirname "$(dirname "$LIBPY")")"
+          test -d "$PY_PREFIX/lib/python3.14/lib-dynload" \
+            || { echo "FAIL: Python stdlib/lib-dynload missing"; exit 1; }
+          for lib in "$PY_PREFIX"/lib/libpython3.14*.so*; do
+            if [ -e "$lib" ]; then cp -Lf "$lib" "$JNI/"; fi
+          done
+          if [ ! -e "$JNI/libpython3.14.so" ]; then
+            lib="$(find "$JNI" -maxdepth 1 -name 'libpython3.14.so.*' -print -quit)"
+            test -n "$lib" || { echo "FAIL: no libpython3.14.so for linking"; exit 1; }
+            cp -f "$lib" "$JNI/libpython3.14.so"
+          fi
+          # CPython's Android build suffixes its bundled dependencies with
+          # `_python` so they cannot shadow Android system libraries; the plain
+          # patterns also cover builds that keep the upstream names.
+          for pattern in 'lib*_python.so' 'libssl*.so*' 'libcrypto*.so*' \
+                         'libsqlite3*.so*' 'libffi*.so*'; do
+            find "$PY_PREFIX/lib" -maxdepth 1 \( -type f -o -type l \) \
+              -name "$pattern" -exec cp -Lf {} "$JNI/" \;
+          done
+          find "$PY_PREFIX/lib/python3.14/lib-dynload" -maxdepth 1 \
+            \( -type f -o -type l \) -name '*.so' -exec cp -Lf {} "$JNI/" \;
+          # Strip the source copies too: they are packaged into the stdlib zip
+          # as a release-safe fallback (see below).
+          find "$PY_PREFIX/lib/python3.14/lib-dynload" -maxdepth 1 \
+            -type f -name '*.so' -exec "$STRIP" --strip-unneeded {} \;
+
+          # Every shipped native object must be stripped and 16 KB aligned.
+          find "$JNI" -maxdepth 1 -type f -name '*.so*' \
+            -exec "$STRIP" --strip-unneeded {} \;
+          find "$JNI" -maxdepth 1 -type f -name '*.so*' \
+            -exec .github/scripts/check-16kb-elf.sh "$READELF" {} +
+
+          # Stdlib zipimport archive. PackageManager only extracts jniLib
+          # entries named lib*.so for non-debuggable apps, so the original
+          # lib-dynload names are also kept here: a release install can extract
+          # this zip into PYTHONHOME and import native modules normally.
+          python3 - "$PY_PREFIX/lib/python3.14" "$ASSETS/python314.zip" <<'PY'
+          import os
+          import sys
+          import zipfile
+
+          root, out = sys.argv[1], sys.argv[2]
+          skip = {"test", "tkinter", "idlelib", "__pycache__", "ensurepip"}
+          with zipfile.ZipFile(
+              out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+          ) as archive:
+              for base, dirs, files in os.walk(root):
+                  dirs[:] = sorted(name for name in dirs if name not in skip)
+                  for name in sorted(files):
+                      if name.endswith((".pyc", ".pyo")):
+                          continue
+                      path = os.path.join(base, name)
+                      if os.path.isfile(path):
+                          archive.write(path, os.path.relpath(path, root))
+          PY
+          test -s "$ASSETS/python314.zip"
+          python3 - "$ASSETS/python314.zip" <<'PY'
+          import sys
+          import zipfile
+
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              names = set(archive.namelist())
+          required = {"os.py", "encodings/__init__.py", "json/__init__.py"}
+          missing = sorted(required - names)
+          if missing:
+              raise SystemExit(f"FAIL: stdlib zip missing {missing}")
+          if not any(
+              name.startswith("lib-dynload/") and name.endswith(".so")
+              for name in names
+          ):
+              raise SystemExit("FAIL: stdlib zip is missing lib-dynload extensions")
+          banned = ("test/", "tkinter/", "idlelib/", "ensurepip/")
+          leftover = sorted(
+              name for name in names
+              if name.startswith(banned) or "__pycache__/" in name
+          )
+          if leftover:
+              raise SystemExit(f"FAIL: stdlib zip still contains {leftover[:5]}")
+          PY
+
+          # --- QuickJS-ng (MIT) -------------------------------------------------
+          QJS_SRC="$(mktemp -d)"
+          tar -xzf .cache/quickjs-ng/v0.18.0.tar.gz -C "$QJS_SRC" --strip-components=1
+          QJS_BUILD="$(mktemp -d)"
+          cmake -S "$QJS_SRC" -B "$QJS_BUILD" \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM="android-$API" \
+            -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_C_FLAGS="-O2 -fPIE" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -pie" \
+            -DQJS_ENABLE_INSTALL=OFF \
+            -DQJS_BUILD_EXAMPLES=OFF
+          cmake --build "$QJS_BUILD" --target qjs_exe -j"$(nproc)"
+          test -x "$QJS_BUILD/qjs"
+          cp -f "$QJS_BUILD/qjs" "$JNI/libaragent_qjs.so"
+          "$STRIP" --strip-unneeded "$JNI/libaragent_qjs.so"
+          .github/scripts/check-16kb-elf.sh "$READELF" "$JNI/libaragent_qjs.so"
+
+          # --- Python argv launcher --------------------------------------------
+          "$CC" -O2 -fPIE -pie \
+            -o "$JNI/libaragent_py.so" \
+            android/app/src/main/cpp/aragent_py_launcher.c \
+            -L"$JNI" -lpython3.14 \
+            -Wl,-rpath,'$ORIGIN' \
+            -Wl,-z,max-page-size=16384
+          "$STRIP" --strip-unneeded "$JNI/libaragent_py.so"
+          "$READELF" -d "$JNI/libaragent_py.so" | grep -qF 'libpython3.14.so'
+          "$READELF" -d "$JNI/libaragent_py.so" | grep -qF '$ORIGIN'
+          .github/scripts/check-16kb-elf.sh "$READELF" "$JNI/libaragent_py.so"
+
+          # Legacy APK extraction gives nativeLibraryDir executable entries; keep
+          # the two runtimes explicitly executable for local/CI inspection too.
+          chmod 0755 "$JNI/libaragent_py.so" "$JNI/libaragent_qjs.so"
+          test "$(find "$JNI" -maxdepth 1 -type f -name '*.so' | wc -l)" -ge 5
+          du -sh "$JNI" "$ASSETS/python314.zip"
+          ls -lh "$JNI" | head -40
+      - name: Upload eval native libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-native-eval
+          path: android/app/src/main/jniLibs/arm64-v8a/
+          if-no-files-found: error
+      - name: Upload Python stdlib zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-python-stdlib
+          path: android/app/src/main/assets/python314.zip
+          if-no-files-found: error
   license-audit:
     name: License policy and APK notices (D83)
     runs-on: ubuntu-24.04
@@ -256,6 +453,18 @@ jobs:
           mkdir -p target/about
           cargo about generate --fail --locked --workspace --all-features --format json \
             --output-file target/about/licenses.json
+      - name: Fetch bundled eval runtime licenses
+        run: |
+          set -euo pipefail
+          mkdir -p target/about
+          curl -fsSL --retry 3 --retry-delay 5 \
+            https://raw.githubusercontent.com/python/cpython/v3.14.11/LICENSE \
+            -o target/about/python-LICENSE.txt
+          curl -fsSL --retry 3 --retry-delay 5 \
+            https://raw.githubusercontent.com/quickjs-ng/quickjs/v0.18.0/LICENSE \
+            -o target/about/quickjs-ng-LICENSE.txt
+          test -s target/about/python-LICENSE.txt
+          test -s target/about/quickjs-ng-LICENSE.txt
       - name: Verify Go modules and collect manifest
         run: |
           set -euo pipefail
@@ -344,6 +553,12 @@ jobs:
 
           rule("In-tree ctok tokenizer attribution (crates/pi-agent/src/utok/data/LICENSE.ctok)")
           lines.append(read("crates/pi-agent/src/utok/data/LICENSE.ctok"))
+
+          rule("Bundled CPython 3.14.11 for Android: PSF-2.0 (target/about/python-LICENSE.txt)")
+          lines.append(read("target/about/python-LICENSE.txt"))
+
+          rule("Bundled QuickJS-NG v0.18.0: MIT (target/about/quickjs-ng-LICENSE.txt)")
+          lines.append(read("target/about/quickjs-ng-LICENSE.txt"))
 
           # `go list -deps -json .` emits a stream of package objects, not an
           # array; every linked module appears as `.Module`, so dedupe by Path.
@@ -515,6 +730,9 @@ jobs:
           test -s THIRD-PARTY-NOTICES.apk.txt
           grep -q 'CLIProxyAPI' THIRD-PARTY-NOTICES.apk.txt
           grep -q 'Cli-Proxy-API-Management-Center v1.29.5' THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'Bundled CPython 3.14.11 for Android: PSF-2.0' THIRD-PARTY-NOTICES.apk.txt
+          grep -qi 'Python Software Foundation' THIRD-PARTY-NOTICES.apk.txt
+          grep -q 'Bundled QuickJS-NG v0.18.0: MIT' THIRD-PARTY-NOTICES.apk.txt
       - name: Upload APK third-party notices
         uses: actions/upload-artifact@v4
         with:
@@ -573,7 +791,7 @@ jobs:
 
   build-android-apk:
     name: Build debug & release APKs
-    needs: [rust-host-tests, android-unit-tests, router-android, build-aragent-lib, license-audit]
+    needs: [rust-host-tests, android-unit-tests, router-android, build-aragent-lib, build-native-eval, license-audit]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -630,17 +848,34 @@ jobs:
         with:
           name: android-apk-notices
           path: apk-notices
+      - name: Download eval native libraries
+        uses: actions/download-artifact@v4
+        with:
+          name: android-native-eval
+          path: native-eval
+      - name: Download Python stdlib zip
+        uses: actions/download-artifact@v4
+        with:
+          name: android-python-stdlib
+          path: python-stdlib
       - name: Stage JNI libs and notices
         run: |
           set -euo pipefail
           jnilibs="android/core/native/src/main/jniLibs/arm64-v8a"
-          mkdir -p "$jnilibs" android/app/src/main/assets
+          evaljnilibs="android/app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$jnilibs" "$evaljnilibs" android/app/src/main/assets
           cp native-libs/libaragent.so "$jnilibs/libaragent.so"
           cp native-libs/librouter.so "$jnilibs/librouter.so"
+          cp -a native-eval/. "$evaljnilibs"/
+          cp python-stdlib/python314.zip android/app/src/main/assets/python314.zip
           cp apk-notices/THIRD-PARTY-NOTICES.apk.txt \
             android/app/src/main/assets/THIRD-PARTY-NOTICES.apk.txt
+          chmod 0755 "$evaljnilibs/libaragent_py.so" "$evaljnilibs/libaragent_qjs.so"
+          test -s android/app/src/main/assets/python314.zip
           chmod +x android/gradlew
           ls -l "$jnilibs"
+          ls -l "$evaljnilibs" | head -40
+          ls -l android/app/src/main/assets
       - name: Assemble debug and R8 release APKs
         run: |
           set -euo pipefail
@@ -657,6 +892,10 @@ jobs:
             for entry in \
               lib/arm64-v8a/libaragent.so \
               lib/arm64-v8a/librouter.so \
+              lib/arm64-v8a/libaragent_py.so \
+              lib/arm64-v8a/libaragent_qjs.so \
+              lib/arm64-v8a/libpython3.14.so \
+              assets/python314.zip \
               assets/THIRD-PARTY-NOTICES.apk.txt; do
               grep -qF "$entry" <<<"$listing" \
                 || { echo "FAIL: $APK missing $entry"; exit 1; }

@@ -69,7 +69,8 @@ const COMMON_ALLOW: &[&str] = &[
 	"PATHEXT",
 ];
 
-const PY_ALLOW: &[&str] = &["CONDA_PREFIX", "CONDA_DEFAULT_ENV", "VIRTUAL_ENV", "PYTHONPATH"];
+const PY_ALLOW: &[&str] =
+	&["CONDA_PREFIX", "CONDA_DEFAULT_ENV", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"];
 const JL_ALLOW: &[&str] = &["DISPLAY", "XAUTHORITY"];
 // `LD_PRELOAD` is loader-critical for Bun on Termux, where the installed
 // compat shim is injected by the user's ambient environment; it stays JS-only.
@@ -252,7 +253,8 @@ pub fn explicit_python(interpreter: &str, cwd: &Path, base: &HashMap<String, Str
 }
 
 /// Interpreter candidates in upstream priority order: active/project venv,
-/// managed `~/.aragent/python-env`, then `python` and `python3` on `PATH`.
+/// managed `~/.aragent/python-env`, then `python`/`python3` on `PATH`, and the
+/// Android-bundled `libaragent_py.so` executable as the final fallback.
 pub fn enumerate_python(cwd: &Path, base: &HashMap<String, String>, interpreter: Option<&str>) -> Vec<InterpreterRuntime> {
 	if let Some(interpreter) = interpreter {
 		return vec![explicit_python(interpreter, cwd, base)];
@@ -291,7 +293,7 @@ pub fn enumerate_python(cwd: &Path, base: &HashMap<String, String>, interpreter:
 			push(InterpreterRuntime { program, env, label, venv: Some(venv) });
 		}
 	}
-	for binary in ["python", "python3"] {
+	for binary in ["python", "python3", "libaragent_py.so"] {
 		if let Some(program) = which(binary, base) {
 			push(InterpreterRuntime::new(program, base.clone()));
 		}
@@ -315,6 +317,25 @@ pub fn enumerate_binary(
 		.map(|program| InterpreterRuntime::new(program, base.clone()))
 		.into_iter()
 		.collect()
+}
+
+/// JS runtime candidates in preference order: Bun, Node, Deno, then QuickJS.
+///
+/// QuickJS is found as `qjs` on `PATH` or as the Android-bundled executable
+/// `libaragent_qjs.so` (native library directory entries are executable and
+/// survive the platform's exec restrictions). The runner is selected later from
+/// the resolved program name.
+pub fn enumerate_js(base: &HashMap<String, String>) -> Vec<InterpreterRuntime> {
+	let mut candidates = Vec::new();
+	let mut seen = HashSet::new();
+	for binary in ["bun", "node", "deno", "qjs", "libaragent_qjs.so"] {
+		for program in which_all(binary, base) {
+			if seen.insert(program.clone()) {
+				candidates.push(InterpreterRuntime::new(program, base.clone()));
+			}
+		}
+	}
+	candidates
 }
 
 #[cfg(test)]
@@ -401,6 +422,100 @@ mod tests {
 		let base = env(&[("HOME", "/home/u")]);
 		assert_eq!(resolve_explicit_path("~/bin/python", Path::new("/work"), &base), PathBuf::from("/home/u/bin/python"));
 		assert_eq!(resolve_explicit_path("./py", Path::new("/work"), &base), PathBuf::from("/work/./py"));
+	}
+
+	#[test]
+	fn python_receives_home_paths_and_loader_overrides() {
+		let base = env(&[
+			("PATH", "/bin"),
+			("PYTHONHOME", "/android/python"),
+			("PYTHONPATH", "/src:/lib/python3.13"),
+			("LD_LIBRARY_PATH", "/android/lib"),
+			("LD_PRELOAD", "/lib/incompatible.so"),
+		]);
+		let py = filter_env(EvalLanguage::Py, &base);
+		assert_eq!(py.get("PYTHONHOME").map(String::as_str), Some("/android/python"));
+		assert_eq!(py.get("PYTHONPATH").map(String::as_str), Some("/src:/lib/python3.13"));
+		assert_eq!(py.get("LD_LIBRARY_PATH").map(String::as_str), Some("/android/lib"));
+		// The loader hook stays JS-only even though the search path itself is shared.
+		assert!(!py.contains_key("LD_PRELOAD"));
+		// A bundled interpreter must not leak its stdlib root into other runtimes.
+		for language in [EvalLanguage::Js, EvalLanguage::Rb, EvalLanguage::Jl] {
+			let filtered = filter_env(language, &base);
+			assert!(!filtered.contains_key("PYTHONHOME"), "{language:?} inherited PYTHONHOME");
+			assert_eq!(
+				filtered.get("LD_LIBRARY_PATH").map(String::as_str),
+				Some("/android/lib"),
+				"{language:?} lost the shared loader path"
+			);
+		}
+	}
+
+	#[cfg(unix)]
+	fn write_executable(dir: &Path, name: &str) {
+		use std::os::unix::fs::PermissionsExt as _;
+		let path = dir.join(name);
+		std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write executable");
+		std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn js_candidates_prefer_bun_then_node_then_quickjs() {
+		let root = std::env::temp_dir().join(format!("omp-js-{}", crate::eval::util::random_token()));
+		std::fs::create_dir_all(&root).expect("js dir");
+		write_executable(&root, "bun");
+		write_executable(&root, "node");
+		write_executable(&root, "qjs");
+		write_executable(&root, "libaragent_qjs.so");
+		let path = env(&[("PATH", root.display().to_string().as_str())]);
+		let candidates = enumerate_js(&path);
+		let names: Vec<String> = candidates
+			.iter()
+			.map(|runtime| {
+				runtime
+					.program
+					.file_name()
+					.unwrap()
+					.to_string_lossy()
+					.into_owned()
+			})
+			.collect();
+		assert_eq!(names, vec!["bun", "node", "qjs", "libaragent_qjs.so"]);
+
+		std::fs::remove_file(root.join("bun")).expect("remove bun");
+		std::fs::remove_file(root.join("node")).expect("remove node");
+		let fallback = enumerate_js(&path);
+		assert_eq!(
+			fallback[0]
+				.program
+				.file_name()
+				.unwrap()
+				.to_string_lossy()
+				.as_ref(),
+			"qjs"
+		);
+		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn python_falls_back_to_the_bundled_interpreter() {
+		let root = std::env::temp_dir().join(format!("omp-py-{}", crate::eval::util::random_token()));
+		std::fs::create_dir_all(&root).expect("py dir");
+		write_executable(&root, "libaragent_py.so");
+		let path = env(&[
+			("PATH", root.display().to_string().as_str()),
+			("PYTHONHOME", root.display().to_string().as_str()),
+		]);
+		let candidates = enumerate_python(Path::new("/work"), &path, None);
+		assert_eq!(candidates.len(), 1);
+		assert_eq!(candidates[0].program, root.join("libaragent_py.so"));
+		assert_eq!(
+			candidates[0].env.get("PYTHONHOME").map(String::as_str),
+			Some(root.to_str().unwrap())
+		);
+		let _ = std::fs::remove_dir_all(&root);
 	}
 
 	#[cfg(unix)]

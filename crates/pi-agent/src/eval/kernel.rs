@@ -105,7 +105,7 @@ impl Kernel {
 		cancellation: CancellationToken,
 		timeout: Duration,
 	) -> Result<Self, EvalError> {
-		let script = languages::stage_runner(spawn.language)?;
+		let script = languages::stage_runner(spawn.language, &spawn.runtime.program)?;
 		let argv = languages::argv(spawn.language, &spawn.runtime.program, &script);
 		let mut env = spawn.runtime.env.clone();
 		env.extend(spawn.extra_env.clone());
@@ -123,7 +123,7 @@ impl Kernel {
 
 		let init = languages::init_script(spawn.language, &spawn.cwd);
 		kernel.run_startup("init", &init, timeout, &cancellation).await?;
-		let assets = languages::assets(spawn.language);
+		let assets = languages::assets(spawn.language, &spawn.runtime.program);
 		if !assets.prelude.is_empty() {
 			kernel
 				.run_startup(
@@ -699,8 +699,8 @@ async fn drain_stderr(stderr: tokio::process::ChildStderr, tail: Arc<Mutex<Strin
 }
 
 /// Staged runner path for diagnostics/tests.
-pub fn staged_runner_path(language: EvalLanguage) -> std::io::Result<PathBuf> {
-	languages::stage_runner(language)
+pub fn staged_runner_path(language: EvalLanguage, program: &Path) -> std::io::Result<PathBuf> {
+	languages::stage_runner(language, program)
 }
 
 #[cfg(test)]

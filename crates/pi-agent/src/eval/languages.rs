@@ -24,11 +24,42 @@ pub(crate) const RB_PRELUDE: &str = include_str!("runners/prelude.rb");
 pub(crate) const JL_RUNNER: &str = include_str!("runners/runner.jl");
 pub(crate) const JL_PRELUDE: &str = include_str!("runners/prelude.jl");
 pub(crate) const JS_RUNNER: &str = include_str!("runners/runner.js");
+/// QuickJS fallback: same wire protocol without `node:vm`/`require`.
+pub(crate) const JS_QJS_RUNNER: &str = include_str!("runners/runner_qjs.js");
 
 pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const JULIA_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 pub(crate) const INTERRUPT_ESCALATION: Duration = Duration::from_secs(5);
+
+/// JavaScript runtime family behind one resolved program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JsEngine {
+	Bun,
+	Node,
+	Deno,
+	QuickJs,
+}
+
+/// Classify a resolved program by file name. Android ships the bundled QuickJS
+/// executable as `libaragent_qjs.so` so the native library directory's exec
+/// permission applies; desktop installs use plain `qjs`.
+pub(crate) fn js_engine(program: &Path) -> JsEngine {
+	let name = program
+		.file_name()
+		.and_then(|name| name.to_str())
+		.unwrap_or_default()
+		.to_ascii_lowercase();
+	if name == "qjs" || name == "qjs.exe" || name.starts_with("libaragent_qjs") {
+		JsEngine::QuickJs
+	} else if name == "deno" || name == "deno.exe" {
+		JsEngine::Deno
+	} else if name == "node" || name == "node.exe" {
+		JsEngine::Node
+	} else {
+		JsEngine::Bun
+	}
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ScriptAssets {
@@ -37,12 +68,20 @@ pub(crate) struct ScriptAssets {
 	pub extension: &'static str,
 }
 
-pub(crate) fn assets(language: EvalLanguage) -> ScriptAssets {
+pub(crate) fn assets(language: EvalLanguage, program: &Path) -> ScriptAssets {
 	match language {
 		EvalLanguage::Py => ScriptAssets { runner: PY_RUNNER, prelude: PY_PRELUDE, extension: "py" },
 		EvalLanguage::Rb => ScriptAssets { runner: RB_RUNNER, prelude: RB_PRELUDE, extension: "rb" },
 		EvalLanguage::Jl => ScriptAssets { runner: JL_RUNNER, prelude: JL_PRELUDE, extension: "jl" },
-		EvalLanguage::Js => ScriptAssets { runner: JS_RUNNER, prelude: "", extension: "js" },
+		EvalLanguage::Js => match js_engine(program) {
+			JsEngine::QuickJs => ScriptAssets { runner: JS_QJS_RUNNER, prelude: "", extension: "js" },
+			// Deno only treats `.cjs` as CommonJS, which the Node-compatible
+			// runner needs for its `require("node:*")` imports.
+			JsEngine::Deno => ScriptAssets { runner: JS_RUNNER, prelude: "", extension: "cjs" },
+			JsEngine::Bun | JsEngine::Node => {
+				ScriptAssets { runner: JS_RUNNER, prelude: "", extension: "js" }
+			},
+		},
 	}
 }
 
@@ -58,8 +97,8 @@ fn temp_root() -> PathBuf {
 }
 
 /// Stage a runner script under the temp dir, keyed by content hash.
-pub(crate) fn stage_runner(language: EvalLanguage) -> io::Result<PathBuf> {
-	let assets = assets(language);
+pub(crate) fn stage_runner(language: EvalLanguage, program: &Path) -> io::Result<PathBuf> {
+	let assets = assets(language, program);
 	let hash = xxhash_rust::xxh64::xxh64(assets.runner.as_bytes(), 0);
 	let dir = temp_root().join(format!("omp-{}-runner", language.token()));
 	std::fs::create_dir_all(&dir)?;
@@ -72,6 +111,7 @@ pub(crate) fn stage_runner(language: EvalLanguage) -> io::Result<PathBuf> {
 
 /// Spawn argv for one language, given the resolved interpreter and staged script.
 pub(crate) fn argv(language: EvalLanguage, program: &Path, script: &Path) -> Vec<String> {
+	let engine = js_engine(program);
 	let program = program.display().to_string();
 	let script = script.display().to_string();
 	match language {
@@ -85,7 +125,24 @@ pub(crate) fn argv(language: EvalLanguage, program: &Path, script: &Path) -> Vec
 			"--project=@.".to_string(),
 			script,
 		],
-		EvalLanguage::Js => vec![program, script],
+		EvalLanguage::Js => match engine {
+			// `--std` exposes QuickJS's std/os namespaces to the runner and to
+			// cells; `-m` loads the runner as an ES module for stable parsing.
+			JsEngine::QuickJs => {
+				vec![program, "--std".to_string(), "-m".to_string(), script]
+			},
+			// Deno needs an explicit subcommand and permissions, and the staged
+			// runner uses CommonJS `require("node:*")` imports.
+			JsEngine::Deno => vec![
+				program,
+				"run".to_string(),
+				"-A".to_string(),
+				"--quiet".to_string(),
+				"--no-config".to_string(),
+				script,
+			],
+			JsEngine::Bun | JsEngine::Node => vec![program, script],
+		},
 	}
 }
 
@@ -125,7 +182,9 @@ pub(crate) fn missing_runtime_message(language: EvalLanguage) -> String {
 	match language {
 		EvalLanguage::Py => "Python executable not found on PATH".to_string(),
 		EvalLanguage::Js => {
-			"JavaScript runtime not found on PATH. eval js requires Bun (https://bun.sh/).".to_string()
+			"JavaScript runtime not found on PATH. eval js requires Bun, Node, Deno, or QuickJS \
+			 (`qjs`/`libaragent_qjs.so`)."
+				.to_string()
 		},
 		EvalLanguage::Rb => "Ruby executable not found on PATH".to_string(),
 		EvalLanguage::Jl => {
@@ -173,12 +232,9 @@ fn discovery(
 			env::enumerate_binary(cwd, &base, "ruby", interpreter),
 			Some(probe_ruby as ProbeFn),
 		),
-		// Bun only. A Node fallback would change the kernel semantics; refuse
-		// instead of silently substituting a different runtime.
-		EvalLanguage::Js => (
-			env::enumerate_binary(cwd, &base, "bun", None),
-			Some(probe_js as ProbeFn),
-		),
+		// Bun/Node/Deno keep the Node-compatible runner; QuickJS uses the
+		// `std`/`os` runner. Probe order decides which runtime a cell gets.
+		EvalLanguage::Js => (env::enumerate_js(&base), Some(probe_js as ProbeFn)),
 		// Julia boots its whole sysimage whatever the argv, so discovery only
 		// validates paths here and the kernel handshake proves readiness.
 		EvalLanguage::Jl => (
@@ -207,7 +263,13 @@ fn probe_ruby(program: &Path) -> Vec<String> {
 }
 
 fn probe_js(program: &Path) -> Vec<String> {
-	vec![program.display().to_string(), "--version".to_string()]
+	// Bun, Node, and Deno all answer `--version`. Classic QuickJS may not, but
+	// every build accepts `-e` and exits after evaluating it.
+	if js_engine(program) == JsEngine::QuickJs {
+		vec![program.display().to_string(), "-e".to_string(), String::new()]
+	} else {
+		vec![program.display().to_string(), "--version".to_string()]
+	}
 }
 
 /// How discovery proved an interpreter.
@@ -310,10 +372,85 @@ mod tests {
 
 	#[test]
 	fn runners_are_staged_and_reused() {
-		let first = stage_runner(EvalLanguage::Py).expect("stage py");
-		let second = stage_runner(EvalLanguage::Py).expect("stage py again");
+		let python = Path::new("/usr/bin/python3");
+		let first = stage_runner(EvalLanguage::Py, python).expect("stage py");
+		let second = stage_runner(EvalLanguage::Py, python).expect("stage py again");
 		assert_eq!(first, second);
 		assert!(first.is_file());
+	}
+
+	#[test]
+	fn js_assets_follow_the_resolved_engine() {
+		let bun = assets(EvalLanguage::Js, Path::new("/usr/bin/bun"));
+		assert_eq!(bun.runner, JS_RUNNER);
+		assert_eq!(bun.extension, "js");
+
+		let node = assets(EvalLanguage::Js, Path::new("/usr/bin/node"));
+		assert_eq!(node.runner, JS_RUNNER);
+
+		let deno = assets(EvalLanguage::Js, Path::new("/usr/bin/deno"));
+		assert_eq!(deno.runner, JS_RUNNER);
+		assert_eq!(deno.extension, "cjs", "Deno needs CommonJS for node: builtins");
+
+		let qjs = assets(EvalLanguage::Js, Path::new("/usr/bin/qjs"));
+		assert_eq!(qjs.runner, JS_QJS_RUNNER);
+		let android = assets(EvalLanguage::Js, Path::new("/data/app/lib/libaragent_qjs.so"));
+		assert_eq!(android.runner, JS_QJS_RUNNER);
+	}
+
+	#[test]
+	fn js_argv_matches_each_engine() {
+		let script = Path::new("/tmp/runner.js");
+		assert_eq!(
+			argv(EvalLanguage::Js, Path::new("/bin/bun"), script),
+			vec!["/bin/bun".to_string(), "/tmp/runner.js".to_string()]
+		);
+		assert_eq!(
+			argv(EvalLanguage::Js, Path::new("/bin/node"), script),
+			vec!["/bin/node".to_string(), "/tmp/runner.js".to_string()]
+		);
+		let deno = argv(EvalLanguage::Js, Path::new("/bin/deno"), script);
+		assert_eq!(deno[0], "/bin/deno");
+		assert_eq!(deno[1], "run");
+		assert_eq!(deno[2], "-A");
+		assert_eq!(deno[3], "--quiet");
+		let qjs = argv(EvalLanguage::Js, Path::new("/bin/qjs"), Path::new("/tmp/runner-1.js"));
+		assert_eq!(
+			qjs,
+			vec![
+				"/bin/qjs".to_string(),
+				"--std".to_string(),
+				"-m".to_string(),
+				"/tmp/runner-1.js".to_string()
+			]
+		);
+	}
+
+	#[test]
+	fn quickjs_runner_uses_std_and_os_without_node_vm() {
+		assert!(JS_QJS_RUNNER.contains("std.in.getline"));
+		assert!(JS_QJS_RUNNER.contains("std.out.puts"));
+		assert!(JS_QJS_RUNNER.contains("os.chdir"));
+		// Classic QuickJS and quickjs-ng register system modules under different
+		// names, so the runner must use the globals installed by `--std`.
+		assert!(JS_QJS_RUNNER.contains("globalThis.std"));
+		assert!(!JS_QJS_RUNNER.contains("import * as std"));
+		assert!(!JS_QJS_RUNNER.contains("require(\"node:vm\")"));
+		assert!(!JS_QJS_RUNNER.contains("createRequire"));
+	}
+
+	#[test]
+	fn python_home_is_available_to_bundled_interpreter() {
+		let env = HashMap::from([
+			("PATH".to_string(), "/data/app/lib".to_string()),
+			("PYTHONHOME".to_string(), "/data/python".to_string()),
+			("PYTHONPATH".to_string(), "/data/python/lib".to_string()),
+			("LD_LIBRARY_PATH".to_string(), "/data/app/lib".to_string()),
+		]);
+		let filtered = env::filter_env(EvalLanguage::Py, &env);
+		assert_eq!(filtered.get("PYTHONHOME").map(String::as_str), Some("/data/python"));
+		assert_eq!(filtered.get("PYTHONPATH").map(String::as_str), Some("/data/python/lib"));
+		assert_eq!(filtered.get("LD_LIBRARY_PATH").map(String::as_str), Some("/data/app/lib"));
 	}
 
 	#[test]
