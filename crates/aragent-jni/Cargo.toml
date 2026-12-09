@@ -11,7 +11,9 @@ repository.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-aragent = { path = "../aragent" }
+# The host library ships no terminal: keep the TUI (syntect) off and link only
+# the core plus Kotlin/Java grammars into `libaragent.so`.
+aragent = { path = "../aragent", default-features = false, features = ["android-grammars"] }
 pi-agent = { path = "../pi-agent" }
 serde.workspace = true
 serde_json.workspace = true

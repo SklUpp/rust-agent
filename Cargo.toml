@@ -56,6 +56,23 @@ strip = "symbols"
 # copy this line into a profile that sets `debug` — see [profile.dev] below.
 split-debuginfo = "off"
 
+# Android `libaragent.so`: the size-shipped cdylib. `opt-level = "z"` trades
+# speed for bytes, fat LTO plus a single codegen unit delete cross-crate dead
+# code the grammar/feature pruning already stopped reaching, and symbols are
+# stripped at link time. `panic = "unwind"` is NOT negotiable here: `pi-shell`
+# turns uutils panics into failed commands via `catch_unwind` (see
+# [profile.release] above), and `abort` would take the whole app down instead.
+# `cargo build --profile android-apk --target aarch64-linux-android -p aragent-jni`.
+[profile.android-apk]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = "symbols"
+split-debuginfo = "off"
+panic = "unwind"
+
 [profile.local]
 inherits = "release"
 lto = "thin"

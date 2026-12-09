@@ -134,7 +134,9 @@ jobs:
   build-aragent-lib:
     name: Build 16 KB libaragent.so
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    # Fat LTO + one codegen unit on the android-apk profile costs a few extra
+    # minutes on a cold cache.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - name: Cache Rust toolchain with Android target
@@ -191,15 +193,18 @@ jobs:
           # ring and other cc-rs consumers read the unprefixed target vars.
           export TARGET_CC="$CC_aarch64_linux_android"
           export TARGET_AR="$AR_aarch64_linux_android"
-          cargo build --profile ci --locked -p aragent-jni --target aarch64-linux-android
+          # `android-apk` (= release + opt-level "z" + fat LTO + panic=unwind) is
+          # the size-shipped profile: this .so is what the APK installs, so the
+          # CI profile's thin LTO and 16 codegen units are the wrong trade here.
+          cargo build --profile android-apk --locked -p aragent-jni --target aarch64-linux-android
           # The crate cannot be named `aragent` (it depends on it), so cargo emits
           # libaragent_jni.so; ship it under the JNI name Kotlin loads.
-          BIN="target/aarch64-linux-android/ci/libaragent_jni.so"
+          BIN="target/aarch64-linux-android/android-apk/libaragent_jni.so"
           test -s "$BIN"
           mkdir -p dist-native
           cp "$BIN" dist-native/libaragent.so
-          # profile.ci strips symbols, but strip again so packaging never links an
-          # unstripped cdylib.
+          # `profile.android-apk` already strips at link time; strip once more so
+          # packaging can never pick up an unstripped cdylib from a stale cache.
           "$TOOLCHAIN/llvm-strip" dist-native/libaragent.so
           test -s dist-native/libaragent.so
       - name: Assert libaragent.so PT_LOAD alignment (16 KB)

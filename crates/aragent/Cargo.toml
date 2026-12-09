@@ -34,7 +34,10 @@ globset.workspace = true
 grep-searcher.workspace = true
 libc.workspace = true
 pi-agent = { path = "../pi-agent" }
-pi-ast = { path = "../pi-ast" }
+# Slim by default: the grammar set is opted into through this crate's
+# `full-grammars` (desktop `arag`) or `android-grammars` (the Android `.so`)
+# features, so neither build links grammars it cannot expose.
+pi-ast = { path = "../pi-ast", default-features = false, features = ["core-grammars"] }
 pi-grep-pattern = { path = "../pi-grep-pattern" }
 pi-walker.workspace = true
 regex.workspace = true
@@ -44,7 +47,9 @@ serde.workspace = true
 serde_json.workspace = true
 # Pinned: the lock already resolves sha2 0.10.9 and 0.11.0; auth parity uses 0.10.
 sha2 = "0.10.9"
-syntect.workspace = true
+# Fenced-code highlighting for the interactive TUI only; the Android `.so`
+# builds with `--no-default-features` and links no syntect at all.
+syntect = { workspace = true, optional = true }
 rusqlite = { version = "0.33.0", features = ["bundled"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "fs", "io-util", "sync", "macros"] }
 tokio-util.workspace = true
@@ -54,7 +59,14 @@ xutf.workspace = true
 xxhash-rust.workspace = true
 
 [features]
-default = []
+# Desktop `arag`: the interactive TUI plus every `pi-ast` grammar.
+default = ["tui", "full-grammars"]
+# Full-screen terminal front-end; the only syntect consumer in this crate.
+tui = ["dep:syntect"]
+# Every remaining `pi-ast` grammar (all `SupportLang` variants parse).
+full-grammars = ["pi-ast/full-grammars"]
+# Android: core grammars plus Kotlin/Java, no syntect, no TUI.
+android-grammars = ["pi-ast/android-grammars"]
 local-embeddings = ["dep:fastembed"]
 direct-providers = ["pi-agent/direct-providers"]
 test-support = ["pi-agent/test-support"]

@@ -77,6 +77,10 @@ full-grammars = [
 	"dep:tree-sitter-xml",
 	"dep:tree-sitter-zig",
 ]
+# Android ships the core set plus the two JVM grammars the on-device agent
+# needs for Kotlin/Java sources, and nothing else. `full-grammars` stays off so
+# the other ~40 grammar crates never enter the APK.
+android-grammars = ["core-grammars", "dep:tree-sitter-kotlin", "dep:tree-sitter-java"]
 default = ["core-grammars", "full-grammars"]
 
 [dependencies]

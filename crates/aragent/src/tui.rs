@@ -12,8 +12,17 @@
 //! source path), transcript scrollback is bounded by the session history and
 //! the subagent viewer shows one page of the child log.
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "tui"))]
 pub(crate) use imp::run;
+
+#[cfg(all(unix, not(feature = "tui")))]
+pub(crate) fn run(
+	_session: &mut crate::Session<'_>,
+	_runner: &std::sync::Arc<aragent::runtime::PiAgentRunner>,
+	_initial_prompts: Vec<(String, Vec<crate::session::ContentPart>)>,
+) -> aragent::Result<()> {
+	Err(aragent::Error::new("interactive TUI is not compiled into this build; use `arag repl`"))
+}
 
 #[cfg(not(unix))]
 pub(crate) fn run(
@@ -24,7 +33,7 @@ pub(crate) fn run(
 	Err(aragent::Error::new("interactive TUI requires a POSIX terminal; use `arag repl`"))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "tui"))]
 mod imp {
 	use std::collections::{BTreeMap, BTreeSet, VecDeque};
 	use std::io::{self, Write};
