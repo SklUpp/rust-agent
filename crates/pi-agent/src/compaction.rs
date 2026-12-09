@@ -1027,7 +1027,7 @@ mod tests {
 	/// without a soft-cut report so the owner journals it.
 	#[test]
 	fn supersede_prune_runs_before_the_budget_gate() {
-		let read = |id: &str>| {
+		let read = |id: &str| {
 			Message::assistant_with_tools(
 				"",
 				vec![ToolCall {
