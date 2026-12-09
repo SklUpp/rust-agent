@@ -888,7 +888,7 @@ mod tests {
 			"set_host_tools", "set_host_uri_schemes", "set_subagent_subscription", "get_subagents",
 			"get_subagent_messages", "set_model", "cycle_model", "get_available_models",
 			"set_thinking_level", "cycle_thinking_level", "set_steering_mode", "set_follow_up_mode",
-			"set_interrupt_mode", "get_context_breakdown", "get_queue", "remove_queued",
+			"set_interrupt_mode", "btw", "get_context_breakdown", "get_queue", "remove_queued",
 			"compact", "set_auto_compaction", "set_auto_retry", "abort_retry", "bash", "abort_bash",
 			"get_session_stats", "export_html", "switch_session", "branch",
 			"get_branch_messages", "get_last_assistant_text", "set_session_name", "handoff",
