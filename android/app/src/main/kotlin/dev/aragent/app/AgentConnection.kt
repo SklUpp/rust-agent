@@ -547,6 +547,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             configDir = configDir.apply { mkdirs() }.absolutePath,
             agentDb = File(configDir, "agent.db").absolutePath,
             sessionsDir = sessionsDir.apply { mkdirs() }.absolutePath,
+            logDir = File(context.filesDir, "logs").absolutePath,
             routerBaseUrl = openAiBaseUrl(resolved),
             apiKey = keys.apiKey,
             managementSecret = keys.managementSecret,

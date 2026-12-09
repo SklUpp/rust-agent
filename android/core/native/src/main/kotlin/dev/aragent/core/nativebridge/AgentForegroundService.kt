@@ -13,6 +13,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.flow.SharedFlow
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -137,6 +138,8 @@ class AgentForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        NativeLog.init(File(filesDir, "logs/native.log"))
+        NativeLog.i("AgentForegroundService.onCreate pid=${android.os.Process.myPid()}")
         createNotificationChannel()
         routerClient.onConnected = { maybeStartRouter() }
         routerClient.bind()

@@ -9,6 +9,7 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
+import java.io.File
 
 /**
  * Hosts `librouter.so` in the dedicated `:router` process. Cross-process calls
@@ -26,6 +27,7 @@ class RouterService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        NativeLog.init(File(filesDir, "logs/router-svc.log"))
         NativeLog.i("RouterService.onCreate pid=${android.os.Process.myPid()}")
         handlerThread = HandlerThread("router-jni").apply { start() }
         handler = Handler(handlerThread.looper) { message ->

@@ -68,6 +68,8 @@ data class RuntimeConfig(
     val configDir: String,
     val agentDb: String? = null,
     val sessionsDir: String? = null,
+    /** Rotating log destination; defaults natively to `<configDir>/../logs`. */
+    val logDir: String? = null,
     val routerBaseUrl: String,
     val apiKey: String,
     val managementSecret: String? = null,
