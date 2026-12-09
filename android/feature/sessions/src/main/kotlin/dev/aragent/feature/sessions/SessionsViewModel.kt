@@ -563,6 +563,7 @@ class SessionsViewModel(
             val activePath = (liveState?.get("sessionFile").asStringOrNull() ?: _state.value.sessionFile)
                 ?.let { active -> runCatching { File(active).canonicalPath }.getOrNull() }
             val activeId = liveState?.get("sessionId").asStringOrNull() ?: _state.value.sessionId
+            val exportedOwnerSnapshot = _state.value.exportedHtmlSessionPath
             val validated = withContext(ioDispatcher) {
                 runCatching {
                     val file = File(trimmed).canonicalFile
@@ -575,10 +576,16 @@ class SessionsViewModel(
                     check(activePath != file.canonicalPath && activeId != sessionId) {
                         "Cannot delete the active session"
                     }
-                    file to sessionId
+                    val exportedOwnerCanonical = exportedOwnerSnapshot
+                        ?.let { owner -> runCatching { File(owner).canonicalPath }.getOrNull() }
+                    Triple(
+                        file,
+                        sessionId,
+                        exportDependsOnSession(exportedOwnerCanonical, file.canonicalPath),
+                    )
                 }
             }
-            val (file, sessionId) = validated.getOrElse { error ->
+            val (file, sessionId, exportedAffected) = validated.getOrElse { error ->
                 fail(error)
                 return@launch
             }
@@ -600,10 +607,6 @@ class SessionsViewModel(
             }
             deleted.onSuccess { target ->
                 updateState { current ->
-                    val exportedAffected = exportDependsOnSession(
-                        current.exportedHtmlSessionPath,
-                        trimmed,
-                    )
                     current.copy(
                         sessions = current.sessions.filterNot { it.path == trimmed },
                         selectedSessionPath = current.selectedSessionPath?.takeUnless { it == trimmed },
@@ -628,13 +631,17 @@ class SessionsViewModel(
             }.onSuccess { frame ->
                 val path = (frame.data as? JsonObject)?.get("path").asStringOrNull()
                     ?: frame.data.asStringOrNull()
-                updateState {
-                    it.copy(
-                        exportedHtmlPath = path,
-                        exportedHtmlSessionPath = exportingSession,
-                        status = path?.let { exported -> "Exported to ${File(exported).name}" }
-                            ?: "Session exported",
-                    )
+                updateState { current ->
+                    if (!exportResponseStillOwned(current.sessionFile, exportingSession)) {
+                        current
+                    } else {
+                        current.copy(
+                            exportedHtmlPath = path,
+                            exportedHtmlSessionPath = exportingSession,
+                            status = path?.let { exported -> "Exported to ${File(exported).name}" }
+                                ?: "Session exported",
+                        )
+                    }
                 }
             }.onFailure(::fail)
         }
@@ -675,6 +682,8 @@ class SessionsViewModel(
                     it.copy(
                         status = savedPath?.let { saved -> "Handed off to ${File(saved).name}" }
                             ?: "Handoff complete",
+                        exportedHtmlPath = null,
+                        exportedHtmlSessionPath = null,
                     )
                 }
                 refresh()
@@ -721,17 +730,24 @@ class SessionsViewModel(
                 ?: it["modelId"]?.jsonPrimitive?.contentOrNull
             if (provider != null && id != null) "$provider/$id" else null
         }
+        val nextSessionFile = objectValue["sessionFile"].asStringOrNull()
         updateState {
+            val exportStale = exportBelongsToAnotherSession(
+                it.exportedHtmlSessionPath,
+                nextSessionFile,
+            )
             it.copy(
                 sessionId = objectValue["sessionId"].asStringOrNull(),
                 sessionName = objectValue["sessionName"].asStringOrNull(),
-                sessionFile = objectValue["sessionFile"].asStringOrNull(),
+                sessionFile = nextSessionFile,
                 currentModel = modelLabel,
                 streaming = objectValue["isStreaming"].asBooleanOrNull()
                     ?: (objectValue["isStreaming"].asStringOrNull() == "true"),
                 fastModeEnabled = objectValue["fastModeEnabled"].asBooleanOrNull()
                     ?: it.fastModeEnabled,
                 stats = statsFrom(objectValue, it.stats),
+                exportedHtmlPath = if (exportStale) null else it.exportedHtmlPath,
+                exportedHtmlSessionPath = if (exportStale) null else it.exportedHtmlSessionPath,
                 error = null,
             )
         }

@@ -5,10 +5,12 @@ import dev.aragent.core.data.rpc.AgentRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
@@ -60,6 +62,14 @@ class SessionsViewModelTest {
         val deletedIds = mutableListOf<String>()
         val moved = mutableListOf<Triple<String, String, String>>()
         val exported = mutableListOf<Triple<String, String, String>>()
+        var holdType: String? = null
+        private val heldFrames = mutableListOf<String>()
+
+        fun releaseHeld() {
+            val pending = heldFrames.toList()
+            heldFrames.clear()
+            pending.forEach { frames.tryEmit(it) }
+        }
 
         override fun moveSession(
             sessionsDir: String,
@@ -87,19 +97,18 @@ class SessionsViewModelTest {
             val id = command["id"]?.jsonPrimitive?.contentOrNull
             val data = type?.let(responses::get)
             val failure = type?.let(failures::get)
-            frames.tryEmit(
-                buildJsonObject {
-                    put("type", "response")
-                    if (id != null) put("id", id)
-                    if (failure != null) {
-                        put("success", false)
-                        put("error", failure)
-                    } else {
-                        put("success", true)
-                        if (data != null) put("data", Json.parseToJsonElement(data))
-                    }
-                }.toString(),
-            )
+            val frame = buildJsonObject {
+                put("type", "response")
+                if (id != null) put("id", id)
+                if (failure != null) {
+                    put("success", false)
+                    put("error", failure)
+                } else {
+                    put("success", true)
+                    if (data != null) put("data", Json.parseToJsonElement(data))
+                }
+            }.toString()
+            if (type == holdType) heldFrames += frame else frames.tryEmit(frame)
             return """{"ok":true}"""
         }
 
@@ -223,6 +232,14 @@ class SessionsViewModelTest {
     ): SessionsViewModel =
         SessionsViewModel(AgentRepository(backend, dispatcher), sessionsDir, dispatcher)
 
+    /** White-box access for seeding states that normal flows no longer produce. */
+    @Suppress("UNCHECKED_CAST")
+    private fun mutableStateFlow(viewModel: SessionsViewModel): MutableStateFlow<SessionsUiState> {
+        val field = SessionsViewModel::class.java.getDeclaredField("_state")
+        field.isAccessible = true
+        return field.get(viewModel) as MutableStateFlow<SessionsUiState>
+    }
+
     @Test
     fun renameSessionUpdatesStateAndSendsCommand() =
         runTest(mainDispatcherRule.dispatcher) {
@@ -274,6 +291,134 @@ class SessionsViewModelTest {
 
             assertEquals("/tmp/session.html", viewModel.state.value.exportedHtmlPath)
             assertTrue(viewModel.state.value.status.orEmpty().contains("Exported to session.html"))
+        }
+
+    @Test
+    fun switchingSessionsInvalidatesExportedHtml() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val sessionsDir = temp.newFolder("sessions")
+            val pathA = File(sessionsDir, "a.jsonl").absolutePath
+            val pathB = File(sessionsDir, "b.jsonl").absolutePath
+            backend.stateResult = buildJsonObject {
+                put("isStreaming", false)
+                put("sessionId", "a")
+                put("sessionFile", pathA)
+            }.toString()
+            backend.responses["export_html"] = """{"path":"/tmp/a.html"}"""
+            val viewModel = createViewModel(backend, sessionsDir, mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            viewModel.exportHtml()
+            advanceUntilIdle()
+            assertEquals(pathA, viewModel.state.value.exportedHtmlSessionPath)
+
+            backend.stateResult = buildJsonObject {
+                put("isStreaming", false)
+                put("sessionId", "b")
+                put("sessionFile", pathB)
+            }.toString()
+            viewModel.switchSession(pathB)
+            advanceUntilIdle()
+
+            assertEquals(pathB, viewModel.state.value.sessionFile)
+            assertEquals(null, viewModel.state.value.exportedHtmlPath)
+            assertEquals(null, viewModel.state.value.exportedHtmlSessionPath)
+            assertFalse(
+                exportDependsOnSession(
+                    viewModel.state.value.exportedHtmlSessionPath,
+                    viewModel.state.value.sessionFile.orEmpty(),
+                ),
+            )
+        }
+
+    @Test
+    fun handoffInvalidatesExportedHtml() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.stateResult = """{"isStreaming":false,"sessionFile":"/sessions/a.jsonl"}"""
+            backend.responses["export_html"] = """{"path":"/tmp/a.html"}"""
+            backend.responses["handoff"] = """{"savedPath":"/sessions/b.jsonl"}"""
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            viewModel.exportHtml()
+            advanceUntilIdle()
+            assertEquals("/tmp/a.html", viewModel.state.value.exportedHtmlPath)
+
+            viewModel.handoff()
+            advanceUntilIdle()
+
+            assertEquals(null, viewModel.state.value.exportedHtmlPath)
+            assertEquals(null, viewModel.state.value.exportedHtmlSessionPath)
+        }
+
+    @Test
+    fun lateExportResponseAfterSwitchIsDropped() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val sessionsDir = temp.newFolder("sessions")
+            val pathA = File(sessionsDir, "a.jsonl").absolutePath
+            val pathB = File(sessionsDir, "b.jsonl").absolutePath
+            backend.stateResult = buildJsonObject {
+                put("isStreaming", false)
+                put("sessionId", "a")
+                put("sessionFile", pathA)
+            }.toString()
+            backend.responses["export_html"] = """{"path":"/tmp/a.html"}"""
+            val viewModel = createViewModel(backend, sessionsDir, mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            backend.holdType = "export_html"
+            viewModel.exportHtml()
+            runCurrent()
+
+            backend.stateResult = buildJsonObject {
+                put("isStreaming", false)
+                put("sessionId", "b")
+                put("sessionFile", pathB)
+            }.toString()
+            viewModel.switchSession(pathB)
+            repeat(5) { runCurrent() }
+            assertEquals(pathB, viewModel.state.value.sessionFile)
+
+            backend.releaseHeld()
+            runCurrent()
+            advanceUntilIdle()
+
+            assertEquals(null, viewModel.state.value.exportedHtmlPath)
+            assertEquals(null, viewModel.state.value.exportedHtmlSessionPath)
+        }
+
+    @Test
+    fun deleteClearsExportOwnedByDeletedSession() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val sessionsDir = temp.newFolder("sessions")
+            val exportedSession = File(sessionsDir, "a.jsonl").apply { writeText("{}") }
+            val activeSession = File(sessionsDir, "b.jsonl").apply { writeText("{}") }
+            backend.stateResult = buildJsonObject {
+                put("isStreaming", false)
+                put("sessionId", "b")
+                put("sessionFile", activeSession.absolutePath)
+            }.toString()
+            backend.deleteSessionResult = """{"ok":true}"""
+            val viewModel = createViewModel(backend, sessionsDir, mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            // White-box seed: normal switch flows now clear exports, so seed a stale one
+            // to exercise the canonical delete comparison.
+            val stateFlow = mutableStateFlow(viewModel)
+            stateFlow.value = stateFlow.value.copy(
+                exportedHtmlPath = "/tmp/a.html",
+                exportedHtmlSessionPath = exportedSession.absolutePath,
+            )
+
+            viewModel.deleteSession(exportedSession.absolutePath)
+            advanceUntilIdle()
+
+            assertEquals(null, viewModel.state.value.exportedHtmlPath)
+            assertEquals(null, viewModel.state.value.exportedHtmlSessionPath)
         }
 
     @Test

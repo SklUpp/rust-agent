@@ -178,8 +178,20 @@ fun SessionsScreen(
         }
     }
 
-    val exportedHtml = remember(state.exportedHtmlPath) {
-        state.exportedHtmlPath?.let(::File)?.takeIf { it.isFile }
+    val exportOwnedByCurrentSession = exportDependsOnSession(
+        state.exportedHtmlSessionPath,
+        state.sessionFile.orEmpty(),
+    )
+    val exportedHtml = remember(
+        state.exportedHtmlPath,
+        state.exportedHtmlSessionPath,
+        state.sessionFile,
+    ) {
+        if (exportDependsOnSession(state.exportedHtmlSessionPath, state.sessionFile.orEmpty())) {
+            state.exportedHtmlPath?.let(::File)?.takeIf { it.isFile }
+        } else {
+            null
+        }
     }
     val shareZip: () -> Unit = {
         onExportZip { tempFile ->
@@ -709,11 +721,11 @@ fun SessionsScreen(
                         shareZip()
                     },
                 )
-                if (shareHtml != null) {
+                if (shareHtml != null && exportOwnedByCurrentSession) {
                     ActionRow(
                         icon = Icons.Outlined.Share,
                         label = stringResource(R.string.sessions_share_html),
-                        enabled = isCurrent,
+                        enabled = isCurrent && exportOwnedByCurrentSession,
                         onClick = {
                             actionTarget = null
                             shareHtml()
@@ -874,7 +886,11 @@ private fun ActiveSessionCard(
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
-    val shareHtmlAction = onShareHtml
+    val exportOwnedByCurrentSession = exportDependsOnSession(
+        state.exportedHtmlSessionPath,
+        state.sessionFile.orEmpty(),
+    )
+    val shareHtmlAction = if (exportOwnedByCurrentSession) onShareHtml else null
     var copiedPath by remember(state.sessionFile) { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf("") }

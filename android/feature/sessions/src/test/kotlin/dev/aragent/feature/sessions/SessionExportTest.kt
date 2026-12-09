@@ -35,4 +35,15 @@ class SessionExportTest {
         assertFalse(exportDependsOnSession("/sessions/b.jsonl", "/sessions/a.jsonl"))
         assertFalse(exportDependsOnSession(null, "/sessions/a.jsonl"))
     }
+
+    @Test
+    fun sessionChangesAndLateResponsesInvalidateTheExport() {
+        assertTrue(exportBelongsToAnotherSession("/sessions/a.jsonl", "/sessions/b.jsonl"))
+        assertFalse(exportBelongsToAnotherSession("/sessions/a.jsonl", "/sessions/a.jsonl"))
+        assertFalse(exportBelongsToAnotherSession(null, "/sessions/b.jsonl"))
+
+        assertFalse(exportResponseStillOwned("/sessions/b.jsonl", "/sessions/a.jsonl"))
+        assertTrue(exportResponseStillOwned("/sessions/a.jsonl", "/sessions/a.jsonl"))
+        assertTrue(exportResponseStillOwned(null, null))
+    }
 }
