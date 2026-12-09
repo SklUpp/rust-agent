@@ -404,6 +404,9 @@ pub enum RpcCommand {
 		id:           Option<String>,
 		#[serde(default)]
 		session_path: Option<String>,
+		/// Fork only the branch path ending at this entry (session-tree node).
+		#[serde(default)]
+		entry_id:     Option<String>,
 		#[serde(default)]
 		name:         Option<String>,
 	},

@@ -1515,7 +1515,7 @@ impl RpcHost {
 					Err(error) => err(error.to_string()),
 				})
 			},
-			RpcCommand::Fork { session_path, name, .. } => {
+			RpcCommand::Fork { session_path, entry_id, name, .. } => {
 				if self.control.stream() {
 					return Some(err(
 						"Cannot fork a session while a response is streaming".to_string(),
@@ -1524,6 +1524,7 @@ impl RpcHost {
 				let mut guard = self.lock_session();
 				let outcome = guard.fork(
 					session_path.as_deref().map(Path::new),
+					entry_id.as_deref(),
 					name.as_deref(),
 				);
 				let goal_frames = if outcome.is_ok() {

@@ -5462,16 +5462,34 @@ pub fn fork_session(
 	new_cwd: Option<&Path>,
 	target_dir: Option<&Path>,
 ) -> Result<PathBuf, String> {
+	fork_session_at(source_path, None, new_cwd, target_dir)
+}
+
+/// Fork a session, optionally keeping only the branch path ending at
+/// `entry_id`. Entry ids are remapped in the copy, so the target is resolved
+/// (and validated) against the source before any write.
+pub fn fork_session_at(
+	source_path: &Path,
+	entry_id: Option<&str>,
+	new_cwd: Option<&Path>,
+	target_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
 	let source_dir = source_path.parent().unwrap_or_else(|| Path::new("."));
 	let source_id = source_path.file_stem().and_then(|stem| stem.to_str());
 	let db_path = crate::durable_session::database_path(source_dir);
 	if let Some(id) = source_id.filter(|id| crate::durable_session::session_exists(&db_path, id).unwrap_or(false)) {
-		return fork_durable_atomic(&db_path, id, new_cwd, target_dir);
+		return fork_durable_atomic(&db_path, id, entry_id, new_cwd, target_dir);
 	}
-	return fork_legacy_session(source_path, new_cwd, target_dir);
+	return fork_legacy_session(source_path, entry_id, new_cwd, target_dir);
 }
 
-fn fork_durable_atomic(db_path: &Path, source_id: &str, new_cwd: Option<&Path>, target_dir: Option<&Path>) -> Result<PathBuf, String> {
+fn fork_durable_atomic(
+	db_path: &Path,
+	source_id: &str,
+	target_entry: Option<&str>,
+	new_cwd: Option<&Path>,
+	target_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
 	use crate::session_store::{ForkWrite, NewBranch, NewMessage, NewSession, SqliteStore};
 	let source = SqliteStore::open_read_only(db_path).map_err(|e| e.to_string())?;
 	let snapshot = source.load_session_snapshot(source_id).map_err(|e| e.to_string())?;
@@ -5488,28 +5506,69 @@ fn fork_durable_atomic(db_path: &Path, source_id: &str, new_cwd: Option<&Path>, 
 	// Inherit the model active at the branch point: the newest `model_change`
 	// on the branch path up to the fork leaf, never a blind header copy. The
 	// source session and any global default stay untouched.
-	let effective_leaf = snapshot
-		.leaf
-		.clone()
-		.or_else(|| {
+	// Entry-targeted forks select that node's branch path; unknown ids fail
+	// before the target log or artifacts exist.
+	let target_row = match target_entry {
+		Some(entry_id) => Some(
+			snapshot
+				.session_messages
+				.iter()
+				.find(|row| row.id == entry_id)
+				.ok_or_else(|| format!("Unknown session entry: {entry_id}"))?,
+		),
+		None => None,
+	};
+	let effective_leaf = match &target_row {
+		Some(row) => Some(row.id.clone()),
+		None => snapshot.leaf.clone().or_else(|| {
 			snapshot
 				.branches
 				.iter()
 				.find(|b| b.id == snapshot.branch_id)
 				.and_then(|b| b.leaf_message_id.clone().or_else(|| b.parent_message_id.clone()))
-		});
+		}),
+	};
+	let source_branch_id = target_row
+		.as_ref()
+		.map(|row| row.branch_id.clone())
+		.unwrap_or_else(|| snapshot.branch_id.clone());
 	let fork_leaf = effective_leaf.as_deref();
 	// Inherit the model resume would restore at the fork leaf: reuse the same
 	// role table and precedence. A trailing `fallback` change (ephemeral
 	// prewalk/plan-yolo hand-off) resolves to `default`, never a preceding
 	// named role.
 	let mut fork_entries: Vec<SessionEntry> = Vec::new();
-	for row in &snapshot.branch_messages {
-		if let Ok(entry) = serde_json::from_value::<SessionEntry>(row.payload.clone()) {
-			fork_entries.push(entry);
+	if target_row.is_some() {
+		let by_id: HashMap<&str, &crate::session_store::MessageRecord> = snapshot
+			.session_messages
+			.iter()
+			.map(|row| (row.id.as_str(), row))
+			.collect();
+		let mut path = Vec::new();
+		let mut cursor = fork_leaf;
+		let mut seen = HashSet::new();
+		while let Some(id) = cursor {
+			if !seen.insert(id) {
+				break;
+			}
+			let Some(row) = by_id.get(id) else {
+				break;
+			};
+			if let Ok(entry) = serde_json::from_value::<SessionEntry>(row.payload.clone()) {
+				path.push(entry);
+			}
+			cursor = row.parent_message_id.as_deref();
 		}
-		if fork_leaf == Some(row.id.as_str()) {
-			break;
+		path.reverse();
+		fork_entries = path;
+	} else {
+		for row in &snapshot.branch_messages {
+			if let Ok(entry) = serde_json::from_value::<SessionEntry>(row.payload.clone()) {
+				fork_entries.push(entry);
+			}
+			if fork_leaf == Some(row.id.as_str()) {
+				break;
+			}
 		}
 	}
 	let role_models = SessionStore::model_roles_from_entries(&fork_entries);
@@ -5531,7 +5590,29 @@ fn fork_durable_atomic(db_path: &Path, source_id: &str, new_cwd: Option<&Path>, 
 	// ENTIRE journal (all branches, including abandoned) into the fork.
 	let mut projected_entries = Vec::new();
 	let mut synthetic_messages = Vec::new();
-	if let Some(projection) = &snapshot.projection {
+	if target_row.is_some() {
+		// The target path is the replay seed; a source projection belongs to a
+		// different leaf and must not leak into the branch copy.
+		for entry in &fork_entries {
+			if entry.kind != "message" {
+				continue;
+			}
+			let value = serde_json::to_value(entry).map_err(|error| {
+				format!(
+					"cannot fork session {source_id}: invalid entry {}: {error}",
+					entry.id
+				)
+			})?;
+			projected_entries.push(
+				serde_json::from_value::<MessageEntry>(value).map_err(|error| {
+					format!(
+						"cannot fork session {source_id}: invalid message {}: {error}",
+						entry.id
+					)
+				})?,
+			);
+		}
+	} else if let Some(projection) = &snapshot.projection {
 		if projection.preserve_branch {
 			for row in &snapshot.branch_messages {
 				let entry: SessionEntry = serde_json::from_value(row.payload.clone()).map_err(
@@ -5684,17 +5765,21 @@ fn fork_durable_atomic(db_path: &Path, source_id: &str, new_cwd: Option<&Path>, 
 			}
 		})
 		.collect();
-	let projection = snapshot.projection.map(|mut p| {
-		p.kept = p.kept.into_iter().map(|id| remap(&id)).collect();
-		p.anchor = p.anchor.map(|id| remap(&id));
-		p.rewrites = p
-			.rewrites
-			.into_iter()
-			.map(|(id, content)| (remap(&id), content))
-			.collect();
-		p
-	});
-	let active_branch_id = branch_map[&snapshot.branch_id].clone();
+	let projection = if target_row.is_some() {
+		None
+	} else {
+		snapshot.projection.map(|mut p| {
+			p.kept = p.kept.into_iter().map(|id| remap(&id)).collect();
+			p.anchor = p.anchor.map(|id| remap(&id));
+			p.rewrites = p
+				.rewrites
+				.into_iter()
+				.map(|(id, content)| (remap(&id), content))
+				.collect();
+			p
+		})
+	};
+	let active_branch_id = branch_map[&source_branch_id].clone();
 	let active_leaf_message_id = effective_leaf.as_ref().map(|id| remap(id));
 	let mut fork_provenance = Vec::new();
 	for source_message in &snapshot.session_messages {
@@ -5736,12 +5821,12 @@ fn fork_durable_atomic(db_path: &Path, source_id: &str, new_cwd: Option<&Path>, 
 	}
 	let target_db = crate::durable_session::database_path(&new_dir);
 	let mut target = SqliteStore::open(&target_db).map_err(|e| { if owns_artifacts { if let Some(path) = &target_art { let _ = fs::remove_dir_all(path); } } e.to_string() })?;
-	let result = target.create_fork_atomic_with_provenance(ForkWrite { session: NewSession { id: new_id.clone(), parent_session_id: Some(source_id.to_string()), payload: fork_header_payload, initial_branch_id: active_branch_id.clone(), initial_branch_payload: snapshot.branches.iter().find(|b| b.id == snapshot.branch_id).map(|b| b.payload.clone()).unwrap_or_default() }, branches, messages, active_branch_id, active_leaf_message_id, projection }, &fork_provenance);
+	let result = target.create_fork_atomic_with_provenance(ForkWrite { session: NewSession { id: new_id.clone(), parent_session_id: Some(source_id.to_string()), payload: fork_header_payload, initial_branch_id: active_branch_id.clone(), initial_branch_payload: snapshot.branches.iter().find(|b| b.id == source_branch_id).map(|b| b.payload.clone()).unwrap_or_default() }, branches, messages, active_branch_id, active_leaf_message_id, projection }, &fork_provenance);
 	if let Err(error) = result { if owns_artifacts { if let Some(path) = &target_art { let _ = fs::remove_dir_all(path); } } return Err(error.to_string()); }
 	Ok(published_path)
 }
 
-fn fork_legacy_session(source_path: &Path, new_cwd: Option<&Path>, target_dir: Option<&Path>) -> Result<PathBuf, String> {
+fn fork_legacy_session(source_path: &Path, target_entry: Option<&str>, new_cwd: Option<&Path>, target_dir: Option<&Path>) -> Result<PathBuf, String> {
 	let source_dir = source_path.parent().unwrap_or_else(|| Path::new("."));
 	let source_id = source_path.file_stem().and_then(|stem| stem.to_str()).map(str::to_string);
 	let mut source = SessionStore::open_snapshot(&SessionOptions {
@@ -5765,7 +5850,44 @@ fn fork_legacy_session(source_path: &Path, new_cwd: Option<&Path>, target_dir: O
     // Fork copies this branch into a new session and continues it. Opening is a
     // read (a corrupt branch stays readable), so replay validation must happen
     // here, before the target row exists.
-	let branch_replay: Vec<MessageEntry> = source.branch_messages().into_iter().cloned().collect();
+	let branch_entries: Vec<SessionEntry> = match target_entry {
+		Some(entry_id) => {
+			let by_id: HashMap<&str, &SessionEntry> = source
+				.entries()
+				.iter()
+				.map(|entry| (entry.id.as_str(), entry))
+				.collect();
+			let mut path = Vec::new();
+			let mut cursor = Some(entry_id);
+			let mut seen = HashSet::new();
+			while let Some(id) = cursor {
+				if !seen.insert(id) {
+					break;
+				}
+				let Some(entry) = by_id.get(id) else {
+					return Err(format!("Unknown session entry: {entry_id}"));
+				};
+				path.push((*entry).clone());
+				cursor = entry.parent_id.as_deref();
+			}
+			path.reverse();
+			path
+		},
+		None => source.branch_entries().into_iter().cloned().collect(),
+	};
+	let branch_replay: Vec<MessageEntry> = if target_entry.is_some() {
+		branch_entries
+			.iter()
+			.filter(|entry| entry.kind == "message")
+			.map(|entry| {
+				serde_json::to_value(entry)
+					.map_err(|error| error.to_string())
+					.and_then(|value| serde_json::from_value::<MessageEntry>(value).map_err(|error| error.to_string()))
+			})
+			.collect::<Result<Vec<_>, _>>()?
+	} else {
+		source.branch_messages().into_iter().cloned().collect()
+	};
 	crate::runtime::history_messages_from_entries(&branch_replay)
 		.map_err(|error| format!("cannot fork session {}: {error}", source.id()))?;
 	crate::durable_session::validate_replay_seed(&branch_replay)
@@ -5775,7 +5897,6 @@ fn fork_legacy_session(source_path: &Path, new_cwd: Option<&Path>, target_dir: O
         .header()
         .cloned()
         .ok_or_else(|| "source session has no header".to_string())?;
-    let branch_entries: Vec<SessionEntry> = source.branch_entries().into_iter().cloned().collect();
 
 	let new_id = output::session_id();
 	let now = output::iso8601(SystemTime::now());

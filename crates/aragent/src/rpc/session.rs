@@ -1806,9 +1806,15 @@ impl RpcSession {
 	/// Without `source` the live session is forked, so its queued writes are
 	/// settled first. A provided path may point at a durable session (whose
 	/// identity file need not exist) or at a legacy JSONL log, which the fork
-	/// migrates into a durable one. `name` titles the fork; otherwise the
-	/// source title is inherited.
-	pub fn fork(&mut self, source: Option<&Path>, name: Option<&str>) -> Result<Value> {
+	/// migrates into a durable one. `entry_id` forks only the branch path ending
+	/// at that session-tree node; `name` titles the fork, otherwise the source
+	/// title is inherited.
+	pub fn fork(
+		&mut self,
+		source: Option<&Path>,
+		entry_id: Option<&str>,
+		name: Option<&str>,
+	) -> Result<Value> {
 		// A fork always materializes a durable log; with `--no-session` there is
 		// nowhere to put it, so reject before touching the filesystem.
 		if !self.store_options.enabled {
@@ -1863,8 +1869,13 @@ impl RpcSession {
 			.file()
 			.and_then(|file| file.parent().map(Path::to_path_buf))
 			.or_else(|| self.store_options.dir.clone());
-		let forked = session::fork_session(&source_path, Some(&self.cwd), target_dir.as_deref())
-			.map_err(Error::new)?;
+		let forked = session::fork_session_at(
+			&source_path,
+			entry_id,
+			Some(&self.cwd),
+			target_dir.as_deref(),
+		)
+		.map_err(Error::new)?;
 		// Name the fork before switching: the entry is replay-authoritative (a
 		// copied source `title_change` would otherwise win on reopen), and a
 		// failure here leaves the live session completely untouched.
@@ -6463,7 +6474,7 @@ mod tests {
 			.finish_turn(&mut prepared, &TurnOutcome::default())
 			.expect("finish turn");
 
-		let forked = session.fork(None, Some("Forked title")).expect("fork");
+		let forked = session.fork(None, None, Some("Forked title")).expect("fork");
 		let new_path = forked["sessionPath"].as_str().expect("forked path").to_string();
 		let new_id = forked["sessionId"].as_str().expect("forked id").to_string();
 		assert_ne!(new_id, source_id);
@@ -6487,6 +6498,29 @@ mod tests {
 		assert_eq!(cloned.len(), 2);
 		assert_eq!(cloned[0].message.content.text(), "fork me");
 		assert_eq!(cloned[1].message.content.text(), "cloned answer");
+		let target_id = cloned[0].id.clone();
+
+		// `entryId` forks only the path ending at that session-tree node.
+		let targeted = session
+			.fork(None, Some(&target_id), Some("Targeted title"))
+			.expect("targeted fork");
+		assert_eq!(targeted["name"], "Targeted title");
+		let targeted_branch: Vec<&MessageEntry> = session.store.branch_messages();
+		assert_eq!(targeted_branch.len(), 1);
+		assert_eq!(targeted_branch[0].message.content.text(), "fork me");
+		assert_eq!(
+			session.store.leaf_id(),
+			targeted_branch.last().map(|entry| entry.id.as_str())
+		);
+		let tree = session.session_tree();
+		assert_eq!(tree["activeLeafId"].as_str(), session.store.leaf_id());
+		let leaf = tree["entries"]
+			.as_array()
+			.expect("tree entries")
+			.iter()
+			.find(|entry| entry["isActiveLeaf"].as_bool() == Some(true))
+			.expect("active leaf node");
+		assert_eq!(leaf["preview"].as_str(), Some("fork me"));
 
 		// The fork is a copy: the source session still holds its own history.
 		let source = crate::session::SessionStore::open_snapshot(&SessionOptions {
@@ -6590,7 +6624,7 @@ mod tests {
 			.expect("finish turn");
 		session.set_session_name("Source renamed").expect("rename source");
 
-		let forked = session.fork(None, Some("Fork title")).expect("fork");
+		let forked = session.fork(None, None, Some("Fork title")).expect("fork");
 		let new_id = forked["sessionId"].as_str().expect("forked id").to_string();
 		assert_eq!(forked["name"], "Fork title");
 		assert_eq!(session.session_name.as_deref(), Some("Fork title"));
@@ -6636,12 +6670,12 @@ mod tests {
 		std::fs::write(&existing, "{}\n").expect("write source");
 
 		let mut session = no_session();
-		let error = match session.fork(Some(&existing), Some("blocked")) {
+		let error = match session.fork(Some(&existing), None, Some("blocked")) {
 			Ok(_) => panic!("fork must fail without persistence"),
 			Err(error) => error.to_string(),
 		};
 		assert!(error.contains("persistence is disabled"), "{error}");
-		let implicit = session.fork(None, None);
+		let implicit = session.fork(None, None, None);
 		assert!(implicit.is_err());
 		// The explicit source must not have produced a forked log beside it.
 		assert_eq!(std::fs::read_dir(&dir).expect("session dir").count(), 1);
