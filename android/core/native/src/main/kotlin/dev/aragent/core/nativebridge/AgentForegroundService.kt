@@ -51,6 +51,43 @@ class AgentForegroundService : Service() {
 
         fun deleteSession(sessionsDir: String, sessionId: String): String =
             if (AragentJni.isLoaded) AragentJni.deleteSession(sessionsDir, sessionId) else NOT_READY
+
+        fun getSettingsCatalog(workspaceDir: String, configDir: String): String =
+            if (AragentJni.isLoaded) {
+                AragentJni.getSettingsCatalog(workspaceDir, configDir)
+            } else {
+                NOT_READY
+            }
+
+        fun setSetting(
+            workspaceDir: String,
+            configDir: String,
+            path: String,
+            valueJson: String,
+        ): String =
+            if (AragentJni.isLoaded) {
+                AragentJni.setSetting(workspaceDir, configDir, path, valueJson)
+            } else {
+                NOT_READY
+            }
+
+        fun runBlobGc(sessionsDir: String, apply: Boolean): String =
+            if (AragentJni.isLoaded) AragentJni.runBlobGc(sessionsDir, apply) else NOT_READY
+
+        fun moveSession(sessionsDir: String, sessionId: String, targetCwd: String): String =
+            if (AragentJni.isLoaded) {
+                AragentJni.moveSession(sessionsDir, sessionId, targetCwd)
+            } else {
+                NOT_READY
+            }
+
+        fun exportSessionZip(sessionsDir: String, sessionId: String, outputPath: String): String =
+            if (AragentJni.isLoaded) {
+                AragentJni.exportSessionZip(sessionsDir, sessionId, outputPath)
+            } else {
+                NOT_READY
+            }
+
         /** Blocking: call from a background thread. Returns the native result JSON. */
         fun startRuntime(configJson: String): String = runCatching {
             AragentJni.initialize(this@AgentForegroundService)

@@ -1913,8 +1913,11 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val tokensIn: Long? = null,
         val tokensOut: Long? = null,
         val cacheRead: Long? = null,
+        val cacheWrite: Long? = null,
         val durationMs: Long? = null,
         val tokensPerSecond: Double? = null,
+        val stopReason: String? = null,
+        val errorMessage: String? = null,
     ) {
         fun toChatMessage(streaming: Boolean = false): ChatMessage = ChatMessage(
             id = id,
@@ -1926,8 +1929,11 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             tokensIn = tokensIn,
             tokensOut = tokensOut,
             cacheRead = cacheRead,
+            cacheWrite = cacheWrite,
             durationMs = durationMs,
             tokensPerSecond = tokensPerSecond,
+            stopReason = stopReason,
+            errorMessage = errorMessage,
         )
     }
 
@@ -1938,6 +1944,8 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val text = content?.textContent().orEmpty()
         val thinking = content?.thinkingContent().orEmpty()
         val customType = objectValue["customType"]?.jsonPrimitive?.contentOrNull
+        val stopReason = objectValue.str("stopReason", "stop_reason")
+        val errorMessage = objectValue.str("errorMessage", "error_message")
         val timestamp = objectValue["timestamp"]?.jsonPrimitive?.contentOrNull
         val id = objectValue["id"]?.jsonPrimitive?.contentOrNull
             ?: "message-$role-${timestamp ?: (text + thinking).hashCode()}"
@@ -1945,6 +1953,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val tokensIn = usage?.long("input", "inputTokens", "promptTokens")
         val tokensOut = usage?.long("output", "outputTokens", "completionTokens")
         val cacheRead = usage?.long("cacheRead", "cache_read", "cacheReadTokens")
+        val cacheWrite = usage?.long("cacheWrite", "cache_write", "cacheWriteTokens")
         val durationMs = objectValue.long("durationMs", "elapsedMs", "duration")
             ?: usage?.long("durationMs", "elapsedMs", "duration")
         val tokensPerSecond = objectValue.double("tokensPerSecond")
@@ -1978,8 +1987,11 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             tokensIn = tokensIn,
             tokensOut = tokensOut,
             cacheRead = cacheRead,
+            cacheWrite = cacheWrite,
             durationMs = durationMs,
             tokensPerSecond = tokensPerSecond,
+            stopReason = stopReason,
+            errorMessage = errorMessage,
         )
     }
 

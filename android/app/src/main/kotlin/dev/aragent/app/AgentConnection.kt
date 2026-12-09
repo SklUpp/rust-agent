@@ -493,6 +493,26 @@ class AgentConnection(private val context: Context) : AgentBackend {
         return serviceBinder.value?.deleteSession(sessionsDir, sessionId) ?: NOT_BOUND
     }
 
+    override fun getSettingsCatalog(workspaceDir: String, configDir: String): String =
+        serviceBinder.value?.getSettingsCatalog(workspaceDir, configDir) ?: NOT_BOUND
+
+    override fun setSetting(
+        workspaceDir: String,
+        configDir: String,
+        path: String,
+        valueJson: String,
+    ): String =
+        serviceBinder.value?.setSetting(workspaceDir, configDir, path, valueJson) ?: NOT_BOUND
+
+    override fun runBlobGc(sessionsDir: String, apply: Boolean): String =
+        serviceBinder.value?.runBlobGc(sessionsDir, apply) ?: NOT_BOUND
+
+    override fun moveSession(sessionsDir: String, sessionId: String, targetCwd: String): String =
+        serviceBinder.value?.moveSession(sessionsDir, sessionId, targetCwd) ?: NOT_BOUND
+
+    override fun exportSessionZip(sessionsDir: String, sessionId: String, outputPath: String): String =
+        serviceBinder.value?.exportSessionZip(sessionsDir, sessionId, outputPath) ?: NOT_BOUND
+
     override fun startRuntime(configJson: String): String =
         serviceBinder.value?.startRuntime(configJson) ?: NOT_BOUND
     override fun routerStatus(): String =

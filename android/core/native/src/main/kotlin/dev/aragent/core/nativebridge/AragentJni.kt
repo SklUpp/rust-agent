@@ -122,5 +122,20 @@ object AragentJni {
 
     external fun deleteSession(sessionsDir: String, sessionId: String): String
 
+    external fun getSettingsCatalog(workspaceDir: String, configDir: String): String
+
+    external fun setSetting(
+        workspaceDir: String,
+        configDir: String,
+        path: String,
+        valueJson: String,
+    ): String
+
+    external fun runBlobGc(sessionsDir: String, apply: Boolean): String
+
+    external fun moveSession(sessionsDir: String, sessionId: String, targetCwd: String): String
+
+    external fun exportSessionZip(sessionsDir: String, sessionId: String, outputPath: String): String
+
     external fun shutdownRuntime()
 }

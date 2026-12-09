@@ -32,6 +32,20 @@ interface AgentBackend {
     fun listSessions(sessionsDir: String): String = """{"ok":true,"sessions":[]}"""
     fun deleteSession(sessionsDir: String, sessionId: String): String =
         """{"ok":false,"error":"native delete unavailable"}"""
+    fun getSettingsCatalog(workspaceDir: String, configDir: String): String =
+        """{"ok":true,"settings":[]}"""
+    fun setSetting(
+        workspaceDir: String,
+        configDir: String,
+        path: String,
+        valueJson: String,
+    ): String = """{"ok":false,"error":"native setSetting unavailable"}"""
+    fun runBlobGc(sessionsDir: String, apply: Boolean): String =
+        """{"ok":false,"error":"native blob gc unavailable"}"""
+    fun moveSession(sessionsDir: String, sessionId: String, targetCwd: String): String =
+        """{"ok":false,"error":"native moveSession unavailable"}"""
+    fun exportSessionZip(sessionsDir: String, sessionId: String, outputPath: String): String =
+        """{"ok":false,"error":"native exportSessionZip unavailable"}"""
     fun startRuntime(configJson: String): String
     fun routerStatus(): String
     fun startRouter(configJson: String): String
@@ -104,6 +118,40 @@ class AgentRepository(
     suspend fun deleteSession(sessionsDir: String, sessionId: String): Result<Unit> = io {
         requireEnvelope(backend.deleteSession(sessionsDir, sessionId))
     }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "deleteSession failed", it) }
+
+    suspend fun getSettingsCatalog(workspaceDir: String, configDir: String): Result<JsonElement> = io {
+        requirePayload(backend.getSettingsCatalog(workspaceDir, configDir))
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "getSettingsCatalog failed", it) }
+
+    suspend fun setSetting(
+        workspaceDir: String,
+        configDir: String,
+        path: String,
+        valueJson: String,
+    ): Result<Unit> = io {
+        AragentLog.d(AragentLog.TAG_REPO, "setSetting path=$path")
+        requireEnvelope(backend.setSetting(workspaceDir, configDir, path, valueJson))
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "setSetting failed", it) }
+
+    suspend fun runBlobGc(sessionsDir: String, apply: Boolean): Result<JsonElement> = io {
+        requirePayload(backend.runBlobGc(sessionsDir, apply))
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "runBlobGc failed", it) }
+
+    suspend fun moveSession(
+        sessionsDir: String,
+        sessionId: String,
+        targetCwd: String,
+    ): Result<JsonElement> = io {
+        requirePayload(backend.moveSession(sessionsDir, sessionId, targetCwd))
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "moveSession failed", it) }
+
+    suspend fun exportSessionZip(
+        sessionsDir: String,
+        sessionId: String,
+        outputPath: String,
+    ): Result<JsonElement> = io {
+        requirePayload(backend.exportSessionZip(sessionsDir, sessionId, outputPath))
+    }.onFailure { AragentLog.w(AragentLog.TAG_REPO, "exportSessionZip failed", it) }
 
     suspend fun respondToDialog(response: ExtensionUiResponse): Result<Unit> = io {
         AragentLog.i(AragentLog.TAG_REPO, "respondToDialog id=${response.id}")

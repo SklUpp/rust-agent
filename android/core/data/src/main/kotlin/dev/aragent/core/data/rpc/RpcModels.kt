@@ -289,8 +289,62 @@ sealed interface RpcCommand {
         val id: String? = null,
         val phases: List<RpcTodoPhase>,
     ) : RpcCommand
+
+    /** Ephemeral side question answered from the current session context. */
+    @Serializable
+    @SerialName("btw")
+    data class Btw(
+        val id: String? = null,
+        val question: String,
+    ) : RpcCommand
+
+    @Serializable
+    @SerialName("get_context_breakdown")
+    data class GetContextBreakdown(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("get_queue")
+    data class GetQueue(val id: String? = null) : RpcCommand
+
+    @Serializable
+    @SerialName("remove_queued")
+    data class RemoveQueued(
+        val id: String? = null,
+        val queue: String,
+        val index: Int,
+    ) : RpcCommand
 }
 fun RpcCommand.toJson(): String = RpcJson.encodeToString(RpcCommand.serializer(), this)
+
+/**
+ * `get_state` payload. Mirrors the native `RpcSessionState` struct, including
+ * the pending steering and follow-up queues.
+ */
+@Serializable
+data class RpcSessionState(
+    val model: JsonElement? = null,
+    val thinkingLevel: String? = null,
+    val isStreaming: Boolean = false,
+    val isCompacting: Boolean = false,
+    val steeringMode: String? = null,
+    val followUpMode: String? = null,
+    val interruptMode: String? = null,
+    val sessionFile: String? = null,
+    val sessionId: String? = null,
+    val sessionName: String? = null,
+    val autoCompactionEnabled: Boolean = false,
+    val queuedMessageCount: Int = 0,
+    val queuedSteering: List<String> = emptyList(),
+    val queuedFollowUp: List<String> = emptyList(),
+    val todoPhases: JsonElement? = null,
+    val fastModeEnabled: Boolean = false,
+    val tokensPerSecond: Double? = null,
+    val fastModeActive: Boolean = false,
+    val messageCount: Int = 0,
+    val systemPrompt: List<String>? = null,
+    val dumpTools: JsonElement? = null,
+    val contextUsage: JsonElement? = null,
+)
 
 /** One decoded JSON frame from the runtime; unknown fields are ignored. */
 @Serializable
@@ -373,6 +427,8 @@ data class ExtensionUiRequest(
     val title: String? = null,
     val message: String? = null,
     val options: List<String> = emptyList(),
+    /** Per-option metadata aligned 1:1 with [options]; `{}` entries carry none. */
+    val optionDetails: List<JsonElement> = emptyList(),
     val placeholder: String? = null,
     val timeout: Long? = null,
     val targetId: String? = null,
