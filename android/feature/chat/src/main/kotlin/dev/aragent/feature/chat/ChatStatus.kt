@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,10 +36,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.data.rpc.RpcTodoItem
 import dev.aragent.core.data.rpc.RpcTodoPhase
+import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalStatusColors
 
@@ -55,6 +61,7 @@ internal fun SubagentsBar(
         tonalElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .semantics { role = Role.Button }
             .clickable { expanded = !expanded },
     ) {
         Column(
@@ -81,7 +88,7 @@ internal fun SubagentsBar(
                 Spacer(Modifier.weight(1f))
                 IconButton(
                     onClick = onOpenHub,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
                 ) {
                     Icon(
                         imageVector = AragentIcons.Outlined.Groups,
@@ -128,6 +135,8 @@ internal fun SubagentRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = AragentDimensTokens.touchTarget)
+            .semantics { role = Role.Button }
             .clickable { onOpenTranscript(subagent.id) }
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -207,6 +216,7 @@ internal fun TodoTrackerBanner(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .semantics { role = Role.Button }
                     .clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -492,6 +502,17 @@ private fun TodoTaskRow(task: RpcTodoItem, onLongPress: () -> Unit = {}) {
                 style = MaterialTheme.typography.labelSmall,
                 color = statusColor,
             )
+            IconButton(
+                onClick = onLongPress,
+                modifier = Modifier.size(AragentDimensTokens.touchTarget),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.MoreVert,
+                    contentDescription = stringResource(R.string.todo_task_actions),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
         task.blocker?.takeIf { it.isNotBlank() }?.let { blocker ->
             Text(

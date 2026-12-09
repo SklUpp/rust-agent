@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -51,13 +52,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.data.net.isSafeHttpsUrl
 import dev.aragent.core.data.rpc.InspectorSection
 import dev.aragent.core.data.rpc.InspectorSnapshot
 import dev.aragent.core.data.rpc.RpcTodoPhase
 import dev.aragent.core.data.workspace.WorkspaceFileIndex
+import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.EmptyStateCard
 import dev.aragent.core.ui.NoticeBanner
 import java.io.File
@@ -325,16 +329,28 @@ fun ChatScreen(
         }
 
         state.error?.let { message ->
-            ChatErrorBanner(
-                message = message,
-                onDismiss = onDismissError,
-                onSwitchModel = {
-                    onRefreshModels()
-                    showModelSheet = true
-                },
-                onOpenRouter = onOpenRouter,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            )
+            val providerError = state.providerError
+            val errorModifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            if (providerError != null) {
+                ProviderErrorCard(
+                    info = providerError,
+                    retryEnabled = !state.streaming,
+                    onRetry = onRetryTurn,
+                    onSwitchModel = {
+                        onRefreshModels()
+                        showModelSheet = true
+                    },
+                    onDismiss = onDismissError,
+                    modifier = errorModifier,
+                )
+            } else {
+                ChatErrorBanner(
+                    message = message,
+                    onDismiss = onDismissError,
+                    onOpenRouter = onOpenRouter,
+                    modifier = errorModifier,
+                )
+            }
         }
 
         state.activeTurnError()
@@ -476,7 +492,8 @@ fun ChatScreen(
                         },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(12.dp),
+                            .padding(12.dp)
+                            .size(AragentDimensTokens.touchTarget),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.KeyboardArrowDown,
@@ -613,6 +630,7 @@ fun ChatScreen(
         ModelPickerSheet(
             models = state.availableModels,
             currentModel = state.currentModel,
+            loading = state.modelsLoading,
             onRefresh = onRefreshModels,
             onSelect = { model ->
                 onSelectModel(model.provider, model.modelId)
@@ -785,6 +803,7 @@ internal fun ChatContextBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -805,14 +824,14 @@ internal fun ChatContextBar(
             selected = terminalMode,
             onClick = onToggleTerminalMode,
             label = { Text(if (terminalMode) "Terminal" else "Cards", maxLines = 1) },
-            modifier = Modifier.height(32.dp),
+            modifier = Modifier.height(AragentDimensTokens.chip),
         )
         AssistChip(
             onClick = onThinkingClick,
             label = { Text(thinkingLevel ?: "default", maxLines = 1) },
-            modifier = Modifier.height(32.dp),
+            modifier = Modifier.height(AragentDimensTokens.chip),
         )
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(AragentSpacingTokens.xs))
         AssistChip(
             onClick = onStatsClick,
             label = {
@@ -821,13 +840,13 @@ internal fun ChatContextBar(
                     maxLines = 1,
                 )
             },
-            modifier = Modifier.height(32.dp),
+            modifier = Modifier.height(AragentDimensTokens.chip),
         )
         if (queuedCount > 0) {
             AssistChip(
                 onClick = onQueueClick,
-                label = { Text("Queue $queuedCount", maxLines = 1) },
-                modifier = Modifier.height(32.dp),
+                label = { Text(stringResource(R.string.queue_chip, queuedCount), maxLines = 1) },
+                modifier = Modifier.height(AragentDimensTokens.chip),
             )
         }
     }

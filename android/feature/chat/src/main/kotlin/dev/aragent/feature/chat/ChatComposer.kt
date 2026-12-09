@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
 import java.io.ByteArrayOutputStream
@@ -268,25 +269,25 @@ internal fun ChatComposerDock(
                         selected = ultrathinkActive,
                         onClick = onToggleUltrathink,
                         label = { Text("ultrathink", maxLines = 1) },
-                        modifier = Modifier.height(32.dp),
+                        modifier = Modifier.height(AragentDimensTokens.chip),
                     )
                     AssistChip(
                         onClick = onAppend32k,
                         label = { Text("+32k", maxLines = 1) },
-                        modifier = Modifier.height(32.dp),
+                        modifier = Modifier.height(AragentDimensTokens.chip),
                     )
                     AssistChip(
                         onClick = onOpenHistory,
                         label = { Text("History", maxLines = 1) },
-                        modifier = Modifier.height(32.dp),
+                        modifier = Modifier.height(AragentDimensTokens.chip),
                     )
                     AssistChip(
                         onClick = onInsertBtw,
                         label = { Text("/btw", maxLines = 1) },
-                        modifier = Modifier.height(32.dp),
+                        modifier = Modifier.height(AragentDimensTokens.chip),
                     )
                     if (bashRunning) {
-                        IconButton(onClick = onAbortBash, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = onAbortBash, modifier = Modifier.size(AragentDimensTokens.touchTarget)) {
                             Icon(
                                 AragentIcons.Outlined.Stop,
                                 contentDescription = "Abort bash",
@@ -302,7 +303,7 @@ internal fun ChatComposerDock(
                                 }
                             },
                         ) {
-                            IconButton(onClick = onFollowUp, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = onFollowUp, modifier = Modifier.size(AragentDimensTokens.touchTarget)) {
                                 Icon(
                                     AragentIcons.Outlined.PlaylistAdd,
                                     contentDescription = if (draft.isBlank()) "View queue" else "Queue follow-up",
@@ -310,7 +311,7 @@ internal fun ChatComposerDock(
                                 )
                             }
                         }
-                        IconButton(onClick = onReplace, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = onReplace, modifier = Modifier.size(AragentDimensTokens.touchTarget)) {
                             Icon(
                                 AragentIcons.Outlined.EditNote,
                                 contentDescription = "Replace running turn",
@@ -323,13 +324,13 @@ internal fun ChatComposerDock(
                     FilledTonalIconButton(
                         onClick = onSteer,
                         enabled = draft.isNotBlank(),
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Steer")
                     }
                     FilledIconButton(
                         onClick = onAbort,
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.errorContainer,
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -341,7 +342,7 @@ internal fun ChatComposerDock(
                     FilledIconButton(
                         onClick = onSend,
                         enabled = draft.isNotBlank(),
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send")
                     }
@@ -408,7 +409,7 @@ private fun PendingImagesStrip(
                     )
                     IconButton(
                         onClick = { onRemove(image.id) },
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,

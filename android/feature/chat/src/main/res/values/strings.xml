@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="provider_error_quota_title">Usage limit reached</string>
+    <string name="provider_error_rate_limit_title">Too many requests</string>
+    <string name="provider_error_cooldown_title">Model temporarily unavailable</string>
+    <string name="provider_error_quota_body">The provider rejected this request because the plan or API quota is exhausted.</string>
+    <string name="provider_error_rate_limit_body">The provider is throttling requests right now.</string>
+    <string name="provider_error_cooldown_body">The provider is cooling this model down before accepting more requests.</string>
+    <string name="provider_error_model_line">Model %1$s</string>
+    <string name="provider_error_reset_in">Try again in %1$s.</string>
+    <string name="provider_error_resets_at">Resets at %1$s.</string>
+    <string name="provider_error_retry">Retry</string>
+    <string name="provider_error_switch_model">Switch model</string>
+    <string name="provider_error_details">Details</string>
+    <string name="provider_error_hide_details">Hide details</string>
+    <string name="provider_error_dismiss">Dismiss error</string>
+    <string name="retry_banner_waiting">Waiting to retry</string>
+    <string name="retry_banner_attempt_of">Retry attempt %1$d of %2$d</string>
+    <string name="retry_banner_attempt">Retry attempt %1$d</string>
+    <string name="retry_banner_abort">Stop retrying</string>
+    <string name="queue_title">Queued messages</string>
+    <string name="queue_empty">Nothing queued. Send `-&gt; text` to steer or `=&gt; text` to queue a follow-up.</string>
+    <string name="queue_section_steering">Steering</string>
+    <string name="queue_section_follow_up">Follow-up queue</string>
+    <string name="queue_chip">%1$d queued</string>
+    <string name="models_loading">Loading models…</string>
+    <string name="models_refresh">Refresh models</string>
+    <string name="todo_task_actions">Task actions</string>
+    <string name="session_tree_fork">Fork from this message</string>
+    <string name="session_tree_hint">Tap to switch branch · fork icon to branch here</string>
+</resources>

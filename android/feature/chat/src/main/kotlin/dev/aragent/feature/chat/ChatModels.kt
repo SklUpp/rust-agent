@@ -265,6 +265,8 @@ data class ChatUiState(
     val thinkingLevel: String? = null,
     val availableModels: List<ChatModelOption> = emptyList(),
     val error: String? = null,
+    val providerError: ProviderErrorInfo? = null,
+    val modelsLoading: Boolean = false,
     val notice: String? = null,
     val contextUsage: ContextUsageSummary? = null,
     val compacting: Boolean = false,
@@ -326,3 +328,190 @@ data class ChatUiState(
     val tools: List<ToolRun>
         get() = timeline.mapNotNull { (it as? ChatTimelineItem.Tool)?.tool }
 }
+
+/** Why a provider rejected a turn; drives the actionable error card. */
+enum class ProviderErrorKind {
+    QUOTA,
+    RATE_LIMIT,
+    MODEL_COOLDOWN,
+}
+
+/**
+ * Structured view of a provider failure. [raw] stays available for the
+ * Details expander; everything else is parsed out for the friendly card.
+ */
+data class ProviderErrorInfo(
+    val kind: ProviderErrorKind,
+    val provider: String? = null,
+    val model: String? = null,
+    val resetAt: String? = null,
+    val retryAfterSeconds: Long? = null,
+    val detail: String? = null,
+    val raw: String,
+)
+
+private val PROVIDER_JSON_KEY =
+    Regex("""(?i)"(?:provider|provider_id|providerId)"\s*:\s*"([^"]{1,80})"""")
+private val MODEL_JSON_KEY =
+    Regex("""(?i)"(?:model|model_id|modelId|model_name|modelName)"\s*:\s*"([^"]{1,120})"""")
+private val PROVIDER_TEXT_KEY =
+    Regex("""(?i)\bprovider\s*[=:]\s*"?([A-Za-z0-9._-]{1,60})""")
+private val MODEL_TEXT_KEY =
+    Regex("""(?i)\bmodel\s*[=:]\s*"?([A-Za-z0-9._:/-]{1,120})""")
+private val MODEL_TEXT_PAIR =
+    Regex("""(?i)\bmodel\s+([A-Za-z0-9._-]{1,40})/([A-Za-z0-9._:.-]{1,80})""")
+private val RESET_JSON_STRING = Regex(
+    """(?i)"(?:reset|reset_at|resetAt|resets_at|resetsAt|reset_time|resetTime|""" +
+        """cooldown_until|cooldownUntil|available_at|availableAt|until)"\s*:\s*"([^"]{1,80})"""",
+)
+private val RESET_JSON_NUMBER = Regex(
+    """(?i)"(?:reset|reset_at|resetAt|resets_at|resetsAt|reset_time|resetTime|""" +
+        """cooldown_until|cooldownUntil|available_at|availableAt|until)"\s*:\s*(\d{1,15})""",
+)
+private val RETRY_AFTER_SECONDS =
+    Regex("""(?i)"(?:retry_after|retryAfter|retry_after_seconds|retryAfterSeconds)"\s*:\s*"?(\d{1,9})""")
+private val RETRY_AFTER_MILLIS =
+    Regex("""(?i)"(?:retry_after_ms|retryAfterMs)"\s*:\s*"?(\d{1,12})""")
+private val RETRY_DURATION_TEXT = Regex(
+    """(?i)\b(?:retry|try again|resets?|available)\s+(?:after|in)\s+""" +
+        """(\d{1,6})\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b""",
+)
+private val RESET_AT_TEXT = Regex("""(?i)\bresets?\s+at\s+([^.,;\n}]{1,60})""")
+private val MESSAGE_JSON =
+    Regex("""(?i)"(?:message|detail|reason|error_description)"\s*:\s*"((?:[^"\\]|\\.){1,600})"""")
+private val HTTP_429 = Regex("""(?<![A-Za-z0-9_-])429(?![A-Za-z0-9_])""")
+
+/**
+ * Parses a 429/quota/model-cooldown payload into [ProviderErrorInfo].
+ * Returns null for every other failure so callers keep the generic banner.
+ * [fallbackModel] supplies the affected `provider/model` when the payload
+ * does not name it (the runtime error usually omits the current model).
+ */
+internal fun parseProviderError(
+    raw: String?,
+    fallbackModel: String? = null,
+): ProviderErrorInfo? {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return null
+
+    val lower = text.lowercase()
+    val quota = lower.contains("quota") ||
+        lower.contains("billing") ||
+        lower.contains("out of credits")
+    val cooldown = lower.contains("cooldown") ||
+        lower.contains("cooling down") ||
+        lower.contains("model_cooldown") ||
+        lower.contains("temporarily unavailable")
+    val rateLimited = HTTP_429.containsMatchIn(text) ||
+        lower.contains("rate limit") ||
+        lower.contains("rate_limit") ||
+        lower.contains("too many requests") ||
+        lower.contains("throttl")
+    if (!quota && !cooldown && !rateLimited) return null
+
+    val kind = when {
+        cooldown -> ProviderErrorKind.MODEL_COOLDOWN
+        quota -> ProviderErrorKind.QUOTA
+        else -> ProviderErrorKind.RATE_LIMIT
+    }
+
+    val pair = MODEL_TEXT_PAIR.find(text)
+    val fallbackProvider = fallbackModel?.takeIf { '/' in it }?.substringBefore('/')
+    val fallbackId = fallbackModel?.takeIf { '/' in it }?.substringAfter('/')
+    val provider = PROVIDER_JSON_KEY.find(text)?.groupValues?.get(1)?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: PROVIDER_TEXT_KEY.find(text)?.groupValues?.get(1)
+        ?: pair?.groupValues?.get(1)
+        ?: fallbackProvider
+    val model = MODEL_JSON_KEY.find(text)?.groupValues?.get(1)?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: MODEL_TEXT_KEY.find(text)?.groupValues?.get(1)
+        ?: pair?.groupValues?.get(2)
+        ?: fallbackId
+    val modelPair = model?.takeIf { '/' in it }?.let { value ->
+        value.substringBefore('/') to value.substringAfter('/')
+    }
+    val resolvedProvider = provider ?: modelPair?.first
+    val resolvedModel = if (modelPair != null && (provider == null || provider == modelPair.first)) {
+        modelPair.second
+    } else {
+        model
+    }
+
+    val retryMillis = RETRY_AFTER_MILLIS.find(text)?.groupValues?.get(1)?.toLongOrNull()
+    val retrySeconds = RETRY_AFTER_SECONDS.find(text)?.groupValues?.get(1)?.toLongOrNull()
+    val retryDuration = RETRY_DURATION_TEXT.find(text)?.let { match ->
+        match.groupValues[1].toLongOrNull()
+            ?.let { value -> durationToSeconds(value, match.groupValues[2]) }
+    }
+    val retryAfterSeconds = when {
+        retryMillis != null -> (retryMillis / 1000L).coerceAtLeast(1L)
+        retrySeconds != null -> retrySeconds
+        retryDuration != null -> retryDuration
+        else -> null
+    }
+    val resetAt = RESET_JSON_STRING.find(text)?.groupValues?.get(1)
+        ?.let(::normalizeResetInstant)
+        ?: RESET_JSON_NUMBER.find(text)?.groupValues?.get(1)?.let(::normalizeResetInstant)
+        ?: if (retryAfterSeconds == null) {
+            RESET_AT_TEXT.find(text)?.groupValues?.get(1)?.trim()?.take(60)
+        } else {
+            null
+        }
+
+    val detail = MESSAGE_JSON.find(text)?.groupValues?.get(1)
+        ?.let(::decodeJsonString)
+        ?.takeIf { it.isNotBlank() }
+        ?: text.takeIf { !it.startsWith("{") && !it.startsWith("[") }
+            ?.lineSequence()
+            ?.firstOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+    return ProviderErrorInfo(
+        kind = kind,
+        provider = resolvedProvider,
+        model = resolvedModel,
+        resetAt = resetAt,
+        retryAfterSeconds = retryAfterSeconds,
+        detail = detail?.take(240),
+        raw = text,
+    )
+}
+
+private fun durationToSeconds(value: Long, unit: String): Long {
+    val lower = unit.lowercase()
+    return when {
+        lower.startsWith("hour") || lower == "h" || lower == "hr" || lower == "hrs" ->
+            value * 3600L
+        lower.startsWith("min") || lower == "m" -> value * 60L
+        lower.startsWith("milli") || lower == "ms" -> (value / 1000L).coerceAtLeast(1L)
+        else -> value
+    }
+}
+
+/** Epoch seconds/milliseconds become an ISO instant; other hints stay text. */
+private fun normalizeResetInstant(value: String): String? {
+    val trimmed = value.trim().trim('"')
+    if (trimmed.isEmpty()) return null
+    val epoch = trimmed.toLongOrNull() ?: return trimmed.take(60)
+    return try {
+        if (epoch >= 1_000_000_000_000L) {
+            java.time.Instant.ofEpochMilli(epoch).toString()
+        } else {
+            java.time.Instant.ofEpochSecond(epoch).toString()
+        }
+    } catch (_: java.time.DateTimeException) {
+        trimmed.take(60)
+    }
+}
+
+private fun decodeJsonString(value: String): String =
+    value
+        .replace("\\r", " ")
+        .replace("\\n", " ")
+        .replace("\\t", " ")
+        .replace("\\\"", "\"")
+        .replace("\\/", "/")
+        .replace(Regex("""\s+"""), " ")
+        .trim()

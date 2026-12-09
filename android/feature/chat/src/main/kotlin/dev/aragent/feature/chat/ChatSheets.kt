@@ -1,6 +1,7 @@
 package dev.aragent.feature.chat
 
 import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,7 +52,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -60,9 +67,12 @@ import dev.aragent.core.data.net.isSafeHttpsUrl
 import dev.aragent.core.data.rpc.ExtensionUiRequest
 import dev.aragent.core.data.rpc.SessionTreeEntry
 import dev.aragent.core.data.rpc.nestSessionTree
+import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.ErrorBannerCard
+import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.formatCost
 import dev.aragent.core.ui.formatElapsed
@@ -378,7 +388,7 @@ internal fun SessionTreeSheet(
                 }
             }
             Text(
-                text = "Tap to branch · long-press to fork",
+                text = stringResource(R.string.session_tree_hint),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -397,6 +407,8 @@ private fun SessionTreeRowItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = AragentDimensTokens.touchTarget)
+            .semantics { role = Role.Button }
             .combinedClickable(
                 onClick = { onBranch(entry.id) },
                 onLongClick = { onFork(entry.id) },
@@ -459,6 +471,17 @@ private fun SessionTreeRowItem(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
+        IconButton(
+            onClick = { onFork(entry.id) },
+            modifier = Modifier.size(AragentDimensTokens.touchTarget),
+        ) {
+            Icon(
+                imageVector = AragentIcons.Outlined.CallSplit,
+                contentDescription = stringResource(R.string.session_tree_fork),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
@@ -482,6 +505,7 @@ private fun TreeBadge(text: String) {
 internal fun ModelPickerSheet(
     models: List<ChatModelOption>,
     currentModel: String?,
+    loading: Boolean = false,
     onRefresh: () -> Unit,
     onSelect: (ChatModelOption) -> Unit,
     onOpenRouter: () -> Unit,
@@ -518,8 +542,18 @@ internal fun ModelPickerSheet(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onRefresh) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh models")
+                    IconButton(onClick = onRefresh, enabled = !loading) {
+                        if (loading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                Icons.Outlined.Refresh,
+                                contentDescription = stringResource(R.string.models_refresh),
+                            )
+                        }
                     }
                     TextButton(onClick = onOpenRouter) {
                         Text("Router")
@@ -547,7 +581,12 @@ internal fun ModelPickerSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            if (models.isEmpty()) {
+            if (loading && models.isEmpty()) {
+                LoadingRow(label = stringResource(R.string.models_loading))
+                FilledTonalButton(onClick = onOpenRouter) {
+                    Text("Open Router panel")
+                }
+            } else if (models.isEmpty()) {
                 Text(
                     text = "No models advertised yet. Ensure the router is running and providers are signed in.",
                     style = MaterialTheme.typography.bodySmall,
@@ -790,11 +829,7 @@ internal fun StatsSheet(
                         StatRow("Duration", formatElapsed(stats.durationMs))
                     }
                 } else {
-                    Text(
-                        text = "No session statistics loaded yet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    StatsSkeleton()
                 }
             }
 
@@ -894,6 +929,37 @@ internal fun StatsSheet(
                 }
             }
         }
+    }
+}
+
+/** Placeholder bars while the runtime has not answered stats yet. */
+@Composable
+private fun StatsSkeleton(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+    ) {
+        Spacer(
+            Modifier
+                .fillMaxWidth()
+                .height(AragentSpacingTokens.md)
+                .clip(MaterialTheme.shapes.small)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        )
+        Spacer(
+            Modifier
+                .fillMaxWidth(0.85f)
+                .height(AragentSpacingTokens.md)
+                .clip(MaterialTheme.shapes.small)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        )
+        Spacer(
+            Modifier
+                .fillMaxWidth(0.6f)
+                .height(AragentSpacingTokens.md)
+                .clip(MaterialTheme.shapes.small)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        )
     }
 }
 
@@ -1335,7 +1401,7 @@ internal fun QueueSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Queued messages", style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.queue_title), style = MaterialTheme.typography.titleMedium)
                     IconButton(onClick = onRefresh) {
                         Icon(Icons.Outlined.Refresh, contentDescription = "Refresh queue")
                     }
@@ -1344,7 +1410,7 @@ internal fun QueueSheet(
             if (steering.isEmpty() && followUp.isEmpty()) {
                 item(key = "queue-empty", contentType = "sheet-empty") {
                     Text(
-                        text = "No queued messages. Use `-> text` to steer or `=> text` to queue a follow-up.",
+                        text = stringResource(R.string.queue_empty),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1352,7 +1418,7 @@ internal fun QueueSheet(
             }
             if (steering.isNotEmpty()) {
                 item(key = "queue-steering", contentType = "sheet-section") {
-                    Text("Steering", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.queue_section_steering), style = MaterialTheme.typography.labelLarge)
                 }
                 itemsIndexed(
                     items = steering,
@@ -1364,7 +1430,7 @@ internal fun QueueSheet(
             }
             if (followUp.isNotEmpty()) {
                 item(key = "queue-follow-up", contentType = "sheet-section") {
-                    Text("Follow-up", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.queue_section_follow_up), style = MaterialTheme.typography.labelLarge)
                 }
                 itemsIndexed(
                     items = followUp,

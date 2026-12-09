@@ -368,7 +368,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                         it.copy(
                             currentModel = "$provider/$modelId",
                             notice = "Model set to $provider/$modelId",
-                            error = null,
+                            error = null, providerError = null,
                         )
                     }
                     refresh()
@@ -378,8 +378,13 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     fun loadModels() {
+        _state.update { it.copy(modelsLoading = true) }
         viewModelScope.launch {
-            repository.send(RpcCommand.GetAvailableModels()).onFailure(::fail)
+            repository.send(RpcCommand.GetAvailableModels())
+                .onFailure { error ->
+                    _state.update { it.copy(modelsLoading = false) }
+                    fail(error)
+                }
         }
     }
 
@@ -436,7 +441,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     excludedFromContext = excludeFromContext,
                 ),
                 bashRunning = true,
-                error = null,
+                error = null, providerError = null,
             )
         }
         viewModelScope.launch {
@@ -1166,7 +1171,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     fun compactNow(customInstructions: String? = null) {
         invalidateMessagesPaging()
-        _state.update { it.copy(compacting = true, error = null) }
+        _state.update { it.copy(compacting = true, error = null, providerError = null) }
         viewModelScope.launch {
             repository.request(timeoutMs = 120_000L) { id ->
                 RpcCommand.Compact(id = id, customInstructions = customInstructions)
@@ -1319,7 +1324,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     fun dismissError() {
-        _state.update { it.copy(error = null) }
+        _state.update { it.copy(error = null, providerError = null) }
     }
 
     fun dismissNotice() {
@@ -1384,7 +1389,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                             totalMessagesCount = 0,
                             loadingMessagesPage = false,
                             notice = "New session started",
-                            error = null,
+                            error = null, providerError = null,
                         )
                     }
                     refresh()
@@ -1413,7 +1418,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                             notice = savedPath?.let { path ->
                                 "Handoff saved: ${path.substringAfterLast('/')}"
                             } ?: "Handoff started",
-                            error = null,
+                            error = null, providerError = null,
                         )
                     }
                     refresh()
@@ -1449,7 +1454,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     ),
                 ),
                 streaming = true,
-                error = null,
+                error = null, providerError = null,
             )
         }
     }
@@ -1461,7 +1466,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 _state.update {
                     it.copy(
                         ready = true,
-                        error = null,
+                        error = null, providerError = null,
                         messagesNextCursor = null,
                         totalMessagesCount = 0,
                         loadingMessagesPage = false,
@@ -1469,6 +1474,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 }
                 refresh()
                 viewModelScope.launch {
+                    _state.update { it.copy(modelsLoading = true) }
                     repository.send(RpcCommand.GetAvailableModels())
                 }
             }
@@ -1480,6 +1486,10 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     when (frame.command) {
                         "get_messages_page" -> Unit
                         "get_inspector" -> Unit
+                        "get_available_models" -> {
+                            _state.update { it.copy(modelsLoading = false) }
+                            failMessage(frame.error ?: "Could not load models")
+                        }
                         "get_session_tree" -> _state.update {
                             it.copy(sessionTreeLoading = false)
                         }
@@ -1643,8 +1653,11 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private fun applyAvailableModels(data: JsonElement?) {
         val models = parseModelOptions(data)
-        if (models.isNotEmpty()) {
-            _state.update { it.copy(availableModels = models) }
+        _state.update { current ->
+            current.copy(
+                availableModels = if (models.isNotEmpty()) models else current.availableModels,
+                modelsLoading = false,
+            )
         }
     }
 
@@ -2608,7 +2621,13 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
 
     private fun fail(error: Throwable) {
         AragentLog.w(AragentLog.TAG_UI, "ChatViewModel error", error)
-        _state.update { it.copy(error = error.message ?: error::class.simpleName ?: "agent error") }
+        val message = error.message ?: error::class.simpleName ?: "agent error"
+        _state.update {
+            it.copy(
+                error = message,
+                providerError = parseProviderError(message, it.currentModel),
+            )
+        }
     }
 
     private fun failMessage(message: String) {
@@ -2617,6 +2636,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             it.copy(
                 streaming = false,
                 error = message,
+                providerError = parseProviderError(message, it.currentModel),
             )
         }
     }

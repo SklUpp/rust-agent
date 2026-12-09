@@ -43,6 +43,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.MarkdownText
@@ -156,7 +157,7 @@ internal fun TerminalAssistantBlock(
                 if (message.text.isNotEmpty()) {
                     IconButton(
                         onClick = { clipboard.setText(AnnotatedString(message.text)) },
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
                     ) {
                         Icon(
                             imageVector = AragentIcons.Outlined.ContentCopy,
@@ -168,7 +169,7 @@ internal fun TerminalAssistantBlock(
                 }
                 IconButton(
                     onClick = { onContextRequest(message) },
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.MoreVert,
@@ -228,7 +229,7 @@ internal fun UserMessageBubble(
             }
             IconButton(
                 onClick = { onContextRequest(message) },
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.size(AragentDimensTokens.touchTarget),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.MoreVert,
@@ -314,7 +315,7 @@ internal fun AssistantMessageCard(
                     if (message.text.isNotEmpty()) {
                         IconButton(
                             onClick = { onCopyRequest(message) },
-                            modifier = Modifier.size(28.dp),
+                            modifier = Modifier.size(AragentDimensTokens.touchTarget),
                         ) {
                             Icon(
                                 imageVector = AragentIcons.Outlined.ContentCopy,
@@ -326,7 +327,7 @@ internal fun AssistantMessageCard(
                     }
                     IconButton(
                         onClick = { onContextRequest(message) },
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.MoreVert,
