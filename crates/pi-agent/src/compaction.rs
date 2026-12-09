@@ -36,20 +36,22 @@ pub fn is_compaction_notice(message: &Message) -> bool {
 
 /// One local context-reduction method, in the donor's `methodOrder` vocabulary.
 ///
-/// `Handoff` and `Remote` are summarizer-class methods: this module has no model
-/// handle, so they are accepted in an order but never executed here. `Soft`
-/// drops whole old turns; `Shake` truncates oversized tool output first.
+/// `Handoff`, `Remote`, and `Snapcompact` are host- or summarizer-class
+/// methods. This module has no model or image encoder handle, so they are
+/// accepted in an order but never executed here: `Snapcompact` frames are
+/// rendered by the host from `snapcompact`'s renderer. `Soft` drops whole old
+/// turns; `Shake` truncates oversized tool output first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactionMethod {
 	Soft,
 	Shake,
 	Handoff,
 	Remote,
+	Snapcompact,
 }
 
 impl CompactionMethod {
-	/// Parse one `compaction.methodOrder` entry. Unknown methods (for example
-	/// `snapcompact`, which this crate does not implement) return `None`.
+	/// Parse one `compaction.methodOrder` entry. Unknown methods return `None`.
 	#[must_use]
 	pub fn parse(raw: &str) -> Option<Self> {
 		match raw {
@@ -57,6 +59,7 @@ impl CompactionMethod {
 			"shake" => Some(Self::Shake),
 			"handoff" => Some(Self::Handoff),
 			"remote" | "context-full" => Some(Self::Remote),
+			"snapcompact" => Some(Self::Snapcompact),
 			_ => None,
 		}
 	}
@@ -68,6 +71,7 @@ impl CompactionMethod {
 			Self::Shake => "shake",
 			Self::Handoff => "handoff",
 			Self::Remote => "remote",
+			Self::Snapcompact => "snapcompact",
 		}
 	}
 }
@@ -432,6 +436,23 @@ fn protected_start(
 		start -= 1;
 	}
 	start
+}
+
+/// Index where the suffix a compaction must preserve begins.
+///
+/// Leading system messages are never part of the conversation a body
+/// compaction archives (the runtime re-injects them every turn), so the
+/// protected tail is computed over the non-system suffix and offset back into
+/// `messages`. Hosts that render an archive instead of pruning use this to
+/// split "old, safe to image" from "recent, keep as text" with the same
+/// `min_recent_messages` / `keep_recent_tokens` policy as [`Compactor`].
+#[must_use]
+pub fn preserve_recent_start(messages: &[Message], options: &CompactionOptions) -> usize {
+	let leading = messages
+		.iter()
+		.take_while(|message| message.role == Role::System)
+		.count();
+	leading + protected_start(&messages[leading..], options, Tokenizer::count_message)
 }
 
 /// Budget cut start for the soft pass. Keeps as many recent messages as fit,
@@ -928,11 +949,13 @@ impl Compactor {
 						CompactionOutcome { report, rewritten_indices },
 					);
 				},
-				// Summarizer-class methods need a provider; this module prunes only.
-				// When a host later wires handoff/remote, pass `options.focus` through.
+				// Summarizer/host-class methods need a provider or image encoder;
+				// this module prunes only. When a host later wires snapcompact,
+				// handoff or remote, pass `options.focus` through as appropriate.
 				CompactionMethod::Shake
 				| CompactionMethod::Handoff
-				| CompactionMethod::Remote => {},
+				| CompactionMethod::Remote
+				| CompactionMethod::Snapcompact => {},
 			}
 		}
 

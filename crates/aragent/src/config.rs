@@ -676,6 +676,67 @@ pub struct CompactionConfig {
 	pub drop_useless: Option<bool>,
 }
 
+/// `snapcompact.*` settings: archival frame shape and inline imaging policy.
+///
+/// Values mirror `SETTINGS_SCHEMA` (`snapcompact.systemPrompt`,
+/// `snapcompact.toolResults`, `snapcompact.shape`). An absent field keeps the
+/// donor default; the renderer rejects unknown shapes by falling back to
+/// `auto` at resolve time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SnapcompactConfig {
+	/// `snapcompact.systemPrompt`: `none` | `agents-md` | `all`.
+	pub system_prompt: Option<String>,
+	/// `snapcompact.toolResults`: image large historical tool results.
+	pub tool_results: Option<bool>,
+	/// `snapcompact.shape`: `auto`, a bitmap shape name, or `silver16-bw`
+	/// (accepted by the schema; the bitmap-only port resolves it to `auto`).
+	pub shape: Option<String>,
+}
+
+impl SnapcompactConfig {
+	/// Donor default for `snapcompact.systemPrompt`.
+	pub const DEFAULT_SYSTEM_PROMPT: &'static str = "none";
+	/// Donor default for `snapcompact.shape`.
+	pub const DEFAULT_SHAPE: &'static str = "auto";
+	/// Valid `snapcompact.systemPrompt` values.
+	pub const SYSTEM_PROMPTS: [&'static str; 3] = ["none", "agents-md", "all"];
+
+	#[must_use]
+	pub fn system_prompt(&self) -> &str {
+		self.system_prompt
+			.as_deref()
+			.unwrap_or(Self::DEFAULT_SYSTEM_PROMPT)
+	}
+
+	#[must_use]
+	pub fn tool_results(&self) -> bool {
+		self.tool_results.unwrap_or(false)
+	}
+
+	#[must_use]
+	pub fn shape(&self) -> &str {
+		self.shape.as_deref().unwrap_or(Self::DEFAULT_SHAPE)
+	}
+
+	/// Whether inline tool-result imaging is enabled for a vision model.
+	#[must_use]
+	pub fn inline_tool_results_enabled(&self) -> bool {
+		self.tool_results()
+	}
+
+	fn merge(&mut self, overlay: Self) {
+		for (target, value) in [
+			(&mut self.system_prompt, overlay.system_prompt),
+			(&mut self.tool_results, overlay.tool_results),
+			(&mut self.shape, overlay.shape),
+		] {
+			if value.is_some() {
+				*target = value;
+			}
+		}
+	}
+}
+
 impl CompactionConfig {
 	/// Upstream `compaction.enabled` default.
 	pub const DEFAULT_ENABLED: bool = true;
@@ -809,9 +870,11 @@ impl CompactionConfig {
 		}
 	}
 
-	/// Map settings onto the core compaction policy. Methods this crate cannot
-	/// run (`snapcompact`) are dropped; an explicitly empty order stays empty
-	/// so `compaction.methodOrder: []` disables local maintenance.
+	/// Map settings onto the core compaction policy. Every known method is
+	/// retained, including `snapcompact` (executed by the RPC session, which
+	/// owns the renderer and model vision capability); an explicitly empty
+	/// order stays empty so `compaction.methodOrder: []` disables local
+	/// maintenance.
 	#[must_use]
 	pub fn agent_compaction_options(&self) -> pi_agent::compaction::CompactionOptions {
 		let defaults = pi_agent::compaction::CompactionOptions::default();
@@ -1414,6 +1477,8 @@ pub struct Config {
 	pub eval_config: EvalConfig,
 	/// `compaction.*` trigger thresholds and local method order.
 	pub compaction: CompactionConfig,
+	/// `snapcompact.*`: archival frame shape and inline imaging policy.
+	pub snapcompact: SnapcompactConfig,
 	/// `bash.*` approval patterns and the dedicated-tool interceptor.
 	pub bash: BashConfig,
 	/// Trusted subprocess hooks from `config.yml` and Claude/Codex settings.
@@ -1797,6 +1862,7 @@ impl Config {
 		self.stream_partial.merge(overlay.stream_partial);
 		self.eval_config.merge(overlay.eval_config);
 		self.compaction.merge(overlay.compaction);
+		self.snapcompact.merge(overlay.snapcompact);
 		self.bash.merge(overlay.bash);
 		self.hooks.merge(overlay.hooks);
 		// `searxng.*` merges per leaf so an explicit host overlay can add
@@ -3224,6 +3290,46 @@ fn apply_nested_settings(config: &mut Config, value: &Value, path: &Path) -> Res
 		config.compaction.idle_timeout_seconds =
 			expect_f64(timeout, "compaction.idleTimeoutSeconds", path)?
 				.map(|seconds| seconds.round().max(0.0) as u64);
+	}
+	if let Some(mode) =
+		settings_leaf(value, "snapcompact", "systemPrompt", "snapcompact.systemPrompt")
+	{
+		let mode = expect_text(mode, "snapcompact.systemPrompt", path)?.ok_or_else(|| {
+			Error::new(format!(
+				"{}: snapcompact.systemPrompt must be one of {}",
+				path.display(),
+				SnapcompactConfig::SYSTEM_PROMPTS.join(", ")
+			))
+		})?;
+		if !SnapcompactConfig::SYSTEM_PROMPTS.contains(&mode.as_str()) {
+			return Err(Error::new(format!(
+				"{}: snapcompact.systemPrompt must be one of {}",
+				path.display(),
+				SnapcompactConfig::SYSTEM_PROMPTS.join(", ")
+			)));
+		}
+		config.snapcompact.system_prompt = Some(mode);
+	}
+	if let Some(enabled) =
+		settings_leaf(value, "snapcompact", "toolResults", "snapcompact.toolResults")
+	{
+		config.snapcompact.tool_results =
+			Some(expect_bool(enabled, "snapcompact.toolResults", path)?);
+	}
+	if let Some(shape) = settings_leaf(value, "snapcompact", "shape", "snapcompact.shape") {
+		let shape = expect_text(shape, "snapcompact.shape", path)?.ok_or_else(|| {
+			Error::new(format!("{}: snapcompact.shape must be a shape name", path.display()))
+		})?;
+		let known = shape == "auto"
+			|| shape == "silver16-bw"
+			|| pi_agent::snapcompact::ShapeVariant::parse(&shape).is_some();
+		if !known {
+			return Err(Error::new(format!(
+				"{}: unknown snapcompact.shape {shape}",
+				path.display()
+			)));
+		}
+		config.snapcompact.shape = Some(shape);
 	}
 	if let Some(patterns) = settings_leaf(value, "bash", "patterns", "bash.patterns") {
 		config.bash.patterns = Some(parse_bash_patterns(patterns, path)?);
@@ -5679,8 +5785,9 @@ mod tests {
 			vec![
 				pi_agent::compaction::CompactionMethod::Shake,
 				pi_agent::compaction::CompactionMethod::Soft,
+				pi_agent::compaction::CompactionMethod::Snapcompact,
 			],
-			"unknown methods are dropped for the local engine"
+			"snapcompact is retained for the RPC session to execute"
 		);
 
 		// Donor sentinels: `-1` means fall back to the percentage/reserve path
@@ -5720,6 +5827,47 @@ mod tests {
 		] {
 			let error = parse_config(text).expect_err(text);
 			assert!(error.to_string().contains("test.yml"), "{error}");
+		}
+	}
+
+	#[test]
+	fn snapcompact_settings_parse_validate_and_merge() {
+		let defaults = Config::default();
+		assert_eq!(defaults.snapcompact.system_prompt(), "none");
+		assert!(!defaults.snapcompact.tool_results());
+		assert_eq!(defaults.snapcompact.shape(), "auto");
+
+		let parsed = parse_config(concat!(
+			"snapcompact:\n",
+			"  systemPrompt: agents-md\n",
+			"  toolResults: true\n",
+			"  shape: 8on16-bw\n",
+		))
+		.expect("snapcompact settings");
+		assert_eq!(parsed.snapcompact.system_prompt(), "agents-md");
+		assert!(parsed.snapcompact.tool_results());
+		assert_eq!(parsed.snapcompact.shape(), "8on16-bw");
+
+		let dotted = parse_config(concat!(
+			"\"snapcompact.systemPrompt\": all\n",
+			"\"snapcompact.shape\": 6x12-dim\n",
+		))
+		.expect("dotted snapcompact");
+		assert_eq!(dotted.snapcompact.system_prompt(), "all");
+		assert_eq!(dotted.snapcompact.shape(), "6x12-dim");
+
+		let mut layered =
+			parse_config("snapcompact:\n  shape: 8x8u-bw\n").expect("snapcompact base");
+		layered.merge(parse_config("snapcompact:\n  toolResults: true\n").expect("overlay"));
+		assert_eq!(layered.snapcompact.shape(), "8x8u-bw");
+		assert!(layered.snapcompact.tool_results());
+
+		for text in [
+			"snapcompact:\n  systemPrompt: sometimes\n",
+			"snapcompact:\n  shape: not-a-shape\n",
+		] {
+			let error = parse_config(text).expect_err(text);
+			assert!(error.to_string().contains("snapcompact"), "{error}");
 		}
 	}
 

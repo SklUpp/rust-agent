@@ -2796,12 +2796,14 @@ mod auto_compaction_action_tests {
 		assert_eq!(action(None), AUTO_SUMMARY_ACTION);
 		assert_eq!(action(Some(&["shake"])), "shake");
 		assert_eq!(action(Some(&["soft", "shake"])), "soft");
-		// Summarizer-class entries and unknown names need the model summary.
+		// Summarizer-class entries still need the model summary, even when a
+		// later local method is configured; only a first-position local method
+		// names the action.
 		assert_eq!(action(Some(&["handoff", "shake"])), AUTO_SUMMARY_ACTION);
 		assert_eq!(action(Some(&["remote", "snapcompact", "handoff"])), AUTO_SUMMARY_ACTION);
 		// Unknown names are filtered, so the first runnable method still names
 		// the action that will run.
-		assert_eq!(action(Some(&["snapcompact", "soft"])), "soft");
+		assert_eq!(action(Some(&["snapcompact", "soft"])), "snapcompact");
 		assert_eq!(action(Some(&[])), AUTO_SUMMARY_ACTION);
 		assert_eq!(AUTO_SUMMARY_ACTION, "context-full");
 	}
