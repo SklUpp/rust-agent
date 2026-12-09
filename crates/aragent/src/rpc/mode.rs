@@ -168,7 +168,7 @@ impl EventFrames {
 				// A new assistant message opens a new content list (TS new
 				// `output.content`), so a retried stream cannot inherit stale blocks.
 				self.blocks.clear();
-				self.message_started_at = Some(Instant::now());
+				self.message_started_at.get_or_insert_with(Instant::now);
 				if !self.turn_open {
 					// Client visibility for a recovered interrupted stream:
 					// metadata only (length + short preview), never executable
@@ -274,6 +274,7 @@ impl EventFrames {
 					details.as_ref(),
 					is_error,
 				));
+				self.message_started_at = Some(Instant::now());
 			},
 			AgentEvent::TurnEnd { tool_results, .. } => {
 				let (message, results) = session.last_turn_wire(tool_results.len());
@@ -2072,7 +2073,10 @@ fn run_turn(
 				};
 				let deadline = Deadline::new(max_time);
 				let started = prepared.started;
-				let mut frames = EventFrames::default();
+				let mut frames = EventFrames {
+					message_started_at: Some(started),
+					..Default::default()
+				};
 				let result = deadline::drive(
 					events,
 					deadline,
@@ -2751,6 +2755,7 @@ mod host_tests {
 		let sink = Arc::new(CaptureSink::default());
 		let launch = RpcLaunch {
 			runner,
+			config: Config::default(),
 			cwd: dir.clone(),
 			prompts: Prompts::default(),
 			skill_snapshot: SkillSnapshot::new(),

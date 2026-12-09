@@ -540,6 +540,7 @@ impl RpcSession {
 		checkpoint_host.rehydrate(&store);
 		let todo_phases = store.branch_todo_phases();
 		let (advisor_cards_tx, advisor_cards_rx) = std::sync::mpsc::channel();
+		let auto_compaction = config.compaction.enabled();
 		let mut session = Self {
 			runner,
 			resolver,
@@ -575,7 +576,7 @@ impl RpcSession {
 			in_memory_messages: None,
 			is_streaming: false,
 			is_compacting: false,
-			auto_compaction: config.compaction.enabled(),
+			auto_compaction,
 			auto_retry: false,
 			retry_abort: None,
 			steering_mode: QueueMode::All,
