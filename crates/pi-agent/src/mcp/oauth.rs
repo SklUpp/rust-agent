@@ -1459,6 +1459,31 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn remote_server_rejects_loopback_http_discovery() {
+		let server = fixture().await;
+		let base = server.base.clone();
+		server.set_routes(vec![
+			("GET", "/.well-known/oauth-protected-resource", 200, serde_json::json!({
+				"authorization_servers": [base.clone()],
+			}).to_string()),
+			("GET", "/.well-known/oauth-authorization-server", 200, serde_json::json!({
+				"issuer": base.clone(),
+				"authorization_endpoint": "https://auth.example/authorize",
+				"token_endpoint": "https://auth.example/token",
+				"code_challenge_methods_supported": ["S256"],
+			}).to_string()),
+		]);
+		// The metadata document is served over loopback, but the MCP server is
+		// remote: its discovery must not accept loopback http at all.
+		let client = McpOAuthClient::new(format!("{base}/mcp"), "https://mcp.example/sse");
+		let error = client
+			.discover(None)
+			.await
+			.expect_err("remote server must reject loopback discovery");
+		assert!(error.to_string().contains("loopback"), "{error}");
+	}
+
+	#[tokio::test]
 	async fn oauth_http_client_does_not_follow_redirects() {
 		let server = fixture().await;
 		let base = server.base.clone();
