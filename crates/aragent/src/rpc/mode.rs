@@ -2062,6 +2062,7 @@ fn run_turn(
 		// (model plan, MCP discovery, provider construction), which is permanent
 		// and must never be retried. The turn's own failures arrive as stream
 		// `Err` items, which is what the retry policy classifies.
+		let attempt_started = Instant::now();
 		let (attempt_error, message_ended, replay_safe, from_stream) = match runner.run(&request) {
 			Err(error) => (Some(error.to_string()), false, false, false),
 			Ok(events) => {
@@ -2074,7 +2075,7 @@ fn run_turn(
 				let deadline = Deadline::new(max_time);
 				let started = prepared.started;
 				let mut frames = EventFrames {
-					message_started_at: Some(Instant::now()),
+					message_started_at: Some(attempt_started),
 					..Default::default()
 				};
 				let result = deadline::drive(
