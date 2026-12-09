@@ -23,7 +23,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Debug;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -399,24 +399,56 @@ fn scheme_and_authority(url: &str) -> Option<(&str, &str)> {
 	(!scheme.is_empty() && !authority.is_empty()).then_some((scheme, authority))
 }
 
+/// Extract the host, preserving IPv6 brackets so a `%25zone` suffix can be
+/// distinguished from percent-encoding in a host *name*.
 fn host_of(authority: &str) -> &str {
-	if let Some(bracketed) = authority.strip_prefix('[') {
-		return bracketed.split(']').next().unwrap_or("");
+	if authority.starts_with('[') {
+		return match authority.find(']') {
+			Some(end) => &authority[..=end],
+			None => authority,
+		};
 	}
 	authority.split(':').next().unwrap_or("")
 }
 
-/// Strip IPv6 brackets, any `%zone_id` suffix and a trailing DNS root dot, so
-/// `[::1]`, `[fe80::1%25eth0]` and `localhost.` classify like their bare
-/// forms. Case is preserved; name comparisons are ASCII-insensitive.
+/// Whether `host` is a bracketed IPv6 literal, optionally with a scope/zone id
+/// (`[fe80::1%25eth0]`). Only there is a `%` suffix part of the host syntax;
+/// elsewhere `%` is raw percent-encoding and must never be stripped.
+fn is_scoped_ipv6_literal(host: &str) -> bool {
+	let Some(interior) = host
+		.strip_prefix('[')
+		.and_then(|rest| rest.strip_suffix(']'))
+	else {
+		return false;
+	};
+	match interior.split_once('%') {
+		Some((address, zone)) => !zone.is_empty() && address.parse::<Ipv6Addr>().is_ok(),
+		None => interior.parse::<Ipv6Addr>().is_ok(),
+	}
+}
+
+/// Normalize a host for classification: strip IPv6 brackets, the `%zone_id`
+/// of a bracketed IPv6 literal, and a trailing DNS root dot, so `[::1]`,
+/// `[fe80::1%25eth0]` and `localhost.` classify like their bare forms.
+///
+/// `%` is preserved on any host that is not a bracketed IPv6 literal:
+/// `localhost%2eexample.com` and `127%2e0%2e0%2e1` must not collapse to a
+/// loopback name/address.
 fn normalized_host(host: &str) -> &str {
 	let host = host.trim();
-	let host = host
+	if let Some(interior) = host
 		.strip_prefix('[')
-		.and_then(|rest| rest.split(']').next())
-		.unwrap_or(host);
-	let host = host.split('%').next().unwrap_or(host);
-	host.trim_end_matches('.')
+		.and_then(|rest| rest.strip_suffix(']'))
+	{
+		return match interior.split_once('%') {
+			Some((address, _)) if address.parse::<Ipv6Addr>().is_ok() => address,
+			_ => interior,
+		};
+	}
+	if host.parse::<Ipv6Addr>().is_ok() {
+		return host;
+	}
+	host.split(':').next().unwrap_or("").trim_end_matches('.')
 }
 
 fn host_ip(host: &str) -> Option<IpAddr> {
@@ -532,8 +564,16 @@ pub fn validate_oauth_url(
 		)));
 	}
 	let host = host_of(authority);
-	if host.is_empty() {
+	if normalized_host(host).is_empty() {
 		return Err(McpError::Config(format!("{what} has no host: {url}")));
+	}
+	// A raw `%` outside `[ipv6%zone]` is percent-encoding, not host syntax:
+	// reject it instead of letting `127%2e0%2e0%2e1` or
+	// `localhost%2eexample.com` dodge the loopback classification.
+	if host.contains('%') && !is_scoped_ipv6_literal(host) {
+		return Err(McpError::Config(format!(
+			"{what} has an invalid percent-encoded host: {url}"
+		)));
 	}
 	let loopback = is_loopback_host(host);
 	if !allow_loopback && is_local_host(host) {
@@ -1563,6 +1603,33 @@ mod tests {
 		assert!(!is_loopback_url("https://169.254.169.254/mcp"));
 		assert!(!is_loopback_url("https://mcp.example/mcp"));
 		assert!(!is_loopback_url("http://mcp.example/mcp"));
+
+		// Percent-encoding must not smuggle a local host past classification:
+		// `%` outside a bracketed IPv6 zone is never stripped or followed.
+		assert!(!is_loopback_url("https://localhost%2eexample.com/mcp"));
+		assert!(!is_loopback_host("localhost%2eexample.com"));
+		assert!(!is_local_host("localhost%2eexample.com"));
+		assert!(!is_local_host("localhost%2elocalhost"));
+		assert!(!is_local_host("127%2e0%2e0%2e1"));
+		assert!(is_scoped_ipv6_literal("[fe80::1%25eth0]"));
+		assert!(is_scoped_ipv6_literal("[::1]"));
+		assert!(!is_scoped_ipv6_literal("[localhost%2e]"));
+		assert!(!is_scoped_ipv6_literal("localhost%2eexample.com"));
+		for url in [
+			"https://localhost%2eexample.com/token",
+			"https://127%2e0%2e0%2e1/token",
+			"https://localhost%2elocalhost/token",
+		] {
+			for allow_loopback in [true, false] {
+				assert!(
+					validate_oauth_url(url, "endpoint", allow_loopback).is_err(),
+					"percent-encoded host must be rejected: {url}"
+				);
+			}
+		}
+		// A genuine IPv6 zone id is still accepted and stays link-local.
+		assert!(validate_oauth_url("https://[fe80::1%25eth0]/token", "endpoint", true).is_ok());
+		assert!(validate_oauth_url("https://[fe80::1%25eth0]/token", "endpoint", false).is_err());
 
 		assert!(!same_origin("https://hint.example/rm", "https://mcp.example/sse"));
 		assert!(same_origin("https://mcp.example/rm", "https://MCP.example/sse"));
