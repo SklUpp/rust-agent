@@ -1023,6 +1023,16 @@ impl DurableSession {
 		lock(&self.cursor).branch.clone()
 	}
 
+	/// Settle every write already queued on this session's writer.
+	///
+	/// A read-only snapshot opened on the same database afterwards (fork,
+	/// replay) then observes the committed state: the agent loop queues writes
+	/// asynchronously, so a fork that only sees `persist_turn_end` is not
+	/// enough to prove quiescence.
+	pub fn flush(&self) -> StoreResult<()> {
+		self.writer.barrier()
+	}
+
 	/// Take the branch-scoped stream draft left by an interrupted stream, if
 	/// any. Display the text as an interrupted fragment, never as a completed
 	/// assistant response, and never convert it into tool calls: drafts carry
@@ -1411,10 +1421,17 @@ impl DurableSession {
 		let cursor = Arc::clone(&self.cursor);
 		let projection_arc = Arc::clone(&self.projection);
 		let resume_seed_arc = Arc::clone(&self.resume_seed);
+		let tracked_arc = Arc::clone(&self.tracked);
+		let tracked_ids_arc = Arc::clone(&self.tracked_ids);
 		self.writer.call(move |store| {
 			let branch_id = store.set_active_leaf(&session_id, &entry_id)?;
 			*lock(&projection_arc) = None;
 			*lock(&resume_seed_arc) = None;
+			// The previous branch's digests no longer describe the active
+			// branch: leave no anchor for the next write, which then rebuilds the
+			// seed from this branch instead of declaring a divergence.
+			lock(&tracked_arc).clear();
+			lock(&tracked_ids_arc).clear();
 			let mut cursor = lock(&cursor);
 			cursor.branch = branch_id;
 			cursor.leaf = Some(entry_id);

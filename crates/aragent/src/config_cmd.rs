@@ -385,6 +385,9 @@ pub fn catalog(workspace_dir: &Path, config_dir: &Path) -> Result<Vec<Json>> {
 		entry.insert("path".to_string(), Json::String(def.path.clone()));
 		entry.insert("type".to_string(), Json::String(def.kind.clone()));
 		entry.insert("credential".to_string(), Json::Bool(def.credential));
+		// Always present so a settings UI can tell runtime-ignored keys from live
+		// ones without hardcoding the list.
+		entry.insert("unsupported".to_string(), Json::Bool(unsupported_setting(&def.path)));
 		if let Some(values) = &def.values {
 			entry.insert(
 				"values".to_string(),
@@ -3574,7 +3577,11 @@ mod tests {
 		let initial = entry_at(key, catalog(&workspace, &config_dir).expect("catalog"));
 		assert_eq!(initial["type"], "number");
 		assert_eq!(initial["credential"], false);
+		assert_eq!(initial["unsupported"], false);
 		assert_eq!(initial["isModified"], false);
+		// Runtime-ignored keys are flagged for the settings UI.
+		let sampling = entry_at("temperature", catalog(&workspace, &config_dir).expect("catalog"));
+		assert_eq!(sampling["unsupported"], true);
 		let default_value = initial["effectiveValue"].clone();
 		assert!(default_value.is_number(), "{initial}");
 

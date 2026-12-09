@@ -2149,6 +2149,19 @@ impl SessionStore {
 		})
 	}
 
+	/// Settle every write already queued on this session's durable writer.
+	///
+	/// Operations that read the same database through a separate connection
+	/// (fork, replay) call this first, so a write still sitting in the writer
+	/// channel cannot be missed. A session without a durable writer has nothing
+	/// to settle.
+	pub fn flush(&self) -> Result<(), String> {
+		match &self.durable {
+			Some(durable) => durable.flush().map_err(|error| error.to_string()),
+			None => Ok(()),
+		}
+	}
+
 	/// Executions whose outcome was never recorded. Presence is not proof the
 	/// effect started; callers warn and never replay automatically. An
 	/// unpersisted session has none, so this is `Ok(empty)`.
@@ -4822,6 +4835,13 @@ fn find_session_by_id_or_stem(dir: &Path, id_or_stem: &str) -> Result<Option<Pat
 	}
 	matches.sort_by(|a, b| b.0.cmp(&a.0));
 	Ok(matches.into_iter().next().map(|(_, p)| p))
+}
+
+/// Resolve a legacy JSONL log from a directory by session id or file stem,
+/// including omp's `<timestamp>_<id>.jsonl` naming.
+#[must_use]
+pub(crate) fn legacy_session_file(dir: &Path, id_or_stem: &str) -> Option<PathBuf> {
+	find_session_by_id_or_stem(dir, id_or_stem).ok().flatten()
 }
 
 #[derive(Debug, Clone, PartialEq)]

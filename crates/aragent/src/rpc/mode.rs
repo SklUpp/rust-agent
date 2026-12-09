@@ -1514,6 +1514,31 @@ impl RpcHost {
 					Err(error) => err(error.to_string()),
 				})
 			},
+			RpcCommand::Fork { session_path, name, .. } => {
+				if self.control.stream() {
+					return Some(err(
+						"Cannot fork a session while a response is streaming".to_string(),
+					));
+				}
+				let mut guard = self.lock_session();
+				let outcome = guard.fork(
+					session_path.as_deref().map(Path::new),
+					name.as_deref(),
+				);
+				let goal_frames = if outcome.is_ok() {
+					guard.reconcile_goal_mode()
+				} else {
+					Vec::new()
+				};
+				drop(guard);
+				for frame in goal_frames {
+					self.sink.send(frame);
+				}
+				Some(match outcome {
+					Ok(data) => ok_data(data),
+					Err(error) => err(error.to_string()),
+				})
+			},
 			RpcCommand::Branch { entry_id, .. } => {
 				// The run, not the session flag, decides: the whole worker (queued
 				// drain and closing `agent_end` included) stays reserved.

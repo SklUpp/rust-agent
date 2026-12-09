@@ -799,7 +799,7 @@ impl RpcSession {
 			"cost": info
 				.and_then(|i| i.cost.clone())
 				.unwrap_or_else(|| json!({})),
-			"contextWindow": info.and_then(|i| i.context_window).unwrap_or(0),
+			"contextWindow": info.and_then(|i| i.context_window).unwrap_or(runtime::DEFAULT_CONTEXT_LIMIT),
 			"maxTokens": info.and_then(|i| i.max_tokens).unwrap_or(0),
 		});
 		if let Some(efforts) = info.and_then(|i| i.efforts.clone()) {
@@ -825,7 +825,7 @@ impl RpcSession {
 					"reasoning": info.reasoning,
 					"input": info.input.clone().unwrap_or_else(|| vec!["text".to_string()]),
 					"cost": info.cost.clone().unwrap_or_else(|| json!({})),
-					"contextWindow": info.context_window.unwrap_or(0),
+					"contextWindow": info.context_window.unwrap_or(runtime::DEFAULT_CONTEXT_LIMIT),
 					"maxTokens": info.max_tokens.unwrap_or(0),
 				});
 				if let Some(efforts) = &info.efforts {
@@ -863,7 +863,7 @@ impl RpcSession {
 					"reasoning": false,
 					"input": ["text"],
 					"cost": {},
-					"contextWindow": 0,
+					"contextWindow": runtime::DEFAULT_CONTEXT_LIMIT,
 					"maxTokens": 0,
 				}));
 			}
@@ -1060,7 +1060,11 @@ impl RpcSession {
 			.provider
 			.clone()
 			.or_else(|| self.catalog.provider_of(base).map(str::to_string))?;
-		self.catalog.context_window(&provider, base)
+		// Custom/router models are discoverable without a declared window (their
+		// provider block carries no catalog row). The runtime already budgets
+		// them with [`runtime::DEFAULT_CONTEXT_LIMIT`], so report that same
+		// window instead of 0.
+		Some(self.catalog.context_window(&provider, base).unwrap_or(runtime::DEFAULT_CONTEXT_LIMIT))
 	}
 
 	#[must_use]
@@ -1617,6 +1621,12 @@ impl RpcSession {
 		}
 		// `parent_session` is persisted in `SessionHeader` at creation, so the
 		// lineage survives a reload of the new log.
+		// Read the recovered draft before committing the swap: a storage
+		// failure then leaves the previous session (and a failed `handoff`)
+		// untouched instead of half-switched.
+		let interrupted_fragment = store
+			.recovered_partial_text()
+			.map_err(|error| Error::with_source("cannot read recovered stream draft", error))?;
 		self.store = store;
 		// A fresh session must not inherit the closed session's elapsed
 		// `--max-time` budget.
@@ -1636,13 +1646,10 @@ impl RpcSession {
 		self.checkpoint_host.rehydrate(&self.store);
 		self.reset_advisor_boundary();
 		self.restore_service_tiers();
-		// Session or branch changed: re-read the fragment for the new
-		// scope (peek keeps it crash-safe) so a stale fragment can never
-		// leak across sessions or branches. Storage failures fail closed.
-		self.interrupted_fragment = self
-			.store
-			.recovered_partial_text()
-			.map_err(|error| Error::with_source("cannot read recovered stream draft", error))?;
+		// Session or branch changed: the fragment was re-read for the new scope
+		// before the swap (peek keeps it crash-safe), so it cannot leak across
+		// sessions or branches.
+		self.interrupted_fragment = interrupted_fragment;
 		let target = self.session_scope_identity();
 		self.runner
 			.reopen_session(target.0.as_deref(), target.1.as_deref());
@@ -1679,7 +1686,20 @@ impl RpcSession {
 			_ => false,
 		};
 		if !durable_exists && !path.is_file() {
-			return Err(Error::new(format!("Session not found: {}", path.display())));
+			// The client may send `<id>.jsonl` while the legacy log is stored as
+			// `<timestamp>_<id>.jsonl`; resolve it so the caller gets the import
+			// hint instead of a false "not found".
+			let legacy = dir
+				.as_deref()
+				.zip(id.as_deref())
+				.and_then(|(dir, id)| crate::session::legacy_session_file(dir, id));
+			return Err(Error::new(match legacy {
+				Some(legacy) => format!(
+					"cannot switch to {}: it is a legacy JSONL session (read-only); import it into the SQLite store first",
+					legacy.display()
+				),
+				None => format!("Session not found: {}", path.display()),
+			}));
 		}
 		let mut options = self.store_options.clone();
 		options.dir = dir.clone();
@@ -1726,6 +1746,11 @@ impl RpcSession {
 				path.display()
 			)));
 		}
+		// Read the recovered draft before touching `self`: a storage failure
+		// leaves the current session untouched instead of half-switched.
+		let interrupted_fragment = store
+			.recovered_partial_text()
+			.map_err(|error| Error::with_source("cannot read recovered stream draft", error))?;
 		self.history = if store.has_branch_context() {
 			store.branch_history().map_err(Error::new)?
 		} else {
@@ -1753,13 +1778,9 @@ impl RpcSession {
 		self.checkpoint_host.rehydrate(&self.store);
 		self.reset_advisor_boundary();
 		self.restore_service_tiers();
-		// Session or branch changed: re-read the fragment for the new
-		// scope (peek keeps it crash-safe) so a stale fragment can never
-		// leak across sessions or branches. Storage failures fail closed.
-		self.interrupted_fragment = self
-			.store
-			.recovered_partial_text()
-			.map_err(|error| Error::with_source("cannot read recovered stream draft", error))?;
+		// Session or branch changed: the fragment was re-read for the new scope
+		// before any mutation (peek keeps it crash-safe).
+		self.interrupted_fragment = interrupted_fragment;
 		let target = self.session_scope_identity();
 		self.runner
 			.reopen_session(target.0.as_deref(), target.1.as_deref());
@@ -1777,6 +1798,78 @@ impl RpcSession {
 			}
 		}
 		Ok(())
+	}
+
+	/// `fork`: clone a persisted session into a new durable log and switch the
+	/// live view to it.
+	///
+	/// Without `source` the live session is forked, so its queued writes are
+	/// settled first. A provided path may point at a durable session (whose
+	/// identity file need not exist) or at a legacy JSONL log, which the fork
+	/// migrates into a durable one. `name` titles the fork; otherwise the
+	/// source title is inherited.
+	pub fn fork(&mut self, source: Option<&Path>, name: Option<&str>) -> Result<Value> {
+		// Settle this session's queued writes before any read-only snapshot of
+		// the same database opens; a fork of another path pays nothing for it.
+		self.store.flush().map_err(Error::new)?;
+		let source_path = match source {
+			Some(path) => {
+				let path = crate::dirs::absolute(&self.cwd, path);
+				let stem = path.file_stem().and_then(|stem| stem.to_str());
+				let durable = match (path.parent(), stem) {
+					(Some(dir), Some(id)) => crate::durable_session::session_exists(
+						&crate::durable_session::database_path(dir),
+						id,
+					)
+					.unwrap_or(false),
+					_ => false,
+				};
+				let path = if !durable && !path.is_file() {
+					let legacy = path
+						.parent()
+						.zip(stem)
+						.and_then(|(dir, id)| crate::session::legacy_session_file(dir, id));
+					match legacy {
+						Some(legacy) => legacy,
+						None => {
+							return Err(Error::new(format!(
+								"Session not found: {}",
+								path.display()
+							)))
+						},
+					}
+				} else {
+					path
+				};
+				path
+			},
+			None => {
+				self.store.file().map(Path::to_path_buf).ok_or_else(|| {
+					Error::new("cannot fork this run: it has no persisted session log")
+				})?
+			},
+		};
+		// Keep the fork beside the live log when there is one, so the switched
+		// session stays in the directory this run already writes to.
+		let target_dir = self
+			.store
+			.file()
+			.and_then(|file| file.parent().map(Path::to_path_buf))
+			.or_else(|| self.store_options.dir.clone());
+		let forked = session::fork_session(&source_path, Some(&self.cwd), target_dir.as_deref())
+			.map_err(Error::new)?;
+		self.switch_session(&forked)?;
+		if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
+			// Title the new log itself (like the TUI fork), so list views and
+			// resumes read it from the durable header, not a replay-only marker.
+			self.store.set_title(name, Some("user")).map_err(Error::new)?;
+			self.session_name = Some(name.to_string());
+		}
+		Ok(json!({
+			"sessionPath": self.store_file_string(),
+			"sessionId": self.session_id(),
+			"name": self.session_name.clone(),
+		}))
 	}
 
 	/// Rename the session: append the `title_change` entry to the durable
@@ -1852,6 +1945,11 @@ impl RpcSession {
 			.find(|entry| entry.id == entry_id)
 			.map(|entry| entry.message.content.text())
 			.unwrap_or_default();
+		// The cached request-context override belongs to the branch being left;
+		// drop it before the durable move so a failed rebuild can never serve it
+		// against the new branch (the next request rebuilds from the store).
+		self.history_messages = None;
+		self.pending_wire = None;
 		self.store.branch_to(entry_id).map_err(|error| {
 			Prerequisite::new("branch_unavailable", format!("cannot branch to {entry_id}: {error}"))
 		})?;
@@ -4052,6 +4150,11 @@ impl RpcSession {
 		request.session_file = None;
 		request.session_id = None;
 		request.turn_ack = None;
+		// A summary request is journaled by the caller (`compact_session` /
+		// `handoff`), never by the run itself: appending the summarizer prompt and
+		// answer would leave the durable branch ahead of the live view whenever the
+		// surrounding transition fails.
+		request.durable = None;
 		request.cancellation_token = cancellation;
 		request.history = Vec::new();
 		if let Some(history) = history {
@@ -4099,6 +4202,9 @@ impl RpcSession {
 		request.session_file = None;
 		request.session_id = None;
 		request.turn_ack = None;
+		// Side questions are never journaled: the run must not append its prompt
+		// or answer to the durable branch.
+		request.durable = None;
 		request.cancellation_token = None;
 		request.history = Vec::new();
 		let runner = Arc::clone(&self.runner);
@@ -5123,6 +5229,133 @@ mod tests {
 		session.session_started = Instant::now() - Duration::from_secs(3600);
 		session.new_session(None).expect("start a fresh session");
 		assert!(session.session_started.elapsed() < Duration::from_secs(60));
+	}
+
+	/// RPC `fork` clones the persisted branch into a new session and switches
+	/// the live view to it; the source session keeps its own history.
+	#[tokio::test]
+	async fn fork_rpc_clones_history_into_new_session() {
+		use pi_agent::DurableBoundary as _;
+
+		let sink: Arc<dyn FrameSink> = Arc::new(NullSink);
+		let cwd = std::env::temp_dir();
+		let dir = cwd.join(format!(
+			"omp-rpc-fork-{}-{}",
+			std::process::id(),
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.unwrap_or_default()
+				.as_nanos()
+		));
+		std::fs::create_dir_all(&dir).expect("session dir");
+		let mut config = Config::default();
+		config.checkpoint.enabled = Some(true);
+		let mut session = RpcSession::open(
+			RpcLaunch {
+				runner: Arc::new(NoopRunner),
+				config,
+				cwd: cwd.clone(),
+				prompts: Prompts::default(),
+				skill_snapshot: SkillSnapshot::new(),
+				skill_options: LoadOptions::new(cwd.clone()),
+				catalog: Arc::new(Catalog::default()),
+				agent_db: cwd.join("agent.db"),
+				approval_mode: ApprovalMode::Yolo,
+				allow: Vec::new(),
+				model: Some("local/mock-model".to_string()),
+				provider: Some("local".to_string()),
+				api_key: Some("sk-test".to_string()),
+				thinking: None,
+				restore_model: false,
+				prewalk: None,
+				plan_yolo: None,
+				max_time: None,
+				max_turns: 8,
+				tools_enabled: true,
+				prompt_cache_key: None,
+				prompt_cache_key_inherited: false,
+				service_tier_explicit: false,
+				provider_session_id: None,
+				store_options: SessionOptions {
+					enabled: true,
+					cwd: cwd.clone(),
+					model: None,
+					provider: None,
+					dir: Some(dir.clone()),
+					id: Some("rpc-fork-source".to_string()),
+					continue_latest: false,
+					parent_session: None,
+					no_title: true,
+				},
+				preopened_store: None,
+				steer: None,
+			},
+			Approvals::new(ApprovalMode::Yolo, Vec::new()),
+			Arc::new(HostToolBridge::new(Arc::clone(&sink))),
+			Arc::new(HostUriBridge::new(Arc::clone(&sink))),
+			Arc::new(InternalUrlRouter::new()),
+			Arc::new(NoopObserver),
+			Arc::new(NoopResolver),
+		)
+		.expect("open session");
+		let source_id = session.store.id().to_string();
+		assert_eq!(source_id, "rpc-fork-source");
+
+		let mut prepared = start_turn(&mut session, "fork me");
+		session
+			.store
+			.durable_boundary()
+			.expect("durable boundary")
+			.persist_messages(&[
+				pi_agent::Message::user("fork me"),
+				pi_agent::Message::assistant("cloned answer"),
+			])
+			.await
+			.expect("persist history");
+		session
+			.finish_turn(&mut prepared, &TurnOutcome::default())
+			.expect("finish turn");
+
+		let forked = session.fork(None, Some("Forked title")).expect("fork");
+		let new_path = forked["sessionPath"].as_str().expect("forked path").to_string();
+		let new_id = forked["sessionId"].as_str().expect("forked id").to_string();
+		assert_ne!(new_id, source_id);
+		assert_eq!(Path::new(&new_path).parent(), Some(dir.as_path()));
+		assert_eq!(
+			Path::new(&new_path).file_stem().and_then(|stem| stem.to_str()),
+			Some(new_id.as_str())
+		);
+		assert_eq!(forked["name"], "Forked title");
+		assert_eq!(session.session_name.as_deref(), Some("Forked title"));
+		assert_eq!(
+			session.store.header().and_then(|header| header.title.as_deref()),
+			Some("Forked title")
+		);
+		assert_eq!(session.store.id(), new_id.as_str());
+		assert_eq!(
+			session.store.header().and_then(|header| header.parent_session.clone()),
+			Some(source_id.clone())
+		);
+		let cloned: Vec<&MessageEntry> = session.store.branch_messages();
+		assert_eq!(cloned.len(), 2);
+		assert_eq!(cloned[0].message.content.text(), "fork me");
+		assert_eq!(cloned[1].message.content.text(), "cloned answer");
+
+		// The fork is a copy: the source session still holds its own history.
+		let source = crate::session::SessionStore::open_snapshot(&SessionOptions {
+			enabled: true,
+			cwd: cwd.clone(),
+			model: None,
+			provider: None,
+			dir: Some(dir.clone()),
+			id: Some(source_id),
+			continue_latest: false,
+			parent_session: None,
+			no_title: true,
+		});
+		assert_eq!(source.messages().len(), 2);
+
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	/// A failed turn can journal accepted steering (the loop writes it before
