@@ -1476,6 +1476,10 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 viewModelScope.launch {
                     _state.update { it.copy(modelsLoading = true) }
                     repository.send(RpcCommand.GetAvailableModels())
+                        .onFailure { error ->
+                            _state.update { it.copy(modelsLoading = false) }
+                            fail(error)
+                        }
                 }
             }
             RpcFrameTypes.RESPONSE -> {

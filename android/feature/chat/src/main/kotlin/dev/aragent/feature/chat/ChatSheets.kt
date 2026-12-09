@@ -564,7 +564,7 @@ internal fun ModelPickerSheet(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Search model or provider…") },
+                    placeholder = { Text(stringResource(R.string.search_model_or_provider)) },
                     singleLine = true,
                     leadingIcon = {
                         Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))

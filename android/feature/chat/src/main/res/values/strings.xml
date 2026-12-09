@@ -28,7 +28,6 @@
     <string name="todo_task_actions">Task actions</string>
     <string name="session_tree_fork">Fork from this message</string>
     <string name="session_tree_hint">Tap to switch branch · fork icon to branch here</string>
-</resources>
     <string name="s_32k">+32k</string>
     <string name="btw">/btw</string>
     <string name="abort_bash">Abort bash</string>
@@ -121,3 +120,4 @@
     <string name="finished_count">Finished %1$d</string>
     <string name="active_count">Active %1$d</string>
     <string name="user_count">User %1$d</string>
+</resources>
