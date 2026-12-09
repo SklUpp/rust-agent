@@ -17,6 +17,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,66 +35,219 @@ data class StatusColors(
     val onInfoContainer: Color,
 )
 
+/**
+ * Roles the upstream agent UI carries beyond Material 3: bubble and tool-state
+ * surfaces, markdown accents, diff gutters and the status line. Keeping them in
+ * one immutable palette is what prevents per-screen `copy(alpha = …)` drift.
+ */
+@Immutable
+data class AragentExtendedColors(
+    val userMessageBg: Color,
+    val userMessageText: Color,
+    val selectionBg: Color,
+    val toolPendingBg: Color,
+    val toolSuccessBg: Color,
+    val toolErrorBg: Color,
+    val toolOutput: Color,
+    val dim: Color,
+    val thinkingText: Color,
+    val mdHeading: Color,
+    val mdLink: Color,
+    val mdInlineCode: Color,
+    val mdCodeBlock: Color,
+    val mdCodeBlockBorder: Color,
+    val mdQuoteBorder: Color,
+    val diffAdded: Color,
+    val diffRemoved: Color,
+    val diffContext: Color,
+    val statusLineBg: Color,
+    val statusLineSep: Color,
+    val statusLineModel: Color,
+    val statusLinePath: Color,
+    val statusLineGitClean: Color,
+    val statusLineGitDirty: Color,
+    val statusLineContext: Color,
+    val statusLineSpend: Color,
+)
+
 private val DarkStatusColors = StatusColors(
-    success = Color(0xFF81C995),
-    successContainer = Color(0xFF193524),
-    onSuccessContainer = Color(0xFFA8E6BA),
-    warning = Color(0xFFFDD663),
-    warningContainer = Color(0xFF3B2F13),
-    onWarningContainer = Color(0xFFFFE599),
+    success = Color(0xFF89D281),
+    successContainer = Color(0xFF16231A),
+    onSuccessContainer = Color(0xFFB6F0AE),
+    warning = Color(0xFFE4C00F),
+    warningContainer = Color(0xFF2E2708),
+    onWarningContainer = Color(0xFFFFE58A),
     info = Color(0xFF8AB4F8),
-    infoContainer = Color(0xFF1A2D4A),
+    infoContainer = Color(0xFF17263C),
     onInfoContainer = Color(0xFFC2DAFF),
 )
 
 private val LightStatusColors = StatusColors(
-    success = Color(0xFF137333),
-    successContainer = Color(0xFFD7F4DF),
-    onSuccessContainer = Color(0xFF0A3818),
-    warning = Color(0xFFB06000),
-    warningContainer = Color(0xFFFEF0C7),
-    onWarningContainer = Color(0xFF472500),
-    info = Color(0xFF1967D2),
-    infoContainer = Color(0xFFD8E8FD),
-    onInfoContainer = Color(0xFF092C63),
+    success = Color(0xFF3F6B3F),
+    successContainer = Color(0xFFDCEFDC),
+    onSuccessContainer = Color(0xFF123F12),
+    warning = Color(0xFF7A5A0F),
+    warningContainer = Color(0xFFF7ECC8),
+    onWarningContainer = Color(0xFF3A2A00),
+    info = Color(0xFF34618C),
+    infoContainer = Color(0xFFDCE8F6),
+    onInfoContainer = Color(0xFF0C2A45),
+)
+
+private val DarkExtended = AragentExtendedColors(
+    userMessageBg = Color(0xFF221D1A),
+    userMessageText = Color(0xFFE9E5E1),
+    selectionBg = Color(0xFF31363F),
+    toolPendingBg = Color(0xFF1D2129),
+    toolSuccessBg = Color(0xFF161A1F),
+    toolErrorBg = Color(0xFF291D1D),
+    toolOutput = Color(0xFFB9BEC8),
+    dim = Color(0xFF5F6673),
+    thinkingText = Color(0xFF9AA0AB),
+    mdHeading = Color(0xFFFEBC38),
+    mdLink = Color(0xFF6BB4FF),
+    mdInlineCode = Color(0xFFE5C1FF),
+    mdCodeBlock = Color(0xFF9CDCFE),
+    mdCodeBlockBorder = Color(0xFF3D424A),
+    mdQuoteBorder = Color(0xFF3D424A),
+    diffAdded = Color(0xFF89D281),
+    diffRemoved = Color(0xFFFC3A4B),
+    diffContext = Color(0xFF8A909B),
+    statusLineBg = Color(0xFF121212),
+    statusLineSep = Color(0xFF8A8A8A),
+    statusLineModel = Color(0xFFD787AF),
+    statusLinePath = Color(0xFF4FD1D1),
+    statusLineGitClean = Color(0xFF89D281),
+    statusLineGitDirty = Color(0xFFE4C00F),
+    statusLineContext = Color(0xFF9E9EC6),
+    statusLineSpend = Color(0xFF6FD0D0),
+)
+
+private val LightExtended = AragentExtendedColors(
+    userMessageBg = Color(0xFFE8E8E8),
+    userMessageText = Color(0xFF1C1C1C),
+    selectionBg = Color(0xFFDDE4EA),
+    toolPendingBg = Color(0xFFEDF0F6),
+    toolSuccessBg = Color(0xFFE8F0E8),
+    toolErrorBg = Color(0xFFF7E6E6),
+    toolOutput = Color(0xFF4A5059),
+    dim = Color(0xFF767676),
+    thinkingText = Color(0xFF5A5F66),
+    mdHeading = Color(0xFF7A5A0F),
+    mdLink = Color(0xFF2F5E8F),
+    mdInlineCode = Color(0xFF5C3F72),
+    mdCodeBlock = Color(0xFF1E4E6B),
+    mdCodeBlockBorder = Color(0xFFB0B0B0),
+    mdQuoteBorder = Color(0xFFB0B0B0),
+    diffAdded = Color(0xFF3F6B3F),
+    diffRemoved = Color(0xFF8C3B3B),
+    diffContext = Color(0xFF5F6673),
+    statusLineBg = Color(0xFFE0E0E0),
+    statusLineSep = Color(0xFF808080),
+    statusLineModel = Color(0xFF7A4F7A),
+    statusLinePath = Color(0xFF005F87),
+    statusLineGitClean = Color(0xFF005F00),
+    statusLineGitDirty = Color(0xFF9A5B00),
+    statusLineContext = Color(0xFF5F5F87),
+    statusLineSpend = Color(0xFF005F5F),
 )
 
 val LocalStatusColors = staticCompositionLocalOf { DarkStatusColors }
+val LocalAragentColors = staticCompositionLocalOf { DarkExtended }
 
-private val FallbackDarkColors = darkColorScheme(
-    primary = Color(0xFF9ECAFF),
-    onPrimary = Color(0xFF003258),
-    primaryContainer = Color(0xFF00497D),
-    onPrimaryContainer = Color(0xFFD1E4FF),
-    secondary = Color(0xFFBBC7DB),
-    onSecondary = Color(0xFF253140),
-    secondaryContainer = Color(0xFF3B4858),
-    onSecondaryContainer = Color(0xFFD7E3F7),
+/** Monospace styles for terminal surfaces, tool output and code cells. */
+object AragentMono {
+    val body = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 12.sp,
+        lineHeight = 18.sp,
+    )
+    val label = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        fontWeight = FontWeight.Medium,
+    )
+    val title = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 12.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.SemiBold,
+    )
+}
+
+/**
+ * Static brand schemes reproduce the upstream agent palette; "dynamic" opts into
+ * wallpaper colours on Android 12+ instead of replacing the brand by default.
+ */
+private val BrandDarkColors = darkColorScheme(
+    primary = Color(0xFFFEBC38),
+    onPrimary = Color(0xFF2A1D00),
+    primaryContainer = Color(0xFF5C4210),
+    onPrimaryContainer = Color(0xFFFFE1A3),
+    secondary = Color(0xFF6BB4FF),
+    onSecondary = Color(0xFF00244D),
+    secondaryContainer = Color(0xFF1B3A5C),
+    onSecondaryContainer = Color(0xFFCFE4FF),
     tertiary = Color(0xFFD6BEE4),
-    onTertiary = Color(0xFF3B2948),
-    surface = Color(0xFF101318),
-    surfaceContainerLowest = Color(0xFF0B0E13),
-    surfaceContainerLow = Color(0xFF181C22),
-    surfaceContainer = Color(0xFF1D2128),
-    surfaceContainerHigh = Color(0xFF272B33),
-    surfaceContainerHighest = Color(0xFF323740),
+    onTertiary = Color(0xFF2F1240),
+    tertiaryContainer = Color(0xFF452659),
+    onTertiaryContainer = Color(0xFFEFD6FF),
+    error = Color(0xFFFC3A4B),
+    onError = Color(0xFF3A0004),
+    errorContainer = Color(0xFF291D1D),
+    onErrorContainer = Color(0xFFFFB4AB),
+    background = Color(0xFF18181E),
+    onBackground = Color(0xFFE5E5E7),
+    surface = Color(0xFF1E1E24),
+    onSurface = Color(0xFFE5E5E7),
+    surfaceVariant = Color(0xFF3D424A),
+    onSurfaceVariant = Color(0xFFC4C9D2),
+    surfaceContainerLowest = Color(0xFF141419),
+    surfaceContainerLow = Color(0xFF1D2129),
+    surfaceContainer = Color(0xFF22262E),
+    surfaceContainerHigh = Color(0xFF26262E),
+    surfaceContainerHighest = Color(0xFF31363F),
+    outline = Color(0xFF178FB9),
+    outlineVariant = Color(0xFF3D424A),
+    inverseSurface = Color(0xFFE5E5E7),
+    inverseOnSurface = Color(0xFF2A2D33),
+    inversePrimary = Color(0xFF8A5A00),
 )
 
-private val FallbackLightColors = lightColorScheme(
-    primary = Color(0xFF0061A4),
+private val BrandLightColors = lightColorScheme(
+    primary = Color(0xFF3F6262),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFD1E4FF),
-    onPrimaryContainer = Color(0xFF001D36),
-    secondary = Color(0xFF535F70),
+    primaryContainer = Color(0xFFCFE6E2),
+    onPrimaryContainer = Color(0xFF0E2B2B),
+    secondary = Color(0xFF34618C),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFD7E3F7),
-    onSecondaryContainer = Color(0xFF101C2B),
-    surface = Color(0xFFF8F9FD),
+    secondaryContainer = Color(0xFFDCE8F6),
+    onSecondaryContainer = Color(0xFF0C2A45),
+    tertiary = Color(0xFF6B4D86),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFEDE0F7),
+    onTertiaryContainer = Color(0xFF2E1240),
+    error = Color(0xFFAA5555),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFF7E6E6),
+    onErrorContainer = Color(0xFF411010),
+    background = Color(0xFFF8F8F8),
+    onBackground = Color(0xFF1C1C1E),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF1C1C1E),
+    surfaceVariant = Color(0xFFE8E8EE),
+    onSurfaceVariant = Color(0xFF5F6673),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF2F4F9),
-    surfaceContainer = Color(0xFFECEEF4),
-    surfaceContainerHigh = Color(0xFFE6E8EE),
-    surfaceContainerHighest = Color(0xFFE0E2E9),
+    surfaceContainerLow = Color(0xFFF2F4F6),
+    surfaceContainer = Color(0xFFECEEF2),
+    surfaceContainerHigh = Color(0xFFE8E8F0),
+    surfaceContainerHighest = Color(0xFFDDE4EA),
+    outline = Color(0xFF547DA7),
+    outlineVariant = Color(0xFFB0B0B0),
+    inverseSurface = Color(0xFF2A2D33),
+    inverseOnSurface = Color(0xFFF2F2F2),
+    inversePrimary = Color(0xFF9ECFC8),
 )
 
 private val AragentTypography = Typography(
@@ -150,6 +304,11 @@ private val AragentShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp),
 )
 
+/**
+ * Theme modes: `system`, `light`, `dark` keep the upstream agent palette;
+ * `dynamic` uses wallpaper colours on Android 12+ and falls back to the brand
+ * scheme elsewhere.
+ */
 @Composable
 fun AragentTheme(
     themeMode: String = "system",
@@ -162,13 +321,19 @@ fun AragentTheme(
     }
     val context = LocalContext.current
     val colors = when {
-        Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(context)
-        Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(context)
-        dark -> FallbackDarkColors
-        else -> FallbackLightColors
+        themeMode == "dynamic" && Build.VERSION.SDK_INT >= 31 && dark ->
+            dynamicDarkColorScheme(context)
+        themeMode == "dynamic" && Build.VERSION.SDK_INT >= 31 ->
+            dynamicLightColorScheme(context)
+        dark -> BrandDarkColors
+        else -> BrandLightColors
     }
     val statusColors = if (dark) DarkStatusColors else LightStatusColors
-    CompositionLocalProvider(LocalStatusColors provides statusColors) {
+    val extended = if (dark) DarkExtended else LightExtended
+    CompositionLocalProvider(
+        LocalStatusColors provides statusColors,
+        LocalAragentColors provides extended,
+    ) {
         MaterialTheme(
             colorScheme = colors,
             typography = AragentTypography,
