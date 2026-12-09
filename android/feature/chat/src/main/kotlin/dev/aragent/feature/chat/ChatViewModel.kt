@@ -860,6 +860,18 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         }
     }
 
+    /** Inserts text into the composer without sending (e.g. `@path` handoff). */
+    fun insertComposerText(text: String) {
+        val current = _state.value.composerDraft
+        val joiner = if (current.isBlank() || current.endsWith(' ')) "" else " "
+        _state.update {
+            it.copy(
+                composerDraft = (current + joiner + text).trimStart(),
+                composerDraftSeq = it.composerDraftSeq + 1,
+            )
+        }
+    }
+
     fun openSubagentTranscript(subagentId: String) {
         val id = subagentId.trim()
         if (id.isEmpty()) return

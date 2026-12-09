@@ -229,13 +229,14 @@ fun AppNavHost(
                     actions = {
                         IconButton(onClick = {
                             showSettings = true
-                            reloadSettingsCatalog()
+                            if (settingsCatalog == null) reloadSettingsCatalog()
                         }) {
                             Icon(
                                 imageVector = AragentIcons.Outlined.Tune,
                                 contentDescription = "Agent settings",
                             )
                         }
+                        if (currentRoute != Route.Router) {
                         FilledTonalButton(
                             onClick = {
                                 if (serviceConnected) connection.stopAgent() else connection.startOrRestartAgent()
@@ -265,6 +266,7 @@ fun AppNavHost(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(if (serviceConnected) "Stop" else "Start")
+                        }
                         }
                     },
                 )
@@ -348,6 +350,7 @@ fun AppNavHost(
                                 onDismissNotice = chatVm::dismissNotice,
                                 onFollowUp = chatVm::followUp,
                                 onOpenSettings = { showSettings = true },
+                                onForkSession = { sessionsVm.forkActiveSession() },
                                 onAttachImage = { uri, mime, name, dataUrl ->
                                     chatVm.attachImage(uri, mime, name, dataUrl)
                                 },
@@ -480,6 +483,9 @@ fun AppNavHost(
             onSetSteeringMode = chatVm::setSteeringMode,
             onSetFollowUpMode = chatVm::setFollowUpMode,
             onSetInterruptMode = chatVm::setInterruptMode,
+            advisorConfigured = chatState.advisorConfigured,
+            advisorStatus = chatState.advisorStatus,
+            onLoadAdvisorStatus = chatVm::loadAdvisorStatus,
             themeMode = themeMode,
             onSelectThemeMode = connection::setThemeMode,
             settingsCatalog = settingsCatalog,

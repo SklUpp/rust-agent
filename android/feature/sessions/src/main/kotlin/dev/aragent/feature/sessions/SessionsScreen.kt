@@ -5,8 +5,11 @@ import dev.aragent.core.ui.AragentIcons
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,6 +28,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -39,10 +43,12 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -102,15 +108,17 @@ fun SessionsScreen(
 ) {
     var pathInput by rememberSaveable { mutableStateOf("") }
     var branchInput by rememberSaveable { mutableStateOf("") }
-    var modelMenuExpanded by remember { mutableStateOf(false) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<SessionEntry?>(null) }
+    var actionTarget by remember { mutableStateOf<SessionEntry?>(null) }
+    var renameTarget by remember { mutableStateOf<SessionEntry?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var actionMoveTarget by remember { mutableStateOf<SessionEntry?>(null) }
+    var actionMoveInput by remember { mutableStateOf("") }
     val hasAnyCwd = remember(state.sessions) { state.sessions.any { !it.cwd.isNullOrBlank() } }
     val visibleSessions = state.visibleSessions
     val filterCurrentWorkspace = state.filterByWorkspace
     val showWorkspaceFilter = state.activeWorkspaceCanonicalPath != null && hasAnyCwd
-    val selectedModel = state.models.firstOrNull { it.label == state.currentModel }
-        ?: state.models.firstOrNull()
     val dateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val zipExportLauncher = rememberLauncherForActivityResult(
@@ -167,80 +175,6 @@ fun SessionsScreen(
                     )
                 },
             )
-        }
-
-        item(key = "model-selector") {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = AragentIcons.Outlined.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text("Model", style = MaterialTheme.typography.titleSmall)
-                        }
-                        IconButton(onClick = onLoadModels, modifier = Modifier.size(32.dp)) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = "Refresh models",
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-
-                    ExposedDropdownMenuBox(
-                        expanded = modelMenuExpanded,
-                        onExpandedChange = { modelMenuExpanded = it },
-                    ) {
-                        OutlinedTextField(
-                            value = selectedModel?.label
-                                ?: state.currentModel
-                                ?: "No models discovered yet",
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Active model") },
-                            trailingIcon = {
-                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = modelMenuExpanded)
-                            },
-                            modifier = Modifier
-                                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                                .fillMaxWidth(),
-                        )
-                        DropdownMenu(
-                            expanded = modelMenuExpanded,
-                            onDismissRequest = { modelMenuExpanded = false },
-                            modifier = Modifier.exposedDropdownSize(),
-                        ) {
-                            state.models.forEach { option ->
-                                DropdownMenuItem(
-                                    text = { Text(option.label) },
-                                    onClick = {
-                                        modelMenuExpanded = false
-                                        onSetModel(option.provider, option.modelId)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         item(key = "history-header") {
@@ -339,7 +273,7 @@ fun SessionsScreen(
                     session.path.substringAfterLast('/').removeSuffix(".jsonl")
                 }
                 Surface(
-                    color = if (isSelected) {
+                    color = if (isCurrent) {
                         MaterialTheme.colorScheme.secondaryContainer
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerLow
@@ -347,7 +281,10 @@ fun SessionsScreen(
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSelectSession(session.path) },
+                        .combinedClickable(
+                            onClick = { onSwitchSession(session.path) },
+                            onLongClick = { actionTarget = session },
+                        ),
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -378,34 +315,6 @@ fun SessionsScreen(
                                 } else if (isSelected) {
                                     StatusPill(label = "Selected", tone = StatusTone.Neutral)
                                 }
-                                IconButton(
-                                    onClick = { onTogglePin(session.path) },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Star,
-                                        contentDescription = if (pinned) "Unpin session" else "Pin session",
-                                        tint = if (pinned) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                                if (!isCurrent) {
-                                    IconButton(
-                                        onClick = { deleteTarget = session },
-                                        modifier = Modifier.size(28.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Delete,
-                                            contentDescription = "Delete session",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
                             }
                         }
                         Text(
@@ -427,29 +336,6 @@ fun SessionsScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
 
-                        if (isSelected) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                FilledTonalButton(
-                                    onClick = onResumeSelected,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Resume")
-                                }
-                                OutlinedButton(
-                                    onClick = onForkSelected,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(AragentIcons.Outlined.CallSplit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Fork")
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -634,6 +520,154 @@ fun SessionsScreen(
             },
         )
     }
+
+    actionTarget?.let { session ->
+        val isCurrent = session.path == state.sessionFile
+        val pinned = session.path in state.pinnedPaths
+        val name = session.name.ifBlank {
+            session.path.substringAfterLast('/').removeSuffix(".jsonl")
+        }
+        ModalBottomSheet(onDismissRequest = { actionTarget = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Text(
+                    text = session.path,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                SessionSheetAction("Resume") {
+                    actionTarget = null
+                    onSwitchSession(session.path)
+                }
+                SessionSheetAction("Fork") {
+                    actionTarget = null
+                    onSelectSession(session.path)
+                    onForkSelected()
+                }
+                SessionSheetAction("Rename", enabled = isCurrent) {
+                    actionTarget = null
+                    renameInput = session.name
+                    renameTarget = session
+                }
+                SessionSheetAction(if (pinned) "Unpin" else "Pin") {
+                    actionTarget = null
+                    onTogglePin(session.path)
+                }
+                SessionSheetAction("Move project", enabled = isCurrent) {
+                    actionTarget = null
+                    actionMoveInput = session.cwd ?: session.path.substringBeforeLast('/')
+                    actionMoveTarget = session
+                }
+                SessionSheetAction("Export HTML", enabled = isCurrent) {
+                    actionTarget = null
+                    onExportHtml()
+                }
+                SessionSheetAction("Export .zip", enabled = isCurrent) {
+                    actionTarget = null
+                    zipExportLauncher.launch(
+                        "aragent-session-${System.currentTimeMillis()}.zip",
+                    )
+                }
+                SessionSheetAction("Delete") {
+                    actionTarget = null
+                    deleteTarget = session
+                }
+            }
+        }
+    }
+
+    renameTarget?.let { session ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename session") },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    singleLine = true,
+                    label = { Text("Session name") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = renameInput.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onRenameSession(trimmed)
+                            renameTarget = null
+                        }
+                    },
+                    enabled = renameInput.isNotBlank(),
+                ) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    actionMoveTarget?.let {
+        AlertDialog(
+            onDismissRequest = { actionMoveTarget = null },
+            title = { Text("Move session to project") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Update the working directory recorded for this session.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    OutlinedTextField(
+                        value = actionMoveInput,
+                        onValueChange = { actionMoveInput = it },
+                        label = { Text("Project directory") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = actionMoveInput.trim()
+                        if (target.isNotEmpty()) {
+                            onMoveSession(target)
+                            actionMoveTarget = null
+                        }
+                    },
+                    enabled = actionMoveInput.isNotBlank(),
+                ) { Text("Move") }
+            },
+            dismissButton = {
+                TextButton(onClick = { actionMoveTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SessionSheetAction(
+    label: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(label, modifier = Modifier.fillMaxWidth())
+    }
 }
 
 @Composable
@@ -659,6 +693,7 @@ private fun ActiveSessionCard(
     var handoffInput by remember { mutableStateOf("") }
     var showMove by remember { mutableStateOf(false) }
     var moveInput by remember { mutableStateOf("") }
+    var showActions by remember { mutableStateOf(false) }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -696,18 +731,97 @@ private fun ActiveSessionCard(
                         tone = if (state.streaming) StatusTone.Info else StatusTone.Success,
                         loading = state.streaming,
                     )
-                    IconButton(
-                        onClick = {
-                            renameInput = state.sessionName.orEmpty()
-                            showRename = true
-                        },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = "Rename session",
-                            modifier = Modifier.size(16.dp),
-                        )
+                    Box {
+                        IconButton(
+                            onClick = { showActions = true },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = "Session actions",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showActions,
+                            onDismissRequest = { showActions = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                onClick = {
+                                    showActions = false
+                                    renameInput = state.sessionName.orEmpty()
+                                    showRename = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Fork") },
+                                onClick = {
+                                    showActions = false
+                                    onForkSelected()
+                                },
+                                enabled = state.selectedSessionPath != null,
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Compact") },
+                                onClick = {
+                                    showActions = false
+                                    onCompactSession()
+                                },
+                                enabled = !state.streaming,
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Handoff") },
+                                onClick = {
+                                    showActions = false
+                                    handoffInput = ""
+                                    showHandoff = true
+                                },
+                                enabled = !state.streaming,
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Move project") },
+                                onClick = {
+                                    showActions = false
+                                    moveInput = state.sessionFile?.substringBeforeLast('/').orEmpty()
+                                    showMove = true
+                                },
+                                enabled = !state.sessionId.isNullOrBlank(),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Export HTML") },
+                                onClick = {
+                                    showActions = false
+                                    onExportHtml()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (state.exportingZip) "Exporting…" else "Export .zip") },
+                                onClick = {
+                                    showActions = false
+                                    onExportZip()
+                                },
+                                enabled = !state.sessionId.isNullOrBlank() && !state.exportingZip,
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Copy path") },
+                                onClick = {
+                                    showActions = false
+                                    state.sessionFile?.let {
+                                        clipboard.setText(AnnotatedString(it))
+                                        copiedPath = true
+                                    }
+                                },
+                                enabled = state.sessionFile != null,
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Refresh") },
+                                onClick = {
+                                    showActions = false
+                                    onRefresh()
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -772,42 +886,6 @@ private fun ActiveSessionCard(
                 )
             }
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item(key = "compact") {
-                    OutlinedButton(
-                        onClick = onCompactSession,
-                        enabled = !state.streaming,
-                    ) { Text("Compact") }
-                }
-                item(key = "export") {
-                    OutlinedButton(onClick = onExportHtml) { Text("Export HTML") }
-                }
-                item(key = "handoff") {
-                    OutlinedButton(
-                        onClick = {
-                            handoffInput = ""
-                            showHandoff = true
-                        },
-                        enabled = !state.streaming,
-                    ) { Text("Handoff") }
-                }
-                item(key = "move") {
-                    OutlinedButton(
-                        onClick = {
-                            moveInput = state.sessionFile?.substringBeforeLast('/').orEmpty()
-                            showMove = true
-                        },
-                        enabled = !state.sessionId.isNullOrBlank(),
-                    ) { Text("Move") }
-                }
-                item(key = "export-zip") {
-                    OutlinedButton(
-                        onClick = onExportZip,
-                        enabled = !state.sessionId.isNullOrBlank() && !state.exportingZip,
-                    ) { Text(if (state.exportingZip) "Exporting…" else "Export .zip") }
-                }
-            }
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -817,14 +895,6 @@ private fun ActiveSessionCard(
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("New")
-                }
-                FilledTonalButton(
-                    onClick = onForkSelected,
-                    enabled = state.selectedSessionPath != null,
-                ) {
-                    Icon(AragentIcons.Outlined.CallSplit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Fork")
                 }
                 OutlinedButton(onClick = onOpenChat) {
                     Icon(AragentIcons.AutoMirrored.Rounded.Chat, contentDescription = null, modifier = Modifier.size(16.dp))

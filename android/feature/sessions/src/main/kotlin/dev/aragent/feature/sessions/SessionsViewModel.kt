@@ -330,33 +330,46 @@ class SessionsViewModel(
         switchSession(path)
     }
 
+    fun forkSession(path: String) {
+        val target = path.trim()
+        if (target.isEmpty()) return
+        viewModelScope.launch { forkInto(target) }
+    }
+
+    fun forkActiveSession() {
+        val path = _state.value.sessionFile ?: _state.value.selectedSessionPath ?: return
+        forkSession(path)
+    }
+
     fun forkSelectedSession() {
         val path = _state.value.selectedSessionPath ?: _state.value.sessionFile ?: return
-        viewModelScope.launch {
-            val result = repository.fork(sessionPath = path)
-            val frame = result.getOrNull()
-            if (frame == null) {
-                fail(result.exceptionOrNull() ?: IllegalStateException("fork failed"))
-                return@launch
-            }
-            val forkedPath = forkedSessionPath(frame.data)
-            val cwd = sessionCwd(path, frame.data)
-            _state.update {
-                it.copy(
-                    status = "Forked session",
-                    selectedSessionPath = forkedPath ?: it.selectedSessionPath,
-                    sessionFile = forkedPath ?: it.sessionFile,
-                    branchPoints = emptyList(),
-                    error = null,
-                )
-            }
-            refresh()
-            loadSessions()
-            if (forkedPath != null && forkedPath != path) {
-                activateSession(forkedPath, requestedCwd = cwd)
-            } else {
-                onSessionActivated?.invoke(cwd)
-            }
+        forkSession(path)
+    }
+
+    private suspend fun forkInto(path: String) {
+        val result = repository.fork(sessionPath = path)
+        val frame = result.getOrNull()
+        if (frame == null) {
+            fail(result.exceptionOrNull() ?: IllegalStateException("fork failed"))
+            return
+        }
+        val forkedPath = forkedSessionPath(frame.data)
+        val cwd = sessionCwd(path, frame.data)
+        _state.update {
+            it.copy(
+                status = "Forked session",
+                selectedSessionPath = forkedPath ?: it.selectedSessionPath,
+                sessionFile = forkedPath ?: it.sessionFile,
+                branchPoints = emptyList(),
+                error = null,
+            )
+        }
+        refresh()
+        loadSessions()
+        if (forkedPath != null && forkedPath != path) {
+            activateSession(forkedPath, requestedCwd = cwd)
+        } else {
+            onSessionActivated?.invoke(cwd)
         }
     }
 

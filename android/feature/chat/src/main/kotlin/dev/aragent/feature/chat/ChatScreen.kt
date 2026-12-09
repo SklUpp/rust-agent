@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
@@ -176,6 +177,7 @@ fun ChatScreen(
     onLoadContextBreakdown: () -> Unit = {},
     onAskBtw: (String) -> Unit = {},
     onDismissBtw: () -> Unit = {},
+    onForkSession: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -192,6 +194,7 @@ fun ChatScreen(
     var showQueueSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
     var copyRequest by remember { mutableStateOf<ChatMessage?>(null) }
+    var messageContext by remember { mutableStateOf<ChatMessage?>(null) }
     var imageError by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -252,8 +255,6 @@ fun ChatScreen(
 
     Column(modifier = modifier.fillMaxSize()) {
         ChatContextBar(
-            workspaceName = workspaceName,
-            modelLabel = state.currentModel,
             streaming = state.streaming,
             ready = state.ready,
             terminalMode = terminalMode,
@@ -262,17 +263,17 @@ fun ChatScreen(
                 terminalMode = next
                 prefs.edit().putBoolean("chat_terminal_mode", next).apply()
             },
-            onWorkspaceClick = onOpenProjects,
-            onModelClick = {
-                onRefreshModels()
-                showModelSheet = true
-            },
             thinkingLevel = state.thinkingLevel,
             contextUsage = state.contextUsage,
+            queuedCount = state.queuedCount,
             onThinkingClick = { showThinkingSheet = true },
             onStatsClick = {
                 onLoadStats()
                 showStatsSheet = true
+            },
+            onQueueClick = {
+                onLoadQueue()
+                showQueueSheet = true
             },
         )
 
@@ -415,17 +416,27 @@ fun ChatScreen(
                                 is ChatTimelineItem.Message -> {
                                     if (item.message.role == "user") {
                                         if (terminalMode) {
-                                            TerminalUserLine(item.message)
+                                            TerminalUserLine(
+                                                message = item.message,
+                                                onContextRequest = { messageContext = it },
+                                            )
                                         } else {
-                                            UserMessageBubble(item.message)
+                                            UserMessageBubble(
+                                                message = item.message,
+                                                onContextRequest = { messageContext = it },
+                                            )
                                         }
                                     } else {
                                         if (terminalMode) {
-                                            TerminalAssistantBlock(item.message)
+                                            TerminalAssistantBlock(
+                                                message = item.message,
+                                                onContextRequest = { messageContext = it },
+                                            )
                                         } else {
                                             AssistantMessageCard(
                                                 message = item.message,
                                                 onCopyRequest = { copyRequest = it },
+                                                onContextRequest = { messageContext = it },
                                             )
                                         }
                                     }
@@ -497,49 +508,6 @@ fun ChatScreen(
             )
         }
 
-        if (!terminalMode) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FilterChip(
-                    selected = state.thinkingLevel == "high",
-                    onClick = {
-                        onSetThinkingLevel(if (state.thinkingLevel == "high") "medium" else "high")
-                    },
-                    label = { Text("ultrathink") },
-                )
-                AssistChip(
-                    onClick = {
-                        if (!draft.contains("+32k")) {
-                            draft = (draft.trimEnd() + " +32k").trimStart()
-                        }
-                    },
-                    label = { Text("+32k") },
-                )
-                AssistChip(
-                    onClick = { showHistorySheet = true },
-                    label = { Text("History") },
-                )
-                Spacer(Modifier.weight(1f))
-                if (state.queuedCount > 0 ||
-                    state.queuedSteering.isNotEmpty() ||
-                    state.queuedFollowUp.isNotEmpty()
-                ) {
-                    AssistChip(
-                        onClick = {
-                            onLoadQueue()
-                            showQueueSheet = true
-                        },
-                        label = { Text("Queued ${state.queuedCount}") },
-                    )
-                }
-            }
-        }
-
         ChatComposerDock(
             draft = draft,
             streaming = state.streaming,
@@ -547,6 +515,21 @@ fun ChatScreen(
             pendingImages = state.pendingImages,
             queuedCount = state.queuedCount,
             bashRunning = state.bashRunning,
+            ultrathinkActive = state.thinkingLevel == "high",
+            onToggleUltrathink = {
+                onSetThinkingLevel(if (state.thinkingLevel == "high") "medium" else "high")
+            },
+            onAppend32k = {
+                if (!draft.contains("+32k")) {
+                    draft = (draft.trimEnd() + " +32k").trimStart()
+                }
+            },
+            onOpenHistory = { showHistorySheet = true },
+            onInsertBtw = {
+                if (!draft.contains("/btw")) {
+                    draft = (draft.trimEnd() + " /btw ").trimStart()
+                }
+            },
             onDraftChange = { draft = it },
             onSend = {
                 if (draft.isNotBlank()) {
@@ -653,25 +636,35 @@ fun ChatScreen(
         StatsSheet(
             state = state,
             onRefresh = onLoadStats,
-            onToggleAutoCompaction = onToggleAutoCompaction,
             onCompactNow = onCompactNow,
             onExportHtml = onExportHtml,
-            onClearStats = onClearStats,
-            onSetSubagentSubscription = onSetSubagentSubscription,
-            onSetFastMode = onSetFastMode,
-            onSetAutoRetry = onSetAutoRetry,
-            onSetSteeringMode = onSetSteeringMode,
-            onSetFollowUpMode = onSetFollowUpMode,
-            onSetInterruptMode = onSetInterruptMode,
-            onLoadAdvisorStatus = onLoadAdvisorStatus,
-            onOpenBranchPicker = {
-                onLoadBranchMessages()
-                showBranchSheet = true
-            },
             onLoadNextMessagesPage = onLoadNextMessagesPage,
             onLoadFirstMessagesPage = onLoadFirstMessagesPage,
             onLoadContextBreakdown = onLoadContextBreakdown,
             onDismiss = { showStatsSheet = false },
+        )
+    }
+
+    messageContext?.let { message ->
+        MessageActionSheet(
+            message = message,
+            onCopy = {
+                messageContext = null
+                copyRequest = message
+            },
+            onBranch = {
+                messageContext = null
+                if (message.id.isNotBlank()) onBranchTo(message.id)
+            },
+            onFork = {
+                messageContext = null
+                onForkSession()
+            },
+            onAskBtw = {
+                messageContext = null
+                onAskBtw(message.text.take(4000))
+            },
+            onDismiss = { messageContext = null },
         )
     }
 
@@ -723,116 +716,142 @@ fun ChatScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MessageActionSheet(
+    message: ChatMessage,
+    onCopy: () -> Unit,
+    onBranch: () -> Unit,
+    onFork: () -> Unit,
+    onAskBtw: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = if (message.role == "user") "User message" else "Agent message",
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                text = message.text.replace('\n', ' ').trim().take(180),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            SheetAction("Copy…", onCopy)
+            SheetAction(
+                label = "Branch from here",
+                onClick = onBranch,
+                enabled = message.id.isNotBlank(),
+            )
+            SheetAction("Fork session", onFork)
+            SheetAction("Ask /btw", onAskBtw)
+        }
+    }
+}
+
+@Composable
+private fun SheetAction(
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(label, modifier = Modifier.fillMaxWidth())
+    }
+}
+
 @Composable
 private fun ChatContextBar(
-    workspaceName: String,
-    modelLabel: String?,
     streaming: Boolean,
     ready: Boolean,
     terminalMode: Boolean,
     onToggleTerminalMode: () -> Unit,
-    onWorkspaceClick: () -> Unit,
-    onModelClick: () -> Unit,
     thinkingLevel: String?,
     contextUsage: ContextUsageSummary?,
+    queuedCount: Int,
     onThinkingClick: () -> Unit,
     onStatsClick: () -> Unit,
+    onQueueClick: () -> Unit,
 ) {
+    val percent = contextUsage?.let { usage ->
+        val raw = if (usage.percent > 0f) usage.percent else usage.fraction * 100f
+        raw.coerceIn(0f, 100f).toInt()
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StatusPill(
+        CompactStatusChip(
             label = when {
                 streaming -> "Running"
                 ready -> "Ready"
                 else -> "Starting"
             },
-            tone = when {
-                streaming -> StatusTone.Info
-                ready -> StatusTone.Success
-                else -> StatusTone.Warning
+            container = when {
+                streaming -> MaterialTheme.colorScheme.secondaryContainer
+                ready -> MaterialTheme.colorScheme.surfaceContainerHigh
+                else -> MaterialTheme.colorScheme.tertiaryContainer
             },
-            loading = streaming,
         )
         FilterChip(
             selected = terminalMode,
             onClick = onToggleTerminalMode,
-            label = { Text(if (terminalMode) "Terminal" else "Cards") },
-            leadingIcon = {
-                Icon(
-                    imageVector = AragentIcons.Outlined.Terminal,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
-                )
-            },
-        )
-        AssistChip(
-            onClick = onWorkspaceClick,
-            label = {
-                Text(
-                    text = workspaceName,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = AragentIcons.Outlined.Folder,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
-                )
-            },
-        )
-        AssistChip(
-            onClick = onModelClick,
-            label = {
-                Text(
-                    text = modelLabel?.substringAfter('/')?.takeIf { it.isNotBlank() }
-                        ?: "Select model",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = AragentIcons.Outlined.AutoAwesome,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
-                )
-            },
+            label = { Text(if (terminalMode) "Terminal" else "Cards", maxLines = 1) },
+            modifier = Modifier.height(32.dp),
         )
         AssistChip(
             onClick = onThinkingClick,
+            label = { Text(thinkingLevel ?: "default", maxLines = 1) },
+            modifier = Modifier.height(32.dp),
+        )
+        Spacer(Modifier.weight(1f))
+        AssistChip(
+            onClick = onStatsClick,
             label = {
                 Text(
-                    text = thinkingLevel ?: "default",
+                    text = if (percent == null) "ctx — · Stats" else "ctx $percent% · Stats",
                     maxLines = 1,
                 )
             },
-            leadingIcon = {
-                Icon(
-                    imageVector = AragentIcons.Outlined.Psychology,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
-                )
-            },
+            modifier = Modifier.height(32.dp),
         )
-        ContextUsagePill(contextUsage)
-        AssistChip(
-            onClick = onStatsClick,
-            label = { Text("Stats") },
-            leadingIcon = {
-                Icon(
-                    imageVector = AragentIcons.Outlined.BarChart,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
-                )
-            },
+        if (queuedCount > 0) {
+            AssistChip(
+                onClick = onQueueClick,
+                label = { Text("Queue $queuedCount", maxLines = 1) },
+                modifier = Modifier.height(32.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactStatusChip(label: String, container: androidx.compose.ui.graphics.Color) {
+    Surface(
+        color = container,
+        shape = RoundedCornerShape(50),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
         )
     }
 }
@@ -874,12 +893,21 @@ private fun ContextUsagePill(usage: ContextUsageSummary?) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TerminalUserLine(message: ChatMessage) {
+private fun TerminalUserLine(
+    message: ChatMessage,
+    onContextRequest: (ChatMessage) -> Unit = {},
+) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(6.dp),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = {},
+                onLongClick = { onContextRequest(message) },
+            ),
     ) {
         Row(
             modifier = Modifier
@@ -918,8 +946,12 @@ private fun TerminalUserLine(message: ChatMessage) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TerminalAssistantBlock(message: ChatMessage) {
+private fun TerminalAssistantBlock(
+    message: ChatMessage,
+    onContextRequest: (ChatMessage) -> Unit = {},
+) {
     var showThinking by rememberSaveable(message.id) { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
@@ -928,6 +960,10 @@ private fun TerminalAssistantBlock(message: ChatMessage) {
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
+            .combinedClickable(
+                onClick = {},
+                onLongClick = { onContextRequest(message) },
+            )
             .padding(vertical = 2.dp),
     ) {
         Box(
@@ -975,6 +1011,17 @@ private fun TerminalAssistantBlock(message: ChatMessage) {
                             modifier = Modifier.size(13.dp),
                         )
                     }
+                }
+                IconButton(
+                    onClick = { onContextRequest(message) },
+                    modifier = Modifier.size(22.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = "Message actions",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
                 }
             }
             if (showThinking && message.thinking.isNotEmpty()) {
@@ -1071,30 +1118,54 @@ private fun TerminalToolLine(tool: ToolRun) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun UserMessageBubble(message: ChatMessage) {
+private fun UserMessageBubble(
+    message: ChatMessage,
+    onContextRequest: (ChatMessage) -> Unit = {},
+) {
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-        Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
-            modifier = Modifier.widthIn(max = 320.dp),
-        ) {
-            SelectionContainer {
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        Row(verticalAlignment = Alignment.Bottom) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
+                modifier = Modifier
+                    .widthIn(max = 300.dp)
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = { onContextRequest(message) },
+                    ),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+            }
+            IconButton(
+                onClick = { onContextRequest(message) },
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.MoreVert,
+                    contentDescription = "Message actions",
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AssistantMessageCard(
     message: ChatMessage,
     onCopyRequest: (ChatMessage) -> Unit = {},
+    onContextRequest: (ChatMessage) -> Unit = {},
 ) {
     var showThinking by rememberSaveable(message.id) { mutableStateOf(false) }
     val isAdvisor = message.customType == "advisor"
@@ -1111,7 +1182,12 @@ private fun AssistantMessageCard(
             MaterialTheme.colorScheme.surfaceContainerLow
         },
         shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = {},
+                onLongClick = { onContextRequest(message) },
+            ),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -1153,16 +1229,29 @@ private fun AssistantMessageCard(
                         StatusPill(label = "Error", tone = StatusTone.Error)
                     }
                 }
-                if (message.text.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (message.text.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onCopyRequest(message) },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = AragentIcons.Outlined.ContentCopy,
+                                contentDescription = "Copy options",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
                     IconButton(
-                        onClick = { onCopyRequest(message) },
+                        onClick = { onContextRequest(message) },
                         modifier = Modifier.size(28.dp),
                     ) {
                         Icon(
-                            imageVector = AragentIcons.Outlined.ContentCopy,
-                            contentDescription = "Copy options",
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = "Message actions",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
@@ -2183,6 +2272,11 @@ private fun ChatComposerDock(
     pendingImages: List<PendingImage>,
     queuedCount: Int,
     bashRunning: Boolean,
+    ultrathinkActive: Boolean,
+    onToggleUltrathink: () -> Unit,
+    onAppend32k: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onInsertBtw: () -> Unit,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
     onSteer: () -> Unit,
@@ -2205,91 +2299,150 @@ private fun ChatComposerDock(
                     horizontal = if (terminalMode) 8.dp else 12.dp,
                     vertical = if (terminalMode) 5.dp else 8.dp,
                 ),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (pendingImages.isNotEmpty()) {
                 PendingImagesStrip(
                     images = pendingImages,
                     onRemove = onRemoveImage,
-                    modifier = Modifier.padding(bottom = 6.dp),
                 )
             }
+            OutlinedTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                modifier = Modifier.fillMaxWidth(),
+                textStyle = if (terminalMode) {
+                    MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                } else {
+                    MaterialTheme.typography.bodyMedium
+                },
+                prefix = if (terminalMode) {
+                    {
+                        Text(
+                            text = "> ",
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                } else {
+                    null
+                },
+                placeholder = {
+                    Text(
+                        text = when {
+                            streaming -> "Steer running agent…"
+                            terminalMode -> "command or prompt…"
+                            else -> "Ask agent to inspect, edit, or run…"
+                        },
+                    )
+                },
+                shape = RoundedCornerShape(if (terminalMode) 10.dp else 24.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    unfocusedBorderColor = Color.Transparent,
+                ),
+                maxLines = if (terminalMode) 4 else 5,
+                trailingIcon = if (draft.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { onDraftChange("") }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear")
+                        }
+                    }
+                } else {
+                    null
+                },
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IconButton(onClick = onPickImage) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.AddPhotoAlternate,
-                        contentDescription = "Attach image",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(
+                        onClick = onPickImage,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.AddPhotoAlternate,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Image", maxLines = 1)
+                    }
+                    FilterChip(
+                        selected = ultrathinkActive,
+                        onClick = onToggleUltrathink,
+                        label = { Text("ultrathink", maxLines = 1) },
+                        modifier = Modifier.height(32.dp),
                     )
-                }
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = onDraftChange,
-                    modifier = Modifier.weight(1f),
-                    textStyle = if (terminalMode) {
-                        MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
-                    } else {
-                        MaterialTheme.typography.bodyMedium
-                    },
-                    prefix = if (terminalMode) {
-                        {
-                            Text(
-                                text = "> ",
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.primary,
+                    AssistChip(
+                        onClick = onAppend32k,
+                        label = { Text("+32k", maxLines = 1) },
+                        modifier = Modifier.height(32.dp),
+                    )
+                    AssistChip(
+                        onClick = onOpenHistory,
+                        label = { Text("History", maxLines = 1) },
+                        modifier = Modifier.height(32.dp),
+                    )
+                    AssistChip(
+                        onClick = onInsertBtw,
+                        label = { Text("/btw", maxLines = 1) },
+                        modifier = Modifier.height(32.dp),
+                    )
+                    if (bashRunning) {
+                        IconButton(onClick = onAbortBash, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                AragentIcons.Outlined.Stop,
+                                contentDescription = "Abort bash",
+                                modifier = Modifier.size(18.dp),
                             )
                         }
-                    } else {
-                        null
-                    },
-                    placeholder = {
-                        Text(
-                            text = when {
-                                streaming -> "Steer running agent…"
-                                terminalMode -> "command or prompt…"
-                                else -> "Ask agent to inspect, edit, or run…"
+                    }
+                    if (streaming) {
+                        BadgedBox(
+                            badge = {
+                                if (queuedCount > 0) {
+                                    Badge { Text(queuedCount.toString()) }
+                                }
                             },
-                        )
-                    },
-                    shape = RoundedCornerShape(if (terminalMode) 10.dp else 24.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        unfocusedBorderColor = Color.Transparent,
-                    ),
-                    maxLines = if (terminalMode) 4 else 5,
-                    trailingIcon = if (draft.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { onDraftChange("") }) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Clear")
+                        ) {
+                            IconButton(onClick = onFollowUp, modifier = Modifier.size(32.dp)) {
+                                Icon(
+                                    AragentIcons.Outlined.PlaylistAdd,
+                                    contentDescription = if (draft.isBlank()) "View queue" else "Queue follow-up",
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
-                    } else {
-                        null
-                    },
-                )
-                if (bashRunning) {
-                    FilledTonalIconButton(
-                        onClick = onAbortBash,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        ),
-                    ) {
-                        Icon(AragentIcons.Outlined.Stop, contentDescription = "Abort bash")
+                        IconButton(onClick = onReplace, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                AragentIcons.Outlined.EditNote,
+                                contentDescription = "Replace running turn",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
                 if (streaming) {
-                    if (draft.isNotBlank()) {
-                        FilledTonalIconButton(onClick = onReplace) {
-                            Icon(AragentIcons.Outlined.EditNote, contentDescription = "Replace running turn")
-                        }
+                    FilledTonalIconButton(
+                        onClick = onSteer,
+                        enabled = draft.isNotBlank(),
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Steer")
                     }
                     FilledIconButton(
                         onClick = onAbort,
+                        modifier = Modifier.size(40.dp),
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.errorContainer,
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -2297,30 +2450,11 @@ private fun ChatComposerDock(
                     ) {
                         Icon(AragentIcons.Outlined.Stop, contentDescription = "Stop turn")
                     }
-                    FilledTonalIconButton(
-                        onClick = onSteer,
-                        enabled = draft.isNotBlank(),
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Steer")
-                    }
-                    BadgedBox(
-                        badge = {
-                            if (queuedCount > 0) {
-                                Badge { Text(queuedCount.toString()) }
-                            }
-                        },
-                    ) {
-                        FilledTonalIconButton(onClick = onFollowUp) {
-                            Icon(
-                                AragentIcons.Outlined.PlaylistAdd,
-                                contentDescription = if (draft.isBlank()) "View queue" else "Queue follow-up",
-                            )
-                        }
-                    }
                 } else {
                     FilledIconButton(
                         onClick = onSend,
                         enabled = draft.isNotBlank(),
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send")
                     }
@@ -2576,18 +2710,8 @@ private fun ThinkingLevelSheet(
 private fun StatsSheet(
     state: ChatUiState,
     onRefresh: () -> Unit,
-    onToggleAutoCompaction: () -> Unit,
     onCompactNow: (String?) -> Unit,
     onExportHtml: () -> Unit,
-    onClearStats: () -> Unit,
-    onSetSubagentSubscription: (String) -> Unit,
-    onSetFastMode: (Boolean) -> Unit,
-    onSetAutoRetry: (Boolean) -> Unit,
-    onSetSteeringMode: (String) -> Unit,
-    onSetFollowUpMode: (String) -> Unit,
-    onSetInterruptMode: (String) -> Unit,
-    onLoadAdvisorStatus: () -> Unit,
-    onOpenBranchPicker: () -> Unit,
     onLoadNextMessagesPage: () -> Unit,
     onLoadFirstMessagesPage: () -> Unit,
     onLoadContextBreakdown: () -> Unit = {},
@@ -2753,25 +2877,6 @@ private fun StatsSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Auto-compaction", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        text = "Compact automatically when context fills up.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = state.autoCompaction,
-                    onCheckedChange = { onToggleAutoCompaction() },
-                )
-            }
-
             FilledTonalButton(
                 onClick = { onCompactNow(null) },
                 enabled = !state.compacting,
@@ -2790,127 +2895,6 @@ private fun StatsSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-            Text("Execution", style = MaterialTheme.typography.labelLarge)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Fast mode", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        text = "Request the provider's priority service tier.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = state.fastModeEnabled,
-                    onCheckedChange = onSetFastMode,
-                )
-            }
-            if (state.fastModeEnabled && !state.fastModeActive) {
-                Text(
-                    text = "Priority tier is not active for the current model.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Auto-retry", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        text = "Retry transient provider failures automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = state.autoRetry,
-                    onCheckedChange = onSetAutoRetry,
-                )
-            }
-            state.tokensPerSecond?.takeIf { it > 0.0 }?.let { rate ->
-                StatRow("Tokens/sec", "%.1f".format(rate))
-            }
-
-            Text("Queue modes", style = MaterialTheme.typography.labelLarge)
-            ModeChipRow(
-                title = "Steering",
-                options = listOf("all", "one-at-a-time"),
-                current = state.steeringMode,
-                onSelect = onSetSteeringMode,
-            )
-            ModeChipRow(
-                title = "Follow-up",
-                options = listOf("all", "one-at-a-time"),
-                current = state.followUpMode,
-                onSelect = onSetFollowUpMode,
-            )
-            ModeChipRow(
-                title = "Interrupt",
-                options = listOf("immediate", "wait"),
-                current = state.interruptMode,
-                onSelect = onSetInterruptMode,
-            )
-
-            Text("Subagent updates", style = MaterialTheme.typography.labelLarge)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf("off", "progress", "events").forEach { level ->
-                    FilterChip(
-                        selected = state.subagentSubscription == level,
-                        onClick = { onSetSubagentSubscription(level) },
-                        label = { Text(level) },
-                    )
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Advisor", style = MaterialTheme.typography.labelLarge)
-                IconButton(onClick = onLoadAdvisorStatus) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh advisor status")
-                }
-            }
-            Text(
-                text = when {
-                    !state.advisorConfigured -> "Advisor is not configured for this session."
-                    !state.advisorStatus.isNullOrBlank() -> state.advisorStatus
-                    else -> "Advisor is configured."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            FilledTonalButton(
-                onClick = onOpenBranchPicker,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(
-                    imageVector = AragentIcons.Outlined.History,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Branch from a message")
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2918,9 +2902,6 @@ private fun StatsSheet(
             ) {
                 FilledTonalButton(onClick = onExportHtml) {
                     Text("Export HTML")
-                }
-                TextButton(onClick = onClearStats) {
-                    Text("Clear stats")
                 }
             }
             state.exportedHtmlPath?.let { path ->

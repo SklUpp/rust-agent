@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,6 +24,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -29,17 +33,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.ScrollableTabRow
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -76,7 +79,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.abs
 
 private val APPROVAL_MODES = listOf(
@@ -84,13 +86,6 @@ private val APPROVAL_MODES = listOf(
     "write" to "Write (ask on shell/edit)",
     "ask" to "Ask (confirm every action)",
 )
-
-private enum class SettingsTab(val label: String) {
-    AGENT("Agent"),
-    SETTINGS("Settings"),
-    STORAGE("Storage"),
-    DIAGNOSTICS("Diagnostics"),
-}
 
 /**
  * Android settings categories, mirroring `omp`'s `TAB_METADATA` order and
@@ -151,6 +146,15 @@ private val OMP_TABS = listOf(
         listOf("Services", "Fireworks", "Tiny Model", "Protocol", "Timeouts", "Privacy"),
     ),
 )
+
+private data class SheetTab(val id: String, val label: String, val icon: ImageVector)
+
+private val SHEET_TABS: List<SheetTab> = buildList {
+    add(SheetTab("agent", "Agent", AragentIcons.Outlined.Tune))
+    OMP_TABS.forEach { add(SheetTab(it.id, it.label, it.icon)) }
+    add(SheetTab("storage", "Storage", AragentIcons.Outlined.Folder))
+    add(SheetTab("diagnostics", "Diagnostics", AragentIcons.Outlined.BarChart))
+}
 
 /** Settings the Android runtime rejects or that only make sense on a desktop TUI. */
 private val UNSUPPORTED_SETTINGS = setOf("temperature", "topP", "topK")
@@ -246,6 +250,14 @@ private fun CatalogSetting.matches(query: String): Boolean =
         description.contains(query, ignoreCase = true) ||
         group.contains(query, ignoreCase = true)
 
+private fun orderedGroups(tab: OmpTab?, settings: List<CatalogSetting>): List<String> {
+    val groups = settings.map { it.group }.distinct()
+    val ungrouped = groups.filter { it.isBlank() }
+    val known = tab?.groups.orEmpty().filter { it in groups }
+    val extra = groups.filter { it.isNotBlank() && it !in known }.sorted()
+    return ungrouped + known + extra
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentSettingsSheet(
@@ -262,6 +274,9 @@ fun AgentSettingsSheet(
     followUpMode: String = "one-at-a-time",
     interruptMode: String = "wait",
     subagentSubscription: String = "progress",
+    advisorConfigured: Boolean = false,
+    advisorStatus: String? = null,
+    onLoadAdvisorStatus: () -> Unit = {},
     onToggleFastMode: (Boolean) -> Unit = {},
     onToggleAutoRetry: (Boolean) -> Unit = {},
     onToggleAutoCompaction: () -> Unit = {},
@@ -279,37 +294,23 @@ fun AgentSettingsSheet(
     blobGcLoading: Boolean = false,
     onRunBlobGc: (Boolean) -> Unit = {},
 ) {
-    val context = LocalContext.current
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
-    var refreshTick by remember { mutableStateOf(0) }
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var editing by remember { mutableStateOf<CatalogSetting?>(null) }
+    var details by remember { mutableStateOf<CatalogSetting?>(null) }
     val diagnostics = remember(approvalMode, serviceConnected, refreshTick) {
         diagnosticsProvider()
     }
-    val legacyStorageGranted = remember(refreshTick) {
-        Build.VERSION.SDK_INT <= 32 &&
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE,
-            ) == PackageManager.PERMISSION_GRANTED
-    }
-    val allFilesGranted = remember(refreshTick) {
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
-    }
+    val settings = remember(settingsCatalog) { parseCatalogSettings(settingsCatalog) }
+    val resolvedByPath = remember(settings) { settings.associate { it.path to it.resolved() } }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 600.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    ModalBottomSheet(onDismissRequest = onDismiss, skipPartiallyExpanded = true) {
+        Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -322,407 +323,146 @@ fun AgentSettingsSheet(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                     )
-                    Text("Agent Settings & Diagnostics", style = MaterialTheme.typography.titleMedium)
+                    Text("Agent settings", style = MaterialTheme.typography.titleMedium)
                 }
-                IconButton(onClick = { refreshTick++ }) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh diagnostics")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (settingsLoading) {
+                        Text(
+                            text = "Loading…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = onLoadSettings, enabled = !settingsLoading) {
+                        Text("Reload")
+                    }
+                    IconButton(onClick = { refreshTick++ }) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh diagnostics")
+                    }
                 }
             }
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SettingsTab.entries.forEachIndexed { index, tab ->
-                    SegmentedButton(
+
+            PrimaryScrollableTabRow(
+                selectedTabIndex = selectedTab.coerceIn(0, SHEET_TABS.lastIndex),
+                modifier = Modifier.fillMaxWidth(),
+                edgePadding = 0.dp,
+            ) {
+                SHEET_TABS.forEachIndexed { index, tab ->
+                    Tab(
                         selected = selectedTab == index,
                         onClick = { selectedTab = index },
-                        shape = SegmentedButtonDefaults.itemShape(
-                            index = index,
-                            count = SettingsTab.entries.size,
-                        ),
-                        label = { Text(tab.label, maxLines = 1) },
+                        text = { Text(tab.label, maxLines = 1) },
+                        icon = {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
                     )
                 }
             }
 
-            when (SettingsTab.entries[selectedTab]) {
-                SettingsTab.AGENT -> {
-                    Text("Approval mode", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        text = "Switching approval mode restarts the runtime on the active workspace. Backgrounded prompts still fail closed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        APPROVAL_MODES.forEach { (mode, label) ->
-                            FilterChip(
-                                selected = approvalMode == mode,
-                                onClick = { onSelectApprovalMode(mode) },
-                                label = { Text(label) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                singleLine = true,
+                label = { Text("Search settings") },
+                placeholder = { Text("All omp tabs, including unsupported/desktop-only keys") },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        TextButton(onClick = { query = "" }) { Text("Clear") }
                     }
-
-                    HorizontalDivider()
-                    Text("Execution", style = MaterialTheme.typography.titleSmall)
-                    SettingsSwitchRow(
-                        title = "Fast mode",
-                        subtitle = "Prefer low-latency fast decoding when supported",
-                        checked = fastModeEnabled,
-                        enabled = serviceConnected,
-                        onCheckedChange = onToggleFastMode,
-                    )
-                    SettingsSwitchRow(
-                        title = "Auto-retry",
-                        subtitle = "Retry transient provider rate-limit or network failures",
-                        checked = autoRetryEnabled,
-                        enabled = serviceConnected,
-                        onCheckedChange = onToggleAutoRetry,
-                    )
-                    SettingsSwitchRow(
-                        title = "Auto-compaction",
-                        subtitle = "Compact history automatically near context limit",
-                        checked = autoCompactionEnabled,
-                        enabled = serviceConnected,
-                        onCheckedChange = { onToggleAutoCompaction() },
-                    )
-
-                    HorizontalDivider()
-                    Text("Queue & interrupt", style = MaterialTheme.typography.titleSmall)
-                    QueueOptionRow(
-                        label = "Steering",
-                        options = listOf("one-at-a-time", "all"),
-                        selected = steeringMode,
-                        enabled = serviceConnected,
-                        onSelect = onSetSteeringMode,
-                    )
-                    QueueOptionRow(
-                        label = "Follow-up",
-                        options = listOf("one-at-a-time", "all"),
-                        selected = followUpMode,
-                        enabled = serviceConnected,
-                        onSelect = onSetFollowUpMode,
-                    )
-                    QueueOptionRow(
-                        label = "Interrupt",
-                        options = listOf("wait", "immediate"),
-                        selected = interruptMode,
-                        enabled = serviceConnected,
-                        onSelect = onSetInterruptMode,
-                    )
-                    QueueOptionRow(
-                        label = "Subagent updates",
-                        options = listOf("off", "progress", "events"),
-                        selected = subagentSubscription,
-                        enabled = serviceConnected,
-                        onSelect = onSetSubagentSubscription,
-                    )
-
-                    HorizontalDivider()
-                    Text("Appearance", style = MaterialTheme.typography.titleSmall)
-                    QueueOptionRow(
-                        label = "Theme",
-                        options = listOf("system", "dark", "light"),
-                        selected = themeMode,
-                        enabled = true,
-                        onSelect = onSelectThemeMode,
-                    )
-                }
-
-                SettingsTab.SETTINGS -> SettingsCatalogPane(
-                    catalog = settingsCatalog,
-                    loading = settingsLoading,
-                    onLoad = onLoadSettings,
-                    onSet = onSetSetting,
-                )
-
-                SettingsTab.STORAGE -> {
-                    Text("Storage & targetSdk 28", style = MaterialTheme.typography.titleSmall)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (Build.VERSION.SDK_INT <= 32) {
-                            StatusPill(
-                                label = if (legacyStorageGranted) "Storage granted" else "Storage denied",
-                                tone = if (legacyStorageGranted) StatusTone.Success else StatusTone.Warning,
-                            )
-                        } else {
-                            StatusPill(label = "Scoped (API 33+)", tone = StatusTone.Neutral)
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            StatusPill(
-                                label = if (allFilesGranted) "All files: ON" else "All files: OFF",
-                                tone = if (allFilesGranted) StatusTone.Success else StatusTone.Neutral,
-                            )
-                        }
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !allFilesGranted) {
-                        TextButton(
-                            onClick = {
-                                val intent = Intent(
-                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                    Uri.parse("package:${context.packageName}"),
-                                )
-                                runCatching { context.startActivity(intent) }
-                            },
-                        ) {
-                            Icon(AragentIcons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Grant All Files Access in Settings")
-                        }
-                    }
-                    Text(
-                        text = "OAuth provider accounts stay managed via the Router tab.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    HorizontalDivider()
-                    Text("Session blob GC", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        text = "Find unreferenced session blobs before deleting anything.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            onClick = { onRunBlobGc(false) },
-                            enabled = !blobGcLoading,
-                        ) { Text(if (blobGcLoading) "Scanning…" else "Dry run") }
-                        TextButton(
-                            onClick = { onRunBlobGc(true) },
-                            enabled = !blobGcLoading,
-                        ) { Text("Apply") }
-                    }
-                    (blobGcResult as? JsonObject)?.let { result ->
-                        val fields = listOf(
-                            "referenced" to "Referenced",
-                            "candidates" to "Candidates",
-                            "wouldDelete" to "Would delete",
-                            "deleted" to "Deleted",
-                            "bytes" to "Bytes",
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            fields.forEach { (key, label) ->
-                                val value = result.jsonLong(key) ?: return@forEach
-                                Text(
-                                    text = "$label: $value",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            (result["errors"] as? JsonArray)?.takeIf { it.isNotEmpty() }?.let { errors ->
-                                Text(
-                                    text = "Errors: ${errors.size}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                SettingsTab.DIAGNOSTICS -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Runtime environment", style = MaterialTheme.typography.titleSmall)
-                        Row {
-                            TextButton(
-                                onClick = {
-                                    val text = diagnostics.entries.joinToString("\n") { "${it.key}=${it.value}" }
-                                    clipboard.setText(AnnotatedString(text))
-                                },
-                            ) {
-                                Icon(AragentIcons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Copy")
-                            }
-                            TextButton(onClick = onRestartAgent) {
-                                Text("Restart")
-                            }
-                        }
-                    }
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            diagnostics.forEach { (key, value) ->
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = key,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Text(
-                                        text = value,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Schema-driven pane: one compact row per setting, grouped per `TAB_GROUPS`.
- * Hidden/desktop-only entries surface only while searching, badged and
- * read-only.
- */
-@Composable
-private fun SettingsCatalogPane(
-    catalog: JsonElement?,
-    loading: Boolean,
-    onLoad: () -> Unit,
-    onSet: (String, String) -> Unit,
-) {
-    val settings = remember(catalog) { parseCatalogSettings(catalog) }
-    val resolvedByPath = remember(settings) {
-        settings.associate { it.path to it.resolved() }
-    }
-    var query by rememberSaveable { mutableStateOf("") }
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var editing by remember { mutableStateOf<CatalogSetting?>(null) }
-    var details by remember { mutableStateOf<CatalogSetting?>(null) }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text("Agent configuration", style = MaterialTheme.typography.titleSmall)
-            Text(
-                text = "Layered settings. Tap a row to edit; long-press for details.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                },
             )
-        }
-        TextButton(onClick = onLoad, enabled = !loading) {
-            Text(if (loading) "Loading…" else "Reload")
-        }
-    }
 
-    OutlinedTextField(
-        value = query,
-        onValueChange = { query = it },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        label = { Text("Search settings") },
-        placeholder = { Text("Also finds unsupported / desktop-only keys") },
-        trailingIcon = {
-            if (query.isNotEmpty()) {
-                TextButton(onClick = { query = "" }) { Text("Clear") }
+            val currentTab = SHEET_TABS[selectedTab.coerceIn(0, SHEET_TABS.lastIndex)]
+            val matches = remember(settings, query) {
+                if (query.isBlank()) {
+                    emptyList()
+                } else {
+                    settings.filter { setting ->
+                        setting.path !in AGENT_OWNED_SCHEMA_PATHS &&
+                            setting.matches(query.trim())
+                    }
+                }
             }
-        },
-    )
+            val scoped = remember(settings, resolvedByPath, currentTab.id) {
+                settings.filter { setting ->
+                    setting.tab == currentTab.id &&
+                        !setting.isUnsupported() &&
+                        !setting.isDesktopOnly() &&
+                        setting.path !in AGENT_OWNED_SCHEMA_PATHS &&
+                        !setting.hiddenByCondition(resolvedByPath)
+                }
+            }
 
-    if (settings.isEmpty()) {
-        Text(
-            text = if (loading) "Loading configuration…" else "No configuration schema available.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        return
-    }
-
-    val searching = query.isNotBlank()
-    val tabsWithSettings = OMP_TABS.filter { spec -> settings.any { it.tab == spec.id } }
-    if (tabsWithSettings.isEmpty()) {
-        Text(
-            text = "No renderable settings in this catalog.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        return
-    }
-    val selectedSpec = tabsWithSettings.getOrNull(selectedTab.coerceIn(0, tabsWithSettings.lastIndex))
-        ?: tabsWithSettings.first()
-    val matches = remember(settings, query) {
-        if (query.isBlank()) {
-            emptyList()
-        } else {
-            settings.filter { setting ->
-                setting.path !in AGENT_OWNED_SCHEMA_PATHS && setting.matches(query.trim())
-            }
-        }
-    }
-
-    if (!searching) {
-        ScrollableTabRow(
-            selectedTabIndex = tabsWithSettings.indexOf(selectedSpec).coerceAtLeast(0),
-            modifier = Modifier.fillMaxWidth(),
-            edgePadding = 0.dp,
-        ) {
-            tabsWithSettings.forEach { spec ->
-                Tab(
-                    selected = spec == selectedSpec,
-                    onClick = { selectedTab = tabsWithSettings.indexOf(spec) },
-                    text = { Text(spec.label, maxLines = 1) },
-                    icon = {
-                        Icon(
-                            imageVector = spec.icon,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
-                )
-            }
-        }
-        val visible = remember(settings, resolvedByPath, selectedSpec) {
-            settings.filter { setting ->
-                setting.tab == selectedSpec.id &&
-                    !setting.isUnsupported() &&
-                    !setting.isDesktopOnly() &&
-                    setting.path !in AGENT_OWNED_SCHEMA_PATHS &&
-                    !setting.hiddenByCondition(resolvedByPath)
-            }
-        }
-        SettingsGroupList(
-            tab = selectedSpec,
-            settings = visible,
-            onEdit = { editing = it },
-            onDetails = { details = it },
-            onSet = onSet,
-        )
-    } else {
-        Text(
-            text = "${matches.size} match${if (matches.size == 1) "" else "es"}",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OMP_TABS.forEach { spec ->
-            val forTab = matches.filter { it.tab == spec.id }
-            if (forTab.isNotEmpty()) {
-                Text(spec.label, style = MaterialTheme.typography.titleSmall)
-                SettingsGroupList(
-                    tab = spec,
-                    settings = forTab,
+            when {
+                query.isNotBlank() -> SchemaSettingsList(
+                    settings = matches,
+                    showTabHeaders = true,
+                    modifier = Modifier.weight(1f),
                     onEdit = { editing = it },
                     onDetails = { details = it },
-                    onSet = onSet,
+                    onToggle = { setting, checked -> onSetSetting(setting.path, checked.toString()) },
                 )
+
+                currentTab.id == "agent" -> AgentControlsPane(
+                    modifier = Modifier.weight(1f),
+                    approvalMode = approvalMode,
+                    serviceConnected = serviceConnected,
+                    fastModeEnabled = fastModeEnabled,
+                    autoRetryEnabled = autoRetryEnabled,
+                    autoCompactionEnabled = autoCompactionEnabled,
+                    steeringMode = steeringMode,
+                    followUpMode = followUpMode,
+                    interruptMode = interruptMode,
+                    subagentSubscription = subagentSubscription,
+                    advisorConfigured = advisorConfigured,
+                    advisorStatus = advisorStatus,
+                    themeMode = themeMode,
+                    onSelectApprovalMode = onSelectApprovalMode,
+                    onToggleFastMode = onToggleFastMode,
+                    onToggleAutoRetry = onToggleAutoRetry,
+                    onToggleAutoCompaction = onToggleAutoCompaction,
+                    onSetSteeringMode = onSetSteeringMode,
+                    onSetFollowUpMode = onSetFollowUpMode,
+                    onSetInterruptMode = onSetInterruptMode,
+                    onSetSubagentSubscription = onSetSubagentSubscription,
+                    onLoadAdvisorStatus = onLoadAdvisorStatus,
+                    onSelectThemeMode = onSelectThemeMode,
+                )
+
+                currentTab.id == "storage" -> StoragePane(
+                    modifier = Modifier.weight(1f),
+                    refreshTick = refreshTick,
+                    blobGcResult = blobGcResult,
+                    blobGcLoading = blobGcLoading,
+                    onRunBlobGc = onRunBlobGc,
+                )
+
+                currentTab.id == "diagnostics" -> DiagnosticsPane(
+                    modifier = Modifier.weight(1f),
+                    diagnostics = diagnostics,
+                    onRestartAgent = onRestartAgent,
+                )
+
+                else -> {
+                    val spec = OMP_TABS.first { it.id == currentTab.id }
+                    SchemaSettingsList(
+                        settings = scoped,
+                        showTabHeaders = false,
+                        tab = spec,
+                        modifier = Modifier.weight(1f),
+                        onEdit = { editing = it },
+                        onDetails = { details = it },
+                        onToggle = { setting, checked -> onSetSetting(setting.path, checked.toString()) },
+                    )
+                }
             }
-        }
-        if (matches.isEmpty()) {
-            Text(
-                text = "No settings match \"$query\".",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 
@@ -731,17 +471,17 @@ private fun SettingsCatalogPane(
             setting = setting,
             onDismiss = { editing = null },
             onSave = { value ->
-                onSet(setting.path, value)
+                onSetSetting(setting.path, value)
                 editing = null
             },
         )
     }
     details?.let { setting ->
-        SettingDetailsDialog(
+        SettingDetailsSheet(
             setting = setting,
             onDismiss = { details = null },
             onReset = {
-                onSet(setting.path, "null")
+                onSetSetting(setting.path, "null")
                 details = null
             },
         )
@@ -749,48 +489,420 @@ private fun SettingsCatalogPane(
 }
 
 @Composable
-private fun SettingsGroupList(
-    tab: OmpTab,
-    settings: List<CatalogSetting>,
-    onEdit: (CatalogSetting) -> Unit,
-    onDetails: (CatalogSetting) -> Unit,
-    onSet: (String, String) -> Unit,
+private fun AgentControlsPane(
+    modifier: Modifier,
+    approvalMode: String,
+    serviceConnected: Boolean,
+    fastModeEnabled: Boolean,
+    autoRetryEnabled: Boolean,
+    autoCompactionEnabled: Boolean,
+    steeringMode: String,
+    followUpMode: String,
+    interruptMode: String,
+    subagentSubscription: String,
+    advisorConfigured: Boolean,
+    advisorStatus: String?,
+    themeMode: String,
+    onSelectApprovalMode: (String) -> Unit,
+    onToggleFastMode: (Boolean) -> Unit,
+    onToggleAutoRetry: (Boolean) -> Unit,
+    onToggleAutoCompaction: () -> Unit,
+    onSetSteeringMode: (String) -> Unit,
+    onSetFollowUpMode: (String) -> Unit,
+    onSetInterruptMode: (String) -> Unit,
+    onSetSubagentSubscription: (String) -> Unit,
+    onLoadAdvisorStatus: () -> Unit,
+    onSelectThemeMode: (String) -> Unit,
 ) {
-    if (settings.isEmpty()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Approval mode", style = MaterialTheme.typography.titleSmall)
         Text(
-            text = "No settings in this tab.",
+            text = "Switching approval mode restarts the runtime on the active workspace. Backgrounded prompts still fail closed.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            APPROVAL_MODES.forEach { (mode, label) ->
+                FilterChip(
+                    selected = approvalMode == mode,
+                    onClick = { onSelectApprovalMode(mode) },
+                    label = { Text(label) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        HorizontalDivider()
+        Text("Execution", style = MaterialTheme.typography.titleSmall)
+        SettingsSwitchRow(
+            title = "Fast mode",
+            subtitle = "Prefer low-latency fast decoding when supported",
+            checked = fastModeEnabled,
+            enabled = serviceConnected,
+            onCheckedChange = onToggleFastMode,
+        )
+        SettingsSwitchRow(
+            title = "Auto-retry",
+            subtitle = "Retry transient provider rate-limit or network failures",
+            checked = autoRetryEnabled,
+            enabled = serviceConnected,
+            onCheckedChange = onToggleAutoRetry,
+        )
+        SettingsSwitchRow(
+            title = "Auto-compaction",
+            subtitle = "Compact history automatically near context limit",
+            checked = autoCompactionEnabled,
+            enabled = serviceConnected,
+            onCheckedChange = { onToggleAutoCompaction() },
+        )
+
+        HorizontalDivider()
+        Text("Queue & interrupt", style = MaterialTheme.typography.titleSmall)
+        QueueOptionRow(
+            label = "Steering",
+            options = listOf("one-at-a-time", "all"),
+            selected = steeringMode,
+            enabled = serviceConnected,
+            onSelect = onSetSteeringMode,
+        )
+        QueueOptionRow(
+            label = "Follow-up",
+            options = listOf("one-at-a-time", "all"),
+            selected = followUpMode,
+            enabled = serviceConnected,
+            onSelect = onSetFollowUpMode,
+        )
+        QueueOptionRow(
+            label = "Interrupt",
+            options = listOf("wait", "immediate"),
+            selected = interruptMode,
+            enabled = serviceConnected,
+            onSelect = onSetInterruptMode,
+        )
+        QueueOptionRow(
+            label = "Subagent updates",
+            options = listOf("off", "progress", "events"),
+            selected = subagentSubscription,
+            enabled = serviceConnected,
+            onSelect = onSetSubagentSubscription,
+        )
+
+        HorizontalDivider()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Advisor", style = MaterialTheme.typography.titleSmall)
+            IconButton(onClick = onLoadAdvisorStatus) {
+                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh advisor status")
+            }
+        }
+        Text(
+            text = when {
+                !advisorConfigured -> "Advisor is not configured for this session."
+                !advisorStatus.isNullOrBlank() -> advisorStatus
+                else -> "Advisor is configured."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        HorizontalDivider()
+        Text("Appearance", style = MaterialTheme.typography.titleSmall)
+        QueueOptionRow(
+            label = "Theme",
+            options = listOf("system", "dark", "light"),
+            selected = themeMode,
+            enabled = true,
+            onSelect = onSelectThemeMode,
+        )
+    }
+}
+
+@Composable
+private fun StoragePane(
+    modifier: Modifier,
+    refreshTick: Int,
+    blobGcResult: JsonElement?,
+    blobGcLoading: Boolean,
+    onRunBlobGc: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val legacyStorageGranted = remember(refreshTick) {
+        Build.VERSION.SDK_INT <= 32 &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) == PackageManager.PERMISSION_GRANTED
+    }
+    val allFilesGranted = remember(refreshTick) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+    }
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Storage & targetSdk 28", style = MaterialTheme.typography.titleSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (Build.VERSION.SDK_INT <= 32) {
+                StatusPill(
+                    label = if (legacyStorageGranted) "Storage granted" else "Storage denied",
+                    tone = if (legacyStorageGranted) StatusTone.Success else StatusTone.Warning,
+                )
+            } else {
+                StatusPill(label = "Scoped (API 33+)", tone = StatusTone.Neutral)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                StatusPill(
+                    label = if (allFilesGranted) "All files: ON" else "All files: OFF",
+                    tone = if (allFilesGranted) StatusTone.Success else StatusTone.Neutral,
+                )
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !allFilesGranted) {
+            TextButton(
+                onClick = {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:${context.packageName}"),
+                    )
+                    runCatching { context.startActivity(intent) }
+                },
+            ) {
+                Icon(AragentIcons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Grant All Files Access in Settings")
+            }
+        }
+        Text(
+            text = "OAuth provider accounts stay managed via the Router tab.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        HorizontalDivider()
+        Text("Session blob GC", style = MaterialTheme.typography.titleSmall)
+        Text(
+            text = "Find unreferenced session blobs before deleting anything.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(
+                onClick = { onRunBlobGc(false) },
+                enabled = !blobGcLoading,
+            ) { Text(if (blobGcLoading) "Scanning…" else "Dry run") }
+            TextButton(
+                onClick = { onRunBlobGc(true) },
+                enabled = !blobGcLoading,
+            ) { Text("Apply") }
+        }
+        (blobGcResult as? JsonObject)?.let { result ->
+            val fields = listOf(
+                "referenced" to "Referenced",
+                "candidates" to "Candidates",
+                "wouldDelete" to "Would delete",
+                "deleted" to "Deleted",
+                "bytes" to "Bytes",
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                fields.forEach { (key, label) ->
+                    val value = result.jsonLong(key) ?: return@forEach
+                    Text(
+                        text = "$label: $value",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                (result["errors"] as? JsonArray)?.takeIf { it.isNotEmpty() }?.let { errors ->
+                    Text(
+                        text = "Errors: ${errors.size}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsPane(
+    modifier: Modifier,
+    diagnostics: Map<String, String>,
+    onRestartAgent: () -> Unit,
+) {
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Runtime environment", style = MaterialTheme.typography.titleSmall)
+            TextButton(
+                onClick = {
+                    val text = diagnostics.entries.joinToString("\n") { "${it.key}=${it.value}" }
+                    clipboard.setText(AnnotatedString(text))
+                },
+            ) {
+                Icon(AragentIcons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Copy")
+            }
+        }
+        OutlinedButton(onClick = onRestartAgent) { Text("Restart agent") }
+
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                diagnostics.forEach { (key, value) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = key,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = value,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Schema-driven list: compact rows with key/contentType, grouped per
+ * `TAB_GROUPS`. Hidden/desktop-only entries surface only while searching.
+ */
+@Composable
+private fun SchemaSettingsList(
+    settings: List<CatalogSetting>,
+    showTabHeaders: Boolean,
+    modifier: Modifier = Modifier,
+    tab: OmpTab? = null,
+    onEdit: (CatalogSetting) -> Unit,
+    onDetails: (CatalogSetting) -> Unit,
+    onToggle: (CatalogSetting, Boolean) -> Unit,
+) {
+    if (settings.isEmpty()) {
+        Text(
+            text = "No settings here.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = modifier.padding(16.dp),
+        )
         return
     }
-    val groups = remember(settings) { settings.map { it.group }.distinct() }
-    val ordered = remember(groups, tab) {
-        val ungrouped = groups.filter { it.isBlank() }
-        val known = tab.groups.filter { it in groups }
-        val extra = groups.filter { it.isNotBlank() && it !in tab.groups }.sorted()
-        ungrouped + known + extra
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (showTabHeaders) {
+            OMP_TABS.forEach { spec ->
+                val forTab = settings.filter { it.tab == spec.id }
+                if (forTab.isNotEmpty()) {
+                    item(key = "search-tab-${spec.id}", contentType = "tab") {
+                        Text(
+                            text = spec.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+                        )
+                    }
+                    settingsGroups(
+                        tab = spec,
+                        settings = forTab,
+                        keyPrefix = "search-${spec.id}",
+                        onEdit = onEdit,
+                        onDetails = onDetails,
+                        onToggle = onToggle,
+                    )
+                }
+            }
+        } else {
+            settingsGroups(
+                tab = tab,
+                settings = settings,
+                keyPrefix = tab?.id ?: "settings",
+                onEdit = onEdit,
+                onDetails = onDetails,
+                onToggle = onToggle,
+            )
+        }
+        item(key = "settings-bottom-spacer", contentType = "spacer") {
+            Spacer(Modifier.height(24.dp))
+        }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ordered.forEach { group ->
-            if (group.isNotBlank()) {
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.settingsGroups(
+    tab: OmpTab?,
+    settings: List<CatalogSetting>,
+    keyPrefix: String,
+    onEdit: (CatalogSetting) -> Unit,
+    onDetails: (CatalogSetting) -> Unit,
+    onToggle: (CatalogSetting, Boolean) -> Unit,
+) {
+    orderedGroups(tab, settings).forEach { group ->
+        if (group.isNotBlank()) {
+            item(key = "$keyPrefix-group-$group", contentType = "group") {
                 Text(
                     text = group,
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
                 )
             }
-            settings.filter { it.group == group }.forEach { setting ->
-                CompactSettingRow(
-                    setting = setting,
-                    resolved = setting.resolved(),
-                    onEdit = { onEdit(setting) },
-                    onDetails = { onDetails(setting) },
-                    onToggle = { checked -> onSet(setting.path, checked.toString()) },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            }
+        }
+        items(
+            items = settings.filter { it.group == group },
+            key = { it.path },
+            contentType = { it.type },
+        ) { setting ->
+            CompactSettingRow(
+                setting = setting,
+                resolved = setting.resolved(),
+                onEdit = { onEdit(setting) },
+                onDetails = { onDetails(setting) },
+                onToggle = { checked -> onToggle(setting, checked) },
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
@@ -1200,8 +1312,9 @@ private fun RecordSettingDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingDetailsDialog(
+private fun SettingDetailsSheet(
     setting: CatalogSetting,
     onDismiss: () -> Unit,
     onReset: () -> Unit,
@@ -1210,57 +1323,57 @@ private fun SettingDetailsDialog(
     val clipboard = LocalClipboardManager.current
     val defaultLabel = setting.defaultElement?.toString() ?: "unset"
     val currentLabel = setting.effective?.toString() ?: "default"
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(setting.label) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = setting.description.ifBlank { "No description." },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    text = setting.path,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text("Type: ${setting.type}", style = MaterialTheme.typography.bodySmall)
-                Text("Default: $defaultLabel", style = MaterialTheme.typography.bodySmall)
-                Text("Current: $currentLabel", style = MaterialTheme.typography.bodySmall)
-                if (setting.isUnsupported()) {
-                    Text(
-                        text = "This runtime ignores this setting.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                if (setting.isDesktopOnly()) {
-                    Text(
-                        text = "Desktop terminal only; not available on Android.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onReset) { Text("Reset to default") }
-        },
-        dismissButton = {
-            Row {
-                TextButton(
-                    onClick = { clipboard.setText(AnnotatedString(setting.path)) },
-                ) { Text("Copy key") }
+                Text(setting.label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 TextButton(onClick = onDismiss) { Text("Close") }
             }
-        },
-    )
+            Text(
+                text = setting.path,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = setting.description.ifBlank { "No description." },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text("Type: ${setting.type}", style = MaterialTheme.typography.bodySmall)
+            Text("Default: $defaultLabel", style = MaterialTheme.typography.bodySmall)
+            Text("Current: $currentLabel", style = MaterialTheme.typography.bodySmall)
+            if (setting.isUnsupported()) {
+                Text(
+                    text = "This runtime ignores this setting.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (setting.isDesktopOnly()) {
+                Text(
+                    text = "Desktop terminal only; not available on Android.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = onReset) { Text("Reset to default") }
+                OutlinedButton(
+                    onClick = { clipboard.setText(AnnotatedString(setting.path)) },
+                ) { Text("Copy setting path") }
+            }
+        }
+    }
 }
 
 @Composable
