@@ -64,6 +64,11 @@ pub struct OAuthCredentials {
 	pub org_id: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none", alias = "org_name")]
 	pub org_name: Option<String>,
+	/// DCR-registered client registration, persisted for later refreshes.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub client_id: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub client_secret: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none", alias = "authorized_at")]
 	pub authorized_at: Option<i64>,
 }

@@ -1222,7 +1222,7 @@ impl DurableSession {
 		apply_projection_rewrites(&mut branch_owned, &rewrites);
 		let persisted: Vec<&MessageEntry> = crate::session::replayable_message_entries(&branch_owned)
 			.into_iter()
-			.filter(|entry| matches!(entry.message.role.as_str(), "user" | "assistant" | "toolResult"))
+			.filter(|entry| durable_replay_role(entry))
 			.collect();
 		let mut ids = Vec::with_capacity(messages.len());
 		let mut seen = 0usize;
@@ -1567,6 +1567,15 @@ impl DurableSession {
 	pub fn execution(&self, execution_id: &str) -> StoreResult<Option<ExecutionRecord>> {
 		let id = execution_id.to_string();
 		self.writer.call(move |store| store.execution(&id))
+	}
+
+	/// A row was appended outside `persist_messages` (for example an
+	/// interactive `!cmd`). Drop the in-memory cursor so the next turn
+	/// re-seeds from the stored branch instead of appending a duplicate.
+	pub fn invalidate_tracking(&self) {
+		lock(&self.tracked).clear();
+		lock(&self.tracked_ids).clear();
+		*lock(&self.resume_seed) = None;
 	}
 
 	/// Persist a whole `MessageEntry` batch atomically on the current branch.
@@ -3344,6 +3353,26 @@ fn path_message_replays(entry: &SessionEntry) -> bool {
 	!crate::session::replayable_message_entries(std::slice::from_ref(&message_entry)).is_empty()
 }
 
+/// Roles the durable seed/replay machinery persists and aligns.
+///
+/// `bashExecution` joins only when the stored message is not excluded; its
+/// provider projection is a user message, which `projected_digest` hashes
+/// identically to the live `runtime::history_messages_from_entries` view.
+fn durable_replay_role(entry: &MessageEntry) -> bool {
+	match entry.message.role.as_str() {
+		"user" | "assistant" | "toolResult" => true,
+		"bashExecution" => {
+			entry
+				.message
+				.extra
+				.get("excludeFromContext")
+				.and_then(serde_json::Value::as_bool)
+				!= Some(true)
+		},
+		_ => false,
+	}
+}
+
 /// Seed the resume cursor. A persisted projection selects the retained archive
 /// rows (and omits the synthetic notice, which is runtime-only and replayed by
 /// `context_messages`); otherwise the whole active branch is the seed.
@@ -3484,7 +3513,7 @@ fn seed_entries(
 
 	replayable
 		.into_iter()
-		.filter(|entry| matches!(entry.message.role.as_str(), "user" | "assistant" | "toolResult"))
+		.filter(|entry| durable_replay_role(entry))
 		.map(|entry| projected_digest(entry).map(|digest| (digest, Some(entry.id.clone()))))
 		.collect()
 }

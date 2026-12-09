@@ -68,16 +68,12 @@ impl OAuthCredentialStore for StoreOAuthCredentials {
 			expires_at_ms: (oauth.expires > 0).then_some(oauth.expires as u64),
 			scope: None,
 			token_type: None,
+			client_id: oauth.client_id,
+			client_secret: oauth.client_secret,
 		})
 	}
 
 	fn save(&self, credential_id: &str, tokens: &OAuthTokens) {
-		let credential = Credential::OAuth(OAuthCredentials {
-			access: tokens.access_token.clone(),
-			refresh: tokens.refresh_token.clone().unwrap_or_default(),
-			expires: tokens.expires_at_ms.map(|ms| ms as i64).unwrap_or(0),
-			..OAuthCredentials::default()
-		});
 		// Credential-store errors are surfaced by the login path; a failed
 		// refresh write must not crash an active session, and the next load
 		// simply re-refreshes.
@@ -85,6 +81,30 @@ impl OAuthCredentialStore for StoreOAuthCredentials {
 			.store
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		// A refresh response carries no client registration; keep the stored
+		// DCR id/secret so the next turn still resolves a client.
+		let existing = store
+			.get(credential_id)
+			.ok()
+			.flatten()
+			.and_then(|stored| match stored.credential {
+				Credential::OAuth(oauth) => Some(oauth),
+				_ => None,
+			});
+		let credential = Credential::OAuth(OAuthCredentials {
+			access: tokens.access_token.clone(),
+			refresh: tokens.refresh_token.clone().unwrap_or_default(),
+			expires: tokens.expires_at_ms.map(|ms| ms as i64).unwrap_or(0),
+			client_id: tokens
+				.client_id
+				.clone()
+				.or_else(|| existing.as_ref().and_then(|oauth| oauth.client_id.clone())),
+			client_secret: tokens
+				.client_secret
+				.clone()
+				.or_else(|| existing.as_ref().and_then(|oauth| oauth.client_secret.clone())),
+			..OAuthCredentials::default()
+		});
 		let _ = store.upsert(credential_id, &credential);
 	}
 }
@@ -99,6 +119,10 @@ pub struct McpOAuthSettings {
 	pub profile: Option<String>,
 	/// Loopback callback port for the interactive login.
 	pub callback_port: Option<u16>,
+	/// Loopback callback path (`oauth.callbackPath`), default `/callback`.
+	pub callback_path: Option<String>,
+	/// Explicit redirect URI override (`oauth.redirectUri`).
+	pub redirect_uri: Option<String>,
 }
 
 impl McpOAuthSettings {
@@ -169,6 +193,8 @@ pub fn settings_from_config(
 			.get("callbackPort")
 			.and_then(serde_json::Value::as_u64)
 			.and_then(|port| u16::try_from(port).ok());
+		settings.callback_path = text(oauth, "callbackPath");
+		settings.redirect_uri = text(oauth, "redirectUri").or_else(|| text(oauth, "redirectURI"));
 	}
 	if settings.profile.is_none() {
 		settings.profile = profile
@@ -212,11 +238,13 @@ pub struct McpInteractiveLogin<'a> {
 /// Fails on discovery/registration/state/timeout/exchange errors.
 pub async fn interactive_login<F>(
 	request: McpInteractiveLogin<'_>,
+	cancel: Arc<std::sync::atomic::AtomicBool>,
 	open_url: F,
 ) -> Result<OAuthTokens, String>
 where
 	F: FnOnce(&str, Option<&str>) -> Result<(), String>,
 {
+	use std::sync::atomic::Ordering;
 	let url = server_url(request.config)
 		.filter(|url| !url.is_empty())
 		.ok_or_else(|| "MCP server has no HTTP/SSE URL for OAuth".to_string())?;
@@ -231,11 +259,25 @@ where
 	let state = pkce::random_state().map_err(|error| error.message)?;
 	let verifier = pkce::Pkce::generate().map_err(|error| error.message)?;
 	let challenge = Pkce::new(verifier.verifier, verifier.challenge);
-	let callback = CallbackConfig::new(request.settings.callback_port.unwrap_or(0), "/callback")
-		.with_hostname("127.0.0.1");
+	let configured_redirect = request.settings.redirect_uri.clone();
+	let callback_path = request
+		.settings
+		.callback_path
+		.clone()
+		.or_else(|| configured_redirect.as_deref().and_then(redirect_path))
+		.unwrap_or_else(|| "/callback".to_string());
+	let callback_port = configured_redirect
+		.as_deref()
+		.and_then(redirect_port)
+		.or(request.settings.callback_port)
+		.unwrap_or(0);
+	let mut callback = CallbackConfig::new(callback_port, &callback_path).with_hostname("127.0.0.1");
+	if let Some(redirect) = configured_redirect.as_deref() {
+		callback = callback.with_redirect_uri(redirect);
+	}
 	let server =
 		CallbackServer::start(&callback, &state, "mcp").map_err(|error| error.message)?;
-	let redirect_uri = server.redirect_uri().to_string();
+	let redirect_uri = configured_redirect.unwrap_or_else(|| server.redirect_uri().to_string());
 	let (client_id, client_secret) = match request.settings.client_id.clone() {
 		Some(client_id) => (client_id, request.settings.client_secret.clone()),
 		None => {
@@ -265,6 +307,9 @@ where
 	open_url(&authorize, server.launch_url())?;
 	let started = Instant::now();
 	let outcome = loop {
+		if cancel.load(Ordering::SeqCst) {
+			return Err("MCP OAuth login cancelled".to_string());
+		}
 		if let Some(signal) = server.poll() {
 			let outcome = signal.map_err(|error| error.message)?;
 			if !state.is_empty() && !pkce::constant_time_eq(&outcome.state, &state) {
@@ -277,7 +322,7 @@ where
 		}
 		tokio::time::sleep(Duration::from_millis(40)).await;
 	};
-	client
+	let mut tokens = client
 		.exchange_code(
 			&metadata,
 			&client_id,
@@ -288,7 +333,26 @@ where
 			request.settings.scope().as_deref(),
 		)
 		.await
-		.map_err(|error| error.to_string())
+		.map_err(|error| error.to_string())?;
+	tokens.client_id = Some(client_id);
+	tokens.client_secret = client_secret;
+	Ok(tokens)
+}
+
+/// Path component of an absolute redirect URI, used to bind the loopback
+/// callback when the config supplies an explicit redirect URI.
+fn redirect_path(uri: &str) -> Option<String> {
+	let rest = uri.split_once("://")?.1;
+	let path = &rest[rest.find('/')?..];
+	Some(path.split(['?', '#']).next().unwrap_or("/callback").to_string())
+}
+
+/// Port of an explicit redirect URI, so the loopback listener binds the port
+/// the authorization server will redirect to.
+fn redirect_port(uri: &str) -> Option<u16> {
+	let authority = uri.split_once("://")?.1.split('/').next()?;
+	let port = authority.rsplit_once(':')?.1;
+	port.parse().ok()
 }
 
 /// Remove the stored OAuth token row for `credential_id`.
@@ -367,11 +431,19 @@ async fn provider_for_credentials(
 	let Some(tokens) = credentials.load(&id) else {
 		return Ok(None);
 	};
-	let Some(client_id) = settings.client_id.clone() else {
+	let Some(client_id) = settings
+		.client_id
+		.clone()
+		.or_else(|| tokens.client_id.clone())
+	else {
 		return Err(format!(
-			"MCP server {url} has an OAuth credential but no oauth.clientId; set one or log in again"
+			"MCP server {url} has an OAuth credential but no client id; set oauth.clientId or log in again"
 		));
 	};
+	let client_secret = settings
+		.client_secret
+		.clone()
+		.or_else(|| tokens.client_secret.clone());
 	let resource = settings.resource.clone().unwrap_or_else(|| url.to_string());
 	let client = McpOAuthClient::new(resource, url);
 	let metadata = client
@@ -382,7 +454,7 @@ async fn provider_for_credentials(
 		client,
 		metadata,
 		client_id,
-		settings.client_secret.clone(),
+		client_secret,
 		Arc::new(credentials),
 		id,
 		tokens,
@@ -403,6 +475,43 @@ mod tests {
 			auth: Some(serde_json::json!({"type": "oauth"})),
 			oauth: Some(oauth),
 		})
+	}
+
+	#[test]
+	fn dcr_client_registration_survives_save_and_refresh() {
+		let store = Arc::new(std::sync::Mutex::new(
+			CredentialStore::in_memory().expect("store"),
+		));
+		let credentials = StoreOAuthCredentials::new(Arc::clone(&store));
+		let id = "mcp_oauth:https://mcp.example/dcr";
+		credentials.save(
+			id,
+			&OAuthTokens {
+				access_token: "access".to_string(),
+				refresh_token: Some("refresh".to_string()),
+				client_id: Some("dcr-client".to_string()),
+				client_secret: Some("dcr-secret".to_string()),
+				..OAuthTokens::default()
+			},
+		);
+		let loaded = credentials.load(id).expect("stored");
+		assert_eq!(loaded.client_id.as_deref(), Some("dcr-client"));
+		assert_eq!(loaded.client_secret.as_deref(), Some("dcr-secret"));
+
+		// A refresh response has no client registration; the stored one is kept
+		// so the next turn can still resolve a client id.
+		credentials.save(
+			id,
+			&OAuthTokens {
+				access_token: "access-2".to_string(),
+				refresh_token: Some("refresh-2".to_string()),
+				..OAuthTokens::default()
+			},
+		);
+		let refreshed = credentials.load(id).expect("refreshed");
+		assert_eq!(refreshed.access_token, "access-2");
+		assert_eq!(refreshed.client_id.as_deref(), Some("dcr-client"));
+		assert_eq!(refreshed.client_secret.as_deref(), Some("dcr-secret"));
 	}
 
 	#[test]

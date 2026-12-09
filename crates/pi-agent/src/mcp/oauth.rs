@@ -263,6 +263,12 @@ pub struct OAuthTokens {
 	pub scope:         Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub token_type:    Option<String>,
+	/// DCR-registered client id, persisted with the credential so later turns
+	/// can refresh without re-registering.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub client_id:     Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub client_secret: Option<String>,
 }
 
 impl OAuthTokens {
@@ -936,6 +942,7 @@ impl McpOAuthClient {
 			expires_at_ms: expires_in.map(|seconds| now_ms().saturating_add(seconds.saturating_mul(1000))),
 			scope,
 			token_type,
+			..OAuthTokens::default()
 		})
 	}
 

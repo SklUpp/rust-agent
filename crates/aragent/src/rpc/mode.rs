@@ -1574,23 +1574,30 @@ impl RpcHost {
 			RpcCommand::GetSessionTree { .. } => Some(ok_data(self.lock_session().session_tree())),
 			RpcCommand::GetInspector { .. } => Some(ok_data(self.lock_session().inspector())),
 			RpcCommand::McpLogin { server_name, .. } => {
-				let (cwd, enable_project_config, extra) = {
+				let (cwd, agent_dir, enable_project_config, extra) = {
 					let session = self.lock_session();
 					(
 						session.cwd.clone(),
+						session.skill_options.agent_dir.clone(),
 						session.config.mcp.enable_project_config(),
 						session.mcp_servers.clone(),
 					)
 				};
-				self
-					.auth
-					.mcp_login(id.as_deref(), &server_name, &cwd, enable_project_config, &extra)
+				self.auth.mcp_login(
+					id.as_deref(),
+					&server_name,
+					&cwd,
+					agent_dir.as_deref(),
+					enable_project_config,
+					&extra,
+				)
 			},
 			RpcCommand::McpLogout { server_name, .. } => {
-				let (cwd, enable_project_config, extra) = {
+				let (cwd, agent_dir, enable_project_config, extra) = {
 					let session = self.lock_session();
 					(
 						session.cwd.clone(),
+						session.skill_options.agent_dir.clone(),
 						session.config.mcp.enable_project_config(),
 						session.mcp_servers.clone(),
 					)
@@ -1599,6 +1606,7 @@ impl RpcHost {
 					id.as_deref(),
 					&server_name,
 					&cwd,
+					agent_dir.as_deref(),
 					enable_project_config,
 					&extra,
 				))

@@ -500,7 +500,7 @@ fn mcp_logout_removes_the_stored_credential_and_login_validates_config() {
 			.expect("store credential");
 	}
 
-	let response = bridge.mcp_logout(None, "demo-oauth", &cwd, true, &[]);
+	let response = bridge.mcp_logout(None, "demo-oauth", &cwd, None, true, &[]);
 	assert!(response.success, "{:?}", response.error);
 	assert_eq!(response.command, "mcp_logout");
 	assert_eq!(response.data.as_ref().expect("data")["serverName"], json!("demo-oauth"));
@@ -518,13 +518,13 @@ fn mcp_logout_removes_the_stored_credential_and_login_validates_config() {
 	);
 
 	let unknown = bridge
-		.mcp_login(None, "missing-server", &cwd, true, &[])
+		.mcp_login(None, "missing-server", &cwd, None, true, &[])
 		.expect("unknown server is rejected immediately");
 	assert!(!unknown.success);
 	assert!(unknown.error.unwrap_or_default().contains("Unknown MCP server"));
 
 	let stdio = bridge
-		.mcp_login(None, "demo-stdio", &cwd, true, &[])
+		.mcp_login(None, "demo-stdio", &cwd, None, true, &[])
 		.expect("non-OAuth server is rejected immediately");
 	assert!(!stdio.success);
 	assert!(stdio.error.unwrap_or_default().contains("does not use OAuth"));

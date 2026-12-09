@@ -2149,6 +2149,13 @@ impl SessionStore {
 		})
 	}
 
+	/// Re-anchor durable message tracking after an out-of-band append.
+	pub fn invalidate_durable_tracking(&self) {
+		if let Some(durable) = &self.durable {
+			durable.invalidate_tracking();
+		}
+	}
+
 	/// Settle every write already queued on this session's durable writer.
 	///
 	/// Operations that read the same database through a separate connection
@@ -5712,94 +5719,166 @@ fn fork_durable_atomic(
 		.map_err(|error| format!("cannot fork session {source_id}: {error}"))?;
 	crate::durable_session::validate_replay_seed(&projected_entries)
 		.map_err(|error| format!("cannot fork session {source_id}: {error}"))?;
-	// Full-journal copy: every branch and every message, abandoned included.
-	let branch_map: HashMap<String, String> = snapshot
-		.branches
-		.iter()
-		.map(|b| (b.id.clone(), format!("branch-{}", output::session_id())))
-		.collect();
+	// Full-journal copy for a plain fork; an entry-targeted fork writes only the
+	// root..=target ancestor path as one clean branch (other branches and
+	// post-target rows must not leak into the new log).
 	let id_map: HashMap<String, String> = snapshot
 		.session_messages
 		.iter()
 		.map(|m| (m.id.clone(), format!("entry-{}", output::session_id())))
 		.collect();
 	let remap = |id: &str| id_map.get(id).cloned().unwrap_or_else(|| id.to_string());
-	let branches: Vec<NewBranch> = snapshot
-		.branches
-		.iter()
-		.map(|b| NewBranch {
-			id: branch_map[&b.id].clone(),
-			session_id: new_id.clone(),
-			parent_branch_id: b
-				.parent_branch_id
-				.as_ref()
-				.and_then(|id| branch_map.get(id).cloned()),
-			parent_message_id: b.parent_message_id.as_ref().map(|id| remap(id)),
-			payload: b.payload.clone(),
-		})
-		.collect();
-	let messages: Vec<NewMessage> = snapshot
-		.session_messages
-		.iter()
-		.map(|m| {
-			let id = remap(&m.id);
-			let mut payload = m.payload.clone();
-			if let Some(obj) = payload.as_object_mut() {
-				obj.insert("id".into(), serde_json::json!(id));
-				if let Some(parent) = &m.parent_message_id {
-					obj.insert("parentId".into(), serde_json::json!(remap(parent)));
-				}
-				if let Some(from) = obj.get("fromId").and_then(|v| v.as_str()).map(str::to_string)
-				{
-					if id_map.contains_key(&from) {
-						obj.insert("fromId".into(), serde_json::json!(remap(&from)));
+	let (branches, messages, projection, active_branch_id, active_leaf_message_id, fork_provenance) =
+		if target_row.is_some() {
+			let fork_branch_id = format!("branch-{}", output::session_id());
+			let by_id: HashMap<&str, &crate::session_store::MessageRecord> = snapshot
+				.session_messages
+				.iter()
+				.map(|row| (row.id.as_str(), row))
+				.collect();
+			let mut fork_messages = Vec::with_capacity(fork_entries.len());
+			let mut provenance = Vec::new();
+			for entry in &fork_entries {
+				let row = by_id.get(entry.id.as_str()).ok_or_else(|| {
+					format!("cannot fork session {source_id}: missing entry {}", entry.id)
+				})?;
+				let fork_message_id = id_map.get(&entry.id).cloned().ok_or_else(|| {
+					format!("cannot fork session {source_id}: missing mapping for {}", entry.id)
+				})?;
+				let mut payload = row.payload.clone();
+				if let Some(object) = payload.as_object_mut() {
+					object.insert("id".into(), serde_json::json!(fork_message_id));
+					match &entry.parent_id {
+						Some(parent) => {
+							object.insert("parentId".into(), serde_json::json!(remap(parent)));
+						},
+						None => {
+							object.insert("parentId".into(), Value::Null);
+						},
+					}
+					if let Some(from) = object.get("fromId").and_then(Value::as_str).map(str::to_string)
+						&& id_map.contains_key(&from)
+					{
+						object.insert("fromId".into(), serde_json::json!(remap(&from)));
 					}
 				}
+				fork_messages.push(NewMessage {
+					id: fork_message_id.clone(),
+					session_id: new_id.clone(),
+					branch_id: fork_branch_id.clone(),
+					parent_message_id: entry.parent_id.as_ref().map(|id| remap(id)),
+					payload,
+				});
+				provenance.extend(
+					crate::session_store::ForkProvenance::capture(
+						&snapshot.session_messages,
+						&snapshot.executions,
+						&snapshot.provenance,
+						&entry.id,
+						&fork_message_id,
+					)
+					.map_err(|error| format!("cannot fork session {source_id}: {error}"))?,
+				);
 			}
-			NewMessage {
-				id,
+			let leaf = fork_entries.last().map(|entry| remap(&entry.id));
+			let branch = vec![NewBranch {
+				id: fork_branch_id.clone(),
 				session_id: new_id.clone(),
-				branch_id: branch_map[&m.branch_id].clone(),
-				parent_message_id: m.parent_message_id.as_ref().map(|id| remap(id)),
-				payload,
-			}
-		})
-		.collect();
-	let projection = if target_row.is_some() {
-		None
-	} else {
-		snapshot.projection.map(|mut p| {
-			p.kept = p.kept.into_iter().map(|id| remap(&id)).collect();
-			p.anchor = p.anchor.map(|id| remap(&id));
-			p.rewrites = p
-				.rewrites
-				.into_iter()
-				.map(|(id, content)| (remap(&id), content))
+				parent_branch_id: None,
+				parent_message_id: None,
+				payload: snapshot
+					.branches
+					.iter()
+					.find(|branch| branch.id == source_branch_id)
+					.map(|branch| branch.payload.clone())
+					.unwrap_or_default(),
+			}];
+			(branch, fork_messages, None, fork_branch_id, leaf, provenance)
+		} else {
+			let branch_map: HashMap<String, String> = snapshot
+				.branches
+				.iter()
+				.map(|b| (b.id.clone(), format!("branch-{}", output::session_id())))
 				.collect();
-			p
-		})
-	};
-	let active_branch_id = branch_map[&source_branch_id].clone();
-	let active_leaf_message_id = effective_leaf.as_ref().map(|id| remap(id));
-	let mut fork_provenance = Vec::new();
-	for source_message in &snapshot.session_messages {
-		let fork_message_id = id_map.get(&source_message.id).cloned().ok_or_else(|| {
-			format!(
-				"cannot fork session {source_id}: message mapping missing for {}",
-				source_message.id
+			let branches: Vec<NewBranch> = snapshot
+				.branches
+				.iter()
+				.map(|b| NewBranch {
+					id: branch_map[&b.id].clone(),
+					session_id: new_id.clone(),
+					parent_branch_id: b
+						.parent_branch_id
+						.as_ref()
+						.and_then(|id| branch_map.get(id).cloned()),
+					parent_message_id: b.parent_message_id.as_ref().map(|id| remap(id)),
+					payload: b.payload.clone(),
+				})
+				.collect();
+			let messages: Vec<NewMessage> = snapshot
+				.session_messages
+				.iter()
+				.map(|m| {
+					let id = remap(&m.id);
+					let mut payload = m.payload.clone();
+					if let Some(obj) = payload.as_object_mut() {
+						obj.insert("id".into(), serde_json::json!(id));
+						if let Some(parent) = &m.parent_message_id {
+							obj.insert("parentId".into(), serde_json::json!(remap(parent)));
+						}
+						if let Some(from) = obj.get("fromId").and_then(|v| v.as_str()).map(str::to_string)
+							&& id_map.contains_key(&from)
+						{
+							obj.insert("fromId".into(), serde_json::json!(remap(&from)));
+						}
+					}
+					NewMessage {
+						id,
+						session_id: new_id.clone(),
+						branch_id: branch_map[&m.branch_id].clone(),
+						parent_message_id: m.parent_message_id.as_ref().map(|id| remap(id)),
+						payload,
+					}
+				})
+				.collect();
+			let projection = snapshot.projection.map(|mut p| {
+				p.kept = p.kept.into_iter().map(|id| remap(&id)).collect();
+				p.anchor = p.anchor.map(|id| remap(&id));
+				p.rewrites = p
+					.rewrites
+					.into_iter()
+					.map(|(id, content)| (remap(&id), content))
+					.collect();
+				p
+			});
+			let mut provenance = Vec::new();
+			for source_message in &snapshot.session_messages {
+				let fork_message_id =
+					id_map.get(&source_message.id).cloned().ok_or_else(|| {
+						format!(
+							"cannot fork session {source_id}: message mapping missing for {}",
+							source_message.id
+						)
+					})?;
+				provenance.extend(
+					crate::session_store::ForkProvenance::capture(
+						&snapshot.session_messages,
+						&snapshot.executions,
+						&snapshot.provenance,
+						&source_message.id,
+						&fork_message_id,
+					)
+					.map_err(|error| format!("cannot fork session {source_id}: {error}"))?,
+				);
+			}
+			(
+				branches,
+				messages,
+				projection,
+				branch_map[&source_branch_id].clone(),
+				effective_leaf.as_ref().map(|id| remap(id)),
+				provenance,
 			)
-		})?;
-		fork_provenance.extend(
-			crate::session_store::ForkProvenance::capture(
-				&snapshot.session_messages,
-				&snapshot.executions,
-				&snapshot.provenance,
-				&source_message.id,
-				&fork_message_id,
-			)
-			.map_err(|error| format!("cannot fork session {source_id}: {error}"))?,
-		);
-	}
+		};
 
 	let fork_header_payload = serde_json::to_value(&fork_header).map_err(|e| e.to_string())?;
 	let published_path = crate::durable_session::session_path(&new_dir, &new_id);

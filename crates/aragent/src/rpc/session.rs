@@ -2007,16 +2007,28 @@ impl RpcSession {
 					},
 					_ => false,
 				};
+				let oauth = settings.is_some();
+				let status = if !oauth {
+					"configured"
+				} else if authenticated {
+					"authenticated"
+				} else {
+					"auth_required"
+				};
+				let target = mcp_target(&server.config);
 				json!({
 					"name": server.name,
 					"transport": mcp_transport(&server.config),
-					"target": mcp_target(&server.config),
+					"target": target.clone(),
+					"url": target,
 					"authType": mcp_auth_type(&server.config),
-					"oauthConfigured": settings.is_some(),
+					"oauth": oauth,
+					"oauthConfigured": oauth,
+					"authenticated": authenticated,
 					"oauthAuthenticated": authenticated,
-					// RPC runs spawn MCP sessions per turn and do not keep a live
-					// handle between turns; config discovery has no connection yet.
-					"connected": false,
+					"status": status,
+					// No key when idle: Android's fallback treats `connected:false`
+					// as "not authenticated", which would undo `oauth:true`.
 					"toolCount": 0,
 					"error": Value::Null,
 					"source": server.source_path.display().to_string(),
@@ -2043,11 +2055,16 @@ impl RpcSession {
 			.iter()
 			.map(|file| {
 				let path = std::fs::canonicalize(&file.path).unwrap_or_else(|_| file.path.clone());
+				let scope = if path.starts_with(&project_root) { "project" } else { "user" };
+				let bytes = file.content.len();
 				json!({
 					"path": file.path.display().to_string(),
 					"source": file.path.file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(""),
-					"scope": if path.starts_with(&project_root) { "project" } else { "user" },
-					"bytes": file.content.len(),
+					"scope": scope,
+					"kind": scope,
+					"bytes": bytes,
+					"tokens": bytes.div_ceil(4),
+					"present": true,
 				})
 			})
 			.collect();
@@ -2064,12 +2081,15 @@ impl RpcSession {
 		let memory_entries: Vec<Value> = memory
 			.iter()
 			.map(|record| {
+				let summary = preview_text(&record.body);
 				json!({
 					"id": record.id,
 					"scope": crate::memory_protocol::scope_label(record),
 					"kind": record.origin.as_str(),
-					"summary": preview_text(&record.body),
+					"summary": summary.clone(),
+					"text": summary,
 					"updatedAt": record.updated_at,
+					"createdAt": record.created_at,
 				})
 			})
 			.collect();
@@ -2965,6 +2985,9 @@ impl RpcSession {
 				.store
 				.append_message(&entry)
 				.map_err(|error| Error::new(error.to_string()))?;
+			// The row bypassed `persist_messages`; force a branch re-seed so the
+			// next turn never duplicates it or reports a divergence.
+			self.store.invalidate_durable_tracking();
 			// The next request must rebuild from the branch that now carries the
 			// run, not a pre-run provider-ready override.
 			self.history_messages = None;
@@ -6674,15 +6697,35 @@ mod tests {
 		assert_eq!(cloned[0].message.content.text(), "fork me");
 		assert_eq!(cloned[1].message.content.text(), "cloned answer");
 		let target_id = cloned[0].id.clone();
+		// Make `target_id` upstream of a child branch: branch back to it, then
+		// append a sibling turn. The targeted fork must copy only target's path.
+		session
+			.branch(&target_id)
+			.expect("branch back to the fork target");
+		let sibling = MessageEntry::new(
+			format!("sibling-{}", std::process::id()),
+			Some(target_id.clone()),
+			crate::output::iso8601(std::time::SystemTime::now()),
+			SessionMessage::user(MessageContent::Text("sibling turn".to_string()), 1),
+		);
+		session
+			.store
+			.append_message(&sibling)
+			.expect("append sibling branch");
 
 		// `entryId` forks only the path ending at that session-tree node.
 		let targeted = session
 			.fork(None, Some(&target_id), Some("Targeted title"))
-			.expect("targeted fork");
+			.expect("targeted fork upstream of a child branch");
 		assert_eq!(targeted["name"], "Targeted title");
 		let targeted_branch: Vec<&MessageEntry> = session.store.branch_messages();
 		assert_eq!(targeted_branch.len(), 1);
 		assert_eq!(targeted_branch[0].message.content.text(), "fork me");
+		assert_eq!(
+			session.store.messages().len(),
+			1,
+			"rows after the target (assistant and sibling) must not be copied"
+		);
 		assert_eq!(
 			session.store.leaf_id(),
 			targeted_branch.last().map(|entry| entry.id.as_str())
@@ -8585,6 +8628,9 @@ mod tests {
 		assert_eq!(files[0]["source"].as_str(), Some("AGENTS.md"));
 		assert!(files[0]["scope"].is_string());
 		assert_eq!(files[0]["bytes"].as_u64(), Some(5));
+		assert_eq!(files[0]["tokens"].as_u64(), Some(2));
+		assert_eq!(files[0]["kind"].as_str(), files[0]["scope"].as_str());
+		assert_eq!(files[0]["present"].as_bool(), Some(true));
 		assert!(inspector["memoryEntries"].is_array());
 	}
 
@@ -8630,6 +8676,132 @@ mod tests {
 		let excluded =
 			crate::runtime::history_messages_from_entries(&[entry(true)]).expect("excluded");
 		assert!(excluded.is_empty(), "excluded bash must not reach the model");
+	}
+
+	#[tokio::test]
+	async fn bash_execution_survives_durable_turn_and_reopen() {
+		use pi_agent::DurableBoundary as _;
+
+		let cwd = std::env::temp_dir();
+		let nanos = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.unwrap_or_default()
+			.as_nanos();
+		let dir = cwd.join(format!("omp-rpc-bash-durable-{}-{nanos}", std::process::id()));
+		std::fs::create_dir_all(&dir).expect("session dir");
+		let make_launch = |session_dir: std::path::PathBuf| {
+			let mut config = Config::default();
+			config.checkpoint.enabled = Some(true);
+			RpcLaunch {
+				runner: Arc::new(NoopRunner),
+				config,
+				cwd: cwd.clone(),
+				prompts: Prompts::default(),
+				skill_snapshot: SkillSnapshot::new(),
+				skill_options: LoadOptions::new(cwd.clone()),
+				catalog: Arc::new(Catalog::default()),
+				agent_db: cwd.join("agent.db"),
+				approval_mode: ApprovalMode::Yolo,
+				allow: Vec::new(),
+				model: Some("local/mock-model".to_string()),
+				provider: Some("local".to_string()),
+				api_key: Some("sk-test".to_string()),
+				thinking: None,
+				restore_model: false,
+				prewalk: None,
+				plan_yolo: None,
+				max_time: None,
+				max_turns: 8,
+				tools_enabled: true,
+				prompt_cache_key: None,
+				prompt_cache_key_inherited: false,
+				service_tier_explicit: false,
+				provider_session_id: None,
+				store_options: SessionOptions {
+					enabled: true,
+					cwd: cwd.clone(),
+					model: None,
+					provider: None,
+					dir: Some(session_dir),
+					id: Some("rpc-bash-durable".to_string()),
+					continue_latest: false,
+					parent_session: None,
+					no_title: true,
+				},
+				preopened_store: None,
+				steer: None,
+			}
+		};
+		let open = || {
+			let sink: Arc<dyn FrameSink> = Arc::new(NullSink);
+			RpcSession::open(
+				make_launch(dir.clone()),
+				Approvals::new(ApprovalMode::Yolo, Vec::new()),
+				Arc::new(HostToolBridge::new(Arc::clone(&sink))),
+				Arc::new(HostUriBridge::new(Arc::clone(&sink))),
+				Arc::new(InternalUrlRouter::new()),
+				Arc::new(NoopObserver),
+				Arc::new(NoopResolver),
+			)
+			.expect("open durable session")
+		};
+		let mut session = open();
+		let mut prepared = start_turn(&mut session, "turn one");
+		session
+			.store
+			.durable_boundary()
+			.expect("durable boundary")
+			.persist_messages(&[
+				pi_agent::Message::user("turn one"),
+				pi_agent::Message::assistant("answer one"),
+			])
+			.await
+			.expect("persist turn one");
+		session
+			.finish_turn(&mut prepared, &TurnOutcome::default())
+			.expect("finish turn one");
+
+		session
+			.record_bash_execution("echo hi", "hi", Some(0), false, false)
+			.expect("record bash");
+
+		let mut prepared2 = start_turn(&mut session, "turn two");
+		let mut turn_two = session
+			.request("turn two".to_string(), Vec::new(), false)
+			.expect("turn two request")
+			.history_messages
+			.expect("turn two history");
+		assert!(
+			turn_two.iter().any(|message| message.content.contains("Ran `echo hi`")),
+			"recorded bash must be part of the next turn's history"
+		);
+		turn_two.push(pi_agent::Message::user("turn two"));
+		turn_two.push(pi_agent::Message::assistant("answer two"));
+		session
+			.store
+			.durable_boundary()
+			.expect("durable boundary")
+			.persist_messages(&turn_two)
+			.await
+			.expect("persist after bash must not diverge");
+		session
+			.finish_turn(&mut prepared2, &TurnOutcome::default())
+			.expect("finish turn two");
+		assert_eq!(session.store.messages().len(), 5);
+
+		drop(session);
+		let reopened = open();
+		let branch: Vec<&MessageEntry> = reopened.store.branch_messages();
+		assert_eq!(branch.len(), 5);
+		assert_eq!(
+			branch
+				.iter()
+				.filter(|entry| entry.message.role == "bashExecution")
+				.count(),
+			1,
+			"bash row must not be duplicated"
+		);
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 }
 

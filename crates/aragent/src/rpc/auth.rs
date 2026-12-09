@@ -177,12 +177,22 @@ struct ProvidersJob {
 	worker: Option<JoinHandle<()>>,
 }
 
+/// One in-flight interactive MCP login. The cancel flag is polled by the
+/// OAuth callback wait, and `done` lets shutdown join without hanging on a
+/// network timeout.
+struct McpLoginJob {
+	cancel: Arc<AtomicBool>,
+	worker: Option<JoinHandle<()>>,
+	done:   Arc<(Mutex<bool>, Condvar)>,
+}
+
 /// RPC-owned auth surface: providers, single-flight login, runtime resolver.
 pub struct AuthBridge {
 	backend:    Arc<Mutex<AuthBackend>>,
 	sink:       Arc<dyn FrameSink>,
 	ui:         Arc<ExtensionUiBridge>,
 	login:          Arc<Mutex<Option<ActiveLogin>>>,
+	mcp_login:      Arc<Mutex<Option<McpLoginJob>>>,
 	next_login:     AtomicU64,
 	providers:      Arc<Mutex<Option<ProvidersJob>>>,
 	next_providers: AtomicU64,
@@ -210,6 +220,7 @@ impl AuthBridge {
 			sink,
 			ui,
 			login: Arc::new(Mutex::new(None)),
+			mcp_login: Arc::new(Mutex::new(None)),
 			next_login: AtomicU64::new(1),
 			providers: Arc::new(Mutex::new(None)),
 			next_providers: AtomicU64::new(1),
@@ -226,7 +237,12 @@ impl AuthBridge {
 
 	#[must_use]
 	pub fn is_logging_in(&self) -> bool {
-		lock_poisoned(&self.login).is_some()
+		if lock_poisoned(&self.login).is_some() {
+			return true;
+		}
+		lock_poisoned(&self.mcp_login)
+			.as_ref()
+			.is_some_and(|job| !*lock_poisoned(&job.done.0))
 	}
 
 	/// `get_login_providers` response. TS shape
@@ -407,10 +423,12 @@ impl AuthBridge {
 		id: Option<&str>,
 		server_name: &str,
 		cwd: &Path,
+		agent_dir: Option<&Path>,
 		enable_project_config: bool,
 		extra: &[DiscoveredMcpServer],
 	) -> Option<RpcResponse> {
-		let Some(server) = find_mcp_server(server_name, cwd, enable_project_config, extra) else {
+		let Some(server) = find_mcp_server(server_name, cwd, agent_dir, enable_project_config, extra)
+		else {
 			return Some(RpcResponse::error(
 				id,
 				"mcp_login",
@@ -432,6 +450,24 @@ impl AuthBridge {
 			));
 		};
 		let credential_id = settings.credential_id(url);
+		{
+			let mut slot = lock_poisoned(&self.mcp_login);
+			if slot
+				.as_ref()
+				.is_some_and(|job| !*lock_poisoned(&job.done.0))
+			{
+				return Some(RpcResponse::error(
+					id,
+					"mcp_login",
+					"MCP login already in progress",
+				));
+			}
+			if let Some(job) = slot.take()
+				&& let Some(worker) = job.worker
+			{
+				let _ = worker.join();
+			}
+		}
 		let sink = Arc::clone(&self.sink);
 		let backend = Arc::clone(&self.backend);
 		let response_id = id.map(str::to_string);
@@ -439,6 +475,10 @@ impl AuthBridge {
 		let frame_name = login_name.clone();
 		let config = server.config.clone();
 		let frame_sink = Arc::clone(&sink);
+		let cancel = Arc::new(AtomicBool::new(false));
+		let worker_cancel = Arc::clone(&cancel);
+		let done = Arc::new((Mutex::new(false), Condvar::new()));
+		let worker_done = Arc::clone(&done);
 		let spawned = std::thread::Builder::new()
 			.name("omp-rpc-mcp-login".to_string())
 			.spawn(move || {
@@ -457,6 +497,7 @@ impl AuthBridge {
 							config:      &config,
 							settings:    &settings,
 						},
+						worker_cancel,
 						open,
 					))?;
 					let authorized_at = std::time::SystemTime::now()
@@ -467,6 +508,8 @@ impl AuthBridge {
 						access: tokens.access_token,
 						refresh: tokens.refresh_token.unwrap_or_default(),
 						expires: tokens.expires_at_ms.map(|ms| ms as i64).unwrap_or(0),
+						client_id: tokens.client_id,
+						client_secret: tokens.client_secret,
 						authorized_at: Some(authorized_at),
 						..OAuthCredentials::default()
 					});
@@ -491,9 +534,18 @@ impl AuthBridge {
 					),
 				};
 				sink.send_response(response);
+				*lock_poisoned(&worker_done.0) = true;
+				worker_done.1.notify_all();
 			});
 		match spawned {
-			Ok(_) => None,
+			Ok(worker) => {
+				*lock_poisoned(&self.mcp_login) = Some(McpLoginJob {
+					cancel,
+					worker: Some(worker),
+					done,
+				});
+				None
+			},
 			Err(error) => Some(RpcResponse::error(
 				id,
 				"mcp_login",
@@ -509,10 +561,12 @@ impl AuthBridge {
 		id: Option<&str>,
 		server_name: &str,
 		cwd: &Path,
+		agent_dir: Option<&Path>,
 		enable_project_config: bool,
 		extra: &[DiscoveredMcpServer],
 	) -> RpcResponse {
-		let Some(server) = find_mcp_server(server_name, cwd, enable_project_config, extra) else {
+		let Some(server) = find_mcp_server(server_name, cwd, agent_dir, enable_project_config, extra)
+		else {
 			return RpcResponse::error(
 				id,
 				"mcp_logout",
@@ -559,13 +613,20 @@ impl AuthBridge {
 	/// dialog it registered (upstream `method:"cancel"` frame). Unrelated
 	/// extension dialogs are never swept.
 	pub fn cancel_login(&self) -> bool {
+		let mut cancelled = false;
 		let cancel = {
 			let active = lock_poisoned(&self.login);
-			let Some(active) = active.as_ref() else { return false };
-			active.cancel.clone()
+			active.as_ref().map(|active| active.cancel.clone())
 		};
-		cancel.cancel();
-		true
+		if let Some(cancel) = cancel {
+			cancel.cancel();
+			cancelled = true;
+		}
+		if let Some(job) = lock_poisoned(&self.mcp_login).as_ref() {
+			job.cancel.store(true, Ordering::SeqCst);
+			cancelled |= !*lock_poisoned(&job.done.0);
+		}
+		cancelled
 	}
 
 	/// Cancel and join the login bounded by `timeout`. `true` when nothing is
@@ -573,7 +634,9 @@ impl AuthBridge {
 	/// token is already fired, so it exits at its next check) rather than
 	/// blocking shutdown on a network timeout.
 	pub fn shutdown(&self, timeout: Duration) -> bool {
+		let deadline = Instant::now() + timeout;
 		let providers = lock_poisoned(&self.providers).take();
+		let mcp = lock_poisoned(&self.mcp_login).take();
 		let active = lock_poisoned(&self.login).take();
 		if let Some(job) = providers {
 			// Cancelled before the join: the lock loop exits at its next 20 ms poll,
@@ -583,11 +646,33 @@ impl AuthBridge {
 				let _ = worker.join();
 			}
 		}
+		let mut mcp_finished = true;
+		if let Some(job) = mcp {
+			job.cancel.store(true, Ordering::SeqCst);
+			let (flag, ready) = &*job.done;
+			let mut done = lock_poisoned(flag);
+			while !*done {
+				let remaining = deadline.saturating_duration_since(Instant::now());
+				if remaining.is_zero() {
+					break;
+				}
+				let (guard, _) = ready
+					.wait_timeout(done, remaining)
+					.unwrap_or_else(PoisonError::into_inner);
+				done = guard;
+			}
+			mcp_finished = *done;
+			drop(done);
+			if mcp_finished
+				&& let Some(worker) = job.worker
+			{
+				let _ = worker.join();
+			}
+		}
 		// Nothing to close when no login owns the bridge: dialogs are login-owned
 		// and every login joins its prompt before retiring (see `cancel_login`).
-		let Some(active) = active else { return true };
+		let Some(active) = active else { return mcp_finished };
 		active.cancel.cancel();
-		let deadline = Instant::now() + timeout;
 		let (flag, ready) = &*active.done;
 		let mut done = lock_poisoned(flag);
 		while !*done {
@@ -607,7 +692,7 @@ impl AuthBridge {
 				let _ = worker.join();
 			}
 		}
-		finished
+		finished && mcp_finished
 	}
 }
 
@@ -621,10 +706,13 @@ fn retire_login(login: &Mutex<Option<ActiveLogin>>, id: u64) {
 fn find_mcp_server(
 	name: &str,
 	cwd: &Path,
+	agent_dir: Option<&Path>,
 	enable_project_config: bool,
 	extra: &[DiscoveredMcpServer],
 ) -> Option<DiscoveredMcpServer> {
-	let agent_dir = crate::dirs::agent_dir();
+	let agent_dir = agent_dir
+		.map(Path::to_path_buf)
+		.unwrap_or_else(crate::dirs::agent_dir);
 	let report = crate::config::discover_mcp_servers_with_paths(cwd, &agent_dir, enable_project_config);
 	report
 		.servers
