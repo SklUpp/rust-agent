@@ -74,6 +74,7 @@ data class RuntimeConfig(
     val routerStateDir: String? = null,
     val model: String? = null,
     val provider: String? = null,
+    val thinking: String? = null,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     val approvalMode: String = "yolo",
     val maxTurns: Int = 0,

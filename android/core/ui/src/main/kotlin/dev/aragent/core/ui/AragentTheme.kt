@@ -151,8 +151,15 @@ private val AragentShapes = Shapes(
 )
 
 @Composable
-fun AragentTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+fun AragentTheme(
+    themeMode: String = "system",
+    content: @Composable () -> Unit,
+) {
+    val dark = when (themeMode) {
+        "dark" -> true
+        "light" -> false
+        else -> isSystemInDarkTheme()
+    }
     val context = LocalContext.current
     val colors = when {
         Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(context)

@@ -10,6 +10,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import dev.aragent.core.data.log.AragentLog
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import dev.aragent.core.data.workspace.WorkspaceSafRepository
 class MainActivity : ComponentActivity() {
 
@@ -37,7 +39,8 @@ class MainActivity : ComponentActivity() {
             sessionsDir = connection.sessionsDir,
         )
         setContent {
-            AragentTheme {
+            val themeMode by connection.themeMode.collectAsState()
+            AragentTheme(themeMode = themeMode) {
                 AppNavHost(connection = connection, factory = factory)
             }
         }

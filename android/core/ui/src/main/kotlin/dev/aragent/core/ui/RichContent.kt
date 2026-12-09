@@ -276,7 +276,7 @@ fun MarkdownText(
                         else -> MaterialTheme.typography.labelLarge
                     }
                     Text(
-                        text = renderInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
+                        text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
                         style = style,
                     )
                 }
@@ -292,7 +292,7 @@ fun MarkdownText(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = renderInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
+                            text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f),
                         )
@@ -300,7 +300,7 @@ fun MarkdownText(
                 }
                 is MarkdownBlock.Paragraph -> {
                     Text(
-                        text = renderInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
+                        text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -326,7 +326,7 @@ fun MarkdownText(
                                     .background(MaterialTheme.colorScheme.primary),
                             )
                             Text(
-                                text = renderInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
+                                text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -437,7 +437,7 @@ private fun MarkdownTableRow(
     ) {
         cells.forEachIndexed { index, cell ->
             Text(
-                text = renderInlineMarkdown(cell.ifBlank { " " }, inlineCodeBg, inlineCodeFg),
+                text = rememberInlineMarkdown(cell.ifBlank { " " }, inlineCodeBg, inlineCodeFg),
                 style = if (isHeader) {
                     MaterialTheme.typography.labelMedium
                 } else {
@@ -450,6 +450,15 @@ private fun MarkdownTableRow(
             )
         }
     }
+}
+
+@Composable
+private fun rememberInlineMarkdown(
+    text: String,
+    codeBg: androidx.compose.ui.graphics.Color,
+    codeFg: androidx.compose.ui.graphics.Color,
+): AnnotatedString = remember(text, codeBg, codeFg) {
+    renderInlineMarkdown(text, codeBg, codeFg)
 }
 
 private fun renderInlineMarkdown(

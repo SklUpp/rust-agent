@@ -1,16 +1,18 @@
 active_flow: execute-plan
 active_epic_id: e15
-active_story_id: e15s05
+active_story_id: e15s04
 git:
   branch: feat/android-apk
-  head: 32286b244c
+  head: 5b698a5fe7
 handoff:
-  last_step_completed: "Delivered P1-P5, end-to-end logcat across Kotlin/Rust/Go (Aragent* tags + panic hooks + secret redaction), and parallelized/cached CI in .github/workflows/android-apk.yml; CI run 47993369616 (32286b244c) green across all 5 jobs; debug APK verified and saved to /sdcard/Download/aragent-debug-32286b244c.apk."
+  last_step_completed: "Completed targetSdk 28 migration, durable session listing/deletion, full omp RPC parity, per-workspace session preservation, and ANR-safe RuntimeConfig locking; CI run 48066235100 (5b698a5fe7) green across all 5 jobs; verified APK saved at /sdcard/Download/aragent-debug-5b698a5fe7.apk. Phase 6 UI optimization, Markdown tables, session cwd filtering, 3-tab settings/themeMode, and Rust metrics/thinking/auto_compaction fixes in progress."
   open_decisions:
-    - "R0.4: live Termux filesystem MCP smoke written (cf1e673) behind ARAGENT_LIVE_FILESYSTEM_SMOKE; skipped in CI."
-    - "Live device proof of arag artifact on Termux/Android arm64 and Android debug APK smoke pending."
-    - "fastproot/Linux env, deferred R3 kernel sandbox, macOS/Windows CI matrix, and 9Router supervisor integration excluded/deferred."
-    - "2026-12-08: Android APK spec approved (1a, 2a, 3b updated to standard Yolo default with DeniedUnattended on backgrounded prompts, 4a) as temporary priority focus (e15); per-session SQLite DB refactor and universal v0.2.0 closure (e14) deferred until post-APK."
+    - "fastproot / Linux rootfs deferred by user decision; keep Android brush shell."
+    - "OAuth /login UI in Android app deferred by user decision; keep provider login on Router tab."
+    - "APK device install cancelled by user; verify via local checks + CI + APK inspection."
+    - "Compaction methodOrder (shake/soft/handoff) and context-overflow single-retry loop open in crates/aragent/src/rpc/mode.rs:1906."
+    - "Schema-driven Settings expansion (config.yml fields: edit.mode, readLineNumbers, tools.maxTimeout, compaction.*, memory.backend) awaiting scope confirmation."
+    - "R0.4 live Termux filesystem MCP smoke (cf1e673) and R12 v0.2.0 release closure deferred until post-APK."
 next_skill: verify-work
 next_work:
-  - "Await user approval to install /sdcard/Download/aragent-debug-32286b244c.apk and capture Aragent* logcat on device."
+  - "Re-review and integrate feature-chat-parity, complete AppNavHost wiring, review commits with reviewer agent, and verify green CI + APK."

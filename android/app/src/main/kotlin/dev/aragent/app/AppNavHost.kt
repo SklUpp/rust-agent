@@ -1,17 +1,24 @@
 package dev.aragent.app
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.outlined.Chat
@@ -45,8 +52,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -57,8 +67,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import dev.aragent.core.ui.ErrorBannerCard
-import dev.aragent.core.ui.StatusPill
-import dev.aragent.core.ui.StatusTone
 import dev.aragent.feature.chat.ChatScreen
 import dev.aragent.feature.chat.ChatViewModel
 import dev.aragent.feature.projects.ProjectsScreen
@@ -82,7 +90,7 @@ sealed class Route(
 
 private val routes = listOf(Route.Chat, Route.Projects, Route.Sessions, Route.Router)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AppNavHost(
     connection: AgentConnection,
@@ -108,6 +116,7 @@ fun AppNavHost(
 
     val chatState by chatVm.state.collectAsState()
     val routerState by routerVm.state.collectAsState()
+    val themeMode by connection.themeMode.collectAsState()
 
     fun navigateTo(route: Route) {
         navController.navigate(route.route) {
@@ -118,6 +127,7 @@ fun AppNavHost(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         val compact = maxWidth < 600.dp
         Scaffold(
             topBar = {
@@ -153,11 +163,6 @@ fun AppNavHost(
                                 contentDescription = "Agent settings",
                             )
                         }
-                        StatusPill(
-                            label = if (serviceConnected) "Online" else "Stopped",
-                            tone = if (serviceConnected) StatusTone.Success else StatusTone.Neutral,
-                            modifier = Modifier.padding(end = 6.dp),
-                        )
                         FilledTonalButton(
                             onClick = {
                                 if (serviceConnected) connection.stopAgent() else connection.startOrRestartAgent()
@@ -167,6 +172,19 @@ fun AppNavHost(
                                 .padding(end = 8.dp)
                                 .heightIn(min = 34.dp),
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (serviceConnected) {
+                                            MaterialTheme.colorScheme.tertiary
+                                        } else {
+                                            MaterialTheme.colorScheme.outline
+                                        },
+                                    ),
+                            )
+                            Spacer(Modifier.width(6.dp))
                             Icon(
                                 imageVector = if (serviceConnected) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
                                 contentDescription = null,
@@ -179,7 +197,7 @@ fun AppNavHost(
                 )
             },
             bottomBar = {
-                if (compact) {
+                if (compact && !imeVisible) {
                     NavigationBar {
                         routes.forEach { route ->
                             val selected = currentRoute == route
@@ -202,7 +220,7 @@ fun AppNavHost(
                 }
             },
         ) { padding ->
-            Row(modifier = Modifier.padding(padding).fillMaxSize()) {
+            Row(modifier = Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
                 if (!compact) {
                     NavigationRail(modifier = Modifier.fillMaxHeight()) {
                         routes.forEach { route ->
@@ -281,6 +299,10 @@ fun AppNavHost(
                                 onOpenSubagentTranscript = chatVm::openSubagentTranscript,
                                 onCloseSubagentTranscript = chatVm::closeSubagentTranscript,
                                 onDismissOpenUrl = chatVm::dismissOpenUrl,
+                                onAbortAndPrompt = chatVm::abortAndPrompt,
+                                onLoadNextMessagesPage = { chatVm.loadNextMessagesPage() },
+                                onLoadFirstMessagesPage = { chatVm.loadMessagesPage() },
+                                onOpenModelPicker = { if (chatState.models.isEmpty()) chatVm.loadModels() },
                             )
                         }
                         composable(Route.Projects.route) {
@@ -325,6 +347,7 @@ fun AppNavHost(
                                 onExportHtml = { sessionsVm.exportHtml() },
                                 onCompactSession = { sessionsVm.compactSession() },
                                 onHandoff = { instructions -> sessionsVm.handoff(instructions) },
+                                activeWorkspacePath = activeWorkspace.absolutePath,
                             )
                         }
                         composable(Route.Router.route) {
@@ -354,6 +377,20 @@ fun AppNavHost(
                 connection.startOrRestartAgent()
             },
             onDismiss = { showSettings = false },
+            fastModeEnabled = chatState.fastModeEnabled,
+            autoRetryEnabled = chatState.autoRetry,
+            autoCompactionEnabled = chatState.autoCompaction,
+            steeringMode = chatState.steeringMode,
+            followUpMode = chatState.followUpMode,
+            interruptMode = chatState.interruptMode,
+            onToggleFastMode = chatVm::setFastMode,
+            onToggleAutoRetry = chatVm::setAutoRetry,
+            onToggleAutoCompaction = chatVm::toggleAutoCompaction,
+            onSetSteeringMode = chatVm::setSteeringMode,
+            onSetFollowUpMode = chatVm::setFollowUpMode,
+            onSetInterruptMode = chatVm::setInterruptMode,
+            themeMode = themeMode,
+            onSelectThemeMode = connection::setThemeMode,
         )
     }
 }

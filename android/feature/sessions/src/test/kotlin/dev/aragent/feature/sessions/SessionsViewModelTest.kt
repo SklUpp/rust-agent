@@ -369,4 +369,34 @@ class SessionsViewModelTest {
             assertEquals(1, viewModel.state.value.sessions.size)
             assertEquals("Loaded on ready", viewModel.state.value.sessions.single().name)
         }
+
+    @Test
+    fun loadSessionsParsesWorkspaceCwd() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val sessionsDir = temp.newFolder("sessions")
+            backend.listSessionsResult = buildJsonObject {
+                put("ok", true)
+                put(
+                    "sessions",
+                    kotlinx.serialization.json.buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("id", "proj-1")
+                                put("title", "Workspace session")
+                                put("cwd", "/sdcard/Projects/demo")
+                                put("modifiedMs", 6000L)
+                                put("sizeBytes", 1024L)
+                                put("path", File(sessionsDir, "proj-1.jsonl").absolutePath)
+                            },
+                        )
+                    },
+                )
+            }.toString()
+
+            val viewModel = createViewModel(backend, sessionsDir, mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            assertEquals("/sdcard/Projects/demo", viewModel.state.value.sessions.single().cwd)
+        }
 }

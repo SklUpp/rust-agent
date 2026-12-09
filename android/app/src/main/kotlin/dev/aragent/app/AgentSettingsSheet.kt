@@ -24,6 +24,10 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,6 +59,11 @@ private val APPROVAL_MODES = listOf(
     "write" to "Write (ask on shell/edit)",
     "ask" to "Ask (confirm every action)",
 )
+private enum class SettingsTab(val label: String) {
+    AGENT("Agent"),
+    STORAGE("Storage"),
+    DIAGNOSTICS("Diagnostics"),
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,11 +74,26 @@ fun AgentSettingsSheet(
     onSelectApprovalMode: (String) -> Unit,
     onRestartAgent: () -> Unit,
     onDismiss: () -> Unit,
+    fastModeEnabled: Boolean = false,
+    autoRetryEnabled: Boolean = false,
+    autoCompactionEnabled: Boolean = true,
+    steeringMode: String = "one-at-a-time",
+    followUpMode: String = "one-at-a-time",
+    interruptMode: String = "wait",
+    onToggleFastMode: (Boolean) -> Unit = {},
+    onToggleAutoRetry: (Boolean) -> Unit = {},
+    onToggleAutoCompaction: () -> Unit = {},
+    onSetSteeringMode: (String) -> Unit = {},
+    onSetFollowUpMode: (String) -> Unit = {},
+    onSetInterruptMode: (String) -> Unit = {},
+    themeMode: String = "system",
+    onSelectThemeMode: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     var refreshTick by remember { mutableStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(0) }
     val diagnostics = remember(approvalMode, serviceConnected, refreshTick) {
         diagnosticsProvider()
     }
@@ -113,113 +138,255 @@ fun AgentSettingsSheet(
                     Icon(Icons.Outlined.Refresh, contentDescription = "Refresh diagnostics")
                 }
             }
-
-            Text("Approval mode", style = MaterialTheme.typography.titleSmall)
-            Text(
-                text = "Switching approval mode restarts the runtime on the active workspace. Backgrounded prompts still fail closed.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                APPROVAL_MODES.forEach { (mode, label) ->
-                    FilterChip(
-                        selected = approvalMode == mode,
-                        onClick = { onSelectApprovalMode(mode) },
-                        label = { Text(label) },
-                        modifier = Modifier.fillMaxWidth(),
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SettingsTab.entries.forEachIndexed { index, tab ->
+                    SegmentedButton(
+                        selected = selectedTab == index,
+                        onClick = { selectedTab = index },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = index,
+                            count = SettingsTab.entries.size,
+                        ),
+                        label = { Text(tab.label, maxLines = 1) },
                     )
                 }
             }
 
-            HorizontalDivider()
-
-            Text("Storage & targetSdk 28", style = MaterialTheme.typography.titleSmall)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (Build.VERSION.SDK_INT <= 32) {
-                    StatusPill(
-                        label = if (legacyStorageGranted) "Storage granted" else "Storage denied",
-                        tone = if (legacyStorageGranted) StatusTone.Success else StatusTone.Warning,
+            when (SettingsTab.entries[selectedTab]) {
+                SettingsTab.AGENT -> {
+                    Text("Approval mode", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Switching approval mode restarts the runtime on the active workspace. Backgrounded prompts still fail closed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else {
-                    StatusPill(label = "Scoped (API 33+)", tone = StatusTone.Neutral)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    StatusPill(
-                        label = if (allFilesGranted) "All files: ON" else "All files: OFF",
-                        tone = if (allFilesGranted) StatusTone.Success else StatusTone.Neutral,
-                    )
-                }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !allFilesGranted) {
-                TextButton(
-                    onClick = {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                            Uri.parse("package:${context.packageName}"),
-                        )
-                        runCatching { context.startActivity(intent) }
-                    },
-                ) {
-                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Grant All Files Access in Settings")
-                }
-            }
-
-            HorizontalDivider()
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Runtime environment", style = MaterialTheme.typography.titleSmall)
-                Row {
-                    TextButton(
-                        onClick = {
-                            val text = diagnostics.entries.joinToString("\n") { "${it.key}=${it.value}" }
-                            clipboard.setText(AnnotatedString(text))
-                        },
-                    ) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Copy")
-                    }
-                    TextButton(onClick = onRestartAgent) {
-                        Text("Restart")
-                    }
-                }
-            }
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    diagnostics.forEach { (key, value) ->
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = key,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Text(
-                                text = value,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        APPROVAL_MODES.forEach { (mode, label) ->
+                            FilterChip(
+                                selected = approvalMode == mode,
+                                onClick = { onSelectApprovalMode(mode) },
+                                label = { Text(label) },
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
+
+                    HorizontalDivider()
+                    Text("Execution", style = MaterialTheme.typography.titleSmall)
+                    SettingsSwitchRow(
+                        title = "Fast mode",
+                        subtitle = "Prefer low-latency fast decoding when supported",
+                        checked = fastModeEnabled,
+                        enabled = serviceConnected,
+                        onCheckedChange = onToggleFastMode,
+                    )
+                    SettingsSwitchRow(
+                        title = "Auto-retry",
+                        subtitle = "Retry transient provider rate-limit or network failures",
+                        checked = autoRetryEnabled,
+                        enabled = serviceConnected,
+                        onCheckedChange = onToggleAutoRetry,
+                    )
+                    SettingsSwitchRow(
+                        title = "Auto-compaction",
+                        subtitle = "Compact history automatically near context limit",
+                        checked = autoCompactionEnabled,
+                        enabled = serviceConnected,
+                        onCheckedChange = { onToggleAutoCompaction() },
+                    )
+
+                    HorizontalDivider()
+                    Text("Queue & interrupt", style = MaterialTheme.typography.titleSmall)
+                    QueueOptionRow(
+                        label = "Steering",
+                        options = listOf("one-at-a-time", "all"),
+                        selected = steeringMode,
+                        enabled = serviceConnected,
+                        onSelect = onSetSteeringMode,
+                    )
+                    QueueOptionRow(
+                        label = "Follow-up",
+                        options = listOf("one-at-a-time", "all"),
+                        selected = followUpMode,
+                        enabled = serviceConnected,
+                        onSelect = onSetFollowUpMode,
+                    )
+                    QueueOptionRow(
+                        label = "Interrupt",
+                        options = listOf("wait", "immediate"),
+                        selected = interruptMode,
+                        enabled = serviceConnected,
+                        onSelect = onSetInterruptMode,
+                    )
+                    HorizontalDivider()
+                    Text("Appearance", style = MaterialTheme.typography.titleSmall)
+                    QueueOptionRow(
+                        label = "Theme",
+                        options = listOf("system", "dark", "light"),
+                        selected = themeMode,
+                        enabled = true,
+                        onSelect = onSelectThemeMode,
+                    )
                 }
+
+                SettingsTab.STORAGE -> {
+                    Text("Storage & targetSdk 28", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (Build.VERSION.SDK_INT <= 32) {
+                            StatusPill(
+                                label = if (legacyStorageGranted) "Storage granted" else "Storage denied",
+                                tone = if (legacyStorageGranted) StatusTone.Success else StatusTone.Warning,
+                            )
+                        } else {
+                            StatusPill(label = "Scoped (API 33+)", tone = StatusTone.Neutral)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            StatusPill(
+                                label = if (allFilesGranted) "All files: ON" else "All files: OFF",
+                                tone = if (allFilesGranted) StatusTone.Success else StatusTone.Neutral,
+                            )
+                        }
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !allFilesGranted) {
+                        TextButton(
+                            onClick = {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:${context.packageName}"),
+                                )
+                                runCatching { context.startActivity(intent) }
+                            },
+                        ) {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Grant All Files Access in Settings")
+                        }
+                    }
+                    Text(
+                        text = "OAuth provider accounts stay managed via the Router tab.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                SettingsTab.DIAGNOSTICS -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Runtime environment", style = MaterialTheme.typography.titleSmall)
+                        Row {
+                            TextButton(
+                                onClick = {
+                                    val text = diagnostics.entries.joinToString("\n") { "${it.key}=${it.value}" }
+                                    clipboard.setText(AnnotatedString(text))
+                                },
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Copy")
+                            }
+                            TextButton(onClick = onRestartAgent) {
+                                Text("Restart")
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            diagnostics.forEach { (key, value) ->
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = key,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        text = value,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+        )
+    }
+}
+
+@Composable
+private fun QueueOptionRow(
+    label: String,
+    options: List<String>,
+    selected: String,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(end = 8.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.forEach { option ->
+                FilterChip(
+                    selected = selected == option,
+                    onClick = { onSelect(option) },
+                    enabled = enabled,
+                    label = { Text(option, maxLines = 1) },
+                )
             }
         }
     }

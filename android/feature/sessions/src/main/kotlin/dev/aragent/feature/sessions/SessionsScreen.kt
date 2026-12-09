@@ -66,6 +66,7 @@ import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.NoticeBanner
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -91,13 +92,30 @@ fun SessionsScreen(
     onExportHtml: () -> Unit = {},
     onCompactSession: () -> Unit = {},
     onHandoff: (String?) -> Unit = {},
+    activeWorkspacePath: String? = null,
     modifier: Modifier = Modifier,
 ) {
     var pathInput by rememberSaveable { mutableStateOf("") }
     var branchInput by rememberSaveable { mutableStateOf("") }
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var filterCurrentWorkspace by rememberSaveable { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<SessionEntry?>(null) }
+    val normalizedWorkspace = remember(activeWorkspacePath) {
+        activeWorkspacePath?.let { raw -> runCatching { File(raw).canonicalPath }.getOrElse { raw } }
+    }
+    val hasAnyCwd = remember(state.sessions) { state.sessions.any { !it.cwd.isNullOrBlank() } }
+    val visibleSessions = remember(state.sessions, filterCurrentWorkspace, normalizedWorkspace) {
+        if (!filterCurrentWorkspace || normalizedWorkspace == null) {
+            state.sessions
+        } else {
+            state.sessions.filter { entry ->
+                val entryCwd = entry.cwd ?: return@filter false
+                val canonical = runCatching { File(entryCwd).canonicalPath }.getOrElse { entryCwd }
+                canonical == normalizedWorkspace
+            }
+        }
+    }
     val selectedModel = state.models.firstOrNull { it.label == state.currentModel }
         ?: state.models.firstOrNull()
     val dateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
@@ -208,30 +226,6 @@ fun SessionsScreen(
                             }
                         }
                     }
-
-                    if (state.models.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(state.models, key = { it.label }) { option ->
-                                val active = option.label == state.currentModel
-                                FilterChip(
-                                    selected = active,
-                                    onClick = { onSetModel(option.provider, option.modelId) },
-                                    label = { Text(option.modelId) },
-                                    leadingIcon = if (active) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Outlined.CheckCircle,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -253,26 +247,51 @@ fun SessionsScreen(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "Saved sessions (${state.sessions.size})",
+                        text = "Saved sessions (${visibleSessions.size})",
                         style = MaterialTheme.typography.titleSmall,
                     )
+                }
+                if (normalizedWorkspace != null && hasAnyCwd) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = !filterCurrentWorkspace,
+                            onClick = { filterCurrentWorkspace = false },
+                            label = { Text("All") },
+                        )
+                        FilterChip(
+                            selected = filterCurrentWorkspace,
+                            onClick = { filterCurrentWorkspace = true },
+                            label = { Text("Project") },
+                        )
+                    }
                 }
             }
         }
 
-        if (state.sessions.isEmpty()) {
+        if (visibleSessions.isEmpty()) {
             item(key = "sessions-empty") {
                 EmptyStateCard(
                     icon = Icons.Outlined.History,
-                    title = "No saved sessions yet",
-                    subtitle = "Send a message in Chat or create a new session to see conversation history here.",
-                    actionLabel = "Open Chat",
-                    onAction = onOpenChat,
+                    title = if (filterCurrentWorkspace && state.sessions.isNotEmpty()) {
+                        "No sessions for this project"
+                    } else {
+                        "No saved sessions yet"
+                    },
+                    subtitle = if (filterCurrentWorkspace && state.sessions.isNotEmpty()) {
+                        "Switch to All to see sessions from other workspaces."
+                    } else {
+                        "Send a message in Chat or create a new session to see conversation history here."
+                    },
+                    actionLabel = if (filterCurrentWorkspace && state.sessions.isNotEmpty()) "Show all" else "Open Chat",
+                    onAction = if (filterCurrentWorkspace && state.sessions.isNotEmpty()) {
+                        { filterCurrentWorkspace = false }
+                    } else {
+                        onOpenChat
+                    },
                 )
             }
         } else {
-            items(state.sessions, key = { it.path }) { session ->
-                val isSelected = session.path == state.selectedSessionPath
+            items(visibleSessions, key = { it.path }) { session ->
                 val isCurrent = session.path == state.sessionFile
                 val displayName = session.name.ifBlank {
                     session.path.substringAfterLast('/').removeSuffix(".jsonl")
@@ -322,6 +341,10 @@ fun SessionsScreen(
                         }
                         Text(
                             text = buildString {
+                                session.cwd?.let { cwd ->
+                                    append(File(cwd).name.ifBlank { cwd })
+                                    append(" · ")
+                                }
                                 append(session.path.substringAfterLast('/'))
                                 append(" · ")
                                 append(formatSizeKb(session.sizeKb))

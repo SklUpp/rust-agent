@@ -71,6 +71,10 @@ class AgentConnection(private val context: Context) : AgentBackend {
         uiPrefs.getString(PREF_APPROVAL_MODE, "yolo")?.takeIf { it in setOf("yolo", "write", "ask") } ?: "yolo",
     )
     val approvalMode: StateFlow<String> = _approvalMode.asStateFlow()
+    private val _themeMode = MutableStateFlow(
+        uiPrefs.getString(PREF_THEME_MODE, "system")?.takeIf { it in setOf("system", "dark", "light") } ?: "system",
+    )
+    val themeMode: StateFlow<String> = _themeMode.asStateFlow()
 
     private var frameJob: Job? = null
     private var bound = false
@@ -275,6 +279,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         val targetPath = canonicalPathOf(workspace)
         val savedProvider = uiPrefs.getString(PREF_MODEL_PROVIDER, null)?.takeIf { it.isNotBlank() }
         val savedModel = uiPrefs.getString(PREF_MODEL_ID, null)?.takeIf { it.isNotBlank() }
+        val savedThinking = uiPrefs.getString(PREF_THINKING_LEVEL, null)?.takeIf { it.isNotBlank() }
         val config = RuntimeConfig(
             workspaceDir = workspace.apply { mkdirs() }.absolutePath,
             configDir = configDir.apply { mkdirs() }.absolutePath,
@@ -286,6 +291,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
             routerStateDir = File(context.filesDir, "router").absolutePath,
             model = savedModel,
             provider = savedProvider,
+            thinking = savedThinking,
             approvalMode = _approvalMode.value,
             sessionId = synchronized(sessionLock) { sessionIdsByWorkspace[targetPath] },
         )
@@ -341,6 +347,12 @@ class AgentConnection(private val context: Context) : AgentBackend {
             switchWorkspace(_activeWorkspace.value, forceRestart = true)
         }
     }
+    fun setThemeMode(mode: String) {
+        if (mode !in setOf("system", "dark", "light")) return
+        if (_themeMode.value == mode) return
+        _themeMode.value = mode
+        uiPrefs.edit().putString(PREF_THEME_MODE, mode).apply()
+    }
 
     fun runtimeDiagnostics(): Map<String, String> = linkedMapOf(
         "workspace" to _activeWorkspace.value.absolutePath,
@@ -359,32 +371,57 @@ class AgentConnection(private val context: Context) : AgentBackend {
             if (!frame.optBoolean("success", false)) return
             val command = frame.optString("command")
             val data = frame.optJSONObject("data")
-            if (command == "set_model" && data != null) {
-                val provider = data.optString("provider").trim()
-                val modelId = data.optString("id").ifBlank { data.optString("modelId") }.trim()
+            if ((command == "set_model" || command == "cycle_model") && data != null) {
+                val modelObj = data.optJSONObject("model") ?: data
+                val provider = modelObj.optString("provider").trim()
+                val modelId = modelObj.optString("id").ifBlank { modelObj.optString("modelId") }.trim()
                 if (provider.isNotEmpty() && modelId.isNotEmpty()) {
                     uiPrefs.edit()
                         .putString(PREF_MODEL_PROVIDER, provider)
                         .putString(PREF_MODEL_ID, modelId)
                         .apply()
                 }
+                if (command == "cycle_model") {
+                    val cycledThinking = data.optString("thinkingLevel").trim()
+                    if (cycledThinking.isNotEmpty()) {
+                        uiPrefs.edit().putString(PREF_THINKING_LEVEL, cycledThinking).apply()
+                    }
+                }
             }
-            if (command in setOf("get_state", "switch_session", "new_session", "fork", "branch")) {
+            if (command == "cycle_thinking_level" && data != null) {
+                val level = data.optString("level").ifBlank { data.optString("thinkingLevel") }.trim()
+                if (level.isNotEmpty()) {
+                    uiPrefs.edit().putString(PREF_THINKING_LEVEL, level).apply()
+                }
+            }
+            if (command in setOf("get_state", "switch_session", "new_session", "fork", "branch", "set_thinking_level")) {
                 val (genBefore, epochBefore, workspacePath) = synchronized(sessionLock) {
                     val path = activeRuntimePath
-                    if (path != null && command != "get_state") {
+                    if (path != null && command != "get_state" && command != "set_thinking_level") {
                         sessionEpoch += 1L
                     }
                     Triple(runtimeGeneration, sessionEpoch, path)
                 }
                 if (workspacePath != null) {
                     serviceBinder.value?.getState()?.let { stateJson ->
-                        recordSessionId(
-                            workspacePath,
-                            genBefore,
-                            expectedEpoch = if (command == "get_state") epochBefore else null,
-                            stateJson,
-                        )
+                        if (command == "set_thinking_level") {
+                            runCatching { JSONObject(stateJson) }.getOrNull()?.let { state ->
+                                if (state.optBoolean("ok", true)) {
+                                    val level = state.optString("thinkingLevel").trim()
+                                    if (level.isNotEmpty()) {
+                                        uiPrefs.edit().putString(PREF_THINKING_LEVEL, level).apply()
+                                    }
+                                }
+                            }
+                        }
+                        if (command != "set_thinking_level") {
+                            recordSessionId(
+                                workspacePath,
+                                genBefore,
+                                expectedEpoch = if (command == "get_state") epochBefore else null,
+                                stateJson,
+                            )
+                        }
                     }
                 }
             }
@@ -454,7 +491,9 @@ class AgentConnection(private val context: Context) : AgentBackend {
         const val ROUTER_RETRIES = 20
         const val PREF_MODEL_PROVIDER = "selected_model_provider"
         const val PREF_MODEL_ID = "selected_model_id"
+        const val PREF_THINKING_LEVEL = "selected_thinking_level"
         const val PREF_APPROVAL_MODE = "approval_mode"
+        const val PREF_THEME_MODE = "theme_mode"
         val SESSION_MUTATING_COMMANDS = setOf("switch_session", "new_session", "fork", "branch")
     }
 }

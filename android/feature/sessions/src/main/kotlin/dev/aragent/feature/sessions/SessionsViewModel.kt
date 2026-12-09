@@ -33,6 +33,7 @@ data class SessionEntry(
     val modified: Long,
     val sizeKb: Long = 0L,
     val sessionName: String? = null,
+    val cwd: String? = null,
 )
 
 /** One user message on the active branch (`get_branch_messages`). */
@@ -131,12 +132,14 @@ class SessionsViewModel(
                 ?: File(sessionsDir, "$id.jsonl").absolutePath
             val modified = obj["modifiedMs"].asLongOrNull() ?: 0L
             val sizeBytes = obj["sizeBytes"].asLongOrNull() ?: 0L
+            val cwd = obj["cwd"].asStringOrNull()?.takeIf { it.isNotBlank() }
             SessionEntry(
                 name = title ?: formatSessionTitle("$id.jsonl"),
                 path = path,
                 modified = modified,
                 sizeKb = sizeBytes / 1024L,
                 sessionName = title,
+                cwd = cwd,
             )
         }
     }
