@@ -5007,7 +5007,7 @@ mod projection_tests {
 			}))
 		};
 
-		let mut empty_path = vec![compaction("   ")];
+		let mut empty_path = vec![compaction("")];
 		empty_path.extend(branch.iter().map(path_of));
 		let ids: Vec<String> = seed_entries(&branch, None, &branch, &empty_path)
 			.expect("seed")
@@ -5015,6 +5015,17 @@ mod projection_tests {
 			.filter_map(|(_, id)| id)
 			.collect();
 		assert!(ids.is_empty(), "an empty compaction message is not replayed and does not anchor");
+
+		// `context_messages` checks `!content.is_empty()` (no trim), so a
+		// whitespace-only body is replayed and anchors.
+		let mut blank_path = vec![compaction("   ")];
+		blank_path.extend(branch.iter().map(path_of));
+		let ids: Vec<String> = seed_entries(&branch, None, &branch, &blank_path)
+			.expect("seed")
+			.into_iter()
+			.filter_map(|(_, id)| id)
+			.collect();
+		assert_eq!(ids, vec!["a1", "t1"], "whitespace-only content is non-empty to the replay");
 
 		let mut filled_path = vec![compaction("compacted summary")];
 		filled_path.extend(branch.iter().map(path_of));
