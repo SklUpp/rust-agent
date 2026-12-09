@@ -2074,7 +2074,7 @@ fn run_turn(
 				let deadline = Deadline::new(max_time);
 				let started = prepared.started;
 				let mut frames = EventFrames {
-					message_started_at: Some(started),
+					message_started_at: Some(Instant::now()),
 					..Default::default()
 				};
 				let result = deadline::drive(

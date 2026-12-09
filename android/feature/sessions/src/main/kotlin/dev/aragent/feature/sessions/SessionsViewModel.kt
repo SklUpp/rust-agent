@@ -136,7 +136,7 @@ class SessionsViewModel(
         viewModelScope.launch {
             val nativeEntries = withContext(ioDispatcher) {
                 repository.listSessions(sessionsDir.absolutePath)
-                    ?.let { raw -> runCatching { json.parseToJsonElement(raw) }.getOrNull() }
+                    .getOrNull()
                     ?.let(::parseNativeSessions)
                     .orEmpty()
             }
