@@ -727,12 +727,14 @@ impl SnapcompactConfig {
 	fn merge(&mut self, overlay: Self) {
 		for (target, value) in [
 			(&mut self.system_prompt, overlay.system_prompt),
-			(&mut self.tool_results, overlay.tool_results),
 			(&mut self.shape, overlay.shape),
 		] {
 			if value.is_some() {
 				*target = value;
 			}
+		}
+		if overlay.tool_results.is_some() {
+			self.tool_results = overlay.tool_results;
 		}
 	}
 }
