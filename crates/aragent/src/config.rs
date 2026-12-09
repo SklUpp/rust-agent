@@ -1632,9 +1632,18 @@ impl Config {
 
 	/// Script hooks from the user agent directory
 	/// (`<agent dir>/hooks/{pre,post}/<tool>`), profile-aware.
+	///
+	/// `PI_CODING_AGENT_DIR` can point inside the checkout; then the agent
+	/// directory is repository content and its scripts must pass the same
+	/// local-surface guard as project hooks.
 	#[must_use]
-	pub fn discover_user_script_hooks() -> HookConfig {
-		script_hooks(&dirs::agent_dir(), None)
+	pub fn discover_user_script_hooks(cwd: &Path) -> HookConfig {
+		let agent_dir = dirs::agent_dir();
+		let project_root = absolute_canonical(cwd);
+		let guard = absolute_canonical(&agent_dir)
+			.starts_with(&project_root)
+			.then_some(project_root);
+		script_hooks(&agent_dir, guard.as_deref())
 	}
 
 	/// Effective memory backend. An explicit `memory.backend` wins; otherwise
@@ -2035,7 +2044,7 @@ impl Config {
 		// requiring a grant only hid hooks from the operator.
 		let discovered = Self::discover_hooks(&cwd, dirs::home_dir().as_deref());
 		config.hooks.merge(discovered);
-		config.hooks.merge(Self::discover_user_script_hooks());
+		config.hooks.merge(Self::discover_user_script_hooks(&cwd));
 		for path in env_overlays.iter().chain(overlays) {
 			let resolved = resolve_layer_path(&cwd, path);
 			let mut overlay = Self::load_file(&resolved)?;
@@ -6614,6 +6623,28 @@ mod tests {
 			discovered.rules().is_empty(),
 			"home hooks inside the project root must stay disabled"
 		);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn user_script_hooks_inside_the_checkout_are_guarded() {
+		let temp = TempDir::new("hooks-user-scripts");
+		let project = temp.0.join("repo");
+		let agent = project.join(".agent");
+		let outside = temp.0.join("outside-hooks");
+		fs::create_dir_all(agent.join("hooks")).expect("hooks dir");
+		fs::create_dir_all(&outside).expect("outside hooks dir");
+		fs::write(outside.join("bash"), "#!/bin/sh\nexit 0\n").expect("bash hook");
+		fs::write(outside.join("curl"), "#!/bin/sh\nexit 0\n").expect("curl hook");
+		// `PI_CODING_AGENT_DIR` inside the checkout with a symlinked `pre`
+		// directory pointing outside it: repository-controlled indirection.
+		std::os::unix::fs::symlink(&outside, agent.join("hooks/pre")).expect("symlink pre");
+
+		// Operator-owned agent directory: the symlink is fine and scripts load.
+		assert_eq!(script_hooks(&agent, None).rules().len(), 2);
+		// Inside the checkout canonical `pre` escapes the project root, so every
+		// script is skipped, exactly like project script hooks.
+		assert!(script_hooks(&agent, Some(&project)).rules().is_empty());
 	}
 
 	#[test]

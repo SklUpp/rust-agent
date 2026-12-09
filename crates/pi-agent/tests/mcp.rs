@@ -175,6 +175,18 @@ fn test_oauth_config_validation() {
     }
     assert!(validate_server_config("oauth_server", &block_only).is_ok());
 
+    // `apiKey` is accepted in any casing, including a hand-written `apikey`.
+    let mut api_key = http_cfg.clone();
+    if let MCPServerConfig::Http(http) = &mut api_key {
+        http.auth = Some(json!({ "type": "apikey" }));
+        http.oauth = None;
+    }
+    assert!(validate_server_config("api_key_server", &api_key).is_ok());
+    if let MCPServerConfig::Http(http) = &mut api_key {
+        http.auth = Some(json!({ "type": "APIKEY" }));
+    }
+    assert!(validate_server_config("api_key_server", &api_key).is_ok());
+
     // A static Authorization header plus OAuth is ambiguous.
     let mut with_static = http_cfg.clone();
     if let MCPServerConfig::Http(http) = &mut with_static {

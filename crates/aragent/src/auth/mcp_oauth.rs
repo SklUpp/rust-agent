@@ -134,8 +134,7 @@ pub fn settings_from_config(
 	let mut settings = McpOAuthSettings::default();
 	if let Some(oauth) = oauth.filter(|oauth| oauth.is_object()) {
 		settings.client_id = text(oauth, "clientId");
-		settings.client_secret = text(oauth, "clientSecret")
-			.or_else(|| oauth.get("clientSecret").and_then(serde_json::Value::as_str).map(str::to_string));
+		settings.client_secret = text(oauth, "clientSecret");
 		settings.scopes = oauth
 			.get("scopes")
 			.and_then(serde_json::Value::as_array)

@@ -243,10 +243,13 @@ pub async fn connect_to_server(
 
 /// Connect with an OAuth (or other bearer-token) provider.
 ///
-/// The access token is injected as `Authorization: Bearer …` before the
-/// handshake. A 401/403 from the server triggers exactly one forced refresh
+/// The user-supplied config is validated *before* the generated
+/// `Authorization: Bearer …` header is injected, so an OAuth server is not
+/// rejected for carrying the token the client itself added. A 401/403 from the
+/// server triggers exactly one forced refresh
 /// ([`McpAuthProvider::refresh_after_failure`]) and one retry with the new
-/// token; a second auth failure is returned as-is.
+/// token; a second auth failure is returned as-is. Both attempts start from the
+/// validated original config, never from a previously injected one.
 pub async fn connect_to_server_with_auth(
 	name: &str,
 	config: MCPServerConfig,
@@ -255,14 +258,17 @@ pub async fn connect_to_server_with_auth(
 	let Some(provider) = auth else {
 		return connect_to_server(name, config).await;
 	};
+	if let Err(errors) = validate_server_config(name, &config) {
+		return Err(McpError::Config(errors.join("; ")));
+	}
 	let token = provider.access_token().await?;
 	let authorized = with_bearer(config.clone(), &token);
 	#[cfg(feature = "test-support")]
 	let first = {
-		connect_to_server_internal(name, authorized, Some(provider.clone()), None).await
+		connect_validated(name, authorized, Some(provider.clone()), None).await
 	};
 	#[cfg(not(feature = "test-support"))]
-	let first = { connect_to_server_internal(name, authorized, Some(provider.clone())).await };
+	let first = { connect_validated(name, authorized, Some(provider.clone())).await };
 	match first {
 		Ok(connection) => Ok(connection),
 		Err(error) if crate::mcp::oauth::is_auth_failure(&error) => {
@@ -271,11 +277,11 @@ pub async fn connect_to_server_with_auth(
 					let authorized = with_bearer(config, &token);
 					#[cfg(feature = "test-support")]
 					{
-						connect_to_server_internal(name, authorized, Some(provider), None).await
+						connect_validated(name, authorized, Some(provider), None).await
 					}
 					#[cfg(not(feature = "test-support"))]
 					{
-						connect_to_server_internal(name, authorized, Some(provider)).await
+						connect_validated(name, authorized, Some(provider)).await
 					}
 				},
 				None => Err(error),
@@ -338,7 +344,26 @@ async fn connect_to_server_internal(
 	if let Err(errors) = validate_server_config(name, &config) {
 		return Err(McpError::Config(errors.join("; ")));
 	}
+	#[cfg(feature = "test-support")]
+	{
+		connect_validated(name, config, auth, test_hook).await
+	}
+	#[cfg(not(feature = "test-support"))]
+	{
+		connect_validated(name, config, auth).await
+	}
+}
 
+/// Build the transport and handshake for an already validated config. Split
+/// from [`connect_to_server_internal`] because the OAuth path injects its
+/// runtime `Authorization` header after validating the user-supplied config.
+async fn connect_validated(
+	name: &str,
+	config: MCPServerConfig,
+	auth: Option<Arc<dyn crate::mcp::oauth::McpAuthProvider>>,
+	#[cfg(feature = "test-support")]
+	test_hook: Option<crate::mcp::transports::rmcp_adapter::ChildKillHook>,
+) -> Result<McpConnection, McpError> {
 	#[cfg(feature = "test-support")]
 	let (transport, init_result) = create_and_init_transport(&config, test_hook.as_ref()).await?;
 	#[cfg(not(feature = "test-support"))]

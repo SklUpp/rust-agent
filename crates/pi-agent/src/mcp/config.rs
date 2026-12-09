@@ -49,14 +49,17 @@ fn validate_auth(
         .and_then(|auth| auth.get("type"))
         .and_then(serde_json::Value::as_str)
         .map(str::trim);
-    match auth_type {
-        None | Some("oauth" | "bearer" | "none" | "apiKey") => {}
+    // `apiKey` is the documented spelling; accept any casing so `apikey`
+    // written by hand is not rejected as an unknown type.
+    let normalized = auth_type.map(str::to_ascii_lowercase);
+    match normalized.as_deref() {
+        None | Some("oauth" | "bearer" | "none" | "apikey") => {}
         Some(other) => errors.push(format!(
             "Server \"{name}\": unknown auth type \"{other}\" (expected oauth, bearer, apiKey, or none)"
         )),
     }
 
-    let oauth_requested = auth_type == Some("oauth") || oauth.is_some();
+    let oauth_requested = normalized.as_deref() == Some("oauth") || oauth.is_some();
     if let Some(oauth) = oauth {
         if !oauth.is_object() {
             errors.push(format!(

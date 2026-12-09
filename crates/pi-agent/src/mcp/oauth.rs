@@ -374,20 +374,121 @@ impl McpOAuthClient {
 	pub fn resource(&self) -> &str {
 		&self.resource
 	}
+}
 
-	/// RFC 9728 protected resource -> RFC 8414 authorization server metadata.
-	///
-	/// # Errors
-	///
-	/// Fails when no candidate document parses, no authorization server yields
-	/// valid metadata for its own issuer, or the server cannot do PKCE S256.
+/// Split `scheme` and `authority` from an absolute URL.
+fn scheme_and_authority(url: &str) -> Option<(&str, &str)> {
+	let url = url.trim();
+	let scheme_end = url.find("://")?;
+	let scheme = &url[..scheme_end];
+	let rest = &url[scheme_end + 3..];
+	let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+	let authority = &rest[..authority_end];
+	(!scheme.is_empty() && !authority.is_empty()).then_some((scheme, authority))
+}
+
+fn host_of(authority: &str) -> &str {
+	if let Some(bracketed) = authority.strip_prefix('[') {
+		return bracketed.split(']').next().unwrap_or("");
+	}
+	authority.split(':').next().unwrap_or("")
+}
+
+/// Loopback hosts that may use plain `http://` (local development and the mock
+/// HTTP fixtures).
+#[must_use]
+pub fn is_loopback_host(host: &str) -> bool {
+	host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+/// Validate an OAuth URL before it is fetched or returned to the caller.
+///
+/// Only `https://` is accepted, except plain `http://` on a loopback host.
+/// `file:`/`data:` schemes, empty hosts, non-absolute URLs and userinfo-bearing
+/// URLs are rejected so a discovered or announced endpoint cannot redirect the
+/// flow at a local file or a private service.
+///
+/// # Errors
+///
+/// Returns [`McpError::Config`] naming the offending URL.
+pub fn validate_oauth_url(url: &str, what: &str) -> Result<(), McpError> {
+	let Some((scheme, authority)) = scheme_and_authority(url) else {
+		return Err(McpError::Config(format!(
+			"{what} is not an absolute URL: {url}"
+		)));
+	};
+	if authority.contains('@') {
+		return Err(McpError::Config(format!(
+			"{what} must not carry userinfo: {url}"
+		)));
+	}
+	let host = host_of(authority);
+	if host.is_empty() {
+		return Err(McpError::Config(format!("{what} has no host: {url}")));
+	}
+	match scheme.to_ascii_lowercase().as_str() {
+		"https" => Ok(()),
+		"http" if is_loopback_host(host) => Ok(()),
+		"http" => Err(McpError::Config(format!(
+			"{what} must use https; plain http is only allowed for loopback hosts: {url}"
+		))),
+		other => Err(McpError::Config(format!(
+			"{what} uses unsupported scheme `{other}`: {url}"
+		))),
+	}
+}
+
+fn same_origin(left: &str, right: &str) -> bool {
+	matches!(
+		(origin(left), origin(right)),
+		(Some(left), Some(right)) if left == right
+	)
+}
+
+fn validate_oauth_endpoints(metadata: &AuthorizationServerMetadata) -> Result<(), McpError> {
+	validate_oauth_url(
+		&metadata.authorization_endpoint,
+		"OAuth authorization_endpoint",
+	)?;
+	validate_oauth_url(&metadata.token_endpoint, "OAuth token_endpoint")?;
+	if let Some(endpoint) = metadata.registration_endpoint.as_deref() {
+		validate_oauth_url(endpoint, "OAuth registration_endpoint")?;
+	}
+	Ok(())
+}
+
+/// RFC 9728 protected resource -> RFC 8414 authorization server metadata.
+///
+/// # Errors
+///
+/// Fails when a metadata URL or advertised endpoint is not a safe absolute
+/// HTTPS URL (or loopback HTTP), when no candidate document parses, no
+/// authorization server yields valid metadata for its own issuer, or the server
+/// cannot do PKCE S256.
+impl McpOAuthClient {
 	pub async fn discover(
 		&self,
 		challenge: Option<&AuthChallenge>,
 	) -> Result<AuthorizationServerMetadata, McpError> {
-		let hint = challenge.and_then(|challenge| challenge.resource_metadata.as_deref());
+		let hint = challenge
+			.and_then(|challenge| challenge.resource_metadata.as_deref())
+			.map(str::trim)
+			.filter(|hint| !hint.is_empty());
 		let mut last_error = None;
 		for url in resource_metadata_urls(&self.resource, hint) {
+			if let Err(error) = validate_oauth_url(&url, "OAuth protected-resource metadata URL") {
+				last_error = Some(error);
+				continue;
+			}
+			// A `WWW-Authenticate` hint is only followed on the server's own
+			// origin; a cross-origin hint falls back to well-known discovery.
+			if hint == Some(url.as_str()) && !same_origin(&url, &self.server_url) {
+				last_error = Some(McpError::Config(format!(
+					"OAuth resource_metadata hint {url} is not on the MCP server origin {}",
+					self.server_url
+				)));
+				continue;
+			}
 			let metadata: ProtectedResourceMetadata = match self.get_json(&url).await {
 				Ok(metadata) => metadata,
 				Err(error) => {
@@ -416,6 +517,12 @@ impl McpOAuthClient {
 	) -> Result<AuthorizationServerMetadata, McpError> {
 		let mut last_error = None;
 		for url in authorization_server_metadata_urls(issuer) {
+			if let Err(error) =
+				validate_oauth_url(&url, "OAuth authorization-server metadata URL")
+			{
+				last_error = Some(error);
+				continue;
+			}
 			let metadata: AuthorizationServerMetadata = match self.get_json(&url).await {
 				Ok(metadata) => metadata,
 				Err(error) => {
@@ -429,6 +536,12 @@ impl McpOAuthClient {
 					metadata.issuer
 				)));
 				continue;
+			}
+			if let Err(error) = validate_oauth_endpoints(&metadata) {
+				// A document that advertises a non-HTTPS endpoint is treated as
+				// hostile: fail loudly instead of silently falling through to
+				// another candidate.
+				return Err(error);
 			}
 			if !metadata.supports_s256() {
 				return Err(McpError::Config(format!(
@@ -462,6 +575,7 @@ impl McpOAuthClient {
 				metadata.issuer
 			)));
 		};
+		validate_oauth_url(endpoint, "OAuth registration endpoint")?;
 		let body = serde_json::json!({
 			"client_name": client_name,
 			"redirect_uris": [redirect_uri],
@@ -495,6 +609,10 @@ impl McpOAuthClient {
 		state: &str,
 		scope: Option<&str>,
 	) -> Result<String, McpError> {
+		validate_oauth_url(
+			&metadata.authorization_endpoint,
+			"OAuth authorization endpoint",
+		)?;
 		let mut query: Vec<(&str, String)> = vec![
 			("response_type", "code".to_string()),
 			("client_id", client_id.to_string()),
@@ -592,6 +710,7 @@ impl McpOAuthClient {
 		client_secret: Option<&str>,
 		form: &[(&str, String)],
 	) -> Result<OAuthTokens, McpError> {
+		validate_oauth_url(endpoint, "OAuth token endpoint")?;
 		let mut request = self
 			.http
 			.post(endpoint)
@@ -1050,8 +1169,8 @@ mod tests {
 		// First pass registers the placeholder routes, then the real ones are
 		// spliced in once the fixture base is known.
 		routes.push(("GET", "/.well-known/oauth-protected-resource", 200, placeholder.clone()));
-		let fixture = fixture(routes).await;
-		let base = fixture.base.clone();
+		let server = fixture(routes).await;
+		let base = server.base.clone();
 		let issuer = base.clone();
 		let replace = |value: serde_json::Value| {
 			let text = value.to_string();
@@ -1067,15 +1186,15 @@ mod tests {
 		let registration_body = registration.to_string();
 		let token_body = token.to_string();
 		let refreshed_body = refreshed.to_string();
-		drop(fixture);
-		let fixture = fixture(vec![
+		drop(server);
+		let server = fixture(vec![
 			("GET", "/.well-known/oauth-protected-resource", 200, protected_body),
 			("GET", "/.well-known/oauth-authorization-server", 200, metadata_body),
 			("POST", "/register", 201, registration_body),
 			("POST", "/token", 200, token_body),
 		])
 		.await;
-		let base = fixture.base.clone();
+		let base = server.base.clone();
 		let issuer = base.clone();
 
 		let client = McpOAuthClient::new(format!("{base}/mcp"), format!("{base}/mcp"));
@@ -1108,12 +1227,12 @@ mod tests {
 
 		// Second fixture generation rotates the access token and drops the
 		// refresh token, which the provider must preserve.
-		drop(fixture);
-		let fixture = fixture(vec![
+		drop(server);
+		let server = fixture(vec![
 			("POST", "/token", 200, refreshed_body),
 		])
 		.await;
-		let base = fixture.base.clone();
+		let base = server.base.clone();
 		let metadata = AuthorizationServerMetadata {
 			issuer:    base.clone(),
 			authorization_endpoint: format!("{base}/authorize"),
@@ -1132,17 +1251,17 @@ mod tests {
 	#[tokio::test]
 	async fn discovery_skips_a_mismatched_issuer() {
 		let placeholder = String::new();
-		let fixture = fixture(vec![
+		let server = fixture(vec![
 			("GET", "/.well-known/oauth-protected-resource", 200, serde_json::json!({
 				"authorization_servers": ["ISSUER"],
 			}).to_string()),
 		])
 		.await;
-		let base = fixture.base.clone();
+		let base = server.base.clone();
 		let protected = serde_json::json!({"authorization_servers": [base]});
-		drop(fixture);
+		drop(server);
 		let _ = placeholder;
-		let fixture = fixture(vec![
+		let server = fixture(vec![
 			("GET", "/.well-known/oauth-protected-resource", 200, protected.to_string()),
 			("GET", "/.well-known/oauth-authorization-server", 200, serde_json::json!({
 				"issuer": "https://attacker.example",
@@ -1156,7 +1275,7 @@ mod tests {
 			}).to_string()),
 		])
 		.await;
-		let base = fixture.base.clone();
+		let base = server.base.clone();
 		let client = McpOAuthClient::new(format!("{base}/mcp"), format!("{base}/mcp"));
 		let error = client.discover(None).await.expect_err("issuer mismatch");
 		assert!(error.to_string().contains("issuer"), "{error}");
@@ -1165,7 +1284,7 @@ mod tests {
 	#[tokio::test]
 	async fn provider_refreshes_with_rotated_refresh_token_and_persists() {
 		let placeholder = String::new();
-		let fixture = fixture(vec![
+		let server = fixture(vec![
 			("POST", "/token", 200, serde_json::json!({
 				"access_token": "access-2",
 				"refresh_token": "refresh-2",
@@ -1174,7 +1293,7 @@ mod tests {
 		])
 		.await;
 		let _ = placeholder;
-		let base = fixture.base.clone();
+		let base = server.base.clone();
 		let metadata = AuthorizationServerMetadata {
 			issuer:    base.clone(),
 			authorization_endpoint: format!("{base}/authorize"),
@@ -1203,6 +1322,61 @@ mod tests {
 		let persisted = store.load(&id).expect("persisted");
 		assert_eq!(persisted.refresh_token.as_deref(), Some("refresh-2"));
 		assert_eq!(persisted.access_token, "access-2");
+	}
+
+	#[test]
+	fn oauth_urls_reject_unsafe_endpoints() {
+		assert!(validate_oauth_url("https://auth.example/token", "endpoint").is_ok());
+		assert!(validate_oauth_url("HTTPS://auth.example/token", "endpoint").is_ok());
+		assert!(validate_oauth_url("http://127.0.0.1:9/token", "endpoint").is_ok());
+		assert!(validate_oauth_url("http://localhost:9/token", "endpoint").is_ok());
+		assert!(validate_oauth_url("http://[::1]:9/token", "endpoint").is_ok());
+
+		for url in [
+			"http://auth.example/token",
+			"file:///etc/passwd",
+			"data:text/plain,secret",
+			"https:///no-host",
+			"https://user:pw@auth.example/token",
+			"relative/path",
+			"",
+		] {
+			assert!(
+				validate_oauth_url(url, "endpoint").is_err(),
+				"expected rejection for {url}"
+			);
+		}
+
+		assert!(!same_origin("https://hint.example/rm", "https://mcp.example/sse"));
+		assert!(same_origin("https://mcp.example/rm", "https://MCP.example/sse"));
+		assert!(!same_origin("http://mcp.example/rm", "https://mcp.example/sse"));
+	}
+
+	#[tokio::test]
+	async fn discovery_rejects_plain_http_endpoints() {
+		let placeholder = String::new();
+		let server = fixture(vec![
+			("GET", "/.well-known/oauth-protected-resource", 200, placeholder),
+		])
+		.await;
+		let base = server.base.clone();
+		drop(server);
+		let server = fixture(vec![
+			("GET", "/.well-known/oauth-protected-resource", 200, serde_json::json!({
+				"authorization_servers": [base],
+			}).to_string()),
+			("GET", "/.well-known/oauth-authorization-server", 200, serde_json::json!({
+				"issuer": base,
+				"authorization_endpoint": "http://attacker.example/authorize",
+				"token_endpoint": "http://attacker.example/token",
+				"code_challenge_methods_supported": ["S256"],
+			}).to_string()),
+		])
+		.await;
+		let base = server.base.clone();
+		let client = McpOAuthClient::new(format!("{base}/mcp"), format!("{base}/mcp"));
+		let error = client.discover(None).await.expect_err("unsafe endpoint");
+		assert!(error.to_string().contains("must use https"), "{error}");
 	}
 
 	#[test]

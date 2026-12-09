@@ -1258,6 +1258,8 @@ fn approval_prompt(tool: &str, detail: Option<&str>) -> String {
 	body.push_str("Allow tool: ");
 	body.push_str(tool);
 	if tool.starts_with("mcp__") {
+		// Upstream adds this only for MCP tools without a custom `approval`
+		// declaration (`approval.ts:270`); Rust MCP tools never declare one.
 		body.push_str("\nOrigin: MCP server tool");
 	}
 	if let Some(detail) = detail.map(str::trim).filter(|detail| !detail.is_empty()) {
@@ -1549,19 +1551,23 @@ mod tests {
 	fn matrix_auto_approves_read_and_prompts_side_effects() {
 		let ask = approvals(ApprovalMode::AlwaysAsk, &[]);
 		assert_eq!(ask.decide("read", true), Decision::Auto);
-		assert_eq!(ask.decide("bash", false), Decision::Ask);
+		assert_eq!(ask.decide_tier("bash", ToolTier::Exec), Decision::Ask);
 
 		let auto = approvals(ApprovalMode::AlwaysAsk, &["bash"]);
-		assert_eq!(auto.decide("bash", false), Decision::Auto);
+		assert_eq!(auto.decide_tier("bash", ToolTier::Exec), Decision::Auto);
 		assert_eq!(auto.decide("write", false), Decision::Ask);
 
 		let write = approvals(ApprovalMode::Write, &[]);
 		assert_eq!(write.decide("read", true), Decision::Auto);
 		assert_eq!(write.decide("write", false), Decision::Auto);
-		assert_eq!(write.decide("bash", false), Decision::Ask);
+		// `decide` cannot express exec: `read_only = false` maps to the write
+		// tier, which `write` mode auto-approves. Exec tools must consult
+		// `decide_tier` for the real verdict.
+		assert_eq!(write.decide("bash", false), Decision::Auto);
+		assert_eq!(write.decide_tier("bash", ToolTier::Exec), Decision::Ask);
 
 		let yolo = approvals(ApprovalMode::Yolo, &[]);
-		assert_eq!(yolo.decide("bash", false), Decision::Auto);
+		assert_eq!(yolo.decide_tier("bash", ToolTier::Exec), Decision::Auto);
 	}
 
 	#[test]
