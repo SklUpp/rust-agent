@@ -36,6 +36,23 @@ class RpcModelsTest {
     }
 
     @Test
+    fun forkEncodesDiscriminatorAndSessionPath() {
+        val json = RpcCommand.Fork(
+            sessionPath = "/sessions/source.jsonl",
+            name = "alternate",
+        ).toJson()
+        val objectValue = RpcJson.parseToJsonElement(json).jsonObject
+
+        assertEquals("fork", objectValue["type"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(
+            "/sessions/source.jsonl",
+            objectValue["sessionPath"]?.jsonPrimitive?.contentOrNull,
+        )
+        assertEquals("alternate", objectValue["name"]?.jsonPrimitive?.contentOrNull)
+        assertFalse(json.contains("\"id\""))
+    }
+
+    @Test
     fun extensionUiResponseUsesSnakeCaseTimeout() {
         val json = ExtensionUiResponse(
             id = "ui-1",

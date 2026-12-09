@@ -13,14 +13,18 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.core.content.ContextCompat
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -79,7 +83,7 @@ import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ProjectsScreen(
     state: ProjectUiState,
@@ -95,8 +99,11 @@ fun ProjectsScreen(
     onOpenChat: () -> Unit,
     onDismissError: () -> Unit,
     onDismissStatus: () -> Unit,
+    onAskAboutPath: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var actionProject by remember { mutableStateOf<File?>(null) }
+    var actionFile by remember { mutableStateOf<String?>(null) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var showLocalDialog by rememberSaveable { mutableStateOf(false) }
     var localIsNew by rememberSaveable { mutableStateOf(true) }
@@ -106,6 +113,8 @@ fun ProjectsScreen(
     var fileQuery by rememberSaveable(state.selected?.absolutePath) { mutableStateOf("") }
     var viewingFilesOnCompact by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -212,6 +221,7 @@ fun ProjectsScreen(
                             onOpenFile = onOpenFile,
                             onBack = { viewingFilesOnCompact = false },
                             onOpenChat = onOpenChat,
+                            onLongPressFile = { actionFile = it },
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
@@ -228,6 +238,7 @@ fun ProjectsScreen(
                             onOpenLocal = { showLocalDialog = true },
                             onRefresh = onRefresh,
                             onOpenChat = onOpenChat,
+                            onLongPressProject = { actionProject = it },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -244,6 +255,89 @@ fun ProjectsScreen(
                         )
                     }
                 }
+            }
+        }
+    }
+
+    actionProject?.let { project ->
+        ModalBottomSheet(onDismissRequest = { actionProject = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(project.name, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Text(
+                    text = project.absolutePath,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                TextButton(
+                    onClick = {
+                        actionProject = null
+                        clipboard.setText(AnnotatedString(project.absolutePath))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Copy path", modifier = Modifier.fillMaxWidth()) }
+                TextButton(
+                    onClick = {
+                        actionProject = null
+                        onAskAboutPath(project.absolutePath)
+                        onOpenChat()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Ask agent (@path)", modifier = Modifier.fillMaxWidth()) }
+            }
+        }
+    }
+
+    actionFile?.let { path ->
+        val project = state.selected
+        val absolute = project?.resolve(path)?.absolutePath ?: path
+        ModalBottomSheet(onDismissRequest = { actionFile = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = path,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                TextButton(
+                    onClick = {
+                        actionFile = null
+                        onOpenFile(path)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Preview", modifier = Modifier.fillMaxWidth()) }
+                TextButton(
+                    onClick = {
+                        actionFile = null
+                        clipboard.setText(AnnotatedString(absolute))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Copy path", modifier = Modifier.fillMaxWidth()) }
+                TextButton(
+                    onClick = {
+                        actionFile = null
+                        onAskAboutPath(path)
+                        onOpenChat()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Ask agent (@$path)", modifier = Modifier.fillMaxWidth()) }
             }
         }
     }
@@ -363,6 +457,7 @@ fun ProjectsScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ProjectListPane(
     projects: List<File>,
@@ -374,6 +469,7 @@ private fun ProjectListPane(
     onOpenLocal: () -> Unit,
     onRefresh: () -> Unit,
     onOpenChat: () -> Unit,
+    onLongPressProject: (File) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -434,7 +530,10 @@ private fun ProjectListPane(
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSelect(project) },
+                        .combinedClickable(
+                            onClick = { onSelect(project) },
+                            onLongClick = { onLongPressProject(project) },
+                        ),
                 ) {
                     ListItem(
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -490,6 +589,7 @@ private fun ProjectListPane(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ProjectFilesPane(
     project: File?,
@@ -501,6 +601,7 @@ private fun ProjectFilesPane(
     onOpenFile: (String) -> Unit,
     onBack: (() -> Unit)?,
     onOpenChat: () -> Unit,
+    onLongPressFile: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (project == null) {
@@ -597,7 +698,10 @@ private fun ProjectFilesPane(
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onOpenFile(path) },
+                            .combinedClickable(
+                                onClick = { onOpenFile(path) },
+                                onLongClick = { onLongPressFile(path) },
+                            ),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

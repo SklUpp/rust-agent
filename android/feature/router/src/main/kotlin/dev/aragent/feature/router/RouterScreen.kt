@@ -96,7 +96,7 @@ fun RouterScreen(
     var pageProgress by remember { mutableIntStateOf(0) }
     var renderEpoch by remember { mutableIntStateOf(0) }
     var copiedUrl by remember(state.baseUrl) { mutableStateOf(false) }
-    var compactHeader by rememberSaveable { mutableStateOf(false) }
+    var showDetails by rememberSaveable { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val statusColors = LocalStatusColors.current
@@ -131,24 +131,58 @@ fun RouterScreen(
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),
                     )
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    state.busy -> MaterialTheme.colorScheme.tertiary
+                                    state.running -> statusColors.success
+                                    else -> MaterialTheme.colorScheme.outline
+                                },
+                            ),
+                    )
                     Text(
-                        text = "Local Router",
+                        text = ":${state.expectedPort}",
                         style = MaterialTheme.typography.titleSmall,
+                        fontFamily = FontFamily.Monospace,
                         modifier = Modifier.weight(1f),
                     )
-                    StatusPill(
-                        label = when {
-                            state.busy -> "Working"
-                            state.running -> "Running"
-                            else -> "Stopped"
-                        },
-                        tone = when {
-                            state.busy -> StatusTone.Warning
-                            state.running -> StatusTone.Success
-                            else -> StatusTone.Neutral
-                        },
-                        loading = state.busy,
-                    )
+                    if (state.busy) {
+                        StatusPill(label = "Working", tone = StatusTone.Warning, loading = true)
+                    }
+                    if (state.running) {
+                        FilledTonalButton(
+                            onClick = onStop,
+                            enabled = !state.busy,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 32.dp),
+                        ) {
+                            Text("Stop", maxLines = 1)
+                        }
+                    } else {
+                        Button(
+                            onClick = onStart,
+                            enabled = !state.busy,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 32.dp),
+                        ) {
+                            Text("Start", maxLines = 1)
+                        }
+                    }
+                    if (panelUrl != null) {
+                        IconButton(
+                            onClick = { openInBrowser(context, panelUrl) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = AragentIcons.Outlined.OpenInBrowser,
+                                contentDescription = "Open in browser",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                     if (panelUrl != null && canGoBack) {
                         IconButton(
                             onClick = { webViewRef?.goBack() },
@@ -161,21 +195,19 @@ fun RouterScreen(
                             )
                         }
                     }
-                    if (panelUrl != null) {
-                        IconButton(
-                            onClick = { compactHeader = !compactHeader },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (compactHeader) AragentIcons.Outlined.ExpandMore else AragentIcons.Outlined.ExpandLess,
-                                contentDescription = if (compactHeader) "Expand controls" else "Maximize panel",
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
+                    IconButton(
+                        onClick = { showDetails = !showDetails },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (showDetails) AragentIcons.Outlined.ExpandMore else AragentIcons.Outlined.ExpandLess,
+                            contentDescription = if (showDetails) "Collapse details" else "More details",
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
 
-                AnimatedVisibility(visible = !compactHeader || panelUrl == null) {
+                AnimatedVisibility(visible = showDetails) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         state.baseUrl?.let { url ->
                             Row(
@@ -248,41 +280,16 @@ fun RouterScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (state.running) {
-                                FilledTonalButton(
-                                    onClick = onStop,
-                                    enabled = !state.busy,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                    modifier = Modifier.heightIn(min = 34.dp),
-                                ) {
-                                    Icon(AragentIcons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Stop")
-                                }
-                            } else {
-                                Button(
-                                    onClick = onStart,
-                                    enabled = !state.busy,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                    modifier = Modifier.heightIn(min = 34.dp),
-                                ) {
-                                    Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Start")
-                                }
-                            }
-                            if (panelUrl != null) {
-                                OutlinedButton(
-                                    onClick = { openInBrowser(context, panelUrl) },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                    modifier = Modifier.heightIn(min = 34.dp),
-                                ) {
-                                    Icon(AragentIcons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Browser")
-                                }
-                            }
-                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = when {
+                                    state.busy -> "Working"
+                                    state.running -> "Running"
+                                    else -> "Stopped"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
                             if (panelUrl != null) {
                                 IconButton(
                                     onClick = {

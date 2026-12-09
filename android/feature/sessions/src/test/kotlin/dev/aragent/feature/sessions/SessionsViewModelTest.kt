@@ -565,4 +565,78 @@ class SessionsViewModelTest {
             viewModel.setFilterByWorkspace(false)
             assertEquals(2, viewModel.state.value.visibleSessions.size)
         }
+
+    @Test
+    fun forkSessionSendsForkCommandAndActivatesForkCwd() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val sessionsDir = temp.newFolder("sessions")
+            val backend = FakeBackend()
+            val forkedPath = File(sessionsDir, "forked.jsonl").absolutePath
+            backend.responses["fork"] =
+                """{"path":"$forkedPath","sessionId":"forked","cwd":"/tmp/project"}"""
+            backend.responses["switch_session"] =
+                """{"cwd":"/tmp/project","sessionFile":"$forkedPath"}"""
+            val viewModel = createViewModel(backend, sessionsDir, mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+            var activated: String? = null
+            viewModel.onSessionActivated = { activated = it }
+
+            viewModel.forkSession("/sessions/source.jsonl")
+            advanceUntilIdle()
+
+            val types = backend.sent.mapNotNull { command ->
+                (Json.parseToJsonElement(command) as? JsonObject)
+                    ?.get("type")?.jsonPrimitive?.contentOrNull
+            }
+            assertTrue("fork" in types)
+            assertTrue(
+                backend.sent.any {
+                    it.contains("\"type\":\"fork\"") &&
+                        it.contains("\"sessionPath\":\"/sessions/source.jsonl\"")
+                },
+            )
+            assertEquals("/tmp/project", activated)
+            assertEquals(null, viewModel.state.value.error)
+        }
+
+    @Test
+    fun switchSessionClearsErrorAndActivatesCwd() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+            var activated: String? = null
+            viewModel.onSessionActivated = { activated = it }
+
+            backend.failures["switch_session"] = "boom"
+            viewModel.switchSession("/sessions/old.jsonl")
+            advanceUntilIdle()
+            assertTrue(viewModel.state.value.error?.contains("boom") == true)
+
+            backend.failures.clear()
+            backend.responses["switch_session"] = """{"cwd":"/tmp/next-project"}"""
+            viewModel.switchSession("/sessions/new.jsonl")
+            advanceUntilIdle()
+
+            assertEquals(null, viewModel.state.value.error)
+            assertEquals("/tmp/next-project", activated)
+        }
+
+    @Test
+    fun readyFrameClearsPreviousError() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            backend.failures["switch_session"] = "boom"
+            viewModel.switchSession("/sessions/old.jsonl")
+            advanceUntilIdle()
+            assertTrue(viewModel.state.value.error?.contains("boom") == true)
+
+            backend.frames.emit("""{"type":"ready"}""")
+            advanceUntilIdle()
+
+            assertEquals(null, viewModel.state.value.error)
+        }
 }

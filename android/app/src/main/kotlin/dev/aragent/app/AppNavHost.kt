@@ -15,7 +15,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +41,7 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -108,6 +114,7 @@ fun AppNavHost(
     val serviceConnected by connection.serviceConnected.collectAsState()
     val approvalMode by connection.approvalMode.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
+    var showTitlePicker by remember { mutableStateOf(false) }
     var settingsCatalog by remember { mutableStateOf<JsonElement?>(null) }
     var settingsLoading by remember { mutableStateOf(false) }
     var blobGcResult by remember { mutableStateOf<JsonElement?>(null) }
@@ -121,6 +128,7 @@ fun AppNavHost(
     val routerVm: RouterViewModel = viewModel(factory = factory)
 
     val chatState by chatVm.state.collectAsState()
+    val projectsState by projectsVm.state.collectAsState()
     val routerState by routerVm.state.collectAsState()
     val themeMode by connection.themeMode.collectAsState()
 
@@ -223,6 +231,7 @@ fun AppNavHost(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { showTitlePicker = true },
                             )
                         }
                     },
@@ -391,7 +400,6 @@ fun AppNavHost(
                             )
                         }
                         composable(Route.Projects.route) {
-                            val projectsState by projectsVm.state.collectAsState()
                             ProjectsScreen(
                                 state = projectsState,
                                 activeWorkspace = activeWorkspace,
@@ -406,6 +414,10 @@ fun AppNavHost(
                                 onOpenChat = { navigateTo(Route.Chat) },
                                 onDismissError = projectsVm::dismissError,
                                 onDismissStatus = projectsVm::dismissStatus,
+                                onAskAboutPath = { path ->
+                                    chatVm.insertComposerText("@$path ")
+                                    navigateTo(Route.Chat)
+                                },
                             )
                         }
                         composable(Route.Sessions.route) {
@@ -458,6 +470,89 @@ fun AppNavHost(
             }
         }
     }
+    if (showTitlePicker) {
+        ModalBottomSheet(onDismissRequest = { showTitlePicker = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("Workspace", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = activeWorkspace.absolutePath,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                projectsState.projects.forEach { project ->
+                    TextButton(
+                        onClick = {
+                            showTitlePicker = false
+                            connection.switchWorkspace(project)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (project.absolutePath == activeWorkspace.absolutePath) {
+                                "${project.name} (active)"
+                            } else {
+                                project.name
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = {
+                        showTitlePicker = false
+                        navigateTo(Route.Projects)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Manage workspaces…", modifier = Modifier.fillMaxWidth()) }
+
+                Text(
+                    text = "Model",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+                chatState.availableModels.forEach { option ->
+                    TextButton(
+                        onClick = {
+                            showTitlePicker = false
+                            chatVm.selectModel(option.provider, option.modelId)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (option.label == chatState.currentModel) {
+                                "${option.label} (active)"
+                            } else {
+                                option.label
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (chatState.availableModels.isEmpty()) {
+                    TextButton(
+                        onClick = {
+                            showTitlePicker = false
+                            chatVm.loadModels()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Load models…", modifier = Modifier.fillMaxWidth()) }
+                }
+            }
+        }
+    }
+
     if (showSettings) {
         AgentSettingsSheet(
             approvalMode = approvalMode,

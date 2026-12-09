@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TestWatcher
@@ -43,13 +44,17 @@ class ChatViewModelTest {
         var stateResult = """{"isStreaming":false}"""
 
         val sent = mutableListOf<String>()
+        var messagesCalls = 0
 
         override fun sendCommand(commandJson: String): String {
             sent += commandJson
             return """{"ok":true}"""
         }
         override fun getState(): String = stateResult
-        override fun getMessages(): String = messagesResult
+        override fun getMessages(): String {
+            messagesCalls += 1
+            return messagesResult
+        }
         override fun setForegroundActive(active: Boolean) = Unit
         override fun cancelTurn(): String = """{"ok":true}"""
         override fun startRuntime(configJson: String): String = """{"ok":true}"""
@@ -1207,6 +1212,36 @@ class ChatViewModelTest {
             assertEquals("earlier ask", viewModel.state.value.composerDraft)
             assertEquals(true, viewModel.state.value.composerDraftSeq > 0L)
         }
+
+    @Test
+    fun forkResponseTriggersRefresh() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+        val before = backend.messagesCalls
+
+        backend.frames.emit(
+            """{"type":"response","command":"fork","success":true,"data":{"path":"/s/fork.jsonl"}}""",
+        )
+        advanceUntilIdle()
+
+        assertTrue(backend.messagesCalls > before)
+    }
+
+    @Test
+    fun switchSessionResponseTriggersRefresh() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+        val before = backend.messagesCalls
+
+        backend.frames.emit(
+            """{"type":"response","command":"switch_session","success":true,"data":{"cwd":"/s"}}""",
+        )
+        advanceUntilIdle()
+
+        assertTrue(backend.messagesCalls > before)
+    }
 
     private fun requestIdFor(backend: FakeBackend, type: String): String? {
         val command = backend.sent.lastOrNull { it.contains("\"type\":\"$type\"") } ?: return null
