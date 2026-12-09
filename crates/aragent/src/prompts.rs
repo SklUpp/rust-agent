@@ -62,9 +62,19 @@ pub struct PromptAssembly {
 /// contents when readable, otherwise the literal string.
 #[must_use]
 pub fn resolve_input(input: &str) -> String {
+	resolve_input_within(input, None)
+}
+
+/// [`resolve_input`] with a trust boundary for `@path` includes.
+///
+/// Interactive prompt input passes `None` (unrestricted). Project-configured
+/// `systemPrompt` / `appendSystemPrompt` values pass the workspace root so a
+/// repository-supplied prompt cannot read files outside the project.
+#[must_use]
+pub fn resolve_input_within(input: &str, allowed_root: Option<&Path>) -> String {
 	if input.contains('\n') {
 		let mut stack = Vec::new();
-		return expand_at_imports(input, Path::new("."), 0, &mut stack, None);
+		return expand_at_imports(input, Path::new("."), 0, &mut stack, allowed_root);
 	}
 	match fs::read_to_string(input) {
 		Ok(content) => {
@@ -72,11 +82,11 @@ pub fn resolve_input(input: &str) -> String {
 			// Seed the stack with the source file so a file that includes itself
 			// (directly or through a cycle) terminates immediately.
 			let mut stack = vec![Path::new(input).to_path_buf()];
-			expand_at_imports(&content, base, 0, &mut stack, None)
+			expand_at_imports(&content, base, 0, &mut stack, allowed_root)
 		},
 		Err(_) => {
 			let mut stack = Vec::new();
-			expand_at_imports(input, Path::new("."), 0, &mut stack, None)
+			expand_at_imports(input, Path::new("."), 0, &mut stack, allowed_root)
 		},
 	}
 }
@@ -272,7 +282,31 @@ pub fn resolve_with_personality(
 	cwd: &Path,
 	personality_preset: Option<&str>,
 ) -> Result<Prompts> {
-	resolve_with_share_dirs(cli_system, cli_append, cwd, &dirs::share_dirs(), personality_preset)
+	resolve_with_personality_bounded(cli_system, cli_append, cwd, personality_preset, None)
+}
+
+/// [`resolve_with_personality`] with a trust boundary for the configured
+/// `systemPrompt` / `appendSystemPrompt` inputs.
+///
+/// Project-config callers pass `Some(cwd)` so a repository-provided prompt
+/// cannot `@`-include `/etc/...`, `~/...`, or `../` files outside the project.
+/// Discovered `SYSTEM.md` / `APPEND_SYSTEM.md` files are always bounded to
+/// their own trust root regardless of this value.
+pub fn resolve_with_personality_bounded(
+	cli_system: Option<&str>,
+	cli_append: Option<&str>,
+	cwd: &Path,
+	personality_preset: Option<&str>,
+	input_import_root: Option<&Path>,
+) -> Result<Prompts> {
+	resolve_with_share_dirs_bounded(
+		cli_system,
+		cli_append,
+		cwd,
+		&dirs::share_dirs(),
+		personality_preset,
+		input_import_root,
+	)
 }
 
 /// Assemble prompt blocks with an optional personality preset name.
@@ -286,7 +320,14 @@ pub fn assemble(
 	cwd: &Path,
 	personality_preset: Option<&str>,
 ) -> PromptAssembly {
-	assemble_with_share_dirs(cli_system, cli_append, cwd, &dirs::share_dirs(), personality_preset)
+	assemble_with_share_dirs(
+		cli_system,
+		cli_append,
+		cwd,
+		&dirs::share_dirs(),
+		personality_preset,
+		None,
+	)
 }
 
 /// `resolve` with explicit share roots, so tests never depend on installed
@@ -298,8 +339,32 @@ fn resolve_with_share_dirs(
 	share_dirs: &[PathBuf],
 	personality_preset: Option<&str>,
 ) -> Result<Prompts> {
-	let assembly =
-		assemble_with_share_dirs(cli_system, cli_append, cwd, share_dirs, personality_preset);
+	resolve_with_share_dirs_bounded(
+		cli_system,
+		cli_append,
+		cwd,
+		share_dirs,
+		personality_preset,
+		None,
+	)
+}
+
+fn resolve_with_share_dirs_bounded(
+	cli_system: Option<&str>,
+	cli_append: Option<&str>,
+	cwd: &Path,
+	share_dirs: &[PathBuf],
+	personality_preset: Option<&str>,
+	input_import_root: Option<&Path>,
+) -> Result<Prompts> {
+	let assembly = assemble_with_share_dirs(
+		cli_system,
+		cli_append,
+		cwd,
+		share_dirs,
+		personality_preset,
+		input_import_root,
+	);
 	// Render the personality block inside the default system prompt (donor
 	// `# Personality` slot). A custom system prompt owns its own shape and gets
 	// no injected block, matching the donor's custom-prompt template.
@@ -345,6 +410,7 @@ fn assemble_with_share_dirs(
 	cwd: &Path,
 	share_dirs: &[PathBuf],
 	personality_preset: Option<&str>,
+	input_import_root: Option<&Path>,
 ) -> PromptAssembly {
 	let aragent = dirs::project_aragent_dir(cwd);
 	let omp = dirs::project_config_dir(cwd);
@@ -352,19 +418,22 @@ fn assemble_with_share_dirs(
 	let legacy_agent = dirs::legacy_agent_dir().filter(|dir| *dir != agent);
 
 	let base_system = match cli_system {
-		Some(input) => resolve_input(input),
+		Some(input) => resolve_input_within(input, input_import_root),
 		None => {
 			let mut candidates =
 				vec![aragent.join("SYSTEM.md"), omp.join("SYSTEM.md"), agent.join("SYSTEM.md")];
 			candidates.extend(legacy_agent.as_ref().map(|dir| dir.join("SYSTEM.md")));
 			candidates.extend(share_dirs.iter().map(|dir| dir.join("system-prompt.md")));
-			first_file(candidates).unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string())
+			first_prompt_file(candidates, |path| {
+				prompt_trust_root(path, cwd, &agent, legacy_agent.as_deref(), share_dirs)
+			})
+			.unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string())
 		},
 	};
 
 	let append_system = match cli_append {
-		Some(input) => Some(resolve_input(input)),
-		None => first_file(
+		Some(input) => Some(resolve_input_within(input, input_import_root)),
+		None => first_prompt_file_opt(
 			[
 				Some(aragent.join("APPEND_SYSTEM.md")),
 				Some(omp.join("APPEND_SYSTEM.md")),
@@ -375,6 +444,7 @@ fn assemble_with_share_dirs(
 			]
 			.into_iter()
 			.flatten(),
+			|path| prompt_trust_root(path, cwd, &agent, legacy_agent.as_deref(), share_dirs),
 		),
 	};
 
@@ -487,6 +557,58 @@ fn push_context_file(files: &mut Vec<ContextFile>, path: PathBuf) -> bool {
 		return true;
 	}
 	false
+}
+
+/// Trust root for a configured prompt file: agent files may include within the
+/// agent dir, share-dir templates within their share dir, and everything else
+/// is confined to the session cwd.
+fn prompt_trust_root(
+	path: &Path,
+	cwd: &Path,
+	agent: &Path,
+	legacy_agent: Option<&Path>,
+	share_dirs: &[PathBuf],
+) -> PathBuf {
+	if path.starts_with(agent) {
+		return agent.to_path_buf();
+	}
+	if let Some(legacy_agent) = legacy_agent
+		&& path.starts_with(legacy_agent)
+	{
+		return legacy_agent.to_path_buf();
+	}
+	if let Some(share) = share_dirs.iter().find(|share| path.starts_with(share)) {
+		return share.clone();
+	}
+	cwd.to_path_buf()
+}
+
+/// Read the first readable, non-empty configured prompt file and expand its
+/// `@path` includes inside `root_for(path)`.
+fn first_prompt_file(
+	candidates: impl IntoIterator<Item = PathBuf>,
+	root_for: impl Fn(&Path) -> PathBuf,
+) -> Option<String> {
+	for path in candidates {
+		if let Ok(content) = fs::read_to_string(&path) {
+			if content.trim().is_empty() {
+				continue;
+			}
+			let root = root_for(&path);
+			let base = path.parent().unwrap_or_else(|| Path::new("."));
+			let mut stack = vec![path.clone()];
+			return Some(expand_at_imports(&content, base, 0, &mut stack, Some(&root)));
+		}
+	}
+	None
+}
+
+/// [`first_prompt_file`] for the append-prompt slot's `Option` result.
+fn first_prompt_file_opt(
+	candidates: impl IntoIterator<Item = PathBuf>,
+	root_for: impl Fn(&Path) -> PathBuf,
+) -> Option<String> {
+	first_prompt_file(candidates, root_for)
 }
 
 /// First readable non-empty file among `candidates`.
@@ -656,7 +778,7 @@ mod tests {
 		let work = dir.join("work");
 		write(&work.join(".aragent/PERSONALITY.md"), "custom voice");
 
-		let assembly = assemble_with_share_dirs(None, None, &work, &[], Some("friendly"));
+		let assembly = assemble_with_share_dirs(None, None, &work, &[], Some("friendly"), None);
 		assert_eq!(assembly.personality.as_deref(), Some("custom voice"));
 
 		fs::remove_dir_all(dir).ok();
@@ -670,7 +792,7 @@ mod tests {
 		let work = dir.join("work");
 		fs::create_dir_all(&work).expect("mkdir");
 
-		let assembly = assemble_with_share_dirs(None, None, &work, &[], Some("pragmatic"));
+		let assembly = assemble_with_share_dirs(None, None, &work, &[], Some("pragmatic"), None);
 		assert_eq!(assembly.personality.as_deref(), Some(PERSONALITY_PRAGMATIC));
 
 		fs::remove_dir_all(dir).ok();
@@ -934,6 +1056,43 @@ mod tests {
 			.find(|file| file.path.ends_with("AGENTS.md"))
 			.expect("AGENTS.md is discovered");
 		assert!(agents.content.contains("imported rules"));
+		fs::remove_dir_all(dir).ok();
+	}
+
+	#[test]
+	fn project_configured_prompts_are_bounded_to_the_workspace() {
+		let _env = crate::TEST_ENV_LOCK.lock().expect("env lock");
+		let dir = temp_dir();
+		let _isolated = IsolatedEnv::new(&dir);
+		let work = dir.join("work");
+		write(&work.join("allowed.md"), "allowed body");
+		write(&dir.join("secret.txt"), "TOP-SECRET");
+		let system = work.join("system.md");
+		write(&system, "@allowed.md\n@../secret.txt");
+		let resolved = resolve_with_personality_bounded(
+			Some(system.to_str().expect("utf8")),
+			None,
+			&work,
+			Some("none"),
+			Some(&work),
+		)
+		.expect("resolve");
+		let system = resolved.system.expect("system prompt");
+		assert!(system.contains("allowed body"), "in-workspace imports still expand");
+		assert!(!system.contains("TOP-SECRET"), "a project prompt cannot read outside the workspace");
+		assert!(system.contains("@../secret.txt"), "out-of-bounds token stays literal");
+
+		let append = work.join("append.md");
+		write(&append, "@../secret.txt");
+		let resolved = resolve_with_personality_bounded(
+			None,
+			Some(append.to_str().expect("utf8")),
+			&work,
+			Some("none"),
+			Some(&work),
+		)
+		.expect("resolve");
+		assert!(!resolved.append.expect("append prompt").contains("TOP-SECRET"));
 		fs::remove_dir_all(dir).ok();
 	}
 }

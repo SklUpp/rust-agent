@@ -3196,6 +3196,68 @@ fn session_digest(message: &SessionMessage) -> u64 {
 	xxh64(&serde_json::to_vec(&canonical).unwrap_or_default(), 0)
 }
 
+/// Whether the synthetic prefix replayed before the first message row projects
+/// a `Role::User` message, mirroring `CheckpointHost::context_messages`.
+///
+/// A non-preserving projection carries its prefix verbatim in
+/// [`StoredProjection::synthetic`]. Under branch replay the prefix is derived
+/// from the path entries after the latest `/clear`: a non-empty
+/// `branch_summary` renders as a user message, a `compaction` custom message
+/// renders as a user message, and every other marker renders as system or
+/// developer guidance and therefore cannot anchor an orphaned assistant lead.
+fn synthetic_prefix_anchors_user(
+	projection: Option<&StoredProjection>,
+	path_entries: &[SessionEntry],
+) -> bool {
+	if let Some(projection) = projection.filter(|projection| !projection.preserve_branch) {
+		for value in &projection.synthetic {
+			let Ok(message) = serde_json::from_value::<Message>(value.clone()) else {
+				continue;
+			};
+			if message.role == Role::System {
+				continue;
+			}
+			return message.role == Role::User;
+		}
+		return false;
+	}
+	let start = path_entries
+		.iter()
+		.rposition(|entry| entry.kind == "reset_boundary")
+		.map_or(0, |index| index + 1);
+	for entry in &path_entries[start..] {
+		match entry.kind.as_str() {
+			// The first replayed message row ends the synthetic prefix.
+			"message" => return false,
+			"branch_summary" => {
+				if entry
+					.extra
+					.get("summary")
+					.and_then(Value::as_str)
+					.is_some_and(|summary| !summary.is_empty())
+				{
+					return true;
+				}
+			},
+			"custom_message" => {
+				let Some(custom_type) =
+					entry.extra.get("customType").and_then(Value::as_str)
+				else {
+					continue;
+				};
+				if custom_type == crate::prewalk::PREWALK_PLAN_TYPE {
+					continue;
+				}
+				if custom_type == "compaction" {
+					return true;
+				}
+			},
+			_ => {},
+		}
+	}
+	false
+}
+
 /// Seed the resume cursor. A persisted projection selects the retained archive
 /// rows (and omits the synthetic notice, which is runtime-only and replayed by
 /// `context_messages`); otherwise the whole active branch is the seed.
@@ -3278,17 +3340,20 @@ fn seed_entries(
 	// branch/reset view: an orphaned assistant/tool lead is not part of the
 	// normalized replay, so it must not be part of the resume seed either
 	// (otherwise the first durable write aligns against a longer revision).
-	// A compaction projection is exempt: its leading user notice is synthetic
-	// and skipped by `project_message`, so its retained tail must stay.
-	let replayable: Vec<&MessageEntry> = match projection {
-		Some(projection) if !projection.preserve_branch => replayable,
-		_ => replayable
+	// The lead survives only when the synthetic prefix that
+	// `CheckpointHost::context_messages` emits ahead of the first message row
+	// actually projects a `Role::User` anchor (compaction summary/notice or
+	// branch summary); a system-only or absent prefix leaves the lead orphaned.
+	let replayable: Vec<&MessageEntry> = if synthetic_prefix_anchors_user(projection, path_entries) {
+		replayable
+	} else {
+		replayable
 			.iter()
 			.copied()
 			.skip_while(|entry| {
 				matches!(entry.message.role.as_str(), "assistant" | "toolResult")
 			})
-			.collect(),
+			.collect()
 	};
 
 	// Ensure replay avoids dangling calls, failing closed when unresolvable.
@@ -4555,11 +4620,15 @@ mod tests {
 mod projection_tests {
 	use std::path::PathBuf;
 
-	use super::{MessageEntry, resolve_session_lock_root, seed_entries};
+	use super::{MessageEntry, SessionEntry, resolve_session_lock_root, seed_entries};
 	use serde_json::{Value, json};
 
 	fn entry(value: Value) -> MessageEntry {
 		serde_json::from_value(value).expect("session entry fixture")
+	}
+
+	fn path_entry(value: Value) -> SessionEntry {
+		serde_json::from_value(value).expect("path entry fixture")
 	}
 
 	fn user(id: &str) -> MessageEntry {
@@ -4683,6 +4752,100 @@ mod projection_tests {
 			ids,
 			vec!["a1", "t1"],
 			"a synthetic user notice anchors the retained tail; the seed keeps it"
+		);
+	}
+
+	#[test]
+	fn seed_keeps_a_lead_anchored_by_a_branch_summary() {
+		let assistant = entry(json!({
+			"type": "message",
+			"id": "a1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": { "role": "assistant", "content": "answer after the cut", "timestamp": 1 }
+		}));
+		let tool = entry(json!({
+			"type": "message",
+			"id": "t1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": {
+				"role": "toolResult",
+				"toolCallId": "c1",
+				"toolName": "bash",
+				"content": "ok",
+				"isError": false,
+				"timestamp": 1
+			}
+		}));
+		let summary = path_entry(json!({
+			"type": "branch_summary",
+			"id": "s1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"summary": "earlier work condensed"
+		}));
+		let branch = vec![assistant, tool, user("u2")];
+		let ids: Vec<String> = seed_entries(&branch, None, &branch, &[summary])
+			.expect("seed")
+			.into_iter()
+			.filter_map(|(_, id)| id)
+			.collect();
+		assert_eq!(
+			ids,
+			vec!["a1", "t1", "u2"],
+			"a branch_summary replays as a user message and anchors the retained lead"
+		);
+	}
+
+	#[test]
+	fn seed_drops_a_lead_when_the_projection_prefix_does_not_anchor_it() {
+		let assistant = entry(json!({
+			"type": "message",
+			"id": "a1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": { "role": "assistant", "content": "answer after the cut", "timestamp": 1 }
+		}));
+		let tool = entry(json!({
+			"type": "message",
+			"id": "t1",
+			"timestamp": "2026-01-01T00:00:00.000Z",
+			"message": {
+				"role": "toolResult",
+				"toolCallId": "c1",
+				"toolName": "bash",
+				"content": "ok",
+				"isError": false,
+				"timestamp": 1
+			}
+		}));
+		let branch = vec![assistant, tool];
+		let system_only = super::StoredProjection {
+			kept:            vec!["a1".to_string(), "t1".to_string()],
+			synthetic:       vec![json!({ "role": "system", "content": "Compaction summary" })],
+			anchor:          None,
+			rewrites:        Default::default(),
+			preserve_branch: false,
+		};
+		let ids: Vec<String> = seed_entries(&branch, Some(&system_only), &branch, &[])
+			.expect("seed")
+			.into_iter()
+			.filter_map(|(_, id)| id)
+			.collect();
+		assert!(ids.is_empty(), "a system-only prefix leaves the lead orphaned");
+
+		let preserving = super::StoredProjection {
+			kept:            Vec::new(),
+			synthetic:       Vec::new(),
+			anchor:          None,
+			rewrites:        Default::default(),
+			preserve_branch: true,
+		};
+		let ids: Vec<String> = seed_entries(&branch, Some(&preserving), &branch, &[])
+			.expect("seed")
+			.into_iter()
+			.filter_map(|(_, id)| id)
+			.collect();
+		assert!(
+			ids.is_empty(),
+			"preserve_branch alone does not anchor: the prefix is inspected, not guessed"
 		);
 	}
 
