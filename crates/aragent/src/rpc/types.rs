@@ -67,6 +67,24 @@ impl InterruptMode {
 	}
 }
 
+/// Which queued turn list `remove_queued` addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RpcQueueName {
+	Steering,
+	FollowUp,
+}
+
+impl RpcQueueName {
+	#[must_use]
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Steering => "steering",
+			Self::FollowUp => "followUp",
+		}
+	}
+}
+
 /// `set_subagent_subscription`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -162,6 +180,13 @@ pub enum RpcCommand {
 		message: String,
 		#[serde(default)]
 		images:  Option<Vec<RpcImage>>,
+	},
+	/// Ephemeral side question over the current session context: one tool-free
+	/// summarizer-class turn that is never journaled or shown as a turn.
+	Btw {
+		#[serde(default)]
+		id:       Option<String>,
+		question: String,
 	},
 	Abort {
 		#[serde(default)]
@@ -284,6 +309,24 @@ pub enum RpcCommand {
 		#[serde(default)]
 		id:   Option<String>,
 		mode: InterruptMode,
+	},
+	/// Token budget of the live context, split into the parts the next request
+	/// would send.
+	GetContextBreakdown {
+		#[serde(default)]
+		id: Option<String>,
+	},
+	/// Pending queue contents, split by the queue each turn was accepted on.
+	GetQueue {
+		#[serde(default)]
+		id: Option<String>,
+	},
+	/// Drop one pending queued turn without running it.
+	RemoveQueued {
+		#[serde(default)]
+		id:    Option<String>,
+		queue: RpcQueueName,
+		index: usize,
 	},
 
 	// Compaction
@@ -414,6 +457,7 @@ impl RpcCommand {
 			| Self::Prompt { id, .. }
 			| Self::Steer { id, .. }
 			| Self::FollowUp { id, .. }
+			| Self::Btw { id, .. }
 			| Self::Abort { id }
 			| Self::AbortAndPrompt { id, .. }
 			| Self::NewSession { id, .. }
@@ -434,6 +478,9 @@ impl RpcCommand {
 			| Self::SetSteeringMode { id, .. }
 			| Self::SetFollowUpMode { id, .. }
 			| Self::SetInterruptMode { id, .. }
+			| Self::GetContextBreakdown { id }
+			| Self::GetQueue { id }
+			| Self::RemoveQueued { id, .. }
 			| Self::Compact { id, .. }
 			| Self::SetAutoCompaction { id, .. }
 			| Self::SetAutoRetry { id, .. }
@@ -464,6 +511,7 @@ impl RpcCommand {
 			Self::Prompt { .. } => "prompt",
 			Self::Steer { .. } => "steer",
 			Self::FollowUp { .. } => "follow_up",
+			Self::Btw { .. } => "btw",
 			Self::Abort { .. } => "abort",
 			Self::AbortAndPrompt { .. } => "abort_and_prompt",
 			Self::NewSession { .. } => "new_session",
@@ -484,6 +532,9 @@ impl RpcCommand {
 			Self::SetSteeringMode { .. } => "set_steering_mode",
 			Self::SetFollowUpMode { .. } => "set_follow_up_mode",
 			Self::SetInterruptMode { .. } => "set_interrupt_mode",
+			Self::GetContextBreakdown { .. } => "get_context_breakdown",
+			Self::GetQueue { .. } => "get_queue",
+			Self::RemoveQueued { .. } => "remove_queued",
 			Self::Compact { .. } => "compact",
 			Self::SetAutoCompaction { .. } => "set_auto_compaction",
 			Self::SetAutoRetry { .. } => "set_auto_retry",
@@ -612,6 +663,10 @@ pub struct RpcSessionState {
 	pub session_name:             Option<String>,
 	pub auto_compaction_enabled:  bool,
 	pub queued_message_count:     usize,
+	/// Pending turns accepted through `steer` while the run was live.
+	pub queued_steering:          Vec<String>,
+	/// Pending turns accepted through `follow_up`.
+	pub queued_follow_up:         Vec<String>,
 	pub todo_phases:              Value,
 	pub fast_mode_enabled:        bool,
 	pub tokens_per_second:        Option<f64>,
@@ -833,14 +888,16 @@ mod tests {
 			"set_host_tools", "set_host_uri_schemes", "set_subagent_subscription", "get_subagents",
 			"get_subagent_messages", "set_model", "cycle_model", "get_available_models",
 			"set_thinking_level", "cycle_thinking_level", "set_steering_mode", "set_follow_up_mode",
-			"set_interrupt_mode", "compact", "set_auto_compaction", "set_auto_retry", "abort_retry",
-			"bash", "abort_bash", "get_session_stats", "export_html", "switch_session", "branch",
+			"set_interrupt_mode", "get_context_breakdown", "get_queue", "remove_queued",
+			"compact", "set_auto_compaction", "set_auto_retry", "abort_retry", "bash", "abort_bash",
+			"get_session_stats", "export_html", "switch_session", "branch",
 			"get_branch_messages", "get_last_assistant_text", "set_session_name", "handoff",
 			"get_messages", "get_messages_page", "get_login_providers", "login",
 		];
-		// The TypeScript union has 42 members; the guard is the count, so a new
-		// upstream command cannot be silently dropped here.
-		assert_eq!(types.len(), 42);
+		// Four additions on top of the 42-member TypeScript union (`btw`,
+		// `get_context_breakdown`, `get_queue`, `remove_queued`): the guard is the
+		// count, so a new upstream command cannot be silently dropped here.
+		assert_eq!(types.len(), 46);
 		for kind in types {
 			let mut frame = json!({ "type": kind });
 			let level = if kind == "set_subagent_subscription" { "events" } else { "high" };
@@ -862,6 +919,9 @@ mod tests {
 				("tools", json!([])),
 				("schemes", json!([])),
 				("protocolVersion", json!(2)),
+				("question", json!("why?")),
+				("queue", json!("steering")),
+				("index", json!(0)),
 			] {
 				frame[field] = value;
 			}

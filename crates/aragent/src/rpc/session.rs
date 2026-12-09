@@ -265,6 +265,32 @@ pub struct TurnInput {
 	pub continuation: bool,
 }
 
+/// Which logical queue a pending turn was accepted on. The pending list keeps
+/// arrival order; the kind lets `get_queue`/`remove_queued` address the two
+/// queues the client sees separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueKind {
+	Steering,
+	FollowUp,
+}
+
+impl QueueKind {
+	#[must_use]
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Steering => "steering",
+			Self::FollowUp => "followUp",
+		}
+	}
+}
+
+/// One queued turn plus the queue it was accepted on.
+#[derive(Debug, Clone)]
+pub struct QueuedTurn {
+	pub input: TurnInput,
+	pub kind:  QueueKind,
+}
+
 /// Long-lived session state owned by the RPC transport.
 pub struct RpcSession {
 	pub(crate) runner:   Arc<dyn AgentRunner>,
@@ -322,7 +348,7 @@ pub struct RpcSession {
 	pub(crate) steering_mode: QueueMode,
 	pub(crate) follow_up_mode: QueueMode,
 	pub(crate) interrupt_mode: InterruptMode,
-	pub(crate) queued: VecDeque<TurnInput>,
+	pub(crate) queued: VecDeque<QueuedTurn>,
 	pub(crate) todo_phases: Vec<TodoPhase>,
 	pub(crate) session_name: Option<String>,
 	/// Per-provider-family priority selection (TS `ServiceTierByFamily`).
@@ -864,6 +890,7 @@ impl RpcSession {
 
 	/// `get_state` payload.
 	pub fn state(&self, system_prompt: Option<Vec<String>>) -> RpcSessionState {
+		let (queued_steering, queued_follow_up) = self.queue_snapshot();
 		RpcSessionState {
 			model: self.model_object(),
 			thinking_level: self.thinking_level.clone(),
@@ -877,6 +904,8 @@ impl RpcSession {
 			session_name: self.session_name.clone(),
 			auto_compaction_enabled: self.auto_compaction,
 			queued_message_count: self.queued.len(),
+			queued_steering,
+			queued_follow_up,
 			todo_phases: serde_json::to_value(&self.todo_phases).unwrap_or_else(|_| json!([])),
 			fast_mode_enabled: self.fast_mode_enabled(),
 			tokens_per_second: self.tokens_per_second,
@@ -1842,17 +1871,51 @@ impl RpcSession {
 		self.last_assistant_text.as_deref()
 	}
 
-	/// Queue a follow-up message for after the current turn.
+	/// Append a turn accepted through `follow_up`.
 	pub fn queue_follow_up(&mut self, input: TurnInput) -> usize {
-		self.queued.push_back(input);
+		self.queued.push_back(QueuedTurn { input, kind: QueueKind::FollowUp });
 		self.queued.len()
+	}
+
+	/// Append a turn accepted through `steer` while the run was live.
+	pub fn queue_steering(&mut self, input: TurnInput) -> usize {
+		self.queued.push_back(QueuedTurn { input, kind: QueueKind::Steering });
+		self.queued.len()
+	}
+
+	/// Contents of both queues in arrival order, without removing anything.
+	#[must_use]
+	pub fn queue_snapshot(&self) -> (Vec<String>, Vec<String>) {
+		let mut steering = Vec::new();
+		let mut follow_up = Vec::new();
+		for queued in &self.queued {
+			match queued.kind {
+				QueueKind::Steering => steering.push(queued.input.text.clone()),
+				QueueKind::FollowUp => follow_up.push(queued.input.text.clone()),
+			}
+		}
+		(steering, follow_up)
+	}
+
+	/// Remove one pending turn by queue-local index, returning its text.
+	pub fn remove_queued(&mut self, kind: QueueKind, index: usize) -> Option<String> {
+		let position = self
+			.queued
+			.iter()
+			.enumerate()
+			.filter(|(_, queued)| queued.kind == kind)
+			.nth(index)
+			.map(|(position, _)| position)?;
+		self.queued.remove(position).map(|queued| queued.input.text)
 	}
 
 	/// Take the next queued messages according to a queue mode.
 	pub fn take_queued(&mut self, mode: QueueMode) -> Vec<TurnInput> {
 		match mode {
-			QueueMode::All => self.queued.drain(..).collect(),
-			QueueMode::OneAtATime => self.queued.pop_front().into_iter().collect(),
+			QueueMode::All => self.queued.drain(..).map(|queued| queued.input).collect(),
+			QueueMode::OneAtATime => {
+				self.queued.pop_front().map(|queued| queued.input).into_iter().collect()
+			},
 		}
 	}
 
@@ -3661,7 +3724,7 @@ impl RpcSession {
 
 	/// Put a message at the head of the queue (`abort_and_prompt`).
 	pub fn queue_front(&mut self, input: TurnInput) {
-		self.queued.push_front(input);
+		self.queued.push_front(QueuedTurn { input, kind: QueueKind::FollowUp });
 	}
 
 	/// The assistant message and tool results just persisted for a finished
@@ -3713,6 +3776,162 @@ impl RpcSession {
 			return Err(Error::new("the summarizer returned no text"));
 		}
 		Ok(text)
+	}
+
+	/// `btw`: one ephemeral side question over the current session context.
+	///
+	/// Same single-turn, tool-free provider call the summarizer uses, except the
+	/// model keeps the live conversation as context. Nothing is journaled or
+	/// mirrored on the wire: no user entry, no assistant entry, no frame.
+	pub fn btw(&mut self, question: String) -> Result<Value> {
+		if self.is_streaming {
+			return Err(Error::new(
+				"Cannot ask a side question while a response is streaming",
+			));
+		}
+		if self.is_compacting {
+			return Err(Error::new(
+				"Cannot ask a side question while compaction is in progress",
+			));
+		}
+		let question = question.trim().to_string();
+		if question.is_empty() {
+			return Err(Error::new("btw requires a question"));
+		}
+		let mut request = self.request(question, Vec::new(), false)?;
+		request.tools_enabled = false;
+		request.max_turns = 1;
+		request.session_persisted = false;
+		request.session_file = None;
+		request.session_id = None;
+		request.turn_ack = None;
+		request.cancellation_token = None;
+		request.history = Vec::new();
+		let runner = Arc::clone(&self.runner);
+		let events = runner.run(&request)?;
+		let mut answer = String::new();
+		let mut usage = None;
+		for event in events {
+			match event? {
+				AgentEvent::MessageUpdate { delta } => answer.push_str(&delta),
+				AgentEvent::MessageEnd { message, .. } => usage = message.usage,
+				_ => {},
+			}
+		}
+		let answer = answer.trim().to_string();
+		if answer.is_empty() {
+			return Err(Error::new("the side question returned no text"));
+		}
+		Ok(json!({
+			"answer": answer,
+			"usage": usage.map(|usage| serde_json::to_value(usage).unwrap_or(Value::Null)),
+		}))
+	}
+
+	/// `get_context_breakdown`: the token budget of the next request, split into
+	/// the parts this session contributes.
+	///
+	/// Counts come from the session tokenizer (the same one compaction uses), so
+	/// the categories add up to `totalTokens`; `freeTokens` is what remains
+	/// before the auto-compaction threshold, and `autoCompactBuffer` is the slice
+	/// of the window the threshold and reserve keep clear.
+	#[must_use]
+	pub fn context_breakdown(&self) -> Value {
+		let window = self.context_limit().unwrap_or(0) as u64;
+		let count = |text: &str| pi_agent::Tokenizer::count_text(text) as u64;
+		let system_prompt = self.prompts.system.as_deref().map_or(0, |text| count(text));
+		let tools = self
+			.dump_tools()
+			.map(|tools| serde_json::to_string(&tools).unwrap_or_default())
+			.unwrap_or_default();
+		let system_tools = count(&tools);
+		let mut context = String::new();
+		for file in &self.prompts.files {
+			context.push_str(&file.content);
+			context.push('\n');
+		}
+		if let Some(personality) = &self.prompts.personality {
+			context.push_str(personality);
+		}
+		if let Some(append) = self.runtime_append_prompt() {
+			context.push_str(&append);
+		}
+		let system_context = count(&context);
+		let mut skills_text = String::new();
+		for skill in self.skill_snapshot.prompt_skills() {
+			skills_text.push_str(&skill.name);
+			skills_text.push_str(": ");
+			skills_text.push_str(&skill.description);
+			skills_text.push('\n');
+		}
+		let skills = count(&skills_text);
+		let messages = self.context_message_tokens();
+		let total = system_prompt + system_tools + system_context + skills + messages;
+		let threshold = if window == 0 {
+			0
+		} else {
+			self.config
+				.compaction
+				.resolve_threshold_tokens(window as usize) as u64
+		};
+		let percent = |tokens: u64, of: u64| {
+			if of == 0 {
+				0.0
+			} else {
+				(tokens as f64 / of as f64) * 100.0
+			}
+		};
+		json!({
+			"totalTokens": total,
+			"contextWindow": window,
+			"percent": percent(total, window),
+			"autoCompactBuffer": window.saturating_sub(threshold),
+			"freeTokens": threshold.saturating_sub(total),
+			"categories": [
+				{
+					"key": "systemPrompt",
+					"label": "System prompt",
+					"tokens": system_prompt,
+					"percent": percent(system_prompt, total),
+				},
+				{
+					"key": "systemTools",
+					"label": "Tools",
+					"tokens": system_tools,
+					"percent": percent(system_tools, total),
+				},
+				{
+					"key": "systemContext",
+					"label": "Context files",
+					"tokens": system_context,
+					"percent": percent(system_context, total),
+				},
+				{
+					"key": "skills",
+					"label": "Skills",
+					"tokens": skills,
+					"percent": percent(skills, total),
+				},
+				{
+					"key": "messages",
+					"label": "Messages",
+					"tokens": messages,
+					"percent": percent(messages, total),
+				},
+			],
+		})
+	}
+
+	/// Tokens of the provider-ready history the next request would carry.
+	fn context_message_tokens(&self) -> u64 {
+		let messages: Vec<Message> = if !self.store.enabled() {
+			self.in_memory_messages.clone().unwrap_or_default()
+		} else if let Some(messages) = &self.history_messages {
+			messages.clone()
+		} else {
+			CheckpointHost::context_messages(&self.store).unwrap_or_default()
+		};
+		pi_agent::Tokenizer::count_messages(&messages) as u64
 	}
 
 	/// Configured action for an auto-compaction boundary (see

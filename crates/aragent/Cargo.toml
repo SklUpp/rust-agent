@@ -55,6 +55,9 @@ tokio = { workspace = true, features = ["rt-multi-thread", "time", "fs", "io-uti
 tokio-util.workspace = true
 # Grapheme-aware terminal cell widths (UAX #11 + emoji presentation).
 xutf.workspace = true
+# Session export bundle (`export_session_zip`); same crate pi-agent already uses
+# to read archives, so the lock resolves one zip version.
+zip.workspace = true
 # Same crate and version the native lock names its abstract socket with.
 xxhash-rust.workspace = true
 

@@ -298,11 +298,24 @@ fn trust_roots(cwd: &Path) -> Vec<PathBuf> {
 }
 
 fn merged_layers(cwd: &Path, overlays: &[PathBuf]) -> Result<Value> {
+	merged_layers_with_global(cwd, overlays, config::base_path().as_deref())
+}
+
+/// [`merged_layers`] with the global layer resolved by the caller.
+///
+/// The Android bridge passes its own `configDir` instead of exporting
+/// `PI_CONFIG_DIR`, so the global file is an input rather than ambient state.
+fn merged_layers_with_global(
+	cwd: &Path,
+	overlays: &[PathBuf],
+	global_path: Option<&Path>,
+) -> Result<Value> {
 	let process_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 	let mut roots = trust_roots(cwd);
 	let mut merged = Value::Map(Vec::new());
-	if let Some(base) = config::base_path() {
-		let mut global = read_target(&base)?;
+	if let Some(base) = global_path {
+		// A host-resolved root may not have written its first file yet.
+		let mut global = if base.is_file() { read_target(base)? } else { Value::Map(Vec::new()) };
 		if let Some(base_cwd) = lookup(&global, "cwd").and_then(Value::as_str) {
 			roots.push(config::absolute_canonical(&config::resolve_layer_path(
 				&process_cwd,
@@ -312,7 +325,7 @@ fn merged_layers(cwd: &Path, overlays: &[PathBuf]) -> Result<Value> {
 		normalize_dotted_schema_keys(&mut global);
 		migrate_settings(&mut global);
 		normalize_dotted_schema_keys(&mut global);
-		sanitize_implicit_grants(&mut global, &base, true, &roots);
+		sanitize_implicit_grants(&mut global, base, true, &roots);
 		normalize_legacy_approval(&mut global);
 		merge(&mut merged, global);
 	} else if let Some((path, mut legacy)) = legacy_global_settings() {
@@ -343,6 +356,173 @@ fn merged_layers(cwd: &Path, overlays: &[PathBuf]) -> Result<Value> {
 		set_tools_approval(&mut merged, ApprovalMode::default());
 	}
 	Ok(merged)
+}
+
+/// Global config file a host-resolved `configDir` owns (same filename order as
+/// [`dirs::agent_dir`] uses).
+fn explicit_global_path(config_dir: &Path) -> PathBuf {
+	dirs::MAIN_CONFIG_FILENAMES
+		.iter()
+		.map(|name| config_dir.join(name))
+		.find(|path| path.is_file())
+		.unwrap_or_else(|| config_dir.join(dirs::MAIN_CONFIG_FILENAMES[0]))
+}
+
+/// Settings catalog for a host that resolves its own directories: every schema
+/// entry with its default and the value the layered config resolves to.
+///
+/// `credential` entries never carry their value across the bridge — the entry
+/// is marked `redacted` and `effectiveValue` is omitted — so a settings UI can
+/// show configured/not-configured without ever seeing a secret.
+pub fn catalog(workspace_dir: &Path, config_dir: &Path) -> Result<Vec<Json>> {
+	let global_path = explicit_global_path(config_dir);
+	let merged = merged_layers_with_global(workspace_dir, &[], Some(&global_path))?;
+	let mut settings = Vec::with_capacity(SETTINGS_SCHEMA.settings.len());
+	for def in &SETTINGS_SCHEMA.settings {
+		let effective = effective_value(&merged, def, workspace_dir);
+		let redacted = def.credential && is_truthy(effective.as_ref());
+		let mut entry = Map::new();
+		entry.insert("path".to_string(), Json::String(def.path.clone()));
+		entry.insert("type".to_string(), Json::String(def.kind.clone()));
+		entry.insert("credential".to_string(), Json::Bool(def.credential));
+		if let Some(values) = &def.values {
+			entry.insert(
+				"values".to_string(),
+				Json::Array(values.iter().map(|value| Json::String(value.clone())).collect()),
+			);
+		}
+		if !def.default_absent
+			&& let Some(default) = &def.default
+		{
+			entry.insert("default".to_string(), default.clone());
+		}
+		let effective_json = effective.as_ref().map(value_to_json);
+		let is_modified = if def.default_absent {
+			effective_json.is_some()
+		} else {
+			match (&def.default, &effective_json) {
+				(None, value) => value.is_some(),
+				(Some(default), Some(value)) => default != value,
+				(Some(_), None) => false,
+			}
+		};
+		entry.insert("isModified".to_string(), Json::Bool(is_modified));
+		if redacted {
+			entry.insert("redacted".to_string(), Json::Bool(true));
+		} else if let Some(value) = &effective_json {
+			entry.insert("effectiveValue".to_string(), value.clone());
+		}
+		if let Some(ui) = &def.ui {
+			entry.insert(
+				"ui".to_string(),
+				serde_json::json!({
+					"tab": ui.tab.clone(),
+					"group": ui.group.clone(),
+					"label": ui.label.clone(),
+					"description": ui.description.clone(),
+				}),
+			);
+		}
+		settings.push(Json::Object(entry));
+	}
+	Ok(settings)
+}
+
+/// `setSetting` for a host-resolved config root.
+///
+/// Validates one key against the schema, then writes it (or deletes it for
+/// `None`) in `<config_dir>/config.yml` under the same advisory lock and
+/// re-read/merge discipline as `config set`.
+pub fn set_setting(
+	workspace_dir: &Path,
+	config_dir: &Path,
+	key: &str,
+	value: Option<Json>,
+) -> Result<()> {
+	let def = find_def(key).ok_or_else(|| unknown_setting(key))?;
+	if unsupported_setting(key) {
+		return Err(Error::new(format!(
+			"Setting {key} is not supported by this runtime; it is ignored"
+		)));
+	}
+	let yaml_value = value.as_ref().map(|value| yaml_from_json(def, value)).transpose()?;
+	let segments: Vec<&str> = def.path.split('.').collect();
+	persist_global_at(config_dir, workspace_dir, &segments, yaml_value)
+}
+
+/// Validate one JSON value against a schema entry and convert it to YAML.
+fn yaml_from_json(def: &SettingDef, json: &Json) -> Result<Value> {
+	let invalid = || Error::new(format!("Invalid {} value for {}: {json}", def.kind, def.path));
+	match def.kind.as_str() {
+		"boolean" => json.as_bool().map(Value::Bool).ok_or_else(invalid),
+		"number" => match json {
+			Json::Number(number) => Ok(number.as_i64().map_or_else(
+				|| Value::Float(number.as_f64().unwrap_or_default()),
+				Value::Int,
+			)),
+			_ => Err(invalid()),
+		},
+		"enum" => {
+			let text = json.as_str().ok_or_else(invalid)?;
+			let valid = def.values.clone().unwrap_or_default();
+			if !valid.iter().any(|candidate| candidate == text) {
+				return Err(Error::new(format!(
+					"Invalid value for {}: {text}. Valid values: {}",
+					def.path,
+					valid.join(", ")
+				)));
+			}
+			Ok(Value::Str(text.to_string()))
+		},
+		"array" => {
+			if !json.is_array() {
+				return Err(invalid());
+			}
+			Ok(json_to_value(json))
+		},
+		"record" => {
+			if !json.is_object() {
+				return Err(invalid());
+			}
+			let mut json = json.clone();
+			if def.path == PROVIDER_LIMITS_PATH {
+				json = normalize_provider_limits(&json)?;
+			}
+			Ok(json_to_value(&json))
+		},
+		_ => json.as_str().map(|text| Value::Str(text.to_string())).ok_or_else(invalid),
+	}
+}
+
+/// [`persist_global`] against a host-resolved config root: same lock, re-read
+/// and dotted-group folding, but the file lives in `config_dir`.
+fn persist_global_at(
+	config_dir: &Path,
+	cwd: &Path,
+	segments: &[&str],
+	value: Option<Value>,
+) -> Result<()> {
+	let path = explicit_global_path(config_dir);
+	let roots = trust_roots(cwd);
+	if let Some(dir) = path.parent() {
+		fs::create_dir_all(dir)
+			.map_err(|err| Error::with_source(format!("cannot create {}", dir.display()), err))?;
+	}
+	let _lock = ConfigLock::acquire(&path)?;
+	let mut root = if path.is_file() { read_target(&path)? } else { Value::Map(Vec::new()) };
+	sanitize_implicit_grants(&mut root, &path, true, &roots);
+	match value {
+		Some(value) => {
+			if let Some(group) = segments.first()
+				&& segments.len() > 1
+			{
+				fold_dotted_group(&mut root, group);
+			}
+			set_at(&mut root, segments, value);
+		},
+		None => delete_at(&mut root, segments),
+	}
+	write_atomic(&path, &yaml::to_string(&root))
 }
 
 /// Approval mode currently effective in a view value, or the runtime default
@@ -3366,6 +3546,66 @@ mod tests {
 		assert!(!path_matches_prefix(cwd, "/work/project/nested"));
 		assert!(!path_matches_prefix(cwd, "/work/other"));
 		assert!(!path_matches_prefix(cwd, "/elsewhere"));
+	}
+
+	#[test]
+	fn catalog_and_set_setting_round_trip_a_host_config_dir() {
+		let dir = std::env::temp_dir().join(format!(
+			"aragent-settings-{}-{}",
+			std::process::id(),
+			SystemTime::now()
+				.duration_since(UNIX_EPOCH)
+				.unwrap_or_default()
+				.as_nanos()
+		));
+		let workspace = dir.join("workspace");
+		let config_dir = dir.join("config");
+		fs::create_dir_all(&workspace).expect("workspace");
+		fs::create_dir_all(&config_dir).expect("config");
+
+		let key = "model.streamPartial.memorySnapshotChunks";
+		let entry_at = |path: &str, settings: Vec<Json>| {
+			settings
+				.into_iter()
+				.find(|entry| entry["path"] == Json::String(path.to_string()))
+				.unwrap_or_else(|| panic!("{path} missing from the catalog"))
+		};
+
+		let initial = entry_at(key, catalog(&workspace, &config_dir).expect("catalog"));
+		assert_eq!(initial["type"], "number");
+		assert_eq!(initial["credential"], false);
+		assert_eq!(initial["isModified"], false);
+		let default_value = initial["effectiveValue"].clone();
+		assert!(default_value.is_number(), "{initial}");
+
+		set_setting(&workspace, &config_dir, key, Some(Json::from(7))).expect("set");
+		assert!(config_dir.join("config.yml").is_file());
+		let modified = entry_at(key, catalog(&workspace, &config_dir).expect("catalog"));
+		assert_eq!(modified["effectiveValue"], Json::from(7));
+		assert_eq!(modified["isModified"], true);
+
+		// No value deletes the key, so the schema default is effective again.
+		set_setting(&workspace, &config_dir, key, None).expect("unset");
+		let cleared = entry_at(key, catalog(&workspace, &config_dir).expect("catalog"));
+		assert_eq!(cleared["effectiveValue"], default_value);
+		assert_eq!(cleared["isModified"], false);
+
+		// Unknown keys and mistyped values are rejected instead of written.
+		assert!(set_setting(&workspace, &config_dir, "nope.nope", Some(Json::from(1))).is_err());
+		assert!(
+			set_setting(&workspace, &config_dir, key, Some(Json::String("seven".into()))).is_err()
+		);
+
+		// Credential entries are flagged and never carry their value.
+		let secret = def("searxng.token");
+		set_setting(&workspace, &config_dir, &secret.path, Some(Json::String("tok".into())))
+			.expect("secret");
+		let redacted = entry_at(&secret.path, catalog(&workspace, &config_dir).expect("catalog"));
+		assert_eq!(redacted["credential"], true);
+		assert_eq!(redacted["redacted"], true);
+		assert!(redacted.get("effectiveValue").is_none(), "{redacted}");
+
+		let _ = fs::remove_dir_all(&dir);
 	}
 
 	#[test]

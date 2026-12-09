@@ -2696,7 +2696,27 @@ fn scan_sqlite_text_column(
 	Ok(())
 }
 
-fn run_blob_gc(paths: &GcPaths, apply: bool) -> std::result::Result<Value, String> {
+/// Blob GC scoped to a sessions directory (`<agent dir>/sessions`).
+///
+/// The Android bridge knows only its sessions root, so the owning agent
+/// directory is that root's parent and the blob, archive, history and lock
+/// locations follow the exact layout `gc` resolves for an explicit agent dir.
+pub fn run_blob_gc(sessions_dir: &Path, apply: bool) -> std::result::Result<Value, String> {
+	let sessions = sessions_dir.to_path_buf();
+	let agent_dir = sessions.parent().map_or_else(|| sessions.clone(), Path::to_path_buf);
+	let paths = GcPaths {
+		sessions,
+		blobs: agent_dir.join("blobs"),
+		archive: agent_dir.join("archive").join("sessions"),
+		history_db: agent_dir.join("history.db"),
+		models_db: agent_dir.join("models.db"),
+		lock_path: agent_dir.join("gc.lock"),
+		agent_dir,
+	};
+	run_blob_gc_paths(&paths, apply)
+}
+
+fn run_blob_gc_paths(paths: &GcPaths, apply: bool) -> std::result::Result<Value, String> {
 	let referenced = collect_referenced_blob_hashes(&[&paths.sessions, &paths.archive])?;
 	let mut by_hash: BTreeMap<String, (Vec<PathBuf>, u64, u64)> = BTreeMap::new();
 	let entries = match fs::read_dir(&paths.blobs) {
@@ -5168,7 +5188,7 @@ pub fn run_gc(opts: &GcOptions, cwd: &Path, out: &mut dyn Write, err: &mut dyn W
 		"lockPath": display_path(&paths.lock_path),
 	});
 	if run_blobs {
-		result["blobs"] = run_blob_gc(&paths, opts.apply).map_err(Error::new)?;
+		result["blobs"] = run_blob_gc_paths(&paths, opts.apply).map_err(Error::new)?;
 	}
 	if run_archive {
 		result["archive"] = run_archive_gc(

@@ -195,6 +195,83 @@ pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_deleteSessi
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_getSettingsCatalog<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+	workspace_dir: JString<'local>,
+	config_dir: JString<'local>,
+) -> JString<'local> {
+	respond(&mut env, |env| {
+		let workspace = config_text(env, &workspace_dir);
+		let config = config_text(env, &config_dir);
+		bridge().get_settings_catalog(&workspace, &config)
+	})
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_setSetting<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+	workspace_dir: JString<'local>,
+	config_dir: JString<'local>,
+	path: JString<'local>,
+	value_json: JString<'local>,
+) -> JString<'local> {
+	respond(&mut env, |env| {
+		let workspace = config_text(env, &workspace_dir);
+		let config = config_text(env, &config_dir);
+		let path = config_text(env, &path);
+		let value = config_text(env, &value_json);
+		bridge().set_setting(&workspace, &config, &path, &value)
+	})
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_runBlobGc<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+	sessions_dir: JString<'local>,
+	apply: jni::sys::jboolean,
+) -> JString<'local> {
+	respond(&mut env, |env| {
+		let dir = config_text(env, &sessions_dir);
+		bridge().run_blob_gc(&dir, apply != 0)
+	})
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_moveSession<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+	sessions_dir: JString<'local>,
+	session_id: JString<'local>,
+	target_cwd: JString<'local>,
+) -> JString<'local> {
+	respond(&mut env, |env| {
+		let dir = config_text(env, &sessions_dir);
+		let id = config_text(env, &session_id);
+		let cwd = config_text(env, &target_cwd);
+		bridge().move_session(&dir, &id, &cwd)
+	})
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_exportSessionZip<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+	sessions_dir: JString<'local>,
+	session_id: JString<'local>,
+	output_path: JString<'local>,
+) -> JString<'local> {
+	respond(&mut env, |env| {
+		let dir = config_text(env, &sessions_dir);
+		let id = config_text(env, &session_id);
+		let output = config_text(env, &output_path);
+		bridge().export_session_zip(&dir, &id, &output)
+	})
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_shutdownRuntime<'local>(
 	mut env: EnvUnowned<'local>,
 	_this: JObject<'local>,

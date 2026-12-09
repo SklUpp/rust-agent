@@ -68,6 +68,7 @@ pub mod security_runtime;
 pub mod service_tier;
 pub mod session;
 pub mod session_checkpoint;
+pub mod session_export;
 pub mod session_store;
 pub mod skill_protocol;
 pub mod skills;

@@ -33,13 +33,13 @@ use super::{
 	input::{ExtensionUiBridge, Inbound, Output, RpcInput, ShutdownCoordinator},
 	messages::{self, MessageSnapshot},
 	session::{
-		AUTO_SUMMARY_ACTION, ActiveTurn, FrameSink, PreparedTurn, Prerequisite, RpcLaunch,
-		RpcSession, SteeringMessage, TurnAdvance, TurnInput, TurnOutcome,
+		AUTO_SUMMARY_ACTION, ActiveTurn, FrameSink, PreparedTurn, Prerequisite, QueueKind,
+		RpcLaunch, RpcSession, SteeringMessage, TurnAdvance, TurnInput, TurnOutcome,
 	},
 	subagents::{self, SubagentRegistry},
 	types::{
-		InterruptMode, RpcCommand, RpcControlFrame, RpcResponse, SUPPORTED_PROTOCOL_VERSIONS,
-		StreamingBehavior, SubagentSubscriptionLevel,
+		InterruptMode, RpcCommand, RpcControlFrame, RpcQueueName, RpcResponse,
+		SUPPORTED_PROTOCOL_VERSIONS, StreamingBehavior, SubagentSubscriptionLevel,
 	},
 };
 
@@ -1188,6 +1188,27 @@ impl RpcHost {
 				let input = TurnInput { text: message, images: images.unwrap_or_default(), continuation: false };
 				Some(self.follow_up(input, id))
 			},
+			RpcCommand::Btw { question, .. } => {
+				if self.control.stream() {
+					return Some(err(
+						"Cannot ask a side question while a response is streaming".to_string(),
+					));
+				}
+				// The side turn needs a provider key; a login worker owns the
+				// credential store while it awaits host prompts.
+				if self.auth.is_logging_in() {
+					return Some(RpcResponse::error_code(
+						id_ref,
+						kind,
+						"Cannot ask a side question while a login owns the credential store",
+						LOGIN_IN_PROGRESS,
+					));
+				}
+				Some(match self.lock_session().btw(question) {
+					Ok(data) => ok_data(data),
+					Err(error) => err(error.to_string()),
+				})
+			},
 			RpcCommand::Abort { .. } => {
 				// Cancelled inside the run lock; nothing here touches `ActiveTurn`, or a
 				// replacement's fresh scope could be cancelled by a stale abort.
@@ -1382,6 +1403,28 @@ impl RpcHost {
 			RpcCommand::SetInterruptMode { mode, .. } => {
 				self.lock_session().interrupt_mode = mode;
 				Some(ok_data(Value::Null))
+			},
+			RpcCommand::GetContextBreakdown { .. } => {
+				Some(ok_data(self.lock_session().context_breakdown()))
+			},
+			RpcCommand::GetQueue { .. } => {
+				let (steering, follow_up) = self.lock_session().queue_snapshot();
+				Some(ok_data(json!({ "steering": steering, "followUp": follow_up })))
+			},
+			RpcCommand::RemoveQueued { queue, index, .. } => {
+				let kind = match queue {
+					RpcQueueName::Steering => QueueKind::Steering,
+					RpcQueueName::FollowUp => QueueKind::FollowUp,
+				};
+				let mut guard = self.lock_session();
+				let removed = guard.remove_queued(kind, index);
+				let (steering, follow_up) = guard.queue_snapshot();
+				drop(guard);
+				Some(ok_data(json!({
+					"removed": removed,
+					"steering": steering,
+					"followUp": follow_up,
+				})))
 			},
 
 			RpcCommand::Compact { custom_instructions, .. } => {
@@ -1648,7 +1691,7 @@ impl RpcHost {
 		if self
 			.control
 			.admit_follow_up(input.clone(), |input| {
-				self.lock_session().queue_follow_up(input);
+				self.lock_session().queue_steering(input);
 			})
 			.is_err()
 		{

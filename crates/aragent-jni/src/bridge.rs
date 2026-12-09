@@ -313,13 +313,7 @@ impl Bridge {
 	/// Delete a session from `sessions.db` (plus artifacts) and any matching legacy `.jsonl` file.
 	pub fn delete_session(&self, sessions_dir: &str, session_id: &str) -> String {
 		let trimmed = session_id.trim();
-		if trimmed.is_empty()
-			|| trimmed == "."
-			|| trimmed == ".."
-			|| trimmed.contains('/')
-			|| trimmed.contains('\\')
-			|| trimmed.contains('\0')
-		{
+		if !valid_session_id(trimmed) {
 			return error_json("invalid session id");
 		}
 		let dir = Path::new(sessions_dir);
@@ -342,6 +336,111 @@ impl Bridge {
 			ok_json()
 		} else {
 			error_json(format!("session {trimmed} not found"))
+		}
+	}
+
+	/// Settings catalog plus the effective layered values.
+	///
+	/// Credential entries are redacted here: the entry carries `credential` and
+	/// `redacted` but never the value, so a secret cannot cross the bridge.
+	pub fn get_settings_catalog(&self, workspace_dir: &str, config_dir: &str) -> String {
+		match aragent::config_cmd::catalog(Path::new(workspace_dir), Path::new(config_dir)) {
+			Ok(settings) => with_ok(json!({ "settings": settings })),
+			Err(error) => error_json(format!("cannot read settings: {error}")),
+		}
+	}
+
+	/// Write one setting to the global `config.yml` of `config_dir`, or delete
+	/// it when `value_json` is `null`.
+	pub fn set_setting(
+		&self,
+		workspace_dir: &str,
+		config_dir: &str,
+		key: &str,
+		value_json: &str,
+	) -> String {
+		let value: Value = match serde_json::from_str(value_json) {
+			Ok(value) => value,
+			Err(error) => return error_json(format!("invalid setting value JSON: {error}")),
+		};
+		let value = (!value.is_null()).then_some(value);
+		match aragent::config_cmd::set_setting(
+			Path::new(workspace_dir),
+			Path::new(config_dir),
+			key,
+			value,
+		) {
+			Ok(()) => ok_json(),
+			Err(error) => error_json(format!("cannot set {key}: {error}")),
+		}
+	}
+
+	/// Blob garbage collection over the agent directory that owns `sessions_dir`.
+	pub fn run_blob_gc(&self, sessions_dir: &str, apply: bool) -> String {
+		match aragent::local_cmd::run_blob_gc(Path::new(sessions_dir), apply) {
+			Ok(report) => with_ok(report),
+			Err(error) => error_json(format!("blob gc failed: {error}")),
+		}
+	}
+
+	/// Re-root one durable session at `target_cwd`.
+	///
+	/// The durable store keeps its database location, so the move updates the
+	/// session header (and the terminal breadcrumb) in place; moving between
+	/// session directories stays refused by [`aragent::session::move_session_to`].
+	pub fn move_session(&self, sessions_dir: &str, session_id: &str, target_cwd: &str) -> String {
+		let trimmed = session_id.trim();
+		if !valid_session_id(trimmed) {
+			return error_json("invalid session id");
+		}
+		let dir = Path::new(sessions_dir);
+		let db_path = aragent::durable_session::database_path(dir);
+		match aragent::durable_session::session_exists(&db_path, trimmed) {
+			Ok(true) => {},
+			Ok(false) => return error_json(format!("session {trimmed} not found")),
+			Err(error) => {
+				return error_json(format!("cannot inspect {}: {error}", db_path.display()));
+			},
+		}
+		let cwd = match std::fs::canonicalize(target_cwd) {
+			Ok(cwd) => cwd,
+			Err(error) => return error_json(format!("targetCwd is not accessible: {error}")),
+		};
+		let session_file = aragent::durable_session::session_path(dir, trimmed);
+		match aragent::session::move_session_to(&session_file, &cwd, Some(dir), None) {
+			Ok(path) => with_ok(json!({
+				"sessionPath": path.display().to_string(),
+				"cwd": cwd.display().to_string(),
+			})),
+			Err(error) => error_json(format!("cannot move session: {error}")),
+		}
+	}
+
+	/// Export one durable session (bundle, transcript, artifacts and referenced
+	/// blobs) as a zip archive at `output_path`.
+	pub fn export_session_zip(
+		&self,
+		sessions_dir: &str,
+		session_id: &str,
+		output_path: &str,
+	) -> String {
+		let trimmed = session_id.trim();
+		if !valid_session_id(trimmed) {
+			return error_json("invalid session id");
+		}
+		if output_path.trim().is_empty() {
+			return error_json("outputPath must not be empty");
+		}
+		match aragent::session_export::export_session_zip(
+			Path::new(sessions_dir),
+			trimmed,
+			Path::new(output_path),
+		) {
+			Ok(bytes) => with_ok(json!({
+				"outputPath": output_path,
+				"bytes": bytes,
+			})),
+			Err(error) => error_json(format!("cannot export session: {error}")),
 		}
 	}
 
@@ -580,6 +679,29 @@ impl RuntimeConfig {
 #[must_use]
 pub fn ok_json() -> String {
 	json!({ "ok": true }).to_string()
+}
+
+/// Success envelope carrying a JSON object payload (`ok` is merged into it).
+#[must_use]
+fn with_ok(value: Value) -> String {
+	match value {
+		Value::Object(mut map) => {
+			map.insert("ok".to_string(), Value::Bool(true));
+			Value::Object(map).to_string()
+		},
+		other => json!({ "ok": true, "data": other }).to_string(),
+	}
+}
+
+/// Session ids that may name a row or a path: no separators, no traversal, no
+/// NUL. Shared by every bridge entry that takes a session id.
+fn valid_session_id(id: &str) -> bool {
+	!id.is_empty()
+		&& id != "."
+		&& id != ".."
+		&& !id.contains('/')
+		&& !id.contains('\\')
+		&& !id.contains('\0')
 }
 
 /// Error envelope with credential redaction applied to the message.
