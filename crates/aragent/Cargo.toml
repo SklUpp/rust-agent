@@ -33,7 +33,7 @@ flate2.workspace = true
 globset.workspace = true
 grep-searcher.workspace = true
 libc.workspace = true
-pi-agent = { path = "../pi-agent" }
+pi-agent = { path = "../pi-agent", default-features = false }
 # Slim by default: the grammar set is opted into through this crate's
 # `full-grammars` (desktop `arag`) or `android-grammars` (the Android `.so`)
 # features, so neither build links grammars it cannot expose.
@@ -64,9 +64,9 @@ default = ["tui", "full-grammars"]
 # Full-screen terminal front-end; the only syntect consumer in this crate.
 tui = ["dep:syntect"]
 # Every remaining `pi-ast` grammar (all `SupportLang` variants parse).
-full-grammars = ["pi-ast/full-grammars"]
+full-grammars = ["pi-ast/full-grammars", "pi-agent/full-grammars"]
 # Android: core grammars plus Kotlin/Java, no syntect, no TUI.
-android-grammars = ["pi-ast/android-grammars"]
+android-grammars = ["pi-ast/android-grammars", "pi-agent/android-grammars"]
 local-embeddings = ["dep:fastembed"]
 direct-providers = ["pi-agent/direct-providers"]
 test-support = ["pi-agent/test-support"]

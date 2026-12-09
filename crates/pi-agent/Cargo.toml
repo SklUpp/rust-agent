@@ -31,7 +31,7 @@ pi-iso = { workspace = true }
 pi-vcs.workspace = true
 ruzstd.workspace = true
 xutf.workspace = true
-pi-ast = { workspace = true }
+pi-ast = { workspace = true, default-features = false, features = ["core-grammars"] }
 portable-pty = { workspace = true }
 xxhash-rust = { workspace = true }
 webpki-roots = { workspace = true }
@@ -51,7 +51,12 @@ zune-jpeg.workspace = true
 # Same package/version as `aragent`; `hooks` enables the read-only authorizer.
 rusqlite = { version = "0.33.0", features = ["bundled", "hooks"] }
 [features]
-default = []
+# Standalone/default builds keep every `pi-ast` grammar; the Android `.so`
+# turns this off through `aragent`'s `android-grammars` feature.
+default = ["full-grammars"]
+full-grammars = ["pi-ast/full-grammars"]
+# Android: core grammars plus Kotlin/Java, nothing else.
+android-grammars = ["pi-ast/android-grammars"]
 test-support = ["rmcp/test-support"]
 # Embed the non-default utok vocabularies (cl100k_base, qwen3, deepseek3,
 # kimi_k2, glm5; ~3.4 MB compressed). Default builds embed o200k_base and the
