@@ -1,5 +1,7 @@
 package dev.aragent.feature.projects
 
+import dev.aragent.core.ui.AragentIcons
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.content.Intent
@@ -38,16 +40,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Chat
-import androidx.compose.material.icons.outlined.AccountTree
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.FileUpload
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
@@ -399,7 +392,7 @@ private fun ProjectListPane(
                     enabled = !busy,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(AragentIcons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Import", maxLines = 1)
                 }
@@ -421,7 +414,7 @@ private fun ProjectListPane(
         if (projects.isEmpty()) {
             item {
                 EmptyStateCard(
-                    icon = Icons.Outlined.FolderOpen,
+                    icon = AragentIcons.Outlined.FolderOpen,
                     title = "No workspaces yet",
                     subtitle = "Import a folder via Storage Access Framework or start chatting in the default workspace.",
                     actionLabel = "Import folder",
@@ -447,7 +440,7 @@ private fun ProjectListPane(
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         leadingContent = {
                             Icon(
-                                imageVector = if (isActive) Icons.Outlined.FolderOpen else Icons.Outlined.Folder,
+                                imageVector = if (isActive) AragentIcons.Outlined.FolderOpen else AragentIcons.Outlined.Folder,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                             )
@@ -479,13 +472,13 @@ private fun ProjectListPane(
                                 if (isActive) {
                                     IconButton(onClick = onOpenChat) {
                                         Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.Chat,
+                                            imageVector = AragentIcons.AutoMirrored.Rounded.Chat,
                                             contentDescription = "Open Chat",
                                         )
                                     }
                                 }
                                 Icon(
-                                    imageVector = Icons.Outlined.ChevronRight,
+                                    imageVector = AragentIcons.Outlined.ChevronRight,
                                     contentDescription = "Browse files",
                                 )
                             }
@@ -513,7 +506,7 @@ private fun ProjectFilesPane(
     if (project == null) {
         Box(modifier = modifier.padding(16.dp), contentAlignment = Alignment.Center) {
             EmptyStateCard(
-                icon = Icons.Outlined.Folder,
+                icon = AragentIcons.Outlined.Folder,
                 title = "Select a project",
                 subtitle = "Choose a workspace from the list to inspect its git branch and files.",
             )
@@ -584,7 +577,7 @@ private fun ProjectFilesPane(
         if (files.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
                 EmptyStateCard(
-                    icon = Icons.Outlined.AccountTree,
+                    icon = AragentIcons.Outlined.AccountTree,
                     title = if (totalFiles == 0) "Empty workspace" else "No matching files",
                     subtitle = if (totalFiles == 0) "No files found in ${project.name}." else "Try a different filter.",
                 )
@@ -612,7 +605,7 @@ private fun ProjectFilesPane(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                imageVector = if (isCode) Icons.Outlined.Code else Icons.Outlined.Description,
+                                imageVector = if (isCode) AragentIcons.Outlined.Code else AragentIcons.Outlined.Description,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp),
@@ -660,7 +653,7 @@ private fun FilePreviewPane(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onExport) {
-                    Icon(Icons.Outlined.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(AragentIcons.Outlined.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Export")
                 }

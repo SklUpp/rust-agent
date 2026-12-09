@@ -1,5 +1,7 @@
 package dev.aragent.feature.chat
 
+import dev.aragent.core.ui.AragentIcons
+
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -38,33 +40,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.AddPhotoAlternate
-import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Groups
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.PlaylistAdd
-import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.SmartToy
-import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
@@ -332,7 +313,7 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     EmptyStateCard(
-                        icon = Icons.Outlined.SmartToy,
+                        icon = AragentIcons.Outlined.SmartToy,
                         title = "Ready in $workspaceName",
                         subtitle = state.currentModel?.let { "Active model: $it" }
                             ?: "Connecting to runtime and discovering models…",
@@ -641,7 +622,7 @@ private fun ChatContextBar(
             label = { Text(if (terminalMode) "Terminal" else "Cards") },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.Terminal,
+                    imageVector = AragentIcons.Outlined.Terminal,
                     contentDescription = null,
                     modifier = Modifier.size(15.dp),
                 )
@@ -658,7 +639,7 @@ private fun ChatContextBar(
             },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.Folder,
+                    imageVector = AragentIcons.Outlined.Folder,
                     contentDescription = null,
                     modifier = Modifier.size(15.dp),
                 )
@@ -676,7 +657,7 @@ private fun ChatContextBar(
             },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.AutoAwesome,
+                    imageVector = AragentIcons.Outlined.AutoAwesome,
                     contentDescription = null,
                     modifier = Modifier.size(15.dp),
                 )
@@ -692,7 +673,7 @@ private fun ChatContextBar(
             },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.Psychology,
+                    imageVector = AragentIcons.Outlined.Psychology,
                     contentDescription = null,
                     modifier = Modifier.size(15.dp),
                 )
@@ -704,7 +685,7 @@ private fun ChatContextBar(
             label = { Text("Stats") },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.BarChart,
+                    imageVector = AragentIcons.Outlined.BarChart,
                     contentDescription = null,
                     modifier = Modifier.size(15.dp),
                 )
@@ -845,7 +826,7 @@ private fun TerminalAssistantBlock(message: ChatMessage) {
                         modifier = Modifier.size(22.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
+                            imageVector = AragentIcons.Outlined.ContentCopy,
                             contentDescription = "Copy response",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(13.dp),
@@ -1003,9 +984,9 @@ private fun AssistantMessageCard(message: ChatMessage) {
                 ) {
                     Icon(
                         imageVector = if (isAdvisor) {
-                            Icons.Outlined.AutoAwesome
+                            AragentIcons.Outlined.AutoAwesome
                         } else {
-                            Icons.Outlined.SmartToy
+                            AragentIcons.Outlined.SmartToy
                         },
                         contentDescription = null,
                         tint = accent,
@@ -1030,7 +1011,7 @@ private fun AssistantMessageCard(message: ChatMessage) {
                         modifier = Modifier.size(28.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
+                            imageVector = AragentIcons.Outlined.ContentCopy,
                             contentDescription = "Copy response",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(15.dp),
@@ -1058,7 +1039,7 @@ private fun AssistantMessageCard(message: ChatMessage) {
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Psychology,
+                                    imageVector = AragentIcons.Outlined.Psychology,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(15.dp),
@@ -1070,7 +1051,7 @@ private fun AssistantMessageCard(message: ChatMessage) {
                                 )
                             }
                             Icon(
-                                imageVector = if (showThinking) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                imageVector = if (showThinking) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp),
@@ -1177,7 +1158,7 @@ private fun ToolExecutionCard(tool: ToolRun) {
                         strokeWidth = 2.dp,
                     )
                     tool.isError -> Icon(
-                        imageVector = Icons.Outlined.ErrorOutline,
+                        imageVector = AragentIcons.Outlined.ErrorOutline,
                         contentDescription = "Failed",
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(16.dp),
@@ -1190,7 +1171,7 @@ private fun ToolExecutionCard(tool: ToolRun) {
                     )
                 }
                 Icon(
-                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
@@ -1215,11 +1196,11 @@ private fun ToolExecutionCard(tool: ToolRun) {
 }
 
 private fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
-    "bash", "shell" -> Icons.Outlined.Terminal
-    "read" -> Icons.Outlined.Description
-    "write", "edit" -> Icons.Outlined.EditNote
+    "bash", "shell" -> AragentIcons.Outlined.Terminal
+    "read" -> AragentIcons.Outlined.Description
+    "write", "edit" -> AragentIcons.Outlined.EditNote
     "grep", "glob", "web_search" -> Icons.Outlined.Search
-    "eval" -> Icons.Outlined.Code
+    "eval" -> AragentIcons.Outlined.Code
     else -> Icons.Outlined.Build
 }
 
@@ -1248,7 +1229,7 @@ private fun SubagentsBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Groups,
+                    imageVector = AragentIcons.Outlined.Groups,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(16.dp),
@@ -1265,14 +1246,14 @@ private fun SubagentsBar(
                     modifier = Modifier.size(28.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Groups,
+                        imageVector = AragentIcons.Outlined.Groups,
                         contentDescription = "All subagents",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )
                 }
                 Icon(
-                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
@@ -1394,7 +1375,7 @@ private fun SubagentRow(
             )
         } else {
             Icon(
-                imageVector = if (subagent.status == "error") Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
+                imageVector = if (subagent.status == "error") AragentIcons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
                 contentDescription = null,
                 tint = if (subagent.status == "error") {
                     MaterialTheme.colorScheme.error
@@ -1428,7 +1409,7 @@ private fun SubagentRow(
             Spacer(Modifier.weight(1f))
         }
         Icon(
-            imageVector = Icons.Outlined.History,
+            imageVector = AragentIcons.Outlined.History,
             contentDescription = "Open transcript",
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(14.dp),
@@ -1459,7 +1440,7 @@ private fun TodoTrackerBanner(phases: List<RpcTodoPhase>) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Checklist,
+                    imageVector = AragentIcons.Outlined.Checklist,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(16.dp),
@@ -1488,7 +1469,7 @@ private fun TodoTrackerBanner(phases: List<RpcTodoPhase>) {
                     Spacer(Modifier.weight(1f))
                 }
                 Icon(
-                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
@@ -1539,7 +1520,7 @@ private fun TodoTaskRow(task: RpcTodoItem) {
                     modifier = Modifier.size(14.dp),
                 )
                 "blocked" -> Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
+                    imageVector = AragentIcons.Outlined.ErrorOutline,
                     contentDescription = null,
                     tint = statusColor,
                     modifier = Modifier.size(14.dp),
@@ -1734,7 +1715,7 @@ private fun BashResultCard(bash: ChatTimelineItem.BashResult) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Terminal,
+                    imageVector = AragentIcons.Outlined.Terminal,
                     contentDescription = null,
                     tint = if (bash.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(17.dp),
@@ -1754,7 +1735,7 @@ private fun BashResultCard(bash: ChatTimelineItem.BashResult) {
                         strokeWidth = 2.dp,
                     )
                     bash.isError -> Icon(
-                        imageVector = Icons.Outlined.ErrorOutline,
+                        imageVector = AragentIcons.Outlined.ErrorOutline,
                         contentDescription = "Bash failed",
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(16.dp),
@@ -1775,7 +1756,7 @@ private fun BashResultCard(bash: ChatTimelineItem.BashResult) {
                     )
                 }
                 Icon(
-                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
@@ -1910,7 +1891,7 @@ private fun ChatComposerDock(
             ) {
                 IconButton(onClick = onPickImage) {
                     Icon(
-                        imageVector = Icons.Outlined.AddPhotoAlternate,
+                        imageVector = AragentIcons.Outlined.AddPhotoAlternate,
                         contentDescription = "Attach image",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1969,13 +1950,13 @@ private fun ChatComposerDock(
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
                         ),
                     ) {
-                        Icon(Icons.Outlined.Stop, contentDescription = "Abort bash")
+                        Icon(AragentIcons.Outlined.Stop, contentDescription = "Abort bash")
                     }
                 }
                 if (streaming) {
                     if (draft.isNotBlank()) {
                         FilledTonalIconButton(onClick = onReplace) {
-                            Icon(Icons.Outlined.EditNote, contentDescription = "Replace running turn")
+                            Icon(AragentIcons.Outlined.EditNote, contentDescription = "Replace running turn")
                         }
                     }
                     FilledIconButton(
@@ -1985,7 +1966,7 @@ private fun ChatComposerDock(
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
                         ),
                     ) {
-                        Icon(Icons.Outlined.Stop, contentDescription = "Stop turn")
+                        Icon(AragentIcons.Outlined.Stop, contentDescription = "Stop turn")
                     }
                     FilledTonalIconButton(
                         onClick = onSteer,
@@ -2004,7 +1985,7 @@ private fun ChatComposerDock(
                             onClick = onFollowUp,
                             enabled = draft.isNotBlank(),
                         ) {
-                            Icon(Icons.Outlined.PlaylistAdd, contentDescription = "Queue follow-up")
+                            Icon(AragentIcons.Outlined.PlaylistAdd, contentDescription = "Queue follow-up")
                         }
                     }
                 } else {
@@ -2060,7 +2041,7 @@ private fun PendingImagesStrip(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Outlined.Image,
+                            imageVector = AragentIcons.Outlined.Image,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
@@ -2541,7 +2522,7 @@ private fun StatsSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.History,
+                    imageVector = AragentIcons.Outlined.History,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                 )
@@ -2864,7 +2845,7 @@ private fun PendingOpenUrlDialog(url: String, onDismiss: () -> Unit) {
                 },
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                    imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                 )

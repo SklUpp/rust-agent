@@ -1,5 +1,7 @@
 package dev.aragent.feature.sessions
 
+import dev.aragent.core.ui.AragentIcons
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,17 +18,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.CallSplit
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
@@ -163,7 +158,7 @@ fun SessionsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.AutoAwesome,
+                                imageVector = AragentIcons.Outlined.AutoAwesome,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp),
@@ -228,7 +223,7 @@ fun SessionsScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.History,
+                        imageVector = AragentIcons.Outlined.History,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
@@ -258,7 +253,7 @@ fun SessionsScreen(
         if (visibleSessions.isEmpty()) {
             item(key = "sessions-empty") {
                 EmptyStateCard(
-                    icon = Icons.Outlined.History,
+                    icon = AragentIcons.Outlined.History,
                     title = if (filterCurrentWorkspace && state.sessions.isNotEmpty()) {
                         "No sessions for this project"
                     } else {
@@ -363,7 +358,7 @@ fun SessionsScreen(
                                     onClick = onForkSelected,
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Icon(Icons.Outlined.CallSplit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(AragentIcons.Outlined.CallSplit, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Fork")
                                 }
@@ -401,7 +396,7 @@ fun SessionsScreen(
                             Text("Advanced session controls", style = MaterialTheme.typography.titleSmall)
                         }
                         Icon(
-                            imageVector = if (showAdvanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            imageVector = if (showAdvanced) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                             contentDescription = null,
                         )
                     }
@@ -493,7 +488,7 @@ fun SessionsScreen(
                                                     )
                                                 }
                                                 Icon(
-                                                    imageVector = Icons.Outlined.CallSplit,
+                                                    imageVector = AragentIcons.Outlined.CallSplit,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(16.dp),
                                                     tint = MaterialTheme.colorScheme.primary,
@@ -670,7 +665,7 @@ private fun ActiveSessionCard(
                             copiedPath = true
                         },
                     ) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Icon(AragentIcons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(if (copiedPath) "Copied path" else "Copy path")
                     }
@@ -722,12 +717,12 @@ private fun ActiveSessionCard(
                     onClick = onForkSelected,
                     enabled = state.selectedSessionPath != null,
                 ) {
-                    Icon(Icons.Outlined.CallSplit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(AragentIcons.Outlined.CallSplit, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Fork")
                 }
                 OutlinedButton(onClick = onOpenChat) {
-                    Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(AragentIcons.AutoMirrored.Rounded.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Chat")
                 }

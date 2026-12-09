@@ -1,5 +1,7 @@
 package dev.aragent.app
 
+import dev.aragent.core.ui.AragentIcons
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,17 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.automirrored.outlined.Chat
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Router
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Router
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,10 +74,10 @@ sealed class Route(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
 ) {
-    data object Chat : Route("chat", "Chat", Icons.AutoMirrored.Filled.Chat, Icons.AutoMirrored.Outlined.Chat)
-    data object Projects : Route("projects", "Projects", Icons.Filled.Folder, Icons.Outlined.Folder)
-    data object Sessions : Route("sessions", "Sessions", Icons.Filled.History, Icons.Outlined.History)
-    data object Router : Route("router", "Router", Icons.Filled.Router, Icons.Outlined.Router)
+    data object Chat : Route("chat", "Chat", AragentIcons.AutoMirrored.Filled.Chat, AragentIcons.AutoMirrored.Outlined.Chat)
+    data object Projects : Route("projects", "Projects", AragentIcons.Filled.Folder, AragentIcons.Outlined.Folder)
+    data object Sessions : Route("sessions", "Sessions", AragentIcons.Filled.History, AragentIcons.Outlined.History)
+    data object Router : Route("router", "Router", AragentIcons.Filled.Router, AragentIcons.Outlined.Router)
 }
 
 private val routes = listOf(Route.Chat, Route.Projects, Route.Sessions, Route.Router)
@@ -159,7 +151,7 @@ fun AppNavHost(
                     actions = {
                         IconButton(onClick = { showSettings = true }) {
                             Icon(
-                                imageVector = Icons.Outlined.Tune,
+                                imageVector = AragentIcons.Outlined.Tune,
                                 contentDescription = "Agent settings",
                             )
                         }
@@ -186,7 +178,7 @@ fun AppNavHost(
                             )
                             Spacer(Modifier.width(6.dp))
                             Icon(
-                                imageVector = if (serviceConnected) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                imageVector = if (serviceConnected) AragentIcons.Outlined.Stop else Icons.Outlined.PlayArrow,
                                 contentDescription = null,
                                 modifier = Modifier.size(15.dp),
                             )

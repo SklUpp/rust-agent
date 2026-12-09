@@ -20,10 +20,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -187,7 +183,7 @@ fun ErrorBannerCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
+                    imageVector = AragentIcons.Outlined.ErrorOutline,
                     contentDescription = null,
                     modifier = Modifier.padding(top = 2.dp).size(18.dp),
                 )
@@ -250,7 +246,7 @@ fun ErrorBannerCard(
                         ),
                     ) {
                         Icon(
-                            imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -268,7 +264,7 @@ fun ErrorBannerCard(
                     ),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
+                        imageVector = AragentIcons.Outlined.ContentCopy,
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
                     )

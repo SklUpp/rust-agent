@@ -1,5 +1,7 @@
 package dev.aragent.feature.router
 
+import dev.aragent.core.ui.AragentIcons
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -36,14 +38,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Router
-import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -130,7 +126,7 @@ fun RouterScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Router,
+                        imageVector = AragentIcons.Outlined.Router,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),
@@ -171,7 +167,7 @@ fun RouterScreen(
                             modifier = Modifier.size(28.dp),
                         ) {
                             Icon(
-                                imageVector = if (compactHeader) Icons.Outlined.ExpandMore else Icons.Outlined.ExpandLess,
+                                imageVector = if (compactHeader) AragentIcons.Outlined.ExpandMore else AragentIcons.Outlined.ExpandLess,
                                 contentDescription = if (compactHeader) "Expand controls" else "Maximize panel",
                                 modifier = Modifier.size(18.dp),
                             )
@@ -204,7 +200,7 @@ fun RouterScreen(
                                     modifier = Modifier.size(26.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
+                                        imageVector = AragentIcons.Outlined.ContentCopy,
                                         contentDescription = if (copiedUrl) "Copied URL" else "Copy URL",
                                         modifier = Modifier.size(15.dp),
                                     )
@@ -259,7 +255,7 @@ fun RouterScreen(
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                     modifier = Modifier.heightIn(min = 34.dp),
                                 ) {
-                                    Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Icon(AragentIcons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Stop")
                                 }
@@ -281,7 +277,7 @@ fun RouterScreen(
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                     modifier = Modifier.heightIn(min = 34.dp),
                                 ) {
-                                    Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Icon(AragentIcons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Browser")
                                 }
@@ -363,7 +359,7 @@ fun RouterScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 EmptyStateCard(
-                    icon = Icons.Outlined.Router,
+                    icon = AragentIcons.Outlined.Router,
                     title = "Router is stopped",
                     subtitle = "Start the local router to manage OAuth accounts, API keys, and model routing.",
                     actionLabel = "Start router",

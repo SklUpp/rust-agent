@@ -1,5 +1,7 @@
 package dev.aragent.app
 
+import dev.aragent.core.ui.AragentIcons
+
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,10 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -128,7 +127,7 @@ fun AgentSettingsSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Security,
+                        imageVector = AragentIcons.Outlined.Security,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                     )
@@ -261,7 +260,7 @@ fun AgentSettingsSheet(
                                 runCatching { context.startActivity(intent) }
                             },
                         ) {
-                            Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(AragentIcons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Grant All Files Access in Settings")
                         }
@@ -287,7 +286,7 @@ fun AgentSettingsSheet(
                                     clipboard.setText(AnnotatedString(text))
                                 },
                             ) {
-                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(AragentIcons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Copy")
                             }

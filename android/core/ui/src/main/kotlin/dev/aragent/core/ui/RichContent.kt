@@ -19,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -556,7 +555,7 @@ fun CodeBlockCard(
                     },
                 ) {
                     Icon(
-                        imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        imageVector = if (copied) Icons.Outlined.Check else AragentIcons.Outlined.ContentCopy,
                         contentDescription = "Copy code",
                         modifier = Modifier.size(14.dp),
                     )
