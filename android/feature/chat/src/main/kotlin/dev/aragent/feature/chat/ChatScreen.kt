@@ -45,6 +45,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -2645,6 +2646,7 @@ private fun StatsSheet(
 
             ContextThresholdBar(
                 fraction = usage?.fraction ?: ((state.contextBreakdown?.percent ?: 0f) / 100f),
+                tokens = state.contextBreakdown?.totalTokens ?: usage?.usedTokens ?: 0L,
             )
 
             state.contextBreakdown?.let { breakdown ->
@@ -3891,7 +3893,7 @@ private fun BtwSheet(
 }
 
 @Composable
-private fun ContextThresholdBar(fraction: Float) {
+private fun ContextThresholdBar(fraction: Float, tokens: Long) {
     val clamped = fraction.coerceIn(0f, 1f)
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         LinearProgressIndicator(
@@ -3902,10 +3904,14 @@ private fun ContextThresholdBar(fraction: Float) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            listOf(50, 70, 90).forEach { threshold ->
-                val reached = clamped * 100f >= threshold
+            listOf(
+                Triple(50, 150_000L, "50% / 150k"),
+                Triple(70, 270_000L, "70% / 270k"),
+                Triple(90, 500_000L, "90% / 500k"),
+            ).forEach { (percent, tokenLimit, label) ->
+                val reached = clamped * 100f >= percent || tokens >= tokenLimit
                 Text(
-                    text = "$threshold%",
+                    text = label,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (reached) {
                         MaterialTheme.colorScheme.error

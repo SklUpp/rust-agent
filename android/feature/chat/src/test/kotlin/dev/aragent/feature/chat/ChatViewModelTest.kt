@@ -1156,6 +1156,29 @@ class ChatViewModelTest {
         }
 
     @Test
+    fun dismissedBtwIgnoresLateResponse() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+            advanceUntilIdle()
+
+            viewModel.askBtw("why?")
+            runCurrent()
+            val request = requestIdFor(backend, "btw")
+            assertNotNull("btw must carry a request id", request)
+
+            viewModel.dismissBtw()
+            runCurrent()
+            backend.frames.emit(
+                """{"type":"response","id":"$request","command":"btw","success":true,""" +
+                    """"data":{"answer":"late"}}""",
+            )
+            advanceUntilIdle()
+
+            assertEquals(null, viewModel.state.value.btw)
+        }
+
+    @Test
     fun branchToUserMessagePrefillsComposerDraft() =
         runTest(mainDispatcherRule.dispatcher) {
             val backend = FakeBackend()

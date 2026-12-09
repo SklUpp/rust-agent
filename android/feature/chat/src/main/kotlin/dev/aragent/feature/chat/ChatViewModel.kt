@@ -44,6 +44,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     private var localEchoSeq = 0
     private var hasToolTodoPhases = false
     private var messagesPageEpoch = 0
+    private var btwRequestId = 0L
     private var bashSeq = 0
     private var imageSeq = 0
     private var dialogTimeoutJob: Job? = null
@@ -302,11 +303,13 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             openBtw()
             return
         }
+        val requestGeneration = ++btwRequestId
         _state.update { it.copy(btw = BtwAsk(question = text, loading = true)) }
         viewModelScope.launch {
             repository.request(timeoutMs = 120_000L) { requestId ->
                 RpcCommand.Btw(id = requestId, question = text)
             }.onSuccess { frame ->
+                if (requestGeneration != btwRequestId) return@onSuccess
                 val data = frame.data as? JsonObject
                 _state.update {
                     it.copy(
@@ -318,6 +321,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                     )
                 }
             }.onFailure { error ->
+                if (requestGeneration != btwRequestId) return@onFailure
                 _state.update {
                     it.copy(btw = BtwAsk(question = text, error = error.message ?: "side question failed"))
                 }
@@ -326,6 +330,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     }
 
     fun dismissBtw() {
+        btwRequestId += 1
         _state.update { it.copy(btw = null) }
     }
 
@@ -821,7 +826,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val id = entryId.trim()
         if (id.isEmpty()) return
         val branchText = _state.value.branchMessages
-            .firstOrNull { it.entryId == id && it.role == "user" }
+            .firstOrNull { it.entryId == id }
             ?.text
             .orEmpty()
         viewModelScope.launch {
@@ -1087,6 +1092,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         }
 
     private fun newSession() {
+        btwRequestId += 1
         viewModelScope.launch {
             repository.send(RpcCommand.NewSession())
                 .onSuccess {

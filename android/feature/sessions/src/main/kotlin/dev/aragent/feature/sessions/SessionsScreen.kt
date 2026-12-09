@@ -2,6 +2,9 @@ package dev.aragent.feature.sessions
 
 import dev.aragent.core.ui.AragentIcons
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +69,7 @@ import dev.aragent.core.ui.NoticeBanner
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
 import java.text.SimpleDateFormat
+import java.io.File
 import java.util.Date
 import java.util.Locale
 
@@ -109,6 +113,33 @@ fun SessionsScreen(
     val selectedModel = state.models.firstOrNull { it.label == state.currentModel }
         ?: state.models.firstOrNull()
     val dateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var pendingZipUri by remember { mutableStateOf<Uri?>(null) }
+    val zipExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) {
+            pendingZipUri = uri
+            val cachePath = File(
+                context.cacheDir,
+                "aragent-session-${System.currentTimeMillis()}.zip",
+            ).absolutePath
+            onExportZip(cachePath)
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(state.exportedZipPath) {
+        val uri = pendingZipUri
+        val path = state.exportedZipPath
+        if (uri != null && path != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { output ->
+                    File(path).inputStream().use { input -> input.copyTo(output) }
+                }
+            }
+            runCatching { File(path).delete() }
+            pendingZipUri = null
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -144,7 +175,11 @@ fun SessionsScreen(
                 onCompactSession = onCompactSession,
                 onHandoff = onHandoff,
                 onMoveSession = onMoveSession,
-                onExportZip = onExportZip,
+                onExportZip = {
+                    zipExportLauncher.launch(
+                        "aragent-session-${System.currentTimeMillis()}.zip",
+                    )
+                },
             )
         }
 
@@ -627,11 +662,10 @@ private fun ActiveSessionCard(
     onCompactSession: () -> Unit,
     onHandoff: (String?) -> Unit,
     onMoveSession: (String) -> Unit = {},
-    onExportZip: (String) -> Unit = {},
+    onExportZip: () -> Unit = {},
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
-    val context = LocalContext.current
     var copiedPath by remember(state.sessionFile) { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf("") }
@@ -792,13 +826,7 @@ private fun ActiveSessionCard(
                 }
                 item(key = "export-zip") {
                     OutlinedButton(
-                        onClick = {
-                            val out = java.io.File(
-                                context.cacheDir,
-                                "aragent-session-${System.currentTimeMillis()}.zip",
-                            ).absolutePath
-                            onExportZip(out)
-                        },
+                        onClick = onExportZip,
                         enabled = !state.sessionId.isNullOrBlank(),
                     ) { Text("Export .zip") }
                 }

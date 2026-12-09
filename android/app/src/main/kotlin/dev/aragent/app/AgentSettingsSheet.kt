@@ -510,9 +510,11 @@ private fun SchemaSettingRow(
     val values = (setting["values"] as? JsonArray)
         .orEmpty()
         .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-    var text by remember(path, effective?.toString()) {
-        mutableStateOf(effective?.asDisplayString().orEmpty())
+    var text by remember(path, effective?.toString(), credential) {
+        mutableStateOf(if (credential) "" else effective?.asDisplayString().orEmpty())
     }
+    val sendable = text.isNotBlank() &&
+        !(credential && (text.equals("redacted", ignoreCase = true) || text.all { it == '•' }))
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
@@ -585,8 +587,13 @@ private fun SchemaSettingRow(
                         },
                     )
                     TextButton(
-                        onClick = { onSet(path, JsonPrimitive(text.trim()).toString()) },
-                        enabled = text.isNotBlank(),
+                        onClick = {
+                            if (sendable) {
+                                onSet(path, JsonPrimitive(text.trim()).toString())
+                                text = ""
+                            }
+                        },
+                        enabled = sendable,
                     ) { Text("Set") }
                 }
             }
