@@ -6737,30 +6737,31 @@ mod tests {
 			1,
 			"rows after the target (assistant and sibling) must not be copied"
 		);
-		// Naming the fork appends a `title_change` entry after the copied message,
-		// so the active leaf is that metadata row; the message chain still ends at
-		// the copied target.
+		// Naming the fork appends a `title_change` entry (TS `setSessionName`
+		// appends the same entry type) parented to the copied message, so the
+		// active leaf is that metadata row while the message chain ends at the
+		// targeted node.
 		assert_eq!(
 			session.store.leaf_id(),
 			session.store.branch_entries().last().map(|entry| entry.id.as_str())
 		);
-		assert_eq!(
-			session
-				.store
-				.leaf_id()
-				.and_then(|leaf| session.store.entries().iter().find(|entry| entry.id == leaf))
-				.and_then(|entry| entry.parent_id.as_deref()),
-			targeted_branch.last().map(|entry| entry.id.as_str())
-		);
 		let tree = session.session_tree();
 		assert_eq!(tree["activeLeafId"].as_str(), session.store.leaf_id());
-		let leaf = tree["entries"]
-			.as_array()
-			.expect("tree entries")
+		let nodes = tree["entries"].as_array().expect("tree entries");
+		let leaf = nodes
 			.iter()
 			.find(|entry| entry["isActiveLeaf"].as_bool() == Some(true))
 			.expect("active leaf node");
-		assert_eq!(leaf["preview"].as_str(), Some("fork me"));
+		assert_eq!(leaf["kind"].as_str(), Some("title_change"));
+		assert_eq!(
+			leaf["parentId"].as_str(),
+			targeted_branch.last().map(|entry| entry.id.as_str())
+		);
+		let messages: Vec<&Value> =
+			nodes.iter().filter(|entry| entry["role"].is_string()).collect();
+		assert_eq!(messages.len(), 1, "the fork carries only the targeted message");
+		assert_eq!(messages[0]["preview"].as_str(), Some("fork me"));
+		assert_eq!(messages[0]["isOnActiveBranch"].as_bool(), Some(true));
 
 		// The fork is a copy: the source session still holds its own history.
 		let source = crate::session::SessionStore::open_snapshot(&SessionOptions {
