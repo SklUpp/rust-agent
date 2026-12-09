@@ -8085,6 +8085,21 @@ pub fn history_messages_from_entries(
 				apply_session_metadata(&mut message, source);
 				messages.push(message);
 			},
+			"bashExecution" => {
+				// `!!cmd` and legacy excluded runs never enter context; the stored
+				// message carries the flag for imported/foreign rows.
+				if source
+					.extra
+					.get("excludeFromContext")
+					.and_then(serde_json::Value::as_bool)
+					== Some(true)
+				{
+					continue;
+				}
+				let mut message = pi_agent::Message::user(source.content.text());
+				apply_session_metadata(&mut message, source);
+				messages.push(message);
+			},
 			"developer" => {
 				let mut message = pi_agent::Message::developer(source.content.text());
 				apply_session_metadata(&mut message, source);

@@ -361,6 +361,10 @@ pub enum RpcCommand {
 		#[serde(default)]
 		id:      Option<String>,
 		command: String,
+		/// `!cmd` vs `!!cmd`: only an explicit `false` records the run into the
+		/// conversation; `true`/absent keeps it out of LLM context.
+		#[serde(default, rename = "excludeFromContext")]
+		exclude_from_context: Option<bool>,
 	},
 	AbortBash {
 		#[serde(default)]
@@ -410,6 +414,11 @@ pub enum RpcCommand {
 		entry_id: String,
 	},
 	GetBranchMessages {
+		#[serde(default)]
+		id: Option<String>,
+	},
+	/// Branch/entry tree of the active session for the host's `/tree` view.
+	GetSessionTree {
 		#[serde(default)]
 		id: Option<String>,
 	},
@@ -505,6 +514,7 @@ impl RpcCommand {
 			| Self::Fork { id, .. }
 			| Self::Branch { id, .. }
 			| Self::GetBranchMessages { id }
+			| Self::GetSessionTree { id }
 			| Self::GetLastAssistantText { id }
 			| Self::SetSessionName { id, .. }
 			| Self::Handoff { id, .. }
@@ -560,6 +570,7 @@ impl RpcCommand {
 			Self::Fork { .. } => "fork",
 			Self::Branch { .. } => "branch",
 			Self::GetBranchMessages { .. } => "get_branch_messages",
+			Self::GetSessionTree { .. } => "get_session_tree",
 			Self::GetLastAssistantText { .. } => "get_last_assistant_text",
 			Self::SetSessionName { .. } => "set_session_name",
 			Self::Handoff { .. } => "handoff",
@@ -904,14 +915,14 @@ mod tests {
 			"set_interrupt_mode", "btw", "get_context_breakdown", "get_queue", "remove_queued",
 			"compact", "set_auto_compaction", "set_auto_retry", "abort_retry", "bash", "abort_bash",
 			"get_session_stats", "export_html", "switch_session", "fork", "branch",
-			"get_branch_messages", "get_last_assistant_text", "set_session_name", "handoff",
-			"get_messages", "get_messages_page", "get_login_providers", "login",
+			"get_branch_messages", "get_session_tree", "get_last_assistant_text", "set_session_name",
+			"handoff", "get_messages", "get_messages_page", "get_login_providers", "login",
 		];
-		// Five additions on top of the 42-member TypeScript union (`fork`,
-		// `btw`, `get_context_breakdown`, `get_queue`, `remove_queued`): the
-		// guard is the count, so a new upstream command cannot be silently
-		// dropped here.
-		assert_eq!(types.len(), 47);
+		// Six additions on top of the 42-member TypeScript union (`fork`,
+		// `btw`, `get_context_breakdown`, `get_queue`, `remove_queued`,
+		// `get_session_tree`): the guard is the count, so a new upstream command
+		// cannot be silently dropped here.
+		assert_eq!(types.len(), 48);
 		for kind in types {
 			let mut frame = json!({ "type": kind });
 			let level = if kind == "set_subagent_subscription" { "events" } else { "high" };

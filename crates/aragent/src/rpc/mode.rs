@@ -300,7 +300,7 @@ impl EventFrames {
 }
 
 /// `bash` result payload, matching `BashResult` field-for-field.
-fn bash_payload(result: &BashResult) -> Value {
+fn bash_payload(result: &BashResult, excluded_from_context: bool) -> Value {
 	let mut value = json!({
 		"output": result.output,
 		"cancelled": result.cancelled,
@@ -309,6 +309,7 @@ fn bash_payload(result: &BashResult) -> Value {
 		"totalBytes": result.total_bytes,
 		"outputLines": result.output_lines,
 		"outputBytes": result.output_bytes,
+		"excludedFromContext": excluded_from_context,
 	});
 	if let Some(code) = result.exit_code {
 		value["exitCode"] = json!(code);
@@ -1469,8 +1470,8 @@ impl RpcHost {
 				Some(ok())
 			},
 
-			RpcCommand::Bash { command, .. } => {
-				self.spawn_bash(command, id);
+			RpcCommand::Bash { command, exclude_from_context, .. } => {
+				self.spawn_bash(command, id, exclude_from_context);
 				None
 			},
 			RpcCommand::AbortBash { .. } => {
@@ -1569,6 +1570,7 @@ impl RpcHost {
 				let messages = self.lock_session().branch_messages();
 				Some(ok_data(json!({ "messages": messages })))
 			},
+			RpcCommand::GetSessionTree { .. } => Some(ok_data(self.lock_session().session_tree())),
 			RpcCommand::GetLastAssistantText { .. } => {
 				let text = self.lock_session().last_assistant_text().map(str::to_string);
 				Some(ok_data(json!({ "text": text })))
@@ -1862,18 +1864,40 @@ impl RpcHost {
 
 	// ------------------------------------------------------------------- bash --
 
-	fn spawn_bash(&mut self, command: String, id: Option<String>) {
+	fn spawn_bash(
+		&mut self,
+		command: String,
+		id: Option<String>,
+		exclude_from_context: Option<bool>,
+	) {
 		let (bash_id, token) = self.active.register_bash();
 		let cwd = self.lock_session().cwd.clone();
 		let sink: Arc<dyn FrameSink> = self.sink.clone();
 		let active = Arc::clone(&self.active);
+		let session = Arc::clone(&self.session);
 		let handle = thread::Builder::new()
 			.name("omp-rpc-bash".to_string())
 			.spawn(move || {
 				let result = exec_bash(&command, &cwd, &token);
 				active.clear_bash(bash_id);
+				// `!cmd` (explicit false) joins the conversation; `!!cmd` and the
+				// legacy absent flag stay out of LLM context.
+				let excluded = exclude_from_context != Some(false);
+				if !excluded
+					&& let Err(error) = session
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner)
+						.record_bash_execution(
+							&command,
+							&result.output,
+							result.exit_code,
+							result.cancelled,
+							result.truncated,
+						) {
+					eprintln!("warning: cannot record bash result: {error}");
+				}
 				sink.send(
-					RpcResponse::success_data(id.as_deref(), "bash", bash_payload(&result))
+					RpcResponse::success_data(id.as_deref(), "bash", bash_payload(&result, excluded))
 						.into_value(),
 				);
 			})

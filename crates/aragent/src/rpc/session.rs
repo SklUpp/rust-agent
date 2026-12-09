@@ -1933,6 +1933,21 @@ impl RpcSession {
 			.collect()
 	}
 
+	/// Branch/entry tree across every branch of the active session.
+	///
+	/// Durable sessions expose the journal so abandoned branches stay visible;
+	/// no-session runs degrade to the in-memory conversation (linear, synthetic
+	/// ids). The active path is derived from the store leaf, never from journal
+	/// order, so a resumed session highlights the same leaf the next turn uses.
+	#[must_use]
+	pub fn session_tree(&self) -> Value {
+		if self.store.enabled() {
+			session_tree_from_store(&self.store)
+		} else {
+			session_tree_from_memory(self.in_memory_messages.as_deref().unwrap_or_default())
+		}
+	}
+
 	/// `branch` selection result. The store owns the leaf mutation: a durable
 	/// metadata marker moves the active branch to `entry_id` without editing or
 	/// deleting entries, so the selection survives a reload.
@@ -2763,6 +2778,72 @@ impl RpcSession {
 				.in_memory_messages
 				.get_or_insert_with(Vec::new)
 				.push(pi_agent::Message::developer(text));
+		}
+		Ok(())
+	}
+
+	/// Record one completed `!cmd` run into the conversation.
+	///
+	/// The entry keeps role `bashExecution` (upstream's stored shape) with the
+	/// command, output and status in both the model-facing text and structured
+	/// fields; `runtime::history_messages_from_entries` restores it as a user
+	/// message. `!!cmd`/legacy runs never reach this method, so exclusion is
+	/// decided before any write.
+	pub fn record_bash_execution(
+		&mut self,
+		command: &str,
+		output: &str,
+		exit_code: Option<i32>,
+		cancelled: bool,
+		truncated: bool,
+	) -> Result<()> {
+		let started = SystemTime::now();
+		let started_ms = started
+			.duration_since(SystemTime::UNIX_EPOCH)
+			.unwrap_or_default()
+			.as_millis() as u64;
+		let text = bash_execution_text(command, output, exit_code, cancelled, truncated);
+		let mut message = SessionMessage::user(MessageContent::Text(text.clone()), started_ms);
+		message.role = "bashExecution".to_string();
+		message.attribution = Some("user".to_string());
+		message.extra.insert("command".to_string(), json!(command));
+		message.extra.insert("output".to_string(), json!(output));
+		if let Some(code) = exit_code {
+			message.extra.insert("exitCode".to_string(), json!(code));
+		}
+		message
+			.extra
+			.insert("cancelled".to_string(), json!(cancelled));
+		message
+			.extra
+			.insert("truncated".to_string(), json!(truncated));
+		message
+			.extra
+			.insert("excludeFromContext".to_string(), json!(false));
+		let entry = MessageEntry::new(
+			format!("msg-{}", output::session_id()),
+			self.store.leaf_id().map(str::to_string),
+			output::iso8601(started),
+			message,
+		);
+		if self.store.enabled() {
+			entry.validate().map_err(Error::new)?;
+			self
+				.store
+				.append_message(&entry)
+				.map_err(|error| Error::new(error.to_string()))?;
+			// The next request must rebuild from the branch that now carries the
+			// run, not a pre-run provider-ready override.
+			self.history_messages = None;
+		}
+		if let Ok(value) = serde_json::to_value(&entry.message) {
+			self.messages.push(value);
+		}
+		if !self.store.enabled() {
+			self
+				.in_memory_messages
+				.get_or_insert_with(Vec::new)
+				.push(pi_agent::Message::user(text));
 		}
 		Ok(())
 	}
@@ -5747,6 +5828,262 @@ fn branch_wire_messages(store: &SessionStore) -> Vec<Value> {
 		.into_iter()
 		.filter_map(|entry| serde_json::to_value(&entry.message).ok())
 		.collect()
+}
+
+/// Provider-facing text for one recorded bash execution
+/// (`bashExecutionToText`). Shared verbatim between the stored message and the
+/// model-boundary replay so the two can never disagree.
+fn bash_execution_text(
+	command: &str,
+	output: &str,
+	exit_code: Option<i32>,
+	cancelled: bool,
+	truncated: bool,
+) -> String {
+	let mut text = format!("Ran `{command}`\n");
+	if output.is_empty() {
+		text.push_str("(no output)");
+	} else {
+		text.push_str("```\n");
+		text.push_str(output);
+		text.push_str("\n```");
+	}
+	if cancelled {
+		text.push_str("\n\n(command cancelled)");
+	} else if let Some(code) = exit_code.filter(|code| *code != 0) {
+		text.push_str(&format!("\n\nCommand exited with code {code}"));
+	}
+	if truncated {
+		text.push_str("\n\n(output truncated)");
+	}
+	text
+}
+
+/// Flat branch/entry tree for `get_session_tree` over the durable journal.
+fn session_tree_from_store(store: &SessionStore) -> Value {
+	use std::collections::{HashMap, HashSet};
+
+	let entries = store.entries();
+	let messages: HashMap<&str, &MessageEntry> = store
+		.messages()
+		.iter()
+		.map(|message| (message.id.as_str(), message))
+		.collect();
+	let leaf = store.leaf_id().map(str::to_string);
+
+	let mut parent_of: HashMap<&str, &str> = HashMap::new();
+	let mut child_counts: HashMap<&str, usize> = HashMap::new();
+	for entry in entries {
+		let Some(parent) = entry
+			.parent_id
+			.as_deref()
+			.filter(|parent| !parent.is_empty())
+		else {
+			continue;
+		};
+		parent_of.insert(entry.id.as_str(), parent);
+		*child_counts.entry(parent).or_default() += 1;
+	}
+
+	// Active path from the store leaf, never journal order: abandoned tails
+	// stay visible as off-branch nodes.
+	let mut active_path: HashSet<&str> = HashSet::new();
+	let mut cursor = leaf.as_deref();
+	while let Some(id) = cursor {
+		if !active_path.insert(id) {
+			break;
+		}
+		cursor = parent_of.get(id).copied();
+	}
+
+	// `label` entries are the only source of user labels; a later entry for the
+	// same target replaces it and a null label clears it (upstream index rule).
+	let mut labels: HashMap<&str, &str> = HashMap::new();
+	for entry in entries.iter().filter(|entry| entry.kind == "label") {
+		let Some(target) = entry.extra.get("targetId").and_then(Value::as_str) else {
+			continue;
+		};
+		match entry
+			.extra
+			.get("label")
+			.and_then(Value::as_str)
+			.filter(|label| !label.is_empty())
+		{
+			Some(label) => {
+				labels.insert(target, label);
+			},
+			None => {
+				labels.remove(target);
+			},
+		}
+	}
+
+	let mut branch_cache: HashMap<String, String> = HashMap::new();
+	let nodes: Vec<Value> = entries
+		.iter()
+		.map(|entry| {
+			let (role, mut preview) = match messages.get(entry.id.as_str()) {
+				Some(message) => (Some(message.message.role.clone()), message.message.content.text()),
+				None => (None, String::new()),
+			};
+			if preview.trim().is_empty() {
+				preview = entry_preview(entry);
+			}
+			let is_active_leaf = leaf.as_deref() == Some(entry.id.as_str());
+			json!({
+				"id": entry.id,
+				"parentId": entry.parent_id,
+				"kind": entry.kind,
+				"role": role,
+				"branch": branch_key(
+					entry.id.as_str(),
+					&parent_of,
+					&child_counts,
+					&mut branch_cache,
+				),
+				"label": labels.get(entry.id.as_str()).copied().unwrap_or(""),
+				"preview": preview_text(&preview),
+				"timestamp": crate::foreign_session::parse_iso_timestamp_ms(&entry.timestamp),
+				"active": is_active_leaf,
+				"isActiveLeaf": is_active_leaf,
+				"isOnActiveBranch": active_path.contains(entry.id.as_str()),
+				"childCount": child_counts.get(entry.id.as_str()).copied().unwrap_or(0),
+			})
+		})
+		.collect();
+	json!({ "activeLeafId": leaf, "entries": nodes })
+}
+
+/// No-session fallback: the in-memory conversation is linear, so every row is
+/// on the active branch and the last row is the leaf.
+fn session_tree_from_memory(messages: &[Message]) -> Value {
+	let last = messages.len().checked_sub(1);
+	let nodes: Vec<Value> = messages
+		.iter()
+		.enumerate()
+		.map(|(index, message)| {
+			let role = match message.role {
+				pi_agent::state::Role::System => "system",
+				pi_agent::state::Role::User => "user",
+				pi_agent::state::Role::Assistant => "assistant",
+				pi_agent::state::Role::Tool => "toolResult",
+				pi_agent::state::Role::Developer => "developer",
+			};
+			let text = if message.content.trim().is_empty() {
+				message
+					.parts
+					.iter()
+					.filter_map(|part| match part {
+						AgentContentPart::Text { text } => Some(text.as_str()),
+						_ => None,
+					})
+					.collect::<Vec<_>>()
+					.join("\n")
+			} else {
+				message.content.clone()
+			};
+			let is_active_leaf = last == Some(index);
+			json!({
+				"id": format!("memory-{index}"),
+				"parentId": index.checked_sub(1).map(|parent| format!("memory-{parent}")),
+				"kind": "message",
+				"role": role,
+				"branch": "memory",
+				"label": "",
+				"preview": preview_text(&text),
+				"timestamp": Value::Null,
+				"active": is_active_leaf,
+				"isActiveLeaf": is_active_leaf,
+				"isOnActiveBranch": true,
+				"childCount": usize::from(index < messages.len().saturating_sub(1)),
+			})
+		})
+		.collect();
+	json!({
+		"activeLeafId": last.map(|index| format!("memory-{index}")),
+		"entries": nodes,
+	})
+}
+
+/// Stable branch grouping: the nearest ancestor (self included) that starts a
+/// lane — a root, or the first child of a fork. Linear continuations inherit
+/// their lane head instead of inventing a new branch per message.
+fn branch_key(
+	id: &str,
+	parent_of: &std::collections::HashMap<&str, &str>,
+	child_counts: &std::collections::HashMap<&str, usize>,
+	cache: &mut std::collections::HashMap<String, String>,
+) -> String {
+	let mut path = Vec::new();
+	let mut seen = std::collections::HashSet::new();
+	let mut cursor = id;
+	let key = loop {
+		if let Some(cached) = cache.get(cursor) {
+			break cached.clone();
+		}
+		if !seen.insert(cursor) {
+			break cursor.to_string();
+		}
+		path.push(cursor.to_string());
+		let Some(parent) = parent_of.get(cursor).copied() else {
+			break cursor.to_string();
+		};
+		if child_counts.get(parent).copied().unwrap_or(0) != 1 {
+			break cursor.to_string();
+		}
+		cursor = parent;
+	};
+	for node in path {
+		cache.insert(node, key.clone());
+	}
+	key
+}
+
+/// Preview text for a non-message journal entry, from its real field only.
+fn entry_preview(entry: &SessionEntry) -> String {
+	let extra = &entry.extra;
+	let value = match entry.kind.as_str() {
+		"branch_summary" => extra.get("summary"),
+		"custom_message" => extra.get("content"),
+		"compaction" => extra.get("summary").or_else(|| extra.get("shortSummary")),
+		"custom" => extra.get("customType"),
+		"model_change" => extra.get("model"),
+		"thinking_level_change" => extra.get("thinkingLevel"),
+		"title_change" => extra.get("title"),
+		"mode_change" => extra.get("mode"),
+		"label" => extra.get("label").or_else(|| extra.get("targetId")),
+		_ => None,
+	};
+	value.map(preview_json_text).unwrap_or_default()
+}
+
+fn preview_json_text(value: &Value) -> String {
+	if let Some(text) = value.as_str() {
+		return text.to_string();
+	}
+	if let Some(parts) = value.as_array() {
+		return parts
+			.iter()
+			.filter_map(|part| part.get("text").and_then(Value::as_str))
+			.collect::<Vec<_>>()
+			.join("\n");
+	}
+	if value.is_null() {
+		String::new()
+	} else {
+		value.to_string()
+	}
+}
+
+fn preview_text(text: &str) -> String {
+	let text = text.trim();
+	let mut chars = text.chars();
+	let preview: String = chars.by_ref().take(200).collect();
+	if chars.next().is_some() {
+		format!("{preview}…")
+	} else {
+		preview
+	}
 }
 
 fn compaction_prompt(custom: Option<&str>) -> String {
