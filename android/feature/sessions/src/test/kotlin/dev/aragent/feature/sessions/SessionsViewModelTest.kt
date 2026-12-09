@@ -75,6 +75,7 @@ class SessionsViewModelTest {
             outputPath: String,
         ): String {
             exported += Triple(sessionsDir, sessionId, outputPath)
+            runCatching { File(outputPath).writeBytes(byteArrayOf(1, 2, 3)) }
             return """{"ok":true}"""
         }
 
@@ -134,7 +135,7 @@ class SessionsViewModelTest {
         }
 
     @Test
-    fun moveAndExportCallNativeForActiveSession() =
+    fun moveActiveSessionCallsNative() =
         runTest(mainDispatcherRule.dispatcher) {
             val backend = FakeBackend()
             backend.stateResult = """{"isStreaming":false,"sessionId":"s1"}"""
@@ -147,28 +148,71 @@ class SessionsViewModelTest {
             assertEquals("s1", backend.moved.single().second)
             assertEquals("/tmp/project", backend.moved.single().third)
             assertTrue(viewModel.state.value.status.orEmpty().contains("moved"))
-
-            viewModel.exportSessionZip("/tmp/out.zip")
-            advanceUntilIdle()
-            assertEquals("/tmp/out.zip", viewModel.state.value.exportedZipPath)
-            assertEquals(1, backend.exported.size)
-            assertEquals("s1", backend.exported.single().second)
         }
 
     @Test
-    fun zipCopyResultUpdatesStatusHonestly() =
+    fun exportZipCopiesThenDeletesTempFile() =
         runTest(mainDispatcherRule.dispatcher) {
             val backend = FakeBackend()
+            backend.stateResult = """{"isStreaming":false,"sessionId":"s1"}"""
             val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
             advanceUntilIdle()
 
-            viewModel.onZipCopiedToSaf(false, "Unable to save zip; temp: /tmp/a.zip")
-            assertEquals(null, viewModel.state.value.status)
-            assertTrue(viewModel.state.value.error.orEmpty().contains("/tmp/a.zip"))
+            val captured = mutableListOf<File>()
+            viewModel.exportZip { file ->
+                captured += file
+                assertEquals(3, file.readBytes().size)
+            }
+            advanceUntilIdle()
 
-            viewModel.onZipCopiedToSaf(true, "a.zip")
+            assertEquals(1, backend.exported.size)
+            assertEquals("s1", backend.exported.single().second)
+            assertEquals(1, captured.size)
+            assertFalse(captured.single().exists())
             assertEquals("Saved session zip", viewModel.state.value.status)
             assertEquals(null, viewModel.state.value.error)
+            assertFalse(viewModel.state.value.exportingZip)
+        }
+
+    @Test
+    fun exportZipRetainsTempFileWhenSinkFails() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.stateResult = """{"isStreaming":false,"sessionId":"s1"}"""
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            var tempPath: String? = null
+            viewModel.exportZip { file ->
+                tempPath = file.absolutePath
+                throw java.io.IOException("boom")
+            }
+            advanceUntilIdle()
+
+            val retained = File(requireNotNull(tempPath))
+            assertTrue(retained.exists())
+            assertTrue(viewModel.state.value.error.orEmpty().contains(retained.absolutePath))
+            assertEquals(null, viewModel.state.value.status)
+            assertFalse(viewModel.state.value.exportingZip)
+            retained.delete()
+        }
+
+    @Test
+    fun exportZipGuardSkipsConcurrentRequests() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.stateResult = """{"isStreaming":false,"sessionId":"s1"}"""
+            val viewModel = createViewModel(backend, temp.newFolder("sessions"), mainDispatcherRule.dispatcher)
+            advanceUntilIdle()
+
+            val sinks = mutableListOf<File>()
+            viewModel.exportZip { file -> sinks += file }
+            viewModel.exportZip { file -> sinks += file }
+            advanceUntilIdle()
+
+            assertEquals(1, backend.exported.size)
+            assertEquals(1, sinks.size)
+            assertFalse(viewModel.state.value.exportingZip)
         }
 
     private fun createViewModel(

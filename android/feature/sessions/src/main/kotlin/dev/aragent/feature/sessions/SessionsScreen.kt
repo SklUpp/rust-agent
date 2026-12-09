@@ -2,7 +2,6 @@ package dev.aragent.feature.sessions
 
 import dev.aragent.core.ui.AragentIcons
 
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -98,8 +97,7 @@ fun SessionsScreen(
     onSearchQueryChange: (String) -> Unit = {},
     onTogglePin: (String) -> Unit = {},
     onMoveSession: (String) -> Unit = {},
-    onExportZip: (String) -> Unit = {},
-    onZipCopyResult: (Boolean, String) -> Unit = { _, _ -> },
+    onExportZip: (suspend (File) -> Unit) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var pathInput by rememberSaveable { mutableStateOf("") }
@@ -115,48 +113,17 @@ fun SessionsScreen(
         ?: state.models.firstOrNull()
     val dateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    var pendingZipUri by remember { mutableStateOf<Uri?>(null) }
     val zipExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
         if (uri != null) {
-            pendingZipUri = uri
-            val cachePath = File(
-                context.cacheDir,
-                "aragent-session-${System.currentTimeMillis()}.zip",
-            ).absolutePath
-            onExportZip(cachePath)
-        }
-    }
-    androidx.compose.runtime.LaunchedEffect(state.exportedZipPath) {
-        val uri = pendingZipUri
-        val path = state.exportedZipPath
-        if (uri != null && path != null) {
-            val copyResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching {
-                    val output = context.contentResolver.openOutputStream(uri)
-                        ?: throw java.io.IOException("Unable to open destination document")
-                    output.use { destination ->
-                        File(path).inputStream().use { source ->
-                            source.copyTo(destination)
-                            destination.flush()
-                        }
-                    }
-                }
+            val resolver = context.applicationContext.contentResolver
+            onExportZip { tempFile ->
+                resolver.openOutputStream(uri)?.use { destination ->
+                    tempFile.inputStream().use { source -> source.copyTo(destination) }
+                    destination.flush()
+                } ?: throw java.io.IOException("Unable to open destination document")
             }
-            pendingZipUri = null
-            copyResult.fold(
-                onSuccess = {
-                    runCatching { File(path).delete() }
-                    onZipCopyResult(true, File(path).name)
-                },
-                onFailure = { error ->
-                    onZipCopyResult(
-                        false,
-                        "Unable to save zip (${error.message ?: "copy failed"}); temp: $path",
-                    )
-                },
-            )
         }
     }
 
@@ -805,16 +772,6 @@ private fun ActiveSessionCard(
                 )
             }
 
-            state.exportedZipPath?.let { exported ->
-                Text(
-                    text = "Zip: ${exported.substringAfterLast('/')}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item(key = "compact") {
                     OutlinedButton(
@@ -846,8 +803,8 @@ private fun ActiveSessionCard(
                 item(key = "export-zip") {
                     OutlinedButton(
                         onClick = onExportZip,
-                        enabled = !state.sessionId.isNullOrBlank(),
-                    ) { Text("Export .zip") }
+                        enabled = !state.sessionId.isNullOrBlank() && !state.exportingZip,
+                    ) { Text(if (state.exportingZip) "Exporting…" else "Export .zip") }
                 }
             }
 

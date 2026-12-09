@@ -84,7 +84,7 @@ data class SessionsUiState(
     val filterByWorkspace: Boolean = false,
     val searchQuery: String = "",
     val pinnedPaths: Set<String> = emptySet(),
-    val exportedZipPath: String? = null,
+    val exportingZip: Boolean = false,
     val status: String? = null,
     val error: String? = null,
 ) {
@@ -171,37 +171,67 @@ class SessionsViewModel(
         }
     }
 
-    fun exportSessionZip(outputPath: String) {
-        if (outputPath.isBlank()) return
+    /**
+     * Exports the active session into a unique temp archive and invokes
+     * [writeToDestination] on the IO dispatcher. The temp archive is deleted only
+     * when the sink completes; otherwise its path is reported so the user can
+     * recover it. The whole sequence is owned by `viewModelScope`, so it survives
+     * screen recreation and navigation.
+     */
+    fun exportZip(writeToDestination: suspend (File) -> Unit) {
+        if (_state.value.exportingZip) return
         val sessionId = _state.value.sessionId
         if (sessionId.isNullOrBlank()) {
             _state.update { it.copy(error = "No active session to export") }
             return
         }
-        viewModelScope.launch {
-            repository.exportSessionZip(sessionsDir.absolutePath, sessionId, outputPath)
-                .onSuccess {
+        _state.update { it.copy(exportingZip = true, error = null) }
+        viewModelScope.launch(ioDispatcher) {
+            val tempFile = runCatching {
+                File.createTempFile("aragent-session-", ".zip")
+            }.getOrElse { error ->
+                _state.update {
+                    it.copy(
+                        exportingZip = false,
+                        error = "Unable to create zip temp file: ${error.message ?: "unknown error"}",
+                    )
+                }
+                return@launch
+            }
+            try {
+                val exported = repository.exportSessionZip(
+                    sessionsDir.absolutePath,
+                    sessionId,
+                    tempFile.absolutePath,
+                )
+                if (exported.isFailure) {
+                    tempFile.delete()
                     _state.update {
-                        it.copy(exportedZipPath = outputPath, error = null)
+                        it.copy(
+                            status = null,
+                            error = exported.exceptionOrNull()?.message
+                                ?: "Unable to export session zip",
+                        )
+                    }
+                    return@launch
+                }
+                try {
+                    writeToDestination(tempFile)
+                    tempFile.delete()
+                    _state.update { it.copy(status = "Saved session zip", error = null) }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    _state.update {
+                        it.copy(
+                            status = null,
+                            error = "Unable to save zip (${error.message ?: "copy failed"}); " +
+                                "temp: ${tempFile.absolutePath}",
+                        )
                     }
                 }
-                .onFailure { error ->
-                    _state.update { it.copy(error = error.message ?: "Unable to export session zip") }
-                }
-        }
-    }
-
-    /**
-     * Records the outcome of copying the prepared ZIP to the SAF document.
-     * [pathOrError] is the display name on success, or the retained temp path
-     * plus the failure message on error.
-     */
-    fun onZipCopiedToSaf(success: Boolean, pathOrError: String) {
-        _state.update {
-            if (success) {
-                it.copy(status = "Saved session zip", error = null)
-            } else {
-                it.copy(status = null, error = pathOrError)
+            } finally {
+                _state.update { it.copy(exportingZip = false) }
             }
         }
     }

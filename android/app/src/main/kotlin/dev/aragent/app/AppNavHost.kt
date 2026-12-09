@@ -409,8 +409,7 @@ fun AppNavHost(
                                 onSearchQueryChange = sessionsVm::setSearchQuery,
                                 onTogglePin = sessionsVm::togglePin,
                                 onMoveSession = sessionsVm::moveActiveSession,
-                                onExportZip = sessionsVm::exportSessionZip,
-                                onZipCopyResult = sessionsVm::onZipCopiedToSaf,
+                                onExportZip = sessionsVm::exportZip,
                             )
                         }
                         composable(Route.Router.route) {
