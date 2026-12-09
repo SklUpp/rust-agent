@@ -2081,7 +2081,11 @@ impl AgentRunner for PiAgentRunner {
 		// tool executions.
 		append_interruption_warning(&mut messages, request.interruption_warning.as_deref());
 		if let Some(context) = &request.goal_context {
-			messages.push(pi_agent::Message::user(context.clone()));
+			// Hidden goal-mode slot: a user-role message with an identifying
+			// custom type, so the turn view can tell it from a real user turn.
+			let mut goal = pi_agent::Message::user(context.clone());
+			goal.custom_type = Some("goal-mode-context".to_string());
+			messages.push(goal);
 		}
 		let mut user_message = user_message_from_parts(&prompt, &request.parts)?;
 		if request.continuation {
@@ -2089,23 +2093,12 @@ impl AgentRunner for PiAgentRunner {
 			// turns in the durable journal.
 			user_message.custom_type = Some("goal-continuation".to_string());
 		}
-		// Volatile date/cwd rides only the dialog copy; the durable user message
-		// and the stable system prefix stay clean for persistence and caching.
+		// Volatile date/cwd is rendered per provider call inside
+		// [`ReminderProvider`], so a long-lived run (or one spanning midnight)
+		// always sends the current date while the durable message and stable
+		// system prefix stay clean for persistence and prefix caching.
 		let cwd_display = request.cwd.to_string_lossy().into_owned();
-		let reminder = crate::date_cwd_reminder::render_date_cwd_reminder(
-			&local_calendar_date(),
-			&cwd_display,
-		);
 
-		if !request.continuation
-			&& !plan.supports_images
-			&& (user_message.has_image() || messages.iter().any(pi_agent::Message::has_image))
-		{
-			return Err(Error::new(format!(
-				"model '{}/{}' does not support image input",
-				plan.provider, plan.model
-			)));
-		}
 		// Advisor roster for this run: built before the first turn so the
 		// manager owns the same history the primary is about to extend.
 		let advisor = self.ensure_advisor_manager(request, &resources);
@@ -2166,12 +2159,13 @@ impl AgentRunner for PiAgentRunner {
 			stable_system_prefix,
 		)
 		.map_err(Error::new)?;
-		// The reminder lives only on each provider request copy. `state.messages`,
-		// durable history, advisor delivery, and `AgentEnd` never see it, while
-		// continuations and multi-turn requests all get the current date/cwd.
+		// The reminder and the vision guard live only on each provider request
+		// copy. `state.messages`, durable history, advisor delivery, and
+		// `AgentEnd` never see them, while continuations and multi-turn requests
+		// all get the current date, cwd, and model-appropriate image handling.
 		let provider: Arc<dyn ModelProvider> = Arc::new(ReminderProvider {
-			inner: provider,
-			reminder,
+			inner: Arc::new(VisionGuardProvider { inner: provider }),
+			cwd:   cwd_display,
 		});
 		if plan.tools.contains(&"inspect_image") {
 			let caller = CliVisionCaller {
@@ -4798,9 +4792,11 @@ impl ModelProvider for QuarantineProvider {
 /// The agent/durable state never carries the reminder, so history, advisor
 /// delivery and `AgentEnd` stay free of synthetic text; every live request
 /// (including continuations) gets it while the stable system prefix is unchanged.
+/// The reminder is rendered per call, so a run that spans midnight sends the new
+/// date without rewriting stored history.
 struct ReminderProvider {
-	inner:    Arc<dyn ModelProvider>,
-	reminder: String,
+	inner: Arc<dyn ModelProvider>,
+	cwd:   String,
 }
 
 impl ReminderProvider {
@@ -4808,10 +4804,54 @@ impl ReminderProvider {
 		let has_system = messages
 			.iter()
 			.any(|message| message.role == pi_agent::Role::System && !message.content.trim().is_empty());
-		if messages.is_empty() || !has_system || self.reminder.is_empty() {
+		if messages.is_empty() || !has_system || reminder.is_empty() {
 			return messages.to_vec();
 		}
-		pi_agent::inject_stable_prefix_reminder(messages, &self.reminder)
+		pi_agent::inject_stable_prefix_reminder(messages, &reminder)
+	}
+}
+
+#[async_trait]
+impl ModelProvider for VisionGuardProvider {
+	async fn complete(
+		&self,
+		messages: &[pi_agent::Message],
+		tools: &[serde_json::Value],
+		tool_choice: &pi_agent::ToolChoice,
+	) -> std::result::Result<pi_agent::Message, pi_agent::ProviderError> {
+		self.inner.complete(&self.stripped(messages), tools, tool_choice).await
+	}
+
+	async fn stream(
+		&self,
+		messages: &[pi_agent::Message],
+		tools: &[serde_json::Value],
+		tool_choice: &pi_agent::ToolChoice,
+	) -> std::result::Result<pi_agent::ChunkStream, pi_agent::ProviderError> {
+		self.inner.stream(&self.stripped(messages), tools, tool_choice).await
+	}
+
+	fn api(&self) -> Option<&str> {
+		self.inner.api()
+	}
+
+	fn provider(&self) -> Option<&str> {
+		self.inner.provider()
+	}
+
+	fn model(&self) -> Option<&str> {
+		self.inner.model()
+	}
+
+	fn supports_images(&self) -> bool {
+		self.inner.supports_images()
+	}
+
+	fn check_support(
+		&self,
+		messages: &[pi_agent::Message],
+	) -> std::result::Result<(), pi_agent::ProviderError> {
+		self.inner.check_support(messages)
 	}
 }
 
@@ -13470,5 +13510,56 @@ mod process_scope_tests {
 		assert_eq!(names, ["proj", "user"]);
 
 		let _ = std::fs::remove_dir_all(&root);
+	}
+}
+
+#[cfg(test)]
+mod tests_provider_request_shaping {
+	use super::*;
+	use pi_agent::{ContentPart, Message};
+
+	fn image_message() -> Message {
+		Message::user_with_parts(vec![
+			ContentPart::text("look at this"),
+			ContentPart::Image {
+				data:       "aGVsbG8=".to_string(),
+				mime_type:  "image/png".to_string(),
+			},
+		])
+	}
+
+	#[test]
+	fn text_only_model_gets_the_image_placeholder_not_a_failure() {
+		let message = image_message();
+		assert!(message.has_image());
+		let stripped = strip_message_images(&message, false);
+		assert!(!stripped.has_image(), "no image bytes may reach a text-only model");
+		assert!(
+			stripped
+				.parts
+				.iter()
+				.any(|part| matches!(part, ContentPart::Text { text } if text == pi_agent::provider::NON_VISION_IMAGE_PLACEHOLDER)),
+			"the placeholder replaces the image part"
+		);
+		assert_eq!(message.parts.len(), stripped.parts.len(), "one placeholder per image");
+	}
+
+	#[test]
+	fn vision_model_keeps_the_image_untouched() {
+		let message = image_message();
+		let kept = strip_message_images(&message, true);
+		assert!(kept.has_image());
+		assert_eq!(kept.parts, message.parts);
+	}
+
+	#[test]
+	fn reminder_is_rendered_per_request_with_the_current_date() {
+		let cwd = "/tmp/work";
+		let expected = crate::date_cwd_reminder::render_date_cwd_reminder(
+			&local_calendar_date(),
+			cwd,
+		);
+		assert_eq!(render_request_reminder(cwd), expected);
+		assert!(render_request_reminder(cwd).contains(cwd));
 	}
 }

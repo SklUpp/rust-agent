@@ -1006,9 +1006,8 @@ impl RpcSession {
 			context.push_str(&file.content);
 			context.push('\n');
 		}
-		if let Some(personality) = &self.prompts.personality {
-			context.push_str(personality);
-		}
+		// Personality is already rendered inside the default system prompt
+		// (`# Personality`); counting it again would double the category.
 		if let Some(append) = self.runtime_append_prompt() {
 			context.push_str(&append);
 		}

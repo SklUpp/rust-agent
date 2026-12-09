@@ -3467,3 +3467,22 @@ mod steering_parts_tests {
 		assert_eq!(steering.reason.as_deref(), Some("max time exceeded"));
 	}
 }
+
+#[cfg(test)]
+mod tests_overflow_ladder {
+	use super::overflow_force_budget;
+
+	#[test]
+	fn forced_budget_is_strictly_smaller_than_the_estimate() {
+		assert_eq!(overflow_force_budget(200_000, 100_000), 75_000);
+		assert!(overflow_force_budget(200_000, 100_000) < 100_000);
+	}
+
+	#[test]
+	fn tiny_windows_keep_a_positive_budget() {
+		assert_eq!(overflow_force_budget(1, 10), 1);
+		assert_eq!(overflow_force_budget(0, 0), 1);
+		// Never equal to the window: the retry must target something smaller.
+		assert!(overflow_force_budget(4, 100_000) < 4);
+	}
+}
