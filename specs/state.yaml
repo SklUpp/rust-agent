@@ -3,9 +3,9 @@ active_epic_id: e15
 active_story_id: e15s04
 git:
   branch: feat/android-apk
-  head: f924a8c32e
+  head: 5d368c83e6
 handoff:
-  last_step_completed: "Completed Phase 6 (CI 48218677444 green) and integrated Phases 7-8 (9c852df..f924a8c) with independent PASS reviews: native & DEX APK slimming (android-apk profile, pi-ast android-grammars, syntect under tui feature, material-icons-core + AragentIcons, R8 release), Rust compaction.methodOrder + progressive overflow auto-retry, /btw + context breakdown + queue commands, schema-driven settings/blob-gc/move/zip JNI bridge, and Android TUI UX ports."
+  last_step_completed: "CI 48233451335 (5d368c8) 100% green across all 6 jobs (parallel android-unit-tests 53s, Build 16 KB libaragent.so 205s, Rust host tests 342s, debug+release APKs 365s): libaragent.so shrunk from 171.4 MB to 63.5 MB raw, debug APK 94 -> 67.5 MB, R8 release APK 49.3 MB. Phase 10A/10B running in isolated worktrees."
   open_decisions:
     - "fastproot / Linux rootfs, Caps/ExecPlan/ExecutionBackend, R3 kernel sandbox, prewalk/readSummarize, and targetSdk 34+ marked deferred; targetSdk=28 + useLegacyPackaging=true + Yolo (+ DeniedUnattended) canonical."
     - "Provider OAuth /login remains on Router tab; MCP OAuth 2.1 approved for Phase 10."
