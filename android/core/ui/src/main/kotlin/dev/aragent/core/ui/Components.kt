@@ -148,7 +148,7 @@ fun ListRowItem(
     leading: (@Composable () -> Unit)? = null,
     subtitle: String? = null,
     meta: String? = null,
-    trailing: (@Composable () -> Unit)? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
     selected: Boolean = false,
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
