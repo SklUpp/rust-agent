@@ -641,3 +641,28 @@ fn init_runtime_resumes_existing_session_id_and_skips_missing() {
 
 	let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn init_runtime_applies_and_rejects_thinking_level() {
+	let dir = temp_dir("thinking");
+	let sink = Arc::new(Collector::default());
+	let bridge = Bridge::new();
+
+	let mut bad: Value = serde_json::from_str(&config(&dir)).expect("config");
+	bad["thinking"] = json!("bogus");
+	let rejected = envelope(&bridge.init_runtime(&bad.to_string(), sink.clone()));
+	assert_eq!(rejected["ok"], false, "{rejected}");
+	assert!(rejected["error"].as_str().unwrap_or_default().contains("thinking"));
+
+	let mut good: Value = serde_json::from_str(&config(&dir)).expect("config");
+	good["thinking"] = json!("medium");
+	let started = envelope(&bridge.init_runtime(&good.to_string(), sink.clone()));
+	assert_eq!(started["ok"], true, "{started}");
+	assert_eq!(sink.wait_for(|frame| frame["type"] == "ready")["type"], "ready");
+	let state: Value = serde_json::from_str(&bridge.get_state()).expect("state JSON");
+	assert_eq!(state["thinkingLevel"], "medium");
+	assert_eq!(state["autoCompactionEnabled"], true);
+	bridge.shutdown_runtime();
+
+	let _ = std::fs::remove_dir_all(&dir);
+}

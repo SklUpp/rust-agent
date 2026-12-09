@@ -12,7 +12,7 @@ use std::{
 	process::{Command, Stdio},
 	sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}},
 	thread,
-	time::{Duration, SystemTime, UNIX_EPOCH},
+	time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use pi_agent::CancellationToken;
@@ -107,7 +107,8 @@ struct EventFrames {
 	message_ended: bool,
 	/// Whether any tool frame was emitted. Tool frames are replay-unsafe for the
 	/// same reason committed text is: nothing on the wire retracts them.
-	saw_tool:      bool,
+	saw_tool:           bool,
+	message_started_at: Option<Instant>,
 }
 
 impl EventFrames {
@@ -152,7 +153,13 @@ impl EventFrames {
 }
 
 impl EventFrames {
-	fn emit(&mut self, event: &AgentEvent, sink: &dyn FrameSink, meta: &Meta, session: &RpcSession) {
+	fn emit(
+		&mut self,
+		event: &AgentEvent,
+		sink: &dyn FrameSink,
+		meta: &Meta,
+		session: &mut RpcSession,
+	) {
 		match event {
 			AgentEvent::MessageStart { role } => {
 				if role != "assistant" {
@@ -161,6 +168,7 @@ impl EventFrames {
 				// A new assistant message opens a new content list (TS new
 				// `output.content`), so a retried stream cannot inherit stale blocks.
 				self.blocks.clear();
+				self.message_started_at = Some(Instant::now());
 				if !self.turn_open {
 					// Client visibility for a recovered interrupted stream:
 					// metadata only (length + short preview), never executable
@@ -215,18 +223,36 @@ impl EventFrames {
 			},
 			AgentEvent::MessageEnd { message, stop_reason, api, provider, model } => {
 				self.message_ended = true;
+				let usage = crate::session::reported_usage(message);
+				let elapsed = self.message_started_at.take().map(|started| started.elapsed());
+				let duration_ms = elapsed
+					.map(|value| value.as_millis() as u64)
+					.filter(|ms| *ms > 0);
+				let tokens_per_second = elapsed.and_then(|value| {
+					let output = usage.as_ref().map(|item| item.output).unwrap_or(0);
+					let secs = value.as_secs_f64();
+					(output > 0 && secs > 0.0).then(|| (output as f64 / secs * 10.0).round() / 10.0)
+				});
+				session.tokens_per_second = tokens_per_second;
+				let mut wire_message = json!({
+					"role": "assistant",
+					"content": self.content_blocks(),
+					"api": api.as_deref().or(meta.api.as_deref()),
+					"provider": provider.as_deref().or(meta.provider.as_deref()),
+					"model": model.as_deref().or(meta.model.as_deref()),
+					"stopReason": stop_reason.as_deref().map(canonical_stop_reason),
+					"usage": usage,
+					"timestamp": now_ms(),
+				});
+				if let Some(ms) = duration_ms {
+					wire_message["durationMs"] = json!(ms);
+				}
+				if let Some(tps) = tokens_per_second {
+					wire_message["tokensPerSecond"] = json!(tps);
+				}
 				sink.send(json!({
 					"type": "message_end",
-					"message": {
-						"role": "assistant",
-						"content": self.content_blocks(),
-						"api": api.as_deref().or(meta.api.as_deref()),
-						"provider": provider.as_deref().or(meta.provider.as_deref()),
-						"model": model.as_deref().or(meta.model.as_deref()),
-						"stopReason": stop_reason.as_deref().map(canonical_stop_reason),
-						"usage": crate::session::reported_usage(message),
-						"timestamp": now_ms(),
-					},
+					"message": wire_message,
 				}));
 			},
 			AgentEvent::ToolStart { id, tool, args } => {
@@ -2060,7 +2086,7 @@ fn run_turn(
 								capture_tool_calls += 1;
 							}
 							guard.observe_event(&mut prepared, event);
-							frames.emit(event, sink.as_ref(), &meta, &guard);
+							frames.emit(event, sink.as_ref(), &meta, &mut guard);
 							// Goal accounting/persistence produced by this event lands
 							// after the event frame, so ordering is deterministic.
 							for frame in guard.goal_frames() {
@@ -2709,6 +2735,10 @@ mod host_tests {
 	}
 
 	fn test_host() -> (RpcHost, Arc<CaptureSink>, PathBuf) {
+		test_host_with_runner(Arc::new(NoopRunner))
+	}
+
+	fn test_host_with_runner(runner: Arc<dyn AgentRunner>) -> (RpcHost, Arc<CaptureSink>, PathBuf) {
 		let dir = std::env::temp_dir().join(format!(
 			"aragent-rpc-host-{}-{}",
 			std::process::id(),
@@ -2720,8 +2750,7 @@ mod host_tests {
 		std::fs::create_dir_all(&dir).expect("temp dir");
 		let sink = Arc::new(CaptureSink::default());
 		let launch = RpcLaunch {
-			runner: Arc::new(NoopRunner),
-			config: Config::default(),
+			runner,
 			cwd: dir.clone(),
 			prompts: Prompts::default(),
 			skill_snapshot: SkillSnapshot::new(),
@@ -2937,6 +2966,55 @@ mod host_tests {
 		host.set_foreground_active(false);
 		let _ = host.send_command(CLIENT, json!({ "type": "get_state", "id": "z1" }));
 		assert_eq!(response(&sink, "z1")["success"], true);
+		host.finish();
+		drop(host);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	struct TimedUsageRunner;
+
+	impl AgentRunner for TimedUsageRunner {
+		fn run(&self, _request: &RunRequest) -> crate::Result<EventStream> {
+			let mut msg = pi_agent::Message::assistant("ok");
+			msg.usage = Some(pi_agent::TokenUsage {
+				input:        10,
+				output:       40,
+				total_tokens: 50,
+				..Default::default()
+			});
+			let end_msg = msg.clone();
+			let iter = [
+				Ok(crate::agent::Event::MessageStart { role: "assistant".to_string() }),
+				Ok(crate::agent::Event::MessageUpdate { delta: "ok".to_string() }),
+			]
+			.into_iter()
+			.chain(std::iter::once_with(move || {
+				std::thread::sleep(Duration::from_millis(5));
+				Ok(crate::agent::Event::message_end(msg))
+			}))
+			.chain([
+				Ok(crate::agent::Event::turn_end(end_msg.clone(), Vec::new(), "stop")),
+				Ok(crate::agent::Event::agent_end(vec![end_msg])),
+			]);
+			Ok(Box::new(iter))
+		}
+	}
+
+	#[test]
+	fn message_end_includes_duration_and_tokens_per_second() {
+		let (mut host, sink, dir) = test_host_with_runner(Arc::new(TimedUsageRunner));
+		host.send_command(CLIENT, json!({ "type": "prompt", "id": "p1", "message": "hi" }))
+			.expect("prompt");
+		assert_eq!(response(&sink, "p1")["success"], true);
+		let msg_end = sink.wait_for(|frame| frame["type"] == "message_end");
+		assert!(msg_end["message"]["durationMs"].as_u64().is_some_and(|ms| ms > 0), "{msg_end}");
+		assert!(
+			msg_end["message"]["tokensPerSecond"].as_f64().is_some_and(|tps| tps > 0.0),
+			"{msg_end}"
+		);
+		let _ = sink.wait_for(|frame| frame["type"] == "agent_end");
+		let state = host.state_json(CLIENT).expect("state");
+		assert!(state["tokensPerSecond"].as_f64().is_some_and(|tps| tps > 0.0), "{state}");
 		host.finish();
 		drop(host);
 		let _ = std::fs::remove_dir_all(&dir);

@@ -575,7 +575,7 @@ impl RpcSession {
 			in_memory_messages: None,
 			is_streaming: false,
 			is_compacting: false,
-			auto_compaction: false,
+			auto_compaction: config.compaction.enabled(),
 			auto_retry: false,
 			retry_abort: None,
 			steering_mode: QueueMode::All,
@@ -2381,6 +2381,7 @@ impl RpcSession {
 			wire_user_message: self.messages.last().cloned(),
 			aborted: false,
 		};
+		self.tokens_per_second = None;
 		self.is_streaming = true;
 		Ok((request, prepared))
 	}
@@ -2628,9 +2629,9 @@ pub fn finish_turn(&mut self, prepared: &mut PreparedTurn, outcome: &TurnOutcome
 		if !record.assistant.is_empty() {
 			self.last_assistant_text = Some(record.assistant.clone());
 		}
-		// Token rate needs provider-reported usage, which this build's provider
-		// stream does not surface; the state field stays absent rather than zero.
-		self.tokens_per_second = None;
+		if outcome.error.is_some() {
+			self.tokens_per_second = None;
+		}
 		let _ = prepared.started.elapsed();
 		// A deferred rewind cut landed after its own `turn_end` frame; the
 		// mirror must follow the retained branch before `agent_end`.

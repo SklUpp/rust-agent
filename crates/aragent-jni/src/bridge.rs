@@ -67,6 +67,8 @@ struct RuntimeConfig {
 	#[serde(default)]
 	provider: Option<String>,
 	#[serde(default)]
+	thinking: Option<String>,
+	#[serde(default)]
 	approval_mode: Option<String>,
 	#[serde(default)]
 	max_turns:    Option<usize>,
@@ -502,6 +504,14 @@ impl RuntimeConfig {
 				aragent::durable_session::session_exists(&db_path, id).unwrap_or(false)
 			})
 			.map(str::to_string);
+		let thinking = match self.thinking.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+			Some(raw) => Some(
+				runtime::parse_cli_thinking(raw)
+					.ok_or_else(|| aragent::Error::new(format!("unsupported thinking level: {raw}")))?,
+			),
+			None => None,
+		};
+		let restore_model = resume_session_id.is_some() && model.is_none();
 		let store_options = SessionOptions {
 			enabled: !self.no_session.unwrap_or(false),
 			cwd: cwd.clone(),
@@ -527,8 +537,8 @@ impl RuntimeConfig {
 			model,
 			provider,
 			api_key: self.api_key.clone(),
-			thinking: None,
-			restore_model: false,
+			thinking,
+			restore_model,
 			prewalk: None,
 			plan_yolo: None,
 			max_time,
