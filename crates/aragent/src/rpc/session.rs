@@ -34,7 +34,7 @@ use crate::{
 	agent::{AgentRunner, Event as AgentEvent, RunRequest},
 	approve::{ApprovalMode, Approvals},
 	catalog::Catalog,
-	config::Config,
+	config::{CompactionConfig, Config},
 	output::{self, OutputMode},
 	prompts::Prompts,
 	runtime,
@@ -3595,6 +3595,37 @@ pub enum TurnAdvance {
 	Idle,
 }
 
+/// Action named by `auto_compaction_start`/`auto_compaction_end` when the
+/// model-backed `compact` summary runs instead of a configured local method.
+pub(crate) const AUTO_SUMMARY_ACTION: &str = "context-full";
+
+/// One auto-compaction boundary: the action that actually ran plus its payload
+/// (`summary` for the model path, per-method counters for a local pass).
+#[derive(Debug)]
+pub(crate) struct AutoCompaction {
+	pub action: &'static str,
+	pub result: Result<Value>,
+}
+
+/// Action an auto-compaction boundary may name for these settings.
+///
+/// An unset `compaction.methodOrder` keeps the legacy model-summary action. An
+/// explicit order names its first method this build can run locally
+/// (`shake`/`soft`); summarizer-class entries (`handoff`, `remote`) and names
+/// this crate does not implement (`snapcompact`) resolve to the summary, which
+/// is what they would need anyway.
+#[must_use]
+pub(crate) fn auto_compaction_action_for(compaction: &CompactionConfig) -> &'static str {
+	if compaction.method_order.is_none() {
+		return AUTO_SUMMARY_ACTION;
+	}
+	match compaction.agent_compaction_options().method_order.first() {
+		Some(pi_agent::compaction::CompactionMethod::Shake) => "shake",
+		Some(pi_agent::compaction::CompactionMethod::Soft) => "soft",
+		_ => AUTO_SUMMARY_ACTION,
+	}
+}
+
 impl RpcSession {
 	/// Pop the next queued turn according to the follow-up mode.
 	///
@@ -3684,9 +3715,229 @@ impl RpcSession {
 		Ok(text)
 	}
 
+	/// Configured action for an auto-compaction boundary (see
+	/// [`auto_compaction_action_for`]).
+	#[must_use]
+	pub(crate) fn auto_compaction_action(&self) -> &'static str {
+		auto_compaction_action_for(&self.config.compaction)
+	}
+
+	/// Whether a failed turn may auto-compact: the session switch is on and the
+	/// settings enable compaction.
+	#[must_use]
+	pub(crate) fn auto_compaction_armed(&self) -> bool {
+		self.auto_compaction && self.config.compaction.enabled()
+	}
+
+	/// Parent for entries appended after a mid-turn compaction: the compaction
+	/// entry that now heads the active branch.
+	#[must_use]
+	pub(crate) fn branch_parent_id(&self) -> Option<String> {
+		self.store.leaf_id().map(str::to_string)
+	}
+
+	/// One auto-compaction boundary.
+	///
+	/// After a turn (`mid_turn == false`) a configured local `shake`/`soft`
+	/// method runs first: it rewrites the provider-ready branch in place and
+	/// persists a compaction projection when it actually shrinks the context. A
+	/// local pass with nothing to shrink — and every summarizer-class order —
+	/// falls back to the model summary [`Self::compact`] runs, and the returned
+	/// `action` names whichever path committed.
+	///
+	/// Between provider attempts (`mid_turn == true`, a context-overflow retry)
+	/// the summary is always the path: it is the only method that deterministically
+	/// shrinks a request the provider already rejected as too large.
+	pub(crate) fn auto_compact(&mut self, mid_turn: bool) -> AutoCompaction {
+		let action = self.auto_compaction_action();
+		if !mid_turn && action != AUTO_SUMMARY_ACTION {
+			match self.compact_local(action) {
+				Ok(Some(value)) => return AutoCompaction { action, result: Ok(value) },
+				Ok(None) => {},
+				Err(error) => {
+					// Local maintenance is best effort: the summary still runs and
+					// reports the action that committed.
+					eprintln!("warning: local auto-compaction failed: {error}");
+				},
+			}
+		}
+		let result = if mid_turn {
+			self.compact_between_attempts(None)
+		} else {
+			self.compact(None)
+		};
+		AutoCompaction { action: AUTO_SUMMARY_ACTION, result }
+	}
+
+	/// One configured local compaction pass (`shake`/`soft`).
+	///
+	/// `Ok(None)` means the configured methods had nothing to shrink, so the
+	/// caller falls back to the model summary. A change is persisted exactly
+	/// like the `/compact` CLI path: one compaction entry plus a projection
+	/// whose kept/rewritten/anchor fields describe the new branch.
+	fn compact_local(&mut self, action: &'static str) -> Result<Option<Value>> {
+		if self.is_compacting {
+			return Err(Error::new("Compaction already in progress"));
+		}
+		self.is_compacting = true;
+		let result = self.compact_local_pass(action);
+		self.is_compacting = false;
+		result
+	}
+
+	fn compact_local_pass(&mut self, action: &'static str) -> Result<Option<Value>> {
+		let Some(window) = self.context_limit() else {
+			return Ok(None);
+		};
+		let mut options = self.config.compaction.agent_compaction_options();
+		if !options.enabled {
+			return Ok(None);
+		}
+		// Compact down to the threshold `should_compact` triggered on: the full
+		// window is already above the trigger, so it could never shrink a
+		// boundary pass that fired below it.
+		options.threshold_tokens = Some(self.config.compaction.resolve_threshold_tokens(window));
+		options.threshold_percent = None;
+
+		if !self.store.enabled() {
+			// Ephemeral run: compact the in-memory model context directly. The
+			// host-visible wire transcript is display state and stays intact —
+			// there is no journal to re-derive it from.
+			let messages = self.in_memory_messages.clone().unwrap_or_default();
+			if messages.is_empty() {
+				return Ok(None);
+			}
+			let (compacted, outcome) =
+				pi_agent::compaction::Compactor::compact_outcome_with_options(
+					&messages, window, &options,
+				);
+			if outcome.report.is_none() && outcome.rewritten_indices.is_empty() {
+				return Ok(None);
+			}
+			let messages_removed = outcome.report.as_ref().map_or(0, |report| report.kept_from);
+			let tokens_before = messages
+				.iter()
+				.map(pi_agent::Tokenizer::count_message)
+				.sum::<usize>();
+			self.in_memory_messages = Some(compacted);
+			self.history_messages = None;
+			return Ok(Some(json!({
+				"method": action,
+				"messagesRemoved": messages_removed,
+				"rewrittenToolResults": outcome.rewritten_indices.len(),
+				"tokensBefore": tokens_before,
+			})));
+		}
+
+		let entries: Vec<MessageEntry> =
+			self.store.branch_messages().into_iter().cloned().collect();
+		if entries.is_empty() {
+			return Ok(None);
+		}
+		let replayable = session::replayable_message_entries(&entries);
+		let messages = runtime::history_messages_from_entries(&entries)
+			.map_err(|error| Error::new(error.to_string()))?;
+		let (compacted, outcome) =
+			pi_agent::compaction::Compactor::compact_outcome_with_options(
+				&messages, window, &options,
+			);
+		let kept_from = outcome.report.as_ref().map_or(0, |report| report.kept_from);
+		if outcome.report.is_none() && outcome.rewritten_indices.is_empty() {
+			return Ok(None);
+		}
+		let leading_system = compacted
+			.iter()
+			.take_while(|message| message.role == pi_agent::state::Role::System)
+			.count();
+		let compacted_suffix = &compacted[leading_system..];
+		let original_suffix = &messages[kept_from.min(messages.len())..];
+		let kept: Vec<String> = replayable
+			.get(kept_from..)
+			.unwrap_or_default()
+			.iter()
+			.map(|entry| entry.id.clone())
+			.collect();
+		let mut rewrites = std::collections::BTreeMap::new();
+		for (index, (before, after)) in
+			original_suffix.iter().zip(compacted_suffix.iter()).enumerate()
+		{
+			if before.content == after.content && before.parts.len() == after.parts.len() {
+				continue;
+			}
+			if let Some(entry) = replayable.get(kept_from + index)
+				&& !entry.id.is_empty()
+			{
+				rewrites.insert(entry.id.clone(), after.content.clone());
+			}
+		}
+		let rewritten = rewrites.len();
+		let synthetic: Vec<Value> = compacted[..leading_system]
+			.iter()
+			.filter_map(|message| serde_json::to_value(message).ok())
+			.collect();
+		let tokens_before = messages
+			.iter()
+			.map(pi_agent::Tokenizer::count_message)
+			.sum::<usize>();
+		let entry = SessionEntry {
+			kind: "custom_message".to_string(),
+			id: format!("entry-{}", output::session_id()),
+			parent_id: self.store.leaf_id().map(str::to_string),
+			timestamp: output::iso8601(SystemTime::now()),
+			extra: json!({
+				"customType": "compaction",
+				"content": format!("{kept_from} earlier message(s) compacted ({action}) to fit the context limit"),
+				"display": false,
+				"attribution": "agent",
+				"details": {
+					"method": action,
+					"tokensBefore": tokens_before,
+					"messagesRemoved": kept_from,
+				},
+			}),
+		};
+		let projection = crate::durable_session::StoredProjection {
+			kept,
+			synthetic,
+			anchor: None,
+			rewrites,
+			preserve_branch: false,
+		};
+		let first_kept = self
+			.store
+			.compact_session(entry, projection)
+			.map_err(|error| Error::new(format!("cannot persist compaction: {error}")))?;
+		// The journal now heads a compacted branch: drop the cached request
+		// history and re-derive the turn view plus the wire mirror from the log.
+		self.history_messages = None;
+		self.refresh_history_from_store();
+		self.messages = branch_wire_messages(&self.store);
+		self.pending_wire = None;
+		self.checkpoint_host = CheckpointHost::new();
+		self.checkpoint_host.rehydrate(&self.store);
+		Ok(Some(json!({
+			"method": action,
+			"firstKeptEntryId": first_kept,
+			"messagesRemoved": kept_from,
+			"rewrittenToolResults": rewritten,
+			"tokensBefore": tokens_before,
+		})))
+	}
+
 	/// `compact`: replace the live context with a model-written summary.
 	pub fn compact(&mut self, custom: Option<String>) -> Result<Value> {
-		if self.is_streaming {
+		self.compact_summary(custom, false)
+	}
+
+	/// [`Self::compact`] between provider attempts of the live turn: the failed
+	/// stream is over, but `is_streaming` stays set until `finish_turn`, so the
+	/// interactive guard must not reject the overflow recovery.
+	pub(crate) fn compact_between_attempts(&mut self, custom: Option<String>) -> Result<Value> {
+		self.compact_summary(custom, true)
+	}
+
+	fn compact_summary(&mut self, custom: Option<String>, mid_turn: bool) -> Result<Value> {
+		if self.is_streaming && !mid_turn {
 			return Err(Error::new("Cannot compact while a response is streaming"));
 		}
 		if self.is_compacting {

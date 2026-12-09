@@ -33,8 +33,8 @@ use super::{
 	input::{ExtensionUiBridge, Inbound, Output, RpcInput, ShutdownCoordinator},
 	messages::{self, MessageSnapshot},
 	session::{
-		ActiveTurn, FrameSink, PreparedTurn, Prerequisite, RpcLaunch, RpcSession, SteeringMessage,
-		TurnAdvance, TurnInput, TurnOutcome,
+		AUTO_SUMMARY_ACTION, ActiveTurn, FrameSink, PreparedTurn, Prerequisite, RpcLaunch,
+		RpcSession, SteeringMessage, TurnAdvance, TurnInput, TurnOutcome,
 	},
 	subagents::{self, SubagentRegistry},
 	types::{
@@ -1868,17 +1868,19 @@ impl RpcHost {
 	}
 }
 
-/// The action `maybe_auto_compact` actually runs: `RpcSession::compact` is the
-/// context-full model summary, not the configured local `shake`/`soft` pass.
-const AUTO_SUMMARY_ACTION: &str = "context-full";
-
 /// Post-turn auto-compaction against persisted context usage.
 ///
 /// Threshold resolution is the donor's (`compaction.ts` `shouldCompact` +
 /// `resolveThresholdTokens`): a fixed `thresholdTokens` wins, a positive
 /// `thresholdPercent` is next, and the legacy `-1`/absent sentinel falls back
-/// to the context window minus the effective reserve. The summary itself is the
-/// real model path (`RpcSession::compact`), never a stub.
+/// to the context window minus the effective reserve.
+///
+/// A configured local `shake`/`soft` order runs first (the persisted branch is
+/// rewritten in place); the model summary `RpcSession::compact` runs when the
+/// order names a summarizer-class method the local engine cannot execute or
+/// when the local pass had nothing to shrink. `start` names the configured
+/// action, `end` names the action that committed, so a fallback is visible
+/// instead of being reported as the method that was only attempted.
 fn maybe_auto_compact(
 	session: &Arc<Mutex<RpcSession>>,
 	sink: &Arc<dyn FrameSink>,
@@ -1904,22 +1906,23 @@ fn maybe_auto_compact(
 	if !enabled || busy || !should_compact {
 		return;
 	}
-	// This path always performs `RpcSession::compact`, the context-full model
-	// summary. A configured `shake`/`soft` order is not executed here, so the
-	// frame must name the action actually run rather than the preference.
+	let action = {
+		let guard = session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		guard.auto_compaction_action()
+	};
 	sink.send(json!({
 		"type": "auto_compaction_start",
 		"reason": "threshold",
-		"action": AUTO_SUMMARY_ACTION,
+		"action": action,
 	}));
-	let result = {
+	let outcome = {
 		let mut guard = session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-		guard.compact(None)
+		guard.auto_compact(false)
 	};
-	match result {
+	match outcome.result {
 		Ok(value) => sink.send(json!({
 			"type": "auto_compaction_end",
-			"action": AUTO_SUMMARY_ACTION,
+			"action": outcome.action,
 			"result": value,
 			"aborted": false,
 			"willRetry": false,
@@ -1927,7 +1930,7 @@ fn maybe_auto_compact(
 		})),
 		Err(error) => sink.send(json!({
 			"type": "auto_compaction_end",
-			"action": AUTO_SUMMARY_ACTION,
+			"action": outcome.action,
 			"result": null,
 			"aborted": false,
 			"willRetry": false,
@@ -2029,6 +2032,8 @@ fn run_turn(
 		guard.goal.has_goal()
 	};
 	let mut attempt = 0u32;
+	// One compaction-and-retry per turn for a provider context overflow.
+	let mut overflow_retried = false;
 	const MAX_RETRY_ATTEMPTS: u32 = 3;
 	loop {
 		let auto_retry = {
@@ -2146,6 +2151,112 @@ fn run_turn(
 			}
 			break;
 		};
+		// One compaction-and-retry per turn for a provider context overflow: the
+		// request itself has to shrink before it can succeed, so the transient
+		// backoff loop below cannot answer it. Replaying is only safe when the
+		// failed attempt emitted nothing the host saw (no assistant `message_end`,
+		// no non-whitespace delta, no tool frame) — the same `#hasReplayUnsafeOutput`
+		// gate the transient path uses.
+		if !overflow_retried
+			&& from_stream
+			&& !message_ended
+			&& replay_safe
+			&& !control.aborted()
+			&& !control.closed()
+			&& pi_agent::provider::error_flags::has_token_context_overflow_evidence(&error)
+		{
+			let armed = {
+				let guard = session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+				guard.auto_compaction_armed()
+			};
+			if armed {
+				overflow_retried = true;
+				sink.send(json!({
+					"type": "auto_compaction_start",
+					"reason": "overflow",
+					"action": AUTO_SUMMARY_ACTION,
+				}));
+				let compacted = {
+					let mut guard = session
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner);
+					guard.auto_compact(true)
+				};
+				match compacted.result {
+					Ok(value) => {
+						sink.send(json!({
+							"type": "auto_compaction_end",
+							"action": compacted.action,
+							"result": value,
+							"aborted": false,
+							"willRetry": true,
+							"errorMessage": null,
+						}));
+						// Rebuild the request from the compacted context: the failed
+						// attempt still carries the oversized history. The retried
+						// assistant message hangs under the compaction entry, which now
+						// heads the branch.
+						let rebuilt = {
+							let guard = session
+								.lock()
+								.unwrap_or_else(std::sync::PoisonError::into_inner);
+							guard.request(
+								input.text.clone(),
+								request.parts.clone(),
+								input.continuation,
+							)
+						};
+						match rebuilt {
+							Ok(mut rebuilt) => {
+								let parent = {
+									let guard = session
+										.lock()
+										.unwrap_or_else(std::sync::PoisonError::into_inner);
+									guard.branch_parent_id()
+								};
+								let retry_token = CancellationToken::new();
+								rebuilt.cancellation_token = Some(retry_token.clone());
+								rebuilt.turn_ack = Some(Arc::clone(&prepared.turn_ack));
+								prepared.parent_id = parent;
+								prepared.reset_for_retry(&input, &rebuilt.parts);
+								prepared.token = retry_token.clone();
+								request = rebuilt;
+								active.begin(generation, retry_token.clone(), steer.clone());
+								if !control.install_token(generation, retry_token) {
+									// The run was aborted or superseded while compacting.
+									outcome.aborted = true;
+									break;
+								}
+								continue;
+							},
+							Err(rebuild_error) => {
+								outcome.error = Some(format!(
+									"{error}; cannot rebuild the request after compaction: \
+									 {rebuild_error}"
+								));
+								break;
+							},
+						}
+					},
+					Err(compact_error) => {
+						sink.send(json!({
+							"type": "auto_compaction_end",
+							"action": compacted.action,
+							"result": null,
+							"aborted": false,
+							"willRetry": false,
+							"errorMessage": compact_error.to_string(),
+						}));
+						// Retrying the same oversized request would fail identically:
+						// report the overflow plus why recovery could not run.
+						outcome.error = Some(format!(
+							"{error}; automatic compaction failed: {compact_error}"
+						));
+						break;
+					},
+				}
+			}
+		}
 		// Retry only a classified transient provider failure from the stream,
 		// while nothing user-visible was emitted: no assistant `message_end`, no
 		// non-whitespace delta, no tool frame. The wire has no frame that
@@ -2600,18 +2711,31 @@ mod run_control_tests {
 #[cfg(test)]
 mod auto_compaction_action_tests {
 	use super::*;
+	use crate::config::CompactionConfig;
+
+	fn action(order: Option<&[&str]>) -> &'static str {
+		let compaction = CompactionConfig {
+			method_order: order
+				.map(|names| names.iter().map(|name| (*name).to_string()).collect()),
+			..CompactionConfig::default()
+		};
+		crate::rpc::session::auto_compaction_action_for(&compaction)
+	}
 
 	#[test]
-	fn frames_name_the_action_actually_performed() {
-		let config = crate::config::CompactionConfig {
-			method_order: Some(vec!["shake".to_string()]),
-			..crate::config::CompactionConfig::default()
-		};
-		assert_eq!(config.auto_action(), "shake");
-		assert_eq!(
-			AUTO_SUMMARY_ACTION, "context-full",
-			"the local pass is not executed by maybe_auto_compact"
-		);
+	fn frames_name_the_action_the_boundary_will_run() {
+		// Unset order keeps the legacy context-full summary payload.
+		assert_eq!(action(None), AUTO_SUMMARY_ACTION);
+		assert_eq!(action(Some(&["shake"])), "shake");
+		assert_eq!(action(Some(&["soft", "shake"])), "soft");
+		// Summarizer-class entries and unknown names need the model summary.
+		assert_eq!(action(Some(&["handoff", "shake"])), AUTO_SUMMARY_ACTION);
+		assert_eq!(action(Some(&["remote", "snapcompact", "handoff"])), AUTO_SUMMARY_ACTION);
+		// Unknown names are filtered, so the first runnable method still names
+		// the action that will run.
+		assert_eq!(action(Some(&["snapcompact", "soft"])), "soft");
+		assert_eq!(action(Some(&[])), AUTO_SUMMARY_ACTION);
+		assert_eq!(AUTO_SUMMARY_ACTION, "context-full");
 	}
 }
 
