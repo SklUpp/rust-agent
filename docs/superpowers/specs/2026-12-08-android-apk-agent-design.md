@@ -80,23 +80,23 @@ flowchart LR
 Keep clean crate and Gradle module boundaries so host builds/tests remain fast and decoupled from Android-only glue:
 
 ### 3.1 Rust Workspace (`Cargo.toml`)
-- **`crates/pi-agent` & `crates/pi-builtins`** (existing): Add `russh` (`default-features = false, features = ["ring"]`) SSH transport in `crates/pi-agent/src/tools/ssh.rs`, reusing the workspace `ring` backend (never `aws-lc-rs`/`cmake`) and replacing external `ssh` binary calls for `ssh://` reads and remote command execution. Under `targetSdk 34+` W^X and **pure-Rust APK v1 (`useLegacyPackaging = false`)**, external `$SHELL`/`sh` and `git` CLI fallbacks (`tools/mod.rs` background `bash`, `hooks.rs`, `pi-vcs` clone/fetch/push/reftable, `pi-iso` `Rcopy` dirty-seeding) fail closed with typed `unavailable` errors; interactive shell uses in-process `brush-core` + `pi-builtins` (`crates/pi-shell`), and `pi-builtins/src/grep.rs` disables PCRE2 JIT on `target_os = "android"` to avoid hardened `execmem`/DCL crashes. No Android/JNI imports.
-- **`crates/aragent`** (existing): Headless runtime, `rpc::{mode,session,input,frame}`, `dirs`, `session_store`, `auth::known_secrets`, `trust`. Extract a channel-backed `RpcHost` pump from `RpcMode` (`rpc/mode.rs`) without duplicating dispatch. No Android/JNI imports.
-- **`crates/aragent-jni`** (new workspace member, `crate-type = ["cdylib", "rlib"]`):
+- **`crates/pi-agent` & `crates/pi-builtins`** (existing): Add `russh` (`default-features = false, features = ["ring"]`) SSH transport in `crates/pi-agent/src/tools/ssh.rs` (reusing workspace `ring`), pure-Rust `snapcompact` visual compaction (`crates/pi-agent/src/snapcompact.rs`, `image 0.25` + bundled bitmap fonts), `pi-ast/android-grammars`, `syntect` gated behind `tui`, and embedded `eval` runtime integration (PEP 738 CPython `3.14.11` `libaragent_py.so` + `python314.zip` and QuickJS-NG `v0.18.0` `libaragent_qjs.so` + `runner_qjs.js`). Active Android profile targets **`targetSdk = 28` + `jniLibs.useLegacyPackaging = true` + `requestLegacyExternalStorage = true`** (deferring `targetSdk 34+` W^X restriction); interactive shell uses in-process `brush-core` + `pi-builtins` (`crates/pi-shell`), and `pi-builtins/src/grep.rs` disables PCRE2 JIT on `target_os = "android"` to avoid hardened `execmem`/DCL crashes. No Android/JNI imports.
+- **`crates/aragent`** (existing): Headless runtime, `rpc::{mode,session,input,frame,auth}`, `dirs`, `session_store`, `auth::{known_secrets,mcp_oauth}`, `roles`, `trust`. Extract a channel-backed `RpcHost` pump from `RpcMode` (`rpc/mode.rs`) without duplicating dispatch. No Android/JNI imports.
+- **`crates/aragent-jni`** (workspace member, `crate-type = ["cdylib", "rlib"]`):
   - Pure-Rust bridge module (`bridge.rs`) testable on host Linux (`rlib`) without Android JVM.
-  - JNI entry points (`jni.rs`, `#[cfg(target_os = "android")]`) exposing `initRuntime`, `sendCommand`, `getState`, `getMessages`, `cancelTurn`, `shutdownRuntime`, and pushing `FrameSink` JSON frames to Kotlin with `catch_unwind` safety.
+  - JNI entry points (`jni.rs`, `#[cfg(target_os = "android")]`) exposing `initRuntime`, `sendCommand`, `getState`, `getMessages`, `cancelTurn`, `shutdownRuntime`, `getSettingsCatalog`, `setSetting`, `runBlobGc`, `moveSession`, `exportSessionZip`, pushing `FrameSink` JSON frames to Kotlin with `catch_unwind` safety, and persisting rotating `<logDir>/aragent.log` + Bionic `pipe`/`dup2` `stderr` capture (`logcat.rs`).
 
 ### 3.2 Embedded Go Router (`router-android/`)
-- **`router-android/`**: Minimal Go wrapper module pinned to upstream `CLIProxyAPI` v8 `sdk/cliproxy` (zero-patch upstream policy where possible), exposing C-ABI lifecycle functions (`StartRouter`, `StopRouter`, `RouterStatus`), Android Bionic DNS/CA bootstrap, and pre-bundled control-panel HTML (`management.html`).
+- **`router-android/`**: Go `1.26.10` wrapper module built against upstream `CLIProxyAPI` `v8.1.17` with reproducible patches in `router-android/patches/cpa/0001..0005` applied by `router-android/scripts/prepare-cpa.sh` into gitignored `.cpa-src/`. Exposes C-ABI lifecycle functions (`StartRouter`, `StopRouter`, `RouterStatus`), Android Bionic DNS/CA bootstrap (`ca_android.go`, keeping `PreferGo` disabled via `ApplyAndroidRuntimeTuning()`), out-of-process `pluginhost` C shim (`plugin_shim_android_arm64` embedded via `//go:embed` with 16 KB `PT_LOAD` alignment and pipe `stderr` forwarding), `ConfigureLogging(cfg)` -> `<stateDir>/logs/main.log`, and pinned `assets/management.html` (`v1.29.5`).
 
 ### 3.3 Android Gradle Project (`android/`)
-- **`:app`**: Application class, `MainActivity`, navigation host, `packaging.jniLibs.useLegacyPackaging = false` (no external binaries extracted for `execve`), `res/` (including `network_security_config.xml` permitting cleartext HTTP strictly for `127.0.0.1`/`localhost`), manifest (`specialUse` foreground service + `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, `:router` process declaration, `INTERNET` permission).
-- **`:core:native`**: Kotlin wrappers for `libaragent.so` & `librouter.so` JNI calls, `AgentForegroundService`, `RouterService`, service binding, notification controls (`Stop`).
-- **`:core:data`**: Typed Kotlin DTOs for `aragent` RPC commands/frames (`prompt`, `steer`, `follow_up`, `abort`, `extension_ui_request/response`, `get_state`, `get_messages`), SAF import/export repository, per-install router key generation/storage.
-- **`:feature:chat`**: Compose chat stream (text, thinking blocks, collapsible tool call cards, `approval` and `ask` modal prompts, abort/steer controls).
+- **`:app`**: Application class, `MainActivity`, navigation host, `targetSdk = 28`, `packaging.jniLibs.useLegacyPackaging = true`, `res/` (including `network_security_config.xml` permitting cleartext HTTP strictly for `127.0.0.1`/`localhost`), manifest (`specialUse` foreground service + `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, `requestLegacyExternalStorage = true`, `INTERNET` permission), and `AgentSettingsSheet` (`Config`, `Inspector`, `Diagnostics` with `Runtime` / `Logs` viewer).
+- **`:core:native`**: Kotlin wrappers for `libaragent.so` & `librouter.so` JNI calls, `AgentForegroundService`, `RouterService` (`android:process=":router"`), `NativeLog` (`native.log` / `router-svc.log`), service binding, notification controls (`Stop`).
+- **`:core:data`**: Typed Kotlin DTOs for `aragent` RPC commands/frames (`prompt`, `steer`, `follow_up`, `abort`, `fork`, `get_session_tree`, `get_inspector`, `mcp_login`, `mcp_logout`, `extension_ui_request/response`, `get_state`, `get_messages`), `WorkspaceFileIndex`, `AragentLog` (1000-line ring + rotating `app.log`), `LogSnapshotRepository`, SAF import/export repository, per-install router key generation/storage (no Compose dependency).
+- **`:feature:chat`**: Compose chat stream (text, GFM markdown/tables, thinking blocks, collapsible tool call cards, `SessionTreeSheet`, `SubagentsHubSheet`, `AtFileAutocompleteBar`, `!cmd`/`!!cmd`/`!!!cmd`, `approval` and `ask` modal prompts, abort/steer controls).
 - **`:feature:projects`**: Workspace list under `<filesDir>/workspaces/`, Android SAF (`OpenDocumentTree`) import/export, `pi-vcs` git status & diff viewer.
-- **`:feature:sessions`**: SQLite session list, switch/resume, fork, and model/endpoint selector populated from `:router`.
-- **`:feature:router`**: Dedicated `WebView` screen for `http://127.0.0.1:<port>/management.html` with `shouldOverrideUrlLoading` restricted to `127.0.0.1`/`localhost` (external `https://` OAuth URLs open in Chrome Custom Tabs). Management auth uses write-only/non-displayed header or loopback session exchange (never persisted in DOM/query strings or logs, per **D69**).
+- **`:feature:sessions`**: SQLite session list, switch/resume, fork, search/pin, SAF `.zip` export, and model/endpoint selector populated from `:router`.
+- **`:feature:router`**: Dedicated `WebView` screen for `http://127.0.0.1:<port>/management.html` with `RouterUrlGuard` restricted to `127.0.0.1`/`localhost` (external `https://` OAuth URLs open in Chrome Custom Tabs) and `PANEL_MOBILE_PATCH_JS` keeping bounded `100dvh` / `[class*="LogsPage-module__logPanel___"]` scrolling for `#/logs`. Management auth uses write-only/non-displayed header + `aragent_mgmt_session` loopback cookie (never persisted in DOM/query strings or logs, per **D69**).
 
 ---
 
@@ -139,30 +139,31 @@ Project workspaces live under `<filesDir>/workspaces/<project>` so `pi-vcs` (`gi
    - `:router` crash/unreachable → `aragent` surfaces explicit endpoint error without corrupting SQLite; UI shows `:router` status & restart action.
    - Network/OAuth failure → `:router` returns structured HTTP error; no automatic blind retry at router layer.
    - `russh` failure → tool returns typed error to model (`ToolResult { is_error: true }`), session continues.
-5. **End-to-end Logcat observability (`Aragent*` tags):**
-   - App/UI/Repo/Web (`AragentLog` in `:core:data`): `AragentApp` (`UncaughtExceptionHandler`, `MainActivity`, `AgentConnection`), `AragentRepo` (`AgentRepository`, `WorkspaceSafRepository`, `RouterKeyStore`), `AragentUI` (ViewModels), `AragentWeb` (`WebView` resource/HTTP/render-process/console errors); unit-test-safe when `android.util.Log` is unmocked.
-   - Services/IPC (`NativeLog` in `:core:native`): `AragentSvc` across `AgentForegroundService`, `RouterService`, `RouterClient`, `AragentJni`, `RouterJni`.
-   - Rust JNI/RPC (`crates/aragent-jni/src/logcat.rs`): NDK `liblog` `__android_log_write` + process-wide panic hook under `AragentJni`/`AragentRpc` (skips high-frequency `*_update` deltas, redacts credentials via `aragent::auth::error::redact`, strips `\0`, truncates at 3500B).
-   - Go Router/C ABI (`router-android/log*.go`, `jni_android.c`): CGO `-llog` `__android_log_write` + `logrus`/`gin`/stdlib `log` hook under `AragentRouter` with Bearer/management/cookie/`sk-` redaction.
+5. **End-to-end Logcat & rotating file observability (`Aragent*` tags + `LogsViewerPane`):**
+   - App/UI/Repo/Web (`AragentLog` in `:core:data`): `AragentApp` (`UncaughtExceptionHandler`, `MainActivity`, `AgentConnection`), `AragentRepo` (`AgentRepository`, `WorkspaceSafRepository`, `RouterKeyStore`), `AragentUI` (ViewModels), `AragentWeb` (`WebView` resource/HTTP/render-process/console errors); unit-test-safe when `android.util.Log` is unmocked; maintains a 1000-line in-memory ring buffer + rotating `<filesDir>/logs/app.log` (1 MiB -> `.1`).
+   - Services/IPC (`NativeLog` in `:core:native`): `AragentSvc` across `AgentForegroundService` (`native.log`), `RouterService` (`router-svc.log` in isolated `:router` process), `RouterClient`, `AragentJni`, `RouterJni`.
+   - Rust JNI/RPC (`crates/aragent-jni/src/logcat.rs`): NDK `liblog` `__android_log_write` + process-wide panic hook under `AragentJni`/`AragentRpc`, rotating `<logDir>/aragent.log` (1 MiB -> `.1`), and Android `pipe`/`dup2` `stderr` redirector (`AragentStderr`) — redacting credentials via `aragent::auth::error::redact`, stripping `\0`, truncating at 3500B.
+   - Go Router/C ABI (`router-android/log*.go`, `sdk/cliproxy/logging.go`, `jni_android.c`): `ConfigureLogging(cfg)` -> `<stateDir>/logs/main.log` (feeding CPA `/v0/management/logs` & `/v8/management/observability/logs`) + CGO `-llog` `logrusLogcatHook` under `AragentRouter` with Bearer/management/cookie/`sk-` redaction and plugin shim pipe `stderr` forwarding.
+   - In-app viewer (`LogSnapshotRepository` + `DiagnosticsPane` `LogsViewerPane` in `AgentSettingsSheet.kt`): merges all 5 rotating log sources with source/level filters, search, auto-refresh, copy/share, and clear.
 ---
 
 ## 6. CI & Verification Strategy
 
-All Android and host builds/tests run in `.github/workflows/`:
+All Android and host builds/tests run in `.github/workflows/android-apk.yml` (7 jobs) and `.github/workflows/docs-lint.yml`:
 
-1. **Host Rust tests (`ubuntu-24.04`):**
-   - `cargo nextest run --locked -p pi-agent -p aragent -p aragent-jni -p pi-vcs`
+1. **Host Rust tests (`rust-host-tests`, `ubuntu-24.04`):**
+   - `cargo nextest run --no-fail-fast --locked -p pi-builtins -p pi-agent -p aragent -p aragent-jni -p pi-vcs -p pi-iso`
    - `russh` integration tests run against an in-process Rust test SSH server (testing auth, host-key rejection, file read/exec, timeout, cancellation).
-   - `aragent-jni` pure-Rust bridge tests validate command dispatch, `FrameSink` backpressure/rebind snapshot, and shutdown cleanup without JVM.
-2. **Android native build (`aarch64-linux-android`):**
-   - NDK `r27c` (`API 24+`) builds `libaragent.so` with 16 KB ELF page alignment (`RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"`, `cargo build --profile ci -p aragent-jni --target aarch64-linux-android`).
-   - Go toolchain (`>= 1.26`, required by `CLIProxyAPI` v8 `go.mod`, verifying Go `c-shared` `LOAD` alignment per `golang/go#68754`) + NDK `clang` builds `librouter.so` (`CGO_ENABLED=1 GOOS=android GOARCH=arm64 CGO_LDFLAGS="-Wl,-z,max-page-size=16384" -buildmode=c-shared`).
-   - CI runs `llvm-readelf -l` to assert `0x4000` (16 KB) `PT_LOAD` alignment on every `.so` placed into `android/core/native/src/main/jniLibs/arm64-v8a/`.
-3. **Android Gradle build, license gate (D83) & unit tests:**
-   - `./gradlew testDebugUnitTest assembleDebug` (ViewModels, RPC serialization, router URL guard).
-   - Extend `.github/workflows/standalone-runtime.yml` `license-notices` (`cargo-deny` + `cargo-about`) to audit MIT-licensed `CLIProxyAPI` + Go stdlib and bundled `management.html`, verify `THIRD-PARTY-NOTICES.txt` parity, and package `LICENSE`/`THIRD-PARTY-NOTICES.txt` into APK assets.
-   - Verify Android-specific inherited checks on device/emulator: disabled PCRE2 JIT (`pi-builtins/src/grep.rs`), `find -newerB` (`pi-builtins/src/find.rs`), FGS `specialUse` manifest/API branch, `BIND_IMPORTANT` `:router` survival during Chrome Custom Tabs OAuth, and 16 KB page-size load.
-   - Upload `app-debug.apk`, `app-debug.apk.sha256`, and `COMMIT_SHA.txt`.
+   - `aragent-jni` pure-Rust bridge tests validate command dispatch, `FrameSink` backpressure/rebind snapshot, `logDir` resolution/rotation, and shutdown cleanup without JVM.
+2. **Android native builds (`build-aragent-lib`, `router-android`, `build-native-eval` for `aarch64-linux-android`):**
+   - NDK `r27c` (`API 24+`) builds `libaragent.so` with `[profile.android-apk]` and 16 KB ELF page alignment (`RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"`).
+   - `router-android`: runs `./router-android/scripts/prepare-cpa.sh`, runs `go test ./...`, rebuilds `plugin_shim_android_arm64` with NDK `clang`, builds `librouter.so` (`Go 1.26.10`, `-trimpath -buildmode=c-shared -ldflags="-s -w -checklinkname=0"`, `CGO_LDFLAGS="-Wl,-z,max-page-size=16384"`), and verifies 16 KB `PT_LOAD` alignment on both `librouter.so` and `plugin_shim_android_arm64`.
+   - `build-native-eval`: stages PEP 738 CPython `3.14.11` (`libpython3.14.so` + `python314.zip`), compiles `libaragent_py.so` and QuickJS-NG `v0.18.0` `libaragent_qjs.so`, and verifies 16 KB `PT_LOAD` alignment via `.github/scripts/check-16kb-elf.sh`.
+3. **Android Gradle build, license gate (D83) & unit tests (`android-unit-tests`, `license-audit`, `build-android-apk`):**
+   - `android-unit-tests`: `./gradlew --no-daemon --build-cache --stacktrace testDebugUnitTest` (ViewModels, RPC serialization, `AragentLog`/`LogSnapshotRepository`, `RouterUrlGuard`).
+   - `license-audit` (D83, empty waiver lists): `cargo deny check`, `cargo about generate`, bundled CPython/QuickJS licenses, `prepare-cpa.sh` + `go mod download && go mod verify && go list -deps -json .` (checking `LICEN*`/`COPYING*`/`NOTICE*` on every Go module), `management.html` sha256 pin, and `THIRD-PARTY-NOTICES.apk.txt`.
+   - `build-android-apk`: stages all `.so` + `python314.zip` + `THIRD-PARTY-NOTICES.apk.txt`, assembles debug + R8 release APKs, checks required APK entries, writes `.sha256` + `COMMIT_SHA.txt`, and logs APK size breakdown.
+4. **Docs lint (`.github/workflows/docs-lint.yml`):** validates YAML frontmatter, `docs/` directory layout, and zero broken Markdown/spec links on every commit.
 
 ---
 
