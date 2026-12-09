@@ -1,0 +1,20 @@
+name: docs-lint
+
+on:
+  push:
+    branches: [feat/android-apk]
+  pull_request:
+    branches: [feat/android-apk]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docs-lint:
+    name: docs lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate docs layout, frontmatter, and links
+        run: python3 .github/scripts/check-docs.py

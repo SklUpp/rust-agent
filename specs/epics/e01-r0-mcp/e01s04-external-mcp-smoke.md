@@ -4,7 +4,7 @@
 - Story ID: `e01s04`
 - Title: Live External MCP Server Smoke on Termux (R0.4)
 - Epic: `e01-r0-mcp`
-- Status: failing (test written in `cf1e673` as `crates/aragent/tests/mcp_filesystem_smoke.rs`, gated behind `ARAGENT_LIVE_FILESYSTEM_SMOKE`; the live Termux run has not been executed yet. Per `docs/agent-preliminary-implementation-plan.md:38`: context7 smoke executed on Termux; live filesystem MCP server smoke and live reconnect after `kill -9` remain pending)
+- Status: failing (test written in `cf1e673` as `crates/aragent/tests/mcp_filesystem_smoke.rs`, gated behind `ARAGENT_LIVE_FILESYSTEM_SMOKE`; the live Termux run has not been executed yet. Per `docs/status/implementation-plan.md:38`: context7 smoke executed on Termux; live filesystem MCP server smoke and live reconnect after `kill -9` remain pending)
 - BCPs: 3
 - Risk: P1
 - Context: domain / integration / mcp-external
@@ -20,7 +20,7 @@ Runtime execution supervisor, MCP manager, external tool caller subagents.
 
 ## 5. Scope & Boundary Conditions
 - In scope: An executable device smoke test in `crates/aragent/tests/mcp_filesystem_smoke.rs` (written in `cf1e673`, gated behind `ARAGENT_LIVE_FILESYSTEM_SMOKE`) exercising an external filesystem MCP server on Termux/Linux with `initialize`, `tools/list`, `tools/call`, automatic reconnect after an abrupt `kill -9` of the server process, and clean `close()` ensuring zero zombie processes. The gated live run on device has not been executed yet. Automated transport reconnect logic is covered by existing `crates/pi-agent/tests/mcp_boundaries.rs`.
-- Out of scope: Sequential dependency on R0.1–R0.3 (R0.1–R0.4 execute in parallel per `docs/agent-preliminary-implementation-plan.md:52`). Arbitrary shutdown duration limits (clean exit without zombie processes is required, with no arbitrary time ceiling).
+- Out of scope: Sequential dependency on R0.1–R0.3 (R0.1–R0.4 execute in parallel per `docs/status/implementation-plan.md:52`). Arbitrary shutdown duration limits (clean exit without zombie processes is required, with no arbitrary time ceiling).
 
 ## 6. Technical Architecture & Component Impact
 - `crates/aragent/tests/mcp_filesystem_smoke.rs`: New executable integration test target for live external filesystem MCP server lifecycle on Termux/Linux (written in `cf1e673`, gated behind `ARAGENT_LIVE_FILESYSTEM_SMOKE`; live run pending).
@@ -28,7 +28,7 @@ Runtime execution supervisor, MCP manager, external tool caller subagents.
 - `crates/pi-agent/src/mcp/client.rs`: Connection lifecycle, broken transport detection, and reconnect backoff.
 
 ## 7. Prerequisites & Dependencies
-- Parallel ordering: R0.1–R0.4 can execute in parallel as tails of the 0.1.x line (`docs/agent-preliminary-implementation-plan.md:52`); does not depend sequentially on R0.1–R0.3.
+- Parallel ordering: R0.1–R0.4 can execute in parallel as tails of the 0.1.x line (`docs/status/implementation-plan.md:52`); does not depend sequentially on R0.1–R0.3.
 - Execution environment: Android Termux arm64 or Linux environment with external filesystem MCP server.
 
 ## 8. Assumptions
@@ -89,4 +89,4 @@ Compatible with standard Model Context Protocol stdio transport specifications.
 
 ## 20. Out of Scope & Risks
 - Test exists but is not exercised by default: `crates/aragent/tests/mcp_filesystem_smoke.rs` (cf1e673) is gated behind `ARAGENT_LIVE_FILESYSTEM_SMOKE`, so CI skips it; the live Termux run remains pending and its verify command reflects that.
-- Network dependency: Live external MCP smoke is executed on target device and is not an obligatory CI gate; CI gate relies on local fixtures (`docs/agent-preliminary-implementation-plan.md:62`).
+- Network dependency: Live external MCP smoke is executed on target device and is not an obligatory CI gate; CI gate relies on local fixtures (`docs/status/implementation-plan.md:62`).

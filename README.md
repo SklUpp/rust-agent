@@ -110,7 +110,7 @@ No claim is made that the build or tests pass until they are actually run.
 - Scheme: `0.MINOR.PATCH`. `MAJOR` stays `0` until the first stable release; no compatibility
   promise is implied by a `0.x` number.
 - `MINOR` bumps when a planned capability slice group is complete and verified (see
-  `docs/agent-preliminary-implementation-plan.md`); `PATCH` bumps for fixes that do not add or
+  `docs/status/implementation-plan.md`); `PATCH` bumps for fixes that do not add or
   change a capability.
 - Builds that must be distinguishable before a release carry a semver pre-release suffix:
   `0.2.0-dev.1`, `0.2.0-alpha.1`, `0.2.0-beta.1`, where `dev < alpha < beta < 0.2.0`. Never

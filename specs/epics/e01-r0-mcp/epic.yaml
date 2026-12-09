@@ -11,7 +11,7 @@ stories:
     bcps: 3
     status: done
     historical_status: completed
-    provenance: "docs/agent-preliminary-implementation-plan.md:38"
+    provenance: "docs/status/implementation-plan.md:38"
     spec: e01s01-transport-redaction.md
     tasks: e01s01-tasks.yaml
     verify: "cargo test --locked -p aragent"
@@ -29,7 +29,7 @@ stories:
     bcps: 2
     status: done
     historical_status: completed
-    provenance: "docs/agent-preliminary-implementation-plan.md:38"
+    provenance: "docs/status/implementation-plan.md:38"
     spec: e01s03-mcperror-display.md
     tasks: e01s03-tasks.yaml
     verify: "cargo test --locked -p pi-agent --lib initialize_http_status_excludes_secret_response_body"

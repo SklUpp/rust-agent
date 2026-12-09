@@ -4,7 +4,7 @@
 - Story ID: `e01s03`
 - Title: Strip Sensitive rmcp Text from McpError Display (R0.3)
 - Epic: `e01-r0-mcp`
-- Status: done (closed per `docs/agent-preliminary-implementation-plan.md:38`: `map_initialize_error` preserves rmcp step and category, omitting URL and body preview; status sourced from HttpStatus and reqwest redirect error)
+- Status: done (closed per `docs/status/implementation-plan.md:38`: `map_initialize_error` preserves rmcp step and category, omitting URL and body preview; status sourced from HttpStatus and reqwest redirect error)
 - BCPs: 2
 - Risk: P1
 - Context: domain / security / mcp-errors
@@ -27,7 +27,7 @@ Runtime operators, audit logging subsystems, model context builder.
 
 ## 7. Prerequisites & Dependencies
 - Core MCP error structures.
-- Parallel execution: R0.1–R0.4 execute in parallel (`docs/agent-preliminary-implementation-plan.md:52`).
+- Parallel execution: R0.1–R0.4 execute in parallel (`docs/status/implementation-plan.md:52`).
 
 ## 8. Assumptions
 - Callers and diagnostic logs rely on standard `Display` output for error inspection.

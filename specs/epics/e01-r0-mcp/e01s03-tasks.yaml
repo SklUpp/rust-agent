@@ -5,7 +5,7 @@ title: "Strip Sensitive rmcp Text from McpError Display (R0.3)"
 spec: e01s03-mcperror-display.md
 status: done
 historical_status: completed
-provenance: "docs/agent-preliminary-implementation-plan.md:38"
+provenance: "docs/status/implementation-plan.md:38"
 bcps: 2
 verify: "cargo test --locked -p pi-agent --test mcp rmcp_initialize_transport_error_does_not_leak_query_or_body"
 tasks:

@@ -5,7 +5,7 @@ title: "Transport Redaction Completion (R0.1)"
 spec: e01s01-transport-redaction.md
 status: done
 historical_status: completed
-provenance: "docs/agent-preliminary-implementation-plan.md:38 (implemented in commit 3d4adf1)"
+provenance: "docs/status/implementation-plan.md:38 (implemented in commit 3d4adf1)"
 bcps: 3
 verify: "cargo test --locked -p aragent"
 tasks:

@@ -4,7 +4,7 @@
 - Story ID: `e01s01`
 - Title: Transport Redaction Completion (R0.1)
 - Epic: `e01-r0-mcp`
-- Status: failing (ledger unverified in active capsule; historical implementation completed in commit `3d4adf1` per `docs/agent-preliminary-implementation-plan.md:38`)
+- Status: failing (ledger unverified in active capsule; historical implementation completed in commit `3d4adf1` per `docs/status/implementation-plan.md:38`)
 - BCPs: 3
 - Risk: P1
 - Context: domain / storage
