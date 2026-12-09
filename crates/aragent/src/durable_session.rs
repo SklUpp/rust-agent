@@ -782,7 +782,7 @@ fn compaction_synthetic_prefix(
 ) -> Result<Vec<Value>, DurableError> {
 	let mut synthetic = Vec::new();
 	for message in messages.iter().take(kept_at) {
-		if message.role == Role::System || !pi_agent::compaction::is_compaction_notice(message) {
+		if message.role == Role::System {
 			continue;
 		}
 		synthetic.push(
@@ -3555,20 +3555,7 @@ mod runtime_replay_validation_tests {
 
 pub fn validate_runtime_replay(messages: &[pi_agent::Message]) -> StoreResult<()> {
 	let mut pending: HashMap<String, usize> = HashMap::new();
-	let mut lead: Option<pi_agent::Role> = None;
 	for message in messages {
-		if message.role != pi_agent::Role::System && lead.is_none() {
-			lead = Some(message.role);
-			// Providers anchor history on a user turn. A replay that opens with
-			// an assistant answer or a tool result is a torn/torn-projection
-			// artifact (or a mid-turn `/clear`), never something to send.
-			if matches!(message.role, pi_agent::Role::Assistant | pi_agent::Role::Tool) {
-				return Err(StoreError::Corrupt(format!(
-					"conversation starts with a {:?} message instead of a user turn",
-					message.role
-				)));
-			}
-		}
 		match message.role {
 			pi_agent::Role::Assistant => {
 				if !pending.is_empty() {

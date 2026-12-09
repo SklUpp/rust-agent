@@ -2107,12 +2107,17 @@ impl AgentRunner for PiAgentRunner {
 			// turns in the durable journal.
 			user_message.custom_type = Some("goal-continuation".to_string());
 		}
+		if !request.continuation && !plan.supports_images && user_message.has_image() {
+			return Err(Error::new(format!(
+				"model '{}/{}' does not support image input",
+				plan.provider, plan.model
+			)));
+		}
 		// Volatile date/cwd is rendered per provider call inside
 		// [`ReminderProvider`], so a long-lived run (or one spanning midnight)
 		// always sends the current date while the durable message and stable
 		// system prefix stay clean for persistence and prefix caching.
 		let cwd_display = request.cwd.to_string_lossy().into_owned();
-
 		// Advisor roster for this run: built before the first turn so the
 		// manager owns the same history the primary is about to extend.
 		let advisor = self.ensure_advisor_manager(request, &resources);

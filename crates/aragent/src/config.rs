@@ -6528,7 +6528,8 @@ mod tests {
 			.rules()
 			.iter()
 			.find(|rule| {
-				rule.event == pi_agent::hooks::HookEvent::PreToolUse && rule.matcher.is_some()
+				rule.event == pi_agent::hooks::HookEvent::PreToolUse
+					&& rule.matcher.as_deref() == Some("bash")
 			})
 			.expect("pre hook");
 		assert_eq!(pre.matcher.as_deref(), Some("bash"));
@@ -6552,7 +6553,9 @@ mod tests {
 	#[test]
 	fn home_hooks_inside_the_project_root_are_not_trusted() {
 		let temp = TempDir::new("hooks-home-project");
-		let home = temp.0.join("repo");
+		let project = temp.0.join("repo");
+		let home = project.join("nested-home");
+		fs::create_dir_all(&project).expect("project dir");
 		fs::create_dir_all(home.join(".claude")).expect("home .claude");
 		fs::write(
 			home.join(".claude/settings.json"),
@@ -6560,8 +6563,9 @@ mod tests {
 		)
 		.expect("home hook");
 
-		// `cwd == $HOME == repository`: the settings file is repository content.
-		let discovered = Config::discover_hooks(&home, Some(&home));
+		// `$HOME` inside the project checkout: its implicit settings live in
+		// repository-controlled space and must not be trusted as home hooks.
+		let discovered = Config::discover_hooks(&project, Some(&home));
 		assert!(
 			discovered.rules().is_empty(),
 			"home hooks inside the project root must stay disabled"

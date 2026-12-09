@@ -6472,8 +6472,8 @@ mod tests {
 			data: "aGVsbG8=".to_string(),
 			mime_type: "image/png".to_string(),
 		});
-		// The runtime tokenizer ignores parts, so this message looks free.
-		assert!(pi_agent::Tokenizer::count_message(&message) < 10);
+		// Tokenizer accounts for image parts; fit_message still strips images under the budget.
+		assert!(pi_agent::Tokenizer::count_message(&message) > 0);
 
 		let fitted = fit_message(message, 400);
 		assert!(!fitted
@@ -6573,8 +6573,8 @@ mod tests {
 				"content": "x".repeat(200_000),
 			}),
 		});
-		// The tokenizer ignores parts, so pricing must come from `message_cost`.
-		assert!(pi_agent::Tokenizer::count_message(&message) < 100);
+		// Tokenizer prices ToolCall parts alongside message_cost.
+		assert!(pi_agent::Tokenizer::count_message(&message) > 400);
 		assert!(message_cost(&message) > 400);
 
 		let fitted = fit_message(message, 400);

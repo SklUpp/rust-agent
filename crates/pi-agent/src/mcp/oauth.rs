@@ -362,7 +362,7 @@ impl McpOAuthClient {
 	#[must_use]
 	pub fn new(resource: impl Into<String>, server_url: impl Into<String>) -> Self {
 		Self {
-			http: reqwest::Client::builder()
+			http: crate::tls::http_client_builder()
 				.timeout(Duration::from_secs(30))
 				// Redirects are never followed, matching the MCP transports: a
 				// same-origin metadata/token URL must not 302 discovery or

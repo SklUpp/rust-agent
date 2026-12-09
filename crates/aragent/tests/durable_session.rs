@@ -3122,8 +3122,8 @@ async fn reopened_session_with_compaction_recovers_unmessaged_outcome_and_preser
 	let original = vec![Message::user("first turn"), Message::assistant("first answer")];
 	session.persist_messages(&original).await.expect("persist original");
 
-	// 2. Compaction: retained tail is assistant("first answer") with a real system notice
-	let notice = Message::system(format!(
+	// 2. Compaction: retained tail is assistant("first answer") with a user-role notice
+	let notice = Message::user(format!(
 		"{}1 earlier turn(s) were pruned to fit the context limit]",
 		pi_agent::compaction::COMPACTION_NOTICE_PREFIX
 	));
@@ -3211,7 +3211,7 @@ async fn reopened_session_with_compaction_backfills_unprojected_branch_suffix() 
 	let db = dir.join("sessions.db");
 	let session = DurableSession::create(db.clone(), header("s-backfill", &dir)).expect("create");
 
-	let notice = Message::system(format!(
+	let notice = Message::user(format!(
 		"{}1 earlier turn(s) were pruned to fit the context limit]",
 		pi_agent::compaction::COMPACTION_NOTICE_PREFIX
 	));
@@ -3906,7 +3906,7 @@ async fn durable_worker_projection_saved_and_survives_crash_before_assistant() {
 	let original = vec![Message::user("turn 1"), Message::assistant("ans 1")];
 	session.persist_messages(&original).await.expect("persist original");
 
-	let notice = Message::system(format!(
+	let notice = Message::user(format!(
 		"{}1 earlier turn(s) were pruned to fit the context limit]",
 		pi_agent::compaction::COMPACTION_NOTICE_PREFIX
 	));
