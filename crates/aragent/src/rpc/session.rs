@@ -3726,20 +3726,21 @@ fn tool_call_cost(call: &pi_agent::state::ToolCall) -> usize {
 /// Tokens a summary request spends on one message, including content parts the
 /// runtime tokenizer never sees (text parts, images, thinking blocks).
 fn message_cost(message: &Message) -> usize {
-	let mut text_parts = 0;
+	let mut part_text = 0;
 	let mut part_tool_calls = 0;
+	let mut extra_parts = 0;
 	for part in &message.parts {
 		match part {
 			pi_agent::state::ContentPart::Text { text } => {
-				text_parts += pi_agent::Tokenizer::count_text(text);
+				part_text += pi_agent::Tokenizer::count_text(text);
 			},
 			pi_agent::state::ContentPart::Thinking { thinking, .. } => {
-				text_parts += pi_agent::Tokenizer::count_text(thinking);
+				extra_parts += pi_agent::Tokenizer::count_text(thinking);
 			},
 			pi_agent::state::ContentPart::RedactedThinking { data } => {
-				text_parts += pi_agent::Tokenizer::count_text(data);
+				extra_parts += pi_agent::Tokenizer::count_text(data);
 			},
-			pi_agent::state::ContentPart::Image { .. } => text_parts += IMAGE_TOKEN_COST,
+			pi_agent::state::ContentPart::Image { .. } => extra_parts += IMAGE_TOKEN_COST,
 			// Anthropic serializes these parts instead of `Message::tool_calls`.
 			pi_agent::state::ContentPart::ToolCall { id, name, arguments } => {
 				part_tool_calls += 6
@@ -3750,12 +3751,16 @@ fn message_cost(message: &Message) -> usize {
 		}
 	}
 	let projection: usize = message.tool_calls.iter().map(tool_call_cost).sum();
-	// `count_message` already charges the `tool_calls` projection, and the parts
-	// mirror it on Anthropic replay: charge the larger side once, never both.
+	let content_text = pi_agent::Tokenizer::count_text(&message.content);
+	// `count_message` bills both `content` and the `tool_calls` projection, and
+	// the constructors mirror the same text/calls into `parts`: charge each
+	// side once through `max`, never their sum.
 	pi_agent::Tokenizer::count_message(message)
 		.saturating_sub(projection)
+		.saturating_sub(content_text)
 		.saturating_add(projection.max(part_tool_calls))
-		.saturating_add(text_parts)
+		.saturating_add(content_text.max(part_text))
+		.saturating_add(extra_parts)
 }
 
 fn history_cost(messages: &[Message]) -> usize {
@@ -6186,6 +6191,38 @@ mod tests {
 					.contains(TRUNCATION_MARKER.trim()));
 			}
 		}
+	}
+
+	#[test]
+	fn mirrored_text_is_counted_once_and_stays_untruncated() {
+		let body = "alpha beta gamma delta epsilon zeta eta theta ".repeat(30);
+		let mut message = Message::user(body.clone());
+		message
+			.parts
+			.push(pi_agent::state::ContentPart::Text { text: body.clone() });
+
+		let once = pi_agent::Tokenizer::count_message(&message);
+		let cost = message_cost(&message);
+		// `content` and its mirrored text part are one payload: charging both
+		// would land near 500 and truncate at the 400-token cap below.
+		assert!(cost >= once, "{cost} vs {once}");
+		assert!(
+			cost <= once + 16,
+			"mirrored text double counted: {cost} vs {once}"
+		);
+		assert!(cost <= 400, "{cost}");
+
+		let fitted = fit_message(message, 400);
+		assert_eq!(fitted.content, body);
+		let mut found = false;
+		for part in &fitted.parts {
+			if let pi_agent::state::ContentPart::Text { text } = part {
+				found = true;
+				assert_eq!(text, &body);
+				assert!(!text.contains(TRUNCATION_MARKER.trim()));
+			}
+		}
+		assert!(found, "the mirrored text part survives untruncated");
 	}
 
 	#[test]
