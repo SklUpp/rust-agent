@@ -63,6 +63,7 @@ domain: meta
 | `contracts/cross-os-exec-pipeline.md` | кросс-платформенный пайплайн изоляции/запуска команд (`pi-sys::exec`, Linux/Android/macOS/Windows) (2026-11-27) |
 | `architecture/android-apk-agent-design.md` | согласованный проект временного разворота на standalone Android APK-агент (Compose + `aragent-jni` + `:router` `CLIProxyAPI`, 2026-12-08) |
 | `architecture/android-apk-agent-plan.md` | план реализации Android APK-агента `e15` (`feat/android-apk`: Gradle/Compose `android/`, Go `router-android/`, Rust `crates/aragent-jni/`, 2026-12-08) |
+| `architecture/ui-redesign.md` | исследование UI/UX Android-клиента, контракт токенов/компонентов и план волн (2026-12-09) |
 
 ## Архив исследований
 

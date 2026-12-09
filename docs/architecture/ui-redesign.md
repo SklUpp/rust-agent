@@ -1,0 +1,118 @@
+---
+title: "Android UI redesign wave — study, contract, lanes"
+kind: architecture
+status: active
+date: 2026-12-09
+updated: 2026-12-09
+domain: android
+---
+
+# Android UI redesign wave — study, contract, lanes
+
+Date: 2026-12-09. Scope: every Android screen, list, sheet, dialog and shared
+component. Status: in progress.
+
+## 1. Grounding (what the redesign is based on)
+
+- Material 3 adaptive navigation and panes: `NavigationSuiteScaffold`
+  (`androidx.compose.material3:material3-adaptive-navigation-suite`, 1.5.0),
+  `currentWindowAdaptiveInfoV2()`, `ListDetailPaneScaffold` +
+  `rememberListDetailPaneScaffoldNavigator`, `calculatePaneScaffoldDirective`
+  (`androidx.compose.material3.adaptive:{adaptive,adaptive-layout,adaptive-navigation}`,
+  1.3.0). All artifacts are BOM-managed by `composeBom 2026.12.00`;
+  adaptive `minSdk` is 23 so our `minSdk 26` is safe.
+  <https://developer.android.com/develop/adaptive-apps/guides/build-adaptive-navigation>,
+  <https://developer.android.com/develop/adaptive-apps/guides/use-window-size-classes>
+- Edge-to-edge is opt-in below `targetSdk 35`: we call `enableEdgeToEdge()` and
+  consume `WindowInsets.safeDrawing`/`ime` ourselves.
+  <https://developer.android.com/develop/ui/compose/system/setup-e2e>,
+  <https://developer.android.com/develop/ui/compose/system/insets>
+- Predictive back: in-app transitions come from Navigation Compose 2.10
+  (`predictivePopEnterTransition`/`predictivePopExitTransition`); the
+  `enableOnBackInvokedCallback` manifest flag is ignored below API 33 and must
+  never be used to intercept back at the root activity.
+  <https://developer.android.com/codelabs/predictive-back>
+- Lazy lists: stable, Bundle-saveable `key` on every dynamic item and
+  `contentType` on every heterogeneous list; never collect shared state inside
+  item content; hoist reads out of the lazy scope.
+  <https://developer.android.com/develop/ui/compose/performance/bestpractices>
+- Stability: strong skipping is on by default with Kotlin 2.4; do not blanket
+  `@Immutable` models that hold collections.
+  <https://developer.android.com/develop/ui/compose/performance/stability/strongskipping>
+- Baseline profiles: `androidx.baselineprofile` plugin + `com.android.test`
+  producer module + `profileinstaller 1.4.1`; generation needs a Gradle host
+  and an API 29+ device/emulator, so it stays a manual/CI-dispatch job.
+  <https://developer.android.com/topic/performance/baselineprofiles/overview>
+- Original `omp` conventions (transcript: `agent://omp-ui-reference`): token
+  theme (`ThemeColor`/`ThemeBg`), one status line under the composer, tool
+  cards with state colours (pending/success/error), middle-dot metadata,
+  sentence-case labels, empty-state wording (`No sessions found`), pinned error
+  banner above the editor. Android mirrors the information architecture and
+  wording, not the terminal glyphs.
+
+## 2. Current debt (from `agent://android-ui-inventory`)
+
+- Root-level `chatState/projectsState/routerState` collection recomposes the
+  whole shell per streamed token (`AppNavHost.kt:136-138`).
+- No string resources; zero `semantics`/`Role`; many 22–32 dp icon targets.
+- IME handled only in the chat composer; other text fields and dialogs are
+  covered by the keyboard. Chat also risks a double bottom inset.
+- Unbounded `forEach` headers (`SubagentsBar`, `TodoTrackerBanner`, sessions
+  branch points) and a non-wrapping `ChatContextBar`/router control row.
+- Missing loading/error states: settings catalog swallowed, inspector has none,
+  sessions list has none, WebView renderer crash remounts silently.
+- Per-recomposition work: log `joinToString`, settings re-filtering,
+  `visibleSessions` sorting on every read; logs list lacks keys.
+- Four pill implementations, two action-row implementations, duplicated
+  `formatTokens`/URL openers; `ModeChipRow` is dead code.
+
+## 3. Token and component contract (`:core:ui`, frozen for this wave)
+
+`Tokens.kt`: `AragentSpacing` (hairline 1dp, xxs 2, xs 4, sm 8, md 12, lg 16,
+xl 24, xxl 32) via `AragentSpacingTokens`; `AragentDimens` (`touchTarget 48`,
+`row 56`, `chip 32`, `rail 84`, `readingWidth 760`, `mediumBreakpoint 600`,
+`expandedBreakpoint 840`) via `AragentDimensTokens`.
+
+`Components.kt`: `AragentPill`, `StatusDot`, `SectionHeader`, `ListRowItem`,
+`ActionRow`, `ErrorStateCard`, `LoadingRow`, `ScrollableChipRow`.
+
+`Formatters.kt`: `formatTokens`, `formatCost`, `formatElapsed`, `formatPercent`.
+
+Rules: screens must not introduce new pill/action/empty/error/loading variants;
+dimensions come from the tokens; every interactive leaf reaches
+`AragentDimensTokens.touchTarget` and declares a `Role`; icon-only buttons carry
+a `contentDescription`; the only permitted `:core:ui` edit outside the owner is
+`RichContent.kt` (lane B, markdown parse caching).
+
+## 4. Lanes (disjoint file ownership, isolated worktrees)
+
+- **A — shell and settings** (`android/app/**`): edge-to-edge + insets + IME,
+  `NavigationSuiteScaffold` via `currentWindowAdaptiveInfoV2()`, scoped state
+  collection, adaptive settings sheet, catalog/inspector loading + error
+  states, log list keys/content-type and memoised export text, nav transitions,
+  deep links (`aragent://…`), strings for the shell and settings.
+- **B — chat** (`android/feature/chat/**` + `core/ui/RichContent.kt`): split the
+  4462-line screen into timeline/composer/sheets/errors/tool-cards files, keyed
+  and content-typed lists everywhere, markdown parse caching, provider-error
+  card (429/quota with Retry/Switch model, raw detail collapsed), capped and
+  scrollable banners, 48 dp controls with semantics, model-picker loading,
+  stats skeleton, queue/retry wording aligned with `omp`.
+- **C — projects and sessions** (`android/feature/projects/**`,
+  `android/feature/sessions/**`): list-detail panes on medium/expanded, sticky
+  status/error rows, memoised session filtering, lazy branch points, preview
+  loading/error, share/export through the app `FileProvider`, 48 dp targets,
+  strings.
+- **D — router** (`android/feature/router/**`): inset-correct WebView shell,
+  wrapping control band, renderer-crash error state with retry, page-progress
+  and dark-mode handling, 48 dp controls, strings; `RouterUrlGuard` semantics
+  frozen (tests must keep passing).
+
+## 5. Verification
+
+- Each lane: parse/format its Kotlin with `kotlinc -no-stdlib -no-reflect`
+  (syntax only), keep or add pure-JVM unit tests for extracted logic
+  (error parsing, deep-link parsing, filtering), and report exact checks.
+- Parent: independent `reviewer` per lane, integration onto `feat/android-apk`,
+  then `.github/workflows/android-apk.yml` (`android-unit-tests` compiles every
+  module) plus `docs-lint`. No local Gradle builds.
+- Baseline profile module + profiling CI job land after the four lanes.
