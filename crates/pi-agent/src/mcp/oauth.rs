@@ -411,39 +411,54 @@ fn host_of(authority: &str) -> &str {
 	authority.split(':').next().unwrap_or("")
 }
 
-/// Whether `host` is a bracketed IPv6 literal, optionally with a scope/zone id
-/// (`[fe80::1%25eth0]`). Only there is a `%` suffix part of the host syntax;
-/// elsewhere `%` is raw percent-encoding and must never be stripped.
-fn is_scoped_ipv6_literal(host: &str) -> bool {
-	let Some(interior) = host
-		.strip_prefix('[')
-		.and_then(|rest| rest.strip_suffix(']'))
-	else {
-		return false;
+/// Parse a bracketed host as an IPv6 literal with an optional RFC 6874 zone id.
+///
+/// Returns `(address, has_zone)` only when the brackets enclose a valid
+/// `Ipv6Addr` and, if a zone is present, it is non-empty and made of URL
+/// unreserved characters. `[::1%]`, `[::1%25]` (empty encoded zone) and
+/// `[::1%bad zone]` are invalid, so they can never classify as loopback.
+fn parse_bracketed_ipv6(host: &str) -> Option<(Ipv6Addr, bool)> {
+	let interior = host.strip_prefix('[')?.strip_suffix(']')?;
+	let Some((address, zone)) = interior.split_once('%') else {
+		return Some((interior.parse().ok()?, false));
 	};
-	match interior.split_once('%') {
-		Some((address, zone)) => !zone.is_empty() && address.parse::<Ipv6Addr>().is_ok(),
-		None => interior.parse::<Ipv6Addr>().is_ok(),
+	// A URL-encoded `%25` arrives as a leading `25` once split at `%`.
+	let zone_id = zone
+		.strip_prefix("25")
+		.filter(|rest| !rest.is_empty())
+		.unwrap_or(zone);
+	if zone_id.is_empty()
+		|| zone_id.eq_ignore_ascii_case("25")
+		|| !zone_id
+			.chars()
+			.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '~'))
+	{
+		return None;
 	}
+	Some((address.parse().ok()?, true))
 }
 
 /// Normalize a host for classification: strip IPv6 brackets, the `%zone_id`
-/// of a bracketed IPv6 literal, and a trailing DNS root dot, so `[::1]`,
+/// of a valid bracketed IPv6 literal, and a trailing DNS root dot, so `[::1]`,
 /// `[fe80::1%25eth0]` and `localhost.` classify like their bare forms.
 ///
-/// `%` is preserved on any host that is not a bracketed IPv6 literal:
-/// `localhost%2eexample.com` and `127%2e0%2e0%2e1` must not collapse to a
-/// loopback name/address.
+/// `%` is preserved on any host that is not a valid bracketed IPv6 literal:
+/// `localhost%2eexample.com`, `127%2e0%2e0%2e1` and `[::1%]` must not collapse
+/// to a loopback name/address.
 fn normalized_host(host: &str) -> &str {
 	let host = host.trim();
-	if let Some(interior) = host
-		.strip_prefix('[')
-		.and_then(|rest| rest.strip_suffix(']'))
-	{
-		return match interior.split_once('%') {
-			Some((address, _)) if address.parse::<Ipv6Addr>().is_ok() => address,
-			_ => interior,
+	if let Some((_, zoned)) = parse_bracketed_ipv6(host) {
+		let interior = &host[1..host.len() - 1];
+		return if zoned {
+			interior.split_once('%').map_or(interior, |(address, _)| address)
+		} else {
+			interior
 		};
+	}
+	if host.starts_with('[') {
+		// Malformed bracketed host: keep it intact so it cannot classify as
+		// loopback or local.
+		return host;
 	}
 	if host.parse::<Ipv6Addr>().is_ok() {
 		return host;
@@ -564,13 +579,19 @@ pub fn validate_oauth_url(
 		)));
 	}
 	let host = host_of(authority);
-	if normalized_host(host).is_empty() {
+	if normalized_host(host).is_empty()
+		|| host
+			.strip_prefix('[')
+			.and_then(|rest| rest.strip_suffix(']'))
+			.is_some_and(str::is_empty)
+	{
 		return Err(McpError::Config(format!("{what} has no host: {url}")));
 	}
 	// A raw `%` outside `[ipv6%zone]` is percent-encoding, not host syntax:
-	// reject it instead of letting `127%2e0%2e0%2e1` or
-	// `localhost%2eexample.com` dodge the loopback classification.
-	if host.contains('%') && !is_scoped_ipv6_literal(host) {
+	// reject it instead of letting `127%2e0%2e0%2e1`,
+	// `localhost%2eexample.com` or a malformed `[::1%]` dodge the loopback
+	// classification.
+	if host.contains('%') && parse_bracketed_ipv6(host).is_none() {
 		return Err(McpError::Config(format!(
 			"{what} has an invalid percent-encoded host: {url}"
 		)));
@@ -1611,10 +1632,14 @@ mod tests {
 		assert!(!is_local_host("localhost%2eexample.com"));
 		assert!(!is_local_host("localhost%2elocalhost"));
 		assert!(!is_local_host("127%2e0%2e0%2e1"));
-		assert!(is_scoped_ipv6_literal("[fe80::1%25eth0]"));
-		assert!(is_scoped_ipv6_literal("[::1]"));
-		assert!(!is_scoped_ipv6_literal("[localhost%2e]"));
-		assert!(!is_scoped_ipv6_literal("localhost%2eexample.com"));
+		assert!(parse_bracketed_ipv6("[fe80::1%25eth0]").is_some_and(|(_, zoned)| zoned));
+		assert!(parse_bracketed_ipv6("[::1]").is_some_and(|(_, zoned)| !zoned));
+		assert!(parse_bracketed_ipv6("[::1%]").is_none());
+		assert!(parse_bracketed_ipv6("[::1%25]").is_none());
+		assert!(parse_bracketed_ipv6("[::1%bad zone]").is_none());
+		assert!(parse_bracketed_ipv6("[::1%%]").is_none());
+		assert!(parse_bracketed_ipv6("[localhost%2e]").is_none());
+		assert!(parse_bracketed_ipv6("localhost%2eexample.com").is_none());
 		for url in [
 			"https://localhost%2eexample.com/token",
 			"https://127%2e0%2e0%2e1/token",
@@ -1627,9 +1652,27 @@ mod tests {
 				);
 			}
 		}
+		// A malformed IPv6 zone is neither loopback nor a valid scoped literal,
+		// so it can never grant the loopback exemption.
+		for (url, host) in [
+			("https://[::1%]/mcp", "[::1%]"),
+			("https://[::1%25]/mcp", "[::1%25]"),
+			("https://[::1%bad zone]/mcp", "[::1%bad zone]"),
+		] {
+			assert!(!is_loopback_url(url), "not loopback: {url}");
+			assert!(!is_loopback_host(host), "not a loopback host: {host}");
+			for allow_loopback in [true, false] {
+				let endpoint = url.replace("/mcp", "/token");
+				assert!(
+					validate_oauth_url(&endpoint, "endpoint", allow_loopback).is_err(),
+					"malformed zone must be rejected: {endpoint}"
+				);
+			}
+		}
 		// A genuine IPv6 zone id is still accepted and stays link-local.
 		assert!(validate_oauth_url("https://[fe80::1%25eth0]/token", "endpoint", true).is_ok());
 		assert!(validate_oauth_url("https://[fe80::1%25eth0]/token", "endpoint", false).is_err());
+		assert!(is_local_host("[fe80::1%25eth0]"));
 
 		assert!(!same_origin("https://hint.example/rm", "https://mcp.example/sse"));
 		assert!(same_origin("https://mcp.example/rm", "https://MCP.example/sse"));
