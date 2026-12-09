@@ -4,6 +4,8 @@
 Статус: **Предложение** (не нормативно до фиксации решений в [agent-architecture-decisions.md](agent-architecture-decisions.md)).
 Дополняет [modular-reuse-blueprint.md](modular-reuse-blueprint.md): там зафиксированы внешние зависимости/лицензии/Cargo features, здесь — внутренняя унификация кода, интерфейсы и шаблоны написания модулей.
 
+> **Оговорка 2026-11-29:** оптимизация существующих `direct-providers`/`provider_anthropic`/`provider_ollama` — инженерная работа с кодом, не действующий выбор провайдеров. [Журнал](agent-omp-discussion-2026-11-29.md) оставляет только OpenAI-compatible API: OpenAI-compatible endpoint можно использовать напрямую; внешний gateway отдельным процессом нужен для иных протоколов, выбор gateway отложен (`:40-41`); судьба прямых адаптеров отдельно не решена.
+
 ---
 
 ## 1. Диагноз

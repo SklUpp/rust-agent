@@ -3,6 +3,8 @@
 Дата: 2026-11-27 (опора: разведка `ScoutCrossOsExecPipeline` по состоянию `HEAD 932c434`, а также [research-2026-11-27-10](research-2026-11-27-10-platform-hal-tool-availability.md), [research-2026-11-27-22](research-2026-11-27-22-multi-os-containment.md), [research-2026-11-27-23](research-2026-11-27-23-agent-containment-architecture.md)).
 Статус: **Предложение** (не нормативно до фиксации в [agent-architecture-decisions.md](agent-architecture-decisions.md)). Развивает `ExecPlan` из [agent-reuse-and-templates-plan.md](agent-reuse-and-templates-plan.md).
 
+> **Граница 2026-11-29:** выбор Android backend изоляции отложен; текущий `Rcopy` не менять. Отдельная project trust не применяется как текущая цель; явные policy/запреты остаются. `UnknownOutcome` ниже — низкоуровневый `ExecOutcome`, не целевой пользовательский статус; восстановление — только сохранённого состояния без автоматического продолжения (`agent-omp-discussion-2026-11-29.md:86,100-101`).
+
 ---
 
 ## 1. Фактическая база в коде
@@ -37,7 +39,7 @@ S6 kill/cleanup   KillPlan::{HostTree{pgid,identity} | ContainerScope{scope_id} 
 1. **Политика до переписывания:** `Approvals::bash_verdict` (`approve.rs:448`) оценивает исходную команду **до** `S2`; бэкенд никогда не перепарсивает shell-строку.
 2. **Порядок привилегий в `S3`:** `PR_SET_NO_NEW_PRIVS` (или `LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS`) -> rlimits/capset -> `landlock_restrict_self` -> `seccomp` последним (иначе seccomp заблокирует собственную настройку).
 3. **Раздельность групп и сессий:** detached/PTY используют `setsid()`, piped-утилиты — `process_group(0)`, но оба режима идут через один `pi_sys::exec::run`.
-4. **Честный исход в `S5`:** таймаут даёт `TimedOut(signal)` (не успех и не `UnknownOutcome`). `UnknownOutcome` выдаётся только при потере плоскости владения (брокер/демон/VM отвалились после принятия сайд-эффекта в `runtime.rs:7253`).
+4. **Честный исход в `S5`:** таймаут даёт `TimedOut(signal)` (не успех и не `UnknownOutcome`). `UnknownOutcome` выдаётся только при потере плоскости владения (брокер/демон/VM отвалились после принятия сайд-эффекта в `runtime.rs:7253`). Это низкоуровневый `ExecOutcome`, а не целевой статус «исход неизвестен» из D47/журнала: [журнал](agent-omp-discussion-2026-11-29.md) (:100-101) пересматривает целевое правило, не отменяя этот слой кода.
 
 ---
 

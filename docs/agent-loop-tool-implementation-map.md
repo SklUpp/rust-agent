@@ -118,7 +118,7 @@
 
 Final worker response, context reference и pending parent notification записываются совместно в SQLite. Доставку помечать по стабильному ID; восстановление может повторно предложить notification, потребитель дедуплицирует. Не обещать exactly-once обработку моделью или внешний effect. Различать runtime-enqueued и реально включённое в следующий model context.
 
-Намерение без сохранённого исхода не доказывает запуск или отсутствие эффекта. Продолжение определяется кодом по контракту инструмента D47, не новым LLM-следователем. История для model pairing может содержать синтетический interruption result, но durable outcome при этом не превращается в success.
+**Действующая цель (2026-11-29):** после сбоя восстанавливается только сохранённое состояние; отсутствующий результат не выдумывается, автоматического продолжения/replay нет, специальный пользовательский статус «исход неизвестен» не вводится. Низкоуровневые `StoreError`/MCP/process `UnknownOutcome` — отдельные факты слоёв, не тождественные целевому восстановлению. **Историческое:** прежнее правило «продолжение определяется кодом по контракту инструмента D47» больше не действует как цель; история для model pairing может содержать синтетический interruption result, но durable outcome при этом не превращается в success (`agent-omp-discussion-2026-11-29.md:100-101`).
 
 ## 8. Последовательность реализации и доказательства
 
@@ -127,7 +127,7 @@ Final worker response, context reference и pending parent notification запи
 | Шаг | Реальный результат | Проверка перед следующим шагом |
 |---|---|---|
 | 1. Extract Rust loop и registry | Один настоящий OpenAI-compatible запрос, tool call, результат, финальный ответ без OMP/Bun/Node | Короткий CLI smoke Linux и Termux; fragmentation/tool IDs/length boundaries через небольшой replay corpus |
-| 2. Durable execution | Intent до эффекта, outcome после; сохранение stream и storage-failure gate | Прервать процесс между каждой парой границ; уже начатое не повторяется вслепую, проверка/повтор — только по детерминированному контракту D47 |
+| 2. Durable execution | Intent до эффекта, outcome после; сохранение stream и storage-failure gate | Прервать процесс между каждой парой границ; восстанавливается только сохранённое, автоматического продолжения/replay нет; низкоуровневые `UnknownOutcome` не превращаются в целевой статус |
 | 3. Engines и host | Persistent shell каждого агента, builtin calls, subprocess/PTY | Состояние shell сохраняется у владельца, не течёт другому; общий writer и TERM→KILL реально проверены |
 | 4. Async workers | Final response + VFS context + durable parent delivery | Parent final/stop не отменяет worker; wake off сохраняет результат; restart не теряет pending message |
 | 5. Batch/resource integration | Параллельные независимые операции и сериализованные конфликтующие | Call/result pairing при mixed failure/cancel; два writers не обходят общий координатор |
