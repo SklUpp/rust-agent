@@ -55,6 +55,10 @@ struct RuntimeConfig {
 	agent_db:      Option<PathBuf>,
 	#[serde(default)]
 	sessions_dir:  Option<PathBuf>,
+	/// Rotating file log destination; defaults to the sibling `logs` directory
+	/// of `configDir` so Kotlin needs no extra contract field.
+	#[serde(default)]
+	log_dir:       Option<PathBuf>,
 	#[serde(default)]
 	router_state_dir: Option<PathBuf>,
 	#[serde(default)]
@@ -113,6 +117,7 @@ impl Bridge {
 		}
 		let config: RuntimeConfig = serde_json::from_str(config_json)
 			.map_err(|error| Error::new(format!("invalid runtime config: {error}")))?;
+		config.init_logging();
 		logcat::info(
 			"AragentJni",
 			&format!(
@@ -466,6 +471,35 @@ impl Default for Bridge {
 }
 
 impl RuntimeConfig {
+	fn resolved_config_dir(&self) -> PathBuf {
+		self.config_dir.clone().unwrap_or_else(aragent::dirs::agent_dir)
+	}
+
+	/// `<logDir>` when Kotlin supplies it, otherwise the sibling `logs`
+	/// directory of the resolved config dir (`<configDir>/../logs`).
+	fn resolved_log_dir(&self) -> Option<PathBuf> {
+		self.log_dir
+			.clone()
+			.or_else(|| self.resolved_config_dir().parent().map(|parent| parent.join("logs")))
+	}
+
+	/// Start file logging and stderr capture before the host emits diagnostics.
+	fn init_logging(&self) {
+		if let Some(dir) = self.resolved_log_dir() {
+			match logcat::init_log_file(&dir) {
+				Ok(()) => logcat::info(
+					"AragentJni",
+					&format!("log file {}/aragent.log", dir.display()),
+				),
+				Err(error) => logcat::warn(
+					"AragentJni",
+					&format!("cannot open log file {}/aragent.log: {error}", dir.display()),
+				),
+			}
+		}
+		logcat::install_stderr_redirect();
+	}
+
 	fn register_secrets(&self) {
 		for secret in [&self.api_key, &self.management_secret].into_iter().flatten() {
 			known_secrets::register(secret);
@@ -494,7 +528,7 @@ impl RuntimeConfig {
 			)));
 		}
 
-		let config_dir = self.config_dir.clone().unwrap_or_else(aragent::dirs::agent_dir);
+		let config_dir = self.resolved_config_dir();
 		std::fs::create_dir_all(&config_dir).map_err(|error| {
 			Error::new(format!("cannot create configDir: {error}"))
 		})?;
@@ -946,5 +980,42 @@ impl Drop for QueuedFrameSink {
 				let _ = worker.join();
 			}
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::path::PathBuf;
+
+	use serde_json::json;
+
+	use super::RuntimeConfig;
+
+	fn config(extra: serde_json::Value) -> RuntimeConfig {
+		let mut value = json!({
+			"workspaceDir": "/tmp/workspace",
+			"configDir": "/data/user/0/dev.aragent/files/aragent",
+		});
+		if let (Some(base), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
+			base.extend(extra.clone());
+		}
+		serde_json::from_value(value).expect("runtime config")
+	}
+
+	#[test]
+	fn log_dir_defaults_beside_config_dir() {
+		assert_eq!(
+			config(json!({})).resolved_log_dir(),
+			Some(PathBuf::from("/data/user/0/dev.aragent/files/logs"))
+		);
+	}
+
+	#[test]
+	fn explicit_log_dir_wins() {
+		assert_eq!(
+			config(json!({ "logDir": "/data/user/0/dev.aragent/files/custom-logs" }))
+				.resolved_log_dir(),
+			Some(PathBuf::from("/data/user/0/dev.aragent/files/custom-logs"))
+		);
 	}
 }

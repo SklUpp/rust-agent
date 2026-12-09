@@ -1,16 +1,34 @@
-//! Android logcat writer and panic hook for `aragent-jni`.
+//! Android logcat writer, rotating log file, and panic/stderr capture for
+//! `aragent-jni`.
 //!
 //! Uses Android NDK `liblog` (`__android_log_write`) directly on Android targets
 //! and falls back to `stderr` for warnings/errors on host test targets without
-//! adding external crate dependencies. All messages pass through credential
-//! redaction, strip embedded NUL bytes, and truncate safely for logcat buffers.
+//! adding external crate dependencies. Every message also lands in a
+//! size-capped rotating file (`<logDir>/aragent.log`, rotated to
+//! `aragent.log.1` at 1 MiB) once [`init_log_file`] registers a directory.
+//!
+//! On Android [`install_stderr_redirect`] replaces process stderr with a pipe so
+//! `eprintln!` output from `aragent` and `pi-agent` reaches logcat and the file
+//! instead of `/dev/null`. All messages pass through credential redaction,
+//! strip embedded NUL bytes, and truncate safely for logcat buffers.
 
-use std::sync::Once;
+use std::{
+	fs::{self, File, OpenOptions},
+	io::{self, Write},
+	path::{Path, PathBuf},
+	sync::{Mutex, Once, OnceLock},
+	time::{SystemTime, UNIX_EPOCH},
+};
 
 use aragent::auth::error::redact;
 
 const MAX_LOG_BYTES: usize = 3500;
+/// Cap for `<logDir>/aragent.log` before it rotates to `aragent.log.1`.
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
 static PANIC_HOOK: Once = Once::new();
+static LOG_FILE: OnceLock<Mutex<Option<LogFile>>> = OnceLock::new();
+#[cfg(target_os = "android")]
+static STDERR_REDIRECT: Once = Once::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -22,18 +40,88 @@ pub enum Level {
 	Fatal = 7,
 }
 
-#[cfg(not(target_os = "android"))]
 impl Level {
 	const fn label(self) -> &'static str {
 		match self {
-			Self::Debug => "D",
-			Self::Info => "I",
-			Self::Warn => "W",
-			Self::Error => "E",
-			Self::Fatal => "F",
+			Self::Debug => "DEBUG",
+			Self::Info => "INFO",
+			Self::Warn => "WARN",
+			Self::Error => "ERROR",
+			Self::Fatal => "FATAL",
 		}
 	}
 }
+
+/// Open (or create) `<log_dir>/aragent.log` for appending and register it as
+/// the destination for every subsequent [`write`]. Rotates an oversized file
+/// first so a long-running process starts a fresh segment.
+pub fn init_log_file(log_dir: &Path) -> io::Result<()> {
+	fs::create_dir_all(log_dir)?;
+	let log = LogFile::open(log_dir)?;
+	let slot = LOG_FILE.get_or_init(|| Mutex::new(None));
+	*slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(log);
+	Ok(())
+}
+
+/// Redirect process stderr into logcat and the rotating file once.
+///
+/// Android apps have stderr wired to `/dev/null`, which silently drops the
+/// `eprintln!("warning: ...")` diagnostics emitted by `aragent` and
+/// `pi-agent`. A pipe plus `dup2` puts those lines back through [`write`] as
+/// `Warn` under the `AragentStderr` tag. The thread lives for the process
+/// lifetime; this is a no-op on host targets.
+#[cfg(target_os = "android")]
+pub fn install_stderr_redirect() {
+	use std::{ffi::c_int, io::BufRead, os::fd::{AsRawFd, FromRawFd}, thread};
+
+	// bionic (Android's libc) exports these; declaring them here keeps the
+	// Android-only build free of a `libc` crate dependency.
+	unsafe extern "C" {
+		fn pipe(fds: *mut c_int) -> c_int;
+		fn dup2(old_fd: c_int, new_fd: c_int) -> c_int;
+	}
+
+	STDERR_REDIRECT.call_once(|| {
+		let mut fds = [0_i32; 2];
+		// SAFETY: `fds` points at two valid `c_int` slots for `pipe(2)`.
+		if unsafe { pipe(fds.as_mut_ptr()) } != 0 {
+			return;
+		}
+		// SAFETY: `pipe` initialized both slots; each fd is wrapped exactly once.
+		let read_end = unsafe { File::from_raw_fd(fds[0]) };
+		let write_end = unsafe { File::from_raw_fd(fds[1]) };
+		// SAFETY: `write_end` is an open descriptor; `dup2` makes stderr fd 2
+		// share it atomically while leaving `write_end` valid.
+		if unsafe { dup2(write_end.as_raw_fd(), 2) } < 0 {
+			return;
+		}
+		// fd 2 now owns a duplicate of the write end; close the original so EOF
+		// only happens when the process itself exits.
+		drop(write_end);
+		let _ = thread::Builder::new().name("aragent-stderr".to_string()).spawn(move || {
+			let mut reader = io::BufReader::new(read_end);
+			let mut line = Vec::new();
+			loop {
+				line.clear();
+				match reader.read_until(b'\n', &mut line) {
+					Ok(0) => break,
+					Ok(_) => {
+						let text = String::from_utf8_lossy(&line);
+						let text = text.trim_end_matches(['\n', '\r']);
+						if !text.trim().is_empty() {
+							warn("AragentStderr", text);
+						}
+					},
+					Err(error) if error.kind() == io::ErrorKind::Interrupted => {},
+					Err(_) => break,
+				}
+			}
+		});
+	});
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn install_stderr_redirect() {}
 
 /// Register a process-wide panic hook once so background thread panics (for
 /// example inside Tokio workers) also reach Android logcat before abort/unwind.
@@ -76,6 +164,7 @@ pub fn error(tag: &str, message: &str) {
 pub fn write(level: Level, tag: &str, message: &str) {
 	let safe = sanitize(message);
 	emit_platform(level, tag, &safe);
+	append_file(level, tag, &safe);
 }
 
 fn sanitize(message: &str) -> String {
@@ -96,6 +185,103 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
 		idx -= 1;
 	}
 	&s[..idx]
+}
+
+/// Append one redacted, timestamped line to the registered log file, rotating
+/// at [`MAX_FILE_BYTES`]. A missing/unwritable file never panics: file logging
+/// is best-effort and must not recurse into [`warn`].
+fn append_file(level: Level, tag: &str, message: &str) {
+	let Some(slot) = LOG_FILE.get() else {
+		return;
+	};
+	let line = format!(
+		"[{}] [{}] [{}] {}\n",
+		timestamp(),
+		level.label(),
+		tag.replace(['\n', '\r'], " "),
+		message.replace(['\n', '\r'], " "),
+	);
+	let mut guard = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+	let Some(log) = guard.as_mut() else {
+		return;
+	};
+	if log.size.saturating_add(line.len() as u64) > MAX_FILE_BYTES {
+		let _ = log.rotate();
+	}
+	if log.file.write_all(line.as_bytes()).is_ok() {
+		log.size = log.size.saturating_add(line.len() as u64);
+	}
+}
+
+/// `[YYYY-MM-DD HH:MM:SS.mmm]` in UTC, derived from the system clock without a
+/// date-time crate.
+fn timestamp() -> String {
+	let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+	let secs = elapsed.as_secs();
+	let millis = elapsed.subsec_millis();
+	let days = (secs / 86_400) as i64;
+	let second_of_day = secs % 86_400;
+	let (year, month, day) = civil_from_days(days);
+	format!(
+		"{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}.{millis:03}",
+		second_of_day / 3_600,
+		(second_of_day % 3_600) / 60,
+		second_of_day % 60,
+	)
+}
+
+/// Howard Hinnant's `civil_from_days`: convert days since 1970-01-01 to a
+/// proleptic Gregorian `(year, month, day)`.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+	let z = days + 719_468;
+	let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+	let doe = (z - era * 146_097) as u64;
+	let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+	let year = yoe as i64 + era * 400;
+	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	let mp = (5 * doy + 2) / 153;
+	let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+	let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+	(if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+struct LogFile {
+	dir:  PathBuf,
+	file: File,
+	size: u64,
+}
+
+impl LogFile {
+	fn open(dir: &Path) -> io::Result<Self> {
+		let path = dir.join("aragent.log");
+		if fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_FILE_BYTES) {
+			Self::rotate_file(dir)?;
+		}
+		let file = OpenOptions::new().create(true).append(true).open(&path)?;
+		let size = file.metadata()?.len();
+		Ok(Self { dir: dir.to_path_buf(), file, size })
+	}
+
+	fn rotate(&mut self) -> io::Result<()> {
+		Self::rotate_file(&self.dir)?;
+		self.file = OpenOptions::new()
+			.create(true)
+			.append(true)
+			.open(self.dir.join("aragent.log"))?;
+		self.size = 0;
+		Ok(())
+	}
+
+	fn rotate_file(dir: &Path) -> io::Result<()> {
+		let path = dir.join("aragent.log");
+		let rotated = dir.join("aragent.log.1");
+		match fs::remove_file(&rotated) {
+			Ok(()) => {},
+			Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+			Err(error) => return Err(error),
+		}
+		fs::rename(path, rotated)
+	}
 }
 
 #[cfg(target_os = "android")]
@@ -134,7 +320,7 @@ fn emit_platform(level: Level, tag: &str, message: &str) {
 
 #[cfg(test)]
 mod tests {
-	use super::{MAX_LOG_BYTES, sanitize};
+	use super::{LogFile, MAX_FILE_BYTES, MAX_LOG_BYTES, sanitize, timestamp, truncate_utf8};
 
 	#[test]
 	fn sanitize_redacts_secrets_strips_nul_and_truncates() {
@@ -147,5 +333,38 @@ mod tests {
 		assert!(!clean.contains("sk-abcdefgh123456"));
 		assert!(!clean.contains('\0'));
 		assert!(clean.ends_with("...(truncated)"));
+	}
+
+	#[test]
+	fn timestamp_is_utc_millisecond_line_prefix() {
+		let text = timestamp();
+		assert_eq!(text.len(), 23, "{text}");
+		assert_eq!(&text[4..5], "-");
+		assert_eq!(&text[7..8], "-");
+		assert_eq!(&text[10..11], " ");
+		assert_eq!(&text[13..14], ":");
+		assert_eq!(&text[16..17], ":");
+		assert_eq!(&text[19..20], ".");
+		assert!(text.chars().filter(char::is_ascii_digit).count() >= 17, "{text}");
+	}
+
+	#[test]
+	fn oversized_file_rotates_to_dot_one_on_open() {
+		let dir = std::env::temp_dir().join(format!(
+			"aragent-logcat-{}-{}",
+			std::process::id(),
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.unwrap_or_default()
+				.as_nanos()
+		));
+		std::fs::create_dir_all(&dir).expect("temp log dir");
+		let path = dir.join("aragent.log");
+		std::fs::write(&path, vec![b'x'; MAX_FILE_BYTES as usize + 1]).expect("seed log");
+		let log = LogFile::open(&dir).expect("open log");
+		assert_eq!(log.size, 0);
+		assert!(dir.join("aragent.log.1").exists());
+		assert_eq!(truncate_utf8("short", MAX_LOG_BYTES), "short");
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 }
