@@ -642,7 +642,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         }
     }
     fun setThemeMode(mode: String) {
-        if (mode !in setOf("system", "dark", "light")) return
+        if (mode !in setOf("system", "dark", "light", "dynamic")) return
         if (_themeMode.value == mode) return
         _themeMode.value = mode
         uiPrefs.edit().putString(PREF_THEME_MODE, mode).apply()

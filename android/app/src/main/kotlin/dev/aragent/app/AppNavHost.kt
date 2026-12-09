@@ -12,11 +12,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -46,6 +48,7 @@ import androidx.compose.material3.adaptive.navigationsuite.rememberNavigationSui
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -91,6 +94,7 @@ import dev.aragent.feature.sessions.SessionsScreen
 import dev.aragent.feature.sessions.SessionsViewModel
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -138,12 +142,14 @@ fun AppNavHost(
     val approvalMode by connection.approvalMode.collectAsState()
     val themeMode by connection.themeMode.collectAsState()
 
+    val unknownError = stringResource(R.string.settings_error_unknown)
     var showSettings by remember { mutableStateOf(false) }
     var settingsInitialTab by remember { mutableStateOf<String?>(null) }
     var settingsInspectorSection by remember { mutableStateOf<InspectorSection?>(null) }
     var showTitlePicker by remember { mutableStateOf(false) }
     var settingsCatalog by remember { mutableStateOf<JsonElement?>(null) }
     var settingsLoading by remember { mutableStateOf(false) }
+    var settingsError by remember { mutableStateOf<String?>(null) }
     var catalogGeneration by remember { mutableStateOf(0L) }
     var catalogLoadJob by remember { mutableStateOf<Job?>(null) }
     var blobGcResult by remember { mutableStateOf<JsonElement?>(null) }
@@ -185,6 +191,7 @@ fun AppNavHost(
         val workspace = activeWorkspace.absolutePath
         catalogLoadJob?.cancel()
         settingsLoading = true
+        settingsError = null
         catalogLoadJob = settingsScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -197,7 +204,17 @@ fun AppNavHost(
                 return@launch
             }
             settingsLoading = false
-            result.getOrNull()?.let { settingsCatalog = it }
+            result.fold(
+                onSuccess = { catalog ->
+                    settingsCatalog = catalog
+                    settingsError = null
+                },
+                onFailure = { error ->
+                    settingsError = error.message?.takeIf(String::isNotBlank)
+                        ?: error::class.simpleName
+                        ?: unknownError
+                },
+            )
         }
     }
 
@@ -268,6 +285,7 @@ fun AppNavHost(
         catalogLoadJob?.cancel()
         catalogLoadJob = null
         settingsCatalog = null
+        settingsError = null
         if (showSettings) {
             reloadSettingsCatalog()
         } else {
@@ -300,7 +318,7 @@ fun AppNavHost(
         }
     }
 
-    val layoutType = NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(currentWindowAdaptiveInfoV2())
+    val layoutType = NavigationSuiteScaffoldDefaults.navigationSuiteType(currentWindowAdaptiveInfoV2())
 
     AppNavigationSuite(
         currentRoute = currentRoute,
@@ -330,9 +348,9 @@ fun AppNavHost(
                     },
                 )
             },
-            // The suite consumes the bar/rail side it owns, so Scaffold's safe
-            // drawing padding stays a single pass with no double bottom inset.
-            contentWindowInsets = WindowInsets.safeDrawing,
+            // Modern suite types do not consume insets for content, so the
+            // shell omits exactly the side the bar/rail already pads.
+            contentWindowInsets = layoutType.suiteContentInsets(),
         ) { padding ->
             Column(
                 modifier = Modifier
@@ -558,6 +576,28 @@ fun AppNavHost(
 
     if (showSettings) {
         val chatState by chatVm.state.collectAsState()
+        var inspectorLoading by remember { mutableStateOf(false) }
+        var inspectorError by remember { mutableStateOf<String?>(null) }
+        val inspectorTimeout = stringResource(R.string.inspector_timeout)
+        val inspectorSnapshot = chatState.inspector
+        val lastInspectorSnapshot = remember { mutableStateOf(inspectorSnapshot) }
+        // The RPC is fire-and-forget: a response replaces the snapshot instance,
+        // so identity change is the only completion signal available.
+        SideEffect {
+            if (inspectorSnapshot !== lastInspectorSnapshot.value) {
+                lastInspectorSnapshot.value = inspectorSnapshot
+                inspectorLoading = false
+                inspectorError = null
+            }
+        }
+        LaunchedEffect(inspectorLoading) {
+            if (!inspectorLoading) return@LaunchedEffect
+            delay(INSPECTOR_TIMEOUT_MS)
+            if (inspectorLoading) {
+                inspectorLoading = false
+                inspectorError = inspectorTimeout
+            }
+        }
         AgentSettingsSheet(
             approvalMode = approvalMode,
             serviceConnected = serviceConnected,
@@ -595,6 +635,7 @@ fun AppNavHost(
             onSelectThemeMode = connection::setThemeMode,
             settingsCatalog = settingsCatalog,
             settingsLoading = settingsLoading,
+            settingsError = settingsError,
             onLoadSettings = { reloadSettingsCatalog() },
             onSetSetting = { path, value -> applySetting(path, value) },
             blobGcResult = blobGcResult,
@@ -603,9 +644,15 @@ fun AppNavHost(
             initialTab = settingsInitialTab,
             initialInspectorSection = settingsInspectorSection,
             inspector = chatState.inspector,
+            inspectorLoading = inspectorLoading,
+            inspectorError = inspectorError,
             mcpBusyServers = chatState.mcpBusyServers,
             mcpErrors = chatState.mcpErrors,
-            onRefreshInspector = chatVm::loadInspector,
+            onRefreshInspector = {
+                inspectorError = null
+                inspectorLoading = true
+                chatVm.loadInspector()
+            },
             onMcpLogin = chatVm::mcpLogin,
             onMcpLogout = chatVm::mcpLogout,
         )
@@ -848,6 +895,24 @@ private fun WorkspaceModelPickerSheet(
         }
     }
 }
+
+private fun NavigationSuiteType.suiteContentInsets(): WindowInsets = when (this) {
+    NavigationSuiteType.ShortNavigationBarCompact,
+    NavigationSuiteType.ShortNavigationBarMedium,
+    NavigationSuiteType.NavigationBar,
+    -> WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+
+    NavigationSuiteType.WideNavigationRailCollapsed,
+    NavigationSuiteType.WideNavigationRailExpanded,
+    NavigationSuiteType.NavigationRail,
+    -> WindowInsets.safeDrawing.only(
+        WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.End,
+    )
+
+    else -> WindowInsets.safeDrawing
+}
+
+private const val INSPECTOR_TIMEOUT_MS = 10_000L
 
 @Composable
 private fun RouteNavIcon(

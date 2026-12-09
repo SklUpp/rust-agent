@@ -8,26 +8,23 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -37,11 +34,11 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,9 +67,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,8 +85,16 @@ import dev.aragent.core.data.rpc.InspectorMemoryEntry
 import dev.aragent.core.data.rpc.InspectorSection
 import dev.aragent.core.data.rpc.InspectorSkill
 import dev.aragent.core.data.rpc.InspectorSnapshot
+import dev.aragent.core.ui.ActionRow
 import dev.aragent.core.ui.AragentIcons
-import dev.aragent.core.ui.StatusPill
+import dev.aragent.core.ui.AragentMono
+import dev.aragent.core.ui.AragentPill
+import dev.aragent.core.ui.AragentSpacingTokens
+import dev.aragent.core.ui.ErrorStateCard
+import dev.aragent.core.ui.ListRowItem
+import dev.aragent.core.ui.LoadingRow
+import dev.aragent.core.ui.ScrollableChipRow
+import dev.aragent.core.ui.SectionHeader
 import dev.aragent.core.ui.StatusTone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -110,9 +114,9 @@ import java.util.Locale
 import kotlin.math.abs
 
 private val APPROVAL_MODES = listOf(
-    "yolo" to "Yolo (auto-approve)",
-    "write" to "Write (auto read/write, ask shell)",
-    "ask" to "Ask (confirm every action)",
+    "yolo" to R.string.approval_yolo,
+    "write" to R.string.approval_write,
+    "ask" to R.string.approval_ask,
 )
 
 /**
@@ -184,6 +188,9 @@ private val SHEET_TABS: List<SheetTab> = buildList {
     add(SheetTab("storage", "Storage", AragentIcons.Outlined.Folder))
     add(SheetTab("diagnostics", "Diagnostics", AragentIcons.Outlined.BarChart))
 }
+
+/** Tabs backed by native state rather than the schema catalog. */
+private val NATIVE_SHEET_TABS = setOf("agent", "inspector", "storage", "diagnostics")
 
 /** Settings the Android runtime rejects or that only make sense on a desktop TUI. */
 private val UNSUPPORTED_SETTINGS = setOf("temperature", "topP", "topK")
@@ -317,6 +324,7 @@ fun AgentSettingsSheet(
     onSelectThemeMode: (String) -> Unit = {},
     settingsCatalog: JsonElement? = null,
     settingsLoading: Boolean = false,
+    settingsError: String? = null,
     onLoadSettings: () -> Unit = {},
     onSetSetting: (String, String) -> Unit = { _, _ -> },
     blobGcResult: JsonElement? = null,
@@ -325,6 +333,8 @@ fun AgentSettingsSheet(
     initialTab: String? = null,
     initialInspectorSection: InspectorSection? = null,
     inspector: InspectorSnapshot = InspectorSnapshot(),
+    inspectorLoading: Boolean = false,
+    inspectorError: String? = null,
     mcpBusyServers: Set<String> = emptySet(),
     mcpErrors: Map<String, String> = emptyMap(),
     onRefreshInspector: () -> Unit = {},
@@ -357,39 +367,55 @@ fun AgentSettingsSheet(
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
+    // ModalBottomSheet caps its surface at 640 dp and centers it, so this is
+    // full width on compact and width-capped on medium/expanded.
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        sheetMaxWidth = BottomSheetDefaults.SheetMaxWidth,
+        modifier = Modifier.imePadding(),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(
+                        horizontal = AragentSpacingTokens.lg,
+                        vertical = AragentSpacingTokens.sm,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
                 ) {
                     Icon(
                         imageVector = AragentIcons.Outlined.Security,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                     )
-                    Text("Agent settings", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = stringResource(R.string.settings_title),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (settingsLoading) {
                         Text(
-                            text = "Loading…",
+                            text = stringResource(R.string.settings_loading),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     TextButton(onClick = onLoadSettings, enabled = !settingsLoading) {
-                        Text("Reload")
+                        Text(stringResource(R.string.settings_reload))
                     }
                     IconButton(onClick = { refreshTick++ }) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh diagnostics")
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = stringResource(R.string.settings_refresh_diagnostics),
+                        )
                     }
                 }
             }
@@ -397,7 +423,7 @@ fun AgentSettingsSheet(
             PrimaryScrollableTabRow(
                 selectedTabIndex = selectedTab.coerceIn(0, SHEET_TABS.lastIndex),
                 modifier = Modifier.fillMaxWidth(),
-                edgePadding = 0.dp,
+                edgePadding = AragentSpacingTokens.lg,
             ) {
                 SHEET_TABS.forEachIndexed { index, tab ->
                     Tab(
@@ -420,13 +446,18 @@ fun AgentSettingsSheet(
                 onValueChange = { query = it },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(
+                        horizontal = AragentSpacingTokens.lg,
+                        vertical = AragentSpacingTokens.sm,
+                    ),
                 singleLine = true,
-                label = { Text("Search settings") },
-                placeholder = { Text("All omp tabs, including unsupported/desktop-only keys") },
+                label = { Text(stringResource(R.string.settings_search_label)) },
+                placeholder = { Text(stringResource(R.string.settings_search_hint)) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
-                        TextButton(onClick = { query = "" }) { Text("Clear") }
+                        TextButton(onClick = { query = "" }) {
+                            Text(stringResource(R.string.settings_clear))
+                        }
                     }
                 },
             )
@@ -452,15 +483,65 @@ fun AgentSettingsSheet(
                 }
             }
 
+            val catalogError = settingsError
+            val showsCatalog = query.isNotBlank() || currentTab.id !in NATIVE_SHEET_TABS
             when {
-                query.isNotBlank() -> SchemaSettingsList(
-                    settings = matches,
-                    showTabHeaders = true,
-                    modifier = Modifier.weight(1f),
-                    onEdit = { editing = it },
-                    onDetails = { details = it },
-                    onToggle = { setting, checked -> onSetSetting(setting.path, checked.toString()) },
-                )
+                showsCatalog -> Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    if (catalogError != null) {
+                        ErrorStateCard(
+                            title = stringResource(R.string.settings_error_title),
+                            message = catalogError,
+                            actionLabel = stringResource(R.string.settings_retry),
+                            onAction = onLoadSettings,
+                            modifier = Modifier.padding(
+                                horizontal = AragentSpacingTokens.lg,
+                                vertical = AragentSpacingTokens.sm,
+                            ),
+                        )
+                    }
+                    when {
+                        settingsCatalog == null && settingsLoading -> LoadingRow(
+                            label = stringResource(R.string.settings_loading),
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        settingsCatalog == null -> ActionRow(
+                            icon = Icons.Outlined.Refresh,
+                            label = stringResource(R.string.settings_load),
+                            onClick = onLoadSettings,
+                        )
+
+                        query.isNotBlank() -> SchemaSettingsList(
+                            settings = matches,
+                            showTabHeaders = true,
+                            modifier = Modifier.weight(1f),
+                            onEdit = { editing = it },
+                            onDetails = { details = it },
+                            onToggle = { setting, checked ->
+                                onSetSetting(setting.path, checked.toString())
+                            },
+                        )
+
+                        else -> {
+                            val spec = OMP_TABS.first { it.id == currentTab.id }
+                            SchemaSettingsList(
+                                settings = scoped,
+                                showTabHeaders = false,
+                                tab = spec,
+                                modifier = Modifier.weight(1f),
+                                onEdit = { editing = it },
+                                onDetails = { details = it },
+                                onToggle = { setting, checked ->
+                                    onSetSetting(setting.path, checked.toString())
+                                },
+                            )
+                        }
+                    }
+                }
 
                 currentTab.id == "agent" -> AgentControlsPane(
                     modifier = Modifier.weight(1f),
@@ -491,6 +572,8 @@ fun AgentSettingsSheet(
                 currentTab.id == "inspector" -> InspectorPane(
                     modifier = Modifier.weight(1f),
                     inspector = inspector,
+                    loading = inspectorLoading,
+                    error = inspectorError,
                     selectedSection = inspectorSection,
                     onSelectSection = { inspectorSectionName = it.name },
                     mcpBusyServers = mcpBusyServers,
@@ -514,18 +597,7 @@ fun AgentSettingsSheet(
                     onRestartAgent = onRestartAgent,
                 )
 
-                else -> {
-                    val spec = OMP_TABS.first { it.id == currentTab.id }
-                    SchemaSettingsList(
-                        settings = scoped,
-                        showTabHeaders = false,
-                        tab = spec,
-                        modifier = Modifier.weight(1f),
-                        onEdit = { editing = it },
-                        onDetails = { details = it },
-                        onToggle = { setting, checked -> onSetSetting(setting.path, checked.toString()) },
-                    )
-                }
+                else -> Unit
             }
         }
     }
@@ -582,108 +654,127 @@ private fun AgentControlsPane(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(bottom = AragentSpacingTokens.xl),
+        verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
     ) {
-        Text("Approval mode", style = MaterialTheme.typography.titleSmall)
+        SectionHeader(title = stringResource(R.string.section_approval))
         Text(
-            text = "Switching approval mode restarts the runtime on the active workspace. Backgrounded prompts still fail closed.",
+            text = stringResource(R.string.section_approval_hint),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = AragentSpacingTokens.lg),
         )
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            APPROVAL_MODES.forEach { (mode, label) ->
+        Column(
+            modifier = Modifier.padding(horizontal = AragentSpacingTokens.lg),
+            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+        ) {
+            APPROVAL_MODES.forEach { (mode, labelRes) ->
                 FilterChip(
                     selected = approvalMode == mode,
                     onClick = { onSelectApprovalMode(mode) },
-                    label = { Text(label) },
+                    label = { Text(stringResource(labelRes)) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
 
-        HorizontalDivider()
-        Text("Execution", style = MaterialTheme.typography.titleSmall)
+        SectionHeader(title = stringResource(R.string.section_execution))
         SettingsSwitchRow(
-            title = "Fast mode",
-            subtitle = "Prefer low-latency fast decoding when supported",
+            title = stringResource(R.string.control_fast_mode),
+            subtitle = stringResource(R.string.control_fast_mode_hint),
             checked = fastModeEnabled,
             enabled = serviceConnected,
             onCheckedChange = onToggleFastMode,
         )
         SettingsSwitchRow(
-            title = "Auto-retry",
-            subtitle = "Retry transient provider rate-limit or network failures",
+            title = stringResource(R.string.control_auto_retry),
+            subtitle = stringResource(R.string.control_auto_retry_hint),
             checked = autoRetryEnabled,
             enabled = serviceConnected,
             onCheckedChange = onToggleAutoRetry,
         )
         SettingsSwitchRow(
-            title = "Auto-compaction",
-            subtitle = "Compact history automatically near context limit",
+            title = stringResource(R.string.control_auto_compaction),
+            subtitle = stringResource(R.string.control_auto_compaction_hint),
             checked = autoCompactionEnabled,
             enabled = serviceConnected,
             onCheckedChange = { onToggleAutoCompaction() },
         )
 
-        HorizontalDivider()
-        Text("Queue & interrupt", style = MaterialTheme.typography.titleSmall)
+        SectionHeader(title = stringResource(R.string.section_queue))
         QueueOptionRow(
-            label = "Steering",
-            options = listOf("one-at-a-time", "all"),
+            label = stringResource(R.string.queue_steering),
+            options = listOf(
+                "one-at-a-time" to stringResource(R.string.mode_one_at_a_time),
+                "all" to stringResource(R.string.mode_all),
+            ),
             selected = steeringMode,
             enabled = serviceConnected,
             onSelect = onSetSteeringMode,
         )
         QueueOptionRow(
-            label = "Follow-up",
-            options = listOf("one-at-a-time", "all"),
+            label = stringResource(R.string.queue_follow_up),
+            options = listOf(
+                "one-at-a-time" to stringResource(R.string.mode_one_at_a_time),
+                "all" to stringResource(R.string.mode_all),
+            ),
             selected = followUpMode,
             enabled = serviceConnected,
             onSelect = onSetFollowUpMode,
         )
         QueueOptionRow(
-            label = "Interrupt",
-            options = listOf("wait", "immediate"),
+            label = stringResource(R.string.queue_interrupt),
+            options = listOf(
+                "wait" to stringResource(R.string.mode_wait),
+                "immediate" to stringResource(R.string.mode_immediate),
+            ),
             selected = interruptMode,
             enabled = serviceConnected,
             onSelect = onSetInterruptMode,
         )
         QueueOptionRow(
-            label = "Subagent updates",
-            options = listOf("off", "progress", "events"),
+            label = stringResource(R.string.queue_subagent),
+            options = listOf(
+                "off" to stringResource(R.string.mode_off),
+                "progress" to stringResource(R.string.mode_progress),
+                "events" to stringResource(R.string.mode_events),
+            ),
             selected = subagentSubscription,
             enabled = serviceConnected,
             onSelect = onSetSubagentSubscription,
         )
 
-        HorizontalDivider()
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Advisor", style = MaterialTheme.typography.titleSmall)
-            IconButton(onClick = onLoadAdvisorStatus) {
-                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh advisor status")
-            }
-        }
+        SectionHeader(
+            title = stringResource(R.string.section_advisor),
+            actions = {
+                IconButton(onClick = onLoadAdvisorStatus) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = stringResource(R.string.advisor_refresh),
+                    )
+                }
+            },
+        )
         Text(
             text = when {
-                !advisorConfigured -> "Advisor is not configured for this session."
+                !advisorConfigured -> stringResource(R.string.advisor_not_configured)
                 !advisorStatus.isNullOrBlank() -> advisorStatus
-                else -> "Advisor is configured."
+                else -> stringResource(R.string.advisor_configured)
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = AragentSpacingTokens.lg),
         )
 
-        HorizontalDivider()
-        Text("Appearance", style = MaterialTheme.typography.titleSmall)
+        SectionHeader(title = stringResource(R.string.section_appearance))
         QueueOptionRow(
-            label = "Theme",
-            options = listOf("system", "dark", "light"),
+            label = stringResource(R.string.control_theme),
+            options = listOf(
+                "system" to stringResource(R.string.theme_system),
+                "dark" to stringResource(R.string.theme_dark),
+                "light" to stringResource(R.string.theme_light),
+                "dynamic" to stringResource(R.string.theme_dynamic),
+            ),
             selected = themeMode,
             enabled = true,
             onSelect = onSelectThemeMode,
@@ -714,33 +805,37 @@ private fun StoragePane(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(bottom = AragentSpacingTokens.xl),
+        verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
     ) {
-        Text("Storage & targetSdk 28", style = MaterialTheme.typography.titleSmall)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        SectionHeader(title = stringResource(R.string.storage_section))
+        ScrollableChipRow {
             if (Build.VERSION.SDK_INT <= 32) {
-                StatusPill(
-                    label = if (legacyStorageGranted) "Storage granted" else "Storage denied",
+                SettingsPill(
+                    label = stringResource(
+                        if (legacyStorageGranted) R.string.storage_granted else R.string.storage_denied,
+                    ),
                     tone = if (legacyStorageGranted) StatusTone.Success else StatusTone.Warning,
                 )
             } else {
-                StatusPill(label = "Scoped (API 33+)", tone = StatusTone.Neutral)
+                SettingsPill(
+                    label = stringResource(R.string.storage_scoped),
+                    tone = StatusTone.Neutral,
+                )
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                StatusPill(
-                    label = if (allFilesGranted) "All files: ON" else "All files: OFF",
+                SettingsPill(
+                    label = stringResource(
+                        if (allFilesGranted) R.string.storage_all_files_on else R.string.storage_all_files_off,
+                    ),
                     tone = if (allFilesGranted) StatusTone.Success else StatusTone.Neutral,
                 )
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !allFilesGranted) {
-            TextButton(
+            ActionRow(
+                icon = AragentIcons.Outlined.FolderOpen,
+                label = stringResource(R.string.storage_grant_all_files),
                 onClick = {
                     val intent = Intent(
                         Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -748,54 +843,63 @@ private fun StoragePane(
                     )
                     runCatching { context.startActivity(intent) }
                 },
-            ) {
-                Icon(AragentIcons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Grant All Files Access in Settings")
-            }
+            )
         }
         Text(
-            text = "OAuth provider accounts stay managed via the Router tab.",
+            text = stringResource(R.string.storage_oauth_note),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = AragentSpacingTokens.lg),
         )
 
-        HorizontalDivider()
-        Text("Session blob GC", style = MaterialTheme.typography.titleSmall)
+        SectionHeader(title = stringResource(R.string.storage_gc_section))
         Text(
-            text = "Find unreferenced session blobs before deleting anything.",
+            text = stringResource(R.string.storage_gc_hint),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = AragentSpacingTokens.lg),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.padding(horizontal = AragentSpacingTokens.lg),
+            horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+        ) {
             TextButton(
                 onClick = { onRunBlobGc(false) },
                 enabled = !blobGcLoading,
-            ) { Text(if (blobGcLoading) "Scanning…" else "Dry run") }
+            ) {
+                Text(
+                    stringResource(
+                        if (blobGcLoading) R.string.storage_gc_scanning else R.string.storage_gc_dry_run,
+                    ),
+                )
+            }
             TextButton(
                 onClick = { onRunBlobGc(true) },
                 enabled = !blobGcLoading,
-            ) { Text("Apply") }
+            ) { Text(stringResource(R.string.storage_gc_apply)) }
         }
         (blobGcResult as? JsonObject)?.let { result ->
             val fields = listOf(
-                "referenced" to "Referenced",
-                "candidates" to "Candidates",
-                "wouldDelete" to "Would delete",
-                "deleted" to "Deleted",
-                "bytes" to "Bytes",
+                "referenced" to R.string.blob_gc_referenced,
+                "candidates" to R.string.blob_gc_candidates,
+                "wouldDelete" to R.string.blob_gc_would_delete,
+                "deleted" to R.string.blob_gc_deleted,
+                "bytes" to R.string.blob_gc_bytes,
             )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                fields.forEach { (key, label) ->
+            Column(
+                modifier = Modifier.padding(horizontal = AragentSpacingTokens.lg),
+                verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs),
+            ) {
+                fields.forEach { (key, labelRes) ->
                     val value = result.jsonLong(key) ?: return@forEach
                     Text(
-                        text = "$label: $value",
+                        text = "${stringResource(labelRes)}: $value",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 (result["errors"] as? JsonArray)?.takeIf { it.isNotEmpty() }?.let { errors ->
                     Text(
-                        text = "Errors: ${errors.size}",
+                        text = stringResource(R.string.blob_gc_errors, errors.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -816,19 +920,19 @@ private fun DiagnosticsPane(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = AragentSpacingTokens.lg),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
         ) {
             FilterChip(
                 selected = !showLogs,
                 onClick = { showLogs = false },
-                label = { Text("Runtime") },
+                label = { Text(stringResource(R.string.diagnostics_runtime)) },
             )
             FilterChip(
                 selected = showLogs,
                 onClick = { showLogs = true },
-                label = { Text("Logs") },
+                label = { Text(stringResource(R.string.diagnostics_logs)) },
             )
         }
         if (showLogs) {
@@ -851,44 +955,45 @@ private fun RuntimeEnvironmentPane(
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
+    val diagnosticsText = remember(diagnostics) {
+        diagnostics.entries.joinToString("\n") { "${it.key}=${it.value}" }
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(bottom = AragentSpacingTokens.xl),
+        verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Runtime environment", style = MaterialTheme.typography.titleSmall)
-            TextButton(
-                onClick = {
-                    val text = diagnostics.entries.joinToString("\n") { "${it.key}=${it.value}" }
-                    clipboard.setText(AnnotatedString(text))
-                },
-            ) {
-                Icon(AragentIcons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Copy")
-            }
-        }
-        OutlinedButton(onClick = onRestartAgent) { Text("Restart agent") }
+        SectionHeader(
+            title = stringResource(R.string.runtime_section),
+            actions = {
+                IconButton(onClick = { clipboard.setText(AnnotatedString(diagnosticsText)) }) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.ContentCopy,
+                        contentDescription = stringResource(R.string.runtime_copy),
+                    )
+                }
+            },
+        )
+        OutlinedButton(
+            onClick = onRestartAgent,
+            modifier = Modifier.padding(horizontal = AragentSpacingTokens.lg),
+        ) { Text(stringResource(R.string.runtime_restart)) }
 
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AragentSpacingTokens.lg),
         ) {
             Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(AragentSpacingTokens.md),
+                verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
             ) {
                 diagnostics.forEach { (key, value) ->
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs)) {
                         Text(
                             text = key,
                             style = MaterialTheme.typography.labelSmall,
@@ -896,8 +1001,7 @@ private fun RuntimeEnvironmentPane(
                         )
                         Text(
                             text = value,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
+                            style = AragentMono.body,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -908,17 +1012,17 @@ private fun RuntimeEnvironmentPane(
 }
 
 /** Source chips: Agent covers the native agent + its runtime, Router covers the :router process and Go router. */
-private enum class LogSourceFilter(val label: String, val sources: Set<LogSource>) {
-    ALL("All", emptySet()),
-    APP("App", setOf(LogSource.APP)),
-    AGENT("Agent", setOf(LogSource.AGENT, LogSource.NATIVE)),
-    ROUTER("Router", setOf(LogSource.ROUTER, LogSource.ROUTER_SERVICE)),
+private enum class LogSourceFilter(val labelRes: Int, val sources: Set<LogSource>) {
+    ALL(R.string.logs_filter_all, emptySet()),
+    APP(R.string.logs_filter_app, setOf(LogSource.APP)),
+    AGENT(R.string.logs_filter_agent, setOf(LogSource.AGENT, LogSource.NATIVE)),
+    ROUTER(R.string.logs_filter_router, setOf(LogSource.ROUTER, LogSource.ROUTER_SERVICE)),
 }
 
-private enum class LogLevelFilter(val label: String, val levels: Set<LogLevel>) {
-    ALL("ALL", emptySet()),
-    WARN_PLUS("WARN+", setOf(LogLevel.WARN, LogLevel.ERROR)),
-    ERROR("ERROR", setOf(LogLevel.ERROR)),
+private enum class LogLevelFilter(val labelRes: Int, val levels: Set<LogLevel>) {
+    ALL(R.string.logs_level_all, emptySet()),
+    WARN_PLUS(R.string.logs_level_warn_plus, setOf(LogLevel.WARN, LogLevel.ERROR)),
+    ERROR(R.string.logs_level_error, setOf(LogLevel.ERROR)),
 }
 
 @Composable
@@ -929,6 +1033,7 @@ private fun LogsViewerPane(modifier: Modifier) {
     val scope = rememberCoroutineScope()
     val filesDir = remember(context) { context.applicationContext.filesDir }
     val repository = remember(filesDir) { LogSnapshotRepository(filesDir) }
+    val shareChooserTitle = stringResource(R.string.logs_share_chooser)
 
     var sourceFilter by rememberSaveable { mutableStateOf(LogSourceFilter.ALL) }
     var levelFilter by rememberSaveable { mutableStateOf(LogLevelFilter.ALL) }
@@ -962,66 +1067,64 @@ private fun LogsViewerPane(modifier: Modifier) {
         }
     }
 
-    val exportText = visibleEntries.joinToString("\n") { "${it.source.label}: ${it.line}" }
+    // Joining up to 500 lines must not run on every recomposition.
+    val exportText = remember(visibleEntries) {
+        visibleEntries.joinToString("\n") { "${it.source.label}: ${it.line}" }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Logs (${visibleEntries.size})", style = MaterialTheme.typography.titleSmall)
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        SectionHeader(
+            title = stringResource(R.string.logs_title, visibleEntries.size),
+            actions = {
+                val hasEntries = visibleEntries.isNotEmpty()
                 IconButton(onClick = { refreshTick++ }) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh logs")
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = stringResource(R.string.logs_refresh),
+                    )
                 }
                 IconButton(
                     onClick = { clipboard.setText(AnnotatedString(exportText)) },
-                    enabled = visibleEntries.isNotEmpty(),
+                    enabled = hasEntries,
                 ) {
-                    Icon(AragentIcons.Outlined.ContentCopy, contentDescription = "Copy logs")
+                    Icon(
+                        imageVector = AragentIcons.Outlined.ContentCopy,
+                        contentDescription = stringResource(R.string.logs_copy),
+                    )
                 }
                 IconButton(
-                    onClick = { shareText(context, exportText) },
-                    enabled = visibleEntries.isNotEmpty(),
+                    onClick = { shareText(context, exportText, shareChooserTitle) },
+                    enabled = hasEntries,
                 ) {
-                    Icon(Icons.Outlined.Share, contentDescription = "Share logs")
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = stringResource(R.string.logs_share),
+                    )
                 }
                 IconButton(onClick = { confirmClear = true }) {
-                    Icon(Icons.Outlined.Delete, contentDescription = "Clear logs")
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = stringResource(R.string.logs_clear),
+                    )
                 }
-            }
-        }
+            },
+        )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        ScrollableChipRow(modifier = Modifier.padding(vertical = AragentSpacingTokens.xxs)) {
             LogSourceFilter.entries.forEach { option ->
                 FilterChip(
                     selected = sourceFilter == option,
                     onClick = { sourceFilter = option },
-                    label = { Text(option.label) },
+                    label = { Text(stringResource(option.labelRes)) },
                 )
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        ScrollableChipRow(modifier = Modifier.padding(vertical = AragentSpacingTokens.xxs)) {
             LogLevelFilter.entries.forEach { option ->
                 FilterChip(
                     selected = levelFilter == option,
                     onClick = { levelFilter = option },
-                    label = { Text(option.label) },
+                    label = { Text(stringResource(option.labelRes)) },
                 )
             }
         }
@@ -1031,9 +1134,12 @@ private fun LogsViewerPane(modifier: Modifier) {
             onValueChange = { search = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(
+                    horizontal = AragentSpacingTokens.lg,
+                    vertical = AragentSpacingTokens.sm,
+                ),
             singleLine = true,
-            label = { Text("Search logs") },
+            label = { Text(stringResource(R.string.logs_search)) },
             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
         )
 
@@ -1041,23 +1147,31 @@ private fun LogsViewerPane(modifier: Modifier) {
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            contentPadding = PaddingValues(
+                horizontal = AragentSpacingTokens.lg,
+                vertical = AragentSpacingTokens.sm,
+            ),
+            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs),
         ) {
             if (visibleEntries.isEmpty()) {
-                item {
+                item(key = "logs-empty", contentType = "empty") {
                     Text(
-                        text = "No log lines for this filter yet.",
+                        text = stringResource(R.string.logs_empty),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-            items(visibleEntries) { entry ->
+            itemsIndexed(
+                items = visibleEntries,
+                key = { index, entry ->
+                    "$index:${entry.source.name}:${entry.timestamp.orEmpty()}:${entry.line.hashCode()}"
+                },
+                contentType = { _, entry -> "line:${entry.level?.name ?: "none"}" },
+            ) { _, entry ->
                 Text(
                     text = "${entry.source.label}: ${entry.line}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
+                    style = AragentMono.body,
                     color = logLineColor(entry.level),
                 )
             }
@@ -1067,8 +1181,8 @@ private fun LogsViewerPane(modifier: Modifier) {
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Clear logs?") },
-            text = { Text("Deletes the app, agent, and router log files.") },
+            title = { Text(stringResource(R.string.logs_clear_title)) },
+            text = { Text(stringResource(R.string.logs_clear_body)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1079,10 +1193,12 @@ private fun LogsViewerPane(modifier: Modifier) {
                             refreshTick++
                         }
                     },
-                ) { Text("Clear") }
+                ) { Text(stringResource(R.string.logs_clear_confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
+                TextButton(onClick = { confirmClear = false }) {
+                    Text(stringResource(R.string.settings_clear))
+                }
             },
         )
     }
@@ -1091,32 +1207,34 @@ private fun LogsViewerPane(modifier: Modifier) {
 @Composable
 private fun logLineColor(level: LogLevel?) = when (level) {
     LogLevel.ERROR -> MaterialTheme.colorScheme.error
-    LogLevel.WARN -> MaterialTheme.colorScheme.tertiary
+    LogLevel.WARN -> LocalStatusColors.current.warning
     LogLevel.INFO -> MaterialTheme.colorScheme.onSurface
     LogLevel.DEBUG, null -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
-private fun shareText(context: Context, text: String) {
+private fun shareText(context: Context, text: String, chooserTitle: String) {
     if (text.isBlank()) return
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, text)
     }
-    runCatching { context.startActivity(Intent.createChooser(intent, "Share logs")) }
+    runCatching { context.startActivity(Intent.createChooser(intent, chooserTitle)) }
 }
 
-private val InspectorSection.label: String
+private val InspectorSection.labelRes: Int
     get() = when (this) {
-        InspectorSection.MCP -> "MCP & OAuth"
-        InspectorSection.SKILLS -> "Skills"
-        InspectorSection.CONTEXT -> "Context files"
-        InspectorSection.MEMORY -> "Memory"
+        InspectorSection.MCP -> R.string.inspector_section_mcp
+        InspectorSection.SKILLS -> R.string.inspector_section_skills
+        InspectorSection.CONTEXT -> R.string.inspector_section_context
+        InspectorSection.MEMORY -> R.string.inspector_section_memory
     }
 
 @Composable
 private fun InspectorPane(
     modifier: Modifier,
     inspector: InspectorSnapshot,
+    loading: Boolean,
+    error: String?,
     selectedSection: InspectorSection,
     onSelectSection: (InspectorSection) -> Unit,
     mcpBusyServers: Set<String>,
@@ -1126,87 +1244,114 @@ private fun InspectorPane(
     onMcpLogout: (String) -> Unit,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Runtime inspector", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = "${inspector.totalCount} entries · ${selectedSection.label}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            IconButton(onClick = onRefresh) {
-                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh inspector")
-            }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        SectionHeader(
+            title = stringResource(R.string.inspector_title),
+            subtitle = stringResource(
+                R.string.inspector_summary,
+                inspector.totalCount,
+                stringResource(selectedSection.labelRes),
+            ),
+            actions = {
+                IconButton(onClick = onRefresh, enabled = !loading) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = stringResource(R.string.inspector_refresh),
+                    )
+                }
+            },
+        )
+        ScrollableChipRow {
             InspectorSection.values().forEach { section ->
                 FilterChip(
                     selected = section == selectedSection,
                     onClick = { onSelectSection(section) },
-                    label = { Text("${section.label} ${inspector.count(section)}") },
+                    label = {
+                        Text(
+                            text = "${stringResource(section.labelRes)} ${inspector.count(section)}",
+                            maxLines = 1,
+                        )
+                    },
                 )
             }
         }
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            when (selectedSection) {
-                InspectorSection.MCP -> if (inspector.mcpServers.isEmpty()) {
-                    item { InspectorEmpty("No MCP servers configured.") }
-                } else {
-                    items(inspector.mcpServers, key = { "mcp:${it.name}" }) { server ->
-                        McpServerCard(
-                            server = server,
-                            busy = server.name in mcpBusyServers,
-                            error = mcpErrors[server.name],
-                            onLogin = { onMcpLogin(server.name) },
-                            onLogout = { onMcpLogout(server.name) },
-                        )
-                    }
-                }
+        when {
+            error != null -> Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(AragentSpacingTokens.lg),
+            ) {
+                ErrorStateCard(
+                    title = stringResource(R.string.inspector_error_title),
+                    message = error,
+                    actionLabel = stringResource(R.string.settings_retry),
+                    onAction = onRefresh,
+                )
+            }
 
-                InspectorSection.SKILLS -> if (inspector.skills.isEmpty()) {
-                    item { InspectorEmpty("No skills discovered.") }
-                } else {
-                    items(inspector.skills, key = { "skill:${it.name}" }) { skill ->
-                        InspectorSkillCard(skill)
-                    }
-                }
+            loading && inspector.totalCount == 0 -> LoadingRow(
+                label = stringResource(R.string.inspector_loading),
+                modifier = Modifier.weight(1f),
+            )
 
-                InspectorSection.CONTEXT -> if (inspector.contextFiles.isEmpty()) {
-                    item { InspectorEmpty("No context files attached.") }
-                } else {
-                    items(inspector.contextFiles, key = { "ctx:${it.path}" }) { file ->
-                        InspectorContextFileCard(file)
+            else -> LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(
+                    horizontal = AragentSpacingTokens.lg,
+                    vertical = AragentSpacingTokens.sm,
+                ),
+                verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+            ) {
+                when (selectedSection) {
+                    InspectorSection.MCP -> if (inspector.mcpServers.isEmpty()) {
+                        item(key = "mcp-empty", contentType = "empty") {
+                            InspectorEmpty(stringResource(R.string.inspector_empty_mcp))
+                        }
+                    } else {
+                        items(inspector.mcpServers, key = { "mcp:${it.name}" }) { server ->
+                            McpServerCard(
+                                server = server,
+                                busy = server.name in mcpBusyServers,
+                                error = mcpErrors[server.name],
+                                onLogin = { onMcpLogin(server.name) },
+                                onLogout = { onMcpLogout(server.name) },
+                            )
+                        }
                     }
-                }
 
-                InspectorSection.MEMORY -> if (inspector.memoryEntries.isEmpty()) {
-                    item { InspectorEmpty("No memory entries stored.") }
-                } else {
-                    items(
-                        inspector.memoryEntries,
-                        key = { "mem:${it.id.ifBlank { it.text }}" },
-                    ) { entry ->
-                        InspectorMemoryCard(entry)
+                    InspectorSection.SKILLS -> if (inspector.skills.isEmpty()) {
+                        item(key = "skills-empty", contentType = "empty") {
+                            InspectorEmpty(stringResource(R.string.inspector_empty_skills))
+                        }
+                    } else {
+                        items(inspector.skills, key = { "skill:${it.name}" }) { skill ->
+                            InspectorSkillCard(skill)
+                        }
+                    }
+
+                    InspectorSection.CONTEXT -> if (inspector.contextFiles.isEmpty()) {
+                        item(key = "ctx-empty", contentType = "empty") {
+                            InspectorEmpty(stringResource(R.string.inspector_empty_context))
+                        }
+                    } else {
+                        items(inspector.contextFiles, key = { "ctx:${it.path}" }) { file ->
+                            InspectorContextFileCard(file)
+                        }
+                    }
+
+                    InspectorSection.MEMORY -> if (inspector.memoryEntries.isEmpty()) {
+                        item(key = "mem-empty", contentType = "empty") {
+                            InspectorEmpty(stringResource(R.string.inspector_empty_memory))
+                        }
+                    } else {
+                        items(
+                            inspector.memoryEntries,
+                            key = { "mem:${it.id.ifBlank { it.text }}" },
+                        ) { entry ->
+                            InspectorMemoryCard(entry)
+                        }
                     }
                 }
             }
@@ -1220,7 +1365,7 @@ private fun InspectorEmpty(text: String) {
         text = text,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(vertical = 12.dp),
+        modifier = Modifier.padding(vertical = AragentSpacingTokens.md),
     )
 }
 
@@ -1238,13 +1383,13 @@ private fun McpServerCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(AragentSpacingTokens.md),
+            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
             ) {
                 Text(
                     text = server.name,
@@ -1254,15 +1399,24 @@ private fun McpServerCard(
                     modifier = Modifier.weight(1f),
                 )
                 if (server.oauth) {
-                    StatusPill(label = "OAuth", tone = StatusTone.Neutral)
+                    SettingsPill(
+                        label = stringResource(R.string.inspector_oauth),
+                        tone = StatusTone.Neutral,
+                    )
                 }
-                StatusPill(
-                    label = if (server.authenticated) "authenticated" else "auth required",
+                SettingsPill(
+                    label = stringResource(
+                        if (server.authenticated) {
+                            R.string.inspector_authenticated
+                        } else {
+                            R.string.inspector_auth_required
+                        },
+                    ),
                     tone = if (server.authenticated) StatusTone.Success else StatusTone.Warning,
                 )
             }
             val detail = listOfNotNull(
-                server.status.ifBlank { "unknown" },
+                server.status.ifBlank { stringResource(R.string.inspector_unknown) },
                 server.transport,
                 server.url,
             ).joinToString(" · ")
@@ -1275,7 +1429,7 @@ private fun McpServerCard(
             )
             if (server.toolCount > 0) {
                 Text(
-                    text = "${server.toolCount} tools",
+                    text = stringResource(R.string.inspector_tools, server.toolCount),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1289,7 +1443,7 @@ private fun McpServerCard(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
             ) {
                 if (busy) {
                     CircularProgressIndicator(
@@ -1297,16 +1451,18 @@ private fun McpServerCard(
                         strokeWidth = 2.dp,
                     )
                     Text(
-                        text = "Working…",
+                        text = stringResource(R.string.inspector_working),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(onClick = onLogin, enabled = !busy) { Text("Login") }
+                TextButton(onClick = onLogin, enabled = !busy) {
+                    Text(stringResource(R.string.inspector_login))
+                }
                 TextButton(
                     onClick = onLogout,
                     enabled = !busy && server.authenticated,
-                ) { Text("Logout") }
+                ) { Text(stringResource(R.string.inspector_logout)) }
             }
         }
     }
@@ -1320,13 +1476,13 @@ private fun InspectorSkillCard(skill: InspectorSkill) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(AragentSpacingTokens.md),
+            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
             ) {
                 Text(
                     text = skill.name,
@@ -1335,8 +1491,10 @@ private fun InspectorSkillCard(skill: InspectorSkill) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                StatusPill(
-                    label = if (skill.enabled) "enabled" else "disabled",
+                SettingsPill(
+                    label = stringResource(
+                        if (skill.enabled) R.string.inspector_enabled else R.string.inspector_disabled,
+                    ),
                     tone = if (skill.enabled) StatusTone.Success else StatusTone.Neutral,
                 )
             }
@@ -1352,8 +1510,7 @@ private fun InspectorSkillCard(skill: InspectorSkill) {
             skill.source?.takeIf { it.isNotBlank() }?.let { source ->
                 Text(
                     text = source,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
+                    style = AragentMono.label,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1371,30 +1528,31 @@ private fun InspectorContextFileCard(file: InspectorContextFile) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(AragentSpacingTokens.md),
+            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
             ) {
                 Text(
                     text = file.path,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
+                    style = AragentMono.body,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                StatusPill(
-                    label = if (file.exists) "present" else "missing",
+                SettingsPill(
+                    label = stringResource(
+                        if (file.exists) R.string.inspector_present else R.string.inspector_missing,
+                    ),
                     tone = if (file.exists) StatusTone.Success else StatusTone.Warning,
                 )
             }
             Text(
                 text = listOfNotNull(
-                    "${file.tokens} tokens",
+                    stringResource(R.string.inspector_tokens, file.tokens),
                     file.kind,
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,
@@ -1412,8 +1570,8 @@ private fun InspectorMemoryCard(entry: InspectorMemoryEntry) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(AragentSpacingTokens.md),
+            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
         ) {
             Text(
                 text = entry.text.ifBlank { entry.id },
@@ -1455,29 +1613,24 @@ private fun SchemaSettingsList(
 ) {
     if (settings.isEmpty()) {
         Text(
-            text = "No settings here.",
+            text = stringResource(R.string.settings_empty),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = modifier.padding(16.dp),
+            modifier = modifier.padding(AragentSpacingTokens.lg),
         )
         return
     }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        contentPadding = PaddingValues(vertical = AragentSpacingTokens.sm),
+        verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs),
     ) {
         if (showTabHeaders) {
             OMP_TABS.forEach { spec ->
                 val forTab = settings.filter { it.tab == spec.id }
                 if (forTab.isNotEmpty()) {
                     item(key = "search-tab-${spec.id}", contentType = "tab") {
-                        Text(
-                            text = spec.label,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
-                        )
+                        SectionHeader(title = spec.label)
                     }
                     settingsGroups(
                         tab = spec,
@@ -1500,7 +1653,7 @@ private fun SchemaSettingsList(
             )
         }
         item(key = "settings-bottom-spacer", contentType = "spacer") {
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(AragentSpacingTokens.xl))
         }
     }
 }
@@ -1513,19 +1666,15 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsGroups(
     onDetails: (CatalogSetting) -> Unit,
     onToggle: (CatalogSetting, Boolean) -> Unit,
 ) {
+    val byGroup = settings.groupBy { it.group }
     orderedGroups(tab, settings).forEach { group ->
         if (group.isNotBlank()) {
             item(key = "$keyPrefix-group-$group", contentType = "group") {
-                Text(
-                    text = group,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
-                )
+                SectionHeader(title = group)
             }
         }
         items(
-            items = settings.filter { it.group == group },
+            items = byGroup[group].orEmpty(),
             key = { it.path },
             contentType = { it.type },
         ) { setting ->
@@ -1536,12 +1685,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.settingsGroups(
                 onDetails = { onDetails(setting) },
                 onToggle = { checked -> onToggle(setting, checked) },
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CompactSettingRow(
     setting: CatalogSetting,
@@ -1554,110 +1701,94 @@ private fun CompactSettingRow(
     val desktopOnly = setting.isDesktopOnly()
     val editable = !unsupported && !desktopOnly
     val badge = when {
-        unsupported -> "Unsupported"
-        desktopOnly -> "Desktop-only"
+        unsupported -> stringResource(R.string.settings_unsupported)
+        desktopOnly -> stringResource(R.string.settings_desktop_only)
         else -> null
     }
     val checked = (resolved as? JsonPrimitive)?.booleanOrNull == true
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .combinedClickable(
-                onClick = {
-                    if (editable) {
-                        if (setting.type == "boolean") onToggle(!checked) else onEdit()
-                    }
-                },
-                onLongClick = onDetails,
-            )
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = setting.label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (setting.modified) {
-                    Text(
-                        text = "Modified",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                badge?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+    val meta = listOfNotNull(
+        if (setting.modified) stringResource(R.string.settings_modified) else null,
+        badge,
+    ).joinToString(" · ").ifBlank { null }
+    ListRowItem(
+        title = setting.label,
+        subtitle = setting.description.replace('\n', ' ').trim().ifBlank { setting.path },
+        meta = meta,
+        onClick = {
+            if (editable) {
+                if (setting.type == "boolean") onToggle(!checked) else onEdit()
             }
-            Text(
-                text = setting.description.replace('\n', ' ').trim().ifBlank { setting.path },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (setting.type == "boolean") {
-            Switch(
-                checked = checked,
-                enabled = editable,
-                onCheckedChange = { onToggle(it) },
-            )
-        } else {
-            SettingValuePill(label = valueLabel(setting, resolved))
-        }
-    }
+        },
+        onLongClick = onDetails,
+        trailing = {
+            if (setting.type == "boolean") {
+                Switch(
+                    checked = checked,
+                    enabled = editable,
+                    onCheckedChange = onToggle,
+                )
+            } else {
+                SettingValuePill(label = valueLabel(setting, resolved))
+            }
+        },
+    )
 }
 
 @Composable
 private fun SettingValuePill(label: String) {
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .widthIn(max = 150.dp)
-                .padding(horizontal = 8.dp, vertical = 3.dp),
-        )
-    }
+    AragentPill(
+        text = label,
+        modifier = Modifier.widthIn(max = 150.dp),
+        container = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
+/** Status pill built from the frozen [AragentPill], toned by semantic status roles. */
+@Composable
+private fun SettingsPill(
+    label: String,
+    tone: StatusTone = StatusTone.Neutral,
+    modifier: Modifier = Modifier,
+) {
+    val status = LocalStatusColors.current
+    val container = when (tone) {
+        StatusTone.Success -> status.successContainer
+        StatusTone.Warning -> status.warningContainer
+        StatusTone.Error -> MaterialTheme.colorScheme.errorContainer
+        StatusTone.Info -> status.infoContainer
+        StatusTone.Neutral -> MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val content = when (tone) {
+        StatusTone.Success -> status.onSuccessContainer
+        StatusTone.Warning -> status.onWarningContainer
+        StatusTone.Error -> MaterialTheme.colorScheme.onErrorContainer
+        StatusTone.Info -> status.onInfoContainer
+        StatusTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    AragentPill(
+        text = label,
+        modifier = modifier,
+        container = container,
+        contentColor = content,
+    )
+}
+
+@Composable
 private fun valueLabel(setting: CatalogSetting, resolved: JsonElement?): String {
-    if (setting.credential && setting.redacted) return "••••"
-    if (resolved == null || resolved is JsonNull) return "Default"
+    if (setting.credential && setting.redacted) return stringResource(R.string.value_redacted)
+    if (resolved == null || resolved is JsonNull) return stringResource(R.string.value_default)
     if (setting.type == "array") {
-        return "${(resolved as? JsonArray)?.size ?: 0} items"
+        return stringResource(R.string.value_items, (resolved as? JsonArray)?.size ?: 0)
     }
     if (setting.type == "record") {
-        return "${(resolved as? JsonObject)?.size ?: 0} keys"
+        return stringResource(R.string.value_keys, (resolved as? JsonObject)?.size ?: 0)
     }
     val text = when (resolved) {
         is JsonPrimitive -> resolved.contentOrNull ?: resolved.toString()
         else -> resolved.toString()
     }
-    return text.ifBlank { "Empty" }
+    return text.ifBlank { stringResource(R.string.value_empty) }
 }
 
 @Composable
@@ -1700,12 +1831,14 @@ private fun EnumSettingDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onSave(JsonPrimitive(value).toString()) }
-                            .padding(vertical = 12.dp, horizontal = 4.dp),
+                            .padding(vertical = AragentSpacingTokens.md, horizontal = AragentSpacingTokens.xs),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
                     ) {
-                        StatusPill(
-                            label = if (value == current) "Current" else "Choose",
+                        SettingsPill(
+                            label = stringResource(
+                                if (value == current) R.string.pill_current else R.string.pill_choose,
+                            ),
                             tone = if (value == current) StatusTone.Info else StatusTone.Neutral,
                         )
                         Text(value, style = MaterialTheme.typography.bodyMedium)
@@ -1733,7 +1866,7 @@ private fun NumberSettingDialog(
         onDismissRequest = onDismiss,
         title = { Text(setting.label) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm)) {
                 Text(
                     text = setting.description,
                     style = MaterialTheme.typography.bodySmall,
@@ -1746,7 +1879,7 @@ private fun NumberSettingDialog(
                     label = { Text("Value") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm)) {
                     TextButton(
                         onClick = {
                             text = formatNumber((text.trim().toDoubleOrNull() ?: 0.0) - 1.0)
@@ -1788,7 +1921,7 @@ private fun TextSettingDialog(
         onDismissRequest = onDismiss,
         title = { Text(setting.label) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm)) {
                 Text(
                     text = setting.description,
                     style = MaterialTheme.typography.bodySmall,
@@ -1836,13 +1969,13 @@ private fun ArraySettingDialog(
         onDismissRequest = onDismiss,
         title = { Text(setting.label) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm)) {
                 Text(
                     text = setting.description,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs)) {
                     items.forEach { item ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1851,15 +1984,14 @@ private fun ArraySettingDialog(
                         ) {
                             Text(
                                 text = item,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
+                                style = AragentMono.body,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(
                                 onClick = { items.removeAll { it == item } },
-                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                contentPadding = PaddingValues(horizontal = AragentSpacingTokens.sm),
                             ) { Text("Remove") }
                         }
                     }
@@ -1871,7 +2003,7 @@ private fun ArraySettingDialog(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm)) {
                     OutlinedTextField(
                         value = entry,
                         onValueChange = { entry = it },
@@ -1920,7 +2052,7 @@ private fun RecordSettingDialog(
         onDismissRequest = onDismiss,
         title = { Text(setting.label) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm)) {
                 Text(
                     text = setting.description,
                     style = MaterialTheme.typography.bodySmall,
@@ -1930,7 +2062,7 @@ private fun RecordSettingDialog(
                     value = text,
                     onValueChange = { text = it },
                     modifier = Modifier.heightIn(min = 140.dp),
-                    textStyle = TextStyle(fontFamily = FontFamily.Monospace),
+                    textStyle = AragentMono.body,
                     label = { Text("JSON object") },
                     isError = !valid && text.isNotBlank(),
                 )
@@ -1961,9 +2093,9 @@ private fun SettingDetailsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = AragentSpacingTokens.lg)
+                .padding(bottom = AragentSpacingTokens.xl),
+            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.md),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1975,8 +2107,7 @@ private fun SettingDetailsSheet(
             }
             Text(
                 text = setting.path,
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
+                style = AragentMono.body,
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
@@ -2000,7 +2131,7 @@ private fun SettingDetailsSheet(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm)) {
                 FilledTonalButton(onClick = onReset) { Text("Reset to default") }
                 OutlinedButton(
                     onClick = { clipboard.setText(AnnotatedString(setting.path)) },
@@ -2018,55 +2149,42 @@ private fun SettingsSwitchRow(
     enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f).padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+    ListRowItem(
+        title = title,
+        subtitle = subtitle,
+        enabled = enabled,
+        onClick = { onCheckedChange(!checked) },
+        trailing = {
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                enabled = enabled,
             )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled,
-        )
-    }
+        },
+    )
 }
 
 @Composable
 private fun QueueOptionRow(
     label: String,
-    options: List<String>,
+    options: List<Pair<String, String>>,
     selected: String,
     enabled: Boolean,
     onSelect: (String) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs)) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(end = 8.dp),
+            modifier = Modifier.padding(horizontal = AragentSpacingTokens.lg),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            options.forEach { option ->
+        ScrollableChipRow {
+            options.forEach { (value, optionLabel) ->
                 FilterChip(
-                    selected = selected == option,
-                    onClick = { onSelect(option) },
+                    selected = selected == value,
+                    onClick = { onSelect(value) },
                     enabled = enabled,
-                    label = { Text(option, maxLines = 1) },
+                    label = { Text(optionLabel, maxLines = 1) },
                 )
             }
         }
