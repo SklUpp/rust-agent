@@ -44,6 +44,27 @@ import kotlin.concurrent.write
 enum class ConnectionPhase { STOPPED, STARTING, READY }
 
 /**
+ * Resolves which workspace owns a session transition.
+ *
+ * `switch_session`/`fork`/`new_session` can target another project's session;
+ * their response may not carry a cwd. Recording those under the currently
+ * active runtime path would overwrite the previous workspace's saved session,
+ * so an unknown cwd must skip recording and let `switchWorkspace` or a later
+ * `get_state` claim the session explicitly.
+ */
+internal fun sessionWorkspaceKey(
+    command: String,
+    dataCwd: String?,
+    activeWorkspacePath: String?,
+): String? {
+    if (command == "get_state" || command == "branch" || command == "set_thinking_level") {
+        return activeWorkspacePath
+    }
+    val cwd = dataCwd?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return runCatching { File(cwd).canonicalPath }.getOrElse { File(cwd).absolutePath }
+}
+
+/**
  * Process-scoped binding to `AgentForegroundService`. Owned by
  * [AragentApplication] so rotation never tears down frames or ViewModels.
  */
@@ -561,12 +582,19 @@ class AgentConnection(private val context: Context) : AgentBackend {
                             }
                         }
                         if (command != "set_thinking_level") {
-                            recordSessionId(
-                                workspacePath,
-                                genBefore,
-                                expectedEpoch = if (command == "get_state") epochBefore else null,
-                                stateJson,
-                            )
+                            val dataCwd = data?.optString("cwd")
+                                ?.trim()
+                                ?.takeIf { it.isNotEmpty() }
+                            val recordPath = sessionWorkspaceKey(command, dataCwd, workspacePath)
+                            if (recordPath != null) {
+                                recordSessionId(
+                                    recordPath,
+                                    genBefore,
+                                    expectedEpoch = if (command == "get_state") epochBefore else null,
+                                    stateJson = stateJson,
+                                    allowInactiveWorkspace = recordPath != workspacePath,
+                                )
+                            }
                         }
                     }
                 }
@@ -579,11 +607,12 @@ class AgentConnection(private val context: Context) : AgentBackend {
         expectedGen: Long,
         expectedEpoch: Long?,
         stateJson: String,
+        allowInactiveWorkspace: Boolean = false,
     ) {
         val sessionId = extractSessionId(stateJson) ?: return
         synchronized(sessionLock) {
             if (runtimeGeneration == expectedGen &&
-                activeRuntimePath == workspacePath &&
+                (allowInactiveWorkspace || activeRuntimePath == workspacePath) &&
                 (expectedEpoch == null || sessionEpoch == expectedEpoch)
             ) {
                 sessionIdsByWorkspace[workspacePath] = sessionId

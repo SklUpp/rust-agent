@@ -280,6 +280,7 @@ data class ChatUiState(
     val advisorStatus: String? = null,
     val subagentTranscript: SubagentTranscript? = null,
     val subagentTranscriptLoading: Boolean = false,
+    val sessionId: String? = null,
     val branchMessages: List<BranchMessage> = emptyList(),
     val pendingOpenUrl: String? = null,
     val messagesNextCursor: String? = null,

@@ -48,6 +48,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
     private var bashSeq = 0
     private var imageSeq = 0
     private var dialogTimeoutJob: Job? = null
+    private var branchGeneration = 0L
 
     private val SESSION_TRANSITION_COMMANDS = setOf(
         "switch_session",
@@ -836,15 +837,16 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
      * instead of sending an invalid id.
      */
     fun branchFromMessage(message: ChatMessage) {
-        matchBranchPoint(_state.value.branchMessages, message)?.let { point ->
-            branchTo(point.entryId)
-            return
-        }
+        val generation = branchGeneration
+        val requestedSession = _state.value.sessionId
         viewModelScope.launch {
             repository.request(timeoutMs = 15_000L) { id ->
                 RpcCommand.GetBranchMessages(id = id)
             }
                 .onSuccess { frame ->
+                    if (generation != branchGeneration || requestedSession != _state.value.sessionId) {
+                        return@onSuccess
+                    }
                     val points = parseBranchMessages(frame.data)
                     _state.update { it.copy(branchMessages = points) }
                     val matched = matchBranchPoint(points, message)
@@ -1304,7 +1306,16 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                         "get_available_commands" -> applyAvailableCommands(frame.data)
                         "get_subagents" -> applySubagents(frame.data)
                     }
-                    if (frame.command in SESSION_TRANSITION_COMMANDS) refresh()
+                    if (frame.command in SESSION_TRANSITION_COMMANDS) {
+                        branchGeneration += 1
+                        _state.update {
+                            it.copy(
+                                branchMessages = emptyList(),
+                                branchPickerRequested = false,
+                            )
+                        }
+                        refresh()
+                    }
                 }
             }
             RpcFrameTypes.AGENT_START -> invalidateMessagesPaging()
@@ -2081,8 +2092,17 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val steeringMode = objectValue.str("steeringMode")
         val followUpMode = objectValue.str("followUpMode")
         val interruptMode = objectValue.str("interruptMode")
+        val sessionId = objectValue.str("sessionId") ?: objectValue.str("sessionFile")
+        val previousSession = _state.value.sessionId
+        val sessionChanged = sessionId != null &&
+            previousSession != null &&
+            previousSession != sessionId
+        if (sessionChanged) branchGeneration += 1
         _state.update {
             it.copy(
+                sessionId = sessionId ?: it.sessionId,
+                branchMessages = if (sessionChanged) emptyList() else it.branchMessages,
+                branchPickerRequested = if (sessionChanged) false else it.branchPickerRequested,
                 streaming = streaming,
                 currentModel = modelLabel ?: it.currentModel,
                 thinkingLevel = thinkingLevel ?: it.thinkingLevel,

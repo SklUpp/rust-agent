@@ -1237,18 +1237,15 @@ class ChatViewModelTest {
             val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
             advanceUntilIdle()
 
-            viewModel.loadBranchMessages()
+            viewModel.branchFromMessage(
+                ChatMessage(id = "msg-0", role = "user", text = "earlier ask"),
+            )
             runCurrent()
             val listId = requestIdFor(backend, "get_branch_messages")
             assertNotNull(listId)
             backend.frames.emit(
                 """{"type":"response","id":"$listId","command":"get_branch_messages","success":true,""" +
                     """"data":{"messages":[{"entryId":"e1","role":"user","text":"earlier ask"}]}}""",
-            )
-            advanceUntilIdle()
-
-            viewModel.branchFromMessage(
-                ChatMessage(id = "msg-0", role = "user", text = "earlier ask"),
             )
             runCurrent()
             val branchId = requestIdFor(backend, "branch")
@@ -1263,6 +1260,99 @@ class ChatViewModelTest {
             )
             advanceUntilIdle()
         }
+
+    @Test
+    fun sessionChangeClearsBranchMessages() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        backend.stateResult = """{"isStreaming":false,"sessionId":"s1"}"""
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.loadBranchMessages()
+        runCurrent()
+        val listId = requestIdFor(backend, "get_branch_messages")
+        assertNotNull(listId)
+        backend.frames.emit(
+            """{"type":"response","id":"$listId","command":"get_branch_messages","success":true,""" +
+                """"data":{"messages":[{"entryId":"e1","role":"user","text":"old ask"}]}}""",
+        )
+        advanceUntilIdle()
+        assertEquals(1, viewModel.state.value.branchMessages.size)
+
+        backend.stateResult = """{"isStreaming":false,"sessionId":"s2"}"""
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value.branchMessages.isEmpty())
+    }
+
+    @Test
+    fun branchFromMessageDoesNotUseStalePointsAfterSessionChange() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            backend.stateResult = """{"isStreaming":false,"sessionId":"s1"}"""
+            val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+            advanceUntilIdle()
+
+            viewModel.loadBranchMessages()
+            runCurrent()
+            val listId = requestIdFor(backend, "get_branch_messages")
+            assertNotNull(listId)
+            backend.frames.emit(
+                """{"type":"response","id":"$listId","command":"get_branch_messages","success":true,""" +
+                    """"data":{"messages":[{"entryId":"e1","role":"user","text":"old ask"}]}}""",
+            )
+            advanceUntilIdle()
+
+            backend.stateResult = """{"isStreaming":false,"sessionId":"s2"}"""
+            viewModel.refresh()
+            advanceUntilIdle()
+
+            viewModel.branchFromMessage(
+                ChatMessage(id = "msg-0", role = "user", text = "old ask"),
+            )
+            runCurrent()
+            assertTrue(
+                "stale entry id must not be branched",
+                backend.sent.none { it.contains("\"type\":\"branch\"") },
+            )
+            val freshListId = requestIdFor(backend, "get_branch_messages")
+            assertNotNull(freshListId)
+            backend.frames.emit(
+                """{"type":"response","id":"$freshListId","command":"get_branch_messages","success":true,""" +
+                    """"data":{"messages":[]}}""",
+            )
+            advanceUntilIdle()
+
+            assertTrue(backend.sent.none { it.contains("\"type\":\"branch\"") })
+            assertTrue(viewModel.state.value.branchPickerRequested)
+        }
+
+    @Test
+    fun switchSessionResponseClearsBranchMessages() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        backend.stateResult = """{"isStreaming":false,"sessionId":"s1"}"""
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        viewModel.loadBranchMessages()
+        runCurrent()
+        val listId = requestIdFor(backend, "get_branch_messages")
+        assertNotNull(listId)
+        backend.frames.emit(
+            """{"type":"response","id":"$listId","command":"get_branch_messages","success":true,""" +
+                """"data":{"messages":[{"entryId":"e1","role":"user","text":"old ask"}]}}""",
+        )
+        advanceUntilIdle()
+        assertEquals(1, viewModel.state.value.branchMessages.size)
+
+        backend.frames.emit(
+            """{"type":"response","command":"switch_session","success":true}""",
+        )
+        advanceUntilIdle()
+
+        assertTrue(viewModel.state.value.branchMessages.isEmpty())
+    }
 
     @Test
     fun forkResponseTriggersRefresh() = runTest(mainDispatcherRule.dispatcher) {

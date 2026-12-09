@@ -53,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -117,6 +118,8 @@ fun AppNavHost(
     var showTitlePicker by remember { mutableStateOf(false) }
     var settingsCatalog by remember { mutableStateOf<JsonElement?>(null) }
     var settingsLoading by remember { mutableStateOf(false) }
+    var catalogGeneration by remember { mutableStateOf(0L) }
+    var catalogLoadJob by remember { mutableStateOf<Job?>(null) }
     var blobGcResult by remember { mutableStateOf<JsonElement?>(null) }
     var blobGcLoading by remember { mutableStateOf(false) }
     val settingsScope = rememberCoroutineScope()
@@ -170,13 +173,21 @@ fun AppNavHost(
     }
 
     fun reloadSettingsCatalog() {
+        catalogGeneration += 1L
+        val generation = catalogGeneration
+        val workspace = activeWorkspace.absolutePath
+        catalogLoadJob?.cancel()
         settingsLoading = true
-        settingsScope.launch {
-            val workspace = activeWorkspace.absolutePath
+        catalogLoadJob = settingsScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     Json.parseToJsonElement(connection.getSettingsCatalog(workspace, configDirPath))
                 }
+            }
+            if (generation != catalogGeneration ||
+                workspace != activeWorkspace.absolutePath
+            ) {
+                return@launch
             }
             settingsLoading = false
             result.getOrNull()?.let { settingsCatalog = it }
@@ -184,8 +195,15 @@ fun AppNavHost(
     }
 
     LaunchedEffect(activeWorkspace.absolutePath) {
+        catalogGeneration += 1L
+        catalogLoadJob?.cancel()
+        catalogLoadJob = null
         settingsCatalog = null
-        if (showSettings) reloadSettingsCatalog()
+        if (showSettings) {
+            reloadSettingsCatalog()
+        } else {
+            settingsLoading = false
+        }
     }
 
     fun applySetting(path: String, valueJson: String) {
