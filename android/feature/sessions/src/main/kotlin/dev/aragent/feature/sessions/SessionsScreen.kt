@@ -66,7 +66,6 @@ import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.NoticeBanner
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -92,30 +91,18 @@ fun SessionsScreen(
     onExportHtml: () -> Unit = {},
     onCompactSession: () -> Unit = {},
     onHandoff: (String?) -> Unit = {},
-    activeWorkspacePath: String? = null,
+    onToggleWorkspaceFilter: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var pathInput by rememberSaveable { mutableStateOf("") }
     var branchInput by rememberSaveable { mutableStateOf("") }
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
-    var filterCurrentWorkspace by rememberSaveable { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<SessionEntry?>(null) }
-    val normalizedWorkspace = remember(activeWorkspacePath) {
-        activeWorkspacePath?.let { raw -> runCatching { File(raw).canonicalPath }.getOrElse { raw } }
-    }
     val hasAnyCwd = remember(state.sessions) { state.sessions.any { !it.cwd.isNullOrBlank() } }
-    val visibleSessions = remember(state.sessions, filterCurrentWorkspace, normalizedWorkspace) {
-        if (!filterCurrentWorkspace || normalizedWorkspace == null) {
-            state.sessions
-        } else {
-            state.sessions.filter { entry ->
-                val entryCwd = entry.cwd ?: return@filter false
-                val canonical = runCatching { File(entryCwd).canonicalPath }.getOrElse { entryCwd }
-                canonical == normalizedWorkspace
-            }
-        }
-    }
+    val visibleSessions = state.visibleSessions
+    val filterCurrentWorkspace = state.filterByWorkspace
+    val showWorkspaceFilter = state.activeWorkspaceCanonicalPath != null && hasAnyCwd
     val selectedModel = state.models.firstOrNull { it.label == state.currentModel }
         ?: state.models.firstOrNull()
     val dateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
@@ -251,16 +238,16 @@ fun SessionsScreen(
                         style = MaterialTheme.typography.titleSmall,
                     )
                 }
-                if (normalizedWorkspace != null && hasAnyCwd) {
+                if (showWorkspaceFilter) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = !filterCurrentWorkspace,
-                            onClick = { filterCurrentWorkspace = false },
+                            onClick = { onToggleWorkspaceFilter(false) },
                             label = { Text("All") },
                         )
                         FilterChip(
                             selected = filterCurrentWorkspace,
-                            onClick = { filterCurrentWorkspace = true },
+                            onClick = { onToggleWorkspaceFilter(true) },
                             label = { Text("Project") },
                         )
                     }
@@ -284,7 +271,7 @@ fun SessionsScreen(
                     },
                     actionLabel = if (filterCurrentWorkspace && state.sessions.isNotEmpty()) "Show all" else "Open Chat",
                     onAction = if (filterCurrentWorkspace && state.sessions.isNotEmpty()) {
-                        { filterCurrentWorkspace = false }
+                        { onToggleWorkspaceFilter(false) }
                     } else {
                         onOpenChat
                     },
@@ -292,6 +279,7 @@ fun SessionsScreen(
             }
         } else {
             items(visibleSessions, key = { it.path }) { session ->
+                val isSelected = session.path == state.selectedSessionPath
                 val isCurrent = session.path == state.sessionFile
                 val displayName = session.name.ifBlank {
                     session.path.substringAfterLast('/').removeSuffix(".jsonl")
@@ -342,7 +330,7 @@ fun SessionsScreen(
                         Text(
                             text = buildString {
                                 session.cwd?.let { cwd ->
-                                    append(File(cwd).name.ifBlank { cwd })
+                                    append(cwd.trimEnd('/').substringAfterLast('/').ifBlank { cwd })
                                     append(" · ")
                                 }
                                 append(session.path.substringAfterLast('/'))

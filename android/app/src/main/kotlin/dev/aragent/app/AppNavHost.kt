@@ -302,7 +302,7 @@ fun AppNavHost(
                                 onAbortAndPrompt = chatVm::abortAndPrompt,
                                 onLoadNextMessagesPage = { chatVm.loadNextMessagesPage() },
                                 onLoadFirstMessagesPage = { chatVm.loadMessagesPage() },
-                                onOpenModelPicker = { if (chatState.models.isEmpty()) chatVm.loadModels() },
+                                onOpenModelPicker = { if (chatState.availableModels.isEmpty()) chatVm.loadModels() },
                             )
                         }
                         composable(Route.Projects.route) {
@@ -325,6 +325,9 @@ fun AppNavHost(
                         }
                         composable(Route.Sessions.route) {
                             val sessionsState by sessionsVm.state.collectAsState()
+                            androidx.compose.runtime.LaunchedEffect(activeWorkspace.absolutePath) {
+                                sessionsVm.setActiveWorkspacePath(activeWorkspace.absolutePath)
+                            }
                             SessionsScreen(
                                 state = sessionsState,
                                 onNewSession = sessionsVm::newSession,
@@ -346,8 +349,8 @@ fun AppNavHost(
                                 onDeleteSession = sessionsVm::deleteSession,
                                 onExportHtml = { sessionsVm.exportHtml() },
                                 onCompactSession = { sessionsVm.compactSession() },
+                                onToggleWorkspaceFilter = sessionsVm::setFilterByWorkspace,
                                 onHandoff = { instructions -> sessionsVm.handoff(instructions) },
-                                activeWorkspacePath = activeWorkspace.absolutePath,
                             )
                         }
                         composable(Route.Router.route) {
@@ -380,9 +383,9 @@ fun AppNavHost(
             fastModeEnabled = chatState.fastModeEnabled,
             autoRetryEnabled = chatState.autoRetry,
             autoCompactionEnabled = chatState.autoCompaction,
-            steeringMode = chatState.steeringMode,
-            followUpMode = chatState.followUpMode,
-            interruptMode = chatState.interruptMode,
+            steeringMode = chatState.steeringMode ?: "one-at-a-time",
+            followUpMode = chatState.followUpMode ?: "one-at-a-time",
+            interruptMode = chatState.interruptMode ?: "wait",
             onToggleFastMode = chatVm::setFastMode,
             onToggleAutoRetry = chatVm::setAutoRetry,
             onToggleAutoCompaction = chatVm::toggleAutoCompaction,

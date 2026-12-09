@@ -382,16 +382,28 @@ class AgentConnection(private val context: Context) : AgentBackend {
                         .apply()
                 }
                 if (command == "cycle_model") {
-                    val cycledThinking = data.optString("thinkingLevel").trim()
-                    if (cycledThinking.isNotEmpty()) {
+                    val cycledThinking = if (data.isNull("thinkingLevel")) {
+                        ""
+                    } else {
+                        data.optString("thinkingLevel").trim()
+                    }
+                    if (cycledThinking.isNotEmpty() && cycledThinking != "auto") {
                         uiPrefs.edit().putString(PREF_THINKING_LEVEL, cycledThinking).apply()
+                    } else {
+                        uiPrefs.edit().remove(PREF_THINKING_LEVEL).apply()
                     }
                 }
             }
             if (command == "cycle_thinking_level" && data != null) {
-                val level = data.optString("level").ifBlank { data.optString("thinkingLevel") }.trim()
-                if (level.isNotEmpty()) {
-                    uiPrefs.edit().putString(PREF_THINKING_LEVEL, level).apply()
+                val rawLevel = when {
+                    !data.isNull("level") -> data.optString("level")
+                    !data.isNull("thinkingLevel") -> data.optString("thinkingLevel")
+                    else -> ""
+                }.trim()
+                if (rawLevel.isNotEmpty() && rawLevel != "auto") {
+                    uiPrefs.edit().putString(PREF_THINKING_LEVEL, rawLevel).apply()
+                } else {
+                    uiPrefs.edit().remove(PREF_THINKING_LEVEL).apply()
                 }
             }
             if (command in setOf("get_state", "switch_session", "new_session", "fork", "branch", "set_thinking_level")) {
@@ -407,9 +419,15 @@ class AgentConnection(private val context: Context) : AgentBackend {
                         if (command == "set_thinking_level") {
                             runCatching { JSONObject(stateJson) }.getOrNull()?.let { state ->
                                 if (state.optBoolean("ok", true)) {
-                                    val level = state.optString("thinkingLevel").trim()
-                                    if (level.isNotEmpty()) {
+                                    val level = if (state.isNull("thinkingLevel")) {
+                                        ""
+                                    } else {
+                                        state.optString("thinkingLevel").trim()
+                                    }
+                                    if (level.isNotEmpty() && level != "auto") {
                                         uiPrefs.edit().putString(PREF_THINKING_LEVEL, level).apply()
+                                    } else {
+                                        uiPrefs.edit().remove(PREF_THINKING_LEVEL).apply()
                                     }
                                 }
                             }

@@ -34,6 +34,7 @@ data class SessionEntry(
     val sizeKb: Long = 0L,
     val sessionName: String? = null,
     val cwd: String? = null,
+    val canonicalCwd: String? = null,
 )
 
 /** One user message on the active branch (`get_branch_messages`). */
@@ -79,6 +80,8 @@ data class SessionsUiState(
     val fastModeEnabled: Boolean = false,
     val advisorInfo: AdvisorInfo = AdvisorInfo(),
     val exportedHtmlPath: String? = null,
+    val activeWorkspaceCanonicalPath: String? = null,
+    val filterByWorkspace: Boolean = false,
     val status: String? = null,
     val error: String? = null,
 ) {
@@ -87,6 +90,15 @@ data class SessionsUiState(
     val contextWindow: Long get() = stats.contextWindow
     val messageCount: Int get() = stats.messageCount
     val autoCompaction: Boolean get() = stats.autoCompaction
+    val visibleSessions: List<SessionEntry>
+        get() {
+            val target = activeWorkspaceCanonicalPath
+            return if (!filterByWorkspace || target == null) {
+                sessions
+            } else {
+                sessions.filter { it.canonicalCwd == target }
+            }
+        }
 }
 
 class SessionsViewModel(
@@ -105,19 +117,38 @@ class SessionsViewModel(
         loadStats()
     }
 
+    fun setActiveWorkspacePath(path: String?) {
+        viewModelScope.launch {
+            val canonical = withContext(ioDispatcher) {
+                path?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                    runCatching { File(raw).canonicalPath }.getOrElse { raw }
+                }
+            }
+            _state.update { it.copy(activeWorkspaceCanonicalPath = canonical) }
+        }
+    }
+
+    fun setFilterByWorkspace(enabled: Boolean) {
+        _state.update { it.copy(filterByWorkspace = enabled) }
+    }
+
     fun loadSessions() {
         viewModelScope.launch {
-            val nativeEntries = repository.listSessions(sessionsDir.absolutePath)
-                .getOrNull()
-                ?.let(::parseNativeSessions)
-                .orEmpty()
+            val nativeEntries = withContext(ioDispatcher) {
+                repository.listSessions(sessionsDir.absolutePath)
+                    ?.let { raw -> runCatching { json.parseToJsonElement(raw) }.getOrNull() }
+                    ?.let(::parseNativeSessions)
+                    .orEmpty()
+            }
             val legacyEntries = withContext(ioDispatcher) { scanLegacyJsonlSessions() }
-            val merged = (nativeEntries + legacyEntries)
-                .distinctBy { entry ->
-                    runCatching { File(entry.path).canonicalPath }.getOrElse { entry.path }
-                }
-                .sortedByDescending { it.modified }
-                .take(MAX_SESSIONS)
+            val merged = withContext(ioDispatcher) {
+                (nativeEntries + legacyEntries)
+                    .distinctBy { entry ->
+                        runCatching { File(entry.path).canonicalPath }.getOrElse { entry.path }
+                    }
+                    .sortedByDescending { it.modified }
+                    .take(MAX_SESSIONS)
+            }
             _state.update { it.copy(sessions = merged) }
         }
     }
@@ -133,6 +164,7 @@ class SessionsViewModel(
             val modified = obj["modifiedMs"].asLongOrNull() ?: 0L
             val sizeBytes = obj["sizeBytes"].asLongOrNull() ?: 0L
             val cwd = obj["cwd"].asStringOrNull()?.takeIf { it.isNotBlank() }
+            val canonicalCwd = cwd?.let { raw -> runCatching { File(raw).canonicalPath }.getOrElse { raw } }
             SessionEntry(
                 name = title ?: formatSessionTitle("$id.jsonl"),
                 path = path,
@@ -140,6 +172,7 @@ class SessionsViewModel(
                 sizeKb = sizeBytes / 1024L,
                 sessionName = title,
                 cwd = cwd,
+                canonicalCwd = canonicalCwd,
             )
         }
     }

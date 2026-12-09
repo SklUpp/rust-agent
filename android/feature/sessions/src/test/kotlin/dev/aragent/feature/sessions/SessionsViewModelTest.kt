@@ -399,4 +399,51 @@ class SessionsViewModelTest {
 
             assertEquals("/sdcard/Projects/demo", viewModel.state.value.sessions.single().cwd)
         }
+    @Test
+    fun workspaceFilterMatchesCanonicalCwdAndToggles() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val sessionsDir = temp.newFolder("sessions")
+            val projectA = temp.newFolder("project-a")
+            val projectB = temp.newFolder("project-b")
+            val relativeA = File(projectA, "../project-a").path
+            backend.listSessionsResult = buildJsonObject {
+                put("ok", true)
+                put(
+                    "sessions",
+                    kotlinx.serialization.json.buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("id", "a1")
+                                put("title", "Project A session")
+                                put("cwd", relativeA)
+                                put("modifiedMs", 7000L)
+                                put("sizeBytes", 512L)
+                                put("path", File(sessionsDir, "a1.jsonl").absolutePath)
+                            },
+                        )
+                        add(
+                            buildJsonObject {
+                                put("id", "b1")
+                                put("title", "Project B session")
+                                put("cwd", projectB.absolutePath)
+                                put("modifiedMs", 6000L)
+                                put("sizeBytes", 512L)
+                                put("path", File(sessionsDir, "b1.jsonl").absolutePath)
+                            },
+                        )
+                    },
+                )
+            }.toString()
+
+            val viewModel = createViewModel(backend, sessionsDir, mainDispatcherRule.dispatcher)
+            viewModel.setActiveWorkspacePath(projectA.absolutePath)
+            advanceUntilIdle()
+
+            assertEquals(2, viewModel.state.value.visibleSessions.size)
+            viewModel.setFilterByWorkspace(true)
+            assertEquals(listOf("Project A session"), viewModel.state.value.visibleSessions.map { it.name })
+            viewModel.setFilterByWorkspace(false)
+            assertEquals(2, viewModel.state.value.visibleSessions.size)
+        }
 }
