@@ -666,3 +666,254 @@ fn init_runtime_applies_and_rejects_thinking_level() {
 
 	let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_catalog_and_set_setting_use_the_host_config_dir() {
+	let dir = temp_dir("settings");
+	let workspace = dir.join("workspace");
+	let config_dir = dir.join("config");
+	let bridge = Bridge::new();
+	let workspace_str = workspace.to_string_lossy().to_string();
+	let config_str = config_dir.to_string_lossy().to_string();
+	let key = "model.streamPartial.memorySnapshotChunks";
+
+	let catalog = envelope(&bridge.get_settings_catalog(&workspace_str, &config_str));
+	assert_eq!(catalog["ok"], true, "{catalog}");
+	let settings = catalog["settings"].as_array().expect("settings array");
+	assert!(settings.len() > 1, "{catalog}");
+	let initial = settings
+		.iter()
+		.find(|entry| entry["path"] == key)
+		.expect("schema entry")
+		.clone();
+	assert_eq!(initial["credential"], false);
+	assert_eq!(initial["isModified"], false);
+	assert!(initial["effectiveValue"].is_number(), "{initial}");
+	assert!(initial["ui"].is_object(), "{initial}");
+
+	assert_eq!(envelope(&bridge.set_setting(&workspace_str, &config_str, key, "7"))["ok"], true);
+	let updated = envelope(&bridge.get_settings_catalog(&workspace_str, &config_str));
+	let updated = updated["settings"]
+		.as_array()
+		.expect("settings array")
+		.iter()
+		.find(|entry| entry["path"] == key)
+		.expect("schema entry")
+		.clone();
+	assert_eq!(updated["effectiveValue"], json!(7));
+	assert_eq!(updated["isModified"], true);
+
+	// `null` deletes the key; malformed values and unknown keys are refused.
+	assert_eq!(
+		envelope(&bridge.set_setting(&workspace_str, &config_str, key, "null"))["ok"],
+		true
+	);
+	assert_eq!(
+		envelope(&bridge.set_setting(&workspace_str, &config_str, key, "not json"))["ok"],
+		false
+	);
+	assert_eq!(
+		envelope(&bridge.set_setting(&workspace_str, &config_str, "nope.nope", "1"))["ok"],
+		false
+	);
+
+	// Credentials are flagged but never exposed.
+	let secret = "searxng.token";
+	assert_eq!(
+		envelope(&bridge.set_setting(&workspace_str, &config_str, secret, "\"tok\""))["ok"],
+		true
+	);
+	let redacted = envelope(&bridge.get_settings_catalog(&workspace_str, &config_str));
+	let entry = redacted["settings"]
+		.as_array()
+		.expect("settings array")
+		.iter()
+		.find(|entry| entry["path"] == secret)
+		.expect("credential entry")
+		.clone();
+	assert_eq!(entry["credential"], true);
+	assert_eq!(entry["redacted"], true);
+	assert!(entry.get("effectiveValue").is_none(), "{entry}");
+
+	let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn blob_gc_counts_and_deletes_only_unreferenced_orphans() {
+	let dir = temp_dir("blob-gc");
+	let sessions_dir = dir.join("sessions");
+	let blobs_dir = dir.join("blobs");
+	std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+	std::fs::create_dir_all(&blobs_dir).expect("blobs dir");
+	let hash = "c".repeat(64);
+	let blob = blobs_dir.join(&hash);
+	std::fs::write(&blob, b"orphan").expect("blob");
+	// The GC keeps blobs written inside its 5 minute write-grace window.
+	let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+	std::fs::File::options()
+		.write(true)
+		.open(&blob)
+		.expect("open blob")
+		.set_modified(old)
+		.expect("set mtime");
+
+	let bridge = Bridge::new();
+	let dir_str = sessions_dir.to_string_lossy().to_string();
+
+	let dry = envelope(&bridge.run_blob_gc(&dir_str, false));
+	assert_eq!(dry["ok"], true, "{dry}");
+	assert_eq!(dry["referenced"], json!(0));
+	assert_eq!(dry["candidates"], json!(1));
+	assert_eq!(dry["wouldDelete"], json!(1));
+	assert_eq!(dry["deleted"], json!(0));
+	assert!(blob.is_file(), "dry run must not delete");
+
+	let applied = envelope(&bridge.run_blob_gc(&dir_str, true));
+	assert_eq!(applied["ok"], true, "{applied}");
+	assert_eq!(applied["deleted"], json!(1));
+	assert_eq!(applied["bytes"], json!(6));
+	assert!(!blob.exists(), "apply must delete the orphan");
+
+	let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn move_session_and_export_session_zip_round_trip() {
+	let dir = temp_dir("move-export");
+	let sessions_dir = dir.join("sessions");
+	let target = dir.join("target");
+	std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+	std::fs::create_dir_all(&target).expect("target dir");
+
+	let sink = Arc::new(Collector::default());
+	let bridge = Bridge::new();
+	let cfg = json!({
+		"workspaceDir": dir.join("workspace"),
+		"configDir": dir.join("config"),
+		"sessionsDir": sessions_dir,
+		"approvalMode": "always-ask",
+		"noSession": false
+	})
+	.to_string();
+	assert_eq!(envelope(&bridge.init_runtime(&cfg, sink.clone()))["ok"], true);
+	assert_eq!(sink.wait_for(|frame| frame["type"] == "ready")["type"], "ready");
+	let session_id = serde_json::from_str::<Value>(&bridge.get_state())
+		.expect("state JSON")["sessionId"]
+		.as_str()
+		.expect("sessionId")
+		.to_string();
+	bridge.shutdown_runtime();
+
+	let dir_str = sessions_dir.to_string_lossy().to_string();
+	let target_str = target.to_string_lossy().to_string();
+	let moved = envelope(&bridge.move_session(&dir_str, &session_id, &target_str));
+	assert_eq!(moved["ok"], true, "{moved}");
+	assert_eq!(
+		moved["sessionPath"].as_str().expect("sessionPath").to_string(),
+		sessions_dir
+			.join(format!("{session_id}.jsonl"))
+			.to_string_lossy()
+			.to_string()
+	);
+	assert_eq!(
+		moved["cwd"].as_str().expect("cwd").to_string(),
+		std::fs::canonicalize(&target)
+			.expect("canonical target")
+			.to_string_lossy()
+			.to_string()
+	);
+
+	let output = dir.join("export.zip");
+	let output_str = output.to_string_lossy().to_string();
+	let exported = envelope(&bridge.export_session_zip(&dir_str, &session_id, &output_str));
+	assert_eq!(exported["ok"], true, "{exported}");
+	assert_eq!(exported["outputPath"], json!(output_str));
+	assert!(output.is_file(), "zip must exist");
+	assert_eq!(
+		exported["bytes"].as_u64().expect("bytes"),
+		std::fs::metadata(&output).expect("zip metadata").len()
+	);
+
+	assert_eq!(
+		envelope(&bridge.export_session_zip(&dir_str, "../escape", &output_str))["ok"],
+		false
+	);
+	assert_eq!(
+		envelope(&bridge.export_session_zip(&dir_str, "missing-session", &output_str))["ok"],
+		false
+	);
+	assert_eq!(envelope(&bridge.move_session(&dir_str, "missing-session", &target_str))["ok"], false);
+
+	let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn side_question_context_breakdown_and_queue_commands_respond() {
+	let dir = temp_dir("side");
+	let sink = Arc::new(Collector::default());
+	let bridge = Bridge::new();
+	assert_eq!(envelope(&bridge.init_runtime(&config(&dir), sink.clone()))["ok"], true);
+	assert_eq!(sink.wait_for(|frame| frame["type"] == "ready")["type"], "ready");
+
+	let sent = envelope(&bridge.send_command(
+		&json!({ "type": "get_context_breakdown", "id": "c1" }).to_string(),
+	));
+	assert_eq!(sent["ok"], true, "{sent}");
+	let breakdown = sink.wait_for(|frame| frame["type"] == "response" && frame["id"] == "c1");
+	assert_eq!(breakdown["success"], true, "{breakdown}");
+	let data = &breakdown["data"];
+	assert!(data["totalTokens"].is_u64(), "{data}");
+	assert!(data["contextWindow"].is_u64(), "{data}");
+	assert!(data["autoCompactBuffer"].is_u64(), "{data}");
+	assert!(data["freeTokens"].is_u64(), "{data}");
+	let categories = data["categories"].as_array().expect("categories");
+	let keys: Vec<&str> = categories
+		.iter()
+		.filter_map(|category| category["key"].as_str())
+		.collect();
+	assert_eq!(
+		keys,
+		["systemPrompt", "systemTools", "systemContext", "skills", "messages"]
+	);
+
+	let sent = envelope(&bridge.send_command(&json!({ "type": "get_queue", "id": "q1" }).to_string()));
+	assert_eq!(sent["ok"], true, "{sent}");
+	let queue = sink.wait_for(|frame| frame["type"] == "response" && frame["id"] == "q1");
+	assert_eq!(queue["success"], true, "{queue}");
+	assert_eq!(queue["data"]["steering"], json!([]));
+	assert_eq!(queue["data"]["followUp"], json!([]));
+
+	// Removing from an empty queue reports no removal instead of failing.
+	let sent = envelope(&bridge.send_command(
+		&json!({ "type": "remove_queued", "id": "q2", "queue": "steering", "index": 3 })
+			.to_string(),
+	));
+	assert_eq!(sent["ok"], true, "{sent}");
+	let removed = sink.wait_for(|frame| frame["type"] == "response" && frame["id"] == "q2");
+	assert_eq!(removed["success"], true, "{removed}");
+	assert_eq!(removed["data"]["removed"], Value::Null);
+	assert_eq!(removed["data"]["steering"], json!([]));
+
+	// A blank side question is rejected before any provider call.
+	let sent =
+		envelope(&bridge.send_command(&json!({ "type": "btw", "id": "b1", "question": "  " }).to_string()));
+	assert_eq!(sent["ok"], true, "{sent}");
+	let refused = sink.wait_for(|frame| frame["type"] == "response" && frame["id"] == "b1");
+	assert_eq!(refused["success"], false, "{refused}");
+	assert!(
+		refused["error"]
+			.as_str()
+			.unwrap_or_default()
+			.contains("btw requires a question"),
+		"{refused}"
+	);
+
+	// `get_state` now carries both queue arrays next to the count.
+	let state: Value = serde_json::from_str(&bridge.get_state()).expect("state JSON");
+	assert_eq!(state["queuedSteering"], json!([]));
+	assert_eq!(state["queuedFollowUp"], json!([]));
+	assert_eq!(state["queuedMessageCount"], json!(0));
+
+	bridge.shutdown_runtime();
+	let _ = std::fs::remove_dir_all(&dir);
+}

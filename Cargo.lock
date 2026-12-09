@@ -194,6 +194,7 @@ dependencies = [
  "tokio-util",
  "xutf",
  "xxhash-rust",
+ "zip",
 ]
 
 [[package]]
