@@ -95,6 +95,8 @@ jobs:
         id: setup-ndk
         with:
           ndk-version: ${{ env.NDK_VERSION }}
+      - name: Prepare patched CLIProxyAPI source
+        run: ./router-android/scripts/prepare-cpa.sh
       - name: Test router module
         run: |
           set -euo pipefail
@@ -113,19 +115,23 @@ jobs:
           export CGO_ENABLED=1
           export GOOS=android
           export GOARCH=arm64
+          # Rebuild the patched source and compile the out-of-process plugin
+          # shim with the same NDK clang used for librouter.so.
+          "$GITHUB_WORKSPACE/router-android/scripts/prepare-cpa.sh" --build-shim
           mkdir -p dist-native
           cd router-android
           # -s -w keeps the shipped c-shared library small; unstripped was ~105 MB.
           # -checklinkname=0 is required on Go 1.23+ for wlynxg/anet's Android net.zoneCache linkname.
           go build -trimpath -buildmode=c-shared -ldflags="-s -w -checklinkname=0" \
             -o "$GITHUB_WORKSPACE/dist-native/librouter.so" .
-      - name: Assert librouter.so PT_LOAD alignment (16 KB)
+      - name: Assert librouter.so and plugin shim PT_LOAD alignment (16 KB)
         env:
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           .github/scripts/check-16kb-elf.sh \
             "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
-            dist-native/librouter.so
+            dist-native/librouter.so \
+            router-android/.cpa-src/internal/pluginhost/plugin_shim_android_arm64
       - name: Upload librouter.so
         uses: actions/upload-artifact@v4
         with:
@@ -465,6 +471,8 @@ jobs:
             -o target/about/quickjs-ng-LICENSE.txt
           test -s target/about/python-LICENSE.txt
           test -s target/about/quickjs-ng-LICENSE.txt
+      - name: Prepare patched CLIProxyAPI source
+        run: ./router-android/scripts/prepare-cpa.sh
       - name: Verify Go modules and collect manifest
         run: |
           set -euo pipefail

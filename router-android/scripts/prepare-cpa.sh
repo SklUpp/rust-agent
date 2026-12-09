@@ -75,7 +75,10 @@ dest="$ROOT/.cpa-src"
 echo "prepare-cpa: copying $src -> $dest"
 rm -rf "$dest"
 mkdir -p "$dest"
-cp -R "$src/." "$dest/"
+# The module cache is read-only (0444 files, 0555 dirs). tar delays directory
+# permission restoration, so the extraction succeeds and chmod makes the tree
+# writable for patch.
+( cd "$src" && tar -cf - . ) | ( cd "$dest" && tar -xf - )
 chmod -R u+rwX "$dest"
 
 shopt -s nullglob
