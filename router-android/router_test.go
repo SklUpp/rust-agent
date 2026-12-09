@@ -63,6 +63,28 @@ func decodeStatus(t *testing.T, payload string) statusPayload {
 	return status
 }
 
+func managementGET(t *testing.T, port int, secret, path string) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+path, nil)
+	if err != nil {
+		t.Fatalf("build GET %s: %v", path, err)
+	}
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return resp.StatusCode, body
+}
+
 func TestEnvelopeRejectsNonLoopbackHost(t *testing.T) {
 	for _, host := range []string{"0.0.0.0", "localhost", "::1", "192.168.1.10"} {
 		t.Run(host, func(t *testing.T) {
@@ -602,7 +624,10 @@ func TestPanelSessionCookieExchange(t *testing.T) {
 	}
 }
 
-func TestManagementLogEndpointsServeMainLog(t *testing.T) {
+// StartRouter (the c-shared entry point) delegates to startRouterPayload; this
+// exercises the full start path and reads main.log back through the management
+// log endpoints.
+func TestStartRouterCreatesMainLogAndServesLogs(t *testing.T) {
 	stateDir := t.TempDir()
 	port := freePort(t)
 	secret := "log-endpoint-secret"
@@ -615,35 +640,22 @@ func TestManagementLogEndpointsServeMainLog(t *testing.T) {
 	t.Cleanup(func() { _ = stopRouterPayload() })
 
 	mainLog := filepath.Join(stateDir, "logs", "main.log")
-	if info, err := os.Stat(mainLog); err != nil || info.Size() == 0 {
-		t.Fatalf("main.log missing or empty after start: %v", err)
+	mainLogData, err := os.ReadFile(mainLog)
+	if err != nil {
+		t.Fatalf("read main.log after start: %v", err)
 	}
-
-	base := "http://127.0.0.1:" + strconv.Itoa(port)
-	client := &http.Client{Timeout: 5 * time.Second}
-	get := func(path string) (int, []byte) {
-		t.Helper()
-		req, err := http.NewRequest(http.MethodGet, base+path, nil)
-		if err != nil {
-			t.Fatalf("build GET %s: %v", path, err)
-		}
-		req.Header.Set("Authorization", "Bearer "+secret)
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("GET %s: %v", path, err)
-		}
-		body, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		return resp.StatusCode, body
+	if len(bytes.TrimSpace(mainLogData)) == 0 {
+		t.Fatal("main.log is empty after start")
+	}
+	if !strings.Contains(string(mainLogData), "router running") {
+		t.Fatalf("main.log does not contain the startup line: %s", mainLogData)
 	}
 
 	// Legacy v0 log endpoint and the v8 observability endpoint must both serve
 	// lines from <stateDir>/logs/main.log.
+	var v0Lines []string
 	for _, path := range []string{"/v0/management/logs", "/v8/management/observability/logs"} {
-		code, body := get(path)
+		code, body := managementGET(t, port, secret, path)
 		if code != http.StatusOK {
 			t.Fatalf("GET %s status = %d: %s", path, code, body)
 		}
@@ -656,10 +668,22 @@ func TestManagementLogEndpointsServeMainLog(t *testing.T) {
 		if len(payload.Lines) == 0 {
 			t.Fatalf("%s returned no lines: %s", path, body)
 		}
+		if path == "/v0/management/logs" {
+			v0Lines = payload.Lines
+		}
+	}
+	if !strings.Contains(strings.Join(v0Lines, "\n"), "router running") {
+		t.Fatalf("v0 logs did not include the startup line: %v", v0Lines)
+	}
+
+	// The management log endpoint must reject unauthenticated callers.
+	code, body := managementGET(t, port, "", "/v0/management/logs")
+	if code == http.StatusOK {
+		t.Fatalf("unauthenticated v0 logs request succeeded: %s", body)
 	}
 
 	// The panel gates its Logs UI on observability.logs.logging-to-file.
-	code, body := get("/v8/management/config")
+	code, body = managementGET(t, port, secret, "/v8/management/config")
 	if code != http.StatusOK {
 		t.Fatalf("GET /v8/management/config status = %d: %s", code, body)
 	}
@@ -677,6 +701,115 @@ func TestManagementLogEndpointsServeMainLog(t *testing.T) {
 	}
 	if enabled, ok := logs["logging-to-file"].(bool); !ok || !enabled {
 		t.Fatalf("observability.logs.logging-to-file = %v, want true (%s)", logs["logging-to-file"], body)
+	}
+}
+
+func TestPrepareStateDirAndProcessEnv(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := prepareStateDir(stateDir); err != nil {
+		t.Fatalf("prepareStateDir: %v", err)
+	}
+	for _, name := range []string{"plugins", "tmp"} {
+		info, err := os.Stat(filepath.Join(stateDir, name))
+		if err != nil {
+			t.Fatalf("stat %s: %v", name, err)
+		}
+		if !info.IsDir() {
+			t.Fatalf("%s is not a directory", name)
+		}
+		if perm := info.Mode().Perm(); perm != 0o700 {
+			t.Fatalf("%s mode = %o, want 700", name, perm)
+		}
+	}
+
+	previous, hadPrevious := os.LookupEnv("TMPDIR")
+	t.Cleanup(func() {
+		restoreRouterTMPDIR()
+		if hadPrevious {
+			_ = os.Setenv("TMPDIR", previous)
+			return
+		}
+		_ = os.Unsetenv("TMPDIR")
+	})
+
+	if err := prepareProcessEnv(stateDir, nil); err != nil {
+		t.Fatalf("prepareProcessEnv: %v", err)
+	}
+	if got, want := os.Getenv("TMPDIR"), filepath.Join(stateDir, "tmp"); got != want {
+		t.Fatalf("TMPDIR = %q, want %q", got, want)
+	}
+}
+
+func TestEnforceConfigSetsPluginsDirAndKeepsEnabled(t *testing.T) {
+	stateDir := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		dir  string
+		want string
+	}{
+		{name: "empty", dir: "", want: filepath.Join(stateDir, "plugins")},
+		{name: "relative", dir: "plugins-relative", want: filepath.Join(stateDir, "plugins")},
+		{name: "absolute", dir: filepath.Join(stateDir, "custom-plugins"), want: filepath.Join(stateDir, "custom-plugins")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &sdkconfig.Config{Port: freePort(t)}
+			cfg.RemoteManagement.SecretKey = "plugins-secret"
+			cfg.Plugins.Enabled = true
+			cfg.Plugins.Dir = tc.dir
+			if err := enforceConfig(cfg, stateDir); err != nil {
+				t.Fatalf("enforceConfig: %v", err)
+			}
+			if cfg.Plugins.Dir != tc.want {
+				t.Fatalf("Plugins.Dir = %q, want %q", cfg.Plugins.Dir, tc.want)
+			}
+			if !cfg.Plugins.Enabled {
+				t.Fatal("Plugins.Enabled was cleared")
+			}
+		})
+	}
+}
+
+func TestMergeExistingConfigPreservesPluginsEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dir         string
+		wantDefault bool
+	}{
+		{name: "empty", dir: "", wantDefault: true},
+		{name: "relative", dir: "relative-plugins", wantDefault: true},
+		{name: "absolute", dir: "custom-plugins", wantDefault: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			customDir := filepath.Join(stateDir, "custom-plugins")
+			dir := tc.dir
+			if dir == "custom-plugins" {
+				dir = customDir
+			}
+			existingYAML := "host: 0.0.0.0\n" +
+				"port: 9999\n" +
+				"remote-management:\n  secret-key: old-secret\n" +
+				"plugins:\n  enabled: true\n  dir: \"" + dir + "\"\n"
+			if err := os.WriteFile(filepath.Join(stateDir, "config.yaml"), []byte(existingYAML), 0o600); err != nil {
+				t.Fatalf("write existing config: %v", err)
+			}
+
+			incoming := &sdkconfig.Config{Port: freePort(t)}
+			incoming.Host = "127.0.0.1"
+			incoming.RemoteManagement.SecretKey = "fresh-secret"
+			merged := mergeExistingConfig(stateDir, incoming)
+
+			want := filepath.Join(stateDir, "plugins")
+			if !tc.wantDefault {
+				want = customDir
+			}
+			if merged.Plugins.Dir != want {
+				t.Fatalf("Plugins.Dir = %q, want %q", merged.Plugins.Dir, want)
+			}
+			if !merged.Plugins.Enabled {
+				t.Fatal("mergeExistingConfig cleared Plugins.Enabled")
+			}
+		})
 	}
 }
 
