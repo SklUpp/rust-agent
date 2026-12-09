@@ -3,9 +3,9 @@ active_epic_id: e15
 active_story_id: e15s04
 git:
   branch: feat/android-apk
-  head: 15a4db7
+  head: 9c7badd
 handoff:
-  last_step_completed: "15a4db7 on feat/android-apk verified by CI 48324714224 (7/7 green: Rust host tests, 16 KB libaragent.so/librouter.so, Go router with /v0+/v8 management logs, CPython+QuickJS eval, JVM unit tests, D83 license gate, debug+release APK) and docs-lint 48324714561 (56 docs). Artifacts: debug APK 87,892,401 B, release R8 APK 67,731,886 B. Phase 11 complete; wave-2 Rust follow-ups (MCP remote auth/oauth discovery, fork leaf via title_change) closed."
+  last_step_completed: "Android UI redesign wave complete: lanes A (shell/settings 9c7badd), B (chat 42e5a3c), C (projects/sessions 3d7208d), D (router 99493ed) built in isolated worktrees, independently reviewed to PASS, merged onto feat/android-apk at 9c7badd and verified by CI 48386295828 (7/7 green: Rust host tests, 16 KB libaragent.so/librouter.so, Go router with /v0+/v8 management logs, CPython+QuickJS eval, Android JVM unit tests, D83 license gate, debug+release APK) and docs-lint 48386295664. Device/screenshot verification not performed; APK install still needs approval."
   open_decisions:
     - "fastproot / Linux rootfs, Caps/ExecPlan/ExecutionBackend, R3 kernel sandbox, prewalk/readSummarize, and targetSdk 34+ marked deferred; targetSdk=28 + useLegacyPackaging=true + Yolo (+ DeniedUnattended) canonical."
     - "Provider OAuth /login remains on Router tab; MCP OAuth 2.1 approved for Phase 10."
@@ -13,6 +13,8 @@ handoff:
     - "Phase 10 approved (Q1/Q4/Q5/Q6/Q7/Q8): ApprovalMode::Write parity, remove TrustStore gate on project hooks/MCP discovery, MCP OAuth 2.1, snapcompact, title/compaction/task roles + live selector (fix local_models.rs:251), context & prompt-cache audit fixes."
     - "Phase 11 approved (Q10): unify docs/ by domain/entity/contract/ADR with YAML frontmatter and CI doc-lint."
     - "R0.4 live Termux filesystem MCP smoke (cf1e673), Android host_tools registration, and R12 v0.2.0 release closure deferred until post-APK."
-next_skill: verify-work
+next_skill: release-branch
 next_work:
-  - "Push feat/android-apk, verify green CI and measure slimmed APK size, then execute Phase 10-11."
+  - "Device pass on a fresh APK: open every tab/sheet, verify insets/IME, deep links, share/export and router theme handling; capture before/after screenshots (none supplied yet)."
+  - "Optional polish: hoist duplicated SettingsPill/StatusPill tone mapping, per-session deep link (aragent://session/{id}), navigationSuiteType() overrides."
+  - "Baseline profile generation on a device with -PbaselineProfile=true, using the same staged native libraries as build-android-apk."

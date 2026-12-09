@@ -3,14 +3,14 @@ title: "Android UI redesign wave — study, contract, lanes"
 kind: architecture
 status: active
 date: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-10
 domain: android
 ---
 
 # Android UI redesign wave — study, contract, lanes
 
 Date: 2026-12-09. Scope: every Android screen, list, sheet, dialog and shared
-component. Status: in progress.
+component. Status: implemented and CI-verified (2026-12-10).
 
 ## 1. Grounding (what the redesign is based on)
 
@@ -162,3 +162,32 @@ re-run when no code changed. Heavier verification is CI's job.
   then `.github/workflows/android-apk.yml` (`android-unit-tests` compiles every
   module) plus `docs-lint`. No local Gradle builds.
 - Baseline profile module + profiling CI job land after the four lanes.
+
+## 6. Outcome (2026-12-10)
+
+All four lanes were built in isolated worktrees, reviewed by an independent
+`reviewer` per lane, fixed in the originating lane, re-reviewed to PASS, and
+merged onto `feat/android-apk`. CI `48386295828` is green (7/7: Rust host
+tests, 16 KB `libaragent.so`/`librouter.so`, Go router with `/v0`+`/v8`
+management logs, CPython+QuickJS eval runtimes, Android JVM unit tests, D83
+license gate, debug+release APK build); `docs-lint` `48386295664` is green.
+
+Lane commits (parents in merge order):
+
+- A — shell/settings: `5a3bfc8`, `b683d07`, `25a0cfc`, `2b36363`, `756e075`,
+  `9c7badd` (adaptive `NavigationSuiteScaffold`, scoped state, deep links,
+  adaptive settings sheet, catalog/inspector error+retry, plural resources).
+- B — chat: `c276a1c`, `92711e1`, `1ac7b34`, `bfbfedb`, `59c7f9f`, `42e5a3c`
+  (split screen, markdown parse/inline caches with CR-safe block boundaries,
+  provider-error card + parser, lazy keys/content types, string resources).
+- C — projects/sessions: `a4ff3a7`, `0f4e1aa`, `ee67f59`, `4f30b9e`, `3d7208d`
+  (token-based panes, sticky headers, memoised filtering, preview states,
+  FileProvider sharing gated on the export's owning session, strings/tests).
+- D — router: `561ac32`, `99493ed` (inset-correct WebView shell, failure state
+  machine, hoisted progress, guarded dark mode, explicit panel theme
+  preservation, status parser + tests, strings).
+
+Reviewer-confirmed limits: compile safety was checked statically against the
+pinned AndroidX artifacts (no Gradle build on Termux); device/visual
+verification was not performed in this wave, and no screenshots were supplied.
+APK installation still requires explicit approval.
