@@ -287,6 +287,8 @@ data class ChatUiState(
     val loadingMessagesPage: Boolean = false,
     val composerDraft: String = "",
     val composerDraftSeq: Long = 0L,
+    val pendingComposerAppend: String? = null,
+    val branchPickerRequested: Boolean = false,
     val queuedSteering: List<String> = emptyList(),
     val queuedFollowUp: List<String> = emptyList(),
     val promptHistory: List<String> = emptyList(),

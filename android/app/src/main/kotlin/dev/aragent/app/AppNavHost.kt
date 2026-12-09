@@ -146,7 +146,11 @@ fun AppNavHost(
                 val sessionId = sessionsVm.state.value.sessionFile
                     ?.let { path -> File(path).name.removeSuffix(".jsonl") }
                     ?.takeIf { it.isNotBlank() }
-                connection.switchWorkspace(target, sessionId = sessionId)
+                connection.switchWorkspace(
+                    target,
+                    sessionId = sessionId,
+                    recordPreviousSession = false,
+                )
             }
             chatVm.refresh()
             navController.navigate(Route.Chat.route) {
@@ -177,6 +181,11 @@ fun AppNavHost(
             settingsLoading = false
             result.getOrNull()?.let { settingsCatalog = it }
         }
+    }
+
+    LaunchedEffect(activeWorkspace.absolutePath) {
+        settingsCatalog = null
+        if (showSettings) reloadSettingsCatalog()
     }
 
     fun applySetting(path: String, valueJson: String) {
@@ -381,6 +390,9 @@ fun AppNavHost(
                                 onLoadAdvisorStatus = chatVm::loadAdvisorStatus,
                                 onLoadBranchMessages = chatVm::loadBranchMessages,
                                 onBranchTo = chatVm::branchTo,
+                                onBranchFromMessage = chatVm::branchFromMessage,
+                                onConsumePendingComposerAppend = chatVm::consumePendingComposerAppend,
+                                onConsumeBranchPickerRequest = chatVm::consumeBranchPickerRequest,
                                 onOpenSubagentTranscript = chatVm::openSubagentTranscript,
                                 onCloseSubagentTranscript = chatVm::closeSubagentTranscript,
                                 onDismissOpenUrl = chatVm::dismissOpenUrl,

@@ -174,6 +174,7 @@ fun ProjectsScreen(
                         onOpenLocal = { showLocalDialog = true },
                         onRefresh = onRefresh,
                         onOpenChat = onOpenChat,
+                        onLongPressProject = { actionProject = it },
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                     HorizontalDivider(modifier = Modifier.width(1.dp).fillMaxHeight())
@@ -187,6 +188,7 @@ fun ProjectsScreen(
                         onOpenFile = onOpenFile,
                         onBack = null,
                         onOpenChat = onOpenChat,
+                        onLongPressFile = { actionFile = it },
                         modifier = Modifier.weight(1.2f).fillMaxHeight(),
                     )
                     if (state.preview.isNotEmpty()) {

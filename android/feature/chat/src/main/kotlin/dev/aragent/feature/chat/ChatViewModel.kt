@@ -829,6 +829,60 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         }
     }
 
+    /**
+     * Branches from a displayed message. UI message ids can be synthetic, so
+     * prefer a real entry id, then fall back to the matching user text and
+     * occurrence order. If no branch point matches, ask the user to pick one
+     * instead of sending an invalid id.
+     */
+    fun branchFromMessage(message: ChatMessage) {
+        matchBranchPoint(_state.value.branchMessages, message)?.let { point ->
+            branchTo(point.entryId)
+            return
+        }
+        viewModelScope.launch {
+            repository.request(timeoutMs = 15_000L) { id ->
+                RpcCommand.GetBranchMessages(id = id)
+            }
+                .onSuccess { frame ->
+                    val points = parseBranchMessages(frame.data)
+                    _state.update { it.copy(branchMessages = points) }
+                    val matched = matchBranchPoint(points, message)
+                    if (matched != null) {
+                        branchTo(matched.entryId)
+                    } else {
+                        _state.update {
+                            it.copy(
+                                branchPickerRequested = true,
+                                notice = "Choose a branch point",
+                            )
+                        }
+                    }
+                }
+                .onFailure(::fail)
+        }
+    }
+
+    private fun matchBranchPoint(
+        points: List<BranchMessage>,
+        message: ChatMessage,
+    ): BranchMessage? {
+        points.firstOrNull { it.entryId == message.id }?.let { return it }
+        val text = message.text.trim()
+        if (text.isEmpty() || message.role != "user") return null
+        val messages = _state.value.messages
+        val targetIndex = messages.indexOfFirst { it.id == message.id }
+        val occurrence = if (targetIndex >= 0) {
+            messages.take(targetIndex + 1)
+                .count { it.role == "user" && it.text.trim() == text } - 1
+        } else {
+            0
+        }
+        return points
+            .filter { it.text.trim() == text }
+            .getOrNull(occurrence.coerceAtLeast(0))
+    }
+
     fun branchTo(entryId: String) {
         val id = entryId.trim()
         if (id.isEmpty()) return
@@ -860,16 +914,31 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         }
     }
 
-    /** Inserts text into the composer without sending (e.g. `@path` handoff). */
+    /**
+     * Requests an append to the composer without sending (e.g. `@path` handoff).
+     * The screen owns the live draft, so this must not overwrite it.
+     */
     fun insertComposerText(text: String) {
-        val current = _state.value.composerDraft
-        val joiner = if (current.isBlank() || current.endsWith(' ')) "" else " "
-        _state.update {
-            it.copy(
-                composerDraft = (current + joiner + text).trimStart(),
-                composerDraftSeq = it.composerDraftSeq + 1,
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        _state.update { state ->
+            val pending = state.pendingComposerAppend
+            state.copy(
+                pendingComposerAppend = if (pending.isNullOrBlank()) {
+                    trimmed
+                } else {
+                    "$pending $trimmed"
+                },
             )
         }
+    }
+
+    fun consumePendingComposerAppend() {
+        _state.update { it.copy(pendingComposerAppend = null) }
+    }
+
+    fun consumeBranchPickerRequest() {
+        _state.update { it.copy(branchPickerRequested = false) }
     }
 
     fun openSubagentTranscript(subagentId: String) {

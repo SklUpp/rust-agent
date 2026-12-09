@@ -143,6 +143,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
      */
     fun stopAgent() {
         AragentLog.i(AragentLog.TAG_APP, "AgentConnection.stopAgent")
+        pendingBootstrap.set(false)
         _serviceConnected.value = false
         serviceBinder.value = null
         frameJob?.cancel()
@@ -217,7 +218,9 @@ class AgentConnection(private val context: Context) : AgentBackend {
                 }
             } finally {
                 bootstrapStarted.set(false)
-                if (pendingBootstrap.getAndSet(false)) bootstrap()
+                if (pendingBootstrap.getAndSet(false) && _phase.value != ConnectionPhase.STOPPED) {
+                    bootstrap()
+                }
             }
         }
     }
@@ -230,6 +233,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
         workspace: File,
         forceRestart: Boolean = false,
         sessionId: String? = null,
+        recordPreviousSession: Boolean = true,
     ) {
         AragentLog.i(AragentLog.TAG_APP, "AgentConnection.switchWorkspace -> ${workspace.name}")
         _activeWorkspace.value = workspace
@@ -249,7 +253,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
                 _phase.value = ConnectionPhase.STARTING
                 val intentGeneration = commandLock.write {
                     clearActiveRuntime()
-                    if (snap.path != null) {
+                    if (recordPreviousSession && snap.path != null) {
                         runCatching { agent.getState() }.getOrNull()?.let { prevState ->
                             extractSessionId(prevState)?.let { prevId ->
                                 synchronized(sessionLock) {

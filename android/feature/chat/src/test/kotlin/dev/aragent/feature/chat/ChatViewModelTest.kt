@@ -1214,6 +1214,57 @@ class ChatViewModelTest {
         }
 
     @Test
+    fun insertComposerTextQueuesAppendWithoutTouchingDraft() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+            advanceUntilIdle()
+
+            viewModel.insertComposerText("@feature/a.kt ")
+            viewModel.insertComposerText("@feature/b.kt")
+            advanceUntilIdle()
+
+            assertEquals("@feature/a.kt @feature/b.kt", viewModel.state.value.pendingComposerAppend)
+            assertEquals("", viewModel.state.value.composerDraft)
+            viewModel.consumePendingComposerAppend()
+            assertEquals(null, viewModel.state.value.pendingComposerAppend)
+        }
+
+    @Test
+    fun branchFromMessageResolvesSyntheticIdByUserText() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+            advanceUntilIdle()
+
+            viewModel.loadBranchMessages()
+            runCurrent()
+            val listId = requestIdFor(backend, "get_branch_messages")
+            assertNotNull(listId)
+            backend.frames.emit(
+                """{"type":"response","id":"$listId","command":"get_branch_messages","success":true,""" +
+                    """"data":{"messages":[{"entryId":"e1","role":"user","text":"earlier ask"}]}}""",
+            )
+            advanceUntilIdle()
+
+            viewModel.branchFromMessage(
+                ChatMessage(id = "msg-0", role = "user", text = "earlier ask"),
+            )
+            runCurrent()
+            val branchId = requestIdFor(backend, "branch")
+            assertNotNull(branchId)
+            assertTrue(
+                backend.sent.any {
+                    it.contains("\"type\":\"branch\"") && it.contains("\"entryId\":\"e1\"")
+                },
+            )
+            backend.frames.emit(
+                """{"type":"response","id":"$branchId","command":"branch","success":true}""",
+            )
+            advanceUntilIdle()
+        }
+
+    @Test
     fun forkResponseTriggersRefresh() = runTest(mainDispatcherRule.dispatcher) {
         val backend = FakeBackend()
         val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))

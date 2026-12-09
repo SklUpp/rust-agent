@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -1196,7 +1197,7 @@ private fun ArraySettingDialog(
 ) {
     val initial = ((setting.resolved() as? JsonArray) ?: JsonArray(emptyList()))
         .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-    val items = remember(setting.path) { initial.toMutableList() }
+    val items = remember(setting.path, setting.effective) { initial.toMutableStateList() }
     var entry by remember(setting.path) { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,

@@ -161,6 +161,9 @@ fun ChatScreen(
     onLoadAdvisorStatus: () -> Unit = {},
     onLoadBranchMessages: () -> Unit = {},
     onBranchTo: (String) -> Unit = {},
+    onBranchFromMessage: (ChatMessage) -> Unit = {},
+    onConsumePendingComposerAppend: () -> Unit = {},
+    onConsumeBranchPickerRequest: () -> Unit = {},
     onOpenSubagentTranscript: (String) -> Unit = {},
     onCloseSubagentTranscript: () -> Unit = {},
     onDismissOpenUrl: () -> Unit = {},
@@ -231,6 +234,23 @@ fun ChatScreen(
     LaunchedEffect(state.composerDraftSeq) {
         if (state.composerDraftSeq > 0L) {
             draft = state.composerDraft
+        }
+    }
+
+    LaunchedEffect(state.pendingComposerAppend) {
+        val append = state.pendingComposerAppend ?: return@LaunchedEffect
+        draft = when {
+            draft.isBlank() -> append
+            draft.endsWith(' ') -> draft + append
+            else -> "$draft $append"
+        }
+        onConsumePendingComposerAppend()
+    }
+
+    LaunchedEffect(state.branchPickerRequested) {
+        if (state.branchPickerRequested) {
+            showBranchSheet = true
+            onConsumeBranchPickerRequest()
         }
     }
 
@@ -654,7 +674,7 @@ fun ChatScreen(
             },
             onBranch = {
                 messageContext = null
-                if (message.id.isNotBlank()) onBranchTo(message.id)
+                onBranchFromMessage(message)
             },
             onFork = {
                 messageContext = null
