@@ -341,7 +341,7 @@ class AgentConnection(private val context: Context) : AgentBackend {
 
     private fun unavailableEnvelope(): String = when {
         _phase.value == ConnectionPhase.STARTING || bootstrapStarted.get() ->
-            """{"ok":false,"error":"agent starting…","retryable":true}"""
+            """{"ok":false,"error":"agent starting...","retryable":true}"""
         bound && serviceBinder.value != null ->
             """{"ok":false,"error":"agent runtime unavailable"}"""
         else -> NOT_BOUND
