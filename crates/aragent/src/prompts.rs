@@ -101,22 +101,21 @@ fn expand_at_imports(
 		return text.to_string();
 	}
 	let mut out = String::with_capacity(text.len());
-	let mut in_fence = false;
+	let mut fence: Option<Fence> = None;
 	for (index, line) in text.split('\n').enumerate() {
 		if index > 0 {
 			out.push('\n');
 		}
-		let trimmed = line.trim_start();
-		if trimmed.starts_with("```") {
-			in_fence = !in_fence;
+		if let Some(opening) = Fence::toggle(&fence, line) {
+			fence = opening;
 			out.push_str(line);
 			continue;
 		}
-		if in_fence {
+		if fence.is_some() {
 			out.push_str(line);
 			continue;
 		}
-		let Some(target) = at_import_target(trimmed) else {
+		let Some((target, trailing)) = at_import_target(line.trim_start()) else {
 			out.push_str(line);
 			continue;
 		};
@@ -137,6 +136,11 @@ fn expand_at_imports(
 				);
 				stack.pop();
 				out.push_str(&expanded);
+				// Never drop prose that followed the include token.
+				if !trailing.is_empty() {
+					out.push('\n');
+					out.push_str(trailing);
+				}
 			},
 			None => out.push_str(line),
 		}
@@ -144,15 +148,42 @@ fn expand_at_imports(
 	out
 }
 
-/// The `path` of a line-level `@path` token, if the line is exactly one import.
-fn at_import_target(line: &str) -> Option<&str> {
+/// An open fenced code block: fence character and opening run length.
+#[derive(Debug, Clone, Copy)]
+struct Fence {
+	ch:  char,
+	len: usize,
+}
+
+impl Fence {
+	/// Toggle fence state when `line` starts with a ```` ``` ```` or `~~~` run.
+	/// A closing fence must use the same character and be at least as long as
+	/// the opening run (CommonMark).
+	fn toggle(current: &Option<Fence>, line: &str) -> Option<Option<Fence>> {
+		let trimmed = line.trim_start();
+		let ch = trimmed.chars().next().filter(|ch| *ch == '`' || *ch == '~')?;
+		let len = trimmed.chars().take_while(|candidate| *candidate == ch).count();
+		if len < 3 {
+			return None;
+		}
+		match current {
+			Some(open) if open.ch == ch && len >= open.len => Some(None),
+			Some(_) => None,
+			None => Some(Some(Fence { ch, len })),
+		}
+	}
+}
+
+/// Split a line-level `@path` token from any prose that follows it.
+fn at_import_target(line: &str) -> Option<(&str, &str)> {
 	let rest = line.strip_prefix('@')?;
 	let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
 	let target = &rest[..end];
 	if target.is_empty() || target.starts_with('@') {
 		return None;
 	}
-	Some(target)
+	let trailing = rest[end..].trim_start();
+	Some((target, trailing))
 }
 
 fn resolve_import_path(target: &str, base: &Path) -> Option<PathBuf> {
@@ -169,22 +200,18 @@ fn resolve_import_path(target: &str, base: &Path) -> Option<PathBuf> {
 fn dedupe_context_files(files: Vec<ContextFile>) -> Vec<ContextFile> {
 	let blocks: Vec<Vec<String>> = files.iter().map(|file| paragraphs(&file.content)).collect();
 	let mut dropped = vec![false; files.len()];
+	// Authority order is `[global -> ancestor -> cwd -> user]`. Only a later
+	// (higher-authority) file may supersede an earlier one; an ancestor must
+	// never drop a closer restatement.
 	for index in 0..files.len() {
 		if blocks[index].is_empty() {
 			continue;
 		}
-		for other in 0..files.len() {
-			if index == other || dropped[other] || blocks[other].is_empty() {
+		for other in (index + 1)..files.len() {
+			if dropped[other] || blocks[other].is_empty() {
 				continue;
 			}
-			if !contains_paragraphs(&blocks[other], &blocks[index]) {
-				continue;
-			}
-			let strictly_smaller = blocks[index].len() < blocks[other].len();
-			let identical = blocks[index] == blocks[other];
-			// A superset keeps the larger file; identical copies keep the later
-			// (closer-to-cwd / user) one.
-			if strictly_smaller || (identical && index < other) {
+			if contains_paragraphs(&blocks[other], &blocks[index]) {
 				dropped[index] = true;
 				break;
 			}
@@ -265,11 +292,17 @@ fn resolve_with_share_dirs(
 		system.push_str(personality.trim());
 		system.push('\n');
 	}
+	let mut files = assembly.context_files;
+	for file in &mut files {
+		let base = file.path.parent().unwrap_or_else(|| Path::new("."));
+		let mut stack = vec![file.path.clone()];
+		file.content = expand_at_imports(&file.content, base, 0, &mut stack);
+	}
 	Ok(Prompts {
 		system: Some(system),
 		append: assembly.append_system,
 		personality: assembly.personality,
-		files: dedupe_context_files(assembly.context_files),
+		files: dedupe_context_files(files),
 	})
 }
 
@@ -739,7 +772,9 @@ mod tests {
 
 	#[test]
 	fn personality_renders_inside_the_default_system_prompt_only() {
+		let _env = crate::TEST_ENV_LOCK.lock().expect("env lock");
 		let dir = temp_dir();
+		let _isolated = IsolatedEnv::new(&dir);
 		let work = dir.join("work");
 		write(&work.join("AGENTS.md"), "project rules");
 		let resolved = resolve_with_share_dirs(None, None, &work, &[], Some("friendly"))
@@ -761,6 +796,72 @@ mod tests {
 			.expect("resolve");
 		let custom_system = custom.system.expect("system");
 		assert_eq!(custom_system, "my custom prompt", "custom prompt keeps its shape");
+		fs::remove_dir_all(dir).ok();
+	}
+	#[test]
+	fn at_import_keeps_trailing_prose_and_tilde_fences() {
+		let dir = temp_dir();
+		write(&dir.join("rules.md"), "rule body");
+		write(
+			&dir.join("prompt.md"),
+			"@rules.md and also run tests\n~~~\n@rules.md\n~~~\n",
+		);
+		let expanded = resolve_input(dir.join("prompt.md").to_str().expect("utf8"));
+		assert_eq!(
+			expanded,
+			"rule body\nand also run tests\n~~~\n@rules.md\n~~~\n",
+			"trailing prose survives expansion and tilde-fenced imports stay verbatim"
+		);
+		fs::remove_dir_all(dir).ok();
+	}
+
+	#[test]
+	fn context_dedupe_never_lets_an_ancestor_drop_a_closer_file() {
+		let ancestor = ContextFile {
+			path:    PathBuf::from("/repo/AGENTS.md"),
+			content: "ancestor rule one.\n\nancestor rule two.".to_string(),
+		};
+		let closer = ContextFile {
+			path:    PathBuf::from("/repo/pkg/AGENTS.md"),
+			content: "ancestor rule one.\n\nancestor rule two.".to_string(),
+		};
+		let deduped = dedupe_context_files(vec![ancestor, closer]);
+		assert_eq!(
+			deduped.len(),
+			1,
+			"the later (higher-authority) copy is the one that survives"
+		);
+		assert!(deduped[0].path.ends_with("pkg/AGENTS.md"));
+
+		let simpler = ContextFile {
+			path:    PathBuf::from("/repo/AGENTS.md"),
+			content: "global only".to_string(),
+		};
+		let richer = ContextFile {
+			path:    PathBuf::from("/repo/pkg/AGENTS.md"),
+			content: "global only\n\npackage extra".to_string(),
+		};
+		let deduped = dedupe_context_files(vec![simpler, richer]);
+		assert_eq!(deduped.len(), 2, "a later superset cannot drop the ancestor");
+	}
+
+	#[test]
+	fn discovered_context_files_expand_their_own_imports() {
+		let _env = crate::TEST_ENV_LOCK.lock().expect("env lock");
+		let dir = temp_dir();
+		let _isolated = IsolatedEnv::new(&dir);
+		let work = dir.join("work");
+		let aragent = work.join(".aragent");
+		write(&aragent.join("extra.md"), "imported rules");
+		write(&aragent.join("AGENTS.md"), "local rules\n@extra.md\n");
+		let resolved = resolve_with_share_dirs(None, None, &work, &[], Some("none"))
+			.expect("resolve");
+		let agents = resolved
+			.files
+			.iter()
+			.find(|file| file.path.ends_with("AGENTS.md"))
+			.expect("AGENTS.md is discovered");
+		assert!(agents.content.contains("imported rules"));
 		fs::remove_dir_all(dir).ok();
 	}
 }

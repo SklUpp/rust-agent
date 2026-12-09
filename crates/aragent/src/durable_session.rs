@@ -2741,14 +2741,18 @@ impl StoreChildDurabilityFactory {
 
 fn replay_loaded_session(loaded: &LoadedSession) -> StoreResult<Vec<Message>> {
 	let Some(projection) = &loaded.projection else {
-		return crate::runtime::history_messages_from_entries(&loaded.branch_messages)
-			.map_err(|error| StoreError::Corrupt(error.to_string()));
+		let mut messages = crate::runtime::history_messages_from_entries(&loaded.branch_messages)
+			.map_err(|error| StoreError::Corrupt(error.to_string()))?;
+		crate::runtime::normalize_history_lead(&mut messages);
+		return Ok(messages);
 	};
 	if projection.preserve_branch {
 		let mut branch = loaded.branch_messages.clone();
 		apply_projection_rewrites(&mut branch, &projection.rewrites);
-		return crate::runtime::history_messages_from_entries(&branch)
-			.map_err(|error| StoreError::Corrupt(error.to_string()));
+		let mut messages = crate::runtime::history_messages_from_entries(&branch)
+			.map_err(|error| StoreError::Corrupt(error.to_string()))?;
+		crate::runtime::normalize_history_lead(&mut messages);
+		return Ok(messages);
 	}
 	let by_id: HashMap<&str, &MessageEntry> = loaded
 		.messages
@@ -2776,6 +2780,9 @@ fn replay_loaded_session(loaded: &LoadedSession) -> StoreResult<Vec<Message>> {
 		crate::runtime::history_messages_from_entries(&kept)
 			.map_err(|error| StoreError::Corrupt(error.to_string()))?,
 	);
+	// Preserve a retained assistant/tool tail after the user compaction notice;
+	// only an orphaned lead (no preceding user) is trimmed.
+	crate::runtime::normalize_history_lead(&mut restored);
 	Ok(restored)
 }
 impl ChildDurabilityFactory for StoreChildDurabilityFactory {
@@ -2865,15 +2872,17 @@ impl ChildDurabilityFactory for StoreChildDurabilityFactory {
 				}
 			}
 			let Some(projection) = snapshot.projection else {
-				return crate::runtime::history_messages_from_entries(&branch_messages)
-					.map(Some)
-					.map_err(|error| StoreError::Corrupt(error.to_string()));
+				let mut messages = crate::runtime::history_messages_from_entries(&branch_messages)
+					.map_err(|error| StoreError::Corrupt(error.to_string()))?;
+				crate::runtime::normalize_history_lead(&mut messages);
+				return Ok(Some(messages));
 			};
 			if projection.preserve_branch {
 				apply_projection_rewrites(&mut branch_messages, &projection.rewrites);
-				return crate::runtime::history_messages_from_entries(&branch_messages)
-					.map(Some)
-					.map_err(|error| StoreError::Corrupt(error.to_string()));
+				let mut messages = crate::runtime::history_messages_from_entries(&branch_messages)
+					.map_err(|error| StoreError::Corrupt(error.to_string()))?;
+				crate::runtime::normalize_history_lead(&mut messages);
+				return Ok(Some(messages));
 			}
 			let mut session_messages = Vec::new();
 			for row in &snapshot.session_messages {
@@ -2910,6 +2919,7 @@ impl ChildDurabilityFactory for StoreChildDurabilityFactory {
 				crate::runtime::history_messages_from_entries(&kept)
 					.map_err(|error| StoreError::Corrupt(error.to_string()))?,
 			);
+			crate::runtime::normalize_history_lead(&mut restored);
 			Ok(Some(restored))
 		})
 		.map_err(DurableError::from)?;

@@ -481,6 +481,9 @@ impl CheckpointHost {
 				crate::runtime::history_messages_from_entries(&entries)
 					.map_err(|error| error.to_string())?,
 			);
+			// A prepended compaction notice (user) anchors a retained
+			// assistant/tool soft-cut tail; only a genuinely orphaned lead goes.
+			crate::runtime::normalize_history_lead(&mut messages);
 			return Ok(messages);
 		}
 		let mut messages = Vec::new();
@@ -632,6 +635,7 @@ impl CheckpointHost {
 			}
 		}
 		flush_run(&mut run, &mut messages)?;
+		crate::runtime::normalize_history_lead(&mut messages);
 		Ok(messages)
 	}
 }

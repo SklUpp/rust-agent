@@ -1977,8 +1977,9 @@ impl SqliteStore {
 					}
 				}
 				crate::durable_session::apply_projection_rewrites(&mut branch, &projection.rewrites);
-				let replay = crate::runtime::history_messages_from_entries(&branch)
+				let mut replay = crate::runtime::history_messages_from_entries(&branch)
 					.map_err(|e| StoreError::Corrupt(format!("invalid preserved replay: {e}")))?;
+				crate::runtime::normalize_history_lead(&mut replay);
 				crate::durable_session::validate_runtime_replay(&replay)?;
 			} else {
 				let mut runtime_replay =

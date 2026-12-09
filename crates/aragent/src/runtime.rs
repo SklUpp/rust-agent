@@ -2163,10 +2163,7 @@ impl AgentRunner for PiAgentRunner {
 		// copy. `state.messages`, durable history, advisor delivery, and
 		// `AgentEnd` never see them, while continuations and multi-turn requests
 		// all get the current date, cwd, and model-appropriate image handling.
-		let provider: Arc<dyn ModelProvider> = Arc::new(ReminderProvider {
-			inner: Arc::new(VisionGuardProvider { inner: provider }),
-			cwd:   cwd_display,
-		});
+		let provider = wrap_request_provider(provider, cwd_display);
 		if plan.tools.contains(&"inspect_image") {
 			let caller = CliVisionCaller {
 				factory:                  Arc::clone(&model_factory),
@@ -3640,8 +3637,8 @@ fn accepts_anthropic_cache_control(target: &WireTarget<'_>) -> bool {
 /// `PI_CACHE_RETENTION` (`long` | `short` | `none`), then `short`. Anthropic
 /// caching is therefore on by default, matching the donor, while an operator
 /// can still disable or extend it.
-fn resolve_cache_retention() -> pi_agent::provider_anthropic::CacheRetention {
-	use pi_agent::provider_anthropic::CacheRetention;
+fn resolve_cache_retention() -> pi_agent::provider::CacheRetention {
+	use pi_agent::provider::CacheRetention;
 	match std::env::var("PI_CACHE_RETENTION").ok().as_deref() {
 		Some("long") => CacheRetention::Long,
 		Some("none") => CacheRetention::None,
@@ -4560,6 +4557,14 @@ pub fn build_switch_provider(
 		None,
 		None,
 	)
+	.map(|provider| {
+		// Switches happen at a turn boundary: reinstall the request shaping so
+		// the new model gets the current reminder and image policy.
+		let cwd = std::env::current_dir()
+			.map(|path| path.to_string_lossy().into_owned())
+			.unwrap_or_default();
+		wrap_request_provider(provider, cwd)
+	})
 }
 
 /// Build the provider for one advisor route. Reuses the same candidate/wire
@@ -4784,6 +4789,34 @@ impl ModelProvider for QuarantineProvider {
 		messages: &[pi_agent::Message],
 	) -> std::result::Result<(), pi_agent::ProviderError> {
 		self.inner.check_support(messages)
+	}
+}
+
+/// Wrap a provider with per-request shaping: current date/cwd reminder and
+/// non-vision image substitution. Used for the initial wire provider and for
+/// turn-boundary model switches, so switching to a text-only model mid-session
+/// keeps history instead of failing.
+fn wrap_request_provider(inner: Arc<dyn ModelProvider>, cwd: String) -> Arc<dyn ModelProvider> {
+	Arc::new(ReminderProvider {
+		inner: Arc::new(VisionGuardProvider { inner }),
+		cwd,
+	})
+}
+
+/// Drop leading assistant/tool turns that have no anchoring user turn.
+///
+/// A prepended compaction notice is a `Role::User` message, so a soft cut that
+/// retained an assistant/tool tail after the notice replays intact; only a
+/// genuinely orphaned lead is removed.
+pub fn normalize_history_lead(messages: &mut Vec<pi_agent::Message>) {
+	let leading = messages
+		.iter()
+		.take_while(|message| {
+			matches!(message.role, pi_agent::Role::Assistant | pi_agent::Role::Tool)
+		})
+		.count();
+	if leading > 0 {
+		messages.drain(..leading);
 	}
 }
 
@@ -13598,6 +13631,32 @@ mod tests_provider_request_shaping {
 		let kept = strip_message_images(&message, true);
 		assert!(kept.has_image());
 		assert_eq!(kept.parts, message.parts);
+	}
+
+	#[test]
+	fn compaction_notice_anchors_a_retained_assistant_tool_tail() {
+		let mut notice = Message::user("[System notice: 3 earlier turn(s) were pruned]");
+		notice.custom_type = Some("compaction-notice".to_string());
+		let mut messages = vec![
+			notice,
+			Message::assistant_with_tools(
+				"",
+				vec![pi_agent::ToolCall {
+					id:        "call_1".to_string(),
+					name:      "read".to_string(),
+					arguments: serde_json::json!({ "path": "a.rs" }),
+				}],
+			),
+			Message::tool("call_1", "file body"),
+			Message::user("next turn"),
+		];
+		normalize_history_lead(&mut messages);
+		assert_eq!(messages.len(), 4, "the soft-cut tail after the notice is retained");
+		assert!(messages.iter().any(|message| message.content == "file body"));
+
+		let mut orphaned = vec![Message::assistant("answer"), Message::tool("c", "result")];
+		normalize_history_lead(&mut orphaned);
+		assert!(orphaned.is_empty(), "a lead with no user anchor is dropped");
 	}
 
 	#[test]
