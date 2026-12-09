@@ -3123,10 +3123,11 @@ async fn reopened_session_with_compaction_recovers_unmessaged_outcome_and_preser
 	session.persist_messages(&original).await.expect("persist original");
 
 	// 2. Compaction: retained tail is assistant("first answer") with a user-role notice
-	let notice = Message::user(format!(
+	let mut notice = Message::user(format!(
 		"{}1 earlier turn(s) were pruned to fit the context limit]",
 		pi_agent::compaction::COMPACTION_NOTICE_PREFIX
 	));
+	notice.custom_type = Some(pi_agent::compaction::COMPACTION_NOTICE_CUSTOM_TYPE.to_string());
 	let compacted = vec![notice.clone(), Message::assistant("first answer")];
 	let report = pi_agent::CompactionReport { old_len: 2, leading_system: 0, kept_from: 1, kept_at: 1 };
 	session.compacted(&compacted, &report).await.expect("compacted");
@@ -3211,10 +3212,11 @@ async fn reopened_session_with_compaction_backfills_unprojected_branch_suffix() 
 	let db = dir.join("sessions.db");
 	let session = DurableSession::create(db.clone(), header("s-backfill", &dir)).expect("create");
 
-	let notice = Message::user(format!(
+	let mut notice = Message::user(format!(
 		"{}1 earlier turn(s) were pruned to fit the context limit]",
 		pi_agent::compaction::COMPACTION_NOTICE_PREFIX
 	));
+	notice.custom_type = Some(pi_agent::compaction::COMPACTION_NOTICE_CUSTOM_TYPE.to_string());
 	let original = vec![Message::user("first turn"), Message::assistant("first answer")];
 	session.persist_messages(&original).await.expect("persist original");
 
@@ -3906,10 +3908,11 @@ async fn durable_worker_projection_saved_and_survives_crash_before_assistant() {
 	let original = vec![Message::user("turn 1"), Message::assistant("ans 1")];
 	session.persist_messages(&original).await.expect("persist original");
 
-	let notice = Message::user(format!(
+	let mut notice = Message::user(format!(
 		"{}1 earlier turn(s) were pruned to fit the context limit]",
 		pi_agent::compaction::COMPACTION_NOTICE_PREFIX
 	));
+	notice.custom_type = Some(pi_agent::compaction::COMPACTION_NOTICE_CUSTOM_TYPE.to_string());
 	let compacted = vec![notice.clone(), Message::assistant("ans 1")];
 	let report = pi_agent::CompactionReport { old_len: 2, leading_system: 0, kept_from: 1, kept_at: 1 };
 	session.compacted(&compacted, &report).await.expect("compacted");

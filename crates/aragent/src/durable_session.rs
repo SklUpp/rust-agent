@@ -1638,7 +1638,7 @@ impl DurableSession {
 	fn project_message(message: &Message) -> Option<SessionMessage> {
 		// Host-injected hidden guidance (goal continuation) is runtime-only and
 		// never a user turn in the durable journal.
-		if message.custom_type.is_some() {
+		if message.custom_type.is_some() || pi_agent::compaction::is_compaction_notice(message) {
 			return None;
 		}
 		let role = match message.role {
