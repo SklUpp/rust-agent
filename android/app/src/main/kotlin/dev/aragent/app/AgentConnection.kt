@@ -206,7 +206,8 @@ class AgentConnection(private val context: Context) : AgentBackend {
     )
     val approvalMode: StateFlow<String> = _approvalMode.asStateFlow()
     private val _themeMode = MutableStateFlow(
-        uiPrefs.getString(PREF_THEME_MODE, "system")?.takeIf { it in setOf("system", "dark", "light") } ?: "system",
+        uiPrefs.getString(PREF_THEME_MODE, "system")
+            ?.takeIf { it in setOf("system", "dark", "light", "dynamic") } ?: "system",
     )
     val themeMode: StateFlow<String> = _themeMode.asStateFlow()
 

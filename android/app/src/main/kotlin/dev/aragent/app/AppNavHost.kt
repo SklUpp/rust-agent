@@ -74,6 +74,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navDeepLink
 import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.rpc.InspectorSection
+import dev.aragent.core.data.rpc.envelopeError
+import dev.aragent.core.data.rpc.isErrorEnvelope
 import dev.aragent.core.ui.ActionRow
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
@@ -195,7 +197,13 @@ fun AppNavHost(
         catalogLoadJob = settingsScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    Json.parseToJsonElement(connection.getSettingsCatalog(workspace, configDirPath))
+                    val element = Json.parseToJsonElement(
+                        connection.getSettingsCatalog(workspace, configDirPath),
+                    )
+                    if (element.isErrorEnvelope()) {
+                        error(element.envelopeError() ?: unknownError)
+                    }
+                    element
                 }
             }
             if (generation != catalogGeneration ||
@@ -544,117 +552,191 @@ fun AppNavHost(
         }
     }
 
-    if (showTitlePicker) {
-        val projectsState by projectsVm.state.collectAsState()
-        val chatState by chatVm.state.collectAsState()
-        WorkspaceModelPickerSheet(
-            activeWorkspace = activeWorkspace,
-            projects = projectsState.projects,
-            currentModel = chatState.currentModel,
-            availableModels = chatState.availableModels,
-            onDismiss = { showTitlePicker = false },
-            onSelectWorkspace = { project ->
-                showTitlePicker = false
-                connection.switchWorkspace(project)
-            },
-            onManageWorkspaces = {
-                showTitlePicker = false
-                navigateTo(Route.Projects)
-            },
-            onSelectModel = { option ->
-                showTitlePicker = false
-                chatVm.selectModel(option.provider, option.modelId)
-            },
-            onLoadModels = {
-                showTitlePicker = false
-                chatVm.loadModels()
-            },
-        )
-    }
+    WorkspaceModelPickerOverlay(
+        visible = showTitlePicker,
+        projectsVm = projectsVm,
+        chatVm = chatVm,
+        activeWorkspace = activeWorkspace,
+        onDismiss = { showTitlePicker = false },
+        onSelectWorkspace = { project ->
+            showTitlePicker = false
+            connection.switchWorkspace(project)
+        },
+        onManageWorkspaces = {
+            showTitlePicker = false
+            navigateTo(Route.Projects)
+        },
+        onSelectModel = { option ->
+            showTitlePicker = false
+            chatVm.selectModel(option.provider, option.modelId)
+        },
+        onLoadModels = {
+            showTitlePicker = false
+            chatVm.loadModels()
+        },
+    )
 
-    if (showSettings) {
-        val chatState by chatVm.state.collectAsState()
-        var inspectorLoading by remember { mutableStateOf(false) }
-        var inspectorError by remember { mutableStateOf<String?>(null) }
-        val inspectorTimeout = stringResource(R.string.inspector_timeout)
-        val inspectorSnapshot = chatState.inspector
-        val lastInspectorSnapshot = remember { mutableStateOf(inspectorSnapshot) }
-        // The RPC is fire-and-forget: a response replaces the snapshot instance,
-        // so identity change is the only completion signal available.
-        SideEffect {
-            if (inspectorSnapshot !== lastInspectorSnapshot.value) {
-                lastInspectorSnapshot.value = inspectorSnapshot
-                inspectorLoading = false
-                inspectorError = null
-            }
+    SettingsSheetOverlay(
+        visible = showSettings,
+        chatVm = chatVm,
+        approvalMode = approvalMode,
+        serviceConnected = serviceConnected,
+        themeMode = themeMode,
+        diagnosticsProvider = connection::runtimeDiagnostics,
+        onSelectApprovalMode = connection::setApprovalMode,
+        onRestartAgent = {
+            showSettings = false
+            settingsInitialTab = null
+            settingsInspectorSection = null
+            connection.startOrRestartAgent()
+        },
+        onDismiss = {
+            showSettings = false
+            settingsInitialTab = null
+            settingsInspectorSection = null
+        },
+        onSelectThemeMode = connection::setThemeMode,
+        settingsCatalog = settingsCatalog,
+        settingsLoading = settingsLoading,
+        settingsError = settingsError,
+        onLoadSettings = { reloadSettingsCatalog() },
+        onSetSetting = { path, value -> applySetting(path, value) },
+        blobGcResult = blobGcResult,
+        blobGcLoading = blobGcLoading,
+        onRunBlobGc = { apply -> runBlobGc(apply) },
+        initialTab = settingsInitialTab,
+        initialInspectorSection = settingsInspectorSection,
+    )
+}
+
+/**
+ * Overlays collect their own state so streaming chat updates recompose only the
+ * overlay, never the shell chrome (top bar, navigation suite, NavHost).
+ */
+@Composable
+private fun WorkspaceModelPickerOverlay(
+    visible: Boolean,
+    projectsVm: ProjectsViewModel,
+    chatVm: ChatViewModel,
+    activeWorkspace: File,
+    onDismiss: () -> Unit,
+    onSelectWorkspace: (File) -> Unit,
+    onManageWorkspaces: () -> Unit,
+    onSelectModel: (ChatModelOption) -> Unit,
+    onLoadModels: () -> Unit,
+) {
+    if (!visible) return
+    val projectsState by projectsVm.state.collectAsState()
+    val chatState by chatVm.state.collectAsState()
+    WorkspaceModelPickerSheet(
+        activeWorkspace = activeWorkspace,
+        projects = projectsState.projects,
+        currentModel = chatState.currentModel,
+        availableModels = chatState.availableModels,
+        onDismiss = onDismiss,
+        onSelectWorkspace = onSelectWorkspace,
+        onManageWorkspaces = onManageWorkspaces,
+        onSelectModel = onSelectModel,
+        onLoadModels = onLoadModels,
+    )
+}
+
+@Composable
+private fun SettingsSheetOverlay(
+    visible: Boolean,
+    chatVm: ChatViewModel,
+    approvalMode: String,
+    serviceConnected: Boolean,
+    themeMode: String,
+    diagnosticsProvider: () -> Map<String, String>,
+    onSelectApprovalMode: (String) -> Unit,
+    onRestartAgent: () -> Unit,
+    onDismiss: () -> Unit,
+    onSelectThemeMode: (String) -> Unit,
+    settingsCatalog: JsonElement?,
+    settingsLoading: Boolean,
+    settingsError: String?,
+    onLoadSettings: () -> Unit,
+    onSetSetting: (String, String) -> Unit,
+    blobGcResult: JsonElement?,
+    blobGcLoading: Boolean,
+    onRunBlobGc: (Boolean) -> Unit,
+    initialTab: String?,
+    initialInspectorSection: InspectorSection?,
+) {
+    if (!visible) return
+    val chatState by chatVm.state.collectAsState()
+    var inspectorLoading by remember { mutableStateOf(false) }
+    var inspectorError by remember { mutableStateOf<String?>(null) }
+    val inspectorTimeout = stringResource(R.string.inspector_timeout)
+    val inspectorSnapshot = chatState.inspector
+    val lastInspectorSnapshot = remember { mutableStateOf(inspectorSnapshot) }
+    // The RPC is fire-and-forget: a response replaces the snapshot instance,
+    // so identity change is the only completion signal available.
+    SideEffect {
+        if (inspectorSnapshot !== lastInspectorSnapshot.value) {
+            lastInspectorSnapshot.value = inspectorSnapshot
+            inspectorLoading = false
+            inspectorError = null
         }
-        LaunchedEffect(inspectorLoading) {
-            if (!inspectorLoading) return@LaunchedEffect
-            delay(INSPECTOR_TIMEOUT_MS)
-            if (inspectorLoading) {
-                inspectorLoading = false
-                inspectorError = inspectorTimeout
-            }
-        }
-        AgentSettingsSheet(
-            approvalMode = approvalMode,
-            serviceConnected = serviceConnected,
-            diagnosticsProvider = connection::runtimeDiagnostics,
-            onSelectApprovalMode = connection::setApprovalMode,
-            onRestartAgent = {
-                showSettings = false
-                settingsInitialTab = null
-                settingsInspectorSection = null
-                connection.startOrRestartAgent()
-            },
-            onDismiss = {
-                showSettings = false
-                settingsInitialTab = null
-                settingsInspectorSection = null
-            },
-            fastModeEnabled = chatState.fastModeEnabled,
-            autoRetryEnabled = chatState.autoRetry,
-            autoCompactionEnabled = chatState.autoCompaction,
-            steeringMode = chatState.steeringMode ?: "one-at-a-time",
-            followUpMode = chatState.followUpMode ?: "one-at-a-time",
-            interruptMode = chatState.interruptMode ?: "wait",
-            subagentSubscription = chatState.subagentSubscription ?: "progress",
-            onSetSubagentSubscription = chatVm::setSubagentSubscription,
-            onToggleFastMode = chatVm::setFastMode,
-            onToggleAutoRetry = chatVm::setAutoRetry,
-            onToggleAutoCompaction = chatVm::toggleAutoCompaction,
-            onSetSteeringMode = chatVm::setSteeringMode,
-            onSetFollowUpMode = chatVm::setFollowUpMode,
-            onSetInterruptMode = chatVm::setInterruptMode,
-            advisorConfigured = chatState.advisorConfigured,
-            advisorStatus = chatState.advisorStatus,
-            onLoadAdvisorStatus = chatVm::loadAdvisorStatus,
-            themeMode = themeMode,
-            onSelectThemeMode = connection::setThemeMode,
-            settingsCatalog = settingsCatalog,
-            settingsLoading = settingsLoading,
-            settingsError = settingsError,
-            onLoadSettings = { reloadSettingsCatalog() },
-            onSetSetting = { path, value -> applySetting(path, value) },
-            blobGcResult = blobGcResult,
-            blobGcLoading = blobGcLoading,
-            onRunBlobGc = { apply -> runBlobGc(apply) },
-            initialTab = settingsInitialTab,
-            initialInspectorSection = settingsInspectorSection,
-            inspector = chatState.inspector,
-            inspectorLoading = inspectorLoading,
-            inspectorError = inspectorError,
-            mcpBusyServers = chatState.mcpBusyServers,
-            mcpErrors = chatState.mcpErrors,
-            onRefreshInspector = {
-                inspectorError = null
-                inspectorLoading = true
-                chatVm.loadInspector()
-            },
-            onMcpLogin = chatVm::mcpLogin,
-            onMcpLogout = chatVm::mcpLogout,
-        )
     }
+    LaunchedEffect(inspectorLoading) {
+        if (!inspectorLoading) return@LaunchedEffect
+        delay(INSPECTOR_TIMEOUT_MS)
+        if (inspectorLoading) {
+            inspectorLoading = false
+            inspectorError = inspectorTimeout
+        }
+    }
+    AgentSettingsSheet(
+        approvalMode = approvalMode,
+        serviceConnected = serviceConnected,
+        diagnosticsProvider = diagnosticsProvider,
+        onSelectApprovalMode = onSelectApprovalMode,
+        onRestartAgent = onRestartAgent,
+        onDismiss = onDismiss,
+        fastModeEnabled = chatState.fastModeEnabled,
+        autoRetryEnabled = chatState.autoRetry,
+        autoCompactionEnabled = chatState.autoCompaction,
+        steeringMode = chatState.steeringMode ?: "one-at-a-time",
+        followUpMode = chatState.followUpMode ?: "one-at-a-time",
+        interruptMode = chatState.interruptMode ?: "wait",
+        subagentSubscription = chatState.subagentSubscription ?: "progress",
+        onSetSubagentSubscription = chatVm::setSubagentSubscription,
+        onToggleFastMode = chatVm::setFastMode,
+        onToggleAutoRetry = chatVm::setAutoRetry,
+        onToggleAutoCompaction = chatVm::toggleAutoCompaction,
+        onSetSteeringMode = chatVm::setSteeringMode,
+        onSetFollowUpMode = chatVm::setFollowUpMode,
+        onSetInterruptMode = chatVm::setInterruptMode,
+        advisorConfigured = chatState.advisorConfigured,
+        advisorStatus = chatState.advisorStatus,
+        onLoadAdvisorStatus = chatVm::loadAdvisorStatus,
+        themeMode = themeMode,
+        onSelectThemeMode = onSelectThemeMode,
+        settingsCatalog = settingsCatalog,
+        settingsLoading = settingsLoading,
+        settingsError = settingsError,
+        onLoadSettings = onLoadSettings,
+        onSetSetting = onSetSetting,
+        blobGcResult = blobGcResult,
+        blobGcLoading = blobGcLoading,
+        onRunBlobGc = onRunBlobGc,
+        initialTab = initialTab,
+        initialInspectorSection = initialInspectorSection,
+        inspector = chatState.inspector,
+        inspectorLoading = inspectorLoading,
+        inspectorError = inspectorError,
+        mcpBusyServers = chatState.mcpBusyServers,
+        mcpErrors = chatState.mcpErrors,
+        onRefreshInspector = {
+            inspectorError = null
+            inspectorLoading = true
+            chatVm.loadInspector()
+        },
+        onMcpLogin = chatVm::mcpLogin,
+        onMcpLogout = chatVm::mcpLogout,
+    )
 }
 
 /**
@@ -894,6 +976,7 @@ private fun WorkspaceModelPickerSheet(
     }
 }
 
+@Composable
 private fun NavigationSuiteType.suiteContentInsets(): WindowInsets = when (this) {
     NavigationSuiteType.ShortNavigationBarCompact,
     NavigationSuiteType.ShortNavigationBarMedium,

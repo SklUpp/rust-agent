@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -375,7 +374,6 @@ fun AgentSettingsSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         sheetMaxWidth = BottomSheetDefaults.SheetMaxWidth,
-        modifier = Modifier.imePadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
@@ -1559,7 +1557,7 @@ private fun InspectorContextFileCard(file: InspectorContextFile) {
             }
             Text(
                 text = listOfNotNull(
-                    pluralStringResource(R.plurals.inspector_tokens, file.tokens, file.tokens),
+                    pluralStringResource(R.plurals.inspector_tokens, file.tokens.toInt(), file.tokens),
                     file.kind,
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,
