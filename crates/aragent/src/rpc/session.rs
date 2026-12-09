@@ -3693,42 +3693,136 @@ pub(crate) fn auto_compaction_action_for(compaction: &CompactionConfig) -> &'sta
 /// recovery call cannot overflow the way the failed turn did.
 const SUMMARY_TARGET_PERCENT: usize = 70;
 
-/// Fit a summarizer request inside `ceiling` tokens.
+/// Bounded progressive-summarization passes before the final summary, so a
+/// pathological session cannot loop forever.
+const MAX_PROGRESSIVE_PASSES: usize = 4;
+
+/// Marker kept between the head and tail of text shortened for a summary.
+const TRUNCATION_MARKER: &str = "\n... [truncated for compaction summary] ...\n";
+
+/// Stand-in for an image stripped from a summary request.
+const IMAGE_OMISSION: &str = "[image omitted for compaction]";
+
+/// Prefix that marks a progressively summarized older context.
+const EARLIER_CONTEXT_PREFIX: &str = "[Earlier context summary]\n";
+
+/// Instructions for folding the oldest turns of an overflowed history.
+const FOLD_OLDER_TURNS_PROMPT: &str = "Summarize the earlier part of this conversation so it can \
+	replace those turns. Keep every decision, fact, identifier, file path, command and open task; \
+	drop pleasantries and repeated output. Do not invent anything that is not in the transcript.";
+
+fn message_tokens(messages: &[Message]) -> usize {
+	messages.iter().map(pi_agent::Tokenizer::count_message).sum()
+}
+
+/// Absolute end of the leading system block, which is always kept verbatim.
+fn system_prefix_len(messages: &[Message]) -> usize {
+	messages
+		.iter()
+		.take_while(|message| message.role == pi_agent::state::Role::System)
+		.count()
+}
+
+/// Atomic conversation units: an assistant message keeps every immediately
+/// following tool result, so a tool call is never separated from its results.
+/// Every other message is a unit of its own.
+fn conversation_units(messages: &[Message]) -> Vec<std::ops::Range<usize>> {
+	let mut units = Vec::new();
+	let mut start = 0;
+	while start < messages.len() {
+		let mut end = start + 1;
+		if messages[start].role == pi_agent::state::Role::Assistant {
+			while end < messages.len() && messages[end].role == pi_agent::state::Role::Tool {
+				end += 1;
+			}
+		}
+		units.push(start..end);
+		start = end;
+	}
+	units
+}
+
+/// Keep both ends of `text` within `keep` characters.
+fn truncate_chars(text: &str, keep: usize) -> String {
+	if text.chars().count() <= keep {
+		return text.to_string();
+	}
+	let marker_len = TRUNCATION_MARKER.chars().count();
+	let budget = keep.saturating_sub(marker_len);
+	let chars: Vec<char> = text.chars().collect();
+	let head: String = chars[..budget / 2].iter().collect();
+	let tail: String = chars[chars.len() - (budget - budget / 2)..].iter().collect();
+	format!("{head}{TRUNCATION_MARKER}{tail}")
+}
+
+/// Fit one message well under `cap` tokens: images and non-replayable reasoning
+/// become markers first, then oversized text keeps its head and tail.
 ///
-/// The compaction engine's shake/soft passes rewrite tool output first; if that
-/// is not enough (it keeps a recency floor), the oldest non-system messages are
-/// dropped so the summary request always fits the hard ceiling.
-fn trim_to_ceiling(
-	messages: Vec<Message>,
-	ceiling: usize,
-	compaction: &CompactionConfig,
-) -> Vec<Message> {
-	let tokens = |messages: &[Message]| {
-		messages
-			.iter()
-			.map(pi_agent::Tokenizer::count_message)
-			.sum::<usize>()
-	};
-	if ceiling == 0 || tokens(&messages) <= ceiling {
+/// Role, tool-call ids and the part structure survive, so a tool result can
+/// never end up orphaned from its call.
+fn fit_message(mut message: Message, cap: usize) -> Message {
+	if pi_agent::Tokenizer::count_message(&message) <= cap {
+		return message;
+	}
+	message.parts = message
+		.parts
+		.into_iter()
+		.filter_map(|part| match part {
+			pi_agent::state::ContentPart::Image { .. } => Some(
+				pi_agent::state::ContentPart::Text { text: IMAGE_OMISSION.to_string() },
+			),
+			pi_agent::state::ContentPart::Thinking { .. }
+			| pi_agent::state::ContentPart::RedactedThinking { .. } => None,
+			other => Some(other),
+		})
+		.collect();
+	let mut keep = message.content.chars().count().max(256);
+	loop {
+		message.content = truncate_chars(&message.content, keep);
+		message.parts = message
+			.parts
+			.into_iter()
+			.map(|part| match part {
+				pi_agent::state::ContentPart::Text { text } => pi_agent::state::ContentPart::Text {
+					text: truncate_chars(&text, keep),
+				},
+				other => other,
+			})
+			.collect();
+		if pi_agent::Tokenizer::count_message(&message) <= cap || keep <= 64 {
+			return message;
+		}
+		keep /= 2;
+	}
+}
+
+/// Force a whole request history under `ceiling` by shrinking every message
+/// evenly. Used when a single atomic unit (an assistant turn plus all of its
+/// tool results) is larger than the ceiling on its own: nothing is dropped, and
+/// no tool call is separated from its results.
+fn fit_history_to_ceiling(messages: Vec<Message>, ceiling: usize) -> Vec<Message> {
+	if ceiling == 0 || message_tokens(&messages) <= ceiling {
 		return messages;
 	}
-	let mut options = compaction.agent_compaction_options();
-	options.threshold_tokens = Some(ceiling);
-	options.threshold_percent = None;
-	let (mut compacted, _) = pi_agent::compaction::Compactor::compact_outcome_with_options(
-		&messages, ceiling, &options,
-	);
-	while tokens(&compacted) > ceiling {
-		let system_prefix = compacted
-			.iter()
-			.take_while(|message| message.role == pi_agent::state::Role::System)
-			.count();
-		if compacted.len() <= system_prefix.max(1) {
-			break;
-		}
-		compacted.remove(system_prefix);
-	}
-	compacted
+	let per_message = (ceiling / messages.len().max(1)).max(64);
+	messages
+		.into_iter()
+		.map(|message| fit_message(message, per_message))
+		.collect()
+}
+
+/// Replace `messages[..end]` with a single `[Earlier context summary]` user
+/// message, keeping the leading system block and everything after `end`.
+fn fold_older_turns(messages: &[Message], end: usize, summary: &str) -> Vec<Message> {
+	let system_len = system_prefix_len(messages).min(end);
+	let mut folded = Vec::with_capacity(messages.len() - (end - system_len) + 1);
+	folded.extend(messages[..system_len].iter().cloned());
+	folded.push(Message::user(format!(
+		"{EARLIER_CONTEXT_PREFIX}{}",
+		summary.trim()
+	)));
+	folded.extend(messages[end..].iter().cloned());
+	folded
 }
 
 impl RpcSession {
@@ -3800,13 +3894,13 @@ impl RpcSession {
 	}
 
 	/// [`Self::summarize`] with an optional cancellation token (so an `abort`
-	/// reaches the provider request) and an optional soft ceiling for the
-	/// request's own history.
+	/// reaches the provider request) and an explicit history override used by
+	/// progressive summarization of an overflowed session.
 	fn summarize_with(
 		&mut self,
 		prompt: String,
 		cancellation: Option<CancellationToken>,
-		ceiling: Option<usize>,
+		history: Option<Vec<Message>>,
 	) -> Result<String> {
 		let mut request = self.request(prompt, Vec::new(), false)?;
 		request.tools_enabled = false;
@@ -3817,11 +3911,8 @@ impl RpcSession {
 		request.turn_ack = None;
 		request.cancellation_token = cancellation;
 		request.history = Vec::new();
-		if let Some(ceiling) = ceiling
-			&& let Some(messages) = request.history_messages.take()
-		{
-			request.history_messages =
-				Some(trim_to_ceiling(messages, ceiling, &self.config.compaction));
+		if let Some(history) = history {
+			request.history_messages = Some(history);
 		}
 		let runner = Arc::clone(&self.runner);
 		let events = runner.run(&request)?;
@@ -3982,16 +4073,15 @@ impl RpcSession {
 		})
 	}
 
-	/// Tokens of the provider-ready history the next request would carry.
-	fn context_message_tokens(&self) -> u64 {
-		let messages: Vec<Message> = if !self.store.enabled() {
+	/// The provider-ready history the next request would carry.
+	fn context_messages(&self) -> Vec<Message> {
+		if !self.store.enabled() {
 			self.in_memory_messages.clone().unwrap_or_default()
 		} else if let Some(messages) = &self.history_messages {
 			messages.clone()
 		} else {
 			CheckpointHost::context_messages(&self.store).unwrap_or_default()
-		};
-		pi_agent::Tokenizer::count_messages(&messages) as u64
+		}
 	}
 
 	/// Configured action for an auto-compaction boundary (see
@@ -4226,6 +4316,29 @@ impl RpcSession {
 		self.compact_summary(custom, true, cancellation)
 	}
 
+	/// Build the summary request, folding an overflowed history down to a size
+	/// that request can carry before spending the call.
+	fn compact_summary_inner(
+		&mut self,
+		custom: Option<&str>,
+		mid_turn: bool,
+		cancellation: Option<CancellationToken>,
+	) -> Result<String> {
+		// A recovery summary must fit the window it is recovering from: cap its
+		// own request well below the limit so it cannot fail the same way.
+		let ceiling = mid_turn
+			.then(|| {
+				self.context_limit()
+					.map(|window| window.saturating_mul(SUMMARY_TARGET_PERCENT) / 100)
+			})
+			.flatten();
+		let history = match ceiling {
+			Some(ceiling) => Some(self.shrink_history_for_summary(ceiling, cancellation.clone())?),
+			None => None,
+		};
+		self.summarize_with(compaction_prompt(custom), cancellation, history)
+	}
+
 	fn compact_summary(
 		&mut self,
 		custom: Option<String>,
@@ -4239,15 +4352,7 @@ impl RpcSession {
 			return Err(Error::new("Compaction already in progress"));
 		}
 		self.is_compacting = true;
-		// A recovery summary must fit the window it is recovering from: cap its
-		// own request well below the limit so it cannot fail the same way.
-		let ceiling = mid_turn
-			.then(|| {
-				self.context_limit()
-					.map(|window| window.saturating_mul(SUMMARY_TARGET_PERCENT) / 100)
-			})
-			.flatten();
-		let result = self.summarize_with(compaction_prompt(custom.as_deref()), cancellation, ceiling);
+		let result = self.compact_summary_inner(custom.as_deref(), mid_turn, cancellation);
 		self.is_compacting = false;
 		let summary = result?;
 		// Upstream `prepareCompaction`: prompt-side occupancy of the newest
@@ -5667,28 +5772,43 @@ mod tests {
 	}
 
 	#[test]
-	fn trim_to_ceiling_fits_the_summary_request_below_the_cap() {
-		let compaction = CompactionConfig::default();
-		let mut messages = vec![Message::system("system prompt")];
-		for index in 0..100 {
-			messages.push(Message::user(format!("question {index}")));
-			messages.push(Message::assistant(format!("answer {index}")));
-		}
-		let tokens = |messages: &[Message]| {
-			messages
-				.iter()
-				.map(pi_agent::Tokenizer::count_message)
-				.sum::<usize>()
-		};
-		assert!(tokens(&messages) > 300);
+	fn conversation_units_keep_tool_results_with_their_call() {
+		let messages = [
+			Message::system("system prompt"),
+			Message::user("question"),
+			Message::assistant("calling"),
+			Message::tool("call-1", "result one"),
+			Message::tool("call-1", "result two"),
+			Message::user("next"),
+		];
+		let system_len = system_prefix_len(&messages);
+		assert_eq!(system_len, 1);
+		assert_eq!(
+			conversation_units(&messages[system_len..]),
+			vec![0..1, 1..4, 4..5]
+		);
+	}
 
-		let trimmed = trim_to_ceiling(messages, 300, &compaction);
-		assert!(tokens(&trimmed) <= 300, "{} tokens", tokens(&trimmed));
-		assert!(trimmed.iter().any(|message| message.role == pi_agent::state::Role::System));
-		// Oldest conversation is dropped, the newest work survives.
-		assert!(trimmed
-			.last()
-			.is_some_and(|message| message.content.contains("answer 99")));
+	#[test]
+	fn oversized_message_is_truncated_and_images_are_dropped() {
+		let mut message = Message::user("lorem ipsum dolor sit amet 1234567890 ".repeat(2_000));
+		message.parts.push(pi_agent::state::ContentPart::Image {
+			data: "aGVsbG8=".to_string(),
+			mime_type: "image/png".to_string(),
+		});
+		assert!(pi_agent::Tokenizer::count_message(&message) > 400);
+
+		let fitted = fit_message(message, 400);
+		assert!(
+			pi_agent::Tokenizer::count_message(&fitted) <= 400,
+			"{} tokens",
+			pi_agent::Tokenizer::count_message(&fitted)
+		);
+		assert!(fitted.content.contains(TRUNCATION_MARKER.trim()));
+		assert!(fitted.parts.iter().any(|part| matches!(
+			part,
+			pi_agent::state::ContentPart::Text { text } if text.as_str() == IMAGE_OMISSION
+		)));
 	}
 }
 
