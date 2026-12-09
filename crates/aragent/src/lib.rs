@@ -60,6 +60,7 @@ pub mod process_cli;
 pub mod profile;
 pub mod prompts;
 pub mod repl;
+pub mod roles;
 pub mod rpc;
 pub mod runtime;
 pub mod security;
