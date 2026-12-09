@@ -4801,6 +4801,7 @@ struct ReminderProvider {
 
 impl ReminderProvider {
 	fn with_reminder(&self, messages: &[pi_agent::Message]) -> Vec<pi_agent::Message> {
+		let reminder = render_request_reminder(&self.cwd);
 		let has_system = messages
 			.iter()
 			.any(|message| message.role == pi_agent::Role::System && !message.content.trim().is_empty());
@@ -4809,6 +4810,53 @@ impl ReminderProvider {
 		}
 		pi_agent::inject_stable_prefix_reminder(messages, &reminder)
 	}
+}
+
+/// Replaces image parts with the shared placeholder when the active model has
+/// no vision, instead of failing the request. Applied per call so a session
+/// that switched to a text-only model keeps its history.
+struct VisionGuardProvider {
+	inner: Arc<dyn ModelProvider>,
+}
+
+impl VisionGuardProvider {
+	fn stripped(&self, messages: &[pi_agent::Message]) -> Vec<pi_agent::Message> {
+		let supports_images = self.inner.supports_images();
+		messages
+			.iter()
+			.map(|message| strip_message_images(message, supports_images))
+			.collect()
+	}
+}
+
+/// Render the volatile date/cwd reminder for one provider request. Rendering
+/// per call (not per run) keeps a session that crosses midnight accurate.
+fn render_request_reminder(cwd: &str) -> String {
+	crate::date_cwd_reminder::render_date_cwd_reminder(&local_calendar_date(), cwd)
+}
+
+/// Replace inline images with the shared placeholder when `supports_images` is
+/// false; otherwise return the message unchanged. Parts are the provider-visible
+/// shape, so a mirror-only edit would still send the image bytes.
+fn strip_message_images(
+	message: &pi_agent::Message,
+	supports_images: bool,
+) -> pi_agent::Message {
+	if supports_images || !message.has_image() {
+		return message.clone();
+	}
+	let mut stripped = message.clone();
+	for part in &mut stripped.parts {
+		if matches!(part, pi_agent::ContentPart::Image { .. }) {
+			*part = pi_agent::ContentPart::Text {
+				text: pi_agent::provider::NON_VISION_IMAGE_PLACEHOLDER.to_string(),
+			};
+		}
+	}
+	if stripped.content.trim().is_empty() {
+		stripped.content = pi_agent::provider::NON_VISION_IMAGE_PLACEHOLDER.to_string();
+	}
+	stripped
 }
 
 #[async_trait]

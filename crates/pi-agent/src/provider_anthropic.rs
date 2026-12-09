@@ -65,7 +65,7 @@ const CLAUDE_TOOL_PREFIX: char = '_';
 /// Built-in Anthropic tool names that must not be prefixed.
 const BUILTIN_TOOL_NAMES: [&str; 4] = ["web_search", "code_execution", "text_editor", "computer"];
 /// Upstream placeholder for images sent to a text-only endpoint.
-const NON_VISION_IMAGE_PLACEHOLDER: &str = "[image omitted: model does not support vision]";
+pub use super::provider::NON_VISION_IMAGE_PLACEHOLDER;
 /// Upstream text used when an error tool result has no output.
 const EMPTY_ERROR_TOOL_RESULT_TEXT: &str = "Tool failed with no output.";
 /// Claude Code runtime/SDK fingerprint constants (`claude-code-fingerprint.ts`).

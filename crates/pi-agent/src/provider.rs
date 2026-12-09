@@ -1761,6 +1761,11 @@ pub(crate) fn redact_diagnostic_with(
 	}
 }
 
+/// Shared placeholder for an inline image sent to a model without vision
+/// support. Providers that cannot accept the image substitute this text rather
+/// than failing the request (donor `NON_VISION_IMAGE_PLACEHOLDER`).
+pub const NON_VISION_IMAGE_PLACEHOLDER: &str = "[image omitted: model does not support vision]";
+
 /// Inject one Anthropic-style `cache_control` breakpoint into a serialized
 /// OpenAI chat-completions payload.
 ///
