@@ -1,8 +1,9 @@
 //! Tool approval matrix (`--approval-mode`, `--allow`).
 //!
-//! `always-ask` auto-approves the read tier and prompts on stdin for writes and
-//! execs, `write` auto-approves read-only tools, and `yolo` approves everything;
-//! an explicit `--allow <tool>` always approves that tool. Mirrors
+//! The mode is a max-tier gate (`approval.ts` `APPROVAL_MODE_MAX_TIER`):
+//! `always-ask` auto-approves the read tier only, `write` auto-approves read
+//! and write tiers and prompts for executables, and `yolo` approves every
+//! tier; an explicit `--allow <tool>` always approves that tool. Mirrors
 //! `packages/coding-agent` approval semantics.
 //!
 //! Bash command policy (`crate::config::BashConfig`) runs before this matrix:
@@ -28,10 +29,8 @@ pub enum ApprovalMode {
 	/// Auto-approve read-tier tools; ask before write/exec calls.
 	#[value(name = "always-ask")]
 	AlwaysAsk,
-	/// Auto-approve read-tier tools; ask before write/exec calls.
-	/// Note: In TS `approval.ts`, `write` mode approves up to `write` tier.
-	/// The Android headless parity plan explicitly defines `write` mode as
-	/// read-only-auto-permitted, requiring explicit approval for writes and execs.
+	/// Auto-approve read and write tiers; ask before exec calls.
+	/// Matches `APPROVAL_MODE_MAX_TIER.write = "write"` upstream.
 	Write,
 	/// Auto-approve everything.
 	#[default]
@@ -533,10 +532,10 @@ impl Approvals {
 
 	/// Resolve approval decision given explicit tool tier.
 	///
-	/// Both non-yolo modes auto-approve the `read` tier, matching
-	/// `APPROVAL_MODE_MAX_TIER` upstream: `always-ask` permits reads and prompts
-	/// for writes/execs; this port's `write` mode deliberately stays
-	/// read-only-auto and prompts for writes/execs.
+	/// The mode is a max-tier gate, matching `APPROVAL_MODE_MAX_TIER`
+	/// upstream: `always-ask` permits reads and prompts for writes/execs,
+	/// `write` permits reads and writes and prompts for execs, and `yolo`
+	/// permits every tier.
 	///
 	/// The `apply_patch` wire name also matches an explicit allow for its
 	/// internal tool name `edit`; the raw name is checked first so an explicit
@@ -557,16 +556,18 @@ impl Approvals {
 		}
 		let allowed =
 			self.allow.contains(tool) || (tool == "apply_patch" && self.allow.contains("edit"));
-		if allowed || self.mode == ApprovalMode::Yolo {
+		if allowed {
 			return Decision::Auto;
 		}
-		if tier == ToolTier::Read {
-			return Decision::Auto;
-		}
-		Decision::Ask
+		let max_tier = match self.mode {
+			ApprovalMode::AlwaysAsk => ToolTier::Read,
+			ApprovalMode::Write => ToolTier::Write,
+			ApprovalMode::Yolo => ToolTier::Exec,
+		};
+		if tier <= max_tier { Decision::Auto } else { Decision::Ask }
 	}
 
-	/// Pure matrix: explicit allow, then `yolo`, then the `read` tier.
+	/// Pure matrix: explicit allow, then the mode's max tier.
 	#[must_use]
 	pub fn decide(&self, tool: &str, read_only: bool) -> Decision {
 		let tier = if read_only { ToolTier::Read } else { ToolTier::Write };
@@ -1236,11 +1237,35 @@ fn glob_literal_prefix(pattern: &str) -> &str {
 	head.rfind('/').map_or("", |slash| &head[..=slash])
 }
 
-fn approval_prompt(tool: &str, detail: Option<&str>) -> String {
-	match detail {
-		Some(detail) => format!("Approve {tool} ({detail})? [y/N] "),
-		None => format!("Approve {tool}? [y/N] "),
+/// Maximum characters of tool detail rendered in a prompt; mirrors
+/// `DEFAULT_PROMPT_TRUNCATE_CHARS` in `approval.ts`.
+const APPROVAL_PROMPT_TRUNCATE_CHARS: usize = 2000;
+
+/// Truncate detail for the prompt with the upstream elision marker.
+fn truncate_for_prompt(value: &str, max_chars: usize) -> String {
+	let chars = value.chars().count();
+	if chars <= max_chars {
+		return value.to_string();
 	}
+	let kept: String = value.chars().take(max_chars).collect();
+	format!("{kept}[…{}ch elided…]", chars - max_chars)
+}
+
+/// Approval prompt body, matching `formatApprovalPrompt`: tool name, MCP
+/// origin note, the tool's computed detail, then the `[y/N]` reply marker.
+fn approval_prompt(tool: &str, detail: Option<&str>) -> String {
+	let mut body = String::with_capacity(64 + detail.map_or(0, str::len));
+	body.push_str("Allow tool: ");
+	body.push_str(tool);
+	if tool.starts_with("mcp__") {
+		body.push_str("\nOrigin: MCP server tool");
+	}
+	if let Some(detail) = detail.map(str::trim).filter(|detail| !detail.is_empty()) {
+		body.push('\n');
+		body.push_str(&truncate_for_prompt(detail, APPROVAL_PROMPT_TRUNCATE_CHARS));
+	}
+	body.push_str("\n[y/N] ");
+	body
 }
 
 /// Flags a dropped approval future so its blocking stdin reader stops polling.
@@ -1532,7 +1557,8 @@ mod tests {
 
 		let write = approvals(ApprovalMode::Write, &[]);
 		assert_eq!(write.decide("read", true), Decision::Auto);
-		assert_eq!(write.decide("write", false), Decision::Ask);
+		assert_eq!(write.decide("write", false), Decision::Auto);
+		assert_eq!(write.decide("bash", false), Decision::Ask);
 
 		let yolo = approvals(ApprovalMode::Yolo, &[]);
 		assert_eq!(yolo.decide("bash", false), Decision::Auto);
@@ -1561,7 +1587,7 @@ mod tests {
 		assert!(
 			String::from_utf8(prompt)
 				.expect("utf8")
-				.starts_with("Approve bash")
+				.starts_with("Allow tool: bash")
 		);
 
 		let mut input = Cursor::new(b"\n");
@@ -1571,6 +1597,46 @@ mod tests {
 				.confirm("bash", false, None, &mut input, &mut prompt)
 				.expect("confirm")
 		);
+	}
+
+	#[test]
+	fn approval_matrix_is_a_max_tier_gate() {
+		// `APPROVAL_MODE_MAX_TIER`: always-ask=read, write=write, yolo=exec.
+		for (mode, read, write, exec) in [
+			(ApprovalMode::AlwaysAsk, Decision::Auto, Decision::Ask, Decision::Ask),
+			(ApprovalMode::Write, Decision::Auto, Decision::Auto, Decision::Ask),
+			(ApprovalMode::Yolo, Decision::Auto, Decision::Auto, Decision::Auto),
+		] {
+			let matrix = approvals(mode, &[]);
+			assert_eq!(matrix.decide_tier("read", ToolTier::Read), read, "{mode:?}");
+			assert_eq!(matrix.decide_tier("write", ToolTier::Write), write, "{mode:?}");
+			assert_eq!(matrix.decide_tier("bash", ToolTier::Exec), exec, "{mode:?}");
+		}
+		// `write` mode still honors explicit allow and user prompt/deny.
+		let write_mode = approvals(ApprovalMode::Write, &["bash"]);
+		assert_eq!(write_mode.decide_tier("bash", ToolTier::Exec), Decision::Auto);
+		let prompt = write_mode
+			.clone()
+			.with_tool_policies(["write".to_string()], ["write".to_string()]);
+		assert_eq!(prompt.decide_tier("write", ToolTier::Write), Decision::Ask);
+		// A user deny is reported as Ask only so the caller can surface the deny.
+		let denied = write_mode.with_tool_policies(["read".to_string()], Vec::<String>::new());
+		assert_eq!(denied.decide_tier("read", ToolTier::Read), Decision::Ask);
+	}
+
+	#[test]
+	fn approval_prompt_matches_upstream_shape() {
+		let plain = approval_prompt("bash", Some("cargo test"));
+		assert!(plain.starts_with("Allow tool: bash\ncargo test\n"), "{plain}");
+		assert!(plain.ends_with("[y/N] "), "{plain}");
+		let no_detail = approval_prompt("write", None);
+		assert_eq!(no_detail, "Allow tool: write\n[y/N] ");
+		let mcp = approval_prompt("mcp__server__tool", Some("op: list"));
+		assert!(mcp.contains("Origin: MCP server tool"), "{mcp}");
+		let long = "x".repeat(APPROVAL_PROMPT_TRUNCATE_CHARS + 25);
+		let truncated = approval_prompt("bash", Some(&long));
+		assert!(truncated.contains("[…25ch elided…]"), "{}", truncated.len());
+		assert!(!truncated.contains(&long));
 	}
 
 	#[test]
@@ -1676,7 +1742,7 @@ mod tests {
 		// Tier decisions
 		let write_mode = approvals(ApprovalMode::Write, &[]);
 		assert_eq!(write_mode.decide_tier("read", ToolTier::Read), Decision::Auto);
-		assert_eq!(write_mode.decide_tier("write", ToolTier::Write), Decision::Ask);
+		assert_eq!(write_mode.decide_tier("write", ToolTier::Write), Decision::Auto);
 		assert_eq!(write_mode.decide_tier("bash", ToolTier::Exec), Decision::Ask);
 		assert_eq!(write_mode.decide_tier("read", ToolTier::Exec), Decision::Ask);
 
