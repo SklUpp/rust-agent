@@ -171,7 +171,7 @@ fun ChatScreen(
     onDismissTurnError: () -> Unit = {},
     onUpdateTodos: (List<RpcTodoPhase>) -> Unit = {},
     onDismissTodoReminder: () -> Unit = {},
-    onRemoveQueued: (String, Int) -> Unit = {},
+    onRemoveQueued: (String, Int) -> Unit = { _, _ -> },
     onLoadQueue: () -> Unit = {},
     onLoadContextBreakdown: () -> Unit = {},
     onAskBtw: (String) -> Unit = {},

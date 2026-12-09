@@ -193,7 +193,7 @@ mod tests {
 			.expect("read zip");
 		assert_eq!(archive.len(), 3);
 		let mut names: Vec<String> = (0..archive.len())
-			.map(|index| archive.by_index(index).expect("entry").name().to_string())
+			.map(|index| archive.by_index(index).expect("entry").name().expect("name").to_string())
 			.collect();
 		names.sort();
 		assert_eq!(names, vec!["artifacts/a.txt", "session.json", "transcript.jsonl"]);

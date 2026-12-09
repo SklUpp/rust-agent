@@ -235,7 +235,7 @@ pub extern "system" fn Java_dev_aragent_core_nativebridge_AragentJni_runBlobGc<'
 ) -> JString<'local> {
 	respond(&mut env, |env| {
 		let dir = config_text(env, &sessions_dir);
-		bridge().run_blob_gc(&dir, apply != 0)
+		bridge().run_blob_gc(&dir, apply)
 	})
 }
 
