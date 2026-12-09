@@ -4084,6 +4084,75 @@ impl RpcSession {
 		}
 	}
 
+	/// Tokens of that history under the session tokenizer.
+	fn context_message_tokens(&self) -> u64 {
+		pi_agent::Tokenizer::count_messages(&self.context_messages()) as u64
+	}
+
+	/// Reduce an overflowed history until the summary request fits `ceiling`.
+	///
+	/// Nothing is discarded: the oldest whole turns are folded into
+	/// `[Earlier context summary]` messages by real provider calls (bounded), so
+	/// facts older than the newest turn still reach the final summary. Tool
+	/// calls always travel with their results.
+	fn shrink_history_for_summary(
+		&mut self,
+		ceiling: usize,
+		cancellation: Option<CancellationToken>,
+	) -> Result<Vec<Message>> {
+		// Every message must fit well below the ceiling on its own: the final
+		// summary has to succeed even when one message alone overflowed it.
+		let member_cap = (ceiling / 2).max(256);
+		let mut messages: Vec<Message> = self
+			.context_messages()
+			.into_iter()
+			.map(|message| fit_message(message, member_cap))
+			.collect();
+		let mut passes = 0;
+		while message_tokens(&messages) > ceiling && passes < MAX_PROGRESSIVE_PASSES {
+			let system_len = system_prefix_len(&messages);
+			let units: Vec<std::ops::Range<usize>> =
+				conversation_units(&messages[system_len..])
+					.into_iter()
+					.map(|unit| unit.start + system_len..unit.end + system_len)
+					.collect();
+			// The newest unit is what the final summary is about: keep it.
+			if units.len() < 2 {
+				break;
+			}
+			// Oldest contiguous prefix of whole units that fits the ceiling
+			// (at least the first unit, which is then folded on its own).
+			let system_tokens = message_tokens(&messages[..system_len]);
+			let unit_tokens: Vec<usize> = units
+				.iter()
+				.map(|unit| message_tokens(&messages[unit.clone()]))
+				.collect();
+			let mut prefix_tokens = system_tokens + unit_tokens[0];
+			let mut end = units[0].end;
+			for (index, tokens) in unit_tokens.iter().enumerate().take(units.len() - 1).skip(1) {
+				if prefix_tokens + tokens > ceiling {
+					break;
+				}
+				prefix_tokens += tokens;
+				end = units[index].end;
+			}
+			let prefix = fit_history_to_ceiling(messages[..end].to_vec(), ceiling);
+			let summary = self.summarize_with(
+				FOLD_OLDER_TURNS_PROMPT.to_string(),
+				cancellation.clone(),
+				Some(prefix),
+			)?;
+			let before = message_tokens(&messages);
+			messages = fold_older_turns(&messages, end, &summary);
+			// A summary as large as the prefix it replaces makes no progress.
+			if message_tokens(&messages) >= before {
+				break;
+			}
+			passes += 1;
+		}
+		Ok(fit_history_to_ceiling(messages, ceiling))
+	}
+
 	/// Configured action for an auto-compaction boundary (see
 	/// [`auto_compaction_action_for`]).
 	#[must_use]
@@ -5809,6 +5878,160 @@ mod tests {
 			part,
 			pi_agent::state::ContentPart::Text { text } if text.as_str() == IMAGE_OMISSION
 		)));
+	}
+
+	#[test]
+	fn folding_keeps_older_facts_as_a_summary_instead_of_dropping_them() {
+		let messages = [
+			Message::system("system prompt"),
+			Message::user("old question"),
+			Message::assistant("old answer"),
+			Message::user("new question"),
+			Message::assistant("new answer"),
+		];
+		let system_len = system_prefix_len(&messages);
+		let units = conversation_units(&messages[system_len..]);
+		// The two oldest units fold; the newest turn is replayed untouched.
+		let end = system_len + units[1].end;
+		let folded = fold_older_turns(&messages, end, "old question -> old answer");
+
+		assert_eq!(folded.len(), 4);
+		assert_eq!(folded[0].role, pi_agent::state::Role::System);
+		assert_eq!(folded[0].content, "system prompt");
+		// The older turns survive as summarized facts, never as a silent drop.
+		assert_eq!(folded[1].role, pi_agent::state::Role::User);
+		assert_eq!(
+			folded[1].content,
+			format!("{EARLIER_CONTEXT_PREFIX}old question -> old answer")
+		);
+		assert_eq!(folded[2].content, "new question");
+		assert_eq!(folded[3].content, "new answer");
+	}
+
+	struct RecordingSummaryRunner {
+		seen: Arc<std::sync::Mutex<Vec<Vec<Message>>>>,
+	}
+
+	impl AgentRunner for RecordingSummaryRunner {
+		fn run(&self, request: &RunRequest) -> Result<crate::agent::EventStream> {
+			self.seen
+				.lock()
+				.expect("seen lock")
+				.push(request.history_messages.clone().unwrap_or_default());
+			let summary = "OLDER TURNS SUMMARY".to_string();
+			let events: Vec<Result<AgentEvent>> = vec![
+				Ok(AgentEvent::MessageUpdate {
+					delta: summary.clone(),
+				}),
+				Ok(AgentEvent::turn_end(
+					pi_agent::Message::assistant(&summary),
+					Vec::new(),
+					"stop",
+				)),
+			];
+			Ok(Box::new(events.into_iter()))
+		}
+	}
+
+	#[test]
+	fn progressive_summarization_folds_older_turns_and_fits_the_ceiling() {
+		let seen: Arc<std::sync::Mutex<Vec<Vec<Message>>>> =
+			Arc::new(std::sync::Mutex::new(Vec::new()));
+		let cwd = std::env::temp_dir().join(format!(
+			"aragent-progressive-{}-{}",
+			std::process::id(),
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.unwrap_or_default()
+				.as_nanos()
+		));
+		std::fs::create_dir_all(&cwd).expect("mkdir");
+		let sink: Arc<dyn FrameSink> = Arc::new(NullSink);
+		let mut session = RpcSession::open(
+			RpcLaunch {
+				runner: Arc::new(RecordingSummaryRunner {
+					seen: Arc::clone(&seen),
+				}),
+				config: Config::default(),
+				cwd: cwd.clone(),
+				prompts: Prompts::default(),
+				skill_snapshot: SkillSnapshot::new(),
+				skill_options: LoadOptions::new(cwd.clone()),
+				catalog: Arc::new(Catalog::default()),
+				agent_db: cwd.join("agent.db"),
+				approval_mode: ApprovalMode::AlwaysAsk,
+				allow: Vec::new(),
+				model: None,
+				provider: None,
+				api_key: None,
+				thinking: None,
+				restore_model: false,
+				prewalk: None,
+				plan_yolo: None,
+				max_time: None,
+				max_turns: 4,
+				tools_enabled: false,
+				prompt_cache_key: None,
+				prompt_cache_key_inherited: false,
+				service_tier_explicit: false,
+				provider_session_id: None,
+				store_options: SessionOptions {
+					enabled: false,
+					cwd: cwd.clone(),
+					model: None,
+					provider: None,
+					dir: None,
+					id: None,
+					continue_latest: false,
+					parent_session: None,
+					no_title: true,
+				},
+				preopened_store: None,
+				steer: None,
+			},
+			Approvals::new(ApprovalMode::AlwaysAsk, Vec::new()),
+			Arc::new(HostToolBridge::new(Arc::clone(&sink))),
+			Arc::new(HostUriBridge::new(Arc::clone(&sink))),
+			Arc::new(InternalUrlRouter::new()),
+			Arc::new(NoopObserver),
+			Arc::new(NoopResolver),
+		)
+		.expect("open session");
+
+		let mut messages = vec![Message::system("system prompt")];
+		for index in 0..60 {
+			messages.push(Message::user(format!("question {index}")));
+			messages.push(Message::assistant(format!("answer {index}")));
+		}
+		session.in_memory_messages = Some(messages);
+
+		let shrunk = session
+			.shrink_history_for_summary(400, None)
+			.expect("progressive summary");
+
+		assert_eq!(shrunk[0].role, pi_agent::state::Role::System);
+		assert_eq!(
+			shrunk[1].content,
+			format!("{EARLIER_CONTEXT_PREFIX}OLDER TURNS SUMMARY")
+		);
+		assert!(shrunk
+			.last()
+			.is_some_and(|message| message.content == "answer 59"));
+		assert!(
+			message_tokens(&shrunk) <= 400,
+			"{} tokens",
+			message_tokens(&shrunk)
+		);
+
+		let folded = seen.lock().expect("seen lock");
+		let first = folded.first().expect("fold request");
+		assert!(
+			first.iter().any(|message| message.content == "question 0"),
+			"the fold request must carry the older turns it summarizes"
+		);
+		assert!(first
+			.iter()
+			.any(|message| message.content == "answer 5"));
 	}
 }
 
