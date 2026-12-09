@@ -57,11 +57,23 @@ internal fun sessionWorkspaceKey(
     dataCwd: String?,
     activeWorkspacePath: String?,
 ): String? {
-    if (command == "get_state" || command == "branch" || command == "set_thinking_level") {
-        return activeWorkspacePath
+    val cwd = dataCwd?.trim()?.takeIf { it.isNotEmpty() }
+    if (cwd != null) {
+        return runCatching { File(cwd).canonicalPath }.getOrElse { File(cwd).absolutePath }
     }
-    val cwd = dataCwd?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return runCatching { File(cwd).canonicalPath }.getOrElse { File(cwd).absolutePath }
+    return when (command) {
+        "get_state", "branch", "set_thinking_level" -> activeWorkspacePath
+        else -> null
+    }
+}
+
+/** Workspace that owns the session returned by `get_state`, if it is known. */
+internal fun sessionStateRecordPath(
+    stateJson: String,
+    activeWorkspacePath: String?,
+): String? {
+    val cwd = runCatching { JSONObject(stateJson).optString("cwd") }.getOrNull()
+    return sessionWorkspaceKey("get_state", cwd, activeWorkspacePath)
 }
 
 /**
@@ -611,7 +623,11 @@ class AgentConnection(private val context: Context) : AgentBackend {
     ) {
         val sessionId = extractSessionId(stateJson) ?: return
         synchronized(sessionLock) {
-            if (runtimeGeneration == expectedGen &&
+            val mappedElsewhere = sessionIdsByWorkspace.entries.any { entry ->
+                entry.key != workspacePath && entry.value == sessionId
+            }
+            if (!mappedElsewhere &&
+                runtimeGeneration == expectedGen &&
                 (allowInactiveWorkspace || activeRuntimePath == workspacePath) &&
                 (expectedEpoch == null || sessionEpoch == expectedEpoch)
             ) {
@@ -632,8 +648,18 @@ class AgentConnection(private val context: Context) : AgentBackend {
         val binder = awaitBackend(requireRuntime = true) ?: return unavailableEnvelope()
         val snap = snapshotRuntime()
         val raw = binder.getState()
-        if (snap.path != null) {
-            recordSessionId(snap.path, snap.generation, expectedEpoch = snap.sessionEpoch, raw)
+        val activePath = snap.path
+        if (activePath != null) {
+            val recordPath = sessionStateRecordPath(raw, activePath)
+            if (recordPath != null) {
+                recordSessionId(
+                    recordPath,
+                    snap.generation,
+                    expectedEpoch = snap.sessionEpoch,
+                    stateJson = raw,
+                    allowInactiveWorkspace = recordPath != activePath,
+                )
+            }
         }
         return raw
     }
