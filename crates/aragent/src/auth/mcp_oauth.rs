@@ -269,15 +269,17 @@ where
 	let callback_path = request
 		.settings
 		.callback_path
-		.clone()
+		.as_deref()
+		.and_then(normalize_callback_path)
 		.or_else(|| configured_redirect.as_deref().and_then(redirect_path))
 		.unwrap_or_else(|| "/callback".to_string());
-	let callback_port = configured_redirect
-		.as_deref()
-		.and_then(redirect_port)
-		.or(request.settings.callback_port)
-		.unwrap_or(0);
-	let mut callback = CallbackConfig::new(callback_port, &callback_path).with_hostname("127.0.0.1");
+	// `oauth.callbackPort` wins over a port parsed from `redirectUri`, matching
+	// `resolveCallbackPort` in `oauth-flow.ts`.
+	let callback_port =
+		resolve_callback_port(request.settings.callback_port, configured_redirect.as_deref());
+	let callback_hostname = resolve_callback_hostname(configured_redirect.as_deref());
+	let mut callback =
+		CallbackConfig::new(callback_port, &callback_path).with_hostname(&callback_hostname);
 	if let Some(redirect) = configured_redirect.as_deref() {
 		callback = callback.with_redirect_uri(redirect);
 	}
@@ -356,12 +358,68 @@ fn redirect_path(uri: &str) -> Option<String> {
 	Some(path.split(['?', '#']).next().unwrap_or("/callback").to_string())
 }
 
-/// Port of an explicit redirect URI, so the loopback listener binds the port
-/// the authorization server will redirect to.
-fn redirect_port(uri: &str) -> Option<u16> {
-	let authority = uri.split_once("://")?.1.split('/').next()?;
-	let port = authority.rsplit_once(':')?.1;
-	port.parse().ok()
+/// `resolveCallbackPath`: trim, default `/callback`, and give a bare path a
+/// leading slash.
+fn normalize_callback_path(raw: &str) -> Option<String> {
+	let trimmed = raw.trim();
+	if trimmed.is_empty() {
+		return None;
+	}
+	Some(if trimmed.starts_with('/') {
+		trimmed.to_string()
+	} else {
+		format!("/{trimmed}")
+	})
+}
+
+/// Split a redirect URI into scheme, host, and explicit port without pulling in
+/// a URL parser (the callback only needs the loopback cases).
+fn redirect_parts(uri: &str) -> Option<(&str, &str, Option<u16>)> {
+	let (scheme, rest) = uri.split_once("://")?;
+	let authority = rest.split(['/', '?', '#']).next()?;
+	let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+	let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+		let close = bracketed.find(']')?;
+		let host = &bracketed[..close];
+		let port = bracketed[close + 1..]
+			.strip_prefix(':')
+			.and_then(|port| port.parse::<u16>().ok());
+		(host, port)
+	} else if let Some((host, port)) = authority.rsplit_once(':') {
+		(host, port.parse::<u16>().ok())
+	} else {
+		(authority, None)
+	};
+	Some((scheme, host, port))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+	matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
+/// `resolveCallbackPort`: an explicit `oauth.callbackPort` always wins; else an
+/// HTTP loopback redirect URI supplies its port (default 80). Other redirect
+/// URIs leave port selection to the caller (random in this bridge).
+fn resolve_callback_port(configured: Option<u16>, redirect_uri: Option<&str>) -> u16 {
+	if let Some(port) = configured {
+		return port;
+	}
+	let Some((scheme, host, port)) = redirect_uri.and_then(redirect_parts) else {
+		return 0;
+	};
+	if !scheme.eq_ignore_ascii_case("http") || !is_loopback_host(host) {
+		return 0;
+	}
+	port.unwrap_or(80)
+}
+
+/// `resolveCallbackHostname`: bind `localhost` as dual-stack when the redirect
+/// URI says `localhost`; otherwise use the IPv4 loopback literal.
+fn resolve_callback_hostname(redirect_uri: Option<&str>) -> String {
+	match redirect_uri.and_then(redirect_parts) {
+		Some((_, host, _)) if is_loopback_host(host) => host.to_string(),
+		_ => "127.0.0.1".to_string(),
+	}
 }
 
 /// Remove the stored OAuth token row for `credential_id`.
@@ -521,6 +579,44 @@ mod tests {
 		assert_eq!(refreshed.access_token, "access-2");
 		assert_eq!(refreshed.client_id.as_deref(), Some("dcr-client"));
 		assert_eq!(refreshed.client_secret.as_deref(), Some("dcr-secret"));
+	}
+
+	#[test]
+	fn callback_path_without_leading_slash_is_normalized() {
+		assert_eq!(normalize_callback_path("oauth/callback").as_deref(), Some("/oauth/callback"));
+		assert_eq!(normalize_callback_path("  /callback ").as_deref(), Some("/callback"));
+		assert_eq!(normalize_callback_path("   "), None);
+	}
+
+	#[test]
+	fn callback_port_precedes_the_redirect_uri_port() {
+		assert_eq!(
+			resolve_callback_port(Some(1455), Some("http://localhost:9999/callback")),
+			1455,
+			"oauth.callbackPort wins over the redirect URI"
+		);
+		assert_eq!(
+			resolve_callback_port(None, Some("http://localhost:9999/callback")),
+			9999
+		);
+		assert_eq!(
+			resolve_callback_port(None, Some("https://localhost:9999/callback")),
+			0,
+			"only an HTTP loopback redirect supplies a port"
+		);
+	}
+
+	#[test]
+	fn localhost_redirect_binds_localhost_dual_stack() {
+		assert_eq!(
+			resolve_callback_hostname(Some("http://localhost:1455/callback")),
+			"localhost"
+		);
+		assert_eq!(
+			resolve_callback_hostname(Some("http://127.0.0.1:1455/callback")),
+			"127.0.0.1"
+		);
+		assert_eq!(resolve_callback_hostname(None), "127.0.0.1");
 	}
 
 	#[test]

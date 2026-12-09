@@ -2981,6 +2981,14 @@ impl RpcSession {
 		);
 		if self.store.enabled() {
 			entry.validate().map_err(Error::new)?;
+			// A non-branch-preserving compaction projection selects `kept` rows,
+			// so a row appended after the snapshot is invisible to context replay
+			// until the projection is reconciled. Without this reload the next
+			// seed (which does backfill the row) diverges from the host context.
+			let reconcile_projection = self
+				.store
+				.projection()
+				.is_some_and(|projection| !projection.preserve_branch);
 			self
 				.store
 				.append_message(&entry)
@@ -2988,6 +2996,9 @@ impl RpcSession {
 			// The row bypassed `persist_messages`; force a branch re-seed so the
 			// next turn never duplicates it or reports a divergence.
 			self.store.invalidate_durable_tracking();
+			if reconcile_projection {
+				self.store.reload_from_durable().map_err(Error::new)?;
+			}
 			// The next request must rebuild from the branch that now carries the
 			// run, not a pre-run provider-ready override.
 			self.history_messages = None;
@@ -8761,9 +8772,51 @@ mod tests {
 			.finish_turn(&mut prepared, &TurnOutcome::default())
 			.expect("finish turn one");
 
+		// A non-branch-preserving compaction keeps only `kept` rows in the host
+		// context. The bash row appended after it must be reconciled into that
+		// projection or the next resume seed (which backfills it) diverges.
+		session.store.reload_from_durable().expect("reload after turn one");
+		let kept: Vec<String> = session
+			.store
+			.messages()
+			.iter()
+			.map(|entry| entry.id.clone())
+			.collect();
+		assert_eq!(kept.len(), 2);
+		let compaction = SessionEntry {
+			kind:      "custom".to_string(),
+			id:        format!("compact-{}", output::session_id()),
+			parent_id: None,
+			timestamp: output::iso8601(SystemTime::now()),
+			extra:     json!({
+				"customType": "compaction",
+				"content": "compacted turn one",
+				"display": false,
+			}),
+		};
+		session
+			.store
+			.compact_session(
+				compaction,
+				crate::durable_session::StoredProjection {
+					kept,
+					synthetic: Vec::new(),
+					anchor: None,
+					rewrites: Default::default(),
+					preserve_branch: false,
+				},
+			)
+			.expect("persist compaction projection");
+
 		session
 			.record_bash_execution("echo hi", "hi", Some(0), false, false)
 			.expect("record bash");
+		let replayed =
+			CheckpointHost::context_messages(&session.store).expect("context after bash");
+		assert!(
+			replayed.iter().any(|message| message.content.contains("Ran `echo hi`")),
+			"bash row must be in the reconciled compaction projection"
+		);
 
 		let mut prepared2 = start_turn(&mut session, "turn two");
 		let mut turn_two = session

@@ -517,6 +517,32 @@ fn mcp_logout_removes_the_stored_credential_and_login_validates_config() {
 		"logout must delete the credential row"
 	);
 
+	// A login owns the store while it awaits host input; logout must reject
+	// instead of parking the command loop on the backend mutex.
+	{
+		let mut slot = lock_poisoned(&bridge.login);
+		*slot = Some(ActiveLogin {
+			id:       1,
+			provider: "test-provider".to_string(),
+			cancel:   Cancel::new(),
+			done:     Arc::new((Mutex::new(false), Condvar::new())),
+			worker:   None,
+		});
+	}
+	let busy_login = bridge.mcp_logout(None, "demo-oauth", &cwd, None, true, &[]);
+	assert!(!busy_login.success);
+	assert_eq!(busy_login.code.as_deref(), Some(LOGIN_IN_PROGRESS));
+	*lock_poisoned(&bridge.login) = None;
+
+	let backend_guard = bridge
+		.backend
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner);
+	let busy_store = bridge.mcp_logout(None, "demo-oauth", &cwd, None, true, &[]);
+	assert!(!busy_store.success);
+	assert_eq!(busy_store.code.as_deref(), Some(LOGIN_IN_PROGRESS));
+	drop(backend_guard);
+
 	let unknown = bridge
 		.mcp_login(None, "missing-server", &cwd, None, true, &[])
 		.expect("unknown server is rejected immediately");

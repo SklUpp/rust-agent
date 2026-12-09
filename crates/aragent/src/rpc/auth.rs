@@ -479,6 +479,12 @@ impl AuthBridge {
 		let worker_cancel = Arc::clone(&cancel);
 		let done = Arc::new((Mutex::new(false), Condvar::new()));
 		let worker_done = Arc::clone(&done);
+		// The persist step must not stall behind a provider login; cancellation
+		// (abort/shutdown) aborts the backend wait as well as the browser wait.
+		let lock_cancel = Cancel::with_predicate({
+			let cancel = Arc::clone(&cancel);
+			Arc::new(move || cancel.load(Ordering::SeqCst))
+		});
 		let spawned = std::thread::Builder::new()
 			.name("omp-rpc-mcp-login".to_string())
 			.spawn(move || {
@@ -513,7 +519,8 @@ impl AuthBridge {
 						authorized_at: Some(authorized_at),
 						..OAuthCredentials::default()
 					});
-					let guard = lock_backend(&backend, None, "mcp").map_err(|error| error.message)?;
+					let guard =
+						lock_backend(&backend, Some(&lock_cancel), "mcp").map_err(|error| error.message)?;
 					guard
 						.store()
 						.upsert(&credential_id, &credential)
@@ -565,6 +572,16 @@ impl AuthBridge {
 		enable_project_config: bool,
 		extra: &[DiscoveredMcpServer],
 	) -> RpcResponse {
+		// Logout mutates the shared credential store and runs on the stdin loop:
+		// never block behind a login worker that may wait up to 600 s on input.
+		if self.is_logging_in() {
+			return RpcResponse::error_code(
+				id,
+				"mcp_logout",
+				"Cannot log out while a login is in progress",
+				LOGIN_IN_PROGRESS,
+			);
+		}
 		let Some(server) = find_mcp_server(server_name, cwd, agent_dir, enable_project_config, extra)
 		else {
 			return RpcResponse::error(
@@ -588,14 +605,27 @@ impl AuthBridge {
 			);
 		};
 		let credential_id = settings.credential_id(url);
-		let removed = lock_backend(&self.backend, None, "mcp")
-			.map_err(|error| error.message)
-			.and_then(|guard| {
-				guard
-					.store()
-					.delete_provider(&credential_id)
-					.map_err(|error| error.message)
-			});
+		// A refresh may hold the store without a tracked login; reject instead of
+		// parking the command loop on `lock_backend`.
+		let removed = match self.backend.try_lock() {
+			Ok(guard) => guard
+				.store()
+				.delete_provider(&credential_id)
+				.map_err(|error| error.message),
+			Err(std::sync::TryLockError::Poisoned(error)) => error
+				.into_inner()
+				.store()
+				.delete_provider(&credential_id)
+				.map_err(|error| error.message),
+			Err(std::sync::TryLockError::WouldBlock) => {
+				return RpcResponse::error_code(
+					id,
+					"mcp_logout",
+					"Cannot log out while the credential store is busy",
+					LOGIN_IN_PROGRESS,
+				);
+			},
+		};
 		match removed {
 			Ok(_) => RpcResponse::success_data(
 				id,

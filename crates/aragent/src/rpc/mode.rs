@@ -10,7 +10,7 @@ use std::{
 	os::unix::process::CommandExt,
 	path::Path,
 	process::{Command, Stdio},
-	sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}},
+	sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, AtomicU64, Ordering}},
 	thread,
 	time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -789,6 +789,9 @@ pub struct RpcHost {
 	shutdown: ShutdownCoordinator,
 	/// Shutdown, abort and replacement as one locked state.
 	control:  Arc<RunControl>,
+	/// Bumped by session/branch transitions and new turns; an in-flight bash
+	/// result is only recorded while its captured epoch still matches.
+	bash_epoch: Arc<AtomicU64>,
 	registry: Arc<SubagentRegistry>,
 	/// Supervisor-agnostic handle handed to the runner through
 	/// `RunRequest.subagent_observer`; the runner subscribes it once per
@@ -907,6 +910,7 @@ impl RpcHost {
 			ui,
 			shutdown: ShutdownCoordinator::new(),
 			control: Arc::new(RunControl::default()),
+			bash_epoch: Arc::new(AtomicU64::new(0)),
 			registry,
 			observer,
 			client: Mutex::new(ClientClaim { owner: Some(client_id.into()) }),
@@ -1238,6 +1242,7 @@ impl RpcHost {
 				}
 			},
 			RpcCommand::NewSession { parent_session, .. } => {
+				self.bash_epoch.fetch_add(1, Ordering::SeqCst);
 				if self.control.stream() {
 					return Some(err(
 						"Cannot start a new session while a response is streaming".to_string(),
@@ -1494,6 +1499,7 @@ impl RpcHost {
 				})
 			},
 			RpcCommand::SwitchSession { session_path, .. } => {
+				self.bash_epoch.fetch_add(1, Ordering::SeqCst);
 				if self.control.stream() {
 					return Some(err(
 						"Cannot switch sessions while a response is streaming".to_string(),
@@ -1516,6 +1522,7 @@ impl RpcHost {
 				})
 			},
 			RpcCommand::Fork { session_path, entry_id, name, .. } => {
+				self.bash_epoch.fetch_add(1, Ordering::SeqCst);
 				if self.control.stream() {
 					return Some(err(
 						"Cannot fork a session while a response is streaming".to_string(),
@@ -1542,6 +1549,7 @@ impl RpcHost {
 				})
 			},
 			RpcCommand::Branch { entry_id, .. } => {
+				self.bash_epoch.fetch_add(1, Ordering::SeqCst);
 				// The run, not the session flag, decides: the whole worker (queued
 				// drain and closing `agent_end` included) stays reserved.
 				Some(if self.control.stream() {
@@ -1769,6 +1777,9 @@ impl RpcHost {
 	// ------------------------------------------------------------------ turns --
 
 	fn start_turn(&mut self, first: TurnInput, prompt_id: Option<String>) {
+		// A prompt arriving after a `!cmd` started makes that result stale: it
+		// must not be inserted into the new turn's transcript mid-flight.
+		self.bash_epoch.fetch_add(1, Ordering::SeqCst);
 		// Reserve the run on the command thread, before the worker exists:
 		// `steer`/`abort` sent right after this `prompt` must see a live turn, the
 		// prompt entry is journaled in command order, and an invalid prompt is
@@ -1911,10 +1922,22 @@ impl RpcHost {
 		exclude_from_context: Option<bool>,
 	) {
 		let (bash_id, token) = self.active.register_bash();
+		let turn_active = self.control.stream();
+		let origin = {
+			let session = self.lock_session();
+			BashOrigin {
+				session_id: session.session_id(),
+				leaf_id: session.store.leaf_id().map(str::to_string),
+				epoch: self.bash_epoch.load(Ordering::SeqCst),
+				turn_active,
+			}
+		};
 		let cwd = self.lock_session().cwd.clone();
 		let sink: Arc<dyn FrameSink> = self.sink.clone();
 		let active = Arc::clone(&self.active);
 		let session = Arc::clone(&self.session);
+		let control = Arc::clone(&self.control);
+		let bash_epoch = Arc::clone(&self.bash_epoch);
 		let handle = thread::Builder::new()
 			.name("omp-rpc-bash".to_string())
 			.spawn(move || {
@@ -1923,22 +1946,47 @@ impl RpcHost {
 				// `!cmd` (explicit false) joins the conversation; `!!cmd` and the
 				// legacy absent flag stay out of LLM context.
 				let excluded = exclude_from_context != Some(false);
-				if !excluded
-					&& let Err(error) = session
+				let mut included = false;
+				if !excluded {
+					// Never take the control lock while holding the session lock:
+					// the turn boundary commits in the opposite order.
+					let streaming = control.stream();
+					let mut guard = session
 						.lock()
-						.unwrap_or_else(std::sync::PoisonError::into_inner)
-						.record_bash_execution(
+						.unwrap_or_else(std::sync::PoisonError::into_inner);
+					let allowed = origin.record_allowed(
+						&guard.session_id(),
+						guard.store.leaf_id(),
+						bash_epoch.load(Ordering::SeqCst),
+						streaming,
+					);
+					if allowed {
+						match guard.record_bash_execution(
 							&command,
 							&result.output,
 							result.exit_code,
 							result.cancelled,
 							result.truncated,
 						) {
-					eprintln!("warning: cannot record bash result: {error}");
+							Ok(()) => included = true,
+							Err(error) => {
+								eprintln!("warning: cannot record bash result: {error}")
+							},
+						}
+					} else {
+						eprintln!(
+							"warning: bash result for {} belongs to a previous session/branch; not added to context",
+							origin.session_id
+						);
+					}
 				}
 				sink.send(
-					RpcResponse::success_data(id.as_deref(), "bash", bash_payload(&result, excluded))
-						.into_value(),
+					RpcResponse::success_data(
+						id.as_deref(),
+						"bash",
+						bash_payload(&result, excluded || !included),
+					)
+					.into_value(),
 				);
 			})
 			.expect("spawn rpc bash thread");
@@ -1997,6 +2045,33 @@ impl RpcHost {
 			Ok(slice) => RpcResponse::success_data(id, "get_subagent_messages", slice.to_wire()),
 			Err(error) => RpcResponse::error(id, "get_subagent_messages", error),
 		}
+	}
+}
+
+/// Session/branch identity captured when a bash command starts. A result is
+/// only appended while the originating session, leaf and transition epoch still
+/// match and no prompt turn is active (interleaved runs would move the leaf or
+/// reorder the transcript).
+struct BashOrigin {
+	session_id:  String,
+	leaf_id:     Option<String>,
+	epoch:       u64,
+	turn_active: bool,
+}
+
+impl BashOrigin {
+	fn record_allowed(
+		&self,
+		current_session_id: &str,
+		current_leaf_id: Option<&str>,
+		current_epoch: u64,
+		streaming: bool,
+	) -> bool {
+		!self.turn_active
+			&& !streaming
+			&& self.epoch == current_epoch
+			&& self.session_id == current_session_id
+			&& self.leaf_id.as_deref() == current_leaf_id
 	}
 }
 
@@ -2588,6 +2663,39 @@ mod retry_policy_tests {
 		] {
 			assert!(!is_retryable_stream_error(error), "{error} must not retry");
 		}
+	}
+}
+
+#[cfg(test)]
+mod bash_origin_tests {
+	use super::BashOrigin;
+
+	fn sample_origin() -> BashOrigin {
+		BashOrigin {
+			session_id:  "session-a".to_string(),
+			leaf_id:     Some("leaf-a".to_string()),
+			epoch:       7,
+			turn_active: false,
+		}
+	}
+
+	#[test]
+	fn bash_result_is_recorded_only_in_its_originating_session_and_branch() {
+		let origin = sample_origin();
+		assert!(origin.record_allowed("session-a", Some("leaf-a"), 7, false));
+
+		// NewSession/SwitchSession/Fork produce a different session id.
+		assert!(!origin.record_allowed("session-b", Some("leaf-a"), 7, false));
+		assert!(!origin.record_allowed("session-b", Some("leaf-b"), 8, false));
+
+		// Branch moves the leaf; a transition epoch bump alone is also enough.
+		assert!(!origin.record_allowed("session-a", Some("leaf-b"), 7, false));
+		assert!(!origin.record_allowed("session-a", Some("leaf-a"), 8, false));
+
+		// A prompt started after the bash command, or one that was already live.
+		assert!(!origin.record_allowed("session-a", Some("leaf-a"), 7, true));
+		let started_during_turn = BashOrigin { turn_active: true, ..sample_origin() };
+		assert!(!started_during_turn.record_allowed("session-a", Some("leaf-a"), 7, false));
 	}
 }
 
@@ -3217,6 +3325,36 @@ mod host_tests {
 		}));
 		assert_eq!(answered.join().expect("dialog thread").expect("answer").confirmed, Some(true));
 
+		host.finish();
+		drop(host);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn switching_sessions_does_not_append_an_in_flight_bash_result() {
+		let (mut host, sink, dir) = test_host();
+		host.send_command(
+			CLIENT,
+			json!({
+				"type": "bash",
+				"id": "bash-in-flight",
+				"command": "sleep 1; echo stale-bash-output",
+				"excludeFromContext": false,
+			}),
+		)
+		.expect("start bash");
+		// The command is captured before this transition; its completion lands
+		// after the new session owns the transcript and must be dropped.
+		host.send_command(CLIENT, json!({ "type": "new_session", "id": "new-1" }))
+			.expect("new session");
+		let _ = sink.wait_for(|frame| {
+			frame["type"] == json!("response") && frame["id"] == json!("bash-in-flight")
+		});
+		let messages = host.messages_json(CLIENT).expect("messages");
+		assert!(
+			!messages.to_string().contains("stale-bash-output"),
+			"a stale bash result must not join the new session: {messages}"
+		);
 		host.finish();
 		drop(host);
 		let _ = std::fs::remove_dir_all(&dir);
