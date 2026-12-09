@@ -1,6 +1,7 @@
 package dev.aragent.app
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -31,7 +32,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
@@ -73,6 +78,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import dev.aragent.core.data.log.LogEntry
+import dev.aragent.core.data.log.LogFilter
+import dev.aragent.core.data.log.LogLevel
+import dev.aragent.core.data.log.LogSnapshotRepository
+import dev.aragent.core.data.log.LogSource
 import dev.aragent.core.data.rpc.InspectorContextFile
 import dev.aragent.core.data.rpc.InspectorMcpServer
 import dev.aragent.core.data.rpc.InspectorMemoryEntry
@@ -82,6 +92,10 @@ import dev.aragent.core.data.rpc.InspectorSnapshot
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -90,6 +104,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -793,6 +808,44 @@ private fun StoragePane(
 
 @Composable
 private fun DiagnosticsPane(
+    modifier: Modifier,
+    diagnostics: Map<String, String>,
+    onRestartAgent: () -> Unit,
+) {
+    var showLogs by rememberSaveable { mutableStateOf(false) }
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = !showLogs,
+                onClick = { showLogs = false },
+                label = { Text("Runtime") },
+            )
+            FilterChip(
+                selected = showLogs,
+                onClick = { showLogs = true },
+                label = { Text("Logs") },
+            )
+        }
+        if (showLogs) {
+            LogsViewerPane(modifier = Modifier.weight(1f))
+        } else {
+            RuntimeEnvironmentPane(
+                modifier = Modifier.weight(1f),
+                diagnostics = diagnostics,
+                onRestartAgent = onRestartAgent,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RuntimeEnvironmentPane(
     modifier: Modifier,
     diagnostics: Map<String, String>,
     onRestartAgent: () -> Unit,
