@@ -8534,5 +8534,102 @@ mod tests {
 			vec![LocalStep::Snapcompact, LocalStep::Core("soft")]
 		);
 	}
+
+	#[test]
+	fn session_tree_and_inspector_reflect_loaded_state() {
+		let mut session = no_session();
+		let cwd = session.cwd.clone();
+		session.skill_options.agent_dir = Some(cwd.join("agent-dir"));
+		session.in_memory_messages =
+			Some(vec![Message::user("hello"), Message::assistant("hi")]);
+
+		let tree = session.session_tree();
+		assert_eq!(tree["activeLeafId"].as_str(), Some("memory-1"));
+		let entries = tree["entries"].as_array().expect("tree entries");
+		assert_eq!(entries.len(), 2);
+		assert_eq!(entries[0]["role"].as_str(), Some("user"));
+		assert_eq!(entries[0]["kind"].as_str(), Some("message"));
+		assert_eq!(entries[0]["parentId"], Value::Null);
+		assert_eq!(entries[1]["role"].as_str(), Some("assistant"));
+		assert_eq!(entries[1]["childCount"].as_u64(), Some(0));
+		assert_eq!(entries[1]["isActiveLeaf"].as_bool(), Some(true));
+		assert_eq!(entries[0]["isOnActiveBranch"].as_bool(), Some(true));
+
+		let skill_path = cwd.join("skills/demo/SKILL.md");
+		session.skill_snapshot.set(vec![crate::skills::SkillEntry {
+			skill: crate::skills::Skill {
+				name: "demo".to_string(),
+				description: "Demo skill".to_string(),
+				path: skill_path.clone(),
+				body: String::new(),
+			},
+			source: "native:project".to_string(),
+			hide: false,
+			contain_root: None,
+			root: cwd.join("skills"),
+		}]);
+		session.prompts.files = vec![crate::prompts::ContextFile {
+			path: cwd.join("AGENTS.md"),
+			content: "rules".to_string(),
+		}];
+
+		let inspector = session.inspector();
+		assert!(inspector["mcpServers"].is_array());
+		let skills = inspector["skills"].as_array().expect("skills");
+		assert_eq!(skills.len(), 1);
+		assert_eq!(skills[0]["name"].as_str(), Some("demo"));
+		assert_eq!(skills[0]["source"].as_str(), Some("native:project"));
+		assert_eq!(skills[0]["path"].as_str(), Some(skill_path.to_str().unwrap()));
+		let files = inspector["contextFiles"].as_array().expect("context files");
+		assert_eq!(files.len(), 1);
+		assert_eq!(files[0]["source"].as_str(), Some("AGENTS.md"));
+		assert!(files[0]["scope"].is_string());
+		assert_eq!(files[0]["bytes"].as_u64(), Some(5));
+		assert!(inspector["memoryEntries"].is_array());
+	}
+
+	#[test]
+	fn bash_recording_adds_one_user_context_message() {
+		let mut session = no_session();
+		session
+			.record_bash_execution("printf hi", "hi", Some(0), false, false)
+			.expect("record bash");
+		let messages = session.in_memory_messages.as_ref().expect("memory mirror");
+		let last = messages.last().expect("recorded message");
+		assert_eq!(last.role, pi_agent::state::Role::User);
+		assert!(last.content.contains("Ran `printf hi`"), "{}", last.content);
+		assert!(last.content.contains("hi"), "{}", last.content);
+	}
+
+	#[test]
+	fn bash_execution_context_respects_the_exclude_flag() {
+		fn entry(exclude_from_context: bool) -> MessageEntry {
+			let mut message = SessionMessage::user(
+				MessageContent::Text("Ran `ls`\n```\nout\n```".to_string()),
+				1,
+			);
+			message.role = "bashExecution".to_string();
+			message.extra.insert(
+				"excludeFromContext".to_string(),
+				json!(exclude_from_context),
+			);
+			MessageEntry::new(
+				"bash-1".to_string(),
+				None,
+				"2026-01-01T00:00:00Z".to_string(),
+				message,
+			)
+		}
+
+		let included =
+			crate::runtime::history_messages_from_entries(&[entry(false)]).expect("included");
+		assert_eq!(included.len(), 1);
+		assert_eq!(included[0].role, pi_agent::state::Role::User);
+		assert!(included[0].content.contains("Ran `ls`"));
+
+		let excluded =
+			crate::runtime::history_messages_from_entries(&[entry(true)]).expect("excluded");
+		assert!(excluded.is_empty(), "excluded bash must not reach the model");
+	}
 }
 
