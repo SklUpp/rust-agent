@@ -1,9 +1,8 @@
 # Android APK Agent Design Spec
 
 **Date:** 2026-12-08  
-**Status:** Approved for planning (ratified in [`docs/agent-architecture-decisions.md`](../../agent-architecture-decisions.md) as temporary priority pivot; [`specs/product/SCOPE_LATEST.yaml`](../../../specs/product/SCOPE_LATEST.yaml) & [`specs/release-plan.yaml`](../../../specs/release-plan.yaml) updated)
-**Target:** Android (`arm64-v8a`, `minSdk 26`, `targetSdk 34+`), built in GitHub Actions CI  
-
+**Status:** Active implementation on `feat/android-apk` (see [`docs/agent-work-handoff.md`](../../agent-work-handoff.md) for current CI/code snapshot; `Phase 1–10B` landed).
+**Target:** Android (`arm64-v8a`, `minSdk 26`, active `targetSdk = 28` + `jniLibs.useLegacyPackaging = true` with `targetSdk 34+` W^X pure-Rust profile deferred per Q3), built in GitHub Actions CI (`compileSdk 37`)
 ## 0. Document Relationships & Normative Mapping
 
 This specification defines a **temporary product-focus pivot** onto a standalone Android APK agent while keeping the core `aragent` Rust runtime (`R0–R8`, `R11`) intact:
