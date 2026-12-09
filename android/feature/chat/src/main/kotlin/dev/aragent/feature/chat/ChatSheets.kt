@@ -112,7 +112,7 @@ internal fun MessageActionSheet(
                 overflow = TextOverflow.Ellipsis,
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            SheetAction("Copy…", onCopy)
+            SheetAction(stringResource(R.string.copy), onCopy)
             SheetAction(
                 label = "Branch from here",
                 onClick = onBranch,
@@ -170,13 +170,13 @@ internal fun SubagentsHubSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Subagents", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.subagents), style = MaterialTheme.typography.titleMedium)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onRefresh) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh subagents")
+                        Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.refresh_subagents))
                     }
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close subagents")
+                        Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.close_subagents))
                     }
                 }
             }
@@ -187,17 +187,17 @@ internal fun SubagentsHubSheet(
                 FilterChip(
                     selected = filter == "all",
                     onClick = { filter = "all" },
-                    label = { Text("All ${subagents.size}") },
+                    label = { Text(stringResource(R.string.all_count, subagents.size)) },
                 )
                 FilterChip(
                     selected = filter == "running",
                     onClick = { filter = "running" },
-                    label = { Text("Running $running") },
+                    label = { Text(stringResource(R.string.running_count, running)) },
                 )
                 FilterChip(
                     selected = filter == "finished",
                     onClick = { filter = "finished" },
-                    label = { Text("Finished $done") },
+                    label = { Text(stringResource(R.string.finished_count, done)) },
                 )
             }
             if (filtered.isEmpty()) {
@@ -317,13 +317,13 @@ internal fun SessionTreeSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Session tree", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.session_tree), style = MaterialTheme.typography.titleMedium)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onRefresh) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh session tree")
+                        Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.refresh_session_tree))
                     }
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close session tree")
+                        Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.close_session_tree))
                     }
                 }
             }
@@ -334,17 +334,17 @@ internal fun SessionTreeSheet(
                 FilterChip(
                     selected = filter == "all",
                     onClick = { filter = "all" },
-                    label = { Text("All ${rows.size}") },
+                    label = { Text(stringResource(R.string.all_count, rows.size)) },
                 )
                 FilterChip(
                     selected = filter == "active",
                     onClick = { filter = "active" },
-                    label = { Text("Active $activeCount") },
+                    label = { Text(stringResource(R.string.active_count, activeCount)) },
                 )
                 FilterChip(
                     selected = filter == "user",
                     onClick = { filter = "user" },
-                    label = { Text("User $userCount") },
+                    label = { Text(stringResource(R.string.user_count, userCount)) },
                 )
             }
             OutlinedTextField(
@@ -352,7 +352,7 @@ internal fun SessionTreeSheet(
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                placeholder = { Text("Search entries…") },
+                placeholder = { Text(stringResource(R.string.search_entries)) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Outlined.Search,
@@ -537,7 +537,7 @@ internal fun ModelPickerSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Select model", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.select_model), style = MaterialTheme.typography.titleMedium)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -556,7 +556,7 @@ internal fun ModelPickerSheet(
                         }
                     }
                     TextButton(onClick = onOpenRouter) {
-                        Text("Router")
+                        Text(stringResource(R.string.router))
                     }
                 }
             }
@@ -572,7 +572,7 @@ internal fun ModelPickerSheet(
                     trailingIcon = if (query.isNotEmpty()) {
                         {
                             IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                                Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.clear_search))
                             }
                         }
                     } else {
@@ -584,20 +584,20 @@ internal fun ModelPickerSheet(
             if (loading && models.isEmpty()) {
                 LoadingRow(label = stringResource(R.string.models_loading))
                 FilledTonalButton(onClick = onOpenRouter) {
-                    Text("Open Router panel")
+                    Text(stringResource(R.string.open_router_panel))
                 }
             } else if (models.isEmpty()) {
                 Text(
-                    text = "No models advertised yet. Ensure the router is running and providers are signed in.",
+                    text = stringResource(R.string.no_models_advertised_yet_ensure_the_router_is_ru),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FilledTonalButton(onClick = onOpenRouter) {
-                    Text("Open Router panel")
+                    Text(stringResource(R.string.open_router_panel))
                 }
             } else if (filteredModels.isEmpty()) {
                 Text(
-                    text = "No matching models.",
+                    text = stringResource(R.string.no_matching_models),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -626,7 +626,7 @@ internal fun ModelPickerSheet(
                                     {
                                         Icon(
                                             imageVector = Icons.Outlined.CheckCircle,
-                                            contentDescription = "Active",
+                                            contentDescription = stringResource(R.string.active),
                                             tint = MaterialTheme.colorScheme.primary,
                                         )
                                     }
@@ -658,9 +658,9 @@ internal fun ThinkingLevelSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Thinking level", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.thinking_level), style = MaterialTheme.typography.titleMedium)
             Text(
-                text = "Controls how much reasoning the model spends before answering.",
+                text = stringResource(R.string.controls_how_much_reasoning_the_model_spends_bef),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -716,16 +716,16 @@ internal fun StatsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Stats & compaction", style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.stats_compaction), style = MaterialTheme.typography.titleMedium)
                     IconButton(onClick = onRefresh) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh stats")
+                        Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.refresh_stats))
                     }
                 }
             }
 
             item(key = "stats-context-usage", contentType = "stats-section") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Context usage", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.context_usage), style = MaterialTheme.typography.labelLarge)
                     if (usage != null) {
                         val percent = (usage.fraction * 100f).coerceIn(0f, 100f).toInt()
                         Text(
@@ -747,7 +747,7 @@ internal fun StatsSheet(
                         }
                     } else {
                         Text(
-                            text = "Context usage is not reported by the runtime.",
+                            text = stringResource(R.string.context_usage_is_not_reported_by_the_runtime),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -841,7 +841,7 @@ internal fun StatsSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Message paging", style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(R.string.message_paging), style = MaterialTheme.typography.labelLarge)
                             Text(
                                 text = when {
                                     state.streaming || state.compacting ->
@@ -895,9 +895,9 @@ internal fun StatsSheet(
                             strokeWidth = 2.dp,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Compacting…")
+                        Text(stringResource(R.string.compacting))
                     } else {
-                        Text("Compact now")
+                        Text(stringResource(R.string.compact_now))
                     }
                 }
             }
@@ -913,14 +913,14 @@ internal fun StatsSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilledTonalButton(onClick = onExportHtml) {
-                        Text("Export HTML")
+                        Text(stringResource(R.string.export_html))
                     }
                 }
             }
             state.exportedHtmlPath?.let { path ->
                 item(key = "stats-export-path", contentType = "stats-section") {
                     Text(
-                        text = "Saved: $path",
+                        text = stringResource(R.string.saved_path, path),
                         style = AragentMono.body,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -1003,19 +1003,19 @@ internal fun BranchPickerSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Branch from a message", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.branch_from_a_message), style = MaterialTheme.typography.titleMedium)
                 IconButton(onClick = onRefresh) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh branch points")
+                    Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.refresh_branch_points))
                 }
             }
             Text(
-                text = "Select a user message to rewind the conversation to that point.",
+                text = stringResource(R.string.select_a_user_message_to_rewind_the_conversation),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (messages.isEmpty()) {
                 Text(
-                    text = "No branch points loaded. Tap refresh to load them.",
+                    text = stringResource(R.string.no_branch_points_loaded_tap_refresh_to_load_them),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1077,7 +1077,7 @@ internal fun SubagentTranscriptSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Subagent transcript", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.subagent_transcript), style = MaterialTheme.typography.titleMedium)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1089,7 +1089,7 @@ internal fun SubagentTranscriptSheet(
                         )
                     }
                     IconButton(onClick = onClose) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close transcript")
+                        Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.close_transcript))
                     }
                 }
             }
@@ -1107,7 +1107,7 @@ internal fun SubagentTranscriptSheet(
                 }
                 if (item.messages.isEmpty()) {
                     Text(
-                        text = "No messages in this transcript yet.",
+                        text = stringResource(R.string.no_messages_in_this_transcript_yet),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1134,7 +1134,7 @@ internal fun SubagentTranscriptSheet(
             }
             if (transcript == null && loading) {
                 Text(
-                    text = "Loading transcript…",
+                    text = stringResource(R.string.loading_transcript),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1175,7 +1175,7 @@ private fun TranscriptMessageRow(message: ChatMessage) {
             )
             if (message.thinking.isNotBlank()) {
                 Text(
-                    text = "Thinking (${message.thinking.length} chars)",
+                    text = stringResource(R.string.thinking_chars, message.thinking.length),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1204,11 +1204,11 @@ internal fun PendingOpenUrlDialog(url: String, onDismiss: () -> Unit) {
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Open external link") },
+        title = { Text(stringResource(R.string.open_external_link)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "The runtime wants to open this URL:",
+                    text = stringResource(R.string.the_runtime_wants_to_open_this_url),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 SelectionContainer {
@@ -1232,7 +1232,7 @@ internal fun PendingOpenUrlDialog(url: String, onDismiss: () -> Unit) {
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(6.dp))
-                Text("Open")
+                Text(stringResource(R.string.open))
             }
         },
         dismissButton = {
@@ -1240,10 +1240,10 @@ internal fun PendingOpenUrlDialog(url: String, onDismiss: () -> Unit) {
                 TextButton(
                     onClick = { clipboard.setText(AnnotatedString(safeUrl)) },
                 ) {
-                    Text("Copy")
+                    Text(stringResource(R.string.copy))
                 }
                 TextButton(onClick = onDismiss) {
-                    Text("Close")
+                    Text(stringResource(R.string.close))
                 }
             }
         },
@@ -1324,7 +1324,7 @@ internal fun DialogPrompt(
                                         Text(option)
                                         if (recommended) {
                                             Text(
-                                                text = "Recommended",
+                                                text = stringResource(R.string.recommended),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.primary,
                                             )
@@ -1347,7 +1347,7 @@ internal fun DialogPrompt(
                             value = otherInput,
                             onValueChange = { otherInput = it },
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Your answer") },
+                            label = { Text(stringResource(R.string.your_answer)) },
                             singleLine = true,
                         )
                     }
@@ -1367,10 +1367,10 @@ internal fun DialogPrompt(
             }
         },
         confirmButton = {
-            TextButton(onClick = confirm, enabled = canConfirm) { Text("Confirm") }
+            TextButton(onClick = confirm, enabled = canConfirm) { Text(stringResource(R.string.confirm)) }
         },
         dismissButton = {
-            TextButton(onClick = onCancel) { Text("Cancel") }
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
         },
     )
 }
@@ -1403,7 +1403,7 @@ internal fun QueueSheet(
                 ) {
                     Text(stringResource(R.string.queue_title), style = MaterialTheme.typography.titleMedium)
                     IconButton(onClick = onRefresh) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh queue")
+                        Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.refresh_queue))
                     }
                 }
             }
@@ -1463,7 +1463,7 @@ private fun QueueRow(entry: String, onRemove: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onRemove) { Text("Remove") }
+            TextButton(onClick = onRemove) { Text(stringResource(R.string.remove)) }
         }
     }
 }
@@ -1488,12 +1488,12 @@ internal fun PromptHistorySheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Prompt history", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.prompt_history), style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
                 singleLine = true,
-                label = { Text("Search prompts") },
+                label = { Text(stringResource(R.string.search_prompts)) },
                 modifier = Modifier.fillMaxWidth(),
             )
             LazyColumn(
@@ -1550,7 +1550,7 @@ internal fun CopySheet(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             item(key = "copy-title", contentType = "sheet-header") {
-                Text("Copy…", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.copy), style = MaterialTheme.typography.titleMedium)
             }
             items(
                 items = options,
@@ -1612,16 +1612,16 @@ internal fun BtwSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Side question", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.side_question), style = MaterialTheme.typography.titleMedium)
             Text(
-                text = "Uses the current session context without adding to the transcript.",
+                text = stringResource(R.string.uses_the_current_session_context_without_adding_),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedTextField(
                 value = question,
                 onValueChange = { question = it },
-                label = { Text("Question") },
+                label = { Text(stringResource(R.string.question)) },
                 minLines = 2,
                 maxLines = 5,
                 modifier = Modifier.fillMaxWidth(),

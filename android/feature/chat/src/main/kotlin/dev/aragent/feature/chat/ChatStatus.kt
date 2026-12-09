@@ -79,7 +79,7 @@ internal fun SubagentsBar(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(16.dp),
                 )
-                Text("Subagents", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.subagents), style = MaterialTheme.typography.labelLarge)
                 Text(
                     text = if (running > 0) "$running running · ${subagents.size}" else "${subagents.size} tracked",
                     style = MaterialTheme.typography.labelSmall,
@@ -92,7 +92,7 @@ internal fun SubagentsBar(
                 ) {
                     Icon(
                         imageVector = AragentIcons.Outlined.Groups,
-                        contentDescription = "All subagents",
+                        contentDescription = stringResource(R.string.all_subagents),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )
@@ -184,7 +184,7 @@ internal fun SubagentRow(
         }
         Icon(
             imageVector = AragentIcons.Outlined.History,
-            contentDescription = "Open transcript",
+            contentDescription = stringResource(R.string.open_transcript),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(14.dp),
         )
@@ -227,7 +227,7 @@ internal fun TodoTrackerBanner(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(16.dp),
                 )
-                Text("Todo", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.todo), style = MaterialTheme.typography.labelLarge)
                 Text(
                     text = buildString {
                         append("$completed/${tasks.size} done")
@@ -284,7 +284,7 @@ internal fun TodoTrackerBanner(
                                         addTaskText = ""
                                         addTaskPhase = phaseIndex
                                     },
-                                ) { Text("Add task", style = MaterialTheme.typography.labelSmall) }
+                                ) { Text(stringResource(R.string.add_task), style = MaterialTheme.typography.labelSmall) }
                             }
                         }
                         itemsIndexed(
@@ -308,7 +308,7 @@ internal fun TodoTrackerBanner(
         if (task != null) {
             AlertDialog(
                 onDismissRequest = { menuTarget = null },
-                title = { Text("Update task") },
+                title = { Text(stringResource(R.string.update_task)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(task.content, style = MaterialTheme.typography.bodyMedium)
@@ -337,7 +337,7 @@ internal fun TodoTrackerBanner(
                             )
                             menuTarget = null
                         },
-                    ) { Text("Start") }
+                    ) { Text(stringResource(R.string.start)) }
                 },
                 dismissButton = {
                     Row {
@@ -358,7 +358,7 @@ internal fun TodoTrackerBanner(
                                 )
                                 menuTarget = null
                             },
-                        ) { Text("Done") }
+                        ) { Text(stringResource(R.string.done)) }
                         TextButton(
                             onClick = {
                                 onUpdate(
@@ -376,7 +376,7 @@ internal fun TodoTrackerBanner(
                                 )
                                 menuTarget = null
                             },
-                        ) { Text("Drop") }
+                        ) { Text(stringResource(R.string.drop)) }
                         TextButton(
                             onClick = {
                                 onUpdate(
@@ -392,7 +392,7 @@ internal fun TodoTrackerBanner(
                                 )
                                 menuTarget = null
                             },
-                        ) { Text("Remove") }
+                        ) { Text(stringResource(R.string.remove)) }
                     }
                 },
             )
@@ -402,13 +402,13 @@ internal fun TodoTrackerBanner(
     addTaskPhase?.let { phaseIndex ->
         AlertDialog(
             onDismissRequest = { addTaskPhase = null },
-            title = { Text("Add task") },
+            title = { Text(stringResource(R.string.add_task)) },
             text = {
                 OutlinedTextField(
                     value = addTaskText,
                     onValueChange = { addTaskText = it },
                     singleLine = true,
-                    label = { Text("Task") },
+                    label = { Text(stringResource(R.string.task)) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -430,10 +430,10 @@ internal fun TodoTrackerBanner(
                         addTaskPhase = null
                     },
                     enabled = addTaskText.isNotBlank(),
-                ) { Text("Add") }
+                ) { Text(stringResource(R.string.add)) }
             },
             dismissButton = {
-                TextButton(onClick = { addTaskPhase = null }) { Text("Cancel") }
+                TextButton(onClick = { addTaskPhase = null }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }
@@ -516,7 +516,7 @@ private fun TodoTaskRow(task: RpcTodoItem, onLongPress: () -> Unit = {}) {
         }
         task.blocker?.takeIf { it.isNotBlank() }?.let { blocker ->
             Text(
-                text = "Blocked: $blocker",
+                text = stringResource(R.string.blocked_reason, blocker),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(start = 20.dp),

@@ -38,6 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -161,7 +162,7 @@ internal fun TerminalAssistantBlock(
                     ) {
                         Icon(
                             imageVector = AragentIcons.Outlined.ContentCopy,
-                            contentDescription = "Copy response",
+                            contentDescription = stringResource(R.string.copy_response),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(13.dp),
                         )
@@ -173,7 +174,7 @@ internal fun TerminalAssistantBlock(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.MoreVert,
-                        contentDescription = "Message actions",
+                        contentDescription = stringResource(R.string.message_actions),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(14.dp),
                     )
@@ -233,7 +234,7 @@ internal fun UserMessageBubble(
             ) {
                 Icon(
                     imageVector = Icons.Outlined.MoreVert,
-                    contentDescription = "Message actions",
+                    contentDescription = stringResource(R.string.message_actions),
                     modifier = Modifier.size(16.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -319,7 +320,7 @@ internal fun AssistantMessageCard(
                         ) {
                             Icon(
                                 imageVector = AragentIcons.Outlined.ContentCopy,
-                                contentDescription = "Copy options",
+                                contentDescription = stringResource(R.string.copy_options),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(15.dp),
                             )
@@ -331,7 +332,7 @@ internal fun AssistantMessageCard(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = "Message actions",
+                            contentDescription = stringResource(R.string.message_actions),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
                         )
@@ -364,7 +365,7 @@ internal fun AssistantMessageCard(
                                     modifier = Modifier.size(15.dp),
                                 )
                                 Text(
-                                    text = "Thinking (${message.thinking.length} chars)",
+                                    text = stringResource(R.string.thinking_chars, message.thinking.length),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

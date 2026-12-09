@@ -46,6 +46,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -234,7 +235,7 @@ internal fun ChatComposerDock(
                 trailingIcon = if (draft.isNotEmpty()) {
                     {
                         IconButton(onClick = { onDraftChange("") }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Clear")
+                            Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.clear))
                         }
                     }
                 } else {
@@ -263,34 +264,34 @@ internal fun ChatComposerDock(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("Image", maxLines = 1)
+                        Text(stringResource(R.string.image), maxLines = 1)
                     }
                     FilterChip(
                         selected = ultrathinkActive,
                         onClick = onToggleUltrathink,
-                        label = { Text("ultrathink", maxLines = 1) },
+                        label = { Text(stringResource(R.string.ultrathink), maxLines = 1) },
                         modifier = Modifier.height(AragentDimensTokens.chip),
                     )
                     AssistChip(
                         onClick = onAppend32k,
-                        label = { Text("+32k", maxLines = 1) },
+                        label = { Text(stringResource(R.string.s_32k), maxLines = 1) },
                         modifier = Modifier.height(AragentDimensTokens.chip),
                     )
                     AssistChip(
                         onClick = onOpenHistory,
-                        label = { Text("History", maxLines = 1) },
+                        label = { Text(stringResource(R.string.history), maxLines = 1) },
                         modifier = Modifier.height(AragentDimensTokens.chip),
                     )
                     AssistChip(
                         onClick = onInsertBtw,
-                        label = { Text("/btw", maxLines = 1) },
+                        label = { Text(stringResource(R.string.btw), maxLines = 1) },
                         modifier = Modifier.height(AragentDimensTokens.chip),
                     )
                     if (bashRunning) {
                         IconButton(onClick = onAbortBash, modifier = Modifier.size(AragentDimensTokens.touchTarget)) {
                             Icon(
                                 AragentIcons.Outlined.Stop,
-                                contentDescription = "Abort bash",
+                                contentDescription = stringResource(R.string.abort_bash),
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -314,7 +315,7 @@ internal fun ChatComposerDock(
                         IconButton(onClick = onReplace, modifier = Modifier.size(AragentDimensTokens.touchTarget)) {
                             Icon(
                                 AragentIcons.Outlined.EditNote,
-                                contentDescription = "Replace running turn",
+                                contentDescription = stringResource(R.string.replace_running_turn),
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -326,7 +327,7 @@ internal fun ChatComposerDock(
                         enabled = draft.isNotBlank(),
                         modifier = Modifier.size(AragentDimensTokens.touchTarget),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Steer")
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.steer))
                     }
                     FilledIconButton(
                         onClick = onAbort,
@@ -336,7 +337,7 @@ internal fun ChatComposerDock(
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
                         ),
                     ) {
-                        Icon(AragentIcons.Outlined.Stop, contentDescription = "Stop turn")
+                        Icon(AragentIcons.Outlined.Stop, contentDescription = stringResource(R.string.stop_turn))
                     }
                 } else {
                     FilledIconButton(
@@ -344,7 +345,7 @@ internal fun ChatComposerDock(
                         enabled = draft.isNotBlank(),
                         modifier = Modifier.size(AragentDimensTokens.touchTarget),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send")
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.send))
                     }
                 }
             }
@@ -413,7 +414,7 @@ private fun PendingImagesStrip(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
-                            contentDescription = "Remove image",
+                            contentDescription = stringResource(R.string.remove_image),
                             modifier = Modifier.size(14.dp),
                         )
                     }

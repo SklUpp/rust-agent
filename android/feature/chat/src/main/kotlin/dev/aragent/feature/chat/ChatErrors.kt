@@ -129,7 +129,7 @@ internal fun TurnErrorBanner(
                     )
                 }
             }
-            TextButton(onClick = onRetry) { Text("Retry") }
+            TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
             IconButton(
                 onClick = onDismiss,
                 modifier = Modifier.size(AragentDimensTokens.touchTarget),
@@ -165,7 +165,7 @@ internal fun TodoReminderCard(text: String, onDismiss: () -> Unit) {
                 modifier = Modifier.size(AragentSpacingTokens.lg),
             )
             Text(text = text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-            TextButton(onClick = onDismiss) { Text("Dismiss") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.dismiss)) }
         }
     }
 }

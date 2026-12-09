@@ -385,7 +385,7 @@ fun ChatScreen(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Quick prompts",
+                            text = stringResource(R.string.quick_prompts),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -497,7 +497,7 @@ fun ChatScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = "Scroll to bottom",
+                            contentDescription = stringResource(R.string.scroll_to_bottom),
                         )
                     }
                 }

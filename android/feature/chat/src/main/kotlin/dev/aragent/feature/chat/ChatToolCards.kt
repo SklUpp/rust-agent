@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -170,19 +171,19 @@ internal fun ToolExecutionCard(tool: ToolRun) {
                     )
                     failed -> Icon(
                         imageVector = AragentIcons.Outlined.ErrorOutline,
-                        contentDescription = "Failed",
+                        contentDescription = stringResource(R.string.failed),
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(16.dp),
                     )
                     benign -> Icon(
                         imageVector = Icons.Outlined.Info,
-                        contentDescription = "Interrupted",
+                        contentDescription = stringResource(R.string.interrupted),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )
                     else -> Icon(
                         imageVector = Icons.Outlined.CheckCircle,
-                        contentDescription = "Completed",
+                        contentDescription = stringResource(R.string.completed),
                         tint = statusColors.success,
                         modifier = Modifier.size(16.dp),
                     )
@@ -271,20 +272,20 @@ internal fun BashResultCard(bash: ChatTimelineItem.BashResult) {
                     )
                     bash.isError -> Icon(
                         imageVector = AragentIcons.Outlined.ErrorOutline,
-                        contentDescription = "Bash failed",
+                        contentDescription = stringResource(R.string.bash_failed),
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(16.dp),
                     )
                     else -> Icon(
                         imageVector = Icons.Outlined.CheckCircle,
-                        contentDescription = "Bash completed",
+                        contentDescription = stringResource(R.string.bash_completed),
                         tint = statusColors.success,
                         modifier = Modifier.size(16.dp),
                     )
                 }
                 bash.exitCode?.let { code ->
                     Text(
-                        text = "exit $code",
+                        text = stringResource(R.string.exit_code, code),
                         style = AragentMono.label,
                         color = if (code == 0) statusColors.success else MaterialTheme.colorScheme.error,
                     )
@@ -442,7 +443,7 @@ internal fun ReadToolGroupCard(tools: List<ToolRun>) {
                 } else {
                     Icon(
                         imageVector = Icons.Outlined.CheckCircle,
-                        contentDescription = "Completed",
+                        contentDescription = stringResource(R.string.completed),
                         tint = LocalStatusColors.current.success,
                         modifier = Modifier.size(16.dp),
                     )
