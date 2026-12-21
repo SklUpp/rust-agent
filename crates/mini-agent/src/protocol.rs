@@ -32,19 +32,19 @@ pub fn parse_command(raw: &str) -> std::result::Result<CommandEnvelope, (String,
 	let envelope: CommandEnvelope = serde_json::from_str(raw).map_err(|error| {
 		(String::new(), ApiError::invalid_request(format!("invalid command JSON: {error}")))
 	})?;
-	if let Some(version) = envelope.v
-		&& version != PROTOCOL_VERSION
-	{
-		return Err((
-			envelope.id,
-			ApiError::invalid_request(format!("unsupported protocol version: {version}")),
-		));
+	if envelope.v != Some(PROTOCOL_VERSION) {
+		let message = match envelope.v {
+			Some(version) => format!("unsupported protocol version: {version}"),
+			None => "missing protocol version".to_string(),
+		};
+		return Err((envelope.id, ApiError::invalid_request(message)));
 	}
 	Ok(envelope)
 }
 
 pub fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T> {
-	serde_json::from_value(params).map_err(|error| ApiError::invalid_request(format!("invalid params: {error}")))
+	serde_json::from_value(params)
+		.map_err(|error| ApiError::invalid_request(format!("invalid params: {error}")))
 }
 
 #[must_use]
@@ -53,13 +53,8 @@ pub fn encode_response(id: &str, result: std::result::Result<Value, ApiError>) -
 		Ok(value) => (true, Some(value), None),
 		Err(error) => (false, None, Some(error)),
 	};
-	let response = WireResponse {
-		v: PROTOCOL_VERSION,
-		id,
-		ok,
-		result: value,
-		error: error.as_ref(),
-	};
+	let response =
+		WireResponse { v: PROTOCOL_VERSION, id, ok, result: value, error: error.as_ref() };
 	serde_json::to_string(&response).unwrap_or_else(|_| {
 		r#"{"v":1,"id":"","ok":false,"error":{"code":"Internal","message":"serialize failed"}}"#
 			.to_string()
@@ -79,15 +74,19 @@ pub fn encode_event(event: &AgentEvent) -> String {
 	};
 	map.insert("v".to_string(), json!(PROTOCOL_VERSION));
 	map.insert("kind".to_string(), json!("event"));
-	serde_json::to_string(&Value::Object(map)).unwrap_or_else(|_| {
-		r#"{"v":1,"kind":"event","type":"protocol.error"}"#.to_string()
-	})
+	serde_json::to_string(&Value::Object(map))
+		.unwrap_or_else(|_| r#"{"v":1,"kind":"event","type":"protocol.error"}"#.to_string())
 }
 
 pub fn parse_id_only(raw: &str) -> String {
 	serde_json::from_str::<Value>(raw)
 		.ok()
-		.and_then(|value| value.get("id").and_then(Value::as_str).map(ToOwned::to_owned))
+		.and_then(|value| {
+			value
+				.get("id")
+				.and_then(Value::as_str)
+				.map(ToOwned::to_owned)
+		})
 		.unwrap_or_default()
 }
 
@@ -129,4 +128,20 @@ pub struct ApprovalRespondParams {
 
 pub fn invalid_method(method: &str) -> ApiError {
 	ApiError::new(ErrorCode::InvalidRequest, format!("unknown method: {method}"))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn command_envelope_requires_version_one() {
+		assert!(parse_command(r#"{"v":1,"id":"1","method":"session.list"}"#).is_ok());
+		let (id, error) = parse_command(r#"{"id":"2","method":"session.list"}"#)
+			.expect_err("missing version must fail");
+		assert_eq!(id, "2");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert!(parse_command(r#"{"v":2,"id":"3","method":"session.list"}"#).is_err());
+		assert!(parse_command(r#"{"v":"1","id":"4","method":"session.list"}"#).is_err());
+	}
 }

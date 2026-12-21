@@ -141,21 +141,26 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
 - `session.delete` — закрывает actor, если id совпадает, затем удаляет `.jsonl` и lock; если
   файл уже отсутствует, возвращает успех (идемпотентно); если lock занят сторонним writer —
   `Conflict`;
-- `turn.prompt` — только в idle; идемпотентность по `prompt_id` в пределах истории сессии.
+- `turn.prompt` — только в idle; идемпотентность по `prompt_id` в пределах истории сессии:
+  повтор с тем же текстом возвращает существующий `turn_id` (в том числе пока turn ещё
+  выполняется), другой текст — `Conflict`; зарегистрированный prompt восстанавливается из
+  журнала. Повторный `turn.prompt` без известного `prompt_id`, пока turn активен, — `Conflict`;
+- `session.open` возвращает `session`, `interrupted_calls` (незавершённые `call_id`) и
+  `interrupted_turns` (turn без terminal-события); UI показывает их без автоповтора.
 
 ### 3.4 Turn и tool-цикл
 
 1. Проверить idle, `prompt_id`, лимиты; записать `user.message`.
-2. Собрать историю для модели; для незавершённых tool_calls из восстановленного журнала
-   добавить **в запрос**, не в журнал, синтетические `tool`-сообщения
-   `interrupted before execution; not retried` (иначе OpenAI-совместимый провайдер отклонит
-   историю с assistant.tool_calls без tool result).
+2. Собрать историю для модели: system prompt из конфига + durable-сообщения; для
+   незавершённых tool_calls из восстановленного журнала добавить **в запрос**, не в журнал,
+   синтетические `tool`-сообщения `interrupted before execution; not retried` (иначе
+   OpenAI-совместимый провайдер отклонит историю с assistant.tool_calls без tool result).
 3. `RouterModelGateway::stream` → дельты в transient `assistant.delta`; накопить текст и
    `tool_calls` по `index`; по `[DONE]` записать `assistant.message`.
 4. Нет tool_calls — `turn.finished { completed }`.
-5. Для каждого tool_call по порядку: проверить имя/аргументы; policy; при `ask` запросить
-   approval; выполнить; записать `tool.result` (успех или `ok:false` с каноническим кодом);
-   следующая итерация модели.
+5. Для каждого tool_call по порядку: проверить имя, только известные ключи и типы/лимиты
+   аргументов **до** policy/approval; policy; при `ask` запросить approval; выполнить; записать
+   `tool.result` (успех или `ok:false` с каноническим кодом); следующая итерация модели.
 6. `max_steps` (по умолчанию 8) → `turn.finished { failed, reason: "max_steps" }`; ошибка
    провайдера → `turn.finished { failed, code/message }`; cancel → убить процесс группы,
    записать `Cancelled` для незавершённых tool_call’ов и `turn.finished { cancelled }`.
@@ -173,6 +178,9 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
   заголовок один, `seq` с 1 без разрывов.
 - Запись события: одна строка JSON + `\n`; `write_all` + `sync_data` (в v0 допустимо
   `sync_data` на каждое событие; групповой commit — открытый вопрос для оптимизации позже).
+- При ошибке append/sync writer откатывает файл к прежнему размеру (`set_len` + `sync_data`);
+  если откат не удался, writer помечается poisoned и последующие append возвращают `Internal`.
+  Журнал ограничен размером (32 МиБ); превышение — `Conflict`.
 - `list` не читает `.db`, старые `sessions.db`/`.jsonl` с `:` в имени не трогает.
 
 ### 4.2 Workspace
@@ -194,23 +202,31 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
   `TMPDIR=<workspace>/.tmp`; никаких ключей/конфигов из процесса.
 - Дочерний процесс в новой группе (`setsid`/process group); при timeout/cancel — `kill(-pgid,
   SIGKILL)` и ожидание. Таймаут по умолчанию 30 с.
-- stdout/stderr читаются ограниченно (например, 256 KiB суммарно); превышение обрезает вывод и
-  возвращает `truncated: true` + `ok:false`/предупреждение по контракту; память не растёт.
+- stdout/stderr читаются ограниченно общим атомарным бюджетом (256 KiB суммарно); превышение
+  обрезает вывод и возвращает `truncated: true` + `ok:false`/предупреждение по контракту;
+  память не растёт. После kill/timeout reader-задачи ограничены grace-таймаутом и aborted.
 - Числовой код возврата ≠ 0 → `ok:false` с `code="CommandFailed"` и обрезанным stderr; это не
   panic и не внутренняя ошибка.
 - Проверка наличия `/system/bin/sh` при инициализации; иначе `UnsupportedCapability`.
 
 ### 4.4 RouterModelGateway
 
-- URL только `http://127.0.0.1:<port>` (и `http://localhost`/`[::1]` при явной конфигурации);
-  путь `/v1/chat/completions`; redirects отключены, proxy environment не используется.
-- Запрос: `model` из конфига, `messages`, `tools` (OpenAI function schema для 4 tools),
-  `tool_choice: "auto"`, `stream: true`; заголовок `Authorization: Bearer <key>`.
-- SSE-парсер: события по пустой строке, поля `data:`, `choices[0].delta.content` и
-  `delta.tool_calls[]` (сборка по `index`), `[DONE]`; неизвестные/битые кадры — `Protocol`.
+- URL только loopback (`127.0.0.0/8`, `::1`, `localhost`), и для `http`, и для `https`; без
+  credentials/query/fragment; путь `/v1/chat/completions`; redirects отключены, proxy environment
+  не используется.
+- Запрос: `model` из конфига, `messages` (system prompt + durable history), `tools` (OpenAI
+  function schema для 4 tools), `tool_choice: "auto"`, `stream: true`; заголовок
+  `Authorization: Bearer <key>`.
+- Таймауты: connect/response headers 10/30 с, idle-ожидание SSE-чанка 60 с, список моделей 30 с;
+  таймаут маппится в `Timeout`.
+- SSE-парсер: события по пустой строке, multi-line `data:`, поля `choices[].delta.content` и
+  `delta.tool_calls[]` (сборка по `index`, id/name/arguments), `[DONE]`; неизвестные/битые кадры —
+  `Protocol`; лимиты буфера/размера (4 МиБ) защищают память.
+- `/v1/models`: только `GET /v1/models`; тело ограничено 4 МиБ; возвращаются ID в порядке
+  роутера без сортировки/фильтрации/дедупликации (весь ответ — данные модели).
 - Ошибки: 401/403 → `AuthRejected`; 429 → `RateLimited`; 4xx → `InvalidRequest`; 5xx/сетевые →
-  `Unavailable`/`Network`; таймаут → `Timeout`. Retry/fallback отсутствуют (только новое
-  действие пользователя).
+  `Unavailable`/`Network`; таймаут → `Timeout`, HTTP 408 → `Timeout`. Retry/fallback отсутствуют
+  (только новое действие пользователя).
 - Ключ и URL редактируются на выходе; в лог/события не попадают.
 
 ### 4.5 Policy/approval
@@ -334,14 +350,20 @@ APK попадают только эти минимальные классы и 
   - на старте: `connect()`, `models.list` (ID моделей из `/v1/models` без сортировки/фильтра);
     поле ввода model ID + chips моделей; `session.create`; затем периодический `drainEvents`
     каждые 120 мс;
-  - действия: `newSession`, `sendMessage`, `cancelTurn`, `respondApproval`, `setForeground`,
-    `disconnect`; `session.create` всегда создаёт новую сессию, список/открытие сессий — в
-    следующим шаге после v0;
+  - действия: `newSession`, `openSession`, `deleteSession`, `reconnect`, `sendMessage`,
+    `cancelTurn`, `respondApproval`, `setForeground`, `disconnect`; после create/open/delete
+    список сессий перечитывается через `session.list`; `session.open` восстанавливает историю из
+    durable-событий и показывает прерванные tool calls; при удалении текущей сессии создаётся
+    новая; `NotFound` при open/delete освежает список;
   - события: `assistant.delta` потоково дописывает transient-сообщение; `assistant.message`
     фиксирует финальный текст; `tool.started`/`tool.result` обновляют карточку по `call_id`;
     `approval.requested` открывает диалог Allow/Deny; `turn.finished` закрывает turn и
     показывает ошибку/отмену;
-  - при `connecting` показывается spinner; ошибки — в error banner с Dismiss.
+  - при `connecting` показывается spinner; ошибки — в error banner с Dismiss; при потере
+    соединения persistent Retry-экран не исчезает после Dismiss ошибки; диалог сессий имеет
+    loading/error состояния и подтверждение удаления; автоскролл срабатывает на новое сообщение
+    и смену сессии; composer ограничен `maxLines` и отправляет по IME Send; сообщения selectable,
+    отменённый turn показывается нейтральным статусом; кнопки сессий блокируются на `sessionBusy`.
 - `MiniChatScreen` (один экран Material 3): top bar с New/Cancel, поле model ID, chips моделей,
   лента сообщений (user/assistant/tool/status), поле ввода + Send, AlertDialog approval.
   Без WebView/router settings/SAF/filesystem picker.

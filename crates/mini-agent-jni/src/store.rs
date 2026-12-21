@@ -7,8 +7,8 @@ use std::{
 
 use async_trait::async_trait;
 use mini_agent::{
-	ApiError, ErrorCode, EventKind, JournalEvent, OpenedSession, Result, SessionHeader,
-	SessionLog, SessionSummary, SessionWriter, now_ms, unique_id, validate_session_id,
+	ApiError, ErrorCode, EventKind, JournalEvent, OpenedSession, Result, SessionHeader, SessionLog,
+	SessionSummary, SessionWriter, now_ms, unique_id, validate_session_id,
 };
 use tokio::io::AsyncWriteExt;
 
@@ -58,21 +58,44 @@ impl JsonlSessionStore {
 }
 
 struct JsonlSessionWriter {
-	file:     tokio::fs::File,
-	_lock:    File,
+	file: tokio::fs::File,
+	_lock: File,
 	next_seq: u64,
-	size:     u64,
+	size: u64,
+	poisoned: Option<String>,
+}
+
+impl JsonlSessionWriter {
+	async fn rollback_failed_append(&mut self, error: std::io::Error) -> ApiError {
+		let size = self.size;
+		let rollback = {
+			let file = &mut self.file;
+			async move {
+				file.set_len(size).await?;
+				file.sync_data().await
+			}
+			.await
+		};
+		match rollback {
+			Ok(()) => io_error(error),
+			Err(rollback_error) => {
+				let message =
+					format!("journal append failed: {error}; rollback failed: {rollback_error}");
+				self.poisoned = Some(message.clone());
+				ApiError::internal(message)
+			},
+		}
+	}
 }
 
 #[async_trait]
 impl SessionWriter for JsonlSessionWriter {
 	async fn append(&mut self, kind: EventKind) -> Result<JournalEvent> {
-		let event = JournalEvent {
-			seq:      self.next_seq,
-			event_id: unique_id("ev"),
-			ts:       now_ms(),
-			kind,
-		};
+		if let Some(reason) = &self.poisoned {
+			return Err(ApiError::internal(format!("session journal writer is poisoned: {reason}")));
+		}
+		let event =
+			JournalEvent { seq: self.next_seq, event_id: unique_id("ev"), ts: now_ms(), kind };
 		let mut line = serde_json::to_string(&event).map_err(serialize_error)?;
 		line.push('\n');
 		let line_len = line.len() as u64;
@@ -82,14 +105,21 @@ impl SessionWriter for JsonlSessionWriter {
 				"session journal has reached its size limit",
 			));
 		}
-		self.file.write_all(line.as_bytes()).await.map_err(io_error)?;
+		if let Err(error) = self.file.write_all(line.as_bytes()).await {
+			return Err(self.rollback_failed_append(error).await);
+		}
+		if let Err(error) = self.file.sync_data().await {
+			return Err(self.rollback_failed_append(error).await);
+		}
 		self.size = self.size.saturating_add(line_len);
-		self.file.sync_data().await.map_err(io_error)?;
 		self.next_seq += 1;
 		Ok(event)
 	}
 
 	async fn flush(&mut self) -> Result<()> {
+		if let Some(reason) = &self.poisoned {
+			return Err(ApiError::internal(format!("session journal writer is poisoned: {reason}")));
+		}
 		self.file.sync_data().await.map_err(io_error)
 	}
 }
@@ -101,13 +131,19 @@ impl SessionLog for JsonlSessionStore {
 		let mut sessions = Vec::new();
 		for entry in entries.flatten() {
 			let file_name = entry.file_name();
-			let Some(name) = file_name.to_str() else { continue };
-			let Some(session_id) = name.strip_suffix(".jsonl") else { continue };
+			let Some(name) = file_name.to_str() else {
+				continue;
+			};
+			let Some(session_id) = name.strip_suffix(".jsonl") else {
+				continue;
+			};
 			if validate_session_id(session_id).is_err() {
 				continue;
 			}
 			let path = entry.path();
-			let Ok(file) = File::open(&path) else { continue };
+			let Ok(file) = File::open(&path) else {
+				continue;
+			};
 			let mut reader = BufReader::new(file);
 			let mut line = String::new();
 			if reader.read_line(&mut line).is_err() {
@@ -159,7 +195,10 @@ impl SessionLog for JsonlSessionStore {
 		}
 		let lock = self.acquire_lock(session_id)?;
 		let (header, events) = read_journal(&path, session_id)?;
-		let std_file = OpenOptions::new().append(true).open(&path).map_err(io_error)?;
+		let std_file = OpenOptions::new()
+			.append(true)
+			.open(&path)
+			.map_err(io_error)?;
 		let size = std_file.metadata().map_err(io_error)?.len();
 		let next_seq = events.last().map_or(1, |event| event.seq + 1);
 		let writer = JsonlSessionWriter {
@@ -167,6 +206,7 @@ impl SessionLog for JsonlSessionStore {
 			_lock: lock,
 			next_seq,
 			size,
+			poisoned: None,
 		};
 		Ok(OpenedSession { header, events, writer: Box::new(writer) })
 	}
@@ -209,7 +249,10 @@ fn read_journal(path: &Path, session_id: &str) -> Result<(SessionHeader, Vec<Jou
 			return Err(ApiError::new(ErrorCode::Corrupt, "incomplete session header"));
 		};
 		let length = last_newline + 1;
-		let file = OpenOptions::new().write(true).open(path).map_err(io_error)?;
+		let file = OpenOptions::new()
+			.write(true)
+			.open(path)
+			.map_err(io_error)?;
 		file.set_len(length as u64).map_err(io_error)?;
 		file.sync_all().map_err(io_error)?;
 		length
@@ -296,7 +339,10 @@ mod tests {
 			.expect("append");
 		drop(opened);
 		let path = dir.join("s-one.jsonl");
-		let mut file = OpenOptions::new().append(true).open(&path).expect("append open");
+		let mut file = OpenOptions::new()
+			.append(true)
+			.open(&path)
+			.expect("append open");
 		file.write_all(b"{\"seq\":2").expect("partial tail");
 		drop(file);
 		let reopened = store.open_writer("s-one").await.expect("reopen");

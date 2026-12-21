@@ -152,6 +152,28 @@ pub fn tool_result_text(data: &crate::domain::ToolResultData) -> String {
 	}
 }
 
+/// Finds user-initiated turns that never reached a durable `turn.finished`.
+#[must_use]
+pub fn interrupted_turns(events: &[JournalEvent]) -> Vec<String> {
+	let mut finished = std::collections::HashSet::new();
+	for event in events {
+		if let EventKind::TurnFinished { turn_id, .. } = &event.kind {
+			finished.insert(turn_id.clone());
+		}
+	}
+	let mut interrupted = Vec::new();
+	let mut seen = std::collections::HashSet::new();
+	for event in events {
+		if let EventKind::UserMessage { turn_id, .. } = &event.kind
+			&& !finished.contains(turn_id)
+			&& seen.insert(turn_id.clone())
+		{
+			interrupted.push(turn_id.clone());
+		}
+	}
+	interrupted
+}
+
 /// Finds assistant tool calls that have no matching durable tool result.
 #[must_use]
 pub fn interrupted_tool_calls(events: &[JournalEvent]) -> Vec<String> {
@@ -219,9 +241,9 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 
 	vec![
 		crate::domain::ToolDefinition {
-			name:        "read".to_string(),
+			name: "read".to_string(),
 			description: "Read a UTF-8 text file inside the workspace.".to_string(),
-			parameters:  json!({
+			parameters: json!({
 				"type": "object",
 				"properties": {
 					"path": {"type": "string"},
@@ -232,9 +254,9 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 			}),
 		},
 		crate::domain::ToolDefinition {
-			name:        "write".to_string(),
+			name: "write".to_string(),
 			description: "Atomically write a UTF-8 text file inside the workspace.".to_string(),
-			parameters:  json!({
+			parameters: json!({
 				"type": "object",
 				"properties": {
 					"path": {"type": "string"},
@@ -244,9 +266,9 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 			}),
 		},
 		crate::domain::ToolDefinition {
-			name:        "edit".to_string(),
+			name: "edit".to_string(),
 			description: "Replace exactly one occurrence of old text in a file.".to_string(),
-			parameters:  json!({
+			parameters: json!({
 				"type": "object",
 				"properties": {
 					"path": {"type": "string"},
@@ -257,9 +279,9 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 			}),
 		},
 		crate::domain::ToolDefinition {
-			name:        "bash".to_string(),
+			name: "bash".to_string(),
 			description: "Run a shell command in the workspace with output limits.".to_string(),
-			parameters:  json!({
+			parameters: json!({
 				"type": "object",
 				"properties": {"command": {"type": "string"}},
 				"required": ["command"]
@@ -274,5 +296,50 @@ pub fn ensure_known_tool(name: &str) -> Result<()> {
 		Ok(())
 	} else {
 		Err(ApiError::invalid_request(format!("unknown tool: {name}")))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::domain::{EventKind, JournalEvent, TurnFinishedData, TurnStatus, UserMessageData};
+
+	fn event(seq: u64, kind: EventKind) -> JournalEvent {
+		JournalEvent { seq, event_id: format!("ev-{seq}"), ts: seq, kind }
+	}
+
+	#[test]
+	fn detects_unfinished_turns_in_order() {
+		let events = vec![
+			event(
+				1,
+				EventKind::UserMessage {
+					turn_id: "t1".to_string(),
+					data: UserMessageData { text: "a".to_string(), prompt_id: None },
+				},
+			),
+			event(
+				2,
+				EventKind::TurnFinished {
+					turn_id: "t1".to_string(),
+					data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+				},
+			),
+			event(
+				3,
+				EventKind::UserMessage {
+					turn_id: "t2".to_string(),
+					data: UserMessageData { text: "b".to_string(), prompt_id: None },
+				},
+			),
+			event(
+				4,
+				EventKind::UserMessage {
+					turn_id: "t3".to_string(),
+					data: UserMessageData { text: "c".to_string(), prompt_id: None },
+				},
+			),
+		];
+		assert_eq!(interrupted_turns(&events), vec!["t2".to_string(), "t3".to_string()]);
 	}
 }

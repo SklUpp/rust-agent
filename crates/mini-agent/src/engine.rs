@@ -4,6 +4,7 @@ use std::{
 		Arc, Mutex,
 		atomic::{AtomicBool, Ordering},
 	},
+	time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -19,8 +20,8 @@ use crate::{
 	ports::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, DeltaCallback, EventSink,
 		ModelGateway, OpenedSession, Policy, SessionLog, SessionWriter, Shell, Workspace,
-		ensure_known_tool, history_from_events, interrupted_tool_calls, is_cancelled,
-		sanitize_history, tool_definitions, tool_result_text,
+		ensure_known_tool, history_from_events, interrupted_tool_calls, interrupted_turns,
+		is_cancelled, sanitize_history, tool_definitions, tool_result_text,
 	},
 	protocol::{
 		ApprovalRespondParams, SessionCreateParams, SessionDeleteParams, SessionOpenParams,
@@ -35,6 +36,7 @@ pub struct EngineConfig {
 	pub max_output_bytes: usize,
 	pub max_text_bytes: usize,
 	pub default_workspace: String,
+	pub system_prompt: String,
 }
 
 impl Default for EngineConfig {
@@ -44,39 +46,50 @@ impl Default for EngineConfig {
 			max_output_bytes:  262_144,
 			max_text_bytes:    1_048_576,
 			default_workspace: "default".to_string(),
+			system_prompt:     "You are a minimal coding agent. Use the provided tools to inspect and modify files inside the workspace; never invent tool results.".to_string(),
 		}
 	}
 }
 
 type CancelSlot = Arc<Mutex<Option<watch::Sender<bool>>>>;
 
+const SHUTDOWN_TURN_GRACE: Duration = Duration::from_secs(1);
+
+fn signal_cancel(cancel_slot: &CancelSlot) {
+	if let Some(cancel) = cancel_slot
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner)
+		.as_ref()
+	{
+		let _ = cancel.send(true);
+	}
+}
+
 enum ActorCommand {
-	Prompt {
-		input:  TurnPromptInput,
-		cancel: CancelSignal,
-		reply:  oneshot::Sender<Result<String>>,
-	},
-	Shutdown {
-		reply: oneshot::Sender<()>,
-	},
+	Prompt { input: TurnPromptInput, reply: oneshot::Sender<Result<String>> },
+	Shutdown { reply: oneshot::Sender<()> },
+}
+
+enum TurnInterrupt {
+	Finished(Result<()>),
+	Shutdown,
 }
 
 struct TurnPromptInput {
 	prompt_id: String,
-	text:      String,
-	model:     String,
+	text: String,
+	model: String,
 }
 
 struct PromptRecord {
-	text:    String,
+	text: String,
 	turn_id: String,
 }
 
 struct ActiveSession {
-	session_id:  String,
-	tx:          mpsc::Sender<ActorCommand>,
-	join:        tokio::task::JoinHandle<()>,
-	running:     Arc<AtomicBool>,
+	session_id: String,
+	tx: mpsc::Sender<ActorCommand>,
+	join: tokio::task::JoinHandle<()>,
 	cancel_slot: CancelSlot,
 }
 
@@ -84,19 +97,19 @@ struct ActiveSession {
 /// writer, so switching or deleting a session deterministically releases the
 /// sidecar lock.
 struct SessionActor {
-	session_id:     String,
-	writer:         Box<dyn SessionWriter>,
-	history:        Vec<Message>,
+	session_id: String,
+	writer: Box<dyn SessionWriter>,
+	history: Vec<Message>,
 	prompt_records: HashMap<String, PromptRecord>,
-	model:          Arc<dyn ModelGateway>,
-	workspace:      Arc<dyn Workspace>,
-	shell:          Arc<dyn Shell>,
-	policy:         Arc<dyn Policy>,
-	approval:       Arc<dyn ApprovalPort>,
-	sink:           Arc<dyn EventSink>,
-	config:         EngineConfig,
-	running:        Arc<AtomicBool>,
-	cancel_slot:    CancelSlot,
+	model: Arc<dyn ModelGateway>,
+	workspace: Arc<dyn Workspace>,
+	shell: Arc<dyn Shell>,
+	policy: Arc<dyn Policy>,
+	approval: Arc<dyn ApprovalPort>,
+	sink: Arc<dyn EventSink>,
+	config: EngineConfig,
+	running: Arc<AtomicBool>,
+	cancel_slot: CancelSlot,
 }
 
 impl SessionActor {
@@ -139,14 +152,19 @@ impl SessionActor {
 					let _ = reply.send(());
 					break;
 				},
-				ActorCommand::Prompt { input, cancel: cancel_rx, reply } => {
-					if self.prompt_records.contains_key(&input.prompt_id) {
-						*self.lock_cancel_slot() = None;
-						let _ = reply.send(Err(ApiError::conflict("prompt_id already used")));
+				ActorCommand::Prompt { input, reply } => {
+					let existing = self.prompt_records.get(&input.prompt_id).map(|record| {
+						if record.text == input.text {
+							Ok(record.turn_id.clone())
+						} else {
+							Err(ApiError::conflict("prompt_id already used with different text"))
+						}
+					});
+					if let Some(result) = existing {
+						let _ = reply.send(result);
 						continue;
 					}
-					if let Err(error) = validate_prompt(&input) {
-						*self.lock_cancel_slot() = None;
+					if let Err(error) = validate_prompt(&input, self.config.max_text_bytes) {
 						let _ = reply.send(Err(error));
 						continue;
 					}
@@ -156,13 +174,12 @@ impl SessionActor {
 						.append_event(EventKind::UserMessage {
 							turn_id: turn_id.clone(),
 							data: UserMessageData {
-								text:      input.text.clone(),
+								text: input.text.clone(),
 								prompt_id: Some(input.prompt_id.clone()),
 							},
 						})
 						.await;
 					if let Err(error) = append {
-						*self.lock_cancel_slot() = None;
 						self.running.store(false, Ordering::SeqCst);
 						let _ = reply.send(Err(error));
 						continue;
@@ -171,31 +188,83 @@ impl SessionActor {
 						input.prompt_id.clone(),
 						PromptRecord { text: input.text.clone(), turn_id: turn_id.clone() },
 					);
+					let (cancel_tx, cancel_rx) = watch::channel(false);
+					*self.lock_cancel_slot() = Some(cancel_tx);
 					let _ = reply.send(Ok(turn_id.clone()));
 					self.emit(AgentEvent::TurnStarted {
 						session_id: self.session_id.clone(),
-						turn_id:    turn_id.clone(),
+						turn_id: turn_id.clone(),
 					});
-					let result = self.run_turn(&input, &turn_id, cancel_rx).await;
-					if let Err(error) = result {
-						let _ = self
-							.finish_turn(
-								&turn_id,
-								TurnStatus::Failed,
-								Some(error),
-								None,
-							)
-							.await;
+					let outcome = self
+						.run_turn_interactive(&input, &turn_id, cancel_rx, &mut rx)
+						.await;
+					match outcome {
+						TurnInterrupt::Finished(result) => {
+							if let Err(error) = result {
+								let _ = self
+									.finish_turn(&turn_id, TurnStatus::Failed, Some(error), None)
+									.await;
+							}
+							*self.lock_cancel_slot() = None;
+							self.running.store(false, Ordering::SeqCst);
+						},
+						TurnInterrupt::Shutdown => {
+							*self.lock_cancel_slot() = None;
+							self.running.store(false, Ordering::SeqCst);
+							break;
+						},
 					}
-					*self.lock_cancel_slot() = None;
-					self.running.store(false, Ordering::SeqCst);
+				},
+			}
+		}
+	}
+
+	async fn run_turn_interactive(
+		&mut self,
+		input: &TurnPromptInput,
+		turn_id: &str,
+		cancel: CancelSignal,
+		rx: &mut mpsc::Receiver<ActorCommand>,
+	) -> TurnInterrupt {
+		let records = self.prompt_records.clone();
+		let cancel_slot = self.cancel_slot.clone();
+		let turn = self.run_turn(input, turn_id, cancel);
+		tokio::pin!(turn);
+		loop {
+			tokio::select! {
+				result = &mut turn => return TurnInterrupt::Finished(result),
+				command = rx.recv() => {
+					match command {
+						Some(ActorCommand::Prompt { input, reply }) => {
+							let response = match records.get(&input.prompt_id) {
+								Some(record) if record.text == input.text => Ok(record.turn_id.clone()),
+								Some(_) => Err(ApiError::conflict("prompt_id already used with different text")),
+								None => Err(ApiError::conflict("a turn is already running")),
+							};
+							let _ = reply.send(response);
+						},
+						Some(ActorCommand::Shutdown { reply }) => {
+							signal_cancel(&cancel_slot);
+							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
+							let _ = reply.send(());
+							return TurnInterrupt::Shutdown;
+						},
+						None => {
+							signal_cancel(&cancel_slot);
+							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
+							return TurnInterrupt::Shutdown;
+						},
+					}
 				},
 			}
 		}
 	}
 
 	fn lock_cancel_slot(&self) -> std::sync::MutexGuard<'_, Option<watch::Sender<bool>>> {
-		self.cancel_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+		self
+			.cancel_slot
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
 	}
 
 	fn emit(&self, event: AgentEvent) {
@@ -215,10 +284,14 @@ impl SessionActor {
 				self.history.push(Message::user(data.text.clone()));
 			},
 			EventKind::AssistantMessage { data, .. } => {
-				self.history.push(Message::assistant(data.text.clone(), data.tool_calls.clone()));
+				self
+					.history
+					.push(Message::assistant(data.text.clone(), data.tool_calls.clone()));
 			},
 			EventKind::ToolResult { data, .. } => {
-				self.history.push(Message::tool(data.call_id.clone(), tool_result_text(data)));
+				self
+					.history
+					.push(Message::tool(data.call_id.clone(), tool_result_text(data)));
 			},
 			EventKind::TurnFinished { .. } => {},
 		}
@@ -230,31 +303,31 @@ impl SessionActor {
 			EventKind::AssistantMessage { turn_id, data } => {
 				self.emit(AgentEvent::AssistantMessage {
 					session_id: self.session_id.clone(),
-					seq:        event.seq,
-					turn_id:    turn_id.clone(),
-					text:       data.text.clone(),
+					seq: event.seq,
+					turn_id: turn_id.clone(),
+					text: data.text.clone(),
 					tool_calls: data.tool_calls.clone(),
 				});
 			},
 			EventKind::ToolResult { data, .. } => {
 				self.emit(AgentEvent::ToolResult {
 					session_id: self.session_id.clone(),
-					seq:        event.seq,
-					call_id:    data.call_id.clone(),
-					ok:         data.ok,
-					content:    data.content.clone(),
-					error:      data.error.clone(),
-					truncated:  data.truncated,
+					seq: event.seq,
+					call_id: data.call_id.clone(),
+					ok: data.ok,
+					content: data.content.clone(),
+					error: data.error.clone(),
+					truncated: data.truncated,
 				});
 			},
 			EventKind::TurnFinished { turn_id, data } => {
 				self.emit(AgentEvent::TurnFinished {
 					session_id: self.session_id.clone(),
-					seq:        event.seq,
-					turn_id:    turn_id.clone(),
-					status:     data.status,
-					error:      data.error.clone(),
-					reason:     data.reason.clone(),
+					seq: event.seq,
+					turn_id: turn_id.clone(),
+					status: data.status,
+					error: data.error.clone(),
+					reason: data.reason.clone(),
 				});
 			},
 		}
@@ -267,12 +340,13 @@ impl SessionActor {
 		error: Option<ApiError>,
 		reason: Option<String>,
 	) -> Result<()> {
-		self.append_event(EventKind::TurnFinished {
-			turn_id: turn_id.to_string(),
-			data:    TurnFinishedData { status, error, reason },
-		})
-		.await
-		.map(|_| ())
+		self
+			.append_event(EventKind::TurnFinished {
+				turn_id: turn_id.to_string(),
+				data: TurnFinishedData { status, error, reason },
+			})
+			.await
+			.map(|_| ())
 	}
 
 	async fn run_turn(
@@ -290,24 +364,19 @@ impl SessionActor {
 					.await;
 			}
 			if steps >= max_steps {
-				let error = ApiError::new(ErrorCode::MaxSteps, "maximum model steps exceeded");
 				return self
-					.finish_turn(
-						turn_id,
-						TurnStatus::Failed,
-						Some(error),
-						Some("max_steps".to_string()),
-					)
+					.finish_turn(turn_id, TurnStatus::Failed, None, Some("max_steps".to_string()))
 					.await;
 			}
 			steps += 1;
 
-			let messages = sanitize_history(&self.history);
-			let request = ModelRequest {
-				model:    input.model.clone(),
-				messages,
-				tools:    tool_definitions(),
-			};
+			let mut messages = Vec::new();
+			if !self.config.system_prompt.trim().is_empty() {
+				messages.push(Message::system(self.config.system_prompt.clone()));
+			}
+			messages.extend(sanitize_history(&self.history));
+			let request =
+				ModelRequest { model: input.model.clone(), messages, tools: tool_definitions() };
 			let on_delta: DeltaCallback = {
 				let sink = self.sink.clone();
 				let session_id = self.session_id.clone();
@@ -316,7 +385,7 @@ impl SessionActor {
 					if !text.is_empty() {
 						sink.emit(AgentEvent::AssistantDelta {
 							session_id: session_id.clone(),
-							turn_id:    turn_id.clone(),
+							turn_id: turn_id.clone(),
 							text,
 						});
 					}
@@ -335,7 +404,9 @@ impl SessionActor {
 							)
 							.await;
 					}
-					return self.finish_turn(turn_id, TurnStatus::Failed, Some(error), None).await;
+					return self
+						.finish_turn(turn_id, TurnStatus::Failed, Some(error), None)
+						.await;
 				},
 			};
 			if is_cancelled(&cancel) {
@@ -344,30 +415,28 @@ impl SessionActor {
 					.await;
 			}
 
-			let assistant_data = AssistantMessageData {
-				text:       response.text,
-				tool_calls: response.tool_calls,
-			};
-			self.append_event(EventKind::AssistantMessage {
-				turn_id: turn_id.to_string(),
-				data:    assistant_data.clone(),
-			})
-			.await?;
+			let assistant_data =
+				AssistantMessageData { text: response.text, tool_calls: response.tool_calls };
+			self
+				.append_event(EventKind::AssistantMessage {
+					turn_id: turn_id.to_string(),
+					data: assistant_data.clone(),
+				})
+				.await?;
 
 			if assistant_data.tool_calls.is_empty() {
-				return self.finish_turn(turn_id, TurnStatus::Completed, None, None).await;
+				return self
+					.finish_turn(turn_id, TurnStatus::Completed, None, None)
+					.await;
 			}
 
 			let mut cancelled = false;
 			for call in &assistant_data.tool_calls {
 				if cancelled || is_cancelled(&cancel) {
 					cancelled = true;
-					self.append_tool_result(
-						turn_id,
-						call,
-						&ToolExecution::failed(ApiError::cancelled()),
-					)
-					.await?;
+					self
+						.append_tool_result(turn_id, call, &ToolExecution::failed(ApiError::cancelled()))
+						.await?;
 					continue;
 				}
 
@@ -389,18 +458,19 @@ impl SessionActor {
 		call: &ToolCall,
 		execution: &ToolExecution,
 	) -> Result<()> {
-		self.append_event(EventKind::ToolResult {
-			turn_id: turn_id.to_string(),
-			data:    ToolResultData {
-				call_id:   call.id.clone(),
-				ok:        execution.ok,
-				content:   execution.content.clone(),
-				error:     execution.error.clone(),
-				truncated: execution.truncated,
-			},
-		})
-		.await
-		.map(|_| ())
+		self
+			.append_event(EventKind::ToolResult {
+				turn_id: turn_id.to_string(),
+				data: ToolResultData {
+					call_id: call.id.clone(),
+					ok: execution.ok,
+					content: execution.content.clone(),
+					error: execution.error.clone(),
+					truncated: execution.truncated,
+				},
+			})
+			.await
+			.map(|_| ())
 	}
 
 	async fn execute_call(
@@ -412,13 +482,8 @@ impl SessionActor {
 		if call.id.trim().is_empty() {
 			return Ok(ToolExecution::failed(ApiError::invalid_request("missing tool call id")));
 		}
-		if let Err(error) = ensure_known_tool(&call.name) {
+		if let Err(error) = validate_tool_arguments(&call.name, &call.arguments, &self.config) {
 			return Ok(ToolExecution::failed(error));
-		}
-		if !call.arguments.is_object() {
-			return Ok(ToolExecution::failed(ApiError::invalid_request(
-				"tool arguments must be an object",
-			)));
 		}
 		let action = self.policy.evaluate(&call.name, &call.arguments);
 		match action {
@@ -431,9 +496,9 @@ impl SessionActor {
 			PolicyAction::Ask => {
 				let prompt = ApprovalPrompt {
 					session_id: self.session_id.clone(),
-					call_id:    call.id.clone(),
-					tool:       call.name.clone(),
-					summary:    summarize_tool(&call.name, &call.arguments, &self.config),
+					call_id: call.id.clone(),
+					tool: call.name.clone(),
+					summary: summarize_tool(&call.name, &call.arguments, &self.config),
 				};
 				match self.approval.request(prompt, cancel.clone()).await {
 					ApprovalDecision::Allow => {},
@@ -454,8 +519,8 @@ impl SessionActor {
 
 		self.emit(AgentEvent::ToolStarted {
 			session_id: self.session_id.clone(),
-			call_id:    call.id.clone(),
-			name:       call.name.clone(),
+			call_id: call.id.clone(),
+			name: call.name.clone(),
 		});
 		let execution = match self.execute_tool(&call.name, &call.arguments, cancel).await {
 			Ok(execution) => execution,
@@ -476,7 +541,7 @@ impl SessionActor {
 	}
 
 	async fn execute_tool(
-		&self,
+		&mut self,
 		name: &str,
 		args: &Value,
 		cancel: &CancelSignal,
@@ -485,6 +550,7 @@ impl SessionActor {
 			return Err(ApiError::cancelled());
 		}
 		let max = self.config.max_output_bytes;
+		validate_tool_arguments(name, args, &self.config)?;
 		match name {
 			"read" => {
 				let path = required_nonempty_str(args, "path")?;
@@ -497,9 +563,6 @@ impl SessionActor {
 			"write" => {
 				let path = required_nonempty_str(args, "path")?;
 				let content = required_str(args, "content")?;
-				if content.len() > self.config.max_text_bytes {
-					return Err(ApiError::invalid_request("file content exceeds maximum size"));
-				}
 				self.workspace.write_text(path, content).await?;
 				Ok(ToolExecution::success("ok".to_string(), false))
 			},
@@ -507,9 +570,6 @@ impl SessionActor {
 				let path = required_nonempty_str(args, "path")?;
 				let old = required_nonempty_str(args, "old")?;
 				let new = required_str(args, "new")?;
-				if old.len() > self.config.max_text_bytes || new.len() > self.config.max_text_bytes {
-					return Err(ApiError::invalid_request("edit text exceeds maximum size"));
-				}
 				self.workspace.edit_text(path, old, new).await?;
 				Ok(ToolExecution::success("ok".to_string(), false))
 			},
@@ -521,7 +581,8 @@ impl SessionActor {
 				}
 				let combined = combine_output(&output);
 				let (content, truncated) = truncate_text(&combined, max);
-				let mut execution = ToolExecution { ok: true, content: Some(content), error: None, truncated };
+				let mut execution =
+					ToolExecution { ok: true, content: Some(content), error: None, truncated };
 				execution.truncated = execution.truncated || output.truncated;
 				if output.timed_out {
 					execution.ok = false;
@@ -541,9 +602,9 @@ impl SessionActor {
 }
 
 struct ToolExecution {
-	ok:        bool,
-	content:   Option<String>,
-	error:     Option<ApiError>,
+	ok: bool,
+	content: Option<String>,
+	error: Option<ApiError>,
 	truncated: bool,
 }
 
@@ -557,15 +618,75 @@ impl ToolExecution {
 	}
 }
 
-fn validate_prompt(input: &TurnPromptInput) -> Result<()> {
+fn validate_prompt(input: &TurnPromptInput, max_text_bytes: usize) -> Result<()> {
 	if input.prompt_id.trim().is_empty() {
 		return Err(ApiError::invalid_request("prompt_id must not be empty"));
+	}
+	if input.prompt_id.len() > max_text_bytes {
+		return Err(ApiError::invalid_request("prompt_id exceeds maximum size"));
 	}
 	if input.text.trim().is_empty() {
 		return Err(ApiError::invalid_request("prompt text must not be empty"));
 	}
+	if input.text.len() > max_text_bytes {
+		return Err(ApiError::invalid_request("prompt text exceeds maximum size"));
+	}
 	if input.model.trim().is_empty() {
 		return Err(ApiError::invalid_request("model must not be empty"));
+	}
+	if input.model.len() > max_text_bytes {
+		return Err(ApiError::invalid_request("model exceeds maximum size"));
+	}
+	Ok(())
+}
+
+fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> Result<()> {
+	ensure_known_tool(name)?;
+	if !args.is_object() {
+		return Err(ApiError::invalid_request("tool arguments must be an object"));
+	}
+	match name {
+		"read" => {
+			ensure_only_keys(args, &["path", "offset", "limit"])?;
+			let _ = required_nonempty_str(args, "path")?;
+			let _ = optional_usize(args, "offset")?;
+			if optional_usize(args, "limit")? == Some(0) {
+				return Err(ApiError::invalid_request("limit must be at least 1"));
+			}
+		},
+		"write" => {
+			ensure_only_keys(args, &["path", "content"])?;
+			let _ = required_nonempty_str(args, "path")?;
+			let content = required_str(args, "content")?;
+			if content.len() > config.max_text_bytes {
+				return Err(ApiError::invalid_request("file content exceeds maximum size"));
+			}
+		},
+		"edit" => {
+			ensure_only_keys(args, &["path", "old", "new"])?;
+			let _ = required_nonempty_str(args, "path")?;
+			let old = required_nonempty_str(args, "old")?;
+			let new = required_str(args, "new")?;
+			if old.len() > config.max_text_bytes || new.len() > config.max_text_bytes {
+				return Err(ApiError::invalid_request("edit text exceeds maximum size"));
+			}
+		},
+		"bash" => {
+			ensure_only_keys(args, &["command"])?;
+			let _ = required_nonempty_str(args, "command")?;
+		},
+		_ => return Err(ApiError::invalid_request(format!("unknown tool: {name}"))),
+	}
+	Ok(())
+}
+
+fn ensure_only_keys(args: &Value, allowed: &[&str]) -> Result<()> {
+	if let Some(object) = args.as_object() {
+		for key in object.keys() {
+			if !allowed.contains(&key.as_str()) {
+				return Err(ApiError::invalid_request(format!("unknown argument: {key}")));
+			}
+		}
 	}
 	Ok(())
 }
@@ -589,9 +710,9 @@ fn optional_usize(args: &Value, key: &str) -> Result<Option<usize>> {
 	match args.get(key) {
 		None | Some(Value::Null) => Ok(None),
 		Some(value) => {
-			let number = value
-				.as_u64()
-				.ok_or_else(|| ApiError::invalid_request(format!("{key} must be a non-negative integer")))?;
+			let number = value.as_u64().ok_or_else(|| {
+				ApiError::invalid_request(format!("{key} must be a non-negative integer"))
+			})?;
 			usize::try_from(number)
 				.map(Some)
 				.map_err(|_| ApiError::invalid_request(format!("{key} is out of range")))
@@ -642,16 +763,16 @@ fn summarize_tool(name: &str, args: &Value, config: &EngineConfig) -> String {
 
 /// Application service: owns session lifecycle and dispatches protocol commands.
 pub struct AppHost {
-	store:       Arc<dyn SessionLog>,
-	model:       Arc<dyn ModelGateway>,
-	workspace:   Arc<dyn Workspace>,
-	shell:       Arc<dyn Shell>,
-	policy:      Arc<dyn Policy>,
-	approval:    Arc<dyn ApprovalPort>,
-	sink:        Arc<dyn EventSink>,
-	config:      EngineConfig,
-	active:         tokio::sync::Mutex<Option<ActiveSession>>,
-	prompt_gate:    tokio::sync::Mutex<()>,
+	store: Arc<dyn SessionLog>,
+	model: Arc<dyn ModelGateway>,
+	workspace: Arc<dyn Workspace>,
+	shell: Arc<dyn Shell>,
+	policy: Arc<dyn Policy>,
+	approval: Arc<dyn ApprovalPort>,
+	sink: Arc<dyn EventSink>,
+	config: EngineConfig,
+	active: tokio::sync::Mutex<Option<ActiveSession>>,
+	prompt_gate: tokio::sync::Mutex<()>,
 	lifecycle_gate: tokio::sync::Mutex<()>,
 }
 
@@ -690,7 +811,9 @@ impl AppHost {
 			},
 			"session.create" => {
 				let params: SessionCreateParams = parse_params(params)?;
-				let workspace = params.workspace.unwrap_or_else(|| self.config.default_workspace.clone());
+				let workspace = params
+					.workspace
+					.unwrap_or_else(|| self.config.default_workspace.clone());
 				if workspace != self.config.default_workspace {
 					return Err(ApiError::invalid_request("unsupported workspace"));
 				}
@@ -713,9 +836,16 @@ impl AppHost {
 				let params: SessionDeleteParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
 				let _lifecycle = self.lifecycle_gate.lock().await;
-				self.close_active_if(&params.session_id).await;
-				self.store.delete(&params.session_id).await?;
-				Ok(json!({"deleted": true}))
+				let was_active = self.close_active_if(&params.session_id).await;
+				match self.store.delete(&params.session_id).await {
+					Ok(()) => Ok(json!({"deleted": true})),
+					Err(error) => {
+						if was_active && error.code == ErrorCode::Conflict {
+							let _ = self.open_session(&params.session_id).await;
+						}
+						Err(error)
+					},
+				}
 			},
 			"turn.prompt" => {
 				let params: TurnPromptParams = parse_params(params)?;
@@ -748,7 +878,7 @@ impl AppHost {
 
 	async fn prompt(&self, params: TurnPromptParams) -> Result<String> {
 		let _gate = self.prompt_gate.lock().await;
-		let (tx, running, cancel_slot) = {
+		let tx = {
 			let guard = self.active.lock().await;
 			let Some(active) = guard.as_ref() else {
 				return Err(ApiError::new(ErrorCode::NotFound, "no active session"));
@@ -756,43 +886,26 @@ impl AppHost {
 			if active.session_id != params.session_id {
 				return Err(ApiError::conflict("session is not active"));
 			}
-			if active.running.load(Ordering::SeqCst) {
-				return Err(ApiError::conflict("a turn is already running"));
-			}
-			(active.tx.clone(), active.running.clone(), active.cancel_slot.clone())
+			active.tx.clone()
 		};
-		if running.load(Ordering::SeqCst) {
-			return Err(ApiError::conflict("a turn is already running"));
-		}
-		let (cancel_tx, cancel_rx) = watch::channel(false);
-		*cancel_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cancel_tx);
 		let (reply_tx, reply_rx) = oneshot::channel();
 		if tx
 			.send(ActorCommand::Prompt {
 				input: TurnPromptInput {
 					prompt_id: params.prompt_id,
-					text:      params.text,
-					model:     params.model,
+					text: params.text,
+					model: params.model,
 				},
-				cancel: cancel_rx,
-				reply:  reply_tx,
+				reply: reply_tx,
 			})
 			.await
 			.is_err()
 		{
-			*cancel_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 			return Err(ApiError::conflict("session actor is not running"));
 		}
 		match reply_rx.await {
-			Ok(Ok(turn_id)) => Ok(turn_id),
-			Ok(Err(error)) => {
-				*cancel_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-				Err(error)
-			},
-			Err(_) => {
-				*cancel_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-				Err(ApiError::internal("session actor dropped reply"))
-			},
+			Ok(result) => result,
+			Err(_) => Err(ApiError::internal("session actor dropped reply")),
 		}
 	}
 
@@ -824,10 +937,13 @@ impl AppHost {
 		}
 	}
 
-	async fn close_active_if(&self, session_id: &str) {
+	async fn close_active_if(&self, session_id: &str) -> bool {
 		let active = {
 			let mut guard = self.active.lock().await;
-			if guard.as_ref().is_some_and(|active| active.session_id == session_id) {
+			if guard
+				.as_ref()
+				.is_some_and(|active| active.session_id == session_id)
+			{
 				guard.take()
 			} else {
 				None
@@ -835,6 +951,9 @@ impl AppHost {
 		};
 		if let Some(active) = active {
 			close_active_session(active).await;
+			true
+		} else {
+			false
 		}
 	}
 
@@ -843,10 +962,12 @@ impl AppHost {
 		let history = history_from_events(&opened.events);
 		let prompt_records = prompt_records_from_events(&opened.events);
 		let interrupted_calls = interrupted_tool_calls(&opened.events);
+		let interrupted_turns = interrupted_turns(&opened.events);
 		let snapshot = SessionSnapshot {
-			header:            opened.header.clone(),
-			events:            opened.events.clone(),
-			interrupted_calls: interrupted_calls.clone(),
+			header: opened.header.clone(),
+			events: opened.events.clone(),
+			interrupted_calls,
+			interrupted_turns,
 		};
 		let (tx, rx) = mpsc::channel(16);
 		let running = Arc::new(AtomicBool::new(false));
@@ -863,33 +984,18 @@ impl AppHost {
 			self.approval.clone(),
 			self.sink.clone(),
 			self.config.clone(),
-			running.clone(),
+			running,
 			cancel_slot.clone(),
 		);
 		let join = tokio::spawn(actor.run(rx));
-		let active = ActiveSession {
-			session_id: session_id.to_string(),
-			tx,
-			join,
-			running,
-			cancel_slot,
-		};
+		let active = ActiveSession { session_id: session_id.to_string(), tx, join, cancel_slot };
 		*self.active.lock().await = Some(active);
 		Ok(snapshot)
 	}
 }
 
 async fn close_active_session(active: ActiveSession) {
-	{
-		if let Some(cancel) = active
-			.cancel_slot
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.as_ref()
-		{
-			let _ = cancel.send(true);
-		}
-	}
+	signal_cancel(&active.cancel_slot);
 	let (reply_tx, reply_rx) = oneshot::channel();
 	if active
 		.tx

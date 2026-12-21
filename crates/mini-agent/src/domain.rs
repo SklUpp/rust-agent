@@ -1,6 +1,5 @@
 use std::{
-	fmt,
-	process,
+	fmt, process,
 	sync::atomic::{AtomicU64, Ordering},
 	time::{SystemTime, UNIX_EPOCH},
 };
@@ -266,25 +265,13 @@ pub struct TurnFinishedData {
 #[serde(tag = "type")]
 pub enum EventKind {
 	#[serde(rename = "user.message")]
-	UserMessage {
-		turn_id: TurnId,
-		data: UserMessageData,
-	},
+	UserMessage { turn_id: TurnId, data: UserMessageData },
 	#[serde(rename = "assistant.message")]
-	AssistantMessage {
-		turn_id: TurnId,
-		data: AssistantMessageData,
-	},
+	AssistantMessage { turn_id: TurnId, data: AssistantMessageData },
 	#[serde(rename = "tool.result")]
-	ToolResult {
-		turn_id: TurnId,
-		data: ToolResultData,
-	},
+	ToolResult { turn_id: TurnId, data: ToolResultData },
 	#[serde(rename = "turn.finished")]
-	TurnFinished {
-		turn_id: TurnId,
-		data: TurnFinishedData,
-	},
+	TurnFinished { turn_id: TurnId, data: TurnFinishedData },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -308,6 +295,8 @@ pub struct SessionSnapshot {
 	pub header: SessionHeader,
 	pub events: Vec<JournalEvent>,
 	pub interrupted_calls: Vec<String>,
+	#[serde(default)]
+	pub interrupted_turns: Vec<TurnId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -332,16 +321,9 @@ pub struct ModelResponse {
 #[serde(tag = "type")]
 pub enum AgentEvent {
 	#[serde(rename = "turn.started")]
-	TurnStarted {
-		session_id: String,
-		turn_id: TurnId,
-	},
+	TurnStarted { session_id: String, turn_id: TurnId },
 	#[serde(rename = "assistant.delta")]
-	AssistantDelta {
-		session_id: String,
-		turn_id: TurnId,
-		text: String,
-	},
+	AssistantDelta { session_id: String, turn_id: TurnId, text: String },
 	#[serde(rename = "assistant.message")]
 	AssistantMessage {
 		session_id: String,
@@ -352,11 +334,7 @@ pub enum AgentEvent {
 		tool_calls: Vec<ToolCall>,
 	},
 	#[serde(rename = "tool.started")]
-	ToolStarted {
-		session_id: String,
-		call_id: String,
-		name: String,
-	},
+	ToolStarted { session_id: String, call_id: String, name: String },
 	#[serde(rename = "tool.result")]
 	ToolResult {
 		session_id: String,
@@ -397,7 +375,9 @@ fn is_false(value: &bool) -> bool {
 
 #[must_use]
 pub fn now_ms() -> u64 {
-	let duration = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+	let duration = SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.unwrap_or_default();
 	u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
@@ -406,7 +386,10 @@ pub fn now_ms() -> u64 {
 pub fn unique_id(prefix: &str) -> String {
 	static COUNTER: AtomicU64 = AtomicU64::new(0);
 	let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-	let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+	let ts = SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.unwrap_or_default()
+		.as_nanos();
 	format!("{prefix}-{ts:x}-{:x}-{counter:x}", process::id())
 }
 
