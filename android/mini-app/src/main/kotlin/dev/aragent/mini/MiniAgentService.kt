@@ -1,0 +1,124 @@
+package dev.aragent.mini
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+
+/** Hosts `libminiagent.so` in the dedicated `:server` process. */
+class MiniAgentService : Service() {
+
+    private val runtimeLock = Any()
+
+    private val binder = object : IMiniAgent.Stub() {
+        override fun initRuntime(
+            sessionsDir: String,
+            workspaceDir: String,
+            routerUrl: String,
+            apiKey: String,
+        ): String = synchronized(runtimeLock) {
+            runCatching { MiniAgentJni.shutdown() }
+                .onFailure { Log.e(TAG, "pre-init shutdown failed", it) }
+            runCatching {
+                MiniAgentJni.initRuntime(sessionsDir, workspaceDir, routerUrl, apiKey)
+            }.getOrElse {
+                Log.e(TAG, "initRuntime failed", it)
+                """{"ok":false,"error":"native runtime initialization failed"}"""
+            }
+        }
+
+        override fun request(raw: String): String = runCatching {
+            MiniAgentJni.request(raw)
+        }.getOrElse {
+            Log.e(TAG, "request failed", it)
+            """{"v":1,"id":"","ok":false,"error":{"code":"Internal","message":"native request failed"}}"""
+        }
+
+        override fun drainEvents(): String = runCatching {
+            MiniAgentJni.drainEvents()
+        }.getOrElse {
+            Log.e(TAG, "drainEvents failed", it)
+            "[]"
+        }
+
+        override fun setForeground(active: Boolean) {
+            runCatching { MiniAgentJni.setForeground(active) }
+                .onFailure { Log.e(TAG, "setForeground failed", it) }
+        }
+
+        override fun shutdown() {
+            synchronized(runtimeLock) {
+                runCatching { MiniAgentJni.shutdown() }
+                    .onFailure { Log.e(TAG, "shutdown failed", it) }
+            }
+            stopSelf()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Mini Agent")
+            .setContentText("Agent runtime is running")
+            .setContentIntent(
+                android.app.PendingIntent.getActivity(
+                    this,
+                    0,
+                    Intent(this, MainActivity::class.java),
+                    android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+                ),
+            )
+            .build()
+        startForegroundCompat(notification)
+        return START_STICKY
+    }
+
+    private fun startForegroundCompat(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onDestroy() {
+        synchronized(runtimeLock) {
+            runCatching { MiniAgentJni.shutdown() }
+                .onFailure { Log.e(TAG, "shutdown on destroy failed", it) }
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+
+    private fun createChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Mini Agent runtime",
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        manager.createNotificationChannel(channel)
+    }
+
+    private companion object {
+        const val TAG = "MiniAgentSvc"
+        const val CHANNEL_ID = "mini_agent_runtime"
+        const val NOTIFICATION_ID = 1
+    }
+}
