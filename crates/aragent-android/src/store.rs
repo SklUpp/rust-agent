@@ -386,7 +386,11 @@ mod tests {
 		let path = dir.join("bad.jsonl");
 		let bytes = b"{\"type\":\"session.header\",\"v\":2,\"session_id\":\"bad\",\"created_at\":0,\"workspace\":\"default\"}\n{\"seq\":1";
 		fs::write(&path, bytes).expect("write");
-		let error = store.open_writer("bad").await.expect_err("corrupt header");
+		let error = store
+			.open_writer("bad")
+			.await
+			.err()
+			.expect("corrupt header");
 		assert_eq!(error.code, ErrorCode::Corrupt);
 		assert_eq!(fs::read(&path).expect("read"), bytes.to_vec());
 		let _ = fs::remove_dir_all(&dir);
@@ -407,7 +411,11 @@ mod tests {
 			.expect("malformed complete line");
 		drop(file);
 		let before = fs::read(&path).expect("read");
-		let error = store.open_writer("s-one").await.expect_err("corrupt line");
+		let error = store
+			.open_writer("s-one")
+			.await
+			.err()
+			.expect("corrupt line");
 		assert_eq!(error.code, ErrorCode::Corrupt);
 		assert_eq!(fs::read(&path).expect("read"), before);
 		let _ = fs::remove_dir_all(&dir);
@@ -431,7 +439,8 @@ mod tests {
 		let error = store
 			.open_writer("s-one")
 			.await
-			.expect_err("corrupt middle");
+			.err()
+			.expect("corrupt middle");
 		assert_eq!(error.code, ErrorCode::Corrupt);
 		assert_eq!(fs::read(&path).expect("read"), before);
 		let _ = fs::remove_dir_all(&dir);
