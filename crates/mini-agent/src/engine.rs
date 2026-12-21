@@ -81,6 +81,7 @@ struct TurnPromptInput {
 	model: String,
 }
 
+#[derive(Clone)]
 struct PromptRecord {
 	text: String,
 	turn_id: String,
