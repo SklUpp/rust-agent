@@ -166,6 +166,28 @@ impl RouterModelGateway {
 	}
 }
 
+#[async_trait]
+impl ModelGateway for RouterModelGateway {
+	async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+		let result = tokio::time::timeout(LIST_MODELS_TIMEOUT, self.list_models_inner())
+			.await
+			.unwrap_or_else(|_| Err(ApiError::new(ErrorCode::Timeout, "router model list timed out")));
+		result.map_err(|error| self.redact_error(error))
+	}
+
+	async fn stream(
+		&self,
+		request: ModelRequest,
+		cancel: CancelSignal,
+		on_delta: DeltaCallback,
+	) -> Result<ModelResponse> {
+		self
+			.stream_inner(request, cancel, on_delta)
+			.await
+			.map_err(|error| self.redact_error(error))
+	}
+}
+
 const MAX_MODELS_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SSE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_MESSAGE_CHARS: usize = 500;
@@ -181,6 +203,100 @@ fn request_error(context: &str, error: reqwest::Error) -> ApiError {
 		ErrorCode::Network
 	};
 	ApiError::new(code, format!("{context}: {error}"))
+}
+
+/// Wrap the response body stream with the router's per-poll idle timeout,
+/// cancellation check and total response-size bound.
+fn guarded_body_stream<S, B>(
+	stream: S,
+	cancel: CancelSignal,
+) -> Pin<Box<dyn Stream<Item = Result<B>> + Send>>
+where
+	S: Stream<Item = std::result::Result<B, reqwest::Error>> + Send + 'static,
+	B: AsRef<[u8]> + Send + 'static,
+{
+	let stream = Box::pin(stream);
+	let state = (stream, cancel, 0usize);
+	Box::pin(futures::stream::unfold(state, |(mut stream, cancel, mut received)| async move {
+		if is_cancelled(&cancel) {
+			return Some((Err(ApiError::cancelled()), (stream, cancel, received)));
+		}
+		let next = {
+			let mut cancel_watch = cancel.clone();
+			tokio::select! {
+				result = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next()) => match result {
+					Ok(item) => Ok(item),
+					Err(_) => Err(ApiError::new(
+						ErrorCode::Timeout,
+						"router stream timed out waiting for data",
+					)),
+				},
+				_ = wait_cancelled(&mut cancel_watch) => Err(ApiError::cancelled()),
+			}
+		};
+		let next = match next {
+			Ok(item) => item,
+			Err(error) => {
+				return Some((Err(error), (stream, cancel, received)));
+			},
+		};
+		match next {
+			Some(Ok(bytes)) => {
+				received = received.saturating_add(bytes.as_ref().len());
+				if received > MAX_SSE_RESPONSE_BYTES {
+					return Some((
+						Err(ApiError::new(ErrorCode::Protocol, "router response is too large")),
+						(stream, cancel, received),
+					));
+				}
+				Some((Ok(bytes), (stream, cancel, received)))
+			},
+			Some(Err(error)) => {
+				Some((Err(request_error("router stream failed", error)), (stream, cancel, received)))
+			},
+			None => None,
+		}
+	}))
+}
+
+fn truncate_error_message(message: &str) -> String {
+	message.chars().take(MAX_ERROR_MESSAGE_CHARS).collect()
+}
+
+fn redact_error(error: ApiError, secret: &str) -> ApiError {
+	let ApiError { code, message, details } = error;
+	let message = if secret.is_empty() {
+		message
+	} else {
+		message.replace(secret, "[redacted]")
+	};
+	let message = truncate_error_message(&message);
+	let details = details.map(|value| {
+		if secret.is_empty() {
+			value
+		} else {
+			redact_value(value, secret)
+		}
+	});
+	ApiError { code, message, details }
+}
+
+fn redact_value(value: Value, secret: &str) -> Value {
+	match value {
+		Value::String(text) => Value::String(text.replace(secret, "[redacted]")),
+		Value::Array(items) => Value::Array(
+			items
+				.into_iter()
+				.map(|item| redact_value(item, secret))
+				.collect(),
+		),
+		Value::Object(map) => Value::Object(
+			map.into_iter()
+				.map(|(key, value)| (key, redact_value(value, secret)))
+				.collect(),
+		),
+		other => other,
+	}
 }
 
 impl RouterModelGateway {
@@ -369,5 +485,62 @@ mod tests {
 		assert_eq!(status_error(reqwest::StatusCode::TOO_MANY_REQUESTS).code, ErrorCode::RateLimited);
 		assert_eq!(status_error(reqwest::StatusCode::BAD_GATEWAY).code, ErrorCode::Unavailable);
 		assert_eq!(status_error(reqwest::StatusCode::GATEWAY_TIMEOUT).code, ErrorCode::Timeout);
+	}
+
+	#[test]
+	fn redacts_api_key_from_error_messages_and_details() {
+		let secret = "sk-router-secret";
+		let error = ApiError {
+			code: ErrorCode::Protocol,
+			message: format!("provider echoed {secret}"),
+			details: Some(json!({"note": format!("again {secret}")})),
+		};
+		let redacted = redact_error(error, secret);
+		assert!(!redacted.message.contains(secret));
+		assert!(redacted.message.contains("[redacted]"));
+		assert!(!redacted.details.unwrap().to_string().contains(secret));
+	}
+
+	#[test]
+	fn redacts_api_key_before_truncating_provider_error() {
+		let secret = "sk-router-secret-key-0123456789";
+		let key_prefix = &secret[..1];
+		let key_suffix = &secret[secret.len() - 1..];
+		// Offsets straddle the 500-char truncation boundary so truncating
+		// before redaction would leave a key fragment behind.
+		for offset in [0usize, 480, 490, 495, 496, 498, 499, 501] {
+			let message = format!("{}{}{}", "x".repeat(offset), secret, "y".repeat(600));
+			let error = ApiError {
+				code: ErrorCode::Protocol,
+				message,
+				details: Some(json!({"note": format!("provider echoed {secret}")})),
+			};
+			let redacted = redact_error(error, secret);
+			assert!(
+				redacted.message.chars().count() <= MAX_ERROR_MESSAGE_CHARS,
+				"message must stay bounded at offset {offset}"
+			);
+			assert!(!redacted.message.contains(key_prefix), "key prefix leaked at offset {offset}");
+			assert!(!redacted.message.contains(key_suffix), "key suffix leaked at offset {offset}");
+			assert!(!redacted.message.contains(secret));
+			assert!(!redacted.details.unwrap().to_string().contains(secret));
+		}
+	}
+
+	#[tokio::test]
+	async fn guarded_body_stream_honors_cancellation_and_size_bound() {
+		let (tx, rx) = tokio::sync::watch::channel(true);
+		drop(tx);
+		let chunks: Vec<std::result::Result<Vec<u8>, reqwest::Error>> = vec![Ok(vec![b'a'])];
+		let mut stream = guarded_body_stream(futures::stream::iter(chunks), rx);
+		let err = stream.next().await.expect("item").expect_err("cancelled");
+		assert_eq!(err.code, ErrorCode::Cancelled);
+
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let chunks: Vec<std::result::Result<Vec<u8>, reqwest::Error>> =
+			vec![Ok(vec![b'a'; MAX_SSE_RESPONSE_BYTES + 1])];
+		let mut stream = guarded_body_stream(futures::stream::iter(chunks), rx);
+		let err = stream.next().await.expect("item").expect_err("too large");
+		assert_eq!(err.code, ErrorCode::Protocol);
 	}
 }

@@ -150,7 +150,12 @@ impl Workspace for AppPrivateWorkspace {
 		}
 		let skip = offset.unwrap_or(0);
 		let take = limit.unwrap_or(usize::MAX);
-		let selected = text.lines().skip(skip).take(take).collect::<Vec<_>>().join("\n");
+		let selected = text
+			.lines()
+			.skip(skip)
+			.take(take)
+			.collect::<Vec<_>>()
+			.join("\n");
 		Ok(selected)
 	}
 
@@ -230,7 +235,39 @@ struct CommitState {
 	committed: bool,
 }
 
-fn set_dir_mode(path: &Path) {
+/// Drops the write token on future cancellation/drop so detached workers cannot rename.
+struct AbortGuard {
+	cancelled: Option<Arc<AtomicBool>>,
+	state: Option<Arc<Mutex<CommitState>>>,
+}
+
+impl AbortGuard {
+	fn new(cancelled: Arc<AtomicBool>, state: Arc<Mutex<CommitState>>) -> Self {
+		Self { cancelled: Some(cancelled), state: Some(state) }
+	}
+
+	fn disarm(&mut self) {
+		self.cancelled = None;
+		self.state = None;
+	}
+}
+
+impl Drop for AbortGuard {
+	fn drop(&mut self) {
+		if let Some(cancelled) = self.cancelled.take() {
+			cancelled.store(true, Ordering::SeqCst);
+		}
+		if let Some(state) = self.state.take() {
+			let mut lock = state.lock().unwrap_or_else(|p| p.into_inner());
+			if lock.committed {
+				return;
+			}
+			lock.cancelled = true;
+		}
+	}
+}
+
+fn mode_permissions(mode: Option<u32>) -> Option<std::fs::Permissions> {
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::PermissionsExt;
@@ -324,6 +361,93 @@ fn write_atomic_sync(
 	}
 
 	{
+		let mut lock = commit_state.lock().unwrap_or_else(|p| p.into_inner());
+		if lock.cancelled || cancelled.load(Ordering::SeqCst) {
+			return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+		}
+
+		std::fs::rename(&temp_path, real_target)?;
+		guard.disarm();
+		lock.committed = true;
+	}
+	if let Some(parent) = real_target.parent()
+		&& let Ok(directory) = std::fs::File::open(parent)
+	{
+		let _ = directory.sync_all();
+	}
+	Ok(())
+}
+
+async fn write_atomic_with_mode(
+	root: &Path,
+	target: &Path,
+	bytes: &[u8],
+	mode: Option<u32>,
+) -> Result<()> {
+	let parent = target
+		.parent()
+		.ok_or_else(|| ApiError::invalid_request("target has no parent directory"))?;
+	let file_name = target
+		.file_name()
+		.ok_or_else(|| ApiError::invalid_request("invalid file name"))?;
+	let canonical_parent = tokio::fs::canonicalize(parent).await.map_err(|error| {
+		if error.kind() == std::io::ErrorKind::NotFound {
+			ApiError::new(ErrorCode::NotFound, "parent directory not found")
+		} else {
+			io_error(error)
+		}
+	})?;
+	if !canonical_parent.starts_with(root) {
+		return Err(ApiError::invalid_request("path escapes the workspace"));
+	}
+	let canonical_target = canonical_parent.join(file_name);
+	match tokio::fs::symlink_metadata(&canonical_target).await {
+		Ok(meta) => {
+			if meta.file_type().is_symlink() || !meta.is_file() {
+				return Err(ApiError::invalid_request("target is not a regular file"));
+			}
+		},
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+		Err(error) => return Err(io_error(error)),
+	}
+
+	let effective_permissions = match mode_permissions(mode) {
+		Some(permissions) => Some(permissions),
+		None => tokio::fs::metadata(&canonical_target)
+			.await
+			.ok()
+			.map(|m| m.permissions()),
+	};
+
+	let cancelled = Arc::new(AtomicBool::new(false));
+	let commit_state = Arc::new(Mutex::new(CommitState::default()));
+	let mut abort_guard = AbortGuard::new(cancelled.clone(), commit_state.clone());
+	let bytes_vec = bytes.to_vec();
+	let target_clone = canonical_target.clone();
+
+	tokio::task::spawn_blocking(move || {
+		write_atomic_sync(&target_clone, &bytes_vec, &cancelled, &commit_state, effective_permissions)
+	})
+	.await
+	.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+	.map_err(io_error)?
+	.map_err(io_error)?;
+
+	abort_guard.disarm();
+	Ok(())
+}
+
+async fn write_atomic(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
+	write_atomic_with_mode(root, target, bytes, Some(FILE_MODE)).await
+}
+
+fn io_error(error: std::io::Error) -> ApiError {
+	ApiError::internal(format!("workspace error: {error}"))
+}
+
+fn set_dir_mode(path: &Path) {
+	#[cfg(unix)]
+	{
 		use std::os::unix::fs::PermissionsExt;
 		let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
 	}
@@ -344,5 +468,160 @@ mod tests {
 		assert!(AppPrivateWorkspace::relative("../secret").is_err());
 		assert!(AppPrivateWorkspace::relative("/etc/passwd").is_err());
 		assert!(AppPrivateWorkspace::relative("a/./b").is_ok());
+	}
+
+	#[tokio::test]
+	async fn write_and_edit_are_atomic_private_and_contained() {
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		workspace
+			.write_text("dir/file.txt", "hello")
+			.await
+			.expect("write");
+		let target = root.join("dir/file.txt");
+		assert_eq!(fs::read_to_string(&target).expect("read"), "hello");
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			let mode = fs::metadata(&target).expect("meta").permissions().mode() & 0o777;
+			assert_eq!(mode, 0o600);
+		}
+		workspace
+			.edit_text("dir/file.txt", "hello", "bye")
+			.await
+			.expect("edit");
+		assert_eq!(fs::read_to_string(&target).expect("read"), "bye");
+		assert!(
+			matches!(
+				workspace
+					.write_text("../escape.txt", "x")
+					.await
+					.expect_err("escape")
+					.code,
+				ErrorCode::InvalidRequest
+			),
+			"parent escape rejected"
+		);
+
+		let outside = temp_root();
+		fs::create_dir_all(&outside).expect("outside");
+		#[cfg(unix)]
+		{
+			std::os::unix::fs::symlink(&outside, root.join("link")).expect("symlink");
+			assert!(
+				matches!(
+					workspace
+						.write_text("link/escape.txt", "x")
+						.await
+						.expect_err("symlink")
+						.code,
+					ErrorCode::InvalidRequest
+				),
+				"symlink escape rejected"
+			);
+
+			let outside_file = outside.join("target.txt");
+			fs::write(&outside_file, "secret").expect("outside file");
+			std::os::unix::fs::symlink(&outside_file, root.join("target-link"))
+				.expect("target symlink");
+			assert!(
+				matches!(
+					workspace
+						.write_text("target-link", "x")
+						.await
+						.expect_err("target symlink")
+						.code,
+					ErrorCode::InvalidRequest
+				),
+				"target symlink rejected"
+			);
+			assert!(
+				matches!(
+					workspace
+						.edit_text("target-link", "secret", "x")
+						.await
+						.expect_err("target symlink edit")
+						.code,
+					ErrorCode::InvalidRequest
+				),
+				"target symlink edit rejected"
+			);
+			assert_eq!(fs::read_to_string(&outside_file).expect("outside content"), "secret");
+		}
+		let _ = fs::remove_dir_all(root);
+		let _ = fs::remove_dir_all(outside);
+	}
+
+	#[tokio::test]
+	async fn write_atomic_rechecks_root_containment() {
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		let outside = temp_root();
+		fs::create_dir_all(&outside).expect("outside");
+
+		let escaped_target = outside.join("escaped.txt");
+		let error = write_atomic(workspace.root(), &escaped_target, b"x")
+			.await
+			.expect_err("outside target rejected");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert!(!escaped_target.exists());
+
+		#[cfg(unix)]
+		{
+			std::os::unix::fs::symlink(&outside, root.join("link")).expect("symlink");
+			let via_link = root.join("link/escaped.txt");
+			let error = write_atomic(workspace.root(), &via_link, b"x")
+				.await
+				.expect_err("symlink parent rejected");
+			assert_eq!(error.code, ErrorCode::InvalidRequest);
+			assert!(!outside.join("escaped.txt").exists());
+		}
+
+		let _ = fs::remove_dir_all(root);
+		let _ = fs::remove_dir_all(outside);
+	}
+
+	#[tokio::test]
+	async fn rejects_oversized_and_invalid_utf8_reads() {
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		let big = root.join("big.txt");
+		let file = fs::File::create(&big).expect("create");
+		file.set_len(MAX_READ_BYTES + 1).expect("len");
+		assert!(
+			matches!(
+				workspace
+					.read_text("big.txt", None, None)
+					.await
+					.expect_err("oversized read")
+					.code,
+				ErrorCode::InvalidRequest
+			),
+			"oversized read rejected"
+		);
+		assert!(
+			matches!(
+				workspace
+					.edit_text("big.txt", "a", "b")
+					.await
+					.expect_err("oversized edit")
+					.code,
+				ErrorCode::InvalidRequest
+			),
+			"oversized edit rejected"
+		);
+		fs::write(root.join("bad.bin"), [0xff, 0xfe]).expect("invalid utf8 file");
+		assert!(
+			matches!(
+				workspace
+					.read_text("bad.bin", None, None)
+					.await
+					.expect_err("invalid utf8")
+					.code,
+				ErrorCode::InvalidRequest
+			),
+			"invalid utf8 rejected"
+		);
+		let _ = fs::remove_dir_all(root);
 	}
 }

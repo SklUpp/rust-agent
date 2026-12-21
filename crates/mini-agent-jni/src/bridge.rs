@@ -5,12 +5,17 @@ use std::{
 
 use mini_agent::{
 	AgentEvent, ApiError, AppHost, ApprovalPort, EngineConfig, EventSink, ModelGateway, Policy,
-	Result, SessionLog, Shell, Workspace, protocol::{encode_error, encode_event, encode_response, parse_command, parse_id_only},
+	Result, SessionLog, Shell, Workspace,
+	protocol::{encode_error, encode_event, encode_response, parse_command, parse_id_only},
 };
 
 use crate::{
-	approval::ApprovalQueue, router::{RouterConfig, RouterModelGateway}, shell::AndroidShell,
-	store::JsonlSessionStore, workspace::AppPrivateWorkspace,
+	approval::ApprovalQueue,
+	policy::BashAwarePolicy,
+	router::{RouterConfig, RouterModelGateway},
+	shell::PiShellAdapter,
+	store::JsonlSessionStore,
+	workspace::AppPrivateWorkspace,
 };
 
 struct ChannelSink {
@@ -25,10 +30,10 @@ impl EventSink for ChannelSink {
 
 /// Testable host boundary with no Android dependencies.
 pub struct Bridge {
-	runtime:  tokio::runtime::Runtime,
-	host:     Arc<AppHost>,
+	runtime: tokio::runtime::Runtime,
+	host: Arc<AppHost>,
 	approval: Arc<ApprovalQueue>,
-	events:   Mutex<mpsc::Receiver<String>>,
+	events: Mutex<mpsc::Receiver<String>>,
 }
 
 impl Bridge {
@@ -57,16 +62,8 @@ impl Bridge {
 		)));
 		let approval = ApprovalQueue::new(sink.clone());
 		let approval_port: Arc<dyn ApprovalPort> = approval.clone();
-		let host = AppHost::new(
-			store,
-			router,
-			workspace,
-			shell,
-			policy,
-			approval_port,
-			sink.clone(),
-			config,
-		);
+		let host =
+			AppHost::new(store, router, workspace, shell, policy, approval_port, sink.clone(), config);
 		let runtime = tokio::runtime::Builder::new_multi_thread()
 			.worker_threads(2)
 			.enable_all()
@@ -81,7 +78,11 @@ impl Bridge {
 		let (id, method, params) = match parse_command(raw) {
 			Ok(command) => (command.id, command.method, command.params),
 			Err((id, error)) => {
-				let id = if id.is_empty() { parse_id_only(raw) } else { id };
+				let id = if id.is_empty() {
+					parse_id_only(raw)
+				} else {
+					id
+				};
 				return encode_error(&id, error);
 			},
 		};
@@ -91,7 +92,10 @@ impl Bridge {
 
 	#[must_use]
 	pub fn events(&self) -> Vec<String> {
-		let receiver = self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let receiver = self
+			.events
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		receiver.try_iter().collect()
 	}
 

@@ -4469,10 +4469,12 @@ name = "mini-agent-jni"
 version = "0.2.0-dev.1"
 dependencies = [
  "async-trait",
+ "flume",
  "futures",
  "jni",
  "libc",
  "mini-agent",
+ "pi-shell",
  "reqwest 0.13.5",
  "rustls",
  "serde",

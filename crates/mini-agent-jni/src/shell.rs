@@ -131,18 +131,18 @@ impl Shell for PiShellAdapter {
 			self.initialized.store(false, Ordering::SeqCst);
 			return Err(ApiError::cancelled());
 		}
-		let mut stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
-		let mut stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
-		let mut truncated = stdout_truncated || stderr_truncated;
-		let limit = self.max_output_bytes;
-		if stdout.len().saturating_add(stderr.len()) > limit {
-			let stdout_len = stdout.len().min(limit);
-			truncate_to_char_boundary(&mut stdout, stdout_len);
-			let remaining = limit.saturating_sub(stdout.len());
-			truncate_to_char_boundary(&mut stderr, remaining);
-			truncated = true;
-		}
-		Ok(ShellOutput { stdout, stderr, exit_code, truncated, timed_out })
+		self
+			.initialized
+			.store(!result.timed_out && !result.session_reset, Ordering::SeqCst);
+		let truncated = bounded.dropped > 0;
+		let stdout = bounded.finish();
+		Ok(ShellOutput {
+			stdout,
+			stderr: String::new(),
+			exit_code: result.exit_code,
+			truncated,
+			timed_out: result.timed_out,
+		})
 	}
 }
 
@@ -175,6 +175,16 @@ impl BoundedText {
 		let cut = ceil_char_boundary(&self.text, overflow);
 		self.dropped = self.dropped.saturating_add(cut);
 		self.text.drain(..cut);
+	}
+
+	fn finish(self) -> String {
+		if self.dropped == 0 {
+			return self.text;
+		}
+		format!(
+			"[output truncated: {} earlier bytes dropped; showing tail]\n{}",
+			self.dropped, self.text
+		)
 	}
 }
 

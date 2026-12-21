@@ -35,7 +35,9 @@ fn ok_json() -> String {
 }
 
 fn string_arg(env: &mut Env<'_>, value: &JString<'_>) -> std::result::Result<String, String> {
-	value.try_to_string(env).map_err(|_| "invalid JNI string argument".to_string())
+	value
+		.try_to_string(env)
+		.map_err(|_| "invalid JNI string argument".to_string())
 }
 
 fn respond<'local>(
@@ -45,8 +47,7 @@ fn respond<'local>(
 ) -> JString<'local> {
 	unowned
 		.with_env(|env| -> JniResult<JString<'local>> {
-			let text = catch_unwind(AssertUnwindSafe(|| run(env)))
-				.unwrap_or(panic_response);
+			let text = catch_unwind(AssertUnwindSafe(|| run(env))).unwrap_or(panic_response);
 			env.new_string(text)
 		})
 		.resolve::<ThrowRuntimeExAndDefault>()
@@ -64,7 +65,10 @@ fn respond_void(unowned: &mut EnvUnowned<'_>, run: impl FnOnce()) {
 }
 
 fn bridge() -> Option<Arc<Bridge>> {
-	BRIDGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+	BRIDGE
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner)
+		.clone()
 }
 
 #[unsafe(no_mangle)]
@@ -85,7 +89,9 @@ pub extern "system" fn Java_dev_aragent_mini_MiniAgentJni_nativeInitRuntime<'loc
 		) else {
 			return error_json("invalid init argument");
 		};
-		let mut guard = BRIDGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let mut guard = BRIDGE
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		if guard.is_some() {
 			return error_json("runtime already initialized");
 		}
@@ -150,7 +156,10 @@ pub extern "system" fn Java_dev_aragent_mini_MiniAgentJni_nativeShutdown<'local>
 	_this: JObject<'local>,
 ) {
 	respond_void(&mut env, || {
-		let bridge = BRIDGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+		let bridge = BRIDGE
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.take();
 		if let Some(bridge) = bridge {
 			bridge.shutdown();
 		}

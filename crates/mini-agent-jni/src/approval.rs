@@ -8,21 +8,21 @@ use std::{
 
 use async_trait::async_trait;
 use mini_agent::{
-	AgentEvent, ApiError, ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal,
-	ErrorCode, EventSink, Result, unique_id, wait_cancelled,
+	AgentEvent, ApiError, ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, ErrorCode,
+	EventSink, Result, unique_id, wait_cancelled,
 };
 use tokio::sync::oneshot;
 
 const MAX_PENDING_APPROVALS: usize = 4;
 
 struct ApprovalInner {
-	pending:    Mutex<HashMap<String, oneshot::Sender<bool>>>,
+	pending: Mutex<HashMap<String, oneshot::Sender<bool>>>,
 	foreground: AtomicBool,
 }
 
 pub struct ApprovalQueue {
 	inner: ApprovalInner,
-	sink:  Arc<dyn EventSink>,
+	sink: Arc<dyn EventSink>,
 }
 
 impl ApprovalQueue {
@@ -30,7 +30,7 @@ impl ApprovalQueue {
 	pub fn new(sink: Arc<dyn EventSink>) -> Arc<Self> {
 		Arc::new(Self {
 			inner: ApprovalInner {
-				pending:    Mutex::new(HashMap::new()),
+				pending: Mutex::new(HashMap::new()),
 				foreground: AtomicBool::new(false),
 			},
 			sink,
@@ -58,7 +58,8 @@ impl ApprovalPort for ApprovalQueue {
 				.pending
 				.lock()
 				.unwrap_or_else(std::sync::PoisonError::into_inner);
-			if !self.inner.foreground.load(Ordering::SeqCst) || pending.len() >= MAX_PENDING_APPROVALS {
+			if !self.inner.foreground.load(Ordering::SeqCst) || pending.len() >= MAX_PENDING_APPROVALS
+			{
 				return ApprovalDecision::Deny;
 			}
 			pending.insert(request_id.clone(), sender);
@@ -66,9 +67,9 @@ impl ApprovalPort for ApprovalQueue {
 		self.sink.emit(AgentEvent::ApprovalRequested {
 			request_id: request_id.clone(),
 			session_id: prompt.session_id,
-			call_id:    prompt.call_id,
-			tool:       prompt.tool,
-			summary:    prompt.summary,
+			call_id: prompt.call_id,
+			tool: prompt.tool,
+			summary: prompt.summary,
 		});
 		let mut cancel = cancel;
 		let mut receiver = receiver;
@@ -107,9 +108,21 @@ impl ApprovalPort for ApprovalQueue {
 	}
 
 	fn set_foreground(&self, active: bool) {
-		self.inner.foreground.store(active, Ordering::SeqCst);
-		if !active {
-			self.clear_pending();
+		let drained = {
+			let mut pending = self
+				.inner
+				.pending
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			self.inner.foreground.store(active, Ordering::SeqCst);
+			if active {
+				HashMap::new()
+			} else {
+				std::mem::take(&mut *pending)
+			}
+		};
+		for (_id, sender) in drained {
+			let _ = sender.send(false);
 		}
 	}
 }
@@ -129,9 +142,9 @@ mod tests {
 	fn prompt() -> ApprovalPrompt {
 		ApprovalPrompt {
 			session_id: "s".to_string(),
-			call_id:    "c".to_string(),
-			tool:       "write".to_string(),
-			summary:    "write a".to_string(),
+			call_id: "c".to_string(),
+			tool: "write".to_string(),
+			summary: "write a".to_string(),
 		}
 	}
 
@@ -165,5 +178,24 @@ mod tests {
 		tokio::time::sleep(Duration::from_millis(20)).await;
 		queue.set_foreground(false);
 		assert_eq!(handle.await.expect("join"), ApprovalDecision::Deny);
+	}
+
+	#[tokio::test]
+	async fn respond_in_background_cannot_allow() {
+		let queue = ApprovalQueue::new(Arc::new(NoopSink));
+		queue.set_foreground(false);
+		let (tx, rx) = tokio::sync::oneshot::channel();
+		queue
+			.inner
+			.pending
+			.lock()
+			.expect("pending")
+			.insert("pending-id".to_string(), tx);
+		let error = queue
+			.respond("pending-id", true)
+			.expect_err("background denied");
+		assert_eq!(error.code, ErrorCode::Denied);
+		assert!(!rx.await.expect("decision"));
+		assert!(queue.inner.pending.lock().expect("pending").is_empty());
 	}
 }
