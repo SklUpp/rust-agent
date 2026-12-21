@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 mod sse;
 mod tls;
 
-use sse::{StreamAccumulator, sse_stream};
+use sse::{ChunkStream, StreamAccumulator, parse_completion_json, sse_stream};
 use tls::http_client_builder;
 
 #[derive(Clone)]
@@ -166,17 +166,73 @@ impl RouterModelGateway {
 			.request(reqwest::Method::POST, "/v1/chat/completions")?
 			.json(&body);
 		let response = self.send_cancellable(request_builder, &cancel).await?;
-		let body_stream = guarded_body_stream(response.bytes_stream(), cancel.clone());
-		let mut chunks = sse_stream(body_stream);
+		let content_type = response
+			.headers()
+			.get(reqwest::header::CONTENT_TYPE)
+			.and_then(|value| value.to_str().ok())
+			.map(str::to_ascii_lowercase);
+		let is_sse = content_type
+			.as_deref()
+			.is_some_and(|value| value.contains("text/event-stream"));
+		let is_json = content_type
+			.as_deref()
+			.is_some_and(|value| value.contains("json"));
+		if is_json {
+			let body_stream = guarded_body_stream(response.bytes_stream(), cancel.clone());
+			let bytes = collect_body(body_stream, &cancel).await?;
+			return self.consume_non_stream_body(bytes, &cancel, &on_delta);
+		}
+		if is_sse {
+			let chunks = sse_stream(guarded_body_stream(response.bytes_stream(), cancel.clone()));
+			return self.consume_stream_chunks(chunks, &cancel, &on_delta).await;
+		}
+
+		// Unknown/other content type: peek at the first meaningful byte so a
+		// non-SSE JSON body is handled as JSON while real SSE stays streaming.
+		let mut body_stream = guarded_body_stream(response.bytes_stream(), cancel.clone());
+		let mut prefix = Vec::new();
+		while let Some(item) = body_stream.next().await {
+			let chunk = item?;
+			prefix.extend_from_slice(chunk.as_ref());
+			if prefix.iter().any(|byte| !byte.is_ascii_whitespace()) {
+				break;
+			}
+		}
+		let Some(first) = prefix
+			.iter()
+			.copied()
+			.find(|byte| !byte.is_ascii_whitespace())
+		else {
+			return self.consume_non_stream_body(prefix, &cancel, &on_delta);
+		};
+		if first == b'{' || first == b'[' {
+			while let Some(item) = body_stream.next().await {
+				let chunk = item?;
+				prefix.extend_from_slice(chunk.as_ref());
+			}
+			return self.consume_non_stream_body(prefix, &cancel, &on_delta);
+		}
+		let rest = body_stream.map(|item| item.map(|chunk| chunk.to_vec()));
+		let prefix_stream = futures::stream::once(async move { Ok::<Vec<u8>, ApiError>(prefix) });
+		let chunks = sse_stream(Box::pin(prefix_stream.chain(rest)));
+		self.consume_stream_chunks(chunks, &cancel, &on_delta).await
+	}
+
+	async fn consume_stream_chunks(
+		&self,
+		mut chunks: ChunkStream,
+		cancel: &CancelSignal,
+		on_delta: &DeltaCallback,
+	) -> Result<ModelResponse> {
 		let mut accumulator = StreamAccumulator::default();
 		let mut terminal = false;
 		while let Some(item) = chunks.next().await {
-			if is_cancelled(&cancel) {
+			if is_cancelled(cancel) {
 				return Err(ApiError::cancelled());
 			}
 			let chunk = item?;
 			let is_done = chunk.is_done;
-			accumulator.push(chunk, &on_delta)?;
+			accumulator.push(chunk, on_delta)?;
 			if is_done {
 				terminal = true;
 				break;
@@ -190,6 +246,43 @@ impl RouterModelGateway {
 		}
 		accumulator.finish()
 	}
+
+	fn consume_non_stream_body(
+		&self,
+		body: Vec<u8>,
+		cancel: &CancelSignal,
+		on_delta: &DeltaCallback,
+	) -> Result<ModelResponse> {
+		if is_cancelled(cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let secret = &self.config.api_key;
+		let chunk =
+			parse_completion_json(&body).map_err(|error| non_stream_error(error, &body, secret))?;
+		let mut accumulator = StreamAccumulator::default();
+		accumulator
+			.push(chunk, on_delta)
+			.map_err(|error| non_stream_error(error, &body, secret))?;
+		accumulator
+			.finish()
+			.map_err(|error| non_stream_error(error, &body, secret))
+	}
+}
+
+async fn collect_body<S, B>(mut stream: S, cancel: &CancelSignal) -> Result<Vec<u8>>
+where
+	S: Stream<Item = Result<B>> + Unpin,
+	B: AsRef<[u8]>,
+{
+	let mut body = Vec::new();
+	while let Some(item) = stream.next().await {
+		if is_cancelled(cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let chunk = item?;
+		body.extend_from_slice(chunk.as_ref());
+	}
+	Ok(body)
 }
 
 #[async_trait]
@@ -370,6 +463,26 @@ fn sanitize_error_detail(body: &[u8], secret: &str) -> Option<String> {
 
 fn truncate_error_message(message: &str) -> String {
 	message.chars().take(MAX_ERROR_MESSAGE_CHARS).collect()
+}
+
+/// Attach a redacted, bounded body snippet to a non-stream JSON error, then
+/// apply the normal message redaction/truncation. Redaction runs before any
+/// truncation so a key cut at a boundary can never leak a fragment.
+fn non_stream_error(mut error: ApiError, body: &[u8], secret: &str) -> ApiError {
+	if let Some(snippet) = sanitize_error_detail(body, secret) {
+		let details = match error.details.take() {
+			Some(Value::Object(mut details)) => {
+				details
+					.entry("body".to_string())
+					.or_insert(Value::String(snippet));
+				Value::Object(details)
+			},
+			Some(other) => json!({"context": other, "body": snippet}),
+			None => json!({"body": snippet}),
+		};
+		error.details = Some(details);
+	}
+	redact_error(error, secret)
 }
 
 fn redact_error(error: ApiError, secret: &str) -> ApiError {
@@ -704,5 +817,70 @@ mod tests {
 		let mut stream = guarded_body_stream(futures::stream::iter(chunks), rx);
 		let err = stream.next().await.expect("item").expect_err("too large");
 		assert_eq!(err.code, ErrorCode::Protocol);
+	}
+
+	#[test]
+	fn non_stream_json_tool_call_response_parses_read_call() {
+		let body = br#"{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.txt\"}"}}]},"finish_reason":"tool_calls"}]}"#;
+		let chunk = parse_completion_json(body).expect("chunk");
+		assert!(chunk.is_done);
+		let delta: DeltaCallback = std::sync::Arc::new(|_: String| {});
+		let mut accumulator = StreamAccumulator::default();
+		accumulator.push(chunk, &delta).expect("push");
+		let response = accumulator.finish().expect("response");
+		assert_eq!(response.tool_calls.len(), 1);
+		assert_eq!(response.tool_calls[0].name, "read");
+		assert_eq!(response.tool_calls[0].arguments["path"], "a.txt");
+	}
+
+	#[test]
+	fn non_stream_body_error_redacts_and_bounds_body() {
+		let secret = "sk-router-secret-key-0123456789";
+		let body = br#"{"error":{"type":"invalid_request_error","message":"upstream echoed sk-router-secret-key-0123456789"}}"#;
+		let error = parse_completion_json(body)
+			.map(|_| ())
+			.expect_err("error payload");
+		let error = non_stream_error(error, body, secret);
+		assert_eq!(error.code, ErrorCode::Protocol);
+		assert!(error.message.contains("invalid_request_error"));
+		assert!(!error.message.contains(secret));
+		assert!(error.message.contains("[redacted]"));
+		let details = error.details.expect("details").to_string();
+		assert!(!details.contains(secret));
+		assert!(details.contains("[redacted]"));
+		assert!(details.contains("body"));
+	}
+
+	#[test]
+	fn non_stream_malformed_json_attaches_redacted_bounded_body() {
+		let secret = "sk-router-secret-key-0123456789";
+		let key_prefix = &secret[..1];
+		let key_suffix = &secret[secret.len() - 1..];
+		for offset in [0usize, 480, 495] {
+			let body = format!("{}{}{}", "x".repeat(offset), secret, "y".repeat(600));
+			let error = parse_completion_json(body.as_bytes())
+				.map(|_| ())
+				.expect_err("malformed");
+			let error = non_stream_error(error, body.as_bytes(), secret);
+			assert_eq!(error.code, ErrorCode::Protocol);
+			let details = error.details.expect("details");
+			let detail = details["body"].as_str().expect("body detail");
+			assert!(detail.chars().count() <= MAX_ERROR_DETAIL_CHARS);
+			assert!(!detail.contains(secret));
+			assert!(!detail.contains(key_prefix), "key prefix leaked at offset {offset}");
+			assert!(!detail.contains(key_suffix), "key suffix leaked at offset {offset}");
+		}
+	}
+
+	#[test]
+	fn non_stream_empty_body_reports_protocol_error() {
+		let body = b" \r\n\t ";
+		let error = parse_completion_json(body)
+			.map(|_| ())
+			.expect_err("empty body");
+		let error = non_stream_error(error, body, "sk-router-secret");
+		assert_eq!(error.code, ErrorCode::Protocol);
+		assert!(error.message.contains("empty response body"));
+		assert!(error.details.is_none());
 	}
 }
