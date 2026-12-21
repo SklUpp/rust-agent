@@ -458,8 +458,8 @@ brush-shell выполняется с cwd в workspace; при отмене/time
 3. **M2 — router/model loop:** SSE fixtures, tool-call accumulation, error mapping, таймауты;
    fake router + тест потока, tool cycle, отмены и отсутствия retry.
 4. **M3 — Android host:** `android/agent-app` + JNI + `AgentService` (:server) +
-   `AgentChatScreen`; общий `:core:chat-ui` из `feature:chat`; отдельные CI-джобы
-   `agent-engine-tests`/`agent-apk`, общая `android-unit-tests` для JVM-тестов; smoke-проверка
+   `AgentChatScreen`; общий `:core:chat-ui` из `feature:chat`; отдельный workflow `agent-ci.yml`
+   с джобами `agent-engine-tests`/`agent-apk`/`android-unit-tests` и `router-android`; smoke-проверка
    запуска; сборка и 16 KB/ELF проверки в CI. Минимальные router-классы
    добавляются в `agent-app`; старые `:core:native`/`:app`/`:feature:*` не подключаются напрямую
    к `agent-app` (кроме общих UI-модулей, извлечённых из них).

@@ -593,25 +593,27 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
    list/create/open/delete, prompt, tool, cancel, router down, activity→background при
    approval; зафиксировать результат в worklog.
 
-## 10. CI (минимальная добавка)
+## 10. CI (отдельная ветка `agent/main`)
 
-В `.github/workflows/android-apk.yml`:
+Новый контур развивается в ветке `agent/main` с собственным workflow
+`.github/workflows/agent-ci.yml`; legacy-джобы остаются в `android-apk.yml` и запускаются на
+`feat/android-apk`:
 
-- legacy `rust-host-tests` тестирует только `pi-builtins/pi-agent/aragent/aragent-jni/pi-vcs/pi-iso`;
-- отдельная джоба `agent-engine-tests` (Rust cache + pinned toolchain) запускает
-  `cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android`, не задерживая
-  legacy-джобы;
-- отдельная джоба `agent-apk` (`needs: [agent-engine-tests, router-android]`): Ubuntu +
+- `agent-engine-tests` (Rust cache + pinned toolchain) запускает
+  `cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android`;
+- `router-android` собирает и проверяет Go-роутер, включая 16 KB alignment `librouter.so`;
+- `android-unit-tests` запускает только новые модули:
+  `:agent-app:testDebugUnitTest`, `:core:router-ui:testDebugUnitTest`,
+  `:core:ui:testDebugUnitTest`;
+- `agent-apk` (`needs: [agent-engine-tests, router-android, android-unit-tests]`): Ubuntu +
   NDK/Java как у существующей Android-джобы, собирает `libaragent_android.so` (llvm-strip,
   `check-16kb-elf.sh`), скачивает `librouter.so`, копирует оба в
   `android/agent-app/src/main/jniLibs/arm64-v8a/`, собирает `:agent-app:assembleDebug` и
   `:agent-app:assembleRelease`; проверяет наличие `libaragent_android.so`, `librouter.so`,
-  `classes.dex` и sha256; upload debug/release APK (`agent-apks`) и sha256.
-  JVM-тесты (`RouterConfigTest`, `core:router-ui` и остальные модульные) идут в общей джобе
-  `android-unit-tests` без дублирования в `agent-apk`;
-- старые Android-джобы не удалены и не меняют критерии; `build-android-apk` по-прежнему
-  зависит только от legacy-джоб (`rust-host-tests`, `android-unit-tests`, `router-android`,
-  `build-aragent-lib`, `build-native-eval`, `license-audit`).
+  `classes.dex` и sha256; upload debug/release APK (`agent-apks`) и sha256;
+- `docs-lint.yml` дополнительно запускается для ветки `agent/main`;
+- legacy `rust-host-tests`, `build-android-apk`, `build-native-eval` и `license-audit` в
+  `agent-ci.yml` не входят и остаются в `feat/android-apk`.
 
 ## 11. Проверки и критерии готовности
 

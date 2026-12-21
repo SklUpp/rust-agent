@@ -1,0 +1,333 @@
+name: Aragent CI
+
+# Dedicated CI for the standalone agent branch. Legacy jobs stay on
+# feat/android-apk; this workflow validates and packages only the new contour.
+on:
+  push:
+    branches: [agent/main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+  pull_request:
+    branches: [agent/main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+  workflow_dispatch:
+
+concurrency:
+  group: agent-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: nightly-2026-08-08
+  NDK_VERSION: r27c
+  ANDROID_API: "24"
+  GO_VERSION: "1.26.10"
+
+jobs:
+  agent-engine-tests:
+    name: Agent engine host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-x86_64-v1
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
+            . "$HOME/.cargo/env"
+          fi
+          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          fi
+          rustup default "$RUST_TOOLCHAIN"
+          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
+          echo "$toolchain_bin" >> "$GITHUB_PATH"
+          echo "Using Rust toolchain: $(rustc +"$RUST_TOOLCHAIN" --version)"
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: agent-ci-host-v1
+          cache-workspace-crates: true
+          cache-on-failure: true
+      - name: Test agent engine crates
+        run: |
+          cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android
+
+  router-android:
+    name: Go router tests & 16 KB librouter.so
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: router-android/go.sum
+      - name: Install NDK ${{ env.NDK_VERSION }}
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+      - name: Prepare patched CLIProxyAPI source
+        run: ./router-android/scripts/prepare-cpa.sh
+      - name: Test router module
+        run: |
+          set -euo pipefail
+          cd router-android
+          go test ./...
+      - name: Build librouter.so (Go c-shared)
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          CGO_LDFLAGS: "-Wl,-z,max-page-size=16384"
+        run: |
+          set -euo pipefail
+          API="$ANDROID_API"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC="$TOOLCHAIN/aarch64-linux-android${API}-clang"
+          export CXX="$TOOLCHAIN/aarch64-linux-android${API}-clang++"
+          export CGO_ENABLED=1
+          export GOOS=android
+          export GOARCH=arm64
+          "$GITHUB_WORKSPACE/router-android/scripts/prepare-cpa.sh" --build-shim
+          mkdir -p dist-native
+          cd router-android
+          go build -trimpath -buildmode=c-shared -ldflags="-s -w -checklinkname=0" \
+            -o "$GITHUB_WORKSPACE/dist-native/librouter.so" .
+      - name: Assert librouter.so and plugin shim PT_LOAD alignment (16 KB)
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          .github/scripts/check-16kb-elf.sh \
+            "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
+            dist-native/librouter.so \
+            router-android/.cpa-src/internal/pluginhost/plugin_shim_android_arm64
+      - name: Upload librouter.so
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-router-lib
+          path: dist-native/librouter.so
+          if-no-files-found: error
+
+  android-unit-tests:
+    name: Android JVM unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Cache Android SDK 37.1
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-37.1
+            ${{ env.ANDROID_HOME }}/build-tools/37.0.0
+            ${{ env.ANDROID_HOME }}/licenses
+          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v2
+      - name: Accept SDK licenses and install platform 37.1
+        run: |
+          set -euo pipefail
+          if [ -d "$ANDROID_HOME/platforms/android-37.1" ] && [ -d "$ANDROID_HOME/build-tools/37.0.0" ]; then
+            echo "Android SDK 37.1 and build-tools 37.0.0 already present"
+            exit 0
+          fi
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | sort -V | tail -n 1)"
+          test -n "$SDKMANAGER"
+          yes 2>/dev/null | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37.1" "build-tools;37.0.0"
+          sudo chown -R "$(id -u):$(id -g)" \
+            "$ANDROID_HOME/platforms/android-37.1" \
+            "$ANDROID_HOME/build-tools/37.0.0" \
+            "$ANDROID_HOME/licenses" || true
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          cache-cleanup: on-success
+      - name: Run Android JVM unit tests
+        run: |
+          set -euo pipefail
+          chmod +x android/gradlew
+          cd android
+          ./gradlew --no-daemon --build-cache --stacktrace \
+            :agent-app:testDebugUnitTest \
+            :core:router-ui:testDebugUnitTest \
+            :core:ui:testDebugUnitTest
+
+  agent-apk:
+    name: Build Aragent APK
+    needs: [agent-engine-tests, router-android, android-unit-tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Cache Android SDK 37.1
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-37.1
+            ${{ env.ANDROID_HOME }}/build-tools/37.0.0
+            ${{ env.ANDROID_HOME }}/licenses
+          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v2
+      - name: Accept SDK licenses and install platform 37.1
+        run: |
+          set -euo pipefail
+          if [ -d "$ANDROID_HOME/platforms/android-37.1" ] && [ -d "$ANDROID_HOME/build-tools/37.0.0" ]; then
+            echo "Android SDK 37.1 and build-tools 37.0.0 already present"
+            exit 0
+          fi
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | sort -V | tail -n 1)"
+          test -n "$SDKMANAGER"
+          yes 2>/dev/null | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37.1" "build-tools;37.0.0"
+          sudo chown -R "$(id -u):$(id -g)" \
+            "$ANDROID_HOME/platforms/android-37.1" \
+            "$ANDROID_HOME/build-tools/37.0.0" \
+            "$ANDROID_HOME/licenses" || true
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          cache-cleanup: on-success
+      - name: Cache Rust toolchain with Android target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-android-v1
+      - name: Install pinned Rust toolchain with Android target
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
+            . "$HOME/.cargo/env"
+          fi
+          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          fi
+          rustup default "$RUST_TOOLCHAIN"
+          if ! rustup target list --toolchain "$RUST_TOOLCHAIN" --installed \
+            | grep -qx aarch64-linux-android; then
+            rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
+          fi
+          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
+          echo "$toolchain_bin" >> "$GITHUB_PATH"
+          echo "Using Rust toolchain: $(rustc +"$RUST_TOOLCHAIN" --version)"
+      - name: Install NDK ${{ env.NDK_VERSION }}
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: agent-ci-android-v1
+          cache-workspace-crates: true
+          cache-on-failure: true
+      - name: Build libaragent_android.so
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+        run: |
+          set -euo pipefail
+          API="$ANDROID_API"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
+          export TARGET_CC="$CC_aarch64_linux_android"
+          export TARGET_AR="$AR_aarch64_linux_android"
+          cargo build --profile android-apk --locked -p aragent-android --target aarch64-linux-android
+          BIN="target/aarch64-linux-android/android-apk/libaragent_android.so"
+          test -s "$BIN"
+          mkdir -p dist-agent
+          cp "$BIN" dist-agent/libaragent_android.so
+          "$TOOLCHAIN/llvm-strip" dist-agent/libaragent_android.so
+          .github/scripts/check-16kb-elf.sh \
+            "$TOOLCHAIN/llvm-readelf" dist-agent/libaragent_android.so
+      - name: Download librouter.so
+        uses: actions/download-artifact@v4
+        with:
+          name: android-router-lib
+          path: native-libs
+      - name: Assemble debug and release APKs
+        run: |
+          set -euo pipefail
+          jnilibs="android/agent-app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$jnilibs"
+          cp dist-agent/libaragent_android.so "$jnilibs/libaragent_android.so"
+          cp native-libs/librouter.so "$jnilibs/librouter.so"
+          chmod 0755 "$jnilibs/libaragent_android.so" "$jnilibs/librouter.so"
+          chmod +x android/gradlew
+          cd android
+          ./gradlew --no-daemon --build-cache --stacktrace \
+            :agent-app:assembleDebug \
+            :agent-app:assembleRelease
+      - name: Verify Aragent APKs
+        run: |
+          set -euo pipefail
+          DEBUG_APK="$(find android/agent-app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1)"
+          RELEASE_APK="$(find android/agent-app/build/outputs/apk/release -name '*.apk' -type f | head -n 1)"
+          test -s "$DEBUG_APK"
+          test -s "$RELEASE_APK"
+          for APK in "$DEBUG_APK" "$RELEASE_APK"; do
+            listing="$(unzip -l "$APK")"
+            for entry in \
+              lib/arm64-v8a/libaragent_android.so \
+              lib/arm64-v8a/librouter.so \
+              classes.dex; do
+              grep -qF "$entry" <<<"$listing" \
+                || { echo "FAIL: $APK missing $entry"; exit 1; }
+            done
+            (cd "$(dirname "$APK")" && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256")
+          done
+          ls -lh "$DEBUG_APK" "$RELEASE_APK"
+      - name: Upload Aragent APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-apks
+          path: |
+            android/agent-app/build/outputs/apk/debug/*.apk
+            android/agent-app/build/outputs/apk/release/*.apk
+            android/agent-app/build/outputs/apk/debug/*.sha256
+            android/agent-app/build/outputs/apk/release/*.sha256
+          if-no-files-found: error

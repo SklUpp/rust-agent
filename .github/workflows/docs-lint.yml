@@ -2,9 +2,9 @@ name: docs-lint
 
 on:
   push:
-    branches: [feat/android-apk]
+    branches: [feat/android-apk, agent/main]
   pull_request:
-    branches: [feat/android-apk]
+    branches: [feat/android-apk, agent/main]
   workflow_dispatch:
 
 permissions:
