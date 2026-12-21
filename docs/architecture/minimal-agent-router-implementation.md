@@ -601,17 +601,39 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
 
 - `agent-engine-tests` (Rust cache + pinned toolchain) запускает
   `cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android`;
-- `router-android` собирает и проверяет Go-роутер, включая 16 KB alignment `librouter.so`;
+- `agent-native` параллельно с тестами собирает `libaragent_android.so` (Rust Android target,
+  llvm-strip, `check-16kb-elf.sh`) и публикует артефакт `agent-native-lib`; это вынесено из
+  `agent-apk`, чтобы холодная сборка native-библиотеки не находилась на критическом пути после
+  тестовых джоб;
+- `router-android` ставит Go по `router-android/go.mod`, один раз готовит patched CLIProxyAPI
+  source и plugin shim (раньше `prepare-cpa.sh` вызывался дважды), проверяет Go-модуль, собирает
+  и проверяет 16 KB alignment `librouter.so`, публикует `android-router-lib`;
 - `android-unit-tests` запускает только новые модули:
   `:agent-app:testDebugUnitTest`, `:core:router-ui:testDebugUnitTest`,
   `:core:ui:testDebugUnitTest`;
-- `agent-apk` (`needs: [agent-engine-tests, router-android, android-unit-tests]`): Ubuntu +
-  NDK/Java как у существующей Android-джобы, собирает `libaragent_android.so` (llvm-strip,
-  `check-16kb-elf.sh`), скачивает `librouter.so`, копирует оба в
-  `android/agent-app/src/main/jniLibs/arm64-v8a/`, собирает `:agent-app:assembleDebug` и
-  `:agent-app:assembleRelease`; проверяет наличие `libaragent_android.so`, `librouter.so`,
-  `classes.dex` и sha256; upload debug/release APK (`agent-apks`) и sha256;
-- `docs-lint.yml` дополнительно запускается для ветки `agent/main`;
+- `agent-apk` (`needs: [agent-engine-tests, agent-native, router-android, android-unit-tests]`)
+  скачивает оба native-артефакта одним шагом (`pattern: "*-lib"`, `merge-multiple: true`),
+  копирует их в `android/agent-app/src/main/jniLibs/arm64-v8a/`, собирает
+  `:agent-app:assembleDebug` и `:agent-app:assembleRelease`; проверяет наличие
+  `libaragent_android.so`, `librouter.so`, `classes.dex` и sha256; загружает debug/release APK
+  (`agent-apks`) и sha256;
+- оптимизации CI (проверены по GitHub/Gradle docs и release notes на 2026-12-21):
+  - все actions обновлены на Node 24-совместимые majors (`checkout@v7`, `cache@v6`,
+    `setup-java@v6`, `setup-go@v7`, `upload-artifact@v7`, `download-artifact@v8`,
+    `setup-gradle@v6`, `setup-ndk@v1.6.0`), убраны Node 20 deprecation-предупреждения;
+  - NDK r27c кэшируется через `actions/cache@v6` по пути
+    `${{ runner.tool_cache }}/ndk/${{ env.NDK_VERSION }}` до вызова `nttld/setup-ndk@v1.6.0`;
+    встроенный `local-cache` действия не используется, потому что открытый дефект действия с
+    симлинками NDK при копировании (`setup-ndk#547`); при восстановлении кэша `setup-ndk`
+    находит NDK в tool cache без повторной загрузки;
+  - Rust/Gradle/Go/SDK кэши разделены между джобами; Gradle использует enhanced cache
+    `setup-gradle@v6` с `cache-cleanup: on-success` и записью на push в `agent/main`;
+  - артефакты хранятся 7 дней; APK не пережимается повторно (`compression-level: 0`), native
+    библиотеки — `compression-level: 1`;
+  - checkout выполняет `persist-credentials: false`; workflow concurrency отменяет устаревшие
+    запуски;
+  - `docs-lint.yml` запускается только при изменениях `docs/**`, `*.md`, `check-docs.py` или
+    самого workflow; `agent-ci.yml` пропускает docs-only изменения;
 - legacy `rust-host-tests`, `build-android-apk`, `build-native-eval` и `license-audit` в
   `agent-ci.yml` не входят и остаются в `feat/android-apk`.
 
