@@ -48,6 +48,9 @@
     <string name="composer_placeholder_message">Message</string>
 
     <string name="message_actions_title">Message actions</string>
+    <string name="message_copied">Message copied</string>
+    <string name="message_fork_unavailable">Forking from a message is not implemented by the backend yet</string>
+    <string name="message_rollback_unavailable">Rolling back to a message is not implemented by the backend yet</string>
     <string name="timeline_status">Status</string>
     <string name="timeline_cancelled">Cancelled</string>
     <string name="timeline_notice_description">%1$s: %2$s</string>

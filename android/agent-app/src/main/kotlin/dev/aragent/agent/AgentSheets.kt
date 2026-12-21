@@ -46,9 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
@@ -57,50 +55,6 @@ import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ListRowItem
 import dev.aragent.core.ui.LoadingRow
-
-@Composable
-internal fun MessageActionsDialog(
-    message: ChatMessage,
-    onCopy: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.message_actions_title)) },
-        text = {
-            Text(
-                text = message.text,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onCopy,
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
-            ) {
-                Icon(
-                    imageVector = AragentIcons.Outlined.ContentCopy,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = stringResource(R.string.copy),
-                    modifier = Modifier.padding(start = AragentSpacingTokens.xs),
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
-            ) {
-                Text(stringResource(R.string.cancel))
-            }
-        },
-    )
-}
 
 @Composable
 internal fun ApprovalDialog(

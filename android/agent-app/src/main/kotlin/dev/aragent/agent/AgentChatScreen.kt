@@ -11,12 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
@@ -24,21 +24,22 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,26 +58,26 @@ import dev.aragent.core.chatui.AssistantMessageCard
 import dev.aragent.core.chatui.ChatComposerCore
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
+import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.chatui.MessageMenuActions
 import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.ToolExecutionCard
 import dev.aragent.core.chatui.UserMessageBubble
 import dev.aragent.core.routerui.RouterScreen
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
-import dev.aragent.core.ui.AragentPill
 import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ErrorStateCard
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentChatScreen(viewModel: AgentChatViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var modelPickerOpen by rememberSaveable { mutableStateOf(false) }
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     var sessionInfoOpen by rememberSaveable { mutableStateOf(false) }
-    var actionMessage by remember { mutableStateOf<ChatMessage?>(null) }
     val canMutateSession = state.connected &&
         !state.connecting &&
         !state.running &&
@@ -84,183 +85,41 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
         !state.sessionsLoading
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
-    val copyMessage: (ChatMessage) -> Unit = { message ->
-        clipboard.setText(AnnotatedString(message.text))
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val copiedMessage = stringResource(R.string.message_copied)
+    val forkUnavailable = stringResource(R.string.message_fork_unavailable)
+    val rollbackUnavailable = stringResource(R.string.message_rollback_unavailable)
+    val menuActions = remember(scope, clipboard, copiedMessage, forkUnavailable, rollbackUnavailable) {
+        MessageMenuActions(
+            onCopy = { message ->
+                clipboard.setText(AnnotatedString(message.text))
+                scope.launch {
+                    snackbarHostState.showSnackbar(copiedMessage)
+                }
+            },
+            onFork = {
+                scope.launch {
+                    snackbarHostState.showSnackbar(forkUnavailable)
+                }
+            },
+            onRollback = {
+                scope.launch {
+                    snackbarHostState.showSnackbar(rollbackUnavailable)
+                }
+            },
+        )
     }
-    val modelNone = stringResource(R.string.model_none)
     val modelPillText = if (state.model.isBlank()) {
         stringResource(R.string.model_select_placeholder)
     } else {
         state.model
     }
-    val modelPillDescription = stringResource(
-        R.string.model_pill_description,
-        if (state.model.isBlank()) modelNone else state.model,
-    )
     val contextLabel = sessionContextLabel(state)
     val statusLabel = agentStatusLabel(state)
-    val menuSessionId = state.sessionId?.takeIf { it.isNotBlank() }
-    val menuSessionTitle = if (menuSessionId == null) {
-        stringResource(R.string.context_no_session)
-    } else {
-        stringResource(R.string.context_session, shortSessionId(menuSessionId))
-    }
+    val tokenTotals = remember(state.timeline) { aggregateTimelineTokens(state.timeline) }
     Scaffold(
-        topBar = {
-            if (state.providerOpen) {
-                TopAppBar(
-                    title = { Text(stringResource(R.string.providers_title)) },
-                    navigationIcon = {
-                        TextButton(
-                            onClick = viewModel::closeProviders,
-                            modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
-                        ) {
-                            Text(stringResource(R.string.back))
-                        }
-                    },
-                )
-            } else {
-                TopAppBar(
-                    title = {
-                        Column(verticalArrangement = Arrangement.Center) {
-                            Text(
-                                text = stringResource(R.string.app_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = stringResource(
-                                    R.string.topbar_context_status,
-                                    contextLabel,
-                                    statusLabel,
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (state.running) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    },
-                    actions = {
-                        AragentPill(
-                            text = modelPillText,
-                            onClick = if (state.connected && !state.connecting) {
-                                { modelPickerOpen = true }
-                            } else {
-                                null
-                            },
-                            modifier = Modifier
-                                .widthIn(max = 150.dp)
-                                .semantics { contentDescription = modelPillDescription },
-                        )
-                        Box {
-                            IconButton(
-                                onClick = { menuOpen = true },
-                                modifier = Modifier.size(AragentDimensTokens.touchTarget),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.MoreVert,
-                                    contentDescription = stringResource(R.string.more_actions),
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = menuOpen,
-                                onDismissRequest = { menuOpen = false },
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(
-                                        horizontal = AragentSpacingTokens.md,
-                                        vertical = AragentSpacingTokens.xs,
-                                    ),
-                                ) {
-                                    Text(
-                                        text = menuSessionTitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val workspace = state.sessionInfo.workspace
-                                    if (workspace.isNotBlank()) {
-                                        Text(
-                                            text = stringResource(
-                                                R.string.workspace_meta,
-                                                workspaceDisplayName(workspace),
-                                            ),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                AgentMenuItem(
-                                    text = stringResource(R.string.menu_sessions),
-                                    icon = AragentIcons.Outlined.History,
-                                    onClick = {
-                                        menuOpen = false
-                                        viewModel.openSessions()
-                                    },
-                                    enabled = canMutateSession,
-                                )
-                                AgentMenuItem(
-                                    text = stringResource(R.string.menu_new_session),
-                                    icon = Icons.Outlined.Add,
-                                    onClick = {
-                                        menuOpen = false
-                                        viewModel.newSession()
-                                    },
-                                    enabled = canMutateSession,
-                                )
-                                AgentMenuItem(
-                                    text = stringResource(R.string.menu_session_info),
-                                    icon = Icons.Outlined.Info,
-                                    onClick = {
-                                        menuOpen = false
-                                        sessionInfoOpen = true
-                                    },
-                                )
-                                AgentMenuItem(
-                                    text = stringResource(R.string.providers_title),
-                                    icon = AragentIcons.Outlined.Router,
-                                    onClick = {
-                                        menuOpen = false
-                                        viewModel.openProviders()
-                                    },
-                                    enabled = canMutateSession,
-                                )
-                                AgentMenuItem(
-                                    text = stringResource(R.string.menu_refresh_models),
-                                    icon = Icons.Outlined.Refresh,
-                                    onClick = {
-                                        menuOpen = false
-                                        viewModel.refreshModels()
-                                    },
-                                    enabled = state.connected &&
-                                        !state.connecting &&
-                                        !state.modelsLoading,
-                                )
-                                if (state.running) {
-                                    AgentMenuItem(
-                                        text = stringResource(R.string.menu_cancel_turn),
-                                        icon = AragentIcons.Outlined.Stop,
-                                        onClick = {
-                                            menuOpen = false
-                                            viewModel.cancelTurn()
-                                        },
-                                        enabled = !state.cancelling,
-                                    )
-                                }
-                            }
-                        }
-                    },
-                )
-            }
-        },
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     ) { padding ->
         BackHandler(enabled = state.providerOpen) {
             viewModel.closeProviders()
@@ -269,17 +128,48 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
             if (state.providerOpen) {
-                RouterScreen(
-                    state = state.router,
-                    managementKey = remember(state.providerOpen) {
-                        viewModel.providerManagementSecret()
-                    },
-                    onStart = viewModel::startRouter,
-                    onStop = viewModel::stopRouter,
-                    onRefresh = viewModel::refreshRouterStatus,
-                    onDismissError = viewModel::dismissRouterError,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = AragentDimensTokens.touchTarget)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = viewModel::closeProviders,
+                            modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.back),
+                                modifier = Modifier.padding(start = AragentSpacingTokens.xs),
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.providers_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    RouterScreen(
+                        state = state.router,
+                        managementKey = remember(state.providerOpen) {
+                            viewModel.providerManagementSecret()
+                        },
+                        onStart = viewModel::startRouter,
+                        onStop = viewModel::stopRouter,
+                        onRefresh = viewModel::refreshRouterStatus,
+                        onDismissError = viewModel::dismissRouterError,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                }
             } else {
                 when {
                     state.connecting -> Box(
@@ -304,8 +194,100 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                     else -> ChatContent(
                         state = state,
                         viewModel = viewModel,
-                        onCopyMessage = copyMessage,
-                        onOpenMessageActions = { message -> actionMessage = message },
+                        menuActions = menuActions,
+                        statusBar = {
+                            ChatStatusBar(
+                                status = statusLabel,
+                                active = state.running,
+                                model = modelPillText,
+                                session = contextLabel,
+                                tokensIn = tokenTotals.tokensIn,
+                                tokensOut = tokenTotals.tokensOut,
+                                cacheRead = tokenTotals.cacheRead,
+                                cacheWrite = tokenTotals.cacheWrite,
+                                onModelClick = if (state.connected && !state.connecting) {
+                                    { modelPickerOpen = true }
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                trailing = {
+                                    Box {
+                                        IconButton(
+                                            onClick = { menuOpen = true },
+                                            modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.MoreVert,
+                                                contentDescription = stringResource(R.string.more_actions),
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = menuOpen,
+                                            onDismissRequest = { menuOpen = false },
+                                        ) {
+                                            AgentMenuItem(
+                                                text = stringResource(R.string.menu_sessions),
+                                                icon = AragentIcons.Outlined.History,
+                                                onClick = {
+                                                    menuOpen = false
+                                                    viewModel.openSessions()
+                                                },
+                                                enabled = canMutateSession,
+                                            )
+                                            AgentMenuItem(
+                                                text = stringResource(R.string.menu_new_session),
+                                                icon = Icons.Outlined.Add,
+                                                onClick = {
+                                                    menuOpen = false
+                                                    viewModel.newSession()
+                                                },
+                                                enabled = canMutateSession,
+                                            )
+                                            AgentMenuItem(
+                                                text = stringResource(R.string.menu_session_info),
+                                                icon = Icons.Outlined.Info,
+                                                onClick = {
+                                                    menuOpen = false
+                                                    sessionInfoOpen = true
+                                                },
+                                            )
+                                            AgentMenuItem(
+                                                text = stringResource(R.string.providers_title),
+                                                icon = AragentIcons.Outlined.Router,
+                                                onClick = {
+                                                    menuOpen = false
+                                                    viewModel.openProviders()
+                                                },
+                                                enabled = canMutateSession,
+                                            )
+                                            AgentMenuItem(
+                                                text = stringResource(R.string.menu_refresh_models),
+                                                icon = Icons.Outlined.Refresh,
+                                                onClick = {
+                                                    menuOpen = false
+                                                    viewModel.refreshModels()
+                                                },
+                                                enabled = state.connected &&
+                                                    !state.connecting &&
+                                                    !state.modelsLoading,
+                                            )
+                                            if (state.running) {
+                                                AgentMenuItem(
+                                                    text = stringResource(R.string.menu_cancel_turn),
+                                                    icon = AragentIcons.Outlined.Stop,
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        viewModel.cancelTurn()
+                                                    },
+                                                    enabled = !state.cancelling,
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        },
                     )
                 }
             }
@@ -340,17 +322,6 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                 },
                 onOpenRouter = null,
                 onDismiss = { modelPickerOpen = false },
-            )
-        }
-        val selectedMessage = actionMessage
-        if (selectedMessage != null) {
-            MessageActionsDialog(
-                message = selectedMessage,
-                onCopy = {
-                    copyMessage(selectedMessage)
-                    actionMessage = null
-                },
-                onDismiss = { actionMessage = null },
             )
         }
     }
@@ -420,8 +391,8 @@ internal fun agentStatusLabel(state: AgentChatUiState): String {
 private fun ChatContent(
     state: AgentChatUiState,
     viewModel: AgentChatViewModel,
-    onCopyMessage: (ChatMessage) -> Unit,
-    onOpenMessageActions: (ChatMessage) -> Unit,
+    menuActions: MessageMenuActions,
+    statusBar: @Composable () -> Unit,
 ) {
     val listState = rememberLazyListState()
     val lastEntryKey = state.timeline.lastOrNull()?.key
@@ -476,10 +447,10 @@ private fun ChatContent(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(
-                horizontal = AragentSpacingTokens.md,
-                vertical = AragentSpacingTokens.sm,
+                horizontal = 4.dp,
+                vertical = 4.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             if (state.timeline.isEmpty()) {
                 item(key = "empty-state") {
@@ -487,7 +458,10 @@ private fun ChatContent(
                         text = emptyLabel,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = AragentSpacingTokens.md),
+                        modifier = Modifier.padding(
+                            horizontal = AragentSpacingTokens.xs,
+                            vertical = 4.dp,
+                        ),
                     )
                 }
             }
@@ -495,8 +469,7 @@ private fun ChatContent(
                 when (entry) {
                     is ChatTimelineItem.Message -> TimelineMessage(
                         message = entry.message,
-                        onCopy = onCopyMessage,
-                        onOpenActions = onOpenMessageActions,
+                        menuActions = menuActions,
                     )
                     is ChatTimelineItem.Tool -> ToolExecutionCard(tool = entry.tool)
                     is ChatTimelineItem.BashResult -> Unit
@@ -514,30 +487,28 @@ private fun ChatContent(
             onAbort = viewModel::cancelTurn,
             aborting = state.cancelling,
         )
+        statusBar()
     }
 }
 
 @Composable
 private fun TimelineMessage(
     message: ChatMessage,
-    onCopy: (ChatMessage) -> Unit,
-    onOpenActions: (ChatMessage) -> Unit,
+    menuActions: MessageMenuActions,
 ) {
     when (message.role) {
         "user" -> UserMessageBubble(
             message = message,
-            onContextRequest = onOpenActions,
+            menuActions = menuActions,
         )
         "assistant" -> AssistantMessageCard(
             message = message,
-            onCopyRequest = onCopy,
-            onContextRequest = onOpenActions,
+            menuActions = menuActions,
         )
         "status", "cancel" -> TimelineNotice(message)
         else -> AssistantMessageCard(
             message = message,
-            onCopyRequest = onCopy,
-            onContextRequest = onOpenActions,
+            menuActions = menuActions,
         )
     }
 }
@@ -601,6 +572,34 @@ private fun TimelineNotice(message: ChatMessage) {
             }
         }
     }
+}
+
+private data class TimelineTokenTotals(
+    val tokensIn: Long?,
+    val tokensOut: Long?,
+    val cacheRead: Long?,
+    val cacheWrite: Long?,
+)
+
+private fun aggregateTimelineTokens(timeline: List<ChatTimelineItem>): TimelineTokenTotals {
+    var tokensIn: Long? = null
+    var tokensOut: Long? = null
+    var cacheRead: Long? = null
+    var cacheWrite: Long? = null
+    for (entry in timeline) {
+        if (entry !is ChatTimelineItem.Message) continue
+        val message = entry.message
+        message.tokensIn?.let { tokensIn = (tokensIn ?: 0L) + it }
+        message.tokensOut?.let { tokensOut = (tokensOut ?: 0L) + it }
+        message.cacheRead?.let { cacheRead = (cacheRead ?: 0L) + it }
+        message.cacheWrite?.let { cacheWrite = (cacheWrite ?: 0L) + it }
+    }
+    return TimelineTokenTotals(
+        tokensIn = tokensIn,
+        tokensOut = tokensOut,
+        cacheRead = cacheRead,
+        cacheWrite = cacheWrite,
+    )
 }
 
 internal fun shortSessionId(id: String): String =
