@@ -494,13 +494,33 @@ fn redact_error(error: ApiError, secret: &str) -> ApiError {
 	};
 	let message = truncate_error_message(&message);
 	let details = details.map(|value| {
-		if secret.is_empty() {
+		let value = if secret.is_empty() {
 			value
 		} else {
 			redact_value(value, secret)
-		}
+		};
+		sanitize_error_body_detail(value)
 	});
 	ApiError { code, message, details }
+}
+
+/// Normalize the optional raw body snippet attached by SSE JSON fallback
+/// errors: collapse control characters/whitespace and cap its length exactly as
+/// the non-stream path does, keeping secrets already redacted by `redact_value`.
+fn sanitize_error_body_detail(value: Value) -> Value {
+	let Value::Object(mut map) = value else {
+		return value;
+	};
+	let sanitized = match map.get("body") {
+		Some(Value::String(body)) => sanitize_error_detail(body.as_bytes(), ""),
+		_ => return Value::Object(map),
+	};
+	if let Some(sanitized) = sanitized {
+		map.insert("body".to_string(), Value::String(sanitized));
+	} else {
+		map.remove("body");
+	}
+	Value::Object(map)
 }
 
 fn redact_value(value: Value, secret: &str) -> Value {
@@ -765,6 +785,37 @@ mod tests {
 		assert!(!debug.contains("sk-router-secret"));
 		assert!(debug.contains("api_key: \"<redacted>\""));
 		assert!(debug.contains("http://127.0.0.1:8317"));
+	}
+
+	#[test]
+	fn redact_error_sanitizes_body_details_from_json_fallback() {
+		let secret = "sk-router-secret-key-0123456789";
+		let body = format!("line1\nsecret {secret}\x00\x1b[31m{}", "x".repeat(600));
+		let error = ApiError {
+			code: ErrorCode::Protocol,
+			message: "invalid JSON".to_string(),
+			details: Some(json!({"body": body})),
+		};
+		let redacted = redact_error(error, secret);
+		let details = redacted.details.expect("details");
+		let detail = details["body"].as_str().expect("body detail");
+		assert!(detail.chars().count() <= MAX_ERROR_DETAIL_CHARS);
+		assert!(!detail.contains(secret));
+		assert!(detail.contains("[redacted]"));
+		assert!(!detail.chars().any(|ch| ch.is_control() || ch == '\n'));
+
+		let empty = ApiError {
+			code: ErrorCode::Protocol,
+			message: "invalid JSON".to_string(),
+			details: Some(json!({"body": "\n\t\x00"})),
+		};
+		assert!(
+			redact_error(empty, secret)
+				.details
+				.expect("details")
+				.get("body")
+				.is_none()
+		);
 	}
 
 	#[test]

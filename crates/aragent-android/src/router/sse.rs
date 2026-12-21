@@ -818,6 +818,30 @@ fn id_compatible(current: &str, incoming: Option<&str>) -> bool {
 		|| current.starts_with(incoming)
 }
 
+fn complete_tool_call(call: &ToolCallAccumulator) -> bool {
+	!call.name.trim().is_empty()
+		&& !call.arguments.trim().is_empty()
+		&& serde_json::from_str::<Value>(&call.arguments).is_ok()
+}
+
+/// Decide whether an incoming id delta belongs to an existing accumulator.
+/// Repeated ids always match. A finished call with a different id starts a new
+/// call even when the provider reused the same index (including prefix ids
+/// such as `call-1` / `call-10`). An unfinished call with an explicit index may
+/// still be receiving a fragmented id and accepts any non-empty id delta.
+fn slot_accepts_id(call: &ToolCallAccumulator, incoming: Option<&str>, indexed: bool) -> bool {
+	let Some(incoming) = incoming.filter(|id| !id.is_empty()) else {
+		return true;
+	};
+	if call.id.is_empty() || call.id == incoming {
+		return true;
+	}
+	if complete_tool_call(call) {
+		return false;
+	}
+	indexed || id_compatible(&call.id, Some(incoming))
+}
+
 /// Merge a repeated or fragmented id/name delta. Providers commonly repeat the
 /// full id/name in every delta (which must deduplicate, never become
 /// `readread`), send a cumulative prefix (`re` -> `read`), or split a value
@@ -895,7 +919,7 @@ impl StreamAccumulator {
 		if let Some(index) = delta.index {
 			let mut matched = None;
 			for (slot, call) in self.tool_calls.iter().enumerate().rev() {
-				if call.stream_index == Some(index) && id_compatible(&call.id, incoming_id) {
+				if call.stream_index == Some(index) && slot_accepts_id(call, incoming_id, true) {
 					matched = Some((slot, false));
 					break;
 				}
@@ -904,7 +928,7 @@ impl StreamAccumulator {
 				for (slot, call) in self.tool_calls.iter().enumerate().rev() {
 					if call.stream_index.is_none()
 						&& call.fallback_index == Some(index)
-						&& id_compatible(&call.id, incoming_id)
+						&& slot_accepts_id(call, incoming_id, true)
 					{
 						matched = Some((slot, true));
 						break;
@@ -929,7 +953,7 @@ impl StreamAccumulator {
 			if let Some(slot) = self
 				.tool_calls
 				.iter()
-				.rposition(|call| !call.id.is_empty() && id_compatible(&call.id, Some(id)))
+				.rposition(|call| !call.id.is_empty() && slot_accepts_id(call, Some(id), false))
 			{
 				return slot;
 			}
@@ -940,7 +964,7 @@ impl StreamAccumulator {
 			for (slot, call) in self.tool_calls.iter().enumerate().rev() {
 				if call.stream_index.is_none()
 					&& call.fallback_index == Some(fallback)
-					&& id_compatible(&call.id, incoming_id)
+					&& slot_accepts_id(call, incoming_id, true)
 				{
 					matched = Some(slot);
 					break;
@@ -950,7 +974,7 @@ impl StreamAccumulator {
 				for (slot, call) in self.tool_calls.iter().enumerate().rev() {
 					if call.fallback_index.is_none()
 						&& call.stream_index == Some(fallback)
-						&& id_compatible(&call.id, incoming_id)
+						&& slot_accepts_id(call, incoming_id, true)
 					{
 						matched = Some(slot);
 						break;
@@ -1598,15 +1622,37 @@ mod tests {
 		let mut colliding = StreamAccumulator::default();
 		for line in [
 			r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]}}]}"#,
-			r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-2","function":{"name":"write","arguments":"{\"path\":\"b\",\"content\":\"hi\"}"}}]}}]}"#,
+			// Prefix-related id and a reused index after a completed call must
+			// still start a new accumulator instead of concatenating arguments.
+			r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-10","function":{"name":"write","arguments":"{\"path\":\"b\",\"content\":\"hi\"}"}}]}}]}"#,
 			"data: [DONE]",
 		] {
 			colliding.push(parse(line), &delta).expect("push");
 		}
 		let response = colliding.finish().expect("response");
 		assert_eq!(response.tool_calls.len(), 2);
+		assert_eq!(response.tool_calls[0].id, "call-1");
 		assert_eq!(response.tool_calls[0].name, "read");
+		assert_eq!(response.tool_calls[1].id, "call-10");
 		assert_eq!(response.tool_calls[1].name, "write");
+	}
+
+	#[test]
+	fn accumulator_reassembles_fragmented_id_at_same_index() {
+		let delta = delta_sink();
+		let mut fragmented = StreamAccumulator::default();
+		for line in [
+			r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-","function":{"name":"read","arguments":""}}]}}]}"#,
+			r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"1","function":{"arguments":"{\"path\":\"a.txt\"}"}}]}}]}"#,
+			"data: [DONE]",
+		] {
+			fragmented.push(parse(line), &delta).expect("push");
+		}
+		let response = fragmented.finish().expect("response");
+		assert_eq!(response.tool_calls.len(), 1);
+		assert_eq!(response.tool_calls[0].id, "call-1");
+		assert_eq!(response.tool_calls[0].name, "read");
+		assert_eq!(response.tool_calls[0].arguments["path"], "a.txt");
 	}
 
 	#[test]
