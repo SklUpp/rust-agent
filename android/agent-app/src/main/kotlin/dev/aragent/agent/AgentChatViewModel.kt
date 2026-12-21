@@ -42,6 +42,7 @@ import kotlinx.serialization.json.putJsonObject
 data class UiSession(
     val id: String,
     val createdAt: Long,
+    val workspace: String = "",
 )
 
 data class UiApproval(
@@ -49,6 +50,15 @@ data class UiApproval(
     val tool: String,
     val summary: String,
     val callId: String = "",
+    val args: String = "",
+)
+
+data class UiSessionInfo(
+    val workspace: String = "",
+    val createdAt: Long? = null,
+    val lastSeq: Long = -1L,
+    val interruptedCalls: Int = 0,
+    val interruptedTurns: Int = 0,
 )
 
 data class AgentChatUiState(
@@ -71,6 +81,8 @@ data class AgentChatUiState(
     val router: RouterUiState = RouterUiState(expectedPort = RouterConfig.DEFAULT_PORT),
     val error: String? = null,
     val status: String = "starting",
+    val sessionInfo: UiSessionInfo = UiSessionInfo(),
+    val cancelling: Boolean = false,
 )
 
 class AgentChatViewModel(
@@ -428,7 +440,17 @@ class AgentChatViewModel(
         activeTurnStarted = false
         currentAssistantMessageId = null
         resetReplayWatermark()
-        _state.update { it.copy(running = false) }
+        _state.update {
+            it.copy(
+                running = false,
+                cancelling = false,
+                sessionInfo = it.sessionInfo.copy(
+                    lastSeq = -1L,
+                    interruptedCalls = 0,
+                    interruptedTurns = 0,
+                ),
+            )
+        }
         routerGeneration++
         pollJob?.cancel()
         pollJob = null
@@ -442,7 +464,13 @@ class AgentChatViewModel(
         activeTurnStarted = false
         currentAssistantMessageId = null
         resetReplayWatermark()
-        _state.update { it.copy(running = false) }
+        _state.update {
+            it.copy(
+                running = false,
+                cancelling = false,
+                sessionInfo = UiSessionInfo(),
+            )
+        }
         routerGeneration++
         pollJob?.cancel()
         pollJob = null
@@ -506,10 +534,8 @@ class AgentChatViewModel(
             return
         }
         val session = response.objectOrNull("result")?.objectOrNull("session")
-        val headerId = session
-            ?.objectOrNull("header")
-            ?.stringOrNull("session_id")
-        if (session == null || headerId.isNullOrBlank()) {
+        val header = parseSessionHeader(session)
+        if (session == null || header == null) {
             _state.update { it.copy(error = "session.open returned no session") }
             return
         }
@@ -524,15 +550,23 @@ class AgentChatViewModel(
         activeTurnStarted = false
         currentAssistantMessageId = null
         knownToolCalls.clear()
-        resetReplayWatermark(headerId, replay.maxSeq)
+        resetReplayWatermark(header.id, replay.maxSeq)
         _state.update {
             it.copy(
-                sessionId = headerId,
+                sessionId = header.id,
                 timeline = replay.timeline,
                 approval = null,
                 approvalSubmitting = false,
                 running = false,
+                cancelling = false,
                 sessionsOpen = false,
+                sessionInfo = UiSessionInfo(
+                    workspace = header.workspace,
+                    createdAt = header.createdAt,
+                    lastSeq = replay.maxSeq,
+                    interruptedCalls = interrupted.size,
+                    interruptedTurns = interruptedTurns.size,
+                ),
                 error = null,
                 status = "ready",
             )
@@ -590,6 +624,8 @@ class AgentChatViewModel(
                 approval = null,
                 approvalSubmitting = false,
                 running = false,
+                cancelling = false,
+                sessionInfo = UiSessionInfo(),
                 error = null,
                 status = "ready",
             )
@@ -617,6 +653,7 @@ class AgentChatViewModel(
                             UiSession(
                                 id = id,
                                 createdAt = obj.longOrNull("created_at") ?: 0L,
+                                workspace = obj.stringOrNull("workspace").orEmpty(),
                             )
                         }
                     }
@@ -680,6 +717,7 @@ class AgentChatViewModel(
                         ?: return@forEachIndexed
                     seenToolResults += callId
                     val ok = toolData.boolOrNull("ok") == true
+                    val truncated = toolData.boolOrNull("truncated") == true
                     val content = toolData.stringOrNull("content")
                     val error = toolData.objectOrNull("error")
                     val text = toolResultText(ok, content, error)
@@ -693,6 +731,7 @@ class AgentChatViewModel(
                         output = text,
                         running = false,
                         isError = !ok,
+                        truncated = truncated,
                     )
                     entries = upsertTool(entries, tool)
                 }
@@ -721,6 +760,7 @@ class AgentChatViewModel(
                         output = "interrupted: $callId",
                         running = false,
                         isError = true,
+                        truncated = false,
                     ),
                 )
             }
@@ -801,6 +841,7 @@ class AgentChatViewModel(
             state.copy(
                 input = "",
                 running = true,
+                cancelling = false,
                 approval = null,
                 error = null,
                 status = "thinking",
@@ -825,19 +866,31 @@ class AgentChatViewModel(
             )
             if (response.boolOrNull("ok") != true) {
                 _state.update {
-                    it.copy(running = false, error = responseError(response))
+                    it.copy(
+                        running = false,
+                        cancelling = false,
+                        error = responseError(response),
+                    )
                 }
             }
         }
     }
 
     fun cancelTurn() {
-        val sessionId = _state.value.sessionId ?: return
+        val snapshot = _state.value
+        if (!snapshot.running || snapshot.cancelling) return
+        val sessionId = snapshot.sessionId ?: return
+        _state.update { it.copy(cancelling = true) }
         viewModelScope.launch {
-            sendRequest(
+            val response = sendRequest(
                 "turn.cancel",
                 buildJsonObject { put("session_id", sessionId) },
             )
+            if (response.boolOrNull("ok") != true) {
+                _state.update {
+                    it.copy(cancelling = false, error = responseError(response))
+                }
+            }
         }
     }
 
@@ -895,8 +948,10 @@ class AgentChatViewModel(
                 sessionsLoading = false,
                 sessionBusy = false,
                 running = false,
+                cancelling = false,
                 approval = null,
                 approvalSubmitting = false,
+                sessionInfo = UiSessionInfo(),
                 status = "connecting",
                 error = null,
             )
@@ -966,14 +1021,12 @@ class AgentChatViewModel(
             _state.update { it.copy(error = responseError(response)) }
             return
         }
-        val sessionId = response.objectOrNull("result")
-            ?.objectOrNull("session")
-            ?.objectOrNull("header")
-            ?.stringOrNull("session_id")
-        if (sessionId.isNullOrBlank()) {
+        val header = parseSessionHeader(response.objectOrNull("result")?.objectOrNull("session"))
+        if (header == null) {
             _state.update { it.copy(error = "session.create returned no session id") }
             return
         }
+        val sessionId = header.id
         activeTurnStarted = false
         currentAssistantMessageId = null
         knownToolCalls.clear()
@@ -985,7 +1038,15 @@ class AgentChatViewModel(
                 approval = null,
                 approvalSubmitting = false,
                 running = false,
+                cancelling = false,
                 sessionsOpen = false,
+                sessionInfo = UiSessionInfo(
+                    workspace = header.workspace,
+                    createdAt = header.createdAt,
+                    lastSeq = -1L,
+                    interruptedCalls = 0,
+                    interruptedTurns = 0,
+                ),
                 error = if (it.models.isEmpty()) it.error else null,
                 status = "ready",
             )
@@ -1046,10 +1107,16 @@ class AgentChatViewModel(
                 connected = false,
                 connecting = false,
                 running = false,
+                cancelling = false,
                 approval = null,
                 approvalSubmitting = false,
                 sessionsLoading = false,
                 sessionsOpen = false,
+                sessionInfo = it.sessionInfo.copy(
+                    lastSeq = -1L,
+                    interruptedCalls = 0,
+                    interruptedTurns = 0,
+                ),
                 status = "disconnected",
                 error = "server connection lost",
                 timeline = finishStreaming(it.timeline),
@@ -1097,11 +1164,23 @@ class AgentChatViewModel(
 
     private fun acceptDurableEvent(event: JsonObject): Boolean {
         val state = _state.value
-        val sessionId = state.sessionId ?: return true
-        if (!state.connected || lastReplayedSessionId != sessionId) return true
-        val seq = event.longOrNull("seq") ?: return true
-        if (seq <= lastReplayedSeq) return false
-        lastReplayedSeq = seq
+        val sessionId = state.sessionId
+        val seq = event.longOrNull("seq")
+        if (sessionId != null && state.connected && lastReplayedSessionId == sessionId) {
+            if (seq != null) {
+                if (seq <= lastReplayedSeq) return false
+                lastReplayedSeq = seq
+            }
+        }
+        if (sessionId != null && seq != null) {
+            _state.update { current ->
+                if (current.sessionInfo.lastSeq >= seq) {
+                    current
+                } else {
+                    current.copy(sessionInfo = current.sessionInfo.copy(lastSeq = seq))
+                }
+            }
+        }
         return true
     }
 
@@ -1150,6 +1229,8 @@ class AgentChatViewModel(
         when (type) {
             "turn.started" -> {
                 activeTurnStarted = true
+                // A cancel can be requested after sendMessage but before this event
+                // is polled; keep `cancelling` until turn.finished or cancel failure.
                 _state.update { it.copy(running = true, status = "thinking", error = null) }
             }
             "assistant.delta" -> {
@@ -1210,6 +1291,7 @@ class AgentChatViewModel(
                         output = "",
                         running = true,
                         isError = false,
+                        truncated = false,
                     )
                     state.copy(timeline = upsertTool(state.timeline, tool))
                 }
@@ -1217,6 +1299,7 @@ class AgentChatViewModel(
             "tool.result" -> {
                 val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
                 val ok = event.boolOrNull("ok") == true
+                val truncated = event.boolOrNull("truncated") == true
                 val content = event.stringOrNull("content")
                 val error = event.objectOrNull("error")
                 val text = toolResultText(ok, content, error)
@@ -1241,6 +1324,7 @@ class AgentChatViewModel(
                             output = text,
                             running = false,
                             isError = !ok,
+                            truncated = truncated,
                         )
                     } else {
                         val name = known?.name?.takeIf { it.isNotBlank() } ?: "tool"
@@ -1253,6 +1337,7 @@ class AgentChatViewModel(
                             output = text,
                             running = false,
                             isError = !ok,
+                            truncated = truncated,
                         )
                     }
                     val clearApproval = state.approval?.callId == callId
@@ -1268,9 +1353,16 @@ class AgentChatViewModel(
                 val callId = event.stringOrNull("call_id").orEmpty()
                 val tool = event.stringOrNull("tool") ?: "tool"
                 val summary = event.stringOrNull("summary") ?: ""
+                val args = knownToolCalls[callId]?.args.orEmpty()
                 _state.update {
                     it.copy(
-                        approval = UiApproval(requestId, tool, summary, callId),
+                        approval = UiApproval(
+                            requestId = requestId,
+                            tool = tool,
+                            summary = summary,
+                            callId = callId,
+                            args = args,
+                        ),
                         approvalSubmitting = false,
                     )
                 }
@@ -1296,6 +1388,7 @@ class AgentChatViewModel(
                     }
                     state.copy(
                         running = false,
+                        cancelling = false,
                         status = status,
                         approval = null,
                         approvalSubmitting = false,
@@ -1428,3 +1521,19 @@ private fun JsonObject.longOrNull(key: String): Long? {
 }
 
 private fun JsonObject.objectOrNull(key: String): JsonObject? = this[key] as? JsonObject
+
+private data class SessionHeaderFields(
+    val id: String,
+    val workspace: String,
+    val createdAt: Long?,
+)
+
+private fun parseSessionHeader(session: JsonObject?): SessionHeaderFields? {
+    val header = session?.objectOrNull("header") ?: return null
+    val id = header.stringOrNull("session_id")?.takeIf { it.isNotBlank() } ?: return null
+    return SessionHeaderFields(
+        id = id,
+        workspace = header.stringOrNull("workspace").orEmpty(),
+        createdAt = header.longOrNull("created_at"),
+    )
+}
