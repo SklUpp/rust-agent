@@ -25,10 +25,13 @@ pub struct RouterConfig {
 impl RouterConfig {
 	pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Result<Self> {
 		let base_url = base_url.into().trim().trim_end_matches('/').to_string();
-		let api_key = api_key.into().trim().to_string();
-		if api_key.is_empty() || api_key.contains('\r') || api_key.contains('\n') {
-			return Err(ApiError::invalid_request("router API key is required"));
+		let raw_key = api_key.into();
+		if raw_key.trim().is_empty() || raw_key.chars().any(char::is_control) {
+			return Err(ApiError::invalid_request(
+				"router API key is required and must not contain control characters",
+			));
 		}
+		let api_key = raw_key.trim().to_string();
 		validate_loopback_base_url(&base_url)?;
 		Ok(Self { base_url, api_key })
 	}
