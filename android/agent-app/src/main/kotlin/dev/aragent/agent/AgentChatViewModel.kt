@@ -683,6 +683,7 @@ class AgentChatViewModel(
     ): ReplayTimelineResult {
         var entries: List<ChatTimelineItem> = emptyList()
         var maxSeq = -1L
+        var lastEventTs: Long? = null
         val toolNames = mutableMapOf<String, String>()
         val toolArgs = mutableMapOf<String, String>()
         val seenToolResults = mutableSetOf<String>()
@@ -692,18 +693,37 @@ class AgentChatViewModel(
             val type = event.stringOrNull("type") ?: return@forEachIndexed
             val data = event.objectOrNull("data")
             val seq = eventSeq?.toString() ?: index.toString()
+            val eventTs = eventTimestamp(event)
+            if (eventTs != null) lastEventTs = eventTs
             when (type) {
                 "user.message" -> {
                     val text = data?.stringOrNull("text").orEmpty()
                     entries = entries + ChatTimelineItem.Message(
-                        ChatMessage(id = "event-$seq-$index", role = "user", text = text),
+                        ChatMessage(
+                            id = "event-$seq-$index",
+                            role = "user",
+                            text = text,
+                            createdAt = eventTs ?: lastEventTs ?: nowMs(),
+                        ),
                     )
                 }
                 "assistant.message" -> {
                     val text = data?.stringOrNull("text").orEmpty()
-                    if (text.isNotBlank()) {
+                    val reasoning = data?.stringOrNull("reasoning").orEmpty()
+                    val usage = parseAssistantUsage(data?.get("usage"))
+                    if (text.isNotEmpty() || reasoning.isNotEmpty()) {
                         entries = entries + ChatTimelineItem.Message(
-                            ChatMessage(id = "event-$seq-$index", role = "assistant", text = text),
+                            ChatMessage(
+                                id = "event-$seq-$index",
+                                role = "assistant",
+                                text = text,
+                                thinking = reasoning,
+                                tokensIn = usage?.inputTokens,
+                                tokensOut = usage?.outputTokens,
+                                cacheRead = usage?.cacheReadTokens,
+                                cacheWrite = usage?.cacheWriteTokens,
+                                createdAt = eventTs ?: nowMs(),
+                            ),
                         )
                     }
                     parseToolCalls(data?.get("tool_calls")).forEach { (callId, info) ->
@@ -723,6 +743,12 @@ class AgentChatViewModel(
                     val text = toolResultText(ok, content, error)
                     val name = toolNames[callId]?.takeIf { it.isNotBlank() } ?: "tool"
                     val args = toolArgs[callId].orEmpty()
+                    val existingCreatedAt = entries
+                        .filterIsInstance<ChatTimelineItem.Tool>()
+                        .firstOrNull { it.tool.id == callId }
+                        ?.tool
+                        ?.createdAt
+                    val createdAt = eventTs ?: existingCreatedAt ?: nowMs()
                     val tool = ToolRun(
                         id = callId,
                         name = name,
@@ -732,6 +758,7 @@ class AgentChatViewModel(
                         running = false,
                         isError = !ok,
                         truncated = truncated,
+                        createdAt = createdAt,
                     )
                     entries = upsertTool(entries, tool)
                 }
@@ -739,7 +766,13 @@ class AgentChatViewModel(
                     val status = data?.stringOrNull("status") ?: "completed"
                     val error = data?.objectOrNull("error")
                     val reason = data?.stringOrNull("reason")
-                    val notice = turnNotice(status, error, reason, "event-$seq-$index")
+                    val notice = turnNotice(
+                        status = status,
+                        error = error,
+                        reason = reason,
+                        id = "event-$seq-$index",
+                        createdAt = eventTs ?: lastEventTs ?: nowMs(),
+                    )
                     if (notice != null) {
                         entries = entries + ChatTimelineItem.Message(notice)
                     }
@@ -761,6 +794,7 @@ class AgentChatViewModel(
                         running = false,
                         isError = true,
                         truncated = false,
+                        createdAt = lastEventTs ?: nowMs(),
                     ),
                 )
             }
@@ -772,6 +806,7 @@ class AgentChatViewModel(
                         id = "interrupted-$turnId",
                         role = "cancel",
                         text = "interrupted turn $turnId (no turn.finished)",
+                        createdAt = lastEventTs ?: nowMs(),
                     ),
                 )
             }
@@ -789,6 +824,7 @@ class AgentChatViewModel(
         error: JsonObject?,
         reason: String?,
         id: String,
+        createdAt: Long? = null,
     ): ChatMessage? {
         val message = if (error != null) {
             val code = error.stringOrNull("code")
@@ -797,17 +833,25 @@ class AgentChatViewModel(
         } else {
             null
         }
+        val timestamp = createdAt ?: nowMs()
         return when {
-            !message.isNullOrBlank() -> ChatMessage(id = id, role = "status", text = message)
+            !message.isNullOrBlank() -> ChatMessage(
+                id = id,
+                role = "status",
+                text = message,
+                createdAt = timestamp,
+            )
             status == "cancelled" -> ChatMessage(
                 id = id,
                 role = "cancel",
                 text = reason ?: "cancelled",
+                createdAt = timestamp,
             )
             status == "failed" -> ChatMessage(
                 id = id,
                 role = "status",
                 text = reason ?: "failed",
+                createdAt = timestamp,
             )
             else -> null
         }
@@ -850,6 +894,7 @@ class AgentChatViewModel(
                         id = "user-$promptId",
                         role = "user",
                         text = text,
+                        createdAt = nowMs(),
                     ),
                 ),
             )
@@ -1144,6 +1189,14 @@ class AgentChatViewModel(
                 if (delta.isNotEmpty()) deltaBuffer.append(delta)
                 continue
             }
+            if (type == "assistant.reasoning_delta") {
+                flushDeltas()
+                if (canAcceptAssistantDelta(event)) {
+                    val delta = event.stringOrNull("text").orEmpty()
+                    if (delta.isNotEmpty()) appendAssistantReasoning(delta)
+                }
+                continue
+            }
             flushDeltas()
             applyEvent(event)
         }
@@ -1198,6 +1251,7 @@ class AgentChatViewModel(
                             role = "assistant",
                             text = delta,
                             streaming = true,
+                            createdAt = nowMs(),
                         ),
                     ),
                 )
@@ -1214,6 +1268,45 @@ class AgentChatViewModel(
             updated[index] = entry.copy(
                 message = entry.message.copy(
                     text = entry.message.text + delta,
+                    streaming = true,
+                ),
+            )
+            state.copy(timeline = updated)
+        }
+    }
+
+    private fun appendAssistantReasoning(delta: String) {
+        if (delta.isEmpty()) return
+        val existingId = currentAssistantMessageId
+        if (existingId == null) {
+            val newId = UUID.randomUUID().toString()
+            currentAssistantMessageId = newId
+            _state.update { state ->
+                state.copy(
+                    timeline = state.timeline + ChatTimelineItem.Message(
+                        ChatMessage(
+                            id = newId,
+                            role = "assistant",
+                            text = "",
+                            thinking = delta,
+                            streaming = true,
+                            createdAt = nowMs(),
+                        ),
+                    ),
+                )
+            }
+            return
+        }
+        _state.update { state ->
+            val index = state.timeline.indexOfFirst {
+                it is ChatTimelineItem.Message && it.message.id == existingId
+            }
+            if (index < 0) return@update state
+            val updated = state.timeline.toMutableList()
+            val entry = updated[index] as ChatTimelineItem.Message
+            updated[index] = entry.copy(
+                message = entry.message.copy(
+                    thinking = entry.message.thinking + delta,
                     streaming = true,
                 ),
             )
@@ -1239,8 +1332,19 @@ class AgentChatViewModel(
                     if (delta.isNotEmpty()) appendAssistantDelta(delta)
                 }
             }
+            "assistant.reasoning_delta" -> {
+                if (canAcceptAssistantDelta(event)) {
+                    val delta = event.stringOrNull("text").orEmpty()
+                    if (delta.isNotEmpty()) appendAssistantReasoning(delta)
+                }
+            }
             "assistant.message" -> {
-                val text = event.stringOrNull("text").orEmpty()
+                val data = event.objectOrNull("data")
+                val text = event.stringOrNull("text") ?: data?.stringOrNull("text").orEmpty()
+                val reasoning = (event.stringOrNull("reasoning") ?: data?.stringOrNull("reasoning"))
+                    ?.takeIf { it.isNotEmpty() }
+                val usage = parseAssistantUsage(event["usage"] ?: data?.get("usage"))
+                val ts = eventTimestamp(event)
                 parseToolCalls(event["tool_calls"]).forEach { (callId, info) ->
                     rememberToolCall(callId, info.name, info.args)
                 }
@@ -1256,12 +1360,18 @@ class AgentChatViewModel(
                         updated[index] = entry.copy(
                             message = entry.message.copy(
                                 text = text,
+                                thinking = reasoning ?: entry.message.thinking,
                                 streaming = false,
+                                tokensIn = usage?.inputTokens ?: entry.message.tokensIn,
+                                tokensOut = usage?.outputTokens ?: entry.message.tokensOut,
+                                cacheRead = usage?.cacheReadTokens ?: entry.message.cacheRead,
+                                cacheWrite = usage?.cacheWriteTokens ?: entry.message.cacheWrite,
+                                createdAt = ts ?: entry.message.createdAt ?: nowMs(),
                             ),
                         )
                         state.copy(timeline = updated)
                     }
-                } else if (text.isNotEmpty()) {
+                } else if (text.isNotEmpty() || !reasoning.isNullOrEmpty()) {
                     _state.update { state ->
                         state.copy(
                             timeline = state.timeline + ChatTimelineItem.Message(
@@ -1269,7 +1379,13 @@ class AgentChatViewModel(
                                     id = UUID.randomUUID().toString(),
                                     role = "assistant",
                                     text = text,
+                                    thinking = reasoning.orEmpty(),
                                     streaming = false,
+                                    tokensIn = usage?.inputTokens,
+                                    tokensOut = usage?.outputTokens,
+                                    cacheRead = usage?.cacheReadTokens,
+                                    cacheWrite = usage?.cacheWriteTokens,
+                                    createdAt = ts ?: nowMs(),
                                 ),
                             ),
                         )
@@ -1292,6 +1408,7 @@ class AgentChatViewModel(
                         running = true,
                         isError = false,
                         truncated = false,
+                        createdAt = nowMs(),
                     )
                     state.copy(timeline = upsertTool(state.timeline, tool))
                 }
@@ -1303,6 +1420,7 @@ class AgentChatViewModel(
                 val content = event.stringOrNull("content")
                 val error = event.objectOrNull("error")
                 val text = toolResultText(ok, content, error)
+                val ts = eventTimestamp(event)
                 val known = knownToolCalls[callId]
                 _state.update { state ->
                     val existing = state.timeline
@@ -1325,6 +1443,7 @@ class AgentChatViewModel(
                             running = false,
                             isError = !ok,
                             truncated = truncated,
+                            createdAt = ts ?: existing.createdAt ?: nowMs(),
                         )
                     } else {
                         val name = known?.name?.takeIf { it.isNotBlank() } ?: "tool"
@@ -1338,6 +1457,7 @@ class AgentChatViewModel(
                             running = false,
                             isError = !ok,
                             truncated = truncated,
+                            createdAt = ts ?: nowMs(),
                         )
                     }
                     val clearApproval = state.approval?.callId == callId
@@ -1373,12 +1493,14 @@ class AgentChatViewModel(
                 val reason = event.stringOrNull("reason")
                 activeTurnStarted = false
                 currentAssistantMessageId = null
+                val noticeCreatedAt = eventTimestamp(event) ?: nowMs()
                 _state.update { state ->
                     val notice = turnNotice(
                         status = status,
                         error = error,
                         reason = reason,
                         id = UUID.randomUUID().toString(),
+                        createdAt = noticeCreatedAt,
                     )
                     val finalized = finishStreaming(state.timeline)
                     val nextTimeline = if (notice != null) {
@@ -1521,6 +1643,37 @@ private fun JsonObject.longOrNull(key: String): Long? {
 }
 
 private fun JsonObject.objectOrNull(key: String): JsonObject? = this[key] as? JsonObject
+
+private fun JsonObject.validTimestampOrNull(key: String = "ts"): Long? =
+    longOrNull(key)?.takeIf { it > 0L }
+
+private fun eventTimestamp(event: JsonObject): Long? =
+    event.validTimestampOrNull("ts")
+        ?: event.objectOrNull("data")?.validTimestampOrNull("ts")
+
+private fun nowMs(): Long = System.currentTimeMillis()
+
+private data class AssistantUsage(
+    val inputTokens: Long? = null,
+    val outputTokens: Long? = null,
+    val cacheReadTokens: Long? = null,
+    val cacheWriteTokens: Long? = null,
+)
+
+private fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
+    val usage = element as? JsonObject ?: return null
+    return AssistantUsage(
+        inputTokens = usage.longOrNull("input_tokens")
+            ?: usage.longOrNull("prompt_tokens"),
+        outputTokens = usage.longOrNull("output_tokens")
+            ?: usage.longOrNull("completion_tokens"),
+        cacheReadTokens = usage.longOrNull("cache_read_tokens")
+            ?: usage.longOrNull("cached_tokens")
+            ?: usage.longOrNull("cache_read_input_tokens"),
+        cacheWriteTokens = usage.longOrNull("cache_write_tokens")
+            ?: usage.longOrNull("cache_creation_input_tokens"),
+    )
+}
 
 private data class SessionHeaderFields(
     val id: String,
