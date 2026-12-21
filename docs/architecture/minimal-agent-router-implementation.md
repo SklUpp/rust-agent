@@ -481,10 +481,18 @@ APK попадают только эти минимальные классы и 
     сессии; при open/create/delete/disconnect/reset transient-сообщение и `activeTurnStarted`
     сбрасываются. Для replay `session.open` вычисляется max `seq` и watermark текущей сессии:
     live durable-события (`assistant.message`/`tool.result`/`turn.finished`) с `seq <=
-    watermark` игнорируются, принятые обновляют watermark;
+    watermark` игнорируются, принятые обновляют watermark и `sessionInfo.lastSeq`;
+  - `sessionInfo` (`UiSessionInfo`) хранит `workspace`, `createdAt`, `lastSeq` и счётчики
+    `interruptedCalls`/`interruptedTurns` из snapshot при open/create; `UiSession` из
+    `session.list` также содержит `workspace`. `cancelling` взводится сразу при `cancelTurn`
+    (повторный cancel во время отмены и без активного turn игнорируется), сбрасывается при
+    ошибке `turn.cancel`, `turn.finished`, disconnect/reset/open/create/delete и новом prompt;
+    pending approval при запросе отмены не скрывается, пока backend не завершит turn;
   - лента хранится как общий `List<ChatTimelineItem>` из `:core:chat-ui` (не локальный
     дубликат); `tool.started`/`tool.result` заполняют `ToolRun.args`/`argsSummary` из
     `assistant.message.tool_calls` и сохраняют их между live-событием и replay;
+    `ToolRun.truncated` переносится из `tool.result` (backend cap), `UiApproval.args`
+    заполняется аргументами соответствующего call из `knownToolCalls` для approval-диалога;
   - действия: `newSession`, `openSession`, `deleteSession`, `reconnect`, `sendMessage`,
     `cancelTurn`, `respondApproval`, `setForeground`, `disconnect`, `refreshModels`,
     `openProviders`/`closeProviders`; после create/open/delete список сессий перечитывается
@@ -508,21 +516,29 @@ APK попадают только эти минимальные классы и 
     `approval.requested` открывает диалог Allow/Deny; `turn.finished` закрывает turn и
     показывает ошибку/отмену;
   - при `connecting` показывается spinner; ошибки — в error banner с Dismiss; при потере
-    соединения persistent Retry-экран не исчезает после Dismiss ошибки; диалог сессий имеет
-    loading/error состояния и подтверждение удаления; автоскролл срабатывает на новое сообщение
-    и смену сессии; composer ограничен `maxLines`, отправляет по IME Send и остаётся доступным
-    для ввода при подключённой сессии даже без выбранной модели (блокируется только Send);
-    сообщения selectable, отменённый turn показывается нейтральным статусом; кнопки сессий
-    блокируются на `sessionBusy`; long-press/кнопка actions открывает диалог с Copy/Cancel.
-- `AgentChatScreen` (один экран Material 3) использует `:core:chat-ui`: `UserMessageBubble`,
-  `AssistantMessageCard`, `ToolExecutionCard`, `ModelPickerSheet`, `ChatComposerCore`; компактный
-  top bar с названием/статусом, pill выбранной модели (открывает picker) и overflow-меню
-  Sessions/New session/Providers/Refresh models/Cancel turn, где session ID показывается
-  строкой в меню, а не постоянным элементом ленты; лента сообщений с уменьшенными отступами,
-  поле ввода + Send/Stop, AlertDialog approval, диалог действий сообщения. При `providerOpen`
-  top bar показывает Back и контент заменяется на `RouterScreen` из `:core:router-ui` с
-  management secret в параметре композабла (не в UiState/логах); `Back` вызывает
-  `closeProviders`. Без свободного ввода model ID/SAF/pickers и без мёртвых контролов.
+    соединения persistent Retry-экран не исчезает после Dismiss ошибки; автоскролл срабатывает
+    на новое сообщение и смену сессии; composer ограничен `maxLines`, отправляет по IME Send,
+    остаётся доступным для ввода при подключённой сессии без модели и показывает
+    `CircularProgressIndicator`/disabled stop, пока `cancelling`; сообщения selectable,
+    отменённый turn показывается нейтральным статусом; сессии и их мутации блокируются на
+    `sessionBusy`/`running`, long-press/кнопка actions открывает диалог Copy/Cancel.
+- `AgentChatScreen` (экран Material 3, `AgentSheets.kt` — sheet/dialog компоненты) использует
+  `:core:chat-ui`: `UserMessageBubble`, `AssistantMessageCard`, `ToolExecutionCard`,
+  `ModelPickerSheet`, `ChatComposerCore`; компактный top bar показывает workspace/короткий
+  session id и локализованный статус (`running/cancelling/...`), pill выбранной модели и
+  overflow-меню Sessions/New session/Session info/Providers/Refresh models/Cancel turn.
+  `SessionsSheet` (`ModalBottomSheet`) поддерживает поиск по id/workspace, refresh, создание,
+  строки с workspace/created time, Current badge, подтверждаемое удаление (с пояснением об
+  удалении истории) и состояния loading/empty/no-match; тап по текущей строке закрывает sheet,
+  по другой — вызывает `session.open`. `SessionInfoSheet` показывает connection/status, id и
+  workspace с copy-кнопками, created time, `lastSeq`, interrupted counts и live-счётчики
+  транскрипта (user/assistant/tool/failed/truncated) из `state.timeline`. Approval dialog
+  показывает tool/callId/summary, bounded scrollable monospace-аргументы с copy и предупреждение
+  о мутирующих tools; действия блокируются на `approvalSubmitting`. `ToolExecutionCard` выводит
+  компактный маркер `Truncated` для усечённого backend результата. При `providerOpen` top bar
+  показывает Back и контент заменяется на `RouterScreen` из `:core:router-ui` с management
+  secret в параметре композабла (не в UiState/логах); `Back` вызывает `closeProviders`. Без
+  свободного ввода model ID/SAF/pickers и без мёртвых контролов.
 - Общий `ModelPickerSheet` использует уникальный row key (provider/modelId/index), чтобы
   duplicate model IDs от `/v1/models` не ломали LazyColumn; `RouterScreen` WebView пропускает
   только loopback management origin (плюс нужные `data:`/`about:`/`blob:` схемы), блокирует
