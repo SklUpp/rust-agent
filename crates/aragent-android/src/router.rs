@@ -1,0 +1,708 @@
+use std::{fmt, pin::Pin, time::Duration};
+
+use aragent_engine::{
+	ApiError, CancelSignal, DeltaCallback, ErrorCode, Message, MessageRole, ModelGateway, ModelInfo,
+	ModelRequest, ModelResponse, Result, is_cancelled, wait_cancelled,
+};
+use async_trait::async_trait;
+use futures::{Stream, StreamExt};
+use reqwest::Url;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+mod sse;
+mod tls;
+
+use sse::{StreamAccumulator, sse_stream};
+use tls::http_client_builder;
+
+#[derive(Clone)]
+pub struct RouterConfig {
+	pub base_url: String,
+	api_key: String,
+}
+
+impl fmt::Debug for RouterConfig {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.debug_struct("RouterConfig")
+			.field("base_url", &self.base_url)
+			.field("api_key", &"<redacted>")
+			.finish()
+	}
+}
+
+impl RouterConfig {
+	pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Result<Self> {
+		let base_url = base_url.into().trim().trim_end_matches('/').to_string();
+		let raw_key = api_key.into();
+		if raw_key.trim().is_empty() || raw_key.chars().any(char::is_control) {
+			return Err(ApiError::invalid_request(
+				"router API key is required and must not contain control characters",
+			));
+		}
+		let api_key = raw_key.trim().to_string();
+		validate_loopback_base_url(&base_url)?;
+		Ok(Self { base_url, api_key })
+	}
+}
+
+fn validate_loopback_base_url(base_url: &str) -> Result<()> {
+	let url =
+		Url::parse(base_url).map_err(|_| ApiError::invalid_request("invalid router base URL"))?;
+	if !matches!(url.scheme(), "http" | "https") {
+		return Err(ApiError::invalid_request("router base URL must use http or https"));
+	}
+	if url.query().is_some()
+		|| url.fragment().is_some()
+		|| url.username() != ""
+		|| url.password().is_some()
+	{
+		return Err(ApiError::invalid_request(
+			"router base URL must not contain credentials, query or fragment",
+		));
+	}
+	if url.path() != "/" && !url.path().is_empty() {
+		return Err(ApiError::invalid_request("router base URL must be a root URL"));
+	}
+	let host = url.host_str().unwrap_or_default();
+	let host = host.trim_start_matches('[').trim_end_matches(']');
+	let loopback = host.eq_ignore_ascii_case("localhost")
+		|| host
+			.parse::<std::net::IpAddr>()
+			.is_ok_and(|ip| ip.is_loopback());
+	if !loopback {
+		return Err(ApiError::invalid_request("router base URL is allowed only for loopback hosts"));
+	}
+	Ok(())
+}
+
+pub struct RouterModelGateway {
+	config: RouterConfig,
+	client: reqwest::Client,
+}
+
+impl RouterModelGateway {
+	pub fn new(config: RouterConfig) -> Result<Self> {
+		validate_loopback_base_url(&config.base_url)?;
+		let client = http_client_builder()
+			.no_proxy()
+			.redirect(reqwest::redirect::Policy::none())
+			.connect_timeout(CONNECT_TIMEOUT)
+			.build()
+			.map_err(|error| ApiError::internal(format!("HTTP client build failed: {error}")))?;
+		Ok(Self { config, client })
+	}
+
+	fn endpoint(&self, path: &str) -> String {
+		format!("{}{}", self.config.base_url, path)
+	}
+
+	fn request(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder> {
+		let mut builder = self.client.request(method, self.endpoint(path));
+		let value =
+			reqwest::header::HeaderValue::from_str(&format!("Bearer {}", self.config.api_key))
+				.map_err(|_| {
+					ApiError::invalid_request("router API key contains invalid header characters")
+				})?;
+		builder = builder.header(reqwest::header::AUTHORIZATION, value);
+		Ok(builder)
+	}
+
+	async fn send_cancellable(
+		&self,
+		request: reqwest::RequestBuilder,
+		cancel: &CancelSignal,
+	) -> Result<reqwest::Response> {
+		if is_cancelled(cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let mut cancel_watch = cancel.clone();
+		let response = tokio::select! {
+			result = tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, request.send()) => match result {
+				Ok(response) => response.map_err(|error| {
+					request_error("router request failed", error)
+				})?,
+				Err(_) => {
+					return Err(ApiError::new(
+						ErrorCode::Timeout,
+						"router response headers timed out",
+					));
+				},
+			},
+			_ = wait_cancelled(&mut cancel_watch) => return Err(ApiError::cancelled()),
+		};
+		let status = response.status();
+		if !status.is_success() {
+			return Err(self.response_error(status, response, Some(cancel)).await?);
+		}
+		Ok(response)
+	}
+
+	async fn response_error(
+		&self,
+		status: reqwest::StatusCode,
+		response: reqwest::Response,
+		cancel: Option<&CancelSignal>,
+	) -> Result<ApiError> {
+		let detail = match read_error_body(response, cancel).await? {
+			Some(body) => sanitize_error_detail(&body, &self.config.api_key),
+			None => None,
+		};
+		Ok(status_error_with_detail(status, detail))
+	}
+
+	fn redact_error(&self, error: ApiError) -> ApiError {
+		redact_error(error, &self.config.api_key)
+	}
+
+	async fn stream_inner(
+		&self,
+		request: ModelRequest,
+		cancel: CancelSignal,
+		on_delta: DeltaCallback,
+	) -> Result<ModelResponse> {
+		let body = chat_request_body(&request)?;
+		let request_builder = self
+			.request(reqwest::Method::POST, "/v1/chat/completions")?
+			.json(&body);
+		let response = self.send_cancellable(request_builder, &cancel).await?;
+		let body_stream = guarded_body_stream(response.bytes_stream(), cancel.clone());
+		let mut chunks = sse_stream(body_stream);
+		let mut accumulator = StreamAccumulator::default();
+		let mut terminal = false;
+		while let Some(item) = chunks.next().await {
+			if is_cancelled(&cancel) {
+				return Err(ApiError::cancelled());
+			}
+			let chunk = item?;
+			let is_done = chunk.is_done;
+			accumulator.push(chunk, &on_delta)?;
+			if is_done {
+				terminal = true;
+				break;
+			}
+		}
+		if !terminal {
+			return Err(ApiError::new(
+				ErrorCode::Protocol,
+				"router stream ended without a terminal event",
+			));
+		}
+		accumulator.finish()
+	}
+}
+
+#[async_trait]
+impl ModelGateway for RouterModelGateway {
+	async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+		let result = tokio::time::timeout(LIST_MODELS_TIMEOUT, self.list_models_inner())
+			.await
+			.unwrap_or_else(|_| Err(ApiError::new(ErrorCode::Timeout, "router model list timed out")));
+		result.map_err(|error| self.redact_error(error))
+	}
+
+	async fn stream(
+		&self,
+		request: ModelRequest,
+		cancel: CancelSignal,
+		on_delta: DeltaCallback,
+	) -> Result<ModelResponse> {
+		self
+			.stream_inner(request, cancel, on_delta)
+			.await
+			.map_err(|error| self.redact_error(error))
+	}
+}
+
+const MAX_MODELS_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SSE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ERROR_MESSAGE_CHARS: usize = 500;
+const MAX_ERROR_DETAIL_CHARS: usize = 500;
+const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(30);
+const RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn request_error(context: &str, error: reqwest::Error) -> ApiError {
+	let code = if error.is_timeout() {
+		ErrorCode::Timeout
+	} else {
+		ErrorCode::Network
+	};
+	ApiError::new(code, format!("{context}: {error}"))
+}
+
+/// Wrap the response body stream with the router's per-poll idle timeout,
+/// cancellation check and total response-size bound.
+fn guarded_body_stream<S, B>(
+	stream: S,
+	cancel: CancelSignal,
+) -> Pin<Box<dyn Stream<Item = Result<B>> + Send>>
+where
+	S: Stream<Item = std::result::Result<B, reqwest::Error>> + Send + 'static,
+	B: AsRef<[u8]> + Send + 'static,
+{
+	let stream = Box::pin(stream);
+	let state = (stream, cancel, 0usize);
+	Box::pin(futures::stream::unfold(state, |(mut stream, cancel, mut received)| async move {
+		if is_cancelled(&cancel) {
+			return Some((Err(ApiError::cancelled()), (stream, cancel, received)));
+		}
+		let next = {
+			let mut cancel_watch = cancel.clone();
+			tokio::select! {
+				result = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next()) => match result {
+					Ok(item) => Ok(item),
+					Err(_) => Err(ApiError::new(
+						ErrorCode::Timeout,
+						"router stream timed out waiting for data",
+					)),
+				},
+				_ = wait_cancelled(&mut cancel_watch) => Err(ApiError::cancelled()),
+			}
+		};
+		let next = match next {
+			Ok(item) => item,
+			Err(error) => {
+				return Some((Err(error), (stream, cancel, received)));
+			},
+		};
+		match next {
+			Some(Ok(bytes)) => {
+				received = received.saturating_add(bytes.as_ref().len());
+				if received > MAX_SSE_RESPONSE_BYTES {
+					return Some((
+						Err(ApiError::new(ErrorCode::Protocol, "router response is too large")),
+						(stream, cancel, received),
+					));
+				}
+				Some((Ok(bytes), (stream, cancel, received)))
+			},
+			Some(Err(error)) => {
+				Some((Err(request_error("router stream failed", error)), (stream, cancel, received)))
+			},
+			None => None,
+		}
+	}))
+}
+
+/// Read a bounded non-2xx body. Returns `Ok(None)` when the body is too large,
+/// times out or fails to read so callers fall back to the plain status error.
+/// Cancellation is propagated as `Err(Cancelled)`.
+async fn read_error_body(
+	response: reqwest::Response,
+	cancel: Option<&CancelSignal>,
+) -> Result<Option<Vec<u8>>> {
+	if let Some(cancel) = cancel
+		&& is_cancelled(cancel)
+	{
+		return Err(ApiError::cancelled());
+	}
+	if response
+		.content_length()
+		.is_some_and(|length| length > MAX_ERROR_BODY_BYTES as u64)
+	{
+		return Ok(None);
+	}
+	let read = async move {
+		let mut stream = response.bytes_stream();
+		let mut body = Vec::new();
+		while let Some(chunk) = stream.next().await {
+			let chunk = chunk.ok()?;
+			if body.len().saturating_add(chunk.len()) > MAX_ERROR_BODY_BYTES {
+				return None;
+			}
+			body.extend_from_slice(&chunk);
+		}
+		Some(body)
+	};
+	if let Some(cancel) = cancel {
+		let mut cancel_watch = cancel.clone();
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut cancel_watch) => Err(ApiError::cancelled()),
+			result = tokio::time::timeout(ERROR_BODY_TIMEOUT, read) => {
+				if is_cancelled(cancel) {
+					Err(ApiError::cancelled())
+				} else {
+					Ok(result.ok().flatten())
+				}
+			},
+		}
+	} else {
+		Ok(tokio::time::timeout(ERROR_BODY_TIMEOUT, read)
+			.await
+			.ok()
+			.flatten())
+	}
+}
+
+/// Redact the API key before truncating, then collapse control characters and
+/// whitespace into single spaces so a provider body cannot forge log/error
+/// structure.
+fn sanitize_error_detail(body: &[u8], secret: &str) -> Option<String> {
+	let mut text = String::from_utf8_lossy(body).into_owned();
+	if !secret.is_empty() {
+		text = text.replace(secret, "[redacted]");
+	}
+	let mut collapsed = String::new();
+	let mut pending_space = false;
+	for ch in text.chars() {
+		if ch.is_control() || ch.is_whitespace() {
+			if !collapsed.is_empty() {
+				pending_space = true;
+			}
+		} else {
+			if pending_space {
+				collapsed.push(' ');
+				pending_space = false;
+			}
+			collapsed.push(ch);
+		}
+	}
+	if collapsed.is_empty() {
+		return None;
+	}
+	Some(collapsed.chars().take(MAX_ERROR_DETAIL_CHARS).collect())
+}
+
+fn truncate_error_message(message: &str) -> String {
+	message.chars().take(MAX_ERROR_MESSAGE_CHARS).collect()
+}
+
+fn redact_error(error: ApiError, secret: &str) -> ApiError {
+	let ApiError { code, message, details } = error;
+	let message = if secret.is_empty() {
+		message
+	} else {
+		message.replace(secret, "[redacted]")
+	};
+	let message = truncate_error_message(&message);
+	let details = details.map(|value| {
+		if secret.is_empty() {
+			value
+		} else {
+			redact_value(value, secret)
+		}
+	});
+	ApiError { code, message, details }
+}
+
+fn redact_value(value: Value, secret: &str) -> Value {
+	match value {
+		Value::String(text) => Value::String(text.replace(secret, "[redacted]")),
+		Value::Array(items) => Value::Array(
+			items
+				.into_iter()
+				.map(|item| redact_value(item, secret))
+				.collect(),
+		),
+		Value::Object(map) => Value::Object(
+			map.into_iter()
+				.map(|(key, value)| (key, redact_value(value, secret)))
+				.collect(),
+		),
+		other => other,
+	}
+}
+
+impl RouterModelGateway {
+	async fn list_models_inner(&self) -> Result<Vec<ModelInfo>> {
+		let response = self
+			.request(reqwest::Method::GET, "/v1/models")?
+			.send()
+			.await
+			.map_err(|error| request_error("router request failed", error))?;
+		let status = response.status();
+		if !status.is_success() {
+			return Err(self.response_error(status, response, None).await?);
+		}
+		if response
+			.content_length()
+			.is_some_and(|length| length > MAX_MODELS_BYTES as u64)
+		{
+			return Err(ApiError::new(ErrorCode::Protocol, "router model list is too large"));
+		}
+		let mut stream = response.bytes_stream();
+		let mut body = Vec::new();
+		while let Some(chunk) = stream.next().await {
+			let chunk = chunk.map_err(|error| request_error("router response failed", error))?;
+			if body.len().saturating_add(chunk.len()) > MAX_MODELS_BYTES {
+				return Err(ApiError::new(ErrorCode::Protocol, "router model list is too large"));
+			}
+			body.extend_from_slice(&chunk);
+		}
+		parse_models(&body)
+	}
+}
+
+fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
+	let parsed: ModelsResponse = serde_json::from_slice(body)
+		.map_err(|_| ApiError::new(ErrorCode::Protocol, "invalid router model list JSON"))?;
+	Ok(parsed
+		.data
+		.into_iter()
+		.map(|entry| ModelInfo { id: entry.id })
+		.collect())
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelsResponse {
+	data: Vec<ModelEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelEntry {
+	id: String,
+}
+
+fn status_error(status: reqwest::StatusCode) -> ApiError {
+	let code = match status.as_u16() {
+		401 | 403 => ErrorCode::AuthRejected,
+		404 => ErrorCode::NotFound,
+		408 | 504 => ErrorCode::Timeout,
+		409 => ErrorCode::Conflict,
+		429 => ErrorCode::RateLimited,
+		400..=499 => ErrorCode::InvalidRequest,
+		500..=599 => ErrorCode::Unavailable,
+		_ => ErrorCode::Protocol,
+	};
+	ApiError::new(code, format!("router returned HTTP {}", status.as_u16()))
+}
+
+fn status_error_with_detail(status: reqwest::StatusCode, detail: Option<String>) -> ApiError {
+	let mut error = status_error(status);
+	if let Some(detail) = detail {
+		error.details = Some(Value::String(detail));
+	}
+	error
+}
+
+fn chat_request_body(request: &ModelRequest) -> Result<Value> {
+	if request.model.trim().is_empty() {
+		return Err(ApiError::invalid_request("model must not be empty"));
+	}
+	let messages = request
+		.messages
+		.iter()
+		.map(wire_message)
+		.collect::<Vec<_>>();
+	let tools = request
+		.tools
+		.iter()
+		.map(|tool| {
+			json!({
+				"type": "function",
+				"function": {
+					"name": tool.name,
+					"description": tool.description,
+					"parameters": tool.parameters
+				}
+			})
+		})
+		.collect::<Vec<_>>();
+	let mut body = json!({
+		"model": request.model,
+		"stream": true,
+		"messages": messages,
+	});
+	if !tools.is_empty() {
+		body["tools"] = Value::Array(tools);
+		body["tool_choice"] = json!("auto");
+	}
+	Ok(body)
+}
+
+fn wire_message(message: &Message) -> Value {
+	let role = match message.role {
+		MessageRole::System => "system",
+		MessageRole::User => "user",
+		MessageRole::Assistant => "assistant",
+		MessageRole::Tool => "tool",
+	};
+	let mut value = json!({
+		"role": role,
+		"content": message.text,
+	});
+	if message.role == MessageRole::Assistant && !message.tool_calls.is_empty() {
+		let calls = message
+			.tool_calls
+			.iter()
+			.map(|call| {
+				json!({
+					"id": call.id,
+					"type": "function",
+					"function": {
+						"name": call.name,
+						"arguments": serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".to_string())
+					}
+				})
+			})
+			.collect::<Vec<_>>();
+		value["tool_calls"] = Value::Array(calls);
+	}
+	if message.role == MessageRole::Tool
+		&& let Some(call_id) = &message.tool_call_id
+	{
+		value["tool_call_id"] = json!(call_id);
+	}
+	value
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn rejects_non_loopback_cleartext_and_paths() {
+		assert!(RouterConfig::new("http://127.0.0.1:8317", "key").is_ok());
+		assert!(RouterConfig::new("http://localhost:8317", "key").is_ok());
+		assert!(RouterConfig::new("http://10.0.0.5:8317", "key").is_err());
+		assert!(RouterConfig::new("http://127.0.0.1:8317/v1", "key").is_err());
+		assert!(RouterConfig::new("http://127.0.0.1:8317", "").is_err());
+	}
+
+	#[test]
+	fn rejects_credentials_query_fragment_and_bad_keys() {
+		assert!(RouterConfig::new("http://user:pass@127.0.0.1:8317", "key").is_err());
+		assert!(RouterConfig::new("http://127.0.0.1:8317?x=1", "key").is_err());
+		assert!(RouterConfig::new("http://127.0.0.1:8317#frag", "key").is_err());
+		assert!(RouterConfig::new("http://127.0.0.1:8317", "key\n").is_err());
+		assert!(RouterConfig::new("http://127.0.0.1:8317", "key\r").is_err());
+	}
+
+	#[test]
+	fn rejects_non_loopback_https_and_accepts_loopback_variants() {
+		assert!(RouterConfig::new("https://127.0.0.1:8317", "key").is_ok());
+		assert!(RouterConfig::new("https://localhost:8317", "key").is_ok());
+		assert!(RouterConfig::new("https://[::1]:8317", "key").is_ok());
+		assert!(RouterConfig::new("https://example.com:8317", "key").is_err());
+		assert!(RouterConfig::new("https://127.0.0.2:8317", "key").is_ok());
+	}
+
+	#[test]
+	fn model_list_preserves_order_duplicates_and_empty_ids() {
+		let models =
+			parse_models(br#"{"data":[{"id":"b"},{"id":"a"},{"id":"b"},{"id":""}]}"#).expect("models");
+		let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+		assert_eq!(ids, vec!["b", "a", "b", ""]);
+	}
+
+	#[test]
+	fn maps_http_status_classes() {
+		assert_eq!(status_error(reqwest::StatusCode::BAD_REQUEST).code, ErrorCode::InvalidRequest);
+		assert_eq!(status_error(reqwest::StatusCode::IM_A_TEAPOT).code, ErrorCode::InvalidRequest);
+		assert_eq!(status_error(reqwest::StatusCode::UNAUTHORIZED).code, ErrorCode::AuthRejected);
+		assert_eq!(status_error(reqwest::StatusCode::FORBIDDEN).code, ErrorCode::AuthRejected);
+		assert_eq!(status_error(reqwest::StatusCode::NOT_FOUND).code, ErrorCode::NotFound);
+		assert_eq!(status_error(reqwest::StatusCode::REQUEST_TIMEOUT).code, ErrorCode::Timeout);
+		assert_eq!(status_error(reqwest::StatusCode::CONFLICT).code, ErrorCode::Conflict);
+		assert_eq!(status_error(reqwest::StatusCode::TOO_MANY_REQUESTS).code, ErrorCode::RateLimited);
+		assert_eq!(status_error(reqwest::StatusCode::BAD_GATEWAY).code, ErrorCode::Unavailable);
+		assert_eq!(status_error(reqwest::StatusCode::GATEWAY_TIMEOUT).code, ErrorCode::Timeout);
+	}
+
+	#[test]
+	fn redacts_api_key_from_error_messages_and_details() {
+		let secret = "sk-router-secret";
+		let error = ApiError {
+			code: ErrorCode::Protocol,
+			message: format!("provider echoed {secret}"),
+			details: Some(json!({"note": format!("again {secret}")})),
+		};
+		let redacted = redact_error(error, secret);
+		assert!(!redacted.message.contains(secret));
+		assert!(redacted.message.contains("[redacted]"));
+		assert!(!redacted.details.unwrap().to_string().contains(secret));
+	}
+
+	#[test]
+	fn redacts_api_key_before_truncating_provider_error() {
+		let secret = "sk-router-secret-key-0123456789";
+		let key_prefix = &secret[..1];
+		let key_suffix = &secret[secret.len() - 1..];
+		// Offsets straddle the 500-char truncation boundary so truncating
+		// before redaction would leave a key fragment behind.
+		for offset in [0usize, 480, 490, 495, 496, 498, 499, 501] {
+			let message = format!("{}{}{}", "x".repeat(offset), secret, "y".repeat(600));
+			let error = ApiError {
+				code: ErrorCode::Protocol,
+				message,
+				details: Some(json!({"note": format!("provider echoed {secret}")})),
+			};
+			let redacted = redact_error(error, secret);
+			assert!(
+				redacted.message.chars().count() <= MAX_ERROR_MESSAGE_CHARS,
+				"message must stay bounded at offset {offset}"
+			);
+			assert!(!redacted.message.contains(key_prefix), "key prefix leaked at offset {offset}");
+			assert!(!redacted.message.contains(key_suffix), "key suffix leaked at offset {offset}");
+			assert!(!redacted.message.contains(secret));
+			assert!(!redacted.details.unwrap().to_string().contains(secret));
+		}
+	}
+
+	#[test]
+	fn debug_redacts_api_key() {
+		let config =
+			RouterConfig::new("http://127.0.0.1:8317", "sk-router-secret").expect("router config");
+		let debug = format!("{config:?}");
+		assert!(!debug.contains("sk-router-secret"));
+		assert!(debug.contains("api_key: \"<redacted>\""));
+		assert!(debug.contains("http://127.0.0.1:8317"));
+	}
+
+	#[test]
+	fn sanitizes_error_details_before_truncation_and_caps_them() {
+		let secret = "sk-router-secret-key-0123456789";
+		let key_prefix = &secret[..1];
+		let key_suffix = &secret[secret.len() - 1..];
+		for offset in [0usize, 480, 490, 495, 499] {
+			let body = format!("{}{}{}", "x".repeat(offset), secret, "y".repeat(600));
+			let detail = sanitize_error_detail(body.as_bytes(), secret).expect("detail");
+			assert!(detail.chars().count() <= MAX_ERROR_DETAIL_CHARS);
+			assert!(!detail.contains(key_prefix), "key prefix leaked at offset {offset}");
+			assert!(!detail.contains(key_suffix), "key suffix leaked at offset {offset}");
+			assert!(!detail.contains(secret));
+		}
+
+		let capped = sanitize_error_detail("a".repeat(MAX_ERROR_DETAIL_CHARS + 100).as_bytes(), "")
+			.expect("capped detail");
+		assert_eq!(capped.chars().count(), MAX_ERROR_DETAIL_CHARS);
+
+		let collapsed = sanitize_error_detail(b"\n\t  hello\r\n\x00 world\x1b[31m  again  \t\n", "")
+			.expect("collapsed detail");
+		assert_eq!(collapsed, "hello world [31m again");
+		assert!(sanitize_error_detail(b" \r\n\t\x00", "").is_none());
+	}
+
+	#[test]
+	fn status_error_with_detail_keeps_classification() {
+		let error =
+			status_error_with_detail(reqwest::StatusCode::UNAUTHORIZED, Some("bad key".to_string()));
+		assert_eq!(error.code, ErrorCode::AuthRejected);
+		assert_eq!(error.details, Some(Value::String("bad key".to_string())));
+		let plain = status_error_with_detail(reqwest::StatusCode::BAD_GATEWAY, None);
+		assert_eq!(plain.code, ErrorCode::Unavailable);
+		assert!(plain.details.is_none());
+	}
+
+	#[tokio::test]
+	async fn guarded_body_stream_honors_cancellation_and_size_bound() {
+		let (tx, rx) = tokio::sync::watch::channel(true);
+		drop(tx);
+		let chunks: Vec<std::result::Result<Vec<u8>, reqwest::Error>> = vec![Ok(vec![b'a'])];
+		let mut stream = guarded_body_stream(futures::stream::iter(chunks), rx);
+		let err = stream.next().await.expect("item").expect_err("cancelled");
+		assert_eq!(err.code, ErrorCode::Cancelled);
+
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let chunks: Vec<std::result::Result<Vec<u8>, reqwest::Error>> =
+			vec![Ok(vec![b'a'; MAX_SSE_RESPONSE_BYTES + 1])];
+		let mut stream = guarded_body_stream(futures::stream::iter(chunks), rx);
+		let err = stream.next().await.expect("item").expect_err("too large");
+		assert_eq!(err.code, ErrorCode::Protocol);
+	}
+}

@@ -1,0 +1,167 @@
+//! JNI surface for `dev.aragent.agent.AgentNative` (`libaragent_android.so`).
+
+use std::{
+	panic::{AssertUnwindSafe, catch_unwind},
+	sync::{Arc, Mutex},
+};
+
+use jni::{
+	Env, EnvUnowned,
+	errors::{Result as JniResult, ThrowRuntimeExAndDefault},
+	objects::{JObject, JString},
+};
+use serde_json::json;
+
+use crate::Bridge;
+
+static BRIDGE: Mutex<Option<Arc<Bridge>>> = Mutex::new(None);
+
+fn error_json(message: &str) -> String {
+	json!({"ok": false, "error": message}).to_string()
+}
+
+fn protocol_error_json(id: &str, message: &str) -> String {
+	json!({
+		"v": 1,
+		"id": id,
+		"ok": false,
+		"error": {"code": "Internal", "message": message},
+	})
+	.to_string()
+}
+
+fn ok_json() -> String {
+	json!({"ok": true}).to_string()
+}
+
+fn string_arg(env: &mut Env<'_>, value: &JString<'_>) -> std::result::Result<String, String> {
+	value
+		.try_to_string(env)
+		.map_err(|_| "invalid JNI string argument".to_string())
+}
+
+fn respond<'local>(
+	unowned: &mut EnvUnowned<'local>,
+	panic_response: String,
+	run: impl FnOnce(&mut Env<'local>) -> String,
+) -> JString<'local> {
+	unowned
+		.with_env(|env| -> JniResult<JString<'local>> {
+			let text = catch_unwind(AssertUnwindSafe(|| run(env))).unwrap_or(panic_response);
+			env.new_string(text)
+		})
+		.resolve::<ThrowRuntimeExAndDefault>()
+}
+
+fn respond_void(unowned: &mut EnvUnowned<'_>, run: impl FnOnce()) {
+	unowned
+		.with_env(|_env| -> JniResult<()> {
+			if catch_unwind(AssertUnwindSafe(run)).is_err() {
+				// Panic must not cross the JNI boundary; operation is logged by Kotlin host.
+			}
+			Ok(())
+		})
+		.resolve::<ThrowRuntimeExAndDefault>();
+}
+
+fn bridge() -> Option<Arc<Bridge>> {
+	BRIDGE
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner)
+		.clone()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeInitRuntime<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+	sessions_dir: JString<'local>,
+	workspace_dir: JString<'local>,
+	router_url: JString<'local>,
+	api_key: JString<'local>,
+) -> JString<'local> {
+	respond(&mut env, error_json("internal panic"), |env| {
+		let (Ok(sessions_dir), Ok(workspace_dir), Ok(router_url), Ok(api_key)) = (
+			string_arg(env, &sessions_dir),
+			string_arg(env, &workspace_dir),
+			string_arg(env, &router_url),
+			string_arg(env, &api_key),
+		) else {
+			return error_json("invalid init argument");
+		};
+		let mut guard = BRIDGE
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		if guard.is_some() {
+			return error_json("runtime already initialized");
+		}
+		match Bridge::new(sessions_dir, workspace_dir, router_url, api_key) {
+			Ok(bridge) => {
+				*guard = Some(Arc::new(bridge));
+				ok_json()
+			},
+			Err(error) => error_json(&error.message),
+		}
+	})
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeRequest<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+	raw: JString<'local>,
+) -> JString<'local> {
+	respond(&mut env, protocol_error_json("", "internal panic"), |env| {
+		let Ok(raw) = string_arg(env, &raw) else {
+			return protocol_error_json("", "invalid request argument");
+		};
+		let id = aragent_engine::protocol::parse_id_only(&raw);
+		let Some(bridge) = bridge() else {
+			return protocol_error_json(&id, "runtime is not initialized");
+		};
+		bridge.request(&raw)
+	})
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeDrainEvents<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+) -> JString<'local> {
+	respond(&mut env, "[]".to_string(), |_env| {
+		let Some(bridge) = bridge() else {
+			return "[]".to_string();
+		};
+		let events = bridge.events();
+		serde_json::to_string(&events).unwrap_or_else(|_| "[]".to_string())
+	})
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeSetForeground<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+	active: jni::sys::jboolean,
+) {
+	respond_void(&mut env, || {
+		if let Some(bridge) = bridge() {
+			bridge.set_foreground(active);
+		}
+	});
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeShutdown<'local>(
+	mut env: EnvUnowned<'local>,
+	_this: JObject<'local>,
+) {
+	respond_void(&mut env, || {
+		let bridge = BRIDGE
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.take();
+		if let Some(bridge) = bridge {
+			bridge.shutdown();
+		}
+	});
+}

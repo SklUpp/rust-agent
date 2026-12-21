@@ -77,8 +77,50 @@ jobs:
       - name: Test workspace crates
         run: |
           cargo nextest run --no-fail-fast --locked \
-            -p pi-builtins -p pi-agent -p aragent -p aragent-jni -p pi-vcs -p pi-iso \
-            -p mini-agent -p mini-agent-jni
+            -p pi-builtins -p pi-agent -p aragent -p aragent-jni -p pi-vcs -p pi-iso
+
+  agent-engine-tests:
+    name: Agent engine host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-x86_64-v1
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
+            . "$HOME/.cargo/env"
+          fi
+          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          fi
+          rustup default "$RUST_TOOLCHAIN"
+          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
+          echo "$toolchain_bin" >> "$GITHUB_PATH"
+          echo "Using Rust toolchain: $(rustc +"$RUST_TOOLCHAIN" --version)"
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: agent-engine-host-v1
+          cache-workspace-crates: true
+          cache-on-failure: true
+      - name: Test agent engine crates
+        run: |
+          cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android
 
   router-android:
     name: Go router tests & 16 KB librouter.so
@@ -798,9 +840,9 @@ jobs:
           cd android
           ./gradlew --no-daemon --build-cache --stacktrace testDebugUnitTest
 
-  mini-agent-apk:
-    name: Build minimal mini-agent APK
-    needs: [rust-host-tests, router-android]
+  agent-apk:
+    name: Build Aragent APK
+    needs: [agent-engine-tests, router-android]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -876,10 +918,10 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: mini-agent-android-v1
+          key: agent-android-v1
           cache-workspace-crates: true
           cache-on-failure: true
-      - name: Build libminiagent.so
+      - name: Build libaragent_android.so
         env:
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
@@ -893,41 +935,43 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
           export TARGET_CC="$CC_aarch64_linux_android"
           export TARGET_AR="$AR_aarch64_linux_android"
-          cargo build --profile android-apk --locked -p mini-agent-jni --target aarch64-linux-android
-          BIN="target/aarch64-linux-android/android-apk/libminiagent.so"
+          cargo build --profile android-apk --locked -p aragent-android --target aarch64-linux-android
+          BIN="target/aarch64-linux-android/android-apk/libaragent_android.so"
           test -s "$BIN"
-          mkdir -p dist-mini
-          cp "$BIN" dist-mini/libminiagent.so
-          "$TOOLCHAIN/llvm-strip" dist-mini/libminiagent.so
+          mkdir -p dist-agent
+          cp "$BIN" dist-agent/libaragent_android.so
+          "$TOOLCHAIN/llvm-strip" dist-agent/libaragent_android.so
           .github/scripts/check-16kb-elf.sh \
-            "$TOOLCHAIN/llvm-readelf" dist-mini/libminiagent.so
+            "$TOOLCHAIN/llvm-readelf" dist-agent/libaragent_android.so
       - name: Download librouter.so
         uses: actions/download-artifact@v4
         with:
           name: android-router-lib
           path: native-libs
-      - name: Assemble minimal debug and release APKs
+      - name: Assemble debug and release APKs
         run: |
           set -euo pipefail
-          jnilibs="android/mini-app/src/main/jniLibs/arm64-v8a"
+          jnilibs="android/agent-app/src/main/jniLibs/arm64-v8a"
           mkdir -p "$jnilibs"
-          cp dist-mini/libminiagent.so "$jnilibs/libminiagent.so"
+          cp dist-agent/libaragent_android.so "$jnilibs/libaragent_android.so"
           cp native-libs/librouter.so "$jnilibs/librouter.so"
-          chmod 0755 "$jnilibs/libminiagent.so" "$jnilibs/librouter.so"
+          chmod 0755 "$jnilibs/libaragent_android.so" "$jnilibs/librouter.so"
           chmod +x android/gradlew
           cd android
-          ./gradlew --no-daemon --build-cache --stacktrace :mini-app:assembleDebug :mini-app:assembleRelease
-      - name: Verify minimal APKs
+          ./gradlew --no-daemon --build-cache --stacktrace \
+            :agent-app:assembleDebug \
+            :agent-app:assembleRelease
+      - name: Verify Aragent APKs
         run: |
           set -euo pipefail
-          DEBUG_APK="$(find android/mini-app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1)"
-          RELEASE_APK="$(find android/mini-app/build/outputs/apk/release -name '*.apk' -type f | head -n 1)"
+          DEBUG_APK="$(find android/agent-app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1)"
+          RELEASE_APK="$(find android/agent-app/build/outputs/apk/release -name '*.apk' -type f | head -n 1)"
           test -s "$DEBUG_APK"
           test -s "$RELEASE_APK"
           for APK in "$DEBUG_APK" "$RELEASE_APK"; do
             listing="$(unzip -l "$APK")"
             for entry in \
-              lib/arm64-v8a/libminiagent.so \
+              lib/arm64-v8a/libaragent_android.so \
               lib/arm64-v8a/librouter.so \
               classes.dex; do
               grep -qF "$entry" <<<"$listing" \
@@ -936,15 +980,15 @@ jobs:
             (cd "$(dirname "$APK")" && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256")
           done
           ls -lh "$DEBUG_APK" "$RELEASE_APK"
-      - name: Upload minimal APKs
+      - name: Upload Aragent APKs
         uses: actions/upload-artifact@v4
         with:
-          name: mini-agent-apks
+          name: agent-apks
           path: |
-            android/mini-app/build/outputs/apk/debug/*.apk
-            android/mini-app/build/outputs/apk/release/*.apk
-            android/mini-app/build/outputs/apk/debug/*.sha256
-            android/mini-app/build/outputs/apk/release/*.sha256
+            android/agent-app/build/outputs/apk/debug/*.apk
+            android/agent-app/build/outputs/apk/release/*.apk
+            android/agent-app/build/outputs/apk/debug/*.sha256
+            android/agent-app/build/outputs/apk/release/*.sha256
           if-no-files-found: error
 
   build-android-apk:

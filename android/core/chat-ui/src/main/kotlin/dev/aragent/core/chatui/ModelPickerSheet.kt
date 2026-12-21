@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -151,7 +151,11 @@ fun ModelPickerSheet(
                     modifier = Modifier.heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(filteredModels, key = { it.label }, contentType = { "model-row" }) { model ->
+                    itemsIndexed(
+                        items = filteredModels,
+                        key = { index, model -> "${model.provider}\u0000${model.modelId}\u0000$index" },
+                        contentType = { _, _ -> "model-row" },
+                    ) { _, model ->
                         val selected = model.label == currentModel
                         Surface(
                             color = if (selected) {

@@ -71,7 +71,7 @@ domain: meta
 | `architecture/c4-deployment.md` | C4 Deployment: процессы `app`/`:router` и хранилище на устройстве (2026-12-21) |
 | `architecture/c4-codegraph.md` | объединённая карта C4 + CodeGraph: процессы, компоненты и `file:line` якоря (2026-12-21) |
 | `architecture/native-android-agent-architecture.md` | слоистая архитектура нативного Android-агента: L0–L4, JSONL-журнал, app-server/`:server`/`:router`, порты, extensions, инварианты (проект, 2026-12-21) |
-| `architecture/minimal-agent-router.md` | минимальный агент v0 с роутером: `crates/mini-agent`+`crates/mini-agent-jni`, `android/mini-app`, JSONL на сессию, tools, router adapter, инварианты (проект, 2026-12-21) |
+| `architecture/minimal-agent-router.md` | минимальный агент v0 с роутером: `crates/aragent-engine`+`crates/aragent-android`, `android/agent-app`, JSONL на сессию, tools, router adapter, инварианты (проект, 2026-12-21) |
 | `architecture/minimal-agent-router-implementation.md` | минимальная реализация v0: точечные изменения, новые крейты/модуль, протокол/JNI/UI/CI, тесты и открытые решения (проект, 2026-12-21) |
 | `status/layered-architecture-design-worklog.md` | рабочий журнал и ветви исследования слоистой архитектуры (2026-12-21) |
 

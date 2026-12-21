@@ -2,8 +2,8 @@
 members = [
    "crates/aragent",
    "crates/aragent-jni",
-   "crates/mini-agent",
-   "crates/mini-agent-jni",
+   "crates/aragent-engine",
+   "crates/aragent-android",
    "crates/pi-agent",
    "crates/pi-ast",
    "crates/pi-builtins",

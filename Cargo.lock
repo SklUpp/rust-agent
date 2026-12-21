@@ -198,6 +198,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "aragent-android"
+version = "0.2.0-dev.1"
+dependencies = [
+ "aragent-engine",
+ "async-trait",
+ "flume",
+ "futures",
+ "jni",
+ "libc",
+ "pi-shell",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "webpki-roots",
+]
+
+[[package]]
+name = "aragent-engine"
+version = "0.2.0-dev.1"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+]
+
+[[package]]
 name = "aragent-jni"
 version = "0.2.0-dev.1"
 dependencies = [
@@ -4451,37 +4482,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "mini-agent"
-version = "0.2.0-dev.1"
-dependencies = [
- "async-trait",
- "serde",
- "serde_json",
- "thiserror 2.0.20",
- "tokio",
-]
-
-[[package]]
-name = "mini-agent-jni"
-version = "0.2.0-dev.1"
-dependencies = [
- "async-trait",
- "flume",
- "futures",
- "jni",
- "libc",
- "mini-agent",
- "pi-shell",
- "reqwest 0.13.5",
- "rustls",
- "serde",
- "serde_json",
- "thiserror 2.0.20",
- "tokio",
- "webpki-roots",
 ]
 
 [[package]]

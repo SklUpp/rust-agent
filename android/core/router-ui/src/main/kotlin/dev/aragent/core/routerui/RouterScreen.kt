@@ -88,6 +88,7 @@ import dev.aragent.core.ui.ErrorStateCard
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.StatusDot
 import kotlinx.coroutines.delay
+import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -630,6 +631,12 @@ private fun RouterPanelWebView(
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
+            val panelBridge = AragentPanelBridge(
+                viewProvider = { webView },
+                expectedPort = expectedPort,
+                onOpenExternal = { externalUrl -> openInBrowser(context, externalUrl) },
+            )
+            var bridgeAttached = false
             WebView(ctx).apply {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -640,14 +647,8 @@ private fun RouterPanelWebView(
                 settings.setSupportMultipleWindows(true)
                 settings.javaScriptCanOpenWindowsAutomatically = true
                 CookieManager.getInstance().setAcceptCookie(true)
-                addJavascriptInterface(
-                    AragentPanelBridge(
-                        viewProvider = { webView },
-                        expectedPort = expectedPort,
-                        onOpenExternal = { externalUrl -> openInBrowser(context, externalUrl) },
-                    ),
-                    PANEL_BRIDGE_NAME,
-                )
+                addJavascriptInterface(panelBridge, PANEL_BRIDGE_NAME)
+                bridgeAttached = true
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                         onProgress(newProgress)
@@ -670,14 +671,20 @@ private fun RouterPanelWebView(
                                     if (!handled.compareAndSet(false, true)) return
                                     when {
                                         RouterUrlGuard.isExternalHttps(target) -> {
-                                            RouterScreenLog.i(RouterScreenLog.TAG_WEB, "WebView window.open -> browser $target")
+                                            RouterScreenLog.i(
+                                                RouterScreenLog.TAG_WEB,
+                                                "WebView window.open -> browser ${RouterScreenLog.redactUrl(target)}",
+                                            )
                                             openInBrowser(context, target)
                                         }
                                         RouterUrlGuard.isLocalManagementNavigation(target, expectedPort) -> {
                                             hostView.loadUrl(target)
                                         }
                                         else -> {
-                                            RouterScreenLog.w(RouterScreenLog.TAG_WEB, "Blocked WebView popup navigation to $target")
+                                            RouterScreenLog.w(
+                                                RouterScreenLog.TAG_WEB,
+                                                "Blocked WebView popup navigation to ${RouterScreenLog.redactUrl(target)}",
+                                            )
                                         }
                                     }
                                     popupView.post {
@@ -703,6 +710,19 @@ private fun RouterPanelWebView(
                                         routeTarget(popupView, url)
                                     }
                                 }
+
+                                override fun shouldInterceptRequest(
+                                    popupView: WebView,
+                                    request: WebResourceRequest,
+                                ): WebResourceResponse? {
+                                    val url = request.url?.toString().orEmpty()
+                                    if (RouterUrlGuard.isAllowedSubresourceUrl(url, expectedPort)) return null
+                                    RouterScreenLog.w(
+                                        RouterScreenLog.TAG_WEB,
+                                        "Blocked WebView popup subresource ${RouterScreenLog.redactUrl(url)}",
+                                    )
+                                    return blockedSubresourceResponse()
+                                }
                             }
                         }
                         transport.webView = popup
@@ -713,9 +733,11 @@ private fun RouterPanelWebView(
                     override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
                         val level = consoleMessage.messageLevel()
                         if (level == ConsoleMessage.MessageLevel.ERROR || level == ConsoleMessage.MessageLevel.WARNING) {
+                            val source = RouterLogSanitizer.redactUrl(consoleMessage.sourceId() ?: "")
+                            val text = RouterLogSanitizer.redactMessage(consoleMessage.message() ?: "")
                             RouterScreenLog.w(
                                 RouterScreenLog.TAG_WEB,
-                                "WebView console [$level] ${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}: ${consoleMessage.message()}",
+                                "WebView console [$level] $source:${consoleMessage.lineNumber()}: $text",
                             )
                         }
                         return super.onConsoleMessage(consoleMessage)
@@ -728,8 +750,31 @@ private fun RouterPanelWebView(
                         favicon: android.graphics.Bitmap?,
                     ) {
                         super.onPageStarted(view, url, favicon)
+                        if (url != null && url != "about:blank") {
+                            val localDocument = RouterUrlGuard.isLocalManagementNavigation(url, expectedPort)
+                            if (localDocument && !bridgeAttached) {
+                                view.addJavascriptInterface(panelBridge, PANEL_BRIDGE_NAME)
+                                bridgeAttached = true
+                            } else if (!localDocument && bridgeAttached) {
+                                view.removeJavascriptInterface(PANEL_BRIDGE_NAME)
+                                bridgeAttached = false
+                            }
+                        }
                         pageLoaded = false
                         onStarted()
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: WebView,
+                        request: WebResourceRequest,
+                    ): WebResourceResponse? {
+                        val url = request.url?.toString().orEmpty()
+                        if (RouterUrlGuard.isAllowedSubresourceUrl(url, expectedPort)) return null
+                        RouterScreenLog.w(
+                            RouterScreenLog.TAG_WEB,
+                            "Blocked WebView subresource ${RouterScreenLog.redactUrl(url)}",
+                        )
+                        return blockedSubresourceResponse()
                     }
 
                     override fun onReceivedError(
@@ -737,9 +782,11 @@ private fun RouterPanelWebView(
                         request: WebResourceRequest,
                         error: WebResourceErrorCompat,
                     ) {
+                        val url = RouterScreenLog.redactUrl(request.url?.toString().orEmpty())
+                        val description = RouterScreenLog.redactMessage(error.description?.toString().orEmpty())
                         RouterScreenLog.w(
                             RouterScreenLog.TAG_WEB,
-                            "WebView error main=${request.isForMainFrame} url=${request.url} code=${error.errorCode} desc=${error.description}",
+                            "WebView error main=${request.isForMainFrame} url=$url code=${error.errorCode} desc=$description",
                         )
                         if (request.isForMainFrame && !error.isNavigationAbort()) {
                             onFailure(RouterPanelFailure.LoadFailed)
@@ -751,9 +798,10 @@ private fun RouterPanelWebView(
                         request: WebResourceRequest,
                         errorResponse: WebResourceResponse,
                     ) {
+                        val url = RouterScreenLog.redactUrl(request.url?.toString().orEmpty())
                         RouterScreenLog.w(
                             RouterScreenLog.TAG_WEB,
-                            "WebView HTTP ${errorResponse.statusCode} main=${request.isForMainFrame} url=${request.url}",
+                            "WebView HTTP ${errorResponse.statusCode} main=${request.isForMainFrame} url=$url",
                         )
                         if (request.isForMainFrame) {
                             onFailure(RouterPanelFailure.HttpError(errorResponse.statusCode))
@@ -800,20 +848,32 @@ private fun RouterPanelWebView(
                         val url = request.url.toString()
                         if (RouterUrlGuard.isLocalManagementNavigation(url, expectedPort)) return false
                         if (RouterUrlGuard.isExternalHttps(url)) {
-                            RouterScreenLog.i(RouterScreenLog.TAG_WEB, "WebView external OAuth -> browser $url")
+                            RouterScreenLog.i(
+                                RouterScreenLog.TAG_WEB,
+                                "WebView external OAuth -> browser ${RouterScreenLog.redactUrl(url)}",
+                            )
                             openInBrowser(context, url)
                             return true
                         }
-                        RouterScreenLog.w(RouterScreenLog.TAG_WEB, "Blocked WebView navigation to $url")
+                        RouterScreenLog.w(
+                            RouterScreenLog.TAG_WEB,
+                            "Blocked WebView navigation to ${RouterScreenLog.redactUrl(url)}",
+                        )
                         return true
                     }
                 }
                 if (RouterUrlGuard.isAllowedPanelUrl(panelUrl, expectedPort)) {
-                    RouterScreenLog.i(RouterScreenLog.TAG_WEB, "WebView loadUrl $panelUrl")
+                    RouterScreenLog.i(
+                        RouterScreenLog.TAG_WEB,
+                        "WebView loadUrl ${RouterScreenLog.redactUrl(panelUrl)}",
+                    )
                     loadedPanelUrl = panelUrl
                     loadUrl(panelUrl, panelAuthHeaders(managementKey))
                 } else {
-                    RouterScreenLog.w(RouterScreenLog.TAG_WEB, "Blocked initial WebView panel URL $panelUrl")
+                    RouterScreenLog.w(
+                        RouterScreenLog.TAG_WEB,
+                        "Blocked initial WebView panel URL ${RouterScreenLog.redactUrl(panelUrl)}",
+                    )
                 }
                 webView = this
                 onWebViewCreated(this)
@@ -822,7 +882,10 @@ private fun RouterPanelWebView(
         update = { view ->
             view.setBackgroundColor(background.toArgb())
             if (loadedPanelUrl != panelUrl && RouterUrlGuard.isAllowedPanelUrl(panelUrl, expectedPort)) {
-                RouterScreenLog.i(RouterScreenLog.TAG_WEB, "WebView panelUrl changed -> loadUrl $panelUrl")
+                RouterScreenLog.i(
+                    RouterScreenLog.TAG_WEB,
+                    "WebView panelUrl changed -> loadUrl ${RouterScreenLog.redactUrl(panelUrl)}",
+                )
                 loadedPanelUrl = panelUrl
                 view.loadUrl(panelUrl, panelAuthHeaders(managementKey))
             }
@@ -934,13 +997,21 @@ private class AragentPanelBridge(
         view.post {
             val current = view.url
             if (current != null &&
+                RouterUrlGuard.isExpectedOrigin(current, expectedPort) &&
                 RouterUrlGuard.isLocalManagementNavigation(current, expectedPort) &&
                 RouterUrlGuard.isExternalHttps(url)
             ) {
-                RouterScreenLog.i(RouterScreenLog.TAG_WEB, "WebView bridge window.open -> browser $url")
+                RouterScreenLog.i(
+                    RouterScreenLog.TAG_WEB,
+                    "WebView bridge window.open -> browser ${RouterScreenLog.redactUrl(url)}",
+                )
                 onOpenExternal(url)
             } else {
-                RouterScreenLog.w(RouterScreenLog.TAG_WEB, "Blocked WebView bridge openExternal url=$url from=$current")
+                RouterScreenLog.w(
+                    RouterScreenLog.TAG_WEB,
+                    "Blocked WebView bridge openExternal url=${RouterScreenLog.redactUrl(url)} " +
+                        "from=${RouterScreenLog.redactUrl(current ?: "")}",
+                )
             }
         }
     }
@@ -984,23 +1055,41 @@ private fun openInBrowser(context: Context, url: String) {
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }.onFailure { fallbackError ->
-            RouterScreenLog.w(RouterScreenLog.TAG_WEB, "No browser available for $url", fallbackError)
+            RouterScreenLog.w(
+                RouterScreenLog.TAG_WEB,
+                "No browser available for ${RouterScreenLog.redactUrl(url)}",
+                fallbackError,
+            )
         }
     }
 }
 
+private fun blockedSubresourceResponse(): WebResourceResponse =
+    WebResourceResponse(
+        "text/plain",
+        "utf-8",
+        403,
+        "Forbidden",
+        emptyMap<String, String>(),
+        ByteArrayInputStream(ByteArray(0)),
+    )
+
 private object RouterScreenLog {
     const val TAG_WEB = "AragentWeb"
 
+    fun redactUrl(url: String): String = RouterLogSanitizer.redactUrl(url)
+
+    fun redactMessage(message: String): String = RouterLogSanitizer.redactMessage(message)
+
     fun i(tag: String, message: String) {
-        Log.i(tag, message)
+        Log.i(tag, RouterLogSanitizer.redactMessage(message))
     }
 
     fun w(tag: String, message: String, throwable: Throwable? = null) {
-        if (throwable == null) Log.w(tag, message) else Log.w(tag, message, throwable)
+        Log.w(tag, RouterLogSanitizer.formatMessage(message, throwable))
     }
 
     fun e(tag: String, message: String, throwable: Throwable? = null) {
-        if (throwable == null) Log.e(tag, message) else Log.e(tag, message, throwable)
+        Log.e(tag, RouterLogSanitizer.formatMessage(message, throwable))
     }
 }
