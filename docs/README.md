@@ -3,7 +3,7 @@ title: "Документация aragent"
 kind: index
 status: active
 date: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-21
 domain: meta
 ---
 
@@ -64,6 +64,16 @@ domain: meta
 | `architecture/android-apk-agent-design.md` | согласованный проект временного разворота на standalone Android APK-агент (Compose + `aragent-jni` + `:router` `CLIProxyAPI`, 2026-12-08) |
 | `architecture/android-apk-agent-plan.md` | план реализации Android APK-агента `e15` (`feat/android-apk`: Gradle/Compose `android/`, Go `router-android/`, Rust `crates/aragent-jni/`, 2026-12-08) |
 | `architecture/ui-redesign.md` | исследование UI/UX Android-клиента, контракт токенов/компонентов и план волн (2026-12-09) |
+| `architecture/c4-context.md` | C4 Context: система Aragent и внешние участники (2026-12-21) |
+| `architecture/c4-containers.md` | C4 Container: APK-контейнеры, `libaragent.so`, `librouter.so`, SQLite (2026-12-21) |
+| `architecture/c4-components-runtime.md` | C4 Component: внутренности Rust-runtime и `pi-agent` (2026-12-21) |
+| `architecture/c4-dynamic-turn.md` | C4 Dynamic: прохождение пользовательского turn (2026-12-21) |
+| `architecture/c4-deployment.md` | C4 Deployment: процессы `app`/`:router` и хранилище на устройстве (2026-12-21) |
+| `architecture/c4-codegraph.md` | объединённая карта C4 + CodeGraph: процессы, компоненты и `file:line` якоря (2026-12-21) |
+| `architecture/native-android-agent-architecture.md` | слоистая архитектура нативного Android-агента: L0–L4, JSONL-журнал, app-server/`:server`/`:router`, порты, extensions, инварианты (проект, 2026-12-21) |
+| `architecture/minimal-agent-router.md` | минимальный агент v0 с роутером: `crates/mini-agent`+`crates/mini-agent-jni`, `android/mini-app`, JSONL на сессию, tools, router adapter, инварианты (проект, 2026-12-21) |
+| `architecture/minimal-agent-router-implementation.md` | минимальная реализация v0: точечные изменения, новые крейты/модуль, протокол/JNI/UI/CI, тесты и открытые решения (проект, 2026-12-21) |
+| `status/layered-architecture-design-worklog.md` | рабочий журнал и ветви исследования слоистой архитектуры (2026-12-21) |
 
 ## Архив исследований
 
