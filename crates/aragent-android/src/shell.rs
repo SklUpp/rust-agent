@@ -434,8 +434,10 @@ mod tests {
 		assert_eq!(bounded.dropped, 4_000);
 		assert_eq!(bounded.len, 20_000);
 		let finished = bounded.finish();
-		assert_eq!(finished.len(), 20_000);
-		assert!(finished.starts_with('a'));
+		let prefix = "[output truncated: 4000 earlier bytes dropped; showing tail]\n";
+		assert_eq!(finished.len(), prefix.len() + 20_000);
+		assert!(finished.starts_with(prefix));
+		assert!(finished[prefix.len()..].starts_with('a'));
 		assert!(finished.ends_with(&"b".repeat(12_000)));
 	}
 

@@ -598,9 +598,13 @@ mod tests {
 		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
 		let content = "a\r\n\r\nb\nc\n";
 		fs::write(root.join("lines.txt"), content).expect("write lines");
+		let whole = workspace
+			.read_text("lines.txt", None, None)
+			.await
+			.expect("read whole file");
+		assert_eq!(whole.as_str(), content);
 		let lines: Vec<&str> = content.lines().collect();
 		for (offset, limit) in [
-			(None, None),
 			(Some(0), None),
 			(None, Some(2)),
 			(Some(1), Some(2)),
