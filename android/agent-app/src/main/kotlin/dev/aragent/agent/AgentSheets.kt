@@ -1,0 +1,854 @@
+package dev.aragent.agent
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.AragentPill
+import dev.aragent.core.ui.AragentSpacingTokens
+import dev.aragent.core.ui.ErrorBannerCard
+import dev.aragent.core.ui.ListRowItem
+import dev.aragent.core.ui.LoadingRow
+
+@Composable
+internal fun MessageActionsDialog(
+    message: ChatMessage,
+    onCopy: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.message_actions_title)) },
+        text = {
+            Text(
+                text = message.text,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onCopy,
+                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stringResource(R.string.copy),
+                    modifier = Modifier.padding(start = AragentSpacingTokens.xs),
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+            ) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
+@Composable
+internal fun ApprovalDialog(
+    approval: UiApproval,
+    error: String?,
+    submitting: Boolean,
+    onRespond: (Boolean) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text(stringResource(R.string.approval_required)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs)) {
+                    Text(
+                        text = stringResource(R.string.approval_tool_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SelectionContainer {
+                        Text(
+                            text = approval.tool,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                if (approval.callId.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs)) {
+                        Text(
+                            text = stringResource(R.string.approval_call_id_label),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        SelectionContainer {
+                            Text(
+                                text = approval.callId,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+                }
+                if (approval.summary.isNotBlank()) {
+                    Text(
+                        text = approval.summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                if (approval.args.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.approval_args_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            CopyIconButton(
+                                text = approval.args,
+                                description = stringResource(R.string.approval_copy_args),
+                                stateKey = "approval-${approval.requestId}-args",
+                            )
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            SelectionContainer {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 128.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(AragentSpacingTokens.sm),
+                                ) {
+                                    Text(
+                                        text = approval.args,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.approval_mutation_warning),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (error != null) {
+                    Text(
+                        text = error,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onRespond(true) },
+                enabled = !submitting,
+                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+            ) {
+                Text(stringResource(R.string.approval_allow))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = { onRespond(false) },
+                enabled = !submitting,
+                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+            ) {
+                Text(stringResource(R.string.approval_deny))
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SessionsSheet(
+    state: AgentChatUiState,
+    viewModel: AgentChatViewModel,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<UiSession?>(null) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val canMutate = state.connected &&
+        !state.connecting &&
+        !state.running &&
+        !state.sessionBusy &&
+        !state.sessionsLoading
+    val canRefresh = canMutate
+    val filteredSessions = remember(state.sessions, query) {
+        val needle = query.trim()
+        if (needle.isEmpty()) {
+            state.sessions
+        } else {
+            state.sessions.filter { session ->
+                session.id.contains(needle, ignoreCase = true) ||
+                    session.workspace.contains(needle, ignoreCase = true)
+            }
+        }
+    }
+    ModalBottomSheet(
+        onDismissRequest = viewModel::closeSessions,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AragentSpacingTokens.lg)
+                .padding(bottom = AragentSpacingTokens.xl),
+            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+            ) {
+                Text(
+                    text = stringResource(R.string.sessions_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = viewModel::refreshSessions,
+                    enabled = canRefresh,
+                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                ) {
+                    if (state.sessionsLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = stringResource(R.string.sessions_refresh_description),
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = viewModel::newSession,
+                    enabled = canMutate,
+                    modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.sessions_new),
+                        modifier = Modifier.padding(start = AragentSpacingTokens.xs),
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                placeholder = { Text(stringResource(R.string.sessions_search_hint)) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = { query = "" },
+                            modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.sessions_clear_search),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val error = state.error
+            if (error != null) {
+                ErrorBannerCard(
+                    errorText = error,
+                    onDismiss = viewModel::dismissError,
+                )
+            }
+            when {
+                state.sessionsLoading && state.sessions.isEmpty() -> {
+                    LoadingRow(label = stringResource(R.string.sessions_loading))
+                }
+                state.sessions.isEmpty() -> {
+                    EmptySheetMessage(
+                        title = stringResource(R.string.sessions_empty_title),
+                        body = stringResource(R.string.sessions_empty_body),
+                    )
+                }
+                filteredSessions.isEmpty() -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs)) {
+                        EmptySheetMessage(
+                            title = stringResource(R.string.sessions_no_match_title),
+                            body = stringResource(R.string.sessions_no_match_body),
+                        )
+                        TextButton(
+                            onClick = { query = "" },
+                            modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                        ) {
+                            Text(stringResource(R.string.sessions_clear_search))
+                        }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs),
+                    ) {
+                        items(filteredSessions, key = { it.id }) { session ->
+                            val isCurrent = session.id == state.sessionId
+                            SessionRow(
+                                session = session,
+                                isCurrent = isCurrent,
+                                canOpen = isCurrent || canMutate,
+                                canDelete = canMutate,
+                                onOpen = {
+                                    if (isCurrent) {
+                                        viewModel.closeSessions()
+                                    } else {
+                                        viewModel.openSession(session.id)
+                                    }
+                                },
+                                onDelete = { deleteTarget = session },
+                            )
+                        }
+                    }
+                    if (state.sessionsLoading) {
+                        LoadingRow(label = stringResource(R.string.sessions_refreshing))
+                    }
+                }
+            }
+        }
+    }
+    val target = deleteTarget
+    if (target != null) {
+        DeleteSessionDialog(
+            session = target,
+            canDelete = canMutate,
+            onConfirm = {
+                deleteTarget = null
+                viewModel.deleteSession(target.id)
+            },
+            onDismiss = { deleteTarget = null },
+        )
+    }
+}
+
+@Composable
+private fun SessionRow(
+    session: UiSession,
+    isCurrent: Boolean,
+    canOpen: Boolean,
+    canDelete: Boolean,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val workspace = session.workspace.trim()
+    val workspaceValue = if (workspace.isNotEmpty()) {
+        workspace
+    } else {
+        stringResource(R.string.sessions_workspace_unknown)
+    }
+    val created = formatSessionTime(session.createdAt)
+        ?: stringResource(R.string.sessions_unknown_time)
+    val deleteDescription = stringResource(R.string.sessions_delete_description, session.id)
+    ListRowItem(
+        title = session.id,
+        subtitle = stringResource(R.string.workspace_meta, workspaceValue),
+        meta = stringResource(R.string.sessions_created_meta, created),
+        selected = isCurrent,
+        enabled = canOpen,
+        onClick = onOpen,
+        trailing = {
+            if (isCurrent) {
+                AragentPill(text = stringResource(R.string.sessions_current))
+            }
+            IconButton(
+                onClick = onDelete,
+                enabled = canDelete,
+                modifier = Modifier.size(AragentDimensTokens.touchTarget),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = deleteDescription,
+                    tint = if (canDelete) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun DeleteSessionDialog(
+    session: UiSession,
+    canDelete: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val workspace = session.workspace.trim()
+    val message = if (workspace.isNotEmpty()) {
+        stringResource(
+            R.string.sessions_delete_message,
+            session.id,
+            workspaceDisplayName(workspace),
+        )
+    } else {
+        stringResource(R.string.sessions_delete_message_no_workspace, session.id)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.sessions_delete_title)) },
+        text = {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                enabled = canDelete,
+                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+            ) {
+                Text(
+                    text = stringResource(R.string.sessions_delete_confirm),
+                    color = if (canDelete) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+            ) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SessionInfoSheet(
+    state: AgentChatUiState,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = AragentSpacingTokens.lg)
+                .padding(bottom = AragentSpacingTokens.xl),
+            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.md),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.session_info_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.close),
+                    )
+                }
+            }
+            InfoSection(title = stringResource(R.string.session_info_status_section)) {
+                InfoRow(
+                    label = stringResource(R.string.session_info_connection),
+                    value = connectionLabel(state),
+                )
+                InfoRow(
+                    label = stringResource(R.string.session_info_status),
+                    value = agentStatusLabel(state),
+                )
+            }
+            val sessionId = state.sessionId?.takeIf { it.isNotBlank() }
+            if (sessionId == null) {
+                EmptySheetMessage(
+                    title = stringResource(R.string.session_info_empty_title),
+                    body = stringResource(R.string.session_info_empty_body),
+                )
+            } else {
+                InfoSection(title = stringResource(R.string.session_info_session_section)) {
+                    CopyableInfoRow(
+                        label = stringResource(R.string.session_info_session_id),
+                        value = sessionId,
+                        copyValue = sessionId,
+                        copyDescription = stringResource(R.string.session_info_copy_id),
+                        stateKey = "session-info-id",
+                        monospace = true,
+                    )
+                    val workspace = state.sessionInfo.workspace
+                    CopyableInfoRow(
+                        label = stringResource(R.string.session_info_workspace),
+                        value = if (workspace.isNotBlank()) {
+                            workspace
+                        } else {
+                            stringResource(R.string.session_info_not_recorded)
+                        },
+                        copyValue = workspace.takeIf { it.isNotBlank() },
+                        copyDescription = stringResource(R.string.session_info_copy_workspace),
+                        stateKey = "session-info-workspace",
+                        monospace = true,
+                    )
+                    InfoRow(
+                        label = stringResource(R.string.session_info_created),
+                        value = formatSessionTime(state.sessionInfo.createdAt)
+                            ?: stringResource(R.string.session_info_not_recorded),
+                    )
+                    InfoRow(
+                        label = stringResource(R.string.session_info_last_seq),
+                        value = if (state.sessionInfo.lastSeq >= 0L) {
+                            state.sessionInfo.lastSeq.toString()
+                        } else {
+                            stringResource(R.string.session_info_no_events)
+                        },
+                    )
+                    InfoRow(
+                        label = stringResource(R.string.session_info_interrupted_calls),
+                        value = state.sessionInfo.interruptedCalls.toString(),
+                    )
+                    InfoRow(
+                        label = stringResource(R.string.session_info_interrupted_turns),
+                        value = state.sessionInfo.interruptedTurns.toString(),
+                    )
+                }
+                val counts = remember(state.timeline) {
+                    TimelineCounts.from(state.timeline)
+                }
+                InfoSection(title = stringResource(R.string.session_info_transcript_section)) {
+                    InfoRow(
+                        label = stringResource(R.string.session_info_user_messages),
+                        value = counts.userMessages.toString(),
+                    )
+                    InfoRow(
+                        label = stringResource(R.string.session_info_assistant_messages),
+                        value = counts.assistantMessages.toString(),
+                    )
+                    InfoRow(
+                        label = stringResource(R.string.session_info_tools),
+                        value = counts.tools.toString(),
+                    )
+                    InfoRow(
+                        label = stringResource(R.string.session_info_failed_tools),
+                        value = counts.failedTools.toString(),
+                    )
+                    InfoRow(
+                        label = stringResource(R.string.session_info_truncated_tools),
+                        value = counts.truncatedTools.toString(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoSection(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(
+                    horizontal = AragentSpacingTokens.md,
+                    vertical = AragentSpacingTokens.sm,
+                ),
+                verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(
+    label: String,
+    value: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.45f),
+        )
+        SelectionContainer(modifier = Modifier.weight(0.55f)) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CopyableInfoRow(
+    label: String,
+    value: String,
+    copyValue: String?,
+    copyDescription: String,
+    stateKey: String,
+    monospace: Boolean = false,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SelectionContainer {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                )
+            }
+        }
+        CopyIconButton(
+            text = copyValue.orEmpty(),
+            description = copyDescription,
+            stateKey = stateKey,
+            enabled = copyValue != null,
+        )
+    }
+}
+
+@Composable
+private fun CopyIconButton(
+    text: String,
+    description: String,
+    stateKey: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    var copied by rememberSaveable(stateKey) { mutableStateOf(false) }
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    IconButton(
+        onClick = {
+            clipboard.setText(AnnotatedString(text))
+            copied = true
+        },
+        enabled = enabled,
+        modifier = modifier.size(AragentDimensTokens.touchTarget),
+    ) {
+        Icon(
+            imageVector = if (copied) Icons.Outlined.Check else AragentIcons.Outlined.ContentCopy,
+            contentDescription = if (copied) {
+                stringResource(R.string.copied)
+            } else {
+                description
+            },
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun EmptySheetMessage(
+    title: String,
+    body: String,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = AragentSpacingTokens.lg),
+        verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun connectionLabel(state: AgentChatUiState): String = when {
+    state.connecting -> stringResource(R.string.session_info_connecting)
+    state.connected -> stringResource(R.string.session_info_connected)
+    else -> stringResource(R.string.session_info_disconnected)
+}
+
+private data class TimelineCounts(
+    val userMessages: Int,
+    val assistantMessages: Int,
+    val tools: Int,
+    val failedTools: Int,
+    val truncatedTools: Int,
+) {
+    companion object {
+        fun from(timeline: List<ChatTimelineItem>): TimelineCounts {
+            var user = 0
+            var assistant = 0
+            var tools = 0
+            var failed = 0
+            var truncated = 0
+            timeline.forEach { entry ->
+                when (entry) {
+                    is ChatTimelineItem.Message -> when (entry.message.role) {
+                        "user" -> user++
+                        "assistant" -> assistant++
+                    }
+                    is ChatTimelineItem.Tool -> {
+                        tools++
+                        if (entry.tool.isError) failed++
+                        if (entry.tool.truncated) truncated++
+                    }
+                    is ChatTimelineItem.BashResult -> Unit
+                }
+            }
+            return TimelineCounts(
+                userMessages = user,
+                assistantMessages = assistant,
+                tools = tools,
+                failedTools = failed,
+                truncatedTools = truncated,
+            )
+        }
+    }
+}

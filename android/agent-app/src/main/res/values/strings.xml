@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_title">Aragent</string>
+    <string name="back">Back</string>
+    <string name="close">Close</string>
+    <string name="cancel">Cancel</string>
+    <string name="copy">Copy</string>
+    <string name="copied">Copied</string>
+    <string name="retry">Retry</string>
+    <string name="providers_title">Providers</string>
+
+    <string name="status_running">Running</string>
+    <string name="status_cancelling">Cancelling…</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="status_starting">Starting…</string>
+    <string name="status_ready">Ready</string>
+    <string name="status_thinking">Thinking…</string>
+    <string name="status_completed">Completed</string>
+    <string name="status_cancelled">Cancelled</string>
+    <string name="status_stopped">Stopped</string>
+    <string name="status_error">Error</string>
+
+    <string name="context_no_session">No session</string>
+    <string name="context_session">Session %1$s</string>
+    <string name="topbar_context_status">%1$s · %2$s</string>
+    <string name="workspace_meta">Workspace: %1$s</string>
+
+    <string name="more_actions">More actions</string>
+    <string name="model_select_placeholder">Select model</string>
+    <string name="model_none">none</string>
+    <string name="model_pill_description">Model: %1$s</string>
+    <string name="menu_sessions">Sessions</string>
+    <string name="menu_new_session">New session</string>
+    <string name="menu_session_info">Session info</string>
+    <string name="menu_refresh_models">Refresh models</string>
+    <string name="menu_cancel_turn">Cancel turn</string>
+
+    <string name="connecting_content_description">Connecting to router and server</string>
+    <string name="connecting_text">Connecting to router and server…</string>
+
+    <string name="connection_lost_title">Connection lost</string>
+    <string name="server_unreachable">Server unreachable</string>
+    <string name="assistant_responding">Assistant is responding</string>
+    <string name="cancelling_indicator">Cancelling the current turn</string>
+    <string name="chat_empty_state">No messages yet — type below to start</string>
+    <string name="composer_placeholder_no_model">Select a model to send</string>
+    <string name="composer_placeholder_message">Message</string>
+
+    <string name="message_actions_title">Message actions</string>
+    <string name="timeline_status">Status</string>
+    <string name="timeline_cancelled">Cancelled</string>
+    <string name="timeline_notice_description">%1$s: %2$s</string>
+
+    <string name="sessions_title">Sessions</string>
+    <string name="sessions_refresh_description">Refresh sessions</string>
+    <string name="sessions_new">New session</string>
+    <string name="sessions_search_hint">Search sessions…</string>
+    <string name="sessions_clear_search">Clear search</string>
+    <string name="sessions_loading">Loading sessions…</string>
+    <string name="sessions_refreshing">Refreshing sessions…</string>
+    <string name="sessions_empty_title">No sessions yet</string>
+    <string name="sessions_empty_body">Start a new session to begin a conversation.</string>
+    <string name="sessions_no_match_title">No matching sessions</string>
+    <string name="sessions_no_match_body">Try a different session ID or workspace.</string>
+    <string name="sessions_workspace_unknown">Workspace not recorded</string>
+    <string name="sessions_created_meta">Created %1$s</string>
+    <string name="sessions_unknown_time">unknown time</string>
+    <string name="sessions_current">Current</string>
+    <string name="sessions_delete_description">Delete session %1$s</string>
+    <string name="sessions_delete_title">Delete session?</string>
+    <string name="sessions_delete_message">Delete session %1$s in %2$s? Its conversation history will be permanently removed from this device.</string>
+    <string name="sessions_delete_message_no_workspace">Delete session %1$s? Its conversation history will be permanently removed from this device.</string>
+    <string name="sessions_delete_confirm">Delete</string>
+
+    <string name="session_info_title">Session info</string>
+    <string name="session_info_status_section">Connection and status</string>
+    <string name="session_info_connection">Connection</string>
+    <string name="session_info_status">Status</string>
+    <string name="session_info_connected">Connected</string>
+    <string name="session_info_connecting">Connecting</string>
+    <string name="session_info_disconnected">Disconnected</string>
+    <string name="session_info_session_section">Session</string>
+    <string name="session_info_session_id">Session ID</string>
+    <string name="session_info_workspace">Workspace</string>
+    <string name="session_info_created">Created</string>
+    <string name="session_info_last_seq">Last journal seq</string>
+    <string name="session_info_interrupted_calls">Interrupted calls</string>
+    <string name="session_info_interrupted_turns">Interrupted turns</string>
+    <string name="session_info_not_recorded">Not recorded</string>
+    <string name="session_info_no_events">No events yet</string>
+    <string name="session_info_copy_id">Copy session ID</string>
+    <string name="session_info_copy_workspace">Copy workspace path</string>
+    <string name="session_info_transcript_section">Current transcript</string>
+    <string name="session_info_user_messages">User messages</string>
+    <string name="session_info_assistant_messages">Assistant messages</string>
+    <string name="session_info_tools">Tool calls</string>
+    <string name="session_info_failed_tools">Failed tools</string>
+    <string name="session_info_truncated_tools">Truncated tool results</string>
+    <string name="session_info_empty_title">No active session</string>
+    <string name="session_info_empty_body">Start or open a session to inspect its workspace and journal details.</string>
+
+    <string name="approval_required">Approval required</string>
+    <string name="approval_tool_label">Tool</string>
+    <string name="approval_call_id_label">Call ID</string>
+    <string name="approval_args_label">Arguments</string>
+    <string name="approval_copy_args">Copy arguments</string>
+    <string name="approval_mutation_warning">Allowing a mutating tool may change files in this workspace. Deny if you did not expect this action.</string>
+    <string name="approval_allow">Allow</string>
+    <string name="approval_deny">Deny</string>
+</resources>
