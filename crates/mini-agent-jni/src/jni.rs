@@ -9,7 +9,6 @@ use jni::{
 	Env, EnvUnowned,
 	errors::{Result as JniResult, ThrowRuntimeExAndDefault},
 	objects::{JObject, JString},
-	refs::Reference,
 };
 use serde_json::json;
 
@@ -140,7 +139,7 @@ pub extern "system" fn Java_dev_aragent_mini_MiniAgentJni_nativeSetForeground<'l
 ) {
 	respond_void(&mut env, || {
 		if let Some(bridge) = bridge() {
-			bridge.set_foreground(active != 0);
+			bridge.set_foreground(active);
 		}
 	});
 }
