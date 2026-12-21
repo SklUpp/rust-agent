@@ -25,6 +25,7 @@ data class ToolRun(
     val output: String = "",
     val running: Boolean = true,
     val isError: Boolean = false,
+    val truncated: Boolean = false,
 )
 
 data class ChatModelOption(

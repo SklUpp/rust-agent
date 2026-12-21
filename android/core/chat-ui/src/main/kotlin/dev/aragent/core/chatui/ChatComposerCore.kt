@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -26,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentDimensTokens
@@ -42,8 +45,10 @@ fun ChatComposerCore(
     onSend: () -> Unit,
     onAbort: () -> Unit,
     modifier: Modifier = Modifier,
+    aborting: Boolean = false,
 ) {
     val canSend = enabled && sendEnabled && draft.isNotBlank() && !streaming
+    val cancellingDescription = stringResource(R.string.cancelling_turn)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 2.dp,
@@ -99,16 +104,37 @@ fun ChatComposerCore(
                 },
             )
             if (streaming) {
+                val cancelling = aborting
                 FilledIconButton(
                     onClick = onAbort,
-                    enabled = enabled,
-                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                    enabled = enabled && !cancelling,
+                    modifier = Modifier
+                        .size(AragentDimensTokens.touchTarget)
+                        .then(
+                            if (cancelling) {
+                                Modifier.semantics {
+                                    contentDescription = cancellingDescription
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     ),
                 ) {
-                    Icon(AragentIcons.Outlined.Stop, contentDescription = stringResource(R.string.stop_turn))
+                    if (cancelling) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Icon(AragentIcons.Outlined.Stop, contentDescription = stringResource(R.string.stop_turn))
+                    }
                 }
             } else {
                 FilledIconButton(

@@ -136,6 +136,14 @@ fun ToolExecutionCard(tool: ToolRun) {
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
+                if (tool.truncated) {
+                    Text(
+                        text = stringResource(R.string.tool_truncated),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColors.warning,
+                        maxLines = 1,
+                    )
+                }
                 when {
                     tool.running -> CircularProgressIndicator(
                         modifier = Modifier.size(14.dp),

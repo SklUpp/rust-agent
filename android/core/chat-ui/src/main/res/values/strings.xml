@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="active">Active</string>
+    <string name="cancelling_turn">Cancelling turn…</string>
     <string name="clear">Clear</string>
     <string name="clear_search">Clear search</string>
     <string name="completed">Completed</string>
@@ -39,4 +40,5 @@
     <string name="tool_running">Running…</string>
     <string name="tool_show_all">Show all</string>
     <string name="tool_show_less">Show less</string>
+    <string name="tool_truncated">Truncated</string>
 </resources>
