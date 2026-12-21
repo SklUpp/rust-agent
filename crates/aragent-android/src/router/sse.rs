@@ -11,7 +11,9 @@ use std::{
 	pin::Pin,
 };
 
-use aragent_engine::{ApiError, DeltaCallback, ErrorCode, ModelResponse, Result, ToolCall};
+use aragent_engine::{
+	ApiError, DeltaCallback, ErrorCode, ModelDelta, ModelResponse, ModelUsage, Result, ToolCall,
+};
 use futures::{Stream, StreamExt};
 use serde_json::{Map, Value, json};
 
@@ -29,6 +31,7 @@ pub(crate) struct StreamChunk {
 	pub reasoning: Option<String>,
 	pub refusal: Option<String>,
 	pub tool_call_deltas: Vec<ToolCallDelta>,
+	pub usage: Option<ModelUsage>,
 	pub is_done: bool,
 	pub stop_reason: Option<StopReason>,
 	pub finish_reason: Option<String>,
@@ -66,6 +69,7 @@ fn empty_chunk(is_done: bool) -> StreamChunk {
 		reasoning: None,
 		refusal: None,
 		tool_call_deltas: Vec::new(),
+		usage: None,
 		is_done,
 		stop_reason: None,
 		finish_reason: None,
@@ -85,6 +89,45 @@ fn first_reasoning_text(object: &Map<String, Value>) -> Option<String> {
 	["reasoning_content", "reasoning", "reasoning_text"]
 		.into_iter()
 		.find_map(|key| nonempty_string(object.get(key)))
+}
+
+fn usage_count(object: &Map<String, Value>, key: &str) -> Option<u64> {
+	object.get(key).and_then(Value::as_u64)
+}
+
+fn usage_count_any(object: &Map<String, Value>, keys: &[&str]) -> Option<u64> {
+	keys.iter().find_map(|key| usage_count(object, key))
+}
+
+fn nested_usage_count(object: &Map<String, Value>, details_key: &str, field: &str) -> Option<u64> {
+	object
+		.get(details_key)
+		.and_then(Value::as_object)
+		.and_then(|details| usage_count(details, field))
+}
+
+fn has_usage(usage: &ModelUsage) -> bool {
+	usage.input_tokens.is_some()
+		|| usage.output_tokens.is_some()
+		|| usage.cache_read_tokens.is_some()
+		|| usage.cache_write_tokens.is_some()
+}
+
+fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
+	let usage = value?.as_object()?;
+	let parsed = ModelUsage {
+		input_tokens: usage_count_any(usage, &["prompt_tokens", "input_tokens"]),
+		output_tokens: usage_count_any(usage, &["completion_tokens", "output_tokens"]),
+		cache_read_tokens: nested_usage_count(usage, "prompt_tokens_details", "cached_tokens")
+			.or_else(|| nested_usage_count(usage, "input_tokens_details", "cached_tokens"))
+			.or_else(|| usage_count(usage, "cache_read_input_tokens"))
+			.or_else(|| usage_count(usage, "cache_read_tokens")),
+		cache_write_tokens: usage_count_any(
+			usage,
+			&["cache_creation_input_tokens", "cache_write_tokens"],
+		),
+	};
+	has_usage(&parsed).then_some(parsed)
 }
 
 /// Normalize OpenAI `content` shapes: plain strings, nulls and arrays of text
@@ -343,6 +386,7 @@ fn parse_choice(choice: &Map<String, Value>, streaming: bool) -> Result<StreamCh
 		reasoning: payload.reasoning,
 		refusal: payload.refusal,
 		tool_call_deltas: payload.tool_call_deltas,
+		usage: None,
 		is_done: false,
 		stop_reason,
 		finish_reason,
@@ -438,7 +482,7 @@ pub(crate) fn parse_sse_line(line: &str) -> Option<Result<StreamChunk>> {
 			)));
 		},
 	};
-	let chunk = match primary_choice(choices) {
+	let mut chunk = match primary_choice(choices) {
 		Ok(Some(choice)) => match parse_choice(choice, true) {
 			Ok(chunk) => chunk,
 			Err(error) => return Some(Err(error)),
@@ -446,6 +490,7 @@ pub(crate) fn parse_sse_line(line: &str) -> Option<Result<StreamChunk>> {
 		Ok(None) => empty_chunk(false),
 		Err(error) => return Some(Err(error)),
 	};
+	chunk.usage = parse_usage(object.get("usage"));
 	Some(Ok(chunk))
 }
 
@@ -484,6 +529,7 @@ pub(crate) fn parse_completion_json(body: &[u8]) -> Result<StreamChunk> {
 	})?;
 	let mut chunk = parse_choice(choice, false)?;
 	chunk.is_done = true;
+	chunk.usage = parse_usage(object.get("usage"));
 	Ok(chunk)
 }
 
@@ -563,6 +609,7 @@ where
 			reasoning: None,
 			refusal: None,
 			tool_call_deltas: Vec::new(),
+			usage: None,
 			is_done: true,
 			stop_reason,
 			finish_reason,
@@ -886,6 +933,8 @@ fn safe_reason_detail(reason: &str) -> String {
 #[derive(Debug, Default)]
 pub(crate) struct StreamAccumulator {
 	text: String,
+	reasoning: String,
+	usage: Option<ModelUsage>,
 	tool_calls: Vec<ToolCallAccumulator>,
 	last_slot: Option<usize>,
 	had_reasoning: bool,
@@ -1040,6 +1089,7 @@ impl StreamAccumulator {
 			reasoning,
 			refusal,
 			tool_call_deltas,
+			usage,
 			is_done: _,
 			stop_reason,
 			finish_reason,
@@ -1063,11 +1113,18 @@ impl StreamAccumulator {
 			}));
 			return Err(error);
 		}
+		if let Some(usage) = usage
+			&& has_usage(&usage)
+		{
+			self.usage = Some(usage);
+		}
 		if let Some(reasoning) = reasoning
 			&& !reasoning.is_empty()
 		{
 			self.add_accumulated(reasoning.len())?;
 			self.had_reasoning = true;
+			self.reasoning.push_str(&reasoning);
+			on_delta(ModelDelta::Reasoning(reasoning));
 		}
 		if let Some(refusal) = refusal
 			&& !refusal.is_empty()
@@ -1080,7 +1137,7 @@ impl StreamAccumulator {
 		{
 			self.add_accumulated(content.len())?;
 			self.text.push_str(&content);
-			on_delta(content);
+			on_delta(ModelDelta::Text(content));
 		}
 		for delta in tool_call_deltas {
 			let added = delta.id.as_ref().map_or(0, String::len)
@@ -1160,7 +1217,12 @@ impl StreamAccumulator {
 			});
 			return Err(ApiError { code: ErrorCode::Protocol, message, details: Some(details) });
 		}
-		Ok(ModelResponse { text: self.text, tool_calls })
+		Ok(ModelResponse {
+			text: self.text,
+			tool_calls,
+			reasoning: self.reasoning,
+			usage: self.usage,
+		})
 	}
 }
 
@@ -1171,7 +1233,16 @@ mod tests {
 	use super::*;
 
 	fn delta_sink() -> DeltaCallback {
-		Arc::new(|_: String| {})
+		Arc::new(|_: ModelDelta| {})
+	}
+
+	fn recording_delta_sink() -> (DeltaCallback, Arc<std::sync::Mutex<Vec<ModelDelta>>>) {
+		let deltas = Arc::new(std::sync::Mutex::new(Vec::new()));
+		let recorded = Arc::clone(&deltas);
+		let sink: DeltaCallback = Arc::new(move |delta: ModelDelta| {
+			recorded.lock().expect("deltas").push(delta);
+		});
+		(sink, deltas)
 	}
 
 	fn parse(line: &str) -> StreamChunk {
@@ -1711,6 +1782,121 @@ mod tests {
 			)
 			.expect_err("error finish reason");
 		assert_eq!(err.details.expect("details")["finish_reason"].as_str(), Some("content_filter"));
+	}
+
+	#[test]
+	fn accumulator_streams_reasoning_deltas_and_keeps_latest_usage() {
+		let (delta, deltas) = recording_delta_sink();
+		let mut accumulator = StreamAccumulator::default();
+		accumulator
+			.push(
+				parse(
+					r#"data: {"choices":[{"delta":{"reasoning_content":"plan","reasoning":"ignored"}}]}"#,
+				),
+				&delta,
+			)
+			.expect("reasoning");
+		accumulator
+			.push(parse(r#"data: {"choices":[{"delta":{"content":"answer"}}]}"#), &delta)
+			.expect("text");
+		accumulator
+			.push(
+				parse(
+					r#"data: {"usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":3},"cache_creation_input_tokens":2}}"#,
+				),
+				&delta,
+			)
+			.expect("usage");
+		accumulator
+			.push(
+				parse(
+					r#"data: {"usage":{"input_tokens":12,"output_tokens":6,"input_tokens_details":{"cached_tokens":4},"cache_write_tokens":7}}"#,
+				),
+				&delta,
+			)
+			.expect("latest usage");
+		accumulator
+			.push(parse("data: [DONE]"), &delta)
+			.expect("done");
+		let response = accumulator.finish().expect("response");
+		assert_eq!(response.text, "answer");
+		assert_eq!(response.reasoning, "plan");
+		assert_eq!(
+			response.usage,
+			Some(ModelUsage {
+				input_tokens: Some(12),
+				output_tokens: Some(6),
+				cache_read_tokens: Some(4),
+				cache_write_tokens: Some(7),
+			})
+		);
+		let deltas = deltas.lock().expect("deltas").clone();
+		assert_eq!(
+			deltas,
+			vec![ModelDelta::Reasoning("plan".to_string()), ModelDelta::Text("answer".to_string()),]
+		);
+	}
+
+	#[test]
+	fn parse_usage_maps_all_supported_aliases() {
+		let anthropic = parse_usage(Some(&json!({
+			"prompt_tokens": 1,
+			"completion_tokens": 2,
+			"cache_read_input_tokens": 9,
+			"cache_creation_input_tokens": 3,
+		})))
+		.expect("anthropic usage");
+		assert_eq!(
+			anthropic,
+			ModelUsage {
+				input_tokens: Some(1),
+				output_tokens: Some(2),
+				cache_read_tokens: Some(9),
+				cache_write_tokens: Some(3),
+			}
+		);
+		let aliases = parse_usage(Some(&json!({
+			"input_tokens": 4,
+			"output_tokens": 5,
+			"cache_read_tokens": 8,
+			"cache_write_tokens": 6,
+		})))
+		.expect("alias usage");
+		assert_eq!(
+			aliases,
+			ModelUsage {
+				input_tokens: Some(4),
+				output_tokens: Some(5),
+				cache_read_tokens: Some(8),
+				cache_write_tokens: Some(6),
+			}
+		);
+		assert!(parse_usage(Some(&json!({"total_tokens": 3}))).is_none());
+		assert!(parse_usage(Some(&json!("bad"))).is_none());
+	}
+
+	#[test]
+	fn parse_completion_json_collects_reasoning_and_usage() {
+		let body = br#"{"id":"chatcmpl-1","choices":[{"index":0,"message":{"role":"assistant","content":"answer","reasoning_text":"think"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":2},"cache_creation_input_tokens":1}}"#;
+		let chunk = parse_completion_json(body).expect("chunk");
+		assert_eq!(chunk.reasoning.as_deref(), Some("think"));
+		let usage = chunk.usage.clone().expect("usage");
+		assert_eq!(
+			usage,
+			ModelUsage {
+				input_tokens: Some(11),
+				output_tokens: Some(7),
+				cache_read_tokens: Some(2),
+				cache_write_tokens: Some(1),
+			}
+		);
+		let delta = delta_sink();
+		let mut accumulator = StreamAccumulator::default();
+		accumulator.push(chunk, &delta).expect("push");
+		let response = accumulator.finish().expect("response");
+		assert_eq!(response.text, "answer");
+		assert_eq!(response.reasoning, "think");
+		assert_eq!(response.usage, Some(usage));
 	}
 
 	#[test]

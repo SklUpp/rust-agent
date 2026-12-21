@@ -639,6 +639,9 @@ fn chat_request_body(request: &ModelRequest) -> Result<Value> {
 	let mut body = json!({
 		"model": request.model,
 		"stream": true,
+		"stream_options": {
+			"include_usage": true,
+		},
 		"messages": messages,
 	});
 	if !tools.is_empty() {
@@ -721,6 +724,18 @@ mod tests {
 			parse_models(br#"{"data":[{"id":"b"},{"id":"a"},{"id":"b"},{"id":""}]}"#).expect("models");
 		let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
 		assert_eq!(ids, vec!["b", "a", "b", ""]);
+	}
+
+	#[test]
+	fn streaming_request_asks_for_usage_trailer() {
+		let request = ModelRequest {
+			model: "m".to_string(),
+			messages: vec![Message::user("hi")],
+			tools: Vec::new(),
+		};
+		let body = chat_request_body(&request).expect("body");
+		assert_eq!(body["stream"], true);
+		assert_eq!(body["stream_options"]["include_usage"], true);
 	}
 
 	#[test]
@@ -875,7 +890,7 @@ mod tests {
 		let body = br#"{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.txt\"}"}}]},"finish_reason":"tool_calls"}]}"#;
 		let chunk = parse_completion_json(body).expect("chunk");
 		assert!(chunk.is_done);
-		let delta: DeltaCallback = std::sync::Arc::new(|_: String| {});
+		let delta: DeltaCallback = std::sync::Arc::new(|_: aragent_engine::ModelDelta| {});
 		let mut accumulator = StreamAccumulator::default();
 		accumulator.push(chunk, &delta).expect("push");
 		let response = accumulator.finish().expect("response");

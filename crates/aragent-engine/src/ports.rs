@@ -4,12 +4,12 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::domain::{
-	ApiError, EventKind, JournalEvent, Message, ModelInfo, ModelRequest, ModelResponse, Result,
-	SessionHeader, SessionSummary,
+	ApiError, EventKind, JournalEvent, Message, ModelDelta, ModelInfo, ModelRequest, ModelResponse,
+	Result, SessionHeader, SessionSummary,
 };
 
 pub type CancelSignal = tokio::sync::watch::Receiver<bool>;
-pub type DeltaCallback = Arc<dyn Fn(String) + Send + Sync>;
+pub type DeltaCallback = Arc<dyn Fn(ModelDelta) + Send + Sync>;
 
 #[must_use]
 pub fn is_cancelled(cancel: &CancelSignal) -> bool {

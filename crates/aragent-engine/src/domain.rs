@@ -238,6 +238,10 @@ pub struct AssistantMessageData {
 	pub text: String,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub tool_calls: Vec<ToolCall>,
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub reasoning: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub usage: Option<ModelUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -311,10 +315,30 @@ pub struct ModelRequest {
 	pub tools: Vec<ToolDefinition>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelUsage {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub input_tokens: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub output_tokens: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub cache_read_tokens: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub cache_write_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelDelta {
+	Text(String),
+	Reasoning(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct ModelResponse {
 	pub text: String,
 	pub tool_calls: Vec<ToolCall>,
+	pub reasoning: String,
+	pub usage: Option<ModelUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,14 +348,21 @@ pub enum AgentEvent {
 	TurnStarted { session_id: String, turn_id: TurnId },
 	#[serde(rename = "assistant.delta")]
 	AssistantDelta { session_id: String, turn_id: TurnId, text: String },
+	#[serde(rename = "assistant.reasoning_delta")]
+	AssistantReasoningDelta { session_id: String, turn_id: TurnId, text: String },
 	#[serde(rename = "assistant.message")]
 	AssistantMessage {
 		session_id: String,
 		seq: u64,
+		ts: u64,
 		turn_id: TurnId,
 		text: String,
 		#[serde(default, skip_serializing_if = "Vec::is_empty")]
 		tool_calls: Vec<ToolCall>,
+		#[serde(default, skip_serializing_if = "String::is_empty")]
+		reasoning: String,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		usage: Option<ModelUsage>,
 	},
 	#[serde(rename = "tool.started")]
 	ToolStarted { session_id: String, call_id: String, name: String },
@@ -339,6 +370,7 @@ pub enum AgentEvent {
 	ToolResult {
 		session_id: String,
 		seq: u64,
+		ts: u64,
 		call_id: String,
 		ok: bool,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -360,6 +392,7 @@ pub enum AgentEvent {
 	TurnFinished {
 		session_id: String,
 		seq: u64,
+		ts: u64,
 		turn_id: TurnId,
 		status: TurnStatus,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,6 +451,43 @@ mod tests {
 		assert!(validate_session_id("bad:id").is_err());
 		assert!(validate_session_id("..").is_err());
 		assert!(validate_session_id("a/b").is_err());
+	}
+
+	#[test]
+	fn assistant_message_data_serializes_reasoning_and_usage_additively() {
+		let data = AssistantMessageData {
+			text: "hi".to_string(),
+			tool_calls: Vec::new(),
+			reasoning: "think".to_string(),
+			usage: Some(ModelUsage {
+				input_tokens: Some(10),
+				output_tokens: Some(5),
+				cache_read_tokens: Some(2),
+				cache_write_tokens: None,
+			}),
+		};
+		let value = serde_json::to_value(&data).expect("serialize");
+		assert_eq!(value["text"], "hi");
+		assert_eq!(value["reasoning"], "think");
+		assert_eq!(value["usage"]["input_tokens"], 10);
+		assert_eq!(value["usage"]["output_tokens"], 5);
+		assert_eq!(value["usage"]["cache_read_tokens"], 2);
+		assert!(value["usage"].get("cache_write_tokens").is_none());
+
+		let minimal: AssistantMessageData =
+			serde_json::from_str(r#"{"text":"legacy"}"#).expect("legacy data");
+		assert_eq!(minimal.reasoning, "");
+		assert!(minimal.usage.is_none());
+
+		let empty = AssistantMessageData {
+			text: "legacy".to_string(),
+			tool_calls: Vec::new(),
+			reasoning: String::new(),
+			usage: None,
+		};
+		let value = serde_json::to_value(&empty).expect("serialize");
+		assert!(value.get("reasoning").is_none());
+		assert!(value.get("usage").is_none());
 	}
 
 	#[test]

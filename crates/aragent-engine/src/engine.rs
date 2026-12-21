@@ -13,8 +13,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::{
 	domain::{
 		AgentEvent, ApiError, AssistantMessageData, ErrorCode, EventKind, JournalEvent, Message,
-		ModelRequest, Result, SessionSnapshot, ToolCall, ToolResultData, TurnFinishedData,
-		TurnStatus, UserMessageData, unique_id, validate_session_id,
+		ModelDelta, ModelRequest, Result, SessionSnapshot, ToolCall, ToolResultData,
+		TurnFinishedData, TurnStatus, UserMessageData, unique_id, validate_session_id,
 	},
 	policy::PolicyAction,
 	ports::{
@@ -299,38 +299,8 @@ impl SessionActor {
 	}
 
 	fn emit_journal_event(&self, event: &JournalEvent) {
-		match &event.kind {
-			EventKind::UserMessage { .. } => {},
-			EventKind::AssistantMessage { turn_id, data } => {
-				self.emit(AgentEvent::AssistantMessage {
-					session_id: self.session_id.clone(),
-					seq: event.seq,
-					turn_id: turn_id.clone(),
-					text: data.text.clone(),
-					tool_calls: data.tool_calls.clone(),
-				});
-			},
-			EventKind::ToolResult { data, .. } => {
-				self.emit(AgentEvent::ToolResult {
-					session_id: self.session_id.clone(),
-					seq: event.seq,
-					call_id: data.call_id.clone(),
-					ok: data.ok,
-					content: data.content.clone(),
-					error: data.error.clone(),
-					truncated: data.truncated,
-				});
-			},
-			EventKind::TurnFinished { turn_id, data } => {
-				self.emit(AgentEvent::TurnFinished {
-					session_id: self.session_id.clone(),
-					seq: event.seq,
-					turn_id: turn_id.clone(),
-					status: data.status,
-					error: data.error.clone(),
-					reason: data.reason.clone(),
-				});
-			},
+		if let Some(live) = project_journal_event(&self.session_id, event) {
+			self.emit(live);
 		}
 	}
 
@@ -382,14 +352,25 @@ impl SessionActor {
 				let sink = self.sink.clone();
 				let session_id = self.session_id.clone();
 				let turn_id = turn_id.to_string();
-				Arc::new(move |text: String| {
-					if !text.is_empty() {
-						sink.emit(AgentEvent::AssistantDelta {
-							session_id: session_id.clone(),
-							turn_id: turn_id.clone(),
-							text,
-						});
-					}
+				Arc::new(move |delta: ModelDelta| match delta {
+					ModelDelta::Text(text) => {
+						if !text.is_empty() {
+							sink.emit(AgentEvent::AssistantDelta {
+								session_id: session_id.clone(),
+								turn_id: turn_id.clone(),
+								text,
+							});
+						}
+					},
+					ModelDelta::Reasoning(text) => {
+						if !text.is_empty() {
+							sink.emit(AgentEvent::AssistantReasoningDelta {
+								session_id: session_id.clone(),
+								turn_id: turn_id.clone(),
+								text,
+							});
+						}
+					},
 				})
 			};
 			let response = match self.model.stream(request, cancel.clone(), on_delta).await {
@@ -416,8 +397,12 @@ impl SessionActor {
 					.await;
 			}
 
-			let assistant_data =
-				AssistantMessageData { text: response.text, tool_calls: response.tool_calls };
+			let assistant_data = AssistantMessageData {
+				text: response.text,
+				tool_calls: response.tool_calls,
+				reasoning: response.reasoning,
+				usage: response.usage,
+			};
 			self
 				.append_event(EventKind::AssistantMessage {
 					turn_id: turn_id.to_string(),
@@ -989,6 +974,41 @@ impl AppHost {
 	}
 }
 
+fn project_journal_event(session_id: &str, event: &JournalEvent) -> Option<AgentEvent> {
+	match &event.kind {
+		EventKind::UserMessage { .. } => None,
+		EventKind::AssistantMessage { turn_id, data } => Some(AgentEvent::AssistantMessage {
+			session_id: session_id.to_string(),
+			seq: event.seq,
+			ts: event.ts,
+			turn_id: turn_id.clone(),
+			text: data.text.clone(),
+			tool_calls: data.tool_calls.clone(),
+			reasoning: data.reasoning.clone(),
+			usage: data.usage.clone(),
+		}),
+		EventKind::ToolResult { data, .. } => Some(AgentEvent::ToolResult {
+			session_id: session_id.to_string(),
+			seq: event.seq,
+			ts: event.ts,
+			call_id: data.call_id.clone(),
+			ok: data.ok,
+			content: data.content.clone(),
+			error: data.error.clone(),
+			truncated: data.truncated,
+		}),
+		EventKind::TurnFinished { turn_id, data } => Some(AgentEvent::TurnFinished {
+			session_id: session_id.to_string(),
+			seq: event.seq,
+			ts: event.ts,
+			turn_id: turn_id.clone(),
+			status: data.status,
+			error: data.error.clone(),
+			reason: data.reason.clone(),
+		}),
+	}
+}
+
 async fn close_active_session(active: ActiveSession) {
 	signal_cancel(&active.cancel_slot);
 	let (reply_tx, reply_rx) = oneshot::channel();
@@ -1036,5 +1056,92 @@ mod tests {
 		assert!(validate_tool_arguments("write", &json!({"path": "a"}), &config).is_err());
 		assert!(validate_tool_arguments("bash", &json!({"command": "printf hi"}), &config).is_ok());
 		assert!(validate_tool_arguments("unknown", &json!({}), &config).is_err());
+	}
+
+	#[test]
+	fn project_journal_event_passes_ts_reasoning_and_usage() {
+		use crate::domain::ModelUsage;
+
+		let usage = ModelUsage {
+			input_tokens: Some(10),
+			output_tokens: Some(5),
+			cache_read_tokens: Some(2),
+			cache_write_tokens: Some(1),
+		};
+		let event = JournalEvent {
+			seq: 2,
+			event_id: "ev-2".to_string(),
+			ts: 1234,
+			kind: EventKind::AssistantMessage {
+				turn_id: "t-1".to_string(),
+				data: AssistantMessageData {
+					text: "answer".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: "thinking".to_string(),
+					usage: Some(usage.clone()),
+				},
+			},
+		};
+		match project_journal_event("s-1", &event) {
+			Some(AgentEvent::AssistantMessage {
+				session_id,
+				seq,
+				ts,
+				turn_id,
+				text,
+				reasoning,
+				usage: projected_usage,
+				..
+			}) => {
+				assert_eq!(session_id, "s-1");
+				assert_eq!(seq, 2);
+				assert_eq!(ts, 1234);
+				assert_eq!(turn_id, "t-1");
+				assert_eq!(text, "answer");
+				assert_eq!(reasoning, "thinking");
+				assert_eq!(projected_usage, Some(usage));
+			},
+			other => panic!("unexpected projection: {other:?}"),
+		}
+
+		let tool_event = JournalEvent {
+			seq: 3,
+			event_id: "ev-3".to_string(),
+			ts: 1235,
+			kind: EventKind::ToolResult {
+				turn_id: "t-1".to_string(),
+				data: ToolResultData {
+					call_id: "call-1".to_string(),
+					ok: true,
+					content: Some("ok".to_string()),
+					error: None,
+					truncated: false,
+				},
+			},
+		};
+		match project_journal_event("s-1", &tool_event) {
+			Some(AgentEvent::ToolResult { seq, ts, .. }) => {
+				assert_eq!(seq, 3);
+				assert_eq!(ts, 1235);
+			},
+			other => panic!("unexpected projection: {other:?}"),
+		}
+
+		let finished_event = JournalEvent {
+			seq: 4,
+			event_id: "ev-4".to_string(),
+			ts: 1236,
+			kind: EventKind::TurnFinished {
+				turn_id: "t-1".to_string(),
+				data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+			},
+		};
+		match project_journal_event("s-1", &finished_event) {
+			Some(AgentEvent::TurnFinished { seq, ts, .. }) => {
+				assert_eq!(seq, 4);
+				assert_eq!(ts, 1236);
+			},
+			other => panic!("unexpected projection: {other:?}"),
+		}
 	}
 }

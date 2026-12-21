@@ -160,4 +160,82 @@ mod tests {
 		assert_eq!(value["session_id"], "s-1");
 		assert_eq!(value["turn_id"], "t-1");
 	}
+
+	#[test]
+	fn encodes_reasoning_usage_and_live_event_timestamps() {
+		use crate::domain::{ModelUsage, TurnStatus};
+
+		let event = AgentEvent::AssistantMessage {
+			session_id: "s-1".to_string(),
+			seq: 2,
+			ts: 1234,
+			turn_id: "t-1".to_string(),
+			text: "answer".to_string(),
+			tool_calls: Vec::new(),
+			reasoning: "thinking".to_string(),
+			usage: Some(ModelUsage {
+				input_tokens: Some(10),
+				output_tokens: Some(5),
+				cache_read_tokens: Some(2),
+				cache_write_tokens: None,
+			}),
+		};
+		let value: Value = serde_json::from_str(&encode_event(&event)).expect("parse event");
+		assert_eq!(value["type"], "assistant.message");
+		assert_eq!(value["ts"], 1234);
+		assert_eq!(value["reasoning"], "thinking");
+		assert_eq!(value["usage"]["input_tokens"], 10);
+		assert_eq!(value["usage"]["cache_read_tokens"], 2);
+		assert!(value.get("tool_calls").is_none());
+
+		let minimal = AgentEvent::AssistantMessage {
+			session_id: "s-1".to_string(),
+			seq: 2,
+			ts: 1234,
+			turn_id: "t-1".to_string(),
+			text: "answer".to_string(),
+			tool_calls: Vec::new(),
+			reasoning: String::new(),
+			usage: None,
+		};
+		let value: Value = serde_json::from_str(&encode_event(&minimal)).expect("parse event");
+		assert!(value.get("reasoning").is_none());
+		assert!(value.get("usage").is_none());
+
+		let delta = AgentEvent::AssistantReasoningDelta {
+			session_id: "s-1".to_string(),
+			turn_id: "t-1".to_string(),
+			text: "plan".to_string(),
+		};
+		let value: Value = serde_json::from_str(&encode_event(&delta)).expect("parse event");
+		assert_eq!(value["type"], "assistant.reasoning_delta");
+		assert_eq!(value["text"], "plan");
+
+		let tool = AgentEvent::ToolResult {
+			session_id: "s-1".to_string(),
+			seq: 3,
+			ts: 1235,
+			call_id: "call-1".to_string(),
+			ok: true,
+			content: None,
+			error: None,
+			truncated: false,
+		};
+		let value: Value = serde_json::from_str(&encode_event(&tool)).expect("parse event");
+		assert_eq!(value["type"], "tool.result");
+		assert_eq!(value["ts"], 1235);
+
+		let finished = AgentEvent::TurnFinished {
+			session_id: "s-1".to_string(),
+			seq: 4,
+			ts: 1236,
+			turn_id: "t-1".to_string(),
+			status: TurnStatus::Completed,
+			error: None,
+			reason: None,
+		};
+		let value: Value = serde_json::from_str(&encode_event(&finished)).expect("parse event");
+		assert_eq!(value["type"], "turn.finished");
+		assert_eq!(value["ts"], 1236);
+	}
 }
