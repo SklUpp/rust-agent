@@ -265,12 +265,20 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
 - Таймауты: connect/response headers 10/30 с, idle-ожидание SSE-чанка 60 с, список моделей 30 с;
   таймаут маппится в `Timeout`. Отмена проверяется до/во время ожидания заголовков, каждого
   чанка и записи дельт.
+- Ответ роутера обрабатывается по `Content-Type`: `application/json` читается ограниченно и
+  разбирается как non-stream completion (включая ошибки и tool calls, если роутер проигнорировал
+  `stream: true`), `text/event-stream` идёт через SSE parser; при неизвестном типе первый
+  значимый байт определяет JSON (`{`/`[`) или SSE, не теряя prefix и не нарушая лимиты/отмену.
 - SSE-парсер и аккумулятор адаптированы из `crates/pi-agent/src/provider.rs`
-  (`parse_sse_line`, `sse_stream`, `OpenAiStreamChunk`, `StreamAssembler` → локальный
-  `StreamAccumulator` в `router/sse.rs`): `data:`-поля, `choices[].delta.content`/`tool_calls`
-  по `index`, `finish_reason`, `[DONE]`, синтетический terminal chunk после EOF с
-  `finish_reason`. Битые/неизвестные строки, non-object frame, дубли id tool call, невалидные
-  JSON/не-object аргументы, пустой финальный ответ → `Protocol`. Лимиты: строка/накопление/тело
+  (`parse_sse_line`, `sse_stream`, `StreamAssembler` → локальный `StreamAccumulator` в
+  `router/sse.rs`): `data:`-поля, `choices[].delta.content`/`reasoning_*`/`refusal`/`tool_calls`
+  (string, null и text-parts content; отсутствующий `index` определяется по id/позиции/слоту;
+  повторные/разрезанные id и name склеиваются без дублей; interleaved indexes не смешиваются),
+  `finish_reason`, `[DONE]` и синтетический terminal chunk при EOF после `finish_reason`.
+  Битые/неизвестные строки, non-object frame, дубли id tool call, невалидные JSON/не-object
+  аргументы, пустой финальный ответ → `Protocol`; пустой ответ различает `finish_reason`,
+  reasoning-only, refusal и `length`/`max_tokens` диагностикой. Non-stream JSON-ошибки получают
+  ограниченный body snippet, который редактируется до обрезки. Лимиты: строка/накопление/тело
   ответа 4 MiB, длина provider error ограничивается после redaction. Framing читает полные
   строки индексами из буфера и дренирует префикс один раз за chunk; delta-content передаётся
   owned-строкой без лишней копии.
@@ -390,8 +398,17 @@ Durable-события (`assistant.message`, `tool.result`, `turn.finished`) д�
   импорты и не содержат вторых копий этих компонентов.
 - `ChatComposerCore` принимает `enabled` (поле ввода/Stop) и `sendEnabled` (отправка/IME Send);
   это позволяет agent-app оставить ввод активным при загрузке/отсутствии модели, блокируя только
-  отправку. `ModelPickerSheet` сохраняет порядок переданных моделей и фильтрует только по
+  отправку. Поле ввода и Send/Stop стоят в один компактный ряд, `imePadding()` применяется один
+  раз. `ModelPickerSheet` сохраняет порядок переданных моделей и фильтрует только по
   пользовательскому поиску; при `onOpenRouter=null` router-кнопки скрыты.
+- `ToolExecutionCard` компактен по умолчанию: одна строка с иконкой, именем, сводкой цели/команды
+  и статусом; разворачивается в `Args` (структурированный разбор JSON-аргументов, длинные
+  значения ограничены), `Changes`/`Content`/`Code` (added/removed/контекст, bounded preview,
+  Show all/Show less) и `Output` (head для файлов, tail для shell, ошибки цветом). `content`,
+  `patch`, `code`, `cells` и сырой JSON не дублируются в `Args`, сырой args доступен в
+  сворачиваемом `Details`; копирование доступно для цели, изменений и вывода; тривиальный `ok`
+  у mutating-tool скрыт. `AssistantMessageCard` прячет метрики за `Message details`, thinking —
+  отдельная компактная секция; публичные сигнатуры общих компонентов сохранены для legacy.
 - `android/core/router-ui` (namespace/package `dev.aragent.core.routerui`) выносит из
   `feature:router` в общий модуль: `RouterScreen`, `RouterUiState`, `RouterErrorCodes`,
   `OAuthCallbackPort`, `RouterStatusParser`/`RouterStatusSnapshot`, `RouterUrlGuard` и строки
@@ -498,12 +515,14 @@ APK попадают только эти минимальные классы и 
     сообщения selectable, отменённый turn показывается нейтральным статусом; кнопки сессий
     блокируются на `sessionBusy`; long-press/кнопка actions открывает диалог с Copy/Cancel.
 - `AgentChatScreen` (один экран Material 3) использует `:core:chat-ui`: `UserMessageBubble`,
-  `AssistantMessageCard`, `ToolExecutionCard`, `ModelPickerSheet`, `ChatComposerCore`; top bar с
-  Sessions/New/Providers/Cancel, status row с pill выбранной модели (открывает picker), лента
-  сообщений, поле ввода + Send/Stop, AlertDialog approval, диалог действий сообщения. При
-  `providerOpen` top bar показывает Back и контент заменяется на `RouterScreen` из
-  `:core:router-ui` с management secret в параметре композабла (не в UiState/логах); `Back`
-  вызывает `closeProviders`. Без свободного ввода model ID/SAF/pickers и без мёртвых контролов.
+  `AssistantMessageCard`, `ToolExecutionCard`, `ModelPickerSheet`, `ChatComposerCore`; компактный
+  top bar с названием/статусом, pill выбранной модели (открывает picker) и overflow-меню
+  Sessions/New session/Providers/Refresh models/Cancel turn, где session ID показывается
+  строкой в меню, а не постоянным элементом ленты; лента сообщений с уменьшенными отступами,
+  поле ввода + Send/Stop, AlertDialog approval, диалог действий сообщения. При `providerOpen`
+  top bar показывает Back и контент заменяется на `RouterScreen` из `:core:router-ui` с
+  management secret в параметре композабла (не в UiState/логах); `Back` вызывает
+  `closeProviders`. Без свободного ввода model ID/SAF/pickers и без мёртвых контролов.
 - Общий `ModelPickerSheet` использует уникальный row key (provider/modelId/index), чтобы
   duplicate model IDs от `/v1/models` не ломали LazyColumn; `RouterScreen` WebView пропускает
   только loopback management origin (плюс нужные `data:`/`about:`/`blob:` схемы), блокирует
@@ -601,6 +620,10 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
 
 - `agent-engine-tests` (Rust cache + pinned toolchain) запускает
   `cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android`;
+- `agent-cli` (matrix `host` + `android-arm64`, не блокирует `agent-apk`) собирает legacy
+  CLI `arag` из `crates/aragent` в `--profile ci`: Linux x86_64 и Android arm64 с NDK r27c,
+  `llvm-strip`, проверкой ELF и 16 KB alignment; публикует `arag-<target>` с sha256 и
+  `COMMIT_SHA.txt` на 14 дней для терминального тестирования;
 - `agent-native` параллельно с тестами собирает `libaragent_android.so` (Rust Android target,
   llvm-strip, `check-16kb-elf.sh`) и публикует артефакт `agent-native-lib`; это вынесено из
   `agent-apk`, чтобы холодная сборка native-библиотеки не находилась на критическом пути после
