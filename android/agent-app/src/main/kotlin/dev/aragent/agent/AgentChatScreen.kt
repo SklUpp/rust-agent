@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -60,6 +62,8 @@ import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.chatui.ChatTurnFooter
+import dev.aragent.core.chatui.ChatTurnSummary
 import dev.aragent.core.chatui.MessageMenuActions
 import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.ToolExecutionCard
@@ -125,7 +129,11 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
             viewModel.closeProviders()
         }
         Column(
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding(),
         ) {
             if (state.providerOpen) {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -395,10 +403,13 @@ private fun ChatContent(
     statusBar: @Composable () -> Unit,
 ) {
     val listState = rememberLazyListState()
-    val lastEntryKey = state.timeline.lastOrNull()?.key
-    LaunchedEffect(state.sessionId, state.timeline.size, lastEntryKey) {
-        if (state.timeline.isNotEmpty()) {
-            listState.scrollToItem(state.timeline.lastIndex)
+    val turnRows = remember(state.timeline, state.running) {
+        buildTimelineRows(state.timeline, state.running)
+    }
+    val lastRowKey = turnRows.lastOrNull()?.key
+    LaunchedEffect(state.sessionId, turnRows.size, lastRowKey) {
+        if (turnRows.isNotEmpty()) {
+            listState.scrollToItem(turnRows.lastIndex)
         }
     }
     val emptyLabel = stringResource(R.string.chat_empty_state)
@@ -452,7 +463,7 @@ private fun ChatContent(
             ),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (state.timeline.isEmpty()) {
+            if (turnRows.isEmpty()) {
                 item(key = "empty-state") {
                     Text(
                         text = emptyLabel,
@@ -465,14 +476,20 @@ private fun ChatContent(
                     )
                 }
             }
-            items(state.timeline, key = { it.key }) { entry ->
-                when (entry) {
-                    is ChatTimelineItem.Message -> TimelineMessage(
-                        message = entry.message,
-                        menuActions = menuActions,
-                    )
-                    is ChatTimelineItem.Tool -> ToolExecutionCard(tool = entry.tool)
-                    is ChatTimelineItem.BashResult -> Unit
+            items(turnRows, key = { it.key }) { row ->
+                when (row) {
+                    is TimelineRow.Entry -> when (val entry = row.entry) {
+                        is ChatTimelineItem.Message -> TimelineMessage(
+                            message = entry.message,
+                            menuActions = menuActions,
+                        )
+                        is ChatTimelineItem.Tool -> ToolExecutionCard(
+                            tool = entry.tool,
+                            showTimestamp = false,
+                        )
+                        is ChatTimelineItem.BashResult -> Unit
+                    }
+                    is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)
                 }
             }
         }
@@ -486,6 +503,7 @@ private fun ChatContent(
             onSend = viewModel::sendMessage,
             onAbort = viewModel::cancelTurn,
             aborting = state.cancelling,
+            applyImePadding = false,
         )
         statusBar()
     }
@@ -574,6 +592,103 @@ private fun TimelineNotice(message: ChatMessage) {
     }
 }
 
+private sealed interface TimelineRow {
+    val key: String
+
+    data class Entry(val entry: ChatTimelineItem) : TimelineRow {
+        override val key: String get() = entry.key
+    }
+
+    data class TurnFooter(
+        val lastEntryKey: String,
+        val summary: ChatTurnSummary,
+    ) : TimelineRow {
+        override val key: String get() = "turn-meta-$lastEntryKey"
+    }
+}
+
+/**
+ * Splits a flat timeline into turns beginning at each user message. A turn's
+ * metadata footer is emitted after its last entry once the turn is inactive.
+ * Leading non-user entries share a leading turn so replayed/legacy timelines
+ * still show their metadata.
+ */
+private fun buildTimelineRows(
+    timeline: List<ChatTimelineItem>,
+    running: Boolean,
+): List<TimelineRow> {
+    if (timeline.isEmpty()) return emptyList()
+    val turns = ArrayList<MutableList<ChatTimelineItem>>()
+    var current = ArrayList<ChatTimelineItem>()
+    for (entry in timeline) {
+        val startsTurn = entry is ChatTimelineItem.Message && entry.message.role == "user"
+        if (startsTurn && current.isNotEmpty()) {
+            turns += current
+            current = ArrayList()
+        }
+        current += entry
+    }
+    if (current.isNotEmpty()) turns += current
+    val rows = ArrayList<TimelineRow>(timeline.size + turns.size)
+    turns.forEachIndexed { index, turn ->
+        for (entry in turn) rows += TimelineRow.Entry(entry)
+        val active = running && index == turns.lastIndex
+        if (!active) {
+            summarizeTurn(turn)?.let { summary ->
+                rows += TimelineRow.TurnFooter(turn.last().key, summary)
+            }
+        }
+    }
+    return rows
+}
+
+private fun summarizeTurn(entries: List<ChatTimelineItem>): ChatTurnSummary? {
+    var startedAt: Long? = null
+    var finishedAt: Long? = null
+    var hasAssistant = false
+    var tokensIn: Long? = null
+    var tokensOut: Long? = null
+    var cacheRead: Long? = null
+    var cacheWrite: Long? = null
+    fun record(ts: Long?) {
+        if (ts == null || ts <= 0L) return
+        val start = startedAt
+        if (start == null || ts < start) startedAt = ts
+        val finish = finishedAt
+        if (finish == null || ts > finish) finishedAt = ts
+    }
+    for (entry in entries) {
+        when (entry) {
+            is ChatTimelineItem.Message -> {
+                val message = entry.message
+                record(message.createdAt)
+                if (message.isAssistantTurnMessage()) {
+                    hasAssistant = true
+                    message.tokensIn?.let { tokensIn = (tokensIn ?: 0L) + it }
+                    message.tokensOut?.let { tokensOut = (tokensOut ?: 0L) + it }
+                    message.cacheRead?.let { cacheRead = (cacheRead ?: 0L) + it }
+                    message.cacheWrite?.let { cacheWrite = (cacheWrite ?: 0L) + it }
+                }
+            }
+            is ChatTimelineItem.Tool -> record(entry.tool.createdAt)
+            is ChatTimelineItem.BashResult -> Unit
+        }
+    }
+    if (!hasAssistant && startedAt == null && finishedAt == null) return null
+    return ChatTurnSummary(
+        startedAt = startedAt,
+        finishedAt = finishedAt,
+        hasAssistant = hasAssistant,
+        tokensIn = tokensIn,
+        tokensOut = tokensOut,
+        cacheRead = cacheRead,
+        cacheWrite = cacheWrite,
+    )
+}
+
+private fun ChatMessage.isAssistantTurnMessage(): Boolean =
+    role != "user" && role != "status" && role != "cancel"
+
 private data class TimelineTokenTotals(
     val tokensIn: Long?,
     val tokensOut: Long?,
@@ -589,6 +704,7 @@ private fun aggregateTimelineTokens(timeline: List<ChatTimelineItem>): TimelineT
     for (entry in timeline) {
         if (entry !is ChatTimelineItem.Message) continue
         val message = entry.message
+        if (!message.isAssistantTurnMessage()) continue
         message.tokensIn?.let { tokensIn = (tokensIn ?: 0L) + it }
         message.tokensOut?.let { tokensOut = (tokensOut ?: 0L) + it }
         message.cacheRead?.let { cacheRead = (cacheRead ?: 0L) + it }

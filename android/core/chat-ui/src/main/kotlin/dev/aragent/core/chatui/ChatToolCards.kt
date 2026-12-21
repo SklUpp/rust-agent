@@ -67,10 +67,16 @@ private val HIDDEN_ARG_KEYS = setOf(
 )
 
 @Composable
-fun ToolExecutionCard(tool: ToolRun) {
+fun ToolExecutionCard(
+    tool: ToolRun,
+    showTimestamp: Boolean = true,
+) {
     var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     val statusColors = LocalStatusColors.current
     val icon = toolIconFor(tool.name)
+    val time = remember(showTimestamp, tool.createdAt) {
+        if (showTimestamp) formatChatTime(tool.createdAt) else null
+    }
     val benign = tool.isBenignSkip()
     val failed = tool.isError && !benign
     val presentation = remember(tool.name, tool.args, tool.argsSummary) {
@@ -97,7 +103,6 @@ fun ToolExecutionCard(tool: ToolRun) {
             else -> "${tool.name} $actionTarget"
         }
     }
-    val time = remember(tool.createdAt) { formatChatTime(tool.createdAt) }
     val showOutput = tool.output.isNotBlank() && !(
         toolNameLower in TRIVIAL_OK_TOOL_NAMES &&
             !failed &&

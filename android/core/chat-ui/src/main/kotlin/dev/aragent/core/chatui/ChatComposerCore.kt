@@ -47,6 +47,7 @@ fun ChatComposerCore(
     modifier: Modifier = Modifier,
     aborting: Boolean = false,
     maxLines: Int = 6,
+    applyImePadding: Boolean = true,
 ) {
     val canSend = enabled && sendEnabled && draft.isNotBlank() && !streaming
     val cancellingDescription = stringResource(R.string.cancelling_turn)
@@ -55,7 +56,7 @@ fun ChatComposerCore(
         tonalElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
-            .imePadding(),
+            .then(if (applyImePadding) Modifier.imePadding() else Modifier),
     ) {
         Row(
             modifier = Modifier

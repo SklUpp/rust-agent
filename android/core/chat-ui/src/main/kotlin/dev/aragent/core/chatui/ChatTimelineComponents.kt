@@ -52,7 +52,7 @@ import java.util.Locale
 private val THINKING_COLLAPSED_MAX_HEIGHT = 64.dp
 private val THINKING_EXPANDED_MAX_HEIGHT = 280.dp
 
-/** Local HH:mm for message/tool timestamps; null when absent or unparsable. */
+/** Local HH:mm for turn timestamps; null when absent or unparsable. */
 internal fun formatChatTime(createdAt: Long?): String? {
     if (createdAt == null || createdAt <= 0L) return null
     return runCatching {
@@ -69,9 +69,14 @@ fun UserMessageBubble(
     menuActions: MessageMenuActions? = null,
 ) {
     var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
+    val compact = menuActions != null
     Box(modifier = Modifier.fillMaxWidth()) {
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = if (compact) {
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            },
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(8.dp),
             modifier = Modifier
@@ -93,46 +98,52 @@ fun UserMessageBubble(
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = message.role.replaceFirstChar { it.uppercase() },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                    )
-                    IconButton(
-                        onClick = {
-                            if (menuActions != null) {
-                                menuExpanded = true
-                            } else {
-                                onContextRequest(message)
-                            }
-                        },
-                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                if (!compact) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = stringResource(R.string.message_actions),
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Text(
+                            text = message.role.replaceFirstChar { it.uppercase() },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
                         )
+                        IconButton(
+                            onClick = { onContextRequest(message) },
+                            modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = stringResource(R.string.message_actions),
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 if (message.text.isNotEmpty()) {
-                    SelectionContainer {
+                    if (compact) {
                         Text(
                             text = message.text,
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                    } else {
+                        SelectionContainer {
+                            Text(
+                                text = message.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
-                MessageFooter(message = message)
+                if (!compact) {
+                    LegacyMessageFooter(message = message)
+                }
             }
         }
         MessageDropdownMenu(
@@ -153,11 +164,26 @@ fun AssistantMessageCard(
     menuActions: MessageMenuActions? = null,
 ) {
     var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
+    val compact = menuActions != null
     val isAdvisor = message.customType == "advisor"
     val accent = if (isAdvisor) {
         MaterialTheme.colorScheme.tertiary
     } else {
         MaterialTheme.colorScheme.primary
+    }
+    val hasStatus = message.streaming ||
+        message.stopReason == "length" ||
+        message.errorMessage != null ||
+        message.stopReason == "error"
+    if (
+        compact &&
+        message.text.isEmpty() &&
+        message.thinking.isEmpty() &&
+        message.errorMessage == null &&
+        !hasStatus &&
+        !isAdvisor
+    ) {
+        return
     }
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -187,102 +213,107 @@ fun AssistantMessageCard(
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isAdvisor) {
-                                AragentIcons.Outlined.AutoAwesome
-                            } else {
-                                AragentIcons.Outlined.SmartToy
-                            },
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = if (isAdvisor) {
-                                stringResource(R.string.role_advisor)
-                            } else {
-                                message.role.replaceFirstChar { it.uppercase() }
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = accent,
-                            maxLines = 1,
-                        )
-                        if (message.streaming) {
-                            StatusPill(
-                                label = stringResource(R.string.message_streaming),
-                                tone = StatusTone.Info,
-                                loading = true,
-                            )
-                        } else if (message.stopReason == "length") {
-                            StatusPill(
-                                label = stringResource(R.string.message_truncated),
-                                tone = StatusTone.Warning,
-                            )
-                        } else if (message.errorMessage != null || message.stopReason == "error") {
-                            StatusPill(
-                                label = stringResource(R.string.message_error),
-                                tone = StatusTone.Error,
-                            )
+                if (compact) {
+                    if (isAdvisor || hasStatus) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (isAdvisor) {
+                                Icon(
+                                    imageVector = AragentIcons.Outlined.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.role_advisor),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent,
+                                    maxLines = 1,
+                                )
+                            }
+                            AssistantStatusPill(message = message)
                         }
                     }
-                    if (message.text.isNotEmpty()) {
-                        IconButton(
-                            onClick = {
-                                if (menuActions != null) {
-                                    menuActions.onCopy(message)
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isAdvisor) {
+                                    AragentIcons.Outlined.AutoAwesome
                                 } else {
-                                    onCopyRequest(message)
-                                }
-                            },
+                                    AragentIcons.Outlined.SmartToy
+                                },
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = if (isAdvisor) {
+                                    stringResource(R.string.role_advisor)
+                                } else {
+                                    message.role.replaceFirstChar { it.uppercase() }
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = accent,
+                                maxLines = 1,
+                            )
+                            AssistantStatusPill(message = message)
+                        }
+                        if (message.text.isNotEmpty()) {
+                            IconButton(
+                                onClick = { onCopyRequest(message) },
+                                modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                            ) {
+                                Icon(
+                                    imageVector = AragentIcons.Outlined.ContentCopy,
+                                    contentDescription = stringResource(R.string.copy_options),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onContextRequest(message) },
                             modifier = Modifier.size(AragentDimensTokens.touchTarget),
                         ) {
                             Icon(
-                                imageVector = AragentIcons.Outlined.ContentCopy,
-                                contentDescription = stringResource(R.string.copy_options),
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = stringResource(R.string.message_actions),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
-                    }
-                    IconButton(
-                        onClick = {
-                            if (menuActions != null) {
-                                menuExpanded = true
-                            } else {
-                                onContextRequest(message)
-                            }
-                        },
-                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = stringResource(R.string.message_actions),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
                     }
                 }
 
                 if (message.thinking.isNotEmpty()) {
-                    ThinkingBlock(message = message)
+                    ThinkingBlock(message = message, selectable = !compact)
                 }
 
                 if (message.text.isNotEmpty()) {
-                    SelectionContainer {
+                    if (compact) {
                         MarkdownText(
                             text = message.text,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                    } else {
+                        SelectionContainer {
+                            MarkdownText(
+                                text = message.text,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
 
@@ -295,7 +326,9 @@ fun AssistantMessageCard(
                     )
                 }
 
-                MessageFooter(message = message)
+                if (!compact) {
+                    LegacyMessageFooter(message = message)
+                }
             }
         }
         MessageDropdownMenu(
@@ -308,7 +341,30 @@ fun AssistantMessageCard(
 }
 
 @Composable
-private fun ThinkingBlock(message: ChatMessage) {
+private fun AssistantStatusPill(message: ChatMessage) {
+    when {
+        message.streaming -> StatusPill(
+            label = stringResource(R.string.message_streaming),
+            tone = StatusTone.Info,
+            loading = true,
+        )
+        message.stopReason == "length" -> StatusPill(
+            label = stringResource(R.string.message_truncated),
+            tone = StatusTone.Warning,
+        )
+        message.errorMessage != null || message.stopReason == "error" -> StatusPill(
+            label = stringResource(R.string.message_error),
+            tone = StatusTone.Error,
+        )
+        else -> Unit
+    }
+}
+
+@Composable
+private fun ThinkingBlock(
+    message: ChatMessage,
+    selectable: Boolean = true,
+) {
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
     val scrollState = rememberScrollState()
     // Keep the newest reasoning text visible while streaming or after expansion.
@@ -320,6 +376,12 @@ private fun ThinkingBlock(message: ChatMessage) {
     } else {
         THINKING_COLLAPSED_MAX_HEIGHT
     }
+    val bodyModifier = Modifier
+        .fillMaxWidth()
+        .heightIn(max = maxHeight)
+        .verticalScroll(scrollState)
+        .padding(horizontal = 8.dp)
+        .padding(bottom = 6.dp)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = MaterialTheme.shapes.small,
@@ -362,25 +424,29 @@ private fun ThinkingBlock(message: ChatMessage) {
                     modifier = Modifier.size(16.dp),
                 )
             }
-            SelectionContainer {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = maxHeight)
-                        .verticalScroll(scrollState)
-                        .padding(horizontal = 8.dp)
-                        .padding(bottom = 6.dp),
-                ) {
-                    Text(
-                        text = message.thinking,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+            if (selectable) {
+                SelectionContainer {
+                    Box(modifier = bodyModifier) {
+                        ThinkingText(message = message)
+                    }
+                }
+            } else {
+                Box(modifier = bodyModifier) {
+                    ThinkingText(message = message)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ThinkingText(message: ChatMessage) {
+    Text(
+        text = message.thinking,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
@@ -425,9 +491,9 @@ private fun MessageDropdownMenu(
 }
 
 @Composable
-private fun MessageFooter(message: ChatMessage) {
+private fun LegacyMessageFooter(message: ChatMessage) {
     val time = remember(message.createdAt) { formatChatTime(message.createdAt) }
-    val metrics = messageFooterMetrics(message)
+    val metrics = legacyMessageFooterMetrics(message)
     if (time == null && metrics.isEmpty()) return
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -456,7 +522,7 @@ private fun MessageFooter(message: ChatMessage) {
 }
 
 @Composable
-private fun messageFooterMetrics(message: ChatMessage): String {
+private fun legacyMessageFooterMetrics(message: ChatMessage): String {
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
     val isAssistant = message.role != "user"
     val parts = ArrayList<String>(6)

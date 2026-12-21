@@ -347,9 +347,9 @@ brush-shell выполняется с cwd в workspace; при отмене/time
 
 - в APK уже есть loopback `/management.html` с OAuth/API-key управлением из `router-android`;
 - общий `:core:router-ui` (`RouterScreen`, `RouterUrlGuard`, `RouterStatusParser`) вынесен из
-  legacy `feature:router`; `agent-app` открывает его по кнопке Providers в top bar, передавая
-  management secret из Keystore только в HTTP-заголовок загрузки (роутер меняет его на HttpOnly
-  cookie; секрет не попадает в JS/DOM/логи/UI state);
+  legacy `feature:router`; `agent-app` открывает его из overflow-меню нижней status bar (под
+  composer), передавая management secret из Keystore только в HTTP-заголовок загрузки (роутер
+  меняет его на HttpOnly cookie; секрет не попадает в JS/DOM/логи/UI state);
 - WebView разрешён только для точного loopback `/management.html` и hash-навигации SPA;
   внешние `https://` OAuth-ссылки уходят в системный браузер; redirect/popup на сторонние
   адреса блокируются; JavaScript/domStorage включены только локально, file/content access
@@ -387,11 +387,17 @@ brush-shell выполняется с cwd в workspace; при отмене/time
 
 - `turn.started` — `{session_id, turn_id}`;
 - `assistant.delta` — transient `{session_id, turn_id, text}`;
-- `assistant.message` — durable `{session_id, seq, turn_id, text, tool_calls?}`;
+- `assistant.reasoning_delta` — transient `{session_id, turn_id, text}`;
+- `assistant.message` — durable `{session_id, seq, ts, turn_id, text, tool_calls?, reasoning?, usage?}`;
 - `tool.started` — transient `{session_id, call_id, name}`;
-- `tool.result` — durable `{session_id, seq, call_id, ok, content?, error?}`;
+- `tool.result` — durable `{session_id, seq, ts, call_id, ok, content?, error?, truncated}`;
 - `approval.requested` — `{request_id, session_id, call_id, tool, summary}`;
-- `turn.finished` — durable `{session_id, seq, turn_id, status, error?, reason?}`.
+- `turn.finished` — durable `{session_id, seq, ts, turn_id, status, error?, reason?}`.
+
+`usage` — optional provider-счётчики (`input_tokens`, `output_tokens`, `cache_read_tokens`,
+`cache_write_tokens`), `reasoning` — накопленный reasoning ответа, если провайдер его отдал.
+Старые журналы без этих полей читаются за счёт serde defaults; fork/rewind/branch-команды в v0
+отсутствуют.
 
 Ошибки команд используют канонические классы:
 `InvalidRequest`, `NotFound`, `Conflict`, `Cancelled`, `Timeout`, `Network`, `AuthRejected`,
@@ -413,16 +419,23 @@ brush-shell выполняется с cwd в workspace; при отмене/time
   состояние «роутер недоступен»; открытие/удаление сессий продолжает работать.
 - Единственный основной экран `AgentChatScreen` (Material 3) построен на общих компонентах
   `:core:chat-ui` (`UserMessageBubble`, `AssistantMessageCard`, `ToolExecutionCard`,
-  `ModelPickerSheet`, `ChatComposerCore`) и примитивах `:core:ui`: выбор/создание/удаление
-  сессии, лента сообщений, потоковый ответ, карточки tool (включая аргументы и результат),
-  поле ввода, Send/Stop, модальный диалог approval, баннер ошибки, диалог действий сообщения.
-  Модель выбирается через общий `ModelPickerSheet` строго из `models.list` (router
-  `/v1/models`, порядок сохраняется), без hardcoded chips и free-text поля. ViewModel хранит
-  только UI-проекцию; после create/open/delete список перечитывается из `session.list`, а не
-  правится локальной эвристикой. Кнопка Providers открывает `RouterScreen` из
-  `:core:router-ui` (management WebView/OAuth/API-ключи) и использует router status/lifecycle
-  через runtime-адаптер (`routerStatus`/`startRouter`/`stopRouter`), не храня management secret
-  в UI state.
+  `ChatTurnFooter`, `ChatStatusBar`, `ModelPickerSheet`, `ChatComposerCore`) и примитивах
+  `:core:ui`: без верхнего top bar — компактная `ChatStatusBar` под composer содержит статус,
+  model pill, сессию/workspace, суммарные токены и overflow-меню (Sessions/New session/Session
+  info/Providers/Refresh models/Cancel turn). Лента группирует сообщения по turn: сообщения
+  full-width на одной стороне, различаются фоном/весом; long-press открывает anchored меню
+  Copy/Fork/Roll back (Fork/Roll back — UI-заглушки до появления backend-команд), а время и
+  агрегированные токены показываются один раз в turn footer под каждым завершённым turn.
+  Thinking сворачивается и внутренне скроллится с автоскроллом при стриме; tool-карточки
+  показывают OMP-подобный заголовок действия и встроенный preview аргументов/вывода ~30/70 с
+  разворотом деталей. Approval dialog, баннер ошибки, Sessions/SessionInfo sheets (единый
+  прокручиваемый `LazyColumn` с поиском и IME-padding), Send/Stop и выбор модели через
+  `ModelPickerSheet` строго из `models.list` (router `/v1/models`, порядок сохраняется), без
+  hardcoded chips и free-text поля. ViewModel хранит только UI-проекцию; после
+  create/open/delete список перечитывается из `session.list`, а не правится локальной
+  эвристикой. Providers открывает `RouterScreen` из `:core:router-ui` (management
+  WebView/OAuth/API-ключи) с inline Back и router status/lifecycle через runtime-адаптер
+  (`routerStatus`/`startRouter`/`stopRouter`), не храня management secret в UI state.
 - Lifecycle: `onStop`/фон вызывает `setForegroundActive(false)` до того, как UI станет
   недоступен; `onStart` — `true`. После убийства процесса приложение восстанавливает список и
   последнюю открытую сессию **только по явному открытию**, не запускает prompt автоматически.

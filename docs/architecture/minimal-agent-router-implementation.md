@@ -179,8 +179,10 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
    незавершённых tool_calls из восстановленного журнала добавить **в запрос**, не в журнал,
    синтетические `tool`-сообщения `interrupted before execution; not retried` (иначе
    OpenAI-совместимый провайдер отклонит историю с assistant.tool_calls без tool result).
-3. `RouterModelGateway::stream` → дельты в transient `assistant.delta`; накопить текст и
-   `tool_calls` по `index`; по `[DONE]` записать `assistant.message`.
+3. `RouterModelGateway::stream` → дельты `ModelDelta::Text`/`ModelDelta::Reasoning` в transient
+   `assistant.delta`/`assistant.reasoning_delta`; накопить текст, reasoning и `tool_calls` по
+   `index`; по `[DONE]` записать `assistant.message` с `reasoning` и provider `usage`
+   (`input_tokens`/`output_tokens`/`cache_read_tokens`/`cache_write_tokens`, если пришли).
 4. Нет tool_calls — `turn.finished { completed }`.
 5. Для каждого tool_call по порядку: проверить имя, только известные ключи и типы/лимиты
    аргументов **до** policy/approval; policy; при `ask` запросить approval; выполнить; записать
@@ -188,6 +190,9 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
 6. `max_steps` (по умолчанию 8) → `turn.finished { failed, reason: "max_steps" }`; ошибка
    провайдера → `turn.finished { failed, code/message }`; cancel → убить процесс группы,
    записать `Cancelled` для незавершённых tool_call’ов и `turn.finished { cancelled }`.
+7. Durable live-события (`assistant.message`, `tool.result`, `turn.finished`) несут `ts` из
+   `JournalEvent.ts`; replay-записи `assistant.message` дополнительно сохраняют `reasoning` и
+   `usage` в `data` (optional serde-поля, старые журналы читаются без изменений).
 
 Любой сбой до `turn.finished` оставляет открытый turn; при следующем `open` он показывается как
 прерванный. Автоматического prompt/continue/retry нет.
@@ -260,8 +265,10 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
   не используется, HTTP/1.1 rustls-клиент собран через helper, адаптированный из
   `pi-agent/src/tls.rs` (ring provider + webpki-roots).
 - Запрос: `model` из конфига, `messages` (system prompt + durable history), `tools` (OpenAI
-  function schema для 4 tools), `tool_choice: "auto"`, `stream: true`; заголовок
-  `Authorization: Bearer <key>`.
+  function schema для 4 tools), `tool_choice: "auto"`, `stream: true`,
+  `stream_options: {"include_usage": true}`; заголовок `Authorization: Bearer <key>`.
+  Транслятор `stream_options` просит роутер прислать финальный usage chunk; ответ без него
+  остаётся валидным (метрики показываются как `—`).
 - Таймауты: connect/response headers 10/30 с, idle-ожидание SSE-чанка 60 с, список моделей 30 с;
   таймаут маппится в `Timeout`. Отмена проверяется до/во время ожидания заголовков, каждого
   чанка и записи дельт.
@@ -271,10 +278,14 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
   значимый байт определяет JSON (`{`/`[`) или SSE, не теряя prefix и не нарушая лимиты/отмену.
 - SSE-парсер и аккумулятор адаптированы из `crates/pi-agent/src/provider.rs`
   (`parse_sse_line`, `sse_stream`, `StreamAssembler` → локальный `StreamAccumulator` в
-  `router/sse.rs`): `data:`-поля, `choices[].delta.content`/`reasoning_*`/`refusal`/`tool_calls`
-  (string, null и text-parts content; отсутствующий `index` определяется по id/позиции/слоту;
-  повторные/разрезанные id и name склеиваются без дублей; interleaved indexes не смешиваются),
+  `router/sse.rs`): `data:`-поля, `choices[].delta.content`/`reasoning`/`reasoning_content`/
+  `refusal`/`tool_calls` (string, null и text-parts content; отсутствующий `index` определяется
+  по id/позиции/слоту; повторные/разрезанные id и name склеиваются без дублей; interleaved
+  indexes не смешиваются), `usage` (включая `prompt_tokens`/`completion_tokens` и
+  detailed/cache read/write поля; `ModelUsage` хранит только присутствующие счётчики),
   `finish_reason`, `[DONE]` и синтетический terminal chunk при EOF после `finish_reason`.
+  Non-stream JSON completion разбирает те же поля `message.content`/`reasoning`/`refusal`/
+  `tool_calls` и `usage`, а также errors/tool calls, если роутер проигнорировал `stream: true`.
   Битые/неизвестные строки, non-object frame, дубли id tool call, невалидные JSON/не-object
   аргументы, пустой финальный ответ → `Protocol`; пустой ответ различает `finish_reason`,
   reasoning-only, refusal и `length`/`max_tokens` диагностикой. Non-stream JSON-ошибки получают
@@ -329,11 +340,15 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
 
 ```json
 {"v":1,"kind":"event","type":"assistant.delta","session_id":"...","turn_id":"...","text":"..."}
+{"v":1,"kind":"event","type":"assistant.reasoning_delta","session_id":"...","turn_id":"...","text":"..."}
 {"v":1,"kind":"event","type":"approval.requested","request_id":"...","session_id":"...","call_id":"...","tool":"bash","summary":"..."}
 ```
 
 Durable-события (`assistant.message`, `tool.result`, `turn.finished`) дополнительно несут
-`seq`; transient (`assistant.delta`, `tool.started`, `approval.requested`) — без `seq`.
+`seq` и `ts`; `assistant.message` также несёт optional `reasoning` и `usage`
+(`input_tokens`/`output_tokens`/`cache_read_tokens`/`cache_write_tokens`). Transient события
+(`assistant.delta`, `assistant.reasoning_delta`, `tool.started`, `approval.requested`) — без
+`seq` и `ts`.
 Методы/ошибки — строго из дизайна (`session.list/create/open/delete`, `turn.prompt/cancel`,
 `approval.respond`; `InvalidRequest`, `NotFound`, `Conflict`, `Cancelled`, `Timeout`, `Network`,
 `AuthRejected`, `RateLimited`, `Unavailable`, `Denied`, `Protocol`, `Internal`).
@@ -396,19 +411,41 @@ Durable-события (`assistant.message`, `tool.result`, `turn.finished`) д�
   `ChatComposerCore` и необходимые строковые ресурсы. `feature:chat` подключает модуль как
   `api` (общие типы входят в публичный API feature и доступны `:app`); legacy-файлы обновляют
   импорты и не содержат вторых копий этих компонентов.
-- `ChatComposerCore` принимает `enabled` (поле ввода/Stop) и `sendEnabled` (отправка/IME Send);
-  это позволяет agent-app оставить ввод активным при загрузке/отсутствии модели, блокируя только
-  отправку. Поле ввода и Send/Stop стоят в один компактный ряд, `imePadding()` применяется один
-  раз. `ModelPickerSheet` сохраняет порядок переданных моделей и фильтрует только по
+- `ChatComposerCore` принимает `enabled` (поле ввода/Stop), `sendEnabled` (отправка/IME Send),
+  `maxLines = 6` (поле растёт с вводом до лимита и дальше скроллится) и `applyImePadding`
+  (по умолчанию `true` для legacy-вызовов; `agent-app` передаёт `false` и применяет
+  `imePadding()` один раз к колонке чата, включая нижний `ChatStatusBar`). При отсутствии модели
+  ввод остаётся доступным, блокируется только отправка; IME Send и кнопка Stop сохраняются.
+  `ModelPickerSheet` сохраняет порядок переданных моделей и фильтрует только по
   пользовательскому поиску; при `onOpenRouter=null` router-кнопки скрыты.
-- `ToolExecutionCard` компактен по умолчанию: одна строка с иконкой, именем, сводкой цели/команды
-  и статусом; разворачивается в `Args` (структурированный разбор JSON-аргументов, длинные
-  значения ограничены), `Changes`/`Content`/`Code` (added/removed/контекст, bounded preview,
-  Show all/Show less) и `Output` (head для файлов, tail для shell, ошибки цветом). `content`,
-  `patch`, `code`, `cells` и сырой JSON не дублируются в `Args`, сырой args доступен в
-  сворачиваемом `Details`; копирование доступно для цели, изменений и вывода; тривиальный `ok`
-  у mutating-tool скрыт. `AssistantMessageCard` прячет метрики за `Message details`, thinking —
-  отдельная компактная секция; публичные сигнатуры общих компонентов сохранены для legacy.
+- `ToolExecutionCard` использует OMP-подобный заголовок действия (`Read …`, `Edit …`,
+  `Run …`, `Search …`, `Write …`), а в свёрнутом виде — встроенный preview сырых аргументов/
+  команды и вывода примерно в пропорции 30/70 (bounded height, tail для shell, head для файлов,
+  вертикальный/horizontal scroll, `Truncated` маркер, ошибки цветом). Разворот открывает
+  структурированные `Args` (без дублирования `content`/`patch`/`code`/`cells`/сырого JSON),
+  `Changes`/`Content`/`Code` (added/removed/контекст, bounded preview, Show all/Show less),
+  `Output` и отдельный `Details` с сырыми аргументами; копирование доступно из заголовка,
+  изменений и вывода; тривиальный `ok` mutating-tool скрыт. Время инструмента показывается
+  по умолчанию (`showTimestamp = true`) для legacy `feature:chat`; `agent-app` передаёт
+  `showTimestamp = false`, потому что время входит в turn footer.
+- `ChatMessage`/`ToolRun` получили optional `createdAt` (в конце конструктора, default `null`
+  для совместимости), а `ChatTimelineItem` — без изменения sealed-иерархии. `UserMessageBubble`
+  и `AssistantMessageCard` при переданных `MessageMenuActions` работают в компактном режиме:
+  без заголовка роли, кнопок copy/overflow и per-message footer; карточки одинаково
+  full-width на одной стороне и различаются фоном/весом. Для legacy-вызовов с
+  `menuActions == null` сохраняются прежние заголовок, `SelectionContainer` и
+  `LegacyMessageFooter` с временем/токенами сообщения. Long-press по сообщению открывает
+  anchored `DropdownMenu` с **Copy**, **Fork from message** и **Roll back to here**; Copy
+  копирует текст и показывает snackbar, Fork/Roll back пока являются честными UI-заглушками
+  со snackbar (backend-команды v0 отсутствуют). `AssistantMessageCard` показывает
+  `ThinkingBlock` (свёрнут до 64dp / развёрнут до 280dp, внутренний `verticalScroll`,
+  автоскролл к последнему reasoning при стриме) и не рисует пустые tool-call-only assistant
+  сообщения. В `agent-app` время и токены вынесены в `ChatTurnFooter`: один footer на turn
+  после завершения активного turn (время старта + длительность, агрегированные
+  in/out/cache read/write, `—` при отсутствии usage); активность определяется флагом
+  `state.running` для последнего turn, поэтому оборванный tool не подавляет footer. `ChatStatusBar` — компактная строка под
+  composer (статус, кликабельный model pill, сессия, агрегированные токены сессии, trailing
+  overflow). Публичные сигнатуры общих компонентов сохранены для legacy.
 - `android/core/router-ui` (namespace/package `dev.aragent.core.routerui`) выносит из
   `feature:router` в общий модуль: `RouterScreen`, `RouterUiState`, `RouterErrorCodes`,
   `OAuthCallbackPort`, `RouterStatusParser`/`RouterStatusSnapshot`, `RouterUrlGuard` и строки
@@ -511,45 +548,65 @@ APK попадают только эти минимальные классы и 
     устаревший ответ не перезапишет `busy`/running; ошибка refresh не меняет `busy`. Успех
     `stopRouter` — только код `0`; ненулевой результат (`-1`: timeout/ошибка shutdown) даёт
     `STOP_FAILED` без очистки ошибки статусом;
-  - события: `assistant.delta` потоково дописывает transient-сообщение; `assistant.message`
-    фиксирует финальный текст; `tool.started`/`tool.result` обновляют карточку по `call_id`;
-    `approval.requested` открывает диалог Allow/Deny; `turn.finished` закрывает turn и
-    показывает ошибку/отмену;
+  - события: `assistant.delta` потоково дописывает transient-сообщение; новый
+    `assistant.reasoning_delta` наполняет `ChatMessage.thinking` (перед reasoning буферизованный
+    text-flush сохраняет порядок); `assistant.message` фиксирует финальный текст/reasoning,
+    заменяет streaming-сообщение и переносит `usage` (`tokensIn`/`tokensOut`/`cacheRead`/
+    `cacheWrite`) и `ts`; `tool.started`/`tool.result` обновляют карточку по `call_id` и
+    `ts`; `approval.requested` открывает диалог Allow/Deny; `turn.finished` закрывает turn,
+    показывает ошибку/отмену; replay `session.open` читает `ts`/reasoning/usage из durable
+    событий и синтетически помечает interrupted calls/turns;
   - при `connecting` показывается spinner; ошибки — в error banner с Dismiss; при потере
     соединения persistent Retry-экран не исчезает после Dismiss ошибки; автоскролл срабатывает
-    на новое сообщение и смену сессии; composer ограничен `maxLines`, отправляет по IME Send,
-    остаётся доступным для ввода при подключённой сессии без модели и показывает
-    `CircularProgressIndicator`/disabled stop, пока `cancelling`; сообщения selectable,
-    отменённый turn показывается нейтральным статусом; сессии и их мутации блокируются на
-    `sessionBusy`/`running`, long-press/кнопка actions открывает диалог Copy/Cancel.
+    на новое сообщение, footer turn и смену сессии; composer ограничен `maxLines`, отправляет по
+    IME Send, остаётся доступным для ввода при подключённой сессии без модели и показывает
+    `CircularProgressIndicator`/disabled stop, пока `cancelling`; сообщения в compact-режиме
+    открывают long-press меню (текст копируется через Copy, без SelectionContainer, который
+    перехватывал бы long-press), отменённый turn показывается нейтральным статусом; сессии и их
+    мутации блокируются на `sessionBusy`/`running`.
 - `AgentChatScreen` (экран Material 3, `AgentSheets.kt` — sheet/dialog компоненты) использует
   `:core:chat-ui`: `UserMessageBubble`, `AssistantMessageCard`, `ToolExecutionCard`,
-  `ModelPickerSheet`, `ChatComposerCore`; компактный top bar показывает workspace/короткий
-  session id и локализованный статус (`running/cancelling/...`), pill выбранной модели и
-  overflow-меню Sessions/New session/Session info/Providers/Refresh models/Cancel turn.
-  `SessionsSheet` (`ModalBottomSheet`) поддерживает поиск по id/workspace, refresh, создание,
-  строки с workspace/created time, Current badge, подтверждаемое удаление (с пояснением об
-  удалении истории) и состояния loading/empty/no-match; тап по текущей строке закрывает sheet,
-  по другой — вызывает `session.open`. `SessionInfoSheet` показывает connection/status, id и
-  workspace с copy-кнопками, created time, `lastSeq`, interrupted counts и live-счётчики
-  транскрипта (user/assistant/tool/failed/truncated) из `state.timeline`. Approval dialog
-  показывает tool/callId/summary, bounded scrollable monospace-аргументы с copy и предупреждение
-  о мутирующих tools; действия блокируются на `approvalSubmitting`. `ToolExecutionCard` выводит
-  компактный маркер `Truncated` для усечённого backend результата. При `providerOpen` top bar
-  показывает Back и контент заменяется на `RouterScreen` из `:core:router-ui` с management
-  secret в параметре композабла (не в UiState/логах); `Back` вызывает `closeProviders`. Без
-  свободного ввода model ID/SAF/pickers и без мёртвых контролов.
+  `ModelPickerSheet`, `ChatComposerCore`, `ChatTurnFooter`, `ChatStatusBar` и
+  `MessageMenuActions`. **Верхнего top bar нет**: под composer расположен компактный
+  `ChatStatusBar` со статусом (`running/cancelling/...`), model pill, сессией/workspace,
+  суммарными токенами и trailing overflow-меню Sessions/New session/Session info/Providers/
+  Refresh models/Cancel turn (во время running); model pill открывает `ModelPickerSheet`.
+  `Timeline` группируется по turn (начало — `user` message); после завершённого turn
+  добавляется `ChatTurnFooter` с временем/длительностью и агрегированными токенами, а
+  per-message время/токены не показываются. Long-press сообщения открывает anchored меню
+  Copy/Fork/Roll back, а не модальный диалог; Copy работает локально, Fork/Roll back —
+  заглушки со snackbar. `SessionsSheet` (`ModalBottomSheet`) — единый `LazyColumn` с
+  header/search/error/loading/empty/no-match/session-строками (workspace/created time, Current
+  badge, подтверждаемое удаление), поиском по id/workspace, refresh и созданием; весь sheet
+  прокручивается и использует `imePadding()`, поэтому поиск/ошибка/IME не обрезают список.
+  `SessionInfoSheet` показывает connection/status, id и workspace с copy-кнопками, created
+  time, `lastSeq`, interrupted counts и live-счётчики транскрипта (user/assistant/tool/failed/
+  truncated) из `state.timeline`; `failedTools` не считает benign interrupted/cancelled tools
+  ошибками. Approval dialog показывает tool/callId/summary, bounded scrollable monospace-
+  аргументы с copy и предупреждение о мутирующих tools; действия блокируются на
+  `approvalSubmitting`. При `providerOpen` экран показывает компактный inline Back над
+  `RouterScreen` из `:core:router-ui` с management secret в параметре композабла (не в
+  UiState/логах); `Back` вызывает `closeProviders`. Без свободного ввода model ID/SAF/pickers и
+  без мёртвых контролов.
 - Общий `ModelPickerSheet` использует уникальный row key (provider/modelId/index), чтобы
   duplicate model IDs от `/v1/models` не ломали LazyColumn; `RouterScreen` WebView пропускает
   только loopback management origin (плюс нужные `data:`/`about:`/`blob:` схемы), блокирует
   прочие http(s) subresources/redirects, а `RouterScreenLog` редактирует query/fragment/
   userinfo, ограничивает длину сообщений и не логирует секреты/cookies/заголовки.
-- Ограничения: `imePadding()` (внутри общего composer, без двойного padding), `LazyColumn` с
-  ключами по id; никаких `Context`/путей в UI-модели (кроме фабрики ViewModel) и секретов в
-  логируемых полях; `:core:native` и старый `:app`/`:feature:*`/`:core:data` не подключаются к
-  `agent-app`. Провайдеры авторизуются через переиспользованную loopback WebView-панель
-  роутера (OAuth-ссылки — во внешний браузер); management secret передаётся только в заголовок
-  загрузки панели.
+- Ограничения: в `agent-app` `imePadding()` применяется один раз к внешней колонке чата
+  (`padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()`), composer получает
+  `applyImePadding = false`, поэтому нижний `ChatStatusBar` остаётся над клавиатурой;
+  `SessionsSheet` применяет `imePadding()` к собственному `LazyColumn`; `LazyColumn` с ключами
+  по id (`session-…` для строк сессий); никаких `Context`/путей в UI-модели (кроме фабрики
+  ViewModel) и секретов в логируемых полях; `:core:native` и старый
+  `:app`/`:feature:*`/`:core:data` не подключаются к `agent-app`. Провайдеры авторизуются через
+  переиспользованную loopback WebView-панель роутера (OAuth-ссылки — во внешний браузер);
+  management secret передаётся только в заголовок загрузки панели.
+- Backend-ограничения v0: `Fork from message` и `Roll back to here` не имеют команд в
+  `aragent-engine`/`aragent-android` (ветвление/fork/rewind исключены из v0 в §1 дизайна);
+  UI честно показывает snackbar о недоступности. Будущая реализация должна переиспользовать
+  семантику fork/rewind оригинального OMP/`crates/aragent` (session store, fork provenance,
+  branch/rewind boundary), а не проектировать новый формат журнала с нуля.
 
 ## 7.5. Стабильность кода и типизированные границы
 

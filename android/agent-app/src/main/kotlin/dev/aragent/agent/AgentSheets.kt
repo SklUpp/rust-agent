@@ -3,9 +3,11 @@ package dev.aragent.agent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -48,6 +50,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.chatui.isBenignSkip
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentPill
@@ -226,143 +229,155 @@ internal fun SessionsSheet(
         onDismissRequest = viewModel::closeSessions,
         sheetState = sheetState,
     ) {
-        Column(
+        val error = state.error
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = AragentSpacingTokens.lg)
-                .padding(bottom = AragentSpacingTokens.xl),
+                .imePadding(),
+            contentPadding = PaddingValues(
+                start = AragentSpacingTokens.lg,
+                top = AragentSpacingTokens.sm,
+                end = AragentSpacingTokens.lg,
+                bottom = AragentSpacingTokens.xl,
+            ),
             verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
-            ) {
-                Text(
-                    text = stringResource(R.string.sessions_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(
-                    onClick = viewModel::refreshSessions,
-                    enabled = canRefresh,
-                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+            item(key = "sessions-header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
                 ) {
-                    if (state.sessionsLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = stringResource(R.string.sessions_refresh_description),
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = viewModel::newSession,
-                    enabled = canMutate,
-                    modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
                     Text(
-                        text = stringResource(R.string.sessions_new),
-                        modifier = Modifier.padding(start = AragentSpacingTokens.xs),
+                        text = stringResource(R.string.sessions_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
                     )
-                }
-            }
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                singleLine = true,
-                placeholder = { Text(stringResource(R.string.sessions_search_hint)) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                trailingIcon = if (query.isNotEmpty()) {
-                    {
-                        IconButton(
-                            onClick = { query = "" },
-                            modifier = Modifier.size(AragentDimensTokens.touchTarget),
-                        ) {
+                    IconButton(
+                        onClick = viewModel::refreshSessions,
+                        enabled = canRefresh,
+                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                    ) {
+                        if (state.sessionsLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
                             Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = stringResource(R.string.sessions_clear_search),
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = stringResource(R.string.sessions_refresh_description),
                             )
                         }
                     }
-                } else {
-                    null
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            val error = state.error
-            if (error != null) {
-                ErrorBannerCard(
-                    errorText = error,
-                    onDismiss = viewModel::dismissError,
+                    TextButton(
+                        onClick = viewModel::newSession,
+                        enabled = canMutate,
+                        modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.sessions_new),
+                            modifier = Modifier.padding(start = AragentSpacingTokens.xs),
+                        )
+                    }
+                }
+            }
+            item(key = "sessions-search") {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.sessions_search_hint)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            IconButton(
+                                onClick = { query = "" },
+                                modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.sessions_clear_search),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
                 )
+            }
+            if (error != null) {
+                item(key = "sessions-error") {
+                    ErrorBannerCard(
+                        errorText = error,
+                        onDismiss = viewModel::dismissError,
+                    )
+                }
             }
             when {
                 state.sessionsLoading && state.sessions.isEmpty() -> {
-                    LoadingRow(label = stringResource(R.string.sessions_loading))
+                    item(key = "sessions-loading") {
+                        LoadingRow(label = stringResource(R.string.sessions_loading))
+                    }
                 }
                 state.sessions.isEmpty() -> {
-                    EmptySheetMessage(
-                        title = stringResource(R.string.sessions_empty_title),
-                        body = stringResource(R.string.sessions_empty_body),
-                    )
+                    item(key = "sessions-empty") {
+                        EmptySheetMessage(
+                            title = stringResource(R.string.sessions_empty_title),
+                            body = stringResource(R.string.sessions_empty_body),
+                        )
+                    }
                 }
                 filteredSessions.isEmpty() -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs)) {
-                        EmptySheetMessage(
-                            title = stringResource(R.string.sessions_no_match_title),
-                            body = stringResource(R.string.sessions_no_match_body),
-                        )
-                        TextButton(
-                            onClick = { query = "" },
-                            modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
-                        ) {
-                            Text(stringResource(R.string.sessions_clear_search))
+                    item(key = "sessions-no-match") {
+                        Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs)) {
+                            EmptySheetMessage(
+                                title = stringResource(R.string.sessions_no_match_title),
+                                body = stringResource(R.string.sessions_no_match_body),
+                            )
+                            TextButton(
+                                onClick = { query = "" },
+                                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                            ) {
+                                Text(stringResource(R.string.sessions_clear_search))
+                            }
                         }
                     }
                 }
                 else -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 320.dp),
-                        verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs),
-                    ) {
-                        items(filteredSessions, key = { it.id }) { session ->
-                            val isCurrent = session.id == state.sessionId
-                            SessionRow(
-                                session = session,
-                                isCurrent = isCurrent,
-                                canOpen = isCurrent || canMutate,
-                                canDelete = canMutate,
-                                onOpen = {
-                                    if (isCurrent) {
-                                        viewModel.closeSessions()
-                                    } else {
-                                        viewModel.openSession(session.id)
-                                    }
-                                },
-                                onDelete = { deleteTarget = session },
-                            )
-                        }
+                    items(filteredSessions, key = { "session-${it.id}" }) { session ->
+                        val isCurrent = session.id == state.sessionId
+                        SessionRow(
+                            session = session,
+                            isCurrent = isCurrent,
+                            canOpen = isCurrent || canMutate,
+                            canDelete = canMutate,
+                            onOpen = {
+                                if (isCurrent) {
+                                    viewModel.closeSessions()
+                                } else {
+                                    viewModel.openSession(session.id)
+                                }
+                            },
+                            onDelete = { deleteTarget = session },
+                        )
                     }
                     if (state.sessionsLoading) {
-                        LoadingRow(label = stringResource(R.string.sessions_refreshing))
+                        item(key = "sessions-refreshing") {
+                            LoadingRow(label = stringResource(R.string.sessions_refreshing))
+                        }
                     }
                 }
             }
@@ -790,7 +805,7 @@ private data class TimelineCounts(
                     }
                     is ChatTimelineItem.Tool -> {
                         tools++
-                        if (entry.tool.isError) failed++
+                        if (entry.tool.isError && !entry.tool.isBenignSkip()) failed++
                         if (entry.tool.truncated) truncated++
                     }
                     is ChatTimelineItem.BashResult -> Unit
