@@ -1,13 +1,18 @@
 use std::{
 	fs,
-	io::Write,
+	io::{Read, Write},
 	path::{Component, Path, PathBuf},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, AtomicU64, Ordering},
+	},
 };
 
 use async_trait::async_trait;
-use mini_agent::{ApiError, ErrorCode, Result, Workspace, unique_id};
+use mini_agent::{ApiError, ErrorCode, Result, Workspace};
 
 const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
+const FILE_MODE: u32 = 0o600;
 
 pub struct AppPrivateWorkspace {
 	root: PathBuf,
@@ -139,17 +144,7 @@ impl Workspace for AppPrivateWorkspace {
 		limit: Option<usize>,
 	) -> Result<String> {
 		let target = self.resolve_existing(path)?;
-		let metadata = fs::metadata(&target).map_err(io_error)?;
-		if metadata.len() > MAX_READ_BYTES {
-			return Err(ApiError::invalid_request("file is too large to read"));
-		}
-		let text = fs::read_to_string(&target).map_err(|error| {
-			if error.kind() == std::io::ErrorKind::InvalidData {
-				ApiError::invalid_request("file is not valid UTF-8")
-			} else {
-				io_error(error)
-			}
-		})?;
+		let text = read_bounded(&target, "file is too large to read")?;
 		if offset.is_none() && limit.is_none() {
 			return Ok(text);
 		}
@@ -161,7 +156,7 @@ impl Workspace for AppPrivateWorkspace {
 
 	async fn write_text(&self, path: &str, content: &str) -> Result<()> {
 		let target = self.resolve_new_file(path)?;
-		write_atomic(&target, content)
+		write_atomic(&self.root, &target, content.as_bytes()).await
 	}
 
 	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()> {
@@ -169,11 +164,7 @@ impl Workspace for AppPrivateWorkspace {
 			return Err(ApiError::invalid_request("old text must not be empty"));
 		}
 		let target = self.resolve_existing(path)?;
-		let metadata = fs::metadata(&target).map_err(io_error)?;
-		if metadata.len() > MAX_READ_BYTES {
-			return Err(ApiError::invalid_request("file is too large to edit"));
-		}
-		let text = fs::read_to_string(&target).map_err(io_error)?;
+		let text = read_bounded(&target, "file is too large to edit")?;
 		let matches = text.matches(old).count();
 		if matches != 1 {
 			return Err(ApiError::invalid_request(format!(
@@ -181,42 +172,157 @@ impl Workspace for AppPrivateWorkspace {
 			)));
 		}
 		let replaced = text.replacen(old, new, 1);
-		write_atomic(&target, &replaced)
+		write_atomic(&self.root, &target, replaced.as_bytes()).await
 	}
 }
 
-fn write_atomic(target: &Path, content: &str) -> Result<()> {
-	let parent = target
-		.parent()
-		.ok_or_else(|| ApiError::internal("target has no parent directory"))?;
-	let temp_path = parent.join(format!(".mini-tmp-{}", unique_id("w")));
-	let mut file = fs::OpenOptions::new()
-		.write(true)
-		.create_new(true)
-		.open(&temp_path)
-		.map_err(io_error)?;
-	let result = (|| -> Result<()> {
-		file.write_all(content.as_bytes()).map_err(io_error)?;
-		file.sync_all().map_err(io_error)?;
-		set_file_mode(&temp_path);
-		fs::rename(&temp_path, target).map_err(io_error)?;
-		if let Ok(directory) = fs::File::open(parent) {
-			let _ = directory.sync_all();
+/// Read a file with a hard cap of `MAX_READ_BYTES`, rejecting files that grow
+/// past the cap instead of reading them unboundedly into memory.
+fn read_bounded(target: &Path, too_large_message: &str) -> Result<String> {
+	let file = fs::File::open(target).map_err(io_error)?;
+	let mut reader = file.take(MAX_READ_BYTES + 1);
+	let mut bytes = Vec::new();
+	reader.read_to_end(&mut bytes).map_err(|error| {
+		if error.kind() == std::io::ErrorKind::InvalidData {
+			ApiError::invalid_request("file is not valid UTF-8")
+		} else {
+			io_error(error)
 		}
-		Ok(())
-	})();
-	if result.is_err() {
-		let _ = fs::remove_file(&temp_path);
+	})?;
+	if bytes.len() as u64 > MAX_READ_BYTES {
+		return Err(ApiError::invalid_request(too_large_message));
 	}
-	result
+	String::from_utf8(bytes).map_err(|_| ApiError::invalid_request("file is not valid UTF-8"))
 }
 
-fn io_error(error: std::io::Error) -> ApiError {
-	ApiError::internal(format!("workspace error: {error}"))
+// Atomic-write helpers adapted from `crates/pi-agent/src/tools/mod.rs`
+// (`write_atomic_with_mode` / `write_atomic_sync` and their guards), keeping
+// the same exclusive-temp, fsync, mode-before-rename, and cancellation-safe
+// commit semantics.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Guard that removes a temporary file on drop unless disarmed.
+struct TempFileGuard {
+	path: Option<PathBuf>,
+}
+
+impl TempFileGuard {
+	fn new(path: PathBuf) -> Self {
+		Self { path: Some(path) }
+	}
+
+	fn disarm(&mut self) {
+		self.path = None;
+	}
+}
+
+impl Drop for TempFileGuard {
+	fn drop(&mut self) {
+		if let Some(path) = self.path.take() {
+			let _ = std::fs::remove_file(path);
+		}
+	}
+}
+
+#[derive(Default)]
+struct CommitState {
+	cancelled: bool,
+	committed: bool,
 }
 
 fn set_dir_mode(path: &Path) {
 	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		mode.map(std::fs::Permissions::from_mode)
+	}
+	#[cfg(not(unix))]
+	{
+		let _ = mode;
+		None
+	}
+}
+
+fn create_exclusive_temp(
+	target: &Path,
+	existing_permissions: &Option<std::fs::Permissions>,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+	let dir = target
+		.parent()
+		.filter(|p| !p.as_os_str().is_empty())
+		.unwrap_or_else(|| Path::new("."));
+
+	#[cfg(unix)]
+	let mode = match existing_permissions {
+		Some(perms) => {
+			use std::os::unix::fs::PermissionsExt;
+			perms.mode() & 0o777
+		},
+		None => 0o600,
+	};
+
+	for _ in 0..64 {
+		let nanos = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.map_or(0, |d| d.as_nanos() as u64);
+		let tag = nanos
+			.wrapping_mul(0x517c_c1b7_2722_0a95)
+			.wrapping_add(TEMP_COUNTER.fetch_add(1, Ordering::Relaxed))
+			.wrapping_add((std::process::id() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+		let path = dir.join(format!(".mini-{tag:016x}.tmp"));
+
+		let mut options = std::fs::OpenOptions::new();
+		options.write(true).create_new(true);
+
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::OpenOptionsExt;
+			options.mode(mode);
+		}
+
+		match options.open(&path) {
+			Ok(file) => return Ok((path, file)),
+			Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+			Err(err) => return Err(err),
+		}
+	}
+	Err(std::io::Error::new(
+		std::io::ErrorKind::AlreadyExists,
+		"could not allocate a unique temporary file",
+	))
+}
+
+fn write_atomic_sync(
+	real_target: &Path,
+	bytes: &[u8],
+	cancelled: &AtomicBool,
+	commit_state: &Arc<Mutex<CommitState>>,
+	permissions: Option<std::fs::Permissions>,
+) -> std::io::Result<()> {
+	if cancelled.load(Ordering::SeqCst) {
+		return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+	}
+
+	let (temp_path, mut temp_file) = create_exclusive_temp(real_target, &permissions)?;
+	let mut guard = TempFileGuard::new(temp_path.clone());
+
+	for chunk in bytes.chunks(64 * 1024) {
+		if cancelled.load(Ordering::SeqCst) {
+			return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+		}
+		temp_file.write_all(chunk)?;
+	}
+	temp_file.flush()?;
+	temp_file.sync_all()?;
+
+	if cancelled.load(Ordering::SeqCst) {
+		return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+	}
+
+	if let Some(perms) = permissions {
+		std::fs::set_permissions(&temp_path, perms)?;
+	}
+
 	{
 		use std::os::unix::fs::PermissionsExt;
 		let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
@@ -225,19 +331,13 @@ fn set_dir_mode(path: &Path) {
 	let _ = path;
 }
 
-fn set_file_mode(path: &Path) {
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::PermissionsExt;
-		let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-	}
-	#[cfg(not(unix))]
-	let _ = path;
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	fn temp_root() -> PathBuf {
+		std::env::temp_dir().join(format!("mini-workspace-{}", mini_agent::unique_id("t")))
+	}
 
 	#[test]
 	fn rejects_parent_and_absolute_paths() {

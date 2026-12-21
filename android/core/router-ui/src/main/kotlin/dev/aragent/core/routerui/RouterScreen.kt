@@ -1,4 +1,4 @@
-package dev.aragent.feature.router
+package dev.aragent.core.routerui
 
 import dev.aragent.core.ui.AragentIcons
 
@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Message
+import android.util.Log
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
@@ -78,7 +79,6 @@ import androidx.webkit.WebResourceErrorCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewClientCompat
 import androidx.webkit.WebViewFeature
-import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentPill
 import dev.aragent.core.ui.AragentSpacingTokens
@@ -670,14 +670,14 @@ private fun RouterPanelWebView(
                                     if (!handled.compareAndSet(false, true)) return
                                     when {
                                         RouterUrlGuard.isExternalHttps(target) -> {
-                                            AragentLog.i(AragentLog.TAG_WEB, "WebView window.open -> browser $target")
+                                            RouterScreenLog.i(RouterScreenLog.TAG_WEB, "WebView window.open -> browser $target")
                                             openInBrowser(context, target)
                                         }
                                         RouterUrlGuard.isLocalManagementNavigation(target, expectedPort) -> {
                                             hostView.loadUrl(target)
                                         }
                                         else -> {
-                                            AragentLog.w(AragentLog.TAG_WEB, "Blocked WebView popup navigation to $target")
+                                            RouterScreenLog.w(RouterScreenLog.TAG_WEB, "Blocked WebView popup navigation to $target")
                                         }
                                     }
                                     popupView.post {
@@ -713,8 +713,8 @@ private fun RouterPanelWebView(
                     override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
                         val level = consoleMessage.messageLevel()
                         if (level == ConsoleMessage.MessageLevel.ERROR || level == ConsoleMessage.MessageLevel.WARNING) {
-                            AragentLog.w(
-                                AragentLog.TAG_WEB,
+                            RouterScreenLog.w(
+                                RouterScreenLog.TAG_WEB,
                                 "WebView console [$level] ${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}: ${consoleMessage.message()}",
                             )
                         }
@@ -737,8 +737,8 @@ private fun RouterPanelWebView(
                         request: WebResourceRequest,
                         error: WebResourceErrorCompat,
                     ) {
-                        AragentLog.w(
-                            AragentLog.TAG_WEB,
+                        RouterScreenLog.w(
+                            RouterScreenLog.TAG_WEB,
                             "WebView error main=${request.isForMainFrame} url=${request.url} code=${error.errorCode} desc=${error.description}",
                         )
                         if (request.isForMainFrame && !error.isNavigationAbort()) {
@@ -751,8 +751,8 @@ private fun RouterPanelWebView(
                         request: WebResourceRequest,
                         errorResponse: WebResourceResponse,
                     ) {
-                        AragentLog.w(
-                            AragentLog.TAG_WEB,
+                        RouterScreenLog.w(
+                            RouterScreenLog.TAG_WEB,
                             "WebView HTTP ${errorResponse.statusCode} main=${request.isForMainFrame} url=${request.url}",
                         )
                         if (request.isForMainFrame) {
@@ -764,8 +764,8 @@ private fun RouterPanelWebView(
                         view: WebView,
                         detail: RenderProcessGoneDetail,
                     ): Boolean {
-                        AragentLog.e(
-                            AragentLog.TAG_WEB,
+                        RouterScreenLog.e(
+                            RouterScreenLog.TAG_WEB,
                             "WebView render process gone didCrash=${detail.didCrash()} priority=${detail.rendererPriorityAtExit()}; showing panel error",
                         )
                         onWebViewCreated(null)
@@ -800,20 +800,20 @@ private fun RouterPanelWebView(
                         val url = request.url.toString()
                         if (RouterUrlGuard.isLocalManagementNavigation(url, expectedPort)) return false
                         if (RouterUrlGuard.isExternalHttps(url)) {
-                            AragentLog.i(AragentLog.TAG_WEB, "WebView external OAuth -> browser $url")
+                            RouterScreenLog.i(RouterScreenLog.TAG_WEB, "WebView external OAuth -> browser $url")
                             openInBrowser(context, url)
                             return true
                         }
-                        AragentLog.w(AragentLog.TAG_WEB, "Blocked WebView navigation to $url")
+                        RouterScreenLog.w(RouterScreenLog.TAG_WEB, "Blocked WebView navigation to $url")
                         return true
                     }
                 }
                 if (RouterUrlGuard.isAllowedPanelUrl(panelUrl, expectedPort)) {
-                    AragentLog.i(AragentLog.TAG_WEB, "WebView loadUrl $panelUrl")
+                    RouterScreenLog.i(RouterScreenLog.TAG_WEB, "WebView loadUrl $panelUrl")
                     loadedPanelUrl = panelUrl
                     loadUrl(panelUrl, panelAuthHeaders(managementKey))
                 } else {
-                    AragentLog.w(AragentLog.TAG_WEB, "Blocked initial WebView panel URL $panelUrl")
+                    RouterScreenLog.w(RouterScreenLog.TAG_WEB, "Blocked initial WebView panel URL $panelUrl")
                 }
                 webView = this
                 onWebViewCreated(this)
@@ -822,7 +822,7 @@ private fun RouterPanelWebView(
         update = { view ->
             view.setBackgroundColor(background.toArgb())
             if (loadedPanelUrl != panelUrl && RouterUrlGuard.isAllowedPanelUrl(panelUrl, expectedPort)) {
-                AragentLog.i(AragentLog.TAG_WEB, "WebView panelUrl changed -> loadUrl $panelUrl")
+                RouterScreenLog.i(RouterScreenLog.TAG_WEB, "WebView panelUrl changed -> loadUrl $panelUrl")
                 loadedPanelUrl = panelUrl
                 view.loadUrl(panelUrl, panelAuthHeaders(managementKey))
             }
@@ -937,10 +937,10 @@ private class AragentPanelBridge(
                 RouterUrlGuard.isLocalManagementNavigation(current, expectedPort) &&
                 RouterUrlGuard.isExternalHttps(url)
             ) {
-                AragentLog.i(AragentLog.TAG_WEB, "WebView bridge window.open -> browser $url")
+                RouterScreenLog.i(RouterScreenLog.TAG_WEB, "WebView bridge window.open -> browser $url")
                 onOpenExternal(url)
             } else {
-                AragentLog.w(AragentLog.TAG_WEB, "Blocked WebView bridge openExternal url=$url from=$current")
+                RouterScreenLog.w(RouterScreenLog.TAG_WEB, "Blocked WebView bridge openExternal url=$url from=$current")
             }
         }
     }
@@ -984,7 +984,23 @@ private fun openInBrowser(context: Context, url: String) {
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }.onFailure { fallbackError ->
-            AragentLog.w(AragentLog.TAG_WEB, "No browser available for $url", fallbackError)
+            RouterScreenLog.w(RouterScreenLog.TAG_WEB, "No browser available for $url", fallbackError)
         }
+    }
+}
+
+private object RouterScreenLog {
+    const val TAG_WEB = "AragentWeb"
+
+    fun i(tag: String, message: String) {
+        Log.i(tag, message)
+    }
+
+    fun w(tag: String, message: String, throwable: Throwable? = null) {
+        if (throwable == null) Log.w(tag, message) else Log.w(tag, message, throwable)
+    }
+
+    fun e(tag: String, message: String, throwable: Throwable? = null) {
+        if (throwable == null) Log.e(tag, message) else Log.e(tag, message, throwable)
     }
 }

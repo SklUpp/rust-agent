@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono

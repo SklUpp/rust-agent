@@ -37,20 +37,6 @@ impl ApprovalQueue {
 		})
 	}
 
-	fn clear_pending(&self) {
-		let drained = {
-			let mut pending = self
-				.inner
-				.pending
-				.lock()
-				.unwrap_or_else(std::sync::PoisonError::into_inner);
-			std::mem::take(&mut *pending)
-		};
-		for (_id, sender) in drained {
-			let _ = sender.send(false);
-		}
-	}
-
 	fn remove_pending(&self, request_id: &str) {
 		let _ = self
 			.inner
@@ -98,12 +84,21 @@ impl ApprovalPort for ApprovalQueue {
 	}
 
 	fn respond(&self, request_id: &str, allow: bool) -> Result<()> {
-		let sender = self
-			.inner
-			.pending
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.remove(request_id);
+		let (sender, foreground) = {
+			let mut pending = self
+				.inner
+				.pending
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			let foreground = self.inner.foreground.load(Ordering::SeqCst);
+			(pending.remove(request_id), foreground)
+		};
+		if !foreground {
+			if let Some(sender) = sender {
+				let _ = sender.send(false);
+			}
+			return Err(ApiError::new(ErrorCode::Denied, "approval is unavailable in background"));
+		}
 		let Some(sender) = sender else {
 			return Err(ApiError::new(ErrorCode::NotFound, "approval request not found"));
 		};

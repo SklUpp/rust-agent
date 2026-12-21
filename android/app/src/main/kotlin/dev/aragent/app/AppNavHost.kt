@@ -72,10 +72,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navDeepLink
+import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.rpc.InspectorSection
 import dev.aragent.core.data.rpc.envelopeError
 import dev.aragent.core.data.rpc.isErrorEnvelope
+import dev.aragent.core.routerui.RouterScreen
 import dev.aragent.core.ui.ActionRow
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
@@ -85,12 +87,10 @@ import dev.aragent.core.ui.ListRowItem
 import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.StatusDot
-import dev.aragent.feature.chat.ChatModelOption
 import dev.aragent.feature.chat.ChatScreen
 import dev.aragent.feature.chat.ChatViewModel
 import dev.aragent.feature.projects.ProjectsScreen
 import dev.aragent.feature.projects.ProjectsViewModel
-import dev.aragent.feature.router.RouterScreen
 import dev.aragent.feature.router.RouterViewModel
 import dev.aragent.feature.sessions.SessionsScreen
 import dev.aragent.feature.sessions.SessionsViewModel

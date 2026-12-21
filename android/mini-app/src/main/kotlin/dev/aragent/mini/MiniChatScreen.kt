@@ -1,5 +1,6 @@
 package dev.aragent.mini
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,29 +9,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -39,69 +34,131 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.aragent.core.chatui.AssistantMessageCard
+import dev.aragent.core.chatui.ChatComposerCore
+import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatModelOption
+import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.chatui.ModelPickerSheet
+import dev.aragent.core.chatui.ToolExecutionCard
+import dev.aragent.core.chatui.UserMessageBubble
+import dev.aragent.core.routerui.RouterScreen
+import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.AragentPill
 import dev.aragent.core.ui.AragentSpacingTokens
+import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ErrorStateCard
+import dev.aragent.core.ui.ListRowItem
 import dev.aragent.core.ui.LoadingRow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MiniChatScreen(viewModel: MiniChatViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var modelPickerOpen by rememberSaveable { mutableStateOf(false) }
+    var actionMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val copyMessage: (ChatMessage) -> Unit = { message ->
+        clipboard.setText(AnnotatedString(message.text))
+    }
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Mini Agent") },
-                actions = {
-                    TextButton(
-                        onClick = viewModel::openSessions,
-                        enabled = state.connected && !state.running && !state.connecting && !state.sessionBusy,
-                    ) {
-                        Text("Sessions")
-                    }
-                    TextButton(
-                        onClick = viewModel::newSession,
-                        enabled = state.connected && !state.running && !state.connecting && !state.sessionBusy,
-                    ) {
-                        Text("New")
-                    }
-                    if (state.running) {
-                        TextButton(onClick = viewModel::cancelTurn) { Text("Cancel") }
-                    }
-                },
-            )
+            if (state.providerOpen) {
+                TopAppBar(
+                    title = { Text("Providers") },
+                    navigationIcon = {
+                        TextButton(onClick = viewModel::closeProviders) {
+                            Text("Back")
+                        }
+                    },
+                )
+            } else {
+                TopAppBar(
+                    title = { Text("Mini Agent") },
+                    actions = {
+                        TextButton(
+                            onClick = viewModel::openProviders,
+                            enabled = state.connected && !state.connecting && !state.running && !state.sessionBusy,
+                        ) {
+                            Text("Providers")
+                        }
+                        TextButton(
+                            onClick = viewModel::openSessions,
+                            enabled = state.connected && !state.running && !state.connecting && !state.sessionBusy,
+                        ) {
+                            Text("Sessions")
+                        }
+                        TextButton(
+                            onClick = viewModel::newSession,
+                            enabled = state.connected && !state.running && !state.connecting && !state.sessionBusy,
+                        ) {
+                            Text("New")
+                        }
+                        if (state.running) {
+                            TextButton(onClick = viewModel::cancelTurn) { Text("Cancel") }
+                        }
+                    },
+                )
+            }
         },
     ) { padding ->
+        BackHandler(enabled = state.providerOpen) {
+            viewModel.closeProviders()
+        }
         Column(
-            modifier = Modifier.fillMaxSize().padding(padding).imePadding(),
+            modifier = Modifier.fillMaxSize().padding(padding),
         ) {
-            when {
-                state.connecting -> Box(
+            if (state.providerOpen) {
+                RouterScreen(
+                    state = state.router,
+                    managementKey = remember(state.providerOpen) {
+                        viewModel.providerManagementSecret()
+                    },
+                    onStart = viewModel::startRouter,
+                    onStop = viewModel::stopRouter,
+                    onRefresh = viewModel::refreshRouterStatus,
+                    onDismissError = viewModel::dismissRouterError,
                     modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(
-                            modifier = Modifier
-                                .size(AragentSpacingTokens.xxl)
-                                .semantics { contentDescription = "Connecting to router and server" },
-                        )
-                        Text(
-                            text = "Connecting to router and server…",
-                            modifier = Modifier.padding(top = AragentSpacingTokens.md),
-                        )
+                )
+            } else {
+                when {
+                    state.connecting -> Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(AragentSpacingTokens.xxl)
+                                    .semantics { contentDescription = "Connecting to router and server" },
+                            )
+                            Text(
+                                text = "Connecting to router and server…",
+                                modifier = Modifier.padding(top = AragentSpacingTokens.md),
+                            )
+                        }
                     }
+                    else -> ChatContent(
+                        state = state,
+                        viewModel = viewModel,
+                        onOpenModelPicker = { modelPickerOpen = true },
+                        onCopyMessage = copyMessage,
+                        onOpenMessageActions = { message -> actionMessage = message },
+                    )
                 }
-                else -> ChatContent(state, viewModel)
             }
         }
         if (state.sessionsOpen) {
@@ -109,107 +166,177 @@ fun MiniChatScreen(viewModel: MiniChatViewModel) {
         }
         val approval = state.approval
         if (approval != null) {
-            AlertDialog(
-                onDismissRequest = {},
-                title = { Text("Approval required") },
-                text = {
-                    Column(
-                        modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .heightIn(max = 240.dp),
-                    ) {
-                        Text(approval.tool, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            approval.summary,
-                            modifier = Modifier.padding(top = AragentSpacingTokens.sm),
-                        )
-                        state.error?.let { message ->
-                            Text(
-                                text = message,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(top = AragentSpacingTokens.sm),
-                            )
-                        }
-                    }
+            ApprovalDialog(
+                approval = approval,
+                error = state.error,
+                submitting = state.approvalSubmitting,
+                onRespond = viewModel::respondApproval,
+            )
+        }
+        if (modelPickerOpen) {
+            ModelPickerSheet(
+                models = state.models.map { ChatModelOption(provider = "", modelId = it) },
+                currentModel = state.model.takeIf { it.isNotBlank() },
+                loading = state.modelsLoading,
+                onRefresh = viewModel::refreshModels,
+                onSelect = { option ->
+                    viewModel.selectModel(option.modelId)
+                    modelPickerOpen = false
                 },
-                confirmButton = {
-                    Button(
-                        onClick = { viewModel.respondApproval(true) },
-                        enabled = !state.approvalSubmitting,
-                    ) {
-                        Text("Allow")
-                    }
+                onOpenRouter = null,
+                onDismiss = { modelPickerOpen = false },
+            )
+        }
+        val selectedMessage = actionMessage
+        if (selectedMessage != null) {
+            MessageActionsDialog(
+                message = selectedMessage,
+                onCopy = {
+                    copyMessage(selectedMessage)
+                    actionMessage = null
                 },
-                dismissButton = {
-                    TextButton(
-                        onClick = { viewModel.respondApproval(false) },
-                        enabled = !state.approvalSubmitting,
-                    ) {
-                        Text("Deny")
-                    }
-                },
+                onDismiss = { actionMessage = null },
             )
         }
     }
 }
 
 @Composable
-private fun ChatContent(state: MiniChatUiState, viewModel: MiniChatViewModel) {
-    val listState = rememberLazyListState()
-    val lastMessage = state.messages.lastOrNull()
-    LaunchedEffect(state.sessionId, lastMessage?.id) {
-        if (state.messages.isNotEmpty()) {
-            listState.scrollToItem(state.messages.lastIndex)
-        }
-    }
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (state.sessionId != null) {
+private fun MessageActionsDialog(
+    message: ChatMessage,
+    onCopy: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Message actions") },
+        text = {
             Text(
-                text = "session ${state.sessionId} · ${state.status}",
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
+                text = message.text,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(
-                    horizontal = AragentSpacingTokens.lg,
-                    vertical = AragentSpacingTokens.xs,
-                ),
             )
-        }
-        OutlinedTextField(
-            value = state.model,
-            onValueChange = viewModel::selectModel,
-            label = { Text("Model id") },
-            singleLine = true,
-            enabled = state.connected,
-            isError = state.connected && state.model.isBlank(),
-            supportingText = if (state.connected && state.model.isBlank()) {
-                { Text("Select or enter a model id") }
-            } else {
-                null
-            },
-            modifier = Modifier.fillMaxWidth().padding(
-                horizontal = AragentSpacingTokens.lg,
-                vertical = AragentSpacingTokens.xs,
-            ),
-        )
-        if (state.models.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(
-                    horizontal = AragentSpacingTokens.lg,
-                    vertical = AragentSpacingTokens.xs,
-                ),
-                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+        },
+        confirmButton = {
+            TextButton(onClick = onCopy) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Copy",
+                    modifier = Modifier.padding(start = AragentSpacingTokens.xs),
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun ApprovalDialog(
+    approval: UiApproval,
+    error: String?,
+    submitting: Boolean,
+    onRespond: (Boolean) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Approval required") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .heightIn(max = 240.dp),
             ) {
-                items(state.models, key = { it }) { model ->
-                    FilterChip(
-                        selected = state.model == model,
-                        onClick = { viewModel.selectModel(model) },
-                        enabled = state.connected,
-                        label = { Text(model) },
+                Text(approval.tool, fontWeight = FontWeight.SemiBold)
+                Text(
+                    approval.summary,
+                    modifier = Modifier.padding(top = AragentSpacingTokens.sm),
+                )
+                if (error != null) {
+                    Text(
+                        text = error,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = AragentSpacingTokens.sm),
                     )
                 }
             }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onRespond(true) },
+                enabled = !submitting,
+            ) {
+                Text("Allow")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = { onRespond(false) },
+                enabled = !submitting,
+            ) {
+                Text("Deny")
+            }
+        },
+    )
+}
+
+@Composable
+private fun ChatContent(
+    state: MiniChatUiState,
+    viewModel: MiniChatViewModel,
+    onOpenModelPicker: () -> Unit,
+    onCopyMessage: (ChatMessage) -> Unit,
+    onOpenMessageActions: (ChatMessage) -> Unit,
+) {
+    val listState = rememberLazyListState()
+    val lastEntryKey = state.timeline.lastOrNull()?.key
+    LaunchedEffect(state.sessionId, state.timeline.size, lastEntryKey) {
+        if (state.timeline.isNotEmpty()) {
+            listState.scrollToItem(state.timeline.lastIndex)
+        }
+    }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = AragentSpacingTokens.lg,
+                    vertical = AragentSpacingTokens.xs,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+        ) {
+            Text(
+                text = if (state.sessionId != null) {
+                    "session ${state.sessionId} · ${state.status}"
+                } else {
+                    state.status
+                },
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            AragentPill(
+                text = state.model.ifBlank { "Select model" },
+                onClick = if (state.connected && !state.connecting) {
+                    { onOpenModelPicker() }
+                } else {
+                    null
+                },
+                modifier = Modifier.semantics {
+                    contentDescription = "Model: ${state.model.ifBlank { "none" }}"
+                },
+            )
         }
         val error = state.error
         if (!state.connected && !state.connecting) {
@@ -224,23 +351,14 @@ private fun ChatContent(state: MiniChatUiState, viewModel: MiniChatViewModel) {
                 ),
             )
         } else if (error != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(
+            ErrorBannerCard(
+                errorText = error,
+                onDismiss = viewModel::dismissError,
+                modifier = Modifier.padding(
                     horizontal = AragentSpacingTokens.lg,
                     vertical = AragentSpacingTokens.xs,
                 ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
-            ) {
-                Text(
-                    text = error,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics { contentDescription = "Error: $error" },
-                )
-                TextButton(onClick = viewModel::dismissError) { Text("Dismiss") }
-            }
+            )
         }
         if (state.running) {
             LinearProgressIndicator(
@@ -255,8 +373,8 @@ private fun ChatContent(state: MiniChatUiState, viewModel: MiniChatViewModel) {
             contentPadding = PaddingValues(AragentSpacingTokens.lg),
             verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
         ) {
-            if (state.messages.isEmpty()) {
-                item {
+            if (state.timeline.isEmpty()) {
+                item(key = "empty-state") {
                     Text(
                         text = "No messages yet — type below to start",
                         style = MaterialTheme.typography.bodyMedium,
@@ -264,72 +382,104 @@ private fun ChatContent(state: MiniChatUiState, viewModel: MiniChatViewModel) {
                     )
                 }
             }
-            items(state.messages, key = { it.id }) { message ->
-                MessageRow(message)
+            items(state.timeline, key = { it.key }) { entry ->
+                when (entry) {
+                    is ChatTimelineItem.Message -> TimelineMessage(
+                        message = entry.message,
+                        onCopy = onCopyMessage,
+                        onOpenActions = onOpenMessageActions,
+                    )
+                    is ChatTimelineItem.Tool -> ToolExecutionCard(tool = entry.tool)
+                    is ChatTimelineItem.BashResult -> Unit
+                }
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(AragentSpacingTokens.md),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
-        ) {
-            OutlinedTextField(
-                value = state.input,
-                onValueChange = viewModel::updateInput,
-                label = { Text("Message") },
-                enabled = state.connected,
-                maxLines = 5,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { viewModel.sendMessage() }),
-                modifier = Modifier.weight(1f),
-            )
-            Button(
-                onClick = viewModel::sendMessage,
-                enabled = state.connected &&
-                    state.sessionId != null &&
-                    !state.running &&
-                    state.input.isNotBlank() &&
-                    state.model.isNotBlank(),
-            ) {
-                Text("Send")
-            }
-        }
+        ChatComposerCore(
+            draft = state.input,
+            streaming = state.running,
+            enabled = state.connected && state.sessionId != null,
+            sendEnabled = state.model.isNotBlank(),
+            placeholder = if (state.model.isBlank()) "Select a model to send" else "Message",
+            onDraftChange = viewModel::updateInput,
+            onSend = viewModel::sendMessage,
+            onAbort = viewModel::cancelTurn,
+        )
     }
 }
 
 @Composable
-private fun MessageRow(message: UiMessage) {
-    val containerColor = when (message.role) {
-        "user" -> MaterialTheme.colorScheme.primaryContainer
-        "assistant" -> MaterialTheme.colorScheme.surfaceVariant
-        "tool" -> MaterialTheme.colorScheme.surfaceContainerHigh
-        "status" -> MaterialTheme.colorScheme.errorContainer
-        "cancel" -> MaterialTheme.colorScheme.surfaceVariant
-        else -> MaterialTheme.colorScheme.surface
+private fun TimelineMessage(
+    message: ChatMessage,
+    onCopy: (ChatMessage) -> Unit,
+    onOpenActions: (ChatMessage) -> Unit,
+) {
+    when (message.role) {
+        "user" -> UserMessageBubble(
+            message = message,
+            onContextRequest = onOpenActions,
+        )
+        "assistant" -> AssistantMessageCard(
+            message = message,
+            onCopyRequest = onCopy,
+            onContextRequest = onOpenActions,
+        )
+        "status", "cancel" -> TimelineNotice(message)
+        else -> AssistantMessageCard(
+            message = message,
+            onCopyRequest = onCopy,
+            onContextRequest = onOpenActions,
+        )
     }
-    val label = when (message.role) {
-        "user" -> "You"
-        "assistant" -> "Assistant"
-        "tool" -> "Tool"
-        "status" -> "Status"
-        "cancel" -> "Cancelled"
-        else -> message.role
+}
+
+@Composable
+private fun TimelineNotice(message: ChatMessage) {
+    val cancelled = message.role == "cancel"
+    val label = if (cancelled) "Cancelled" else "Status"
+    val containerColor = if (cancelled) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.errorContainer
     }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = containerColor),
+    val contentColor = if (cancelled) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        MaterialTheme.colorScheme.onErrorContainer
+    }
+    Surface(
+        color = containerColor,
+        contentColor = contentColor,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = "$label: ${message.text}" },
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = AragentSpacingTokens.md,
+                vertical = AragentSpacingTokens.sm,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+        ) {
+            Icon(
+                imageVector = if (cancelled) {
+                    AragentIcons.Outlined.Stop
+                } else {
+                    AragentIcons.Outlined.ErrorOutline
+                },
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            SelectionContainer {
+            SelectionContainer(modifier = Modifier.weight(1f)) {
                 Text(
                     text = message.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(top = AragentSpacingTokens.xs),
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
         }
@@ -371,47 +521,16 @@ private fun SessionsDialog(state: MiniChatUiState, viewModel: MiniChatViewModel)
                             verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
                         ) {
                             items(state.sessions, key = { it.id }) { session ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(
-                                        vertical = AragentSpacingTokens.xs,
-                                    ),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(
-                                        AragentSpacingTokens.xs,
-                                    ),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = session.id,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(
-                                                AragentSpacingTokens.xs,
-                                            ),
-                                        ) {
-                                            Text(
-                                                text = formatSessionTime(session.createdAt),
-                                                style = MaterialTheme.typography.labelMedium,
-                                            )
-                                            if (session.id == state.sessionId) {
-                                                Text(
-                                                    text = "Current",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                )
-                                            }
+                                ListRowItem(
+                                    title = session.id,
+                                    meta = buildString {
+                                        append(formatSessionTime(session.createdAt))
+                                        if (session.id == state.sessionId) {
+                                            append(" · Current")
                                         }
-                                    }
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(
-                                            AragentSpacingTokens.xs,
-                                        ),
-                                    ) {
+                                    },
+                                    selected = session.id == state.sessionId,
+                                    trailing = {
                                         TextButton(
                                             onClick = { viewModel.openSession(session.id) },
                                             enabled = canMutate,
@@ -427,8 +546,8 @@ private fun SessionsDialog(state: MiniChatUiState, viewModel: MiniChatViewModel)
                                                 color = MaterialTheme.colorScheme.error,
                                             )
                                         }
-                                    }
-                                }
+                                    },
+                                )
                             }
                         }
                         if (state.sessionsLoading) {

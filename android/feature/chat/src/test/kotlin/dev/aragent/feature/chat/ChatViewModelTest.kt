@@ -1,5 +1,7 @@
 package dev.aragent.feature.chat
 
+import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.data.rpc.AgentBackend
 import dev.aragent.core.data.rpc.AgentRepository
 import dev.aragent.core.data.rpc.InspectorSection

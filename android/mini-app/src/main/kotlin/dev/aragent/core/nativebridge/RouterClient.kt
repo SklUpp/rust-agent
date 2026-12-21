@@ -34,6 +34,10 @@ class RouterClient(private val context: Context) {
     @Volatile
     private var messenger: Messenger? = null
 
+    /** One-way detach flag: after [unbind] this client never binds again. */
+    @Volatile
+    private var closed = false
+
     private var connection: ServiceConnection? = null
 
     var onConnected: (() -> Unit)? = null
@@ -48,20 +52,19 @@ class RouterClient(private val context: Context) {
 
     @Synchronized
     fun bind() {
-        if (connection != null && messenger != null) return
-        if (connection != null) {
-            runCatching { context.unbindService(connection!!) }
-            connection = null
-        }
+        if (closed) return
+        if (connection != null) return
         NativeLog.i("RouterClient.bind")
         val serviceConnection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                if (closed) return
                 NativeLog.i("RouterClient.onServiceConnected")
                 messenger = Messenger(service)
                 onConnected?.invoke()
             }
 
             override fun onServiceDisconnected(name: ComponentName) {
+                if (closed) return
                 NativeLog.w("RouterClient.onServiceDisconnected")
                 connection = null
                 messenger = null
@@ -69,6 +72,7 @@ class RouterClient(private val context: Context) {
             }
 
             override fun onBindingDied(name: ComponentName) {
+                if (closed) return
                 NativeLog.w("RouterClient.onBindingDied")
                 connection = null
                 messenger = null
@@ -88,7 +92,9 @@ class RouterClient(private val context: Context) {
         }
     }
 
+    @Synchronized
     fun unbind() {
+        closed = true
         NativeLog.i("RouterClient.unbind")
         connection?.let { runCatching { context.unbindService(it) } }
         connection = null
@@ -112,11 +118,13 @@ class RouterClient(private val context: Context) {
             ?: RouterIpc.ERROR_DISCONNECTED
 
     private fun request(what: Int, configJson: String?, timeoutMs: Long): Bundle? {
+        if (closed) return null
         var service = messenger
         if (service == null) {
             bind()
+            if (closed) return null
             val deadline = System.currentTimeMillis() + REBIND_WAIT_MS
-            while (messenger == null && System.currentTimeMillis() < deadline) {
+            while (messenger == null && !closed && System.currentTimeMillis() < deadline) {
                 try {
                     Thread.sleep(50)
                 } catch (_: InterruptedException) {
@@ -124,14 +132,20 @@ class RouterClient(private val context: Context) {
                     break
                 }
             }
+            if (closed) return null
             service = messenger ?: run {
                 NativeLog.w("RouterClient request what=$what skipped: not connected")
                 return null
             }
         }
+        if (closed) return null
         val id = nextId.getAndIncrement()
         val request = Pending()
         pending[id] = request
+        if (closed) {
+            pending.remove(id)
+            return null
+        }
         val message = Message.obtain(null, what).apply {
             arg1 = id
             replyTo = replyMessenger

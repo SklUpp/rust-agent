@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
@@ -235,7 +236,7 @@ internal fun ChatComposerDock(
                 trailingIcon = if (draft.isNotEmpty()) {
                     {
                         IconButton(onClick = { onDraftChange("") }) {
-                            Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.clear))
+                            Icon(Icons.Outlined.Close, contentDescription = stringResource(SharedR.string.clear))
                         }
                     }
                 } else {
@@ -337,7 +338,7 @@ internal fun ChatComposerDock(
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
                         ),
                     ) {
-                        Icon(AragentIcons.Outlined.Stop, contentDescription = stringResource(R.string.stop_turn))
+                        Icon(AragentIcons.Outlined.Stop, contentDescription = stringResource(SharedR.string.stop_turn))
                     }
                 } else {
                     FilledIconButton(
@@ -345,7 +346,7 @@ internal fun ChatComposerDock(
                         enabled = draft.isNotBlank(),
                         modifier = Modifier.size(AragentDimensTokens.touchTarget),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.send))
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(SharedR.string.send))
                     }
                 }
             }

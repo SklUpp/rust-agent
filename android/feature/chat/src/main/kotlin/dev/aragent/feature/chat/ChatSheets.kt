@@ -63,6 +63,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatModelOption
+import dev.aragent.core.chatui.ModelPickerSheet
+import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.data.net.isSafeHttpsUrl
 import dev.aragent.core.data.rpc.ExtensionUiRequest
 import dev.aragent.core.data.rpc.SessionTreeEntry
@@ -497,148 +501,6 @@ private fun TreeBadge(text: String) {
             color = MaterialTheme.colorScheme.onPrimaryContainer,
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
         )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ModelPickerSheet(
-    models: List<ChatModelOption>,
-    currentModel: String?,
-    loading: Boolean = false,
-    onRefresh: () -> Unit,
-    onSelect: (ChatModelOption) -> Unit,
-    onOpenRouter: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var query by rememberSaveable { mutableStateOf("") }
-    val filteredModels = remember(models, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) {
-            models
-        } else {
-            models.filter { model ->
-                model.modelId.lowercase().contains(q) ||
-                    model.provider.lowercase().contains(q)
-            }
-        }
-    }
-
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(stringResource(R.string.select_model), style = MaterialTheme.typography.titleMedium)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onRefresh, enabled = !loading) {
-                        if (loading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Icon(
-                                Icons.Outlined.Refresh,
-                                contentDescription = stringResource(R.string.models_refresh),
-                            )
-                        }
-                    }
-                    TextButton(onClick = onOpenRouter) {
-                        Text(stringResource(R.string.router))
-                    }
-                }
-            }
-            if (models.isNotEmpty()) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text(stringResource(R.string.search_model_or_provider)) },
-                    singleLine = true,
-                    leadingIcon = {
-                        Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.clear_search))
-                            }
-                        }
-                    } else {
-                        null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (loading && models.isEmpty()) {
-                LoadingRow(label = stringResource(R.string.models_loading))
-                FilledTonalButton(onClick = onOpenRouter) {
-                    Text(stringResource(R.string.open_router_panel))
-                }
-            } else if (models.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.no_models_advertised_yet_ensure_the_router_is_ru),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FilledTonalButton(onClick = onOpenRouter) {
-                    Text(stringResource(R.string.open_router_panel))
-                }
-            } else if (filteredModels.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.no_matching_models),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    items(filteredModels, key = { it.label }, contentType = { "model-row" }) { model ->
-                        val selected = model.label == currentModel
-                        Surface(
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            },
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelect(model) },
-                        ) {
-                            ListItem(
-                                headlineContent = { Text(model.modelId) },
-                                supportingContent = { Text(model.provider) },
-                                trailingContent = if (selected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Outlined.CheckCircle,
-                                            contentDescription = stringResource(R.string.active),
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                } else {
-                                    null
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1175,7 +1037,7 @@ private fun TranscriptMessageRow(message: ChatMessage) {
             )
             if (message.thinking.isNotBlank()) {
                 Text(
-                    text = stringResource(R.string.thinking_chars, message.thinking.length),
+                    text = stringResource(SharedR.string.thinking_chars, message.thinking.length),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

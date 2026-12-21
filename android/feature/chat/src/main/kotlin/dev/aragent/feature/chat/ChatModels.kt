@@ -1,44 +1,14 @@
 package dev.aragent.feature.chat
 
+import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatModelOption
+import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.data.rpc.ExtensionUiRequest
 import dev.aragent.core.data.rpc.InspectorSection
 import dev.aragent.core.data.rpc.InspectorSnapshot
 import dev.aragent.core.data.rpc.RpcTodoPhase
 import dev.aragent.core.data.rpc.SessionTreeEntry
-
-data class ChatMessage(
-    val id: String,
-    val role: String,
-    val text: String,
-    val thinking: String = "",
-    val streaming: Boolean = false,
-    val customType: String? = null,
-    val tokensIn: Long? = null,
-    val tokensOut: Long? = null,
-    val cacheRead: Long? = null,
-    val cacheWrite: Long? = null,
-    val durationMs: Long? = null,
-    val tokensPerSecond: Double? = null,
-    val stopReason: String? = null,
-    val errorMessage: String? = null,
-)
-
-data class ToolRun(
-    val id: String,
-    val name: String,
-    val args: String,
-    val argsSummary: String = "",
-    val output: String = "",
-    val running: Boolean = true,
-    val isError: Boolean = false,
-)
-
-data class ChatModelOption(
-    val provider: String,
-    val modelId: String,
-) {
-    val label: String get() = "$provider/$modelId"
-}
 
 /** A command exposed by the runtime for the slash-command menu. */
 data class ChatSlashCommand(
@@ -198,16 +168,6 @@ data class BtwAsk(
     val error: String? = null,
 )
 
-/** True when a failed tool was merely interrupted by steering/abort, not broken. */
-fun ToolRun.isBenignSkip(): Boolean {
-    if (!isError) return false
-    val text = "$output $args".lowercase()
-    val interruption = listOf("interrupt", "aborted", "cancelled", "canceled", "skipped", "steering")
-        .any { it in text }
-    val hardFailure = listOf("failed", "panic", "exception", "denied", "not found").any { it in text }
-    return interruption && !hardFailure
-}
-
 /** The assistant message that ended the latest turn with an error or bad stop reason. */
 fun ChatUiState.activeTurnError(): ChatMessage? {
     val lastAssistant = timeline.asReversed()
@@ -230,31 +190,6 @@ data class PendingImage(
     val fileName: String? = null,
     val dataUrl: String? = null,
 )
-
-sealed interface ChatTimelineItem {
-    val key: String
-
-    data class Message(val message: ChatMessage) : ChatTimelineItem {
-        override val key: String get() = message.id
-    }
-
-    data class Tool(val tool: ToolRun) : ChatTimelineItem {
-        override val key: String get() = "tool-${tool.id}"
-    }
-
-    data class BashResult(
-        val id: String,
-        val command: String,
-        val output: String = "",
-        val running: Boolean = true,
-        val exitCode: Int? = null,
-        val isError: Boolean = false,
-        /** `!!cmd` output stays out of the model context. */
-        val excludedFromContext: Boolean = false,
-    ) : ChatTimelineItem {
-        override val key: String get() = "bash-$id"
-    }
-}
 
 data class ChatUiState(
     val timeline: List<ChatTimelineItem> = emptyList(),

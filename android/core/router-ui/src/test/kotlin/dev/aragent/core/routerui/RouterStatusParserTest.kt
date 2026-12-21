@@ -1,4 +1,4 @@
-package dev.aragent.feature.router
+package dev.aragent.core.routerui
 
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals

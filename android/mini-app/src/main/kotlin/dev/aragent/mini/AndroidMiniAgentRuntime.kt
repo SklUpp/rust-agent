@@ -42,6 +42,7 @@ internal class AndroidMiniAgentRuntime(
     private val appContext = context.applicationContext
     private val stateMutex = Mutex()
     private var routerClient: RouterClient? = null
+    private var routerLifecycle = 0L
     private var connection: ServiceConnection? = null
     private var serviceStarted = false
 
@@ -50,6 +51,11 @@ internal class AndroidMiniAgentRuntime(
 
     @Volatile
     private var desiredForeground = false
+
+    private val secretLock = Any()
+
+    @Volatile
+    private var lastManagementSecret: String? = null
 
     private val _disconnected = MutableStateFlow(false)
     override val disconnected: StateFlow<Boolean> = _disconnected.asStateFlow()
@@ -67,6 +73,7 @@ internal class AndroidMiniAgentRuntime(
                 val credentials = MiniRouterCredentials.from(appContext)
                 val apiKey = credentials.apiKey
                 val managementSecret = credentials.managementSecret
+                lastManagementSecret = managementSecret
 
                 val newClient = RouterClient(appContext)
                 client = newClient
@@ -213,6 +220,99 @@ internal class AndroidMiniAgentRuntime(
         }
     }
 
+    override suspend fun routerStatus(): Result<String> = withContext(Dispatchers.IO) {
+        val lease = snapshotRouterLease()
+            ?: return@withContext routerUnavailable()
+        try {
+            if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
+            val raw = lease.client.status()
+            if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
+            if (isRouterFailurePayload(raw)) {
+                routerUnavailable()
+            } else {
+                Result.success(raw)
+            }
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            routerUnavailable()
+        }
+    }
+
+    override suspend fun startRouter(): Result<String> = withContext(Dispatchers.IO) {
+        val lease = snapshotRouterLease()
+            ?: return@withContext routerUnavailable()
+        try {
+            if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
+            val credentials = MiniRouterCredentials.from(appContext)
+            val stateDir = File(appContext.filesDir, "router").apply { mkdirs() }
+            val config = MiniRouterConfig.build(
+                stateDir,
+                credentials.apiKey,
+                credentials.managementSecret,
+            )
+            if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
+            lastManagementSecret = credentials.managementSecret
+            val raw = lease.client.start(config)
+            if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
+            if (isRouterFailurePayload(raw)) {
+                routerUnavailable()
+            } else {
+                Result.success(raw)
+            }
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            routerUnavailable()
+        }
+    }
+
+    override suspend fun stopRouter(): Result<Int> = withContext(Dispatchers.IO) {
+        val lease = snapshotRouterLease()
+            ?: return@withContext routerUnavailable()
+        try {
+            if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
+            val resultCode = lease.client.stop()
+            if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
+            Result.success(resultCode)
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            routerUnavailable()
+        }
+    }
+
+    private suspend fun snapshotRouterLease(): RouterClientLease? = stateMutex.withLock {
+        routerClient?.let { RouterClientLease(it, routerLifecycle) }
+    }
+
+    private suspend fun isRouterLeaseCurrent(lease: RouterClientLease): Boolean =
+        stateMutex.withLock {
+            routerClient === lease.client && routerLifecycle == lease.generation
+        }
+
+    private fun routerUnavailable(): Result<Nothing> =
+        Result.failure(IllegalStateException("router unavailable"))
+
+    private data class RouterClientLease(
+        val client: RouterClient,
+        val generation: Long,
+    )
+
+    override fun managementSecret(): String {
+        lastManagementSecret?.let { return it }
+        return synchronized(secretLock) {
+            lastManagementSecret?.let { return@synchronized it }
+            MiniRouterCredentials.from(appContext).managementSecret.also { secret ->
+                lastManagementSecret = secret
+            }
+        }
+    }
+
+    private fun isRouterFailurePayload(raw: String): Boolean {
+        val root = runCatching {
+            Json.parseToJsonElement(raw) as? JsonObject
+        }.getOrNull() ?: return true
+        return root["status"]?.jsonPrimitive?.contentOrNull == "error"
+    }
+
     private fun handleConnectionLost(proxy: IMiniAgent) {
         if (service !== proxy) return
         service = null
@@ -220,6 +320,7 @@ internal class AndroidMiniAgentRuntime(
     }
 
     private fun cleanupLocked() {
+        routerLifecycle++
         val proxy = service
         service = null
         runCatching { proxy?.shutdown() }

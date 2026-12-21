@@ -3,8 +3,10 @@ package dev.aragent.feature.router
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.aragent.core.data.log.AragentLog
-import dev.aragent.core.data.router.RouterConfigFactory
 import dev.aragent.core.data.rpc.AgentRepository
+import dev.aragent.core.routerui.RouterErrorCodes
+import dev.aragent.core.routerui.RouterStatusParser
+import dev.aragent.core.routerui.RouterUiState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,34 +15,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
-
-data class OAuthCallbackPort(
-    val provider: String,
-    val port: Int,
-    val bound: Boolean,
-    val error: String? = null,
-)
-
-data class RouterUiState(
-    val status: String = "stopped",
-    val expectedPort: Int = RouterConfigFactory.DEFAULT_PORT,
-    val baseUrl: String? = null,
-    val panelUrl: String? = null,
-    val callbackPorts: List<OAuthCallbackPort> = emptyList(),
-    val busy: Boolean = false,
-    val error: String? = null,
-) {
-    val running: Boolean get() = status == "running"
-}
-
-/** Stable codes for localized UI copy; exception detail is logged separately. */
-internal object RouterErrorCodes {
-    const val UNAVAILABLE = "router.unavailable"
-    const val CONFIG_UNAVAILABLE = "router.config_unavailable"
-    const val START_FAILED = "router.start_failed"
-    const val STOP_FAILED = "router.stop_failed"
-    const val NOT_READY = "router.not_ready"
-}
 
 class RouterViewModel(private val repository: AgentRepository) : ViewModel() {
 

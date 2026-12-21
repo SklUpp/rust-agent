@@ -44,13 +44,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.chatui.R as SharedR
+import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.MarkdownText
-import dev.aragent.core.ui.StatusPill
-import dev.aragent.core.ui.StatusTone
-import dev.aragent.core.ui.formatElapsed
 import dev.aragent.core.ui.formatTokens
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -174,7 +175,7 @@ internal fun TerminalAssistantBlock(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.MoreVert,
-                        contentDescription = stringResource(R.string.message_actions),
+                        contentDescription = stringResource(SharedR.string.message_actions),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(14.dp),
                     )
@@ -199,241 +200,6 @@ internal fun TerminalAssistantBlock(
             }
         }
     }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun UserMessageBubble(
-    message: ChatMessage,
-    onContextRequest: (ChatMessage) -> Unit = {},
-) {
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
-                modifier = Modifier
-                    .widthIn(max = 300.dp)
-                    .combinedClickable(
-                        onClick = {},
-                        onLongClick = { onContextRequest(message) },
-                    ),
-            ) {
-                SelectionContainer {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    )
-                }
-            }
-            IconButton(
-                onClick = { onContextRequest(message) },
-                modifier = Modifier.size(AragentDimensTokens.touchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.MoreVert,
-                    contentDescription = stringResource(R.string.message_actions),
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun AssistantMessageCard(
-    message: ChatMessage,
-    onCopyRequest: (ChatMessage) -> Unit = {},
-    onContextRequest: (ChatMessage) -> Unit = {},
-) {
-    var showThinking by rememberSaveable(message.id) { mutableStateOf(false) }
-    val isAdvisor = message.customType == "advisor"
-    val accent = if (isAdvisor) {
-        MaterialTheme.colorScheme.tertiary
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
-
-    Surface(
-        color = if (isAdvisor) {
-            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onClick = {},
-                onLongClick = { onContextRequest(message) },
-            ),
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = if (isAdvisor) {
-                            AragentIcons.Outlined.AutoAwesome
-                        } else {
-                            AragentIcons.Outlined.SmartToy
-                        },
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = if (isAdvisor) {
-                            "Advisor"
-                        } else {
-                            message.role.replaceFirstChar { it.uppercase() }
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = accent,
-                    )
-                    if (message.streaming) {
-                        StatusPill(label = "Streaming", tone = StatusTone.Info, loading = true)
-                    } else if (message.stopReason == "length") {
-                        StatusPill(label = "Truncated", tone = StatusTone.Warning)
-                    } else if (message.errorMessage != null || message.stopReason == "error") {
-                        StatusPill(label = "Error", tone = StatusTone.Error)
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (message.text.isNotEmpty()) {
-                        IconButton(
-                            onClick = { onCopyRequest(message) },
-                            modifier = Modifier.size(AragentDimensTokens.touchTarget),
-                        ) {
-                            Icon(
-                                imageVector = AragentIcons.Outlined.ContentCopy,
-                                contentDescription = stringResource(R.string.copy_options),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = { onContextRequest(message) },
-                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = stringResource(R.string.message_actions),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
-
-            if (message.thinking.isNotEmpty()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showThinking = !showThinking },
-                ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = AragentIcons.Outlined.Psychology,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.thinking_chars, message.thinking.length),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Icon(
-                                imageVector = if (showThinking) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                        AnimatedVisibility(visible = showThinking) {
-                            SelectionContainer {
-                                Text(
-                                    text = message.thinking,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 6.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (message.text.isNotEmpty()) {
-                SelectionContainer {
-                    MarkdownText(
-                        text = message.text,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-
-            AssistantMetricsFooter(message)
-        }
-    }
-}
-
-@Composable
-private fun AssistantMetricsFooter(message: ChatMessage) {
-    val text = remember(
-        message.tokensIn,
-        message.tokensOut,
-        message.cacheRead,
-        message.cacheWrite,
-        message.durationMs,
-        message.tokensPerSecond,
-    ) {
-        buildList {
-            message.tokensIn?.let { add("in ${formatTokens(it)}") }
-            message.tokensOut?.let { add("out ${formatTokens(it)}") }
-            message.cacheRead?.takeIf { it > 0L }?.let { add("cache ${formatTokens(it)}") }
-            message.cacheWrite?.takeIf { it > 0L }?.let { add("cache miss +${formatTokens(it)}") }
-            message.durationMs?.takeIf { it > 0L }?.let {
-                add(if (it < 1000L) "${it}ms" else formatElapsed(it))
-            }
-            message.tokensPerSecond?.takeIf { it > 0.0 }?.let { add("%.1f tok/s".format(it)) }
-        }.joinToString(" · ")
-    }
-    if (text.isEmpty()) return
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
 }
 
 @Composable

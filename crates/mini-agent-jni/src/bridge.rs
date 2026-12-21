@@ -45,15 +45,16 @@ impl Bridge {
 			Arc::new(JsonlSessionStore::new(PathBuf::from(&sessions_dir))?);
 		let workspace: Arc<dyn Workspace> =
 			Arc::new(AppPrivateWorkspace::new(PathBuf::from(&workspace_dir))?);
-		let shell: Arc<dyn Shell> = Arc::new(AndroidShell::new(
+		let shell: Arc<dyn Shell> = Arc::new(PiShellAdapter::new(
 			PathBuf::from(&workspace_dir),
 			30_000,
 			config.max_output_bytes,
 		)?);
 		let router: Arc<dyn ModelGateway> =
 			Arc::new(RouterModelGateway::new(RouterConfig::new(router_url, router_api_key)?)?);
-		let policy: Arc<dyn Policy> =
-			Arc::new(mini_agent::ToolPolicy::new(mini_agent::PolicyConfig::default()));
+		let policy: Arc<dyn Policy> = Arc::new(BashAwarePolicy::new(mini_agent::ToolPolicy::new(
+			mini_agent::PolicyConfig::default(),
+		)));
 		let approval = ApprovalQueue::new(sink.clone());
 		let approval_port: Arc<dyn ApprovalPort> = approval.clone();
 		let host = AppHost::new(

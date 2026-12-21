@@ -2,6 +2,10 @@ package dev.aragent.feature.chat
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatModelOption
+import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.data.log.AragentLog
 import dev.aragent.core.data.net.isSafeHttpsUrl
 import dev.aragent.core.data.rpc.AgentRepository

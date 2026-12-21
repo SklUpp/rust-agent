@@ -13,9 +13,11 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 async-trait.workspace = true
+flume.workspace = true
 futures.workspace = true
 libc.workspace = true
 mini-agent = { path = "../mini-agent" }
+pi-shell.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true

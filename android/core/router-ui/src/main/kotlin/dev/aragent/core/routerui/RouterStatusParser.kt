@@ -1,6 +1,5 @@
-package dev.aragent.feature.router
+package dev.aragent.core.routerui
 
-import dev.aragent.core.data.router.RouterConfigFactory
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -9,22 +8,15 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 
-internal data class RouterStatusSnapshot(
-    val status: String,
-    val baseUrl: String?,
-    val panelUrl: String?,
-    val callbackPorts: List<OAuthCallbackPort>,
-)
-
 /**
  * Parses a router status payload without trusting its shape. One malformed
  * callback entry is skipped instead of discarding the whole status.
  */
-internal object RouterStatusParser {
+object RouterStatusParser {
 
     fun parse(
         element: JsonElement,
-        expectedPort: Int = RouterConfigFactory.DEFAULT_PORT,
+        expectedPort: Int = RouterUrlGuard.DEFAULT_PORT,
     ): RouterStatusSnapshot? {
         val objectValue = element as? JsonObject ?: return null
         val status = objectValue.string("status") ?: "unknown"

@@ -1,4 +1,4 @@
-package dev.aragent.feature.router
+package dev.aragent.core.routerui
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

@@ -54,6 +54,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import dev.aragent.core.chatui.AssistantMessageCard
+import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.chatui.ModelPickerSheet
+import dev.aragent.core.chatui.ToolExecutionCard
+import dev.aragent.core.chatui.UserMessageBubble
 import dev.aragent.core.data.net.isSafeHttpsUrl
 import dev.aragent.core.data.rpc.InspectorSection
 import dev.aragent.core.data.rpc.InspectorSnapshot

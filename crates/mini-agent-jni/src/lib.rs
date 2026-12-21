@@ -2,6 +2,7 @@
 
 pub mod approval;
 pub mod bridge;
+pub mod policy;
 pub mod router;
 pub mod shell;
 pub mod store;

@@ -1,11 +1,12 @@
-package dev.aragent.feature.router
+package dev.aragent.core.routerui
 
-import dev.aragent.core.data.router.RouterConfigFactory
 import java.net.URI
 import java.util.Locale
 
 /** Loopback-only policy for the embedded router panel. */
 object RouterUrlGuard {
+    const val DEFAULT_PORT = 8199
+
     private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1", "[::1]")
 
     fun host(url: String): String? = runCatching {
@@ -30,7 +31,7 @@ object RouterUrlGuard {
      */
     fun panelUrl(
         baseUrl: String,
-        expectedPort: Int = RouterConfigFactory.DEFAULT_PORT,
+        expectedPort: Int = DEFAULT_PORT,
     ): String? = runCatching {
         val uri = URI(baseUrl.trimEnd('/'))
         if (!uri.scheme.equals("http", ignoreCase = true)) return@runCatching null
@@ -48,7 +49,7 @@ object RouterUrlGuard {
      */
     fun isAllowedPanelUrl(
         url: String,
-        expectedPort: Int = RouterConfigFactory.DEFAULT_PORT,
+        expectedPort: Int = DEFAULT_PORT,
     ): Boolean = runCatching {
         val uri = URI(url)
         if (!uri.scheme.equals("http", ignoreCase = true)) return@runCatching false
@@ -65,7 +66,7 @@ object RouterUrlGuard {
      */
     fun isLocalManagementNavigation(
         url: String,
-        expectedPort: Int = RouterConfigFactory.DEFAULT_PORT,
+        expectedPort: Int = DEFAULT_PORT,
     ): Boolean = runCatching {
         val uri = URI(url)
         if (!uri.scheme.equals("http", ignoreCase = true)) return@runCatching false

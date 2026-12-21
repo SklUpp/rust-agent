@@ -4,6 +4,13 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.chatui.ToolRun
+import dev.aragent.core.routerui.RouterErrorCodes
+import dev.aragent.core.routerui.RouterStatusParser
+import dev.aragent.core.routerui.RouterStatusSnapshot
+import dev.aragent.core.routerui.RouterUiState
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,22 +25,16 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-
-data class UiMessage(
-    val id: String,
-    val role: String,
-    val text: String,
-)
 
 data class UiSession(
     val id: String,
@@ -53,7 +54,8 @@ data class MiniChatUiState(
     val sessionId: String? = null,
     val models: List<String> = emptyList(),
     val model: String = "",
-    val messages: List<UiMessage> = emptyList(),
+    val modelsLoading: Boolean = false,
+    val timeline: List<ChatTimelineItem> = emptyList(),
     val input: String = "",
     val running: Boolean = false,
     val approval: UiApproval? = null,
@@ -62,6 +64,8 @@ data class MiniChatUiState(
     val sessionsLoading: Boolean = false,
     val sessionsOpen: Boolean = false,
     val sessionBusy: Boolean = false,
+    val providerOpen: Boolean = false,
+    val router: RouterUiState = RouterUiState(expectedPort = MiniRouterConfig.DEFAULT_PORT),
     val error: String? = null,
     val status: String = "starting",
 )
@@ -75,8 +79,13 @@ class MiniChatViewModel(
     private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
     private var connectJob: Job? = null
+    private var routerPollJob: Job? = null
+    private var routerRefreshJob: Job? = null
+    private var routerRefreshToken = 0
+    private var routerGeneration = 0
     private var currentAssistantMessageId: String? = null
     private var sessionsRequestGeneration = 0L
+    private val knownToolCalls = mutableMapOf<String, ToolCallInfo>()
 
     init {
         launchConnect()
@@ -103,9 +112,291 @@ class MiniChatViewModel(
         _state.update { it.copy(sessionsOpen = false) }
     }
 
+    fun openProviders() {
+        val snapshot = _state.value
+        if (snapshot.connecting || !snapshot.connected || snapshot.running || snapshot.sessionBusy) return
+        routerPollJob?.cancel()
+        routerPollJob = null
+        cancelRouterRefresh()
+        routerGeneration++
+        _state.update {
+            it.copy(
+                providerOpen = true,
+                router = RouterUiState(expectedPort = MiniRouterConfig.DEFAULT_PORT),
+            )
+        }
+        refreshRouterStatus()
+    }
+
+    fun closeProviders() {
+        routerGeneration++
+        routerPollJob?.cancel()
+        routerPollJob = null
+        cancelRouterRefresh()
+        _state.update { it.copy(providerOpen = false) }
+    }
+
+    fun providerManagementSecret(): String = runtime.managementSecret()
+
+    fun refreshRouterStatus() {
+        routerRefreshJob?.cancel()
+        routerRefreshJob = null
+        val generation = routerGeneration
+        val refreshToken = ++routerRefreshToken
+        routerRefreshJob = viewModelScope.launch {
+            val raw = runtime.routerStatus().getOrNull()
+            val snapshot = raw?.let(::parseRouterSnapshot)
+            if (refreshToken != routerRefreshToken || generation != routerGeneration) return@launch
+            if (!_state.value.providerOpen) return@launch
+            if (snapshot == null) {
+                _state.update { state ->
+                    if (
+                        refreshToken != routerRefreshToken ||
+                        generation != routerGeneration ||
+                        !state.providerOpen
+                    ) {
+                        state
+                    } else {
+                        state.copy(
+                            router = state.router.copy(
+                                expectedPort = MiniRouterConfig.DEFAULT_PORT,
+                                status = "stopped",
+                                baseUrl = null,
+                                panelUrl = null,
+                                error = RouterErrorCodes.UNAVAILABLE,
+                            ),
+                        )
+                    }
+                }
+                return@launch
+            }
+            applyRefreshedRouterSnapshot(snapshot, generation, refreshToken)
+        }
+    }
+
+    fun startRouter() {
+        if (_state.value.router.busy) return
+        routerPollJob?.cancel()
+        routerPollJob = null
+        cancelRouterRefresh()
+        val generation = ++routerGeneration
+        _state.update { it.copy(router = it.router.copy(busy = true, error = null)) }
+        viewModelScope.launch {
+            runtime.startRouter()
+                .onSuccess { raw ->
+                    if (generation != routerGeneration) return@launch
+                    cancelRouterRefresh()
+                    parseRouterSnapshot(raw)?.let(::applyRouterSnapshot)
+                    val router = _state.value.router
+                    if (router.status == "running" && router.baseUrl != null) {
+                        _state.update { it.copy(router = it.router.copy(busy = false)) }
+                    } else {
+                        pollRouterUntilRunning(generation)
+                    }
+                }
+                .onFailure {
+                    if (generation != routerGeneration) return@launch
+                    cancelRouterRefresh()
+                    _state.update {
+                        it.copy(
+                            router = it.router.copy(
+                                busy = false,
+                                error = RouterErrorCodes.START_FAILED,
+                            ),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun stopRouter() {
+        routerPollJob?.cancel()
+        routerPollJob = null
+        cancelRouterRefresh()
+        val generation = ++routerGeneration
+        _state.update { it.copy(router = it.router.copy(busy = true)) }
+        viewModelScope.launch {
+            runtime.stopRouter()
+                .onSuccess { resultCode ->
+                    if (generation != routerGeneration) return@launch
+                    cancelRouterRefresh()
+                    if (isRouterStopSuccessful(resultCode)) {
+                        _state.update { it.copy(router = it.router.copy(busy = false)) }
+                        refreshRouterStatus()
+                    } else {
+                        _state.update {
+                            it.copy(
+                                router = it.router.copy(
+                                    busy = false,
+                                    error = RouterErrorCodes.STOP_FAILED,
+                                ),
+                            )
+                        }
+                    }
+                }
+                .onFailure {
+                    if (generation != routerGeneration) return@launch
+                    cancelRouterRefresh()
+                    _state.update {
+                        it.copy(
+                            router = it.router.copy(
+                                busy = false,
+                                error = RouterErrorCodes.STOP_FAILED,
+                            ),
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun cancelRouterRefresh() {
+        routerRefreshToken++
+        routerRefreshJob?.cancel()
+        routerRefreshJob = null
+    }
+
+    fun dismissRouterError() {
+        _state.update { it.copy(router = it.router.copy(error = null)) }
+    }
+
+    private fun pollRouterUntilRunning(generation: Int) {
+        routerPollJob?.cancel()
+        routerPollJob = viewModelScope.launch {
+            repeat(MAX_ROUTER_POLLS) {
+                delay(ROUTER_POLL_INTERVAL_MS)
+                if (generation != routerGeneration) return@launch
+                val raw = runtime.routerStatus().getOrElse {
+                    if (generation == routerGeneration) {
+                        cancelRouterRefresh()
+                        _state.update {
+                            it.copy(
+                                router = it.router.copy(
+                                    busy = false,
+                                    error = RouterErrorCodes.UNAVAILABLE,
+                                ),
+                            )
+                        }
+                    }
+                    return@launch
+                }
+                val snapshot = parseRouterSnapshot(raw)
+                if (snapshot != null && generation == routerGeneration) {
+                    applyRouterSnapshot(snapshot)
+                    val router = _state.value.router
+                    if (router.status == "running" && router.baseUrl != null) {
+                        cancelRouterRefresh()
+                        _state.update { it.copy(router = it.router.copy(busy = false)) }
+                        return@launch
+                    }
+                }
+            }
+            if (generation == routerGeneration) {
+                cancelRouterRefresh()
+                _state.update {
+                    it.copy(
+                        router = it.router.copy(
+                            busy = false,
+                            error = RouterErrorCodes.NOT_READY,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun parseRouterSnapshot(raw: String): RouterStatusSnapshot? = runCatching {
+        RouterStatusParser.parse(
+            Json.parseToJsonElement(raw),
+            MiniRouterConfig.DEFAULT_PORT,
+        )
+    }.getOrNull()
+
+    private fun applyRouterSnapshot(snapshot: RouterStatusSnapshot) {
+        _state.update { current -> mergeRouterSnapshot(current, snapshot) }
+    }
+
+    private fun applyRefreshedRouterSnapshot(
+        snapshot: RouterStatusSnapshot,
+        generation: Int,
+        refreshToken: Int,
+    ) {
+        _state.update { current ->
+            if (
+                refreshToken != routerRefreshToken ||
+                generation != routerGeneration ||
+                !current.providerOpen
+            ) {
+                current
+            } else {
+                mergeRouterSnapshot(current, snapshot)
+            }
+        }
+    }
+
+    private fun mergeRouterSnapshot(
+        current: MiniChatUiState,
+        snapshot: RouterStatusSnapshot,
+    ): MiniChatUiState {
+        val router = current.router
+        val clearsOperationFailure = when (router.error) {
+            RouterErrorCodes.START_FAILED -> snapshot.status == "running"
+            RouterErrorCodes.STOP_FAILED -> snapshot.status != "running"
+            else -> false
+        }
+        return current.copy(
+            router = router.copy(
+                expectedPort = MiniRouterConfig.DEFAULT_PORT,
+                status = snapshot.status,
+                baseUrl = snapshot.baseUrl,
+                panelUrl = snapshot.panelUrl,
+                callbackPorts = snapshot.callbackPorts,
+                error = if (clearsOperationFailure) null else router.error,
+            ),
+        )
+    }
+
     fun refreshSessions() {
         if (_state.value.connecting) return
         viewModelScope.launch { fetchSessions() }
+    }
+
+    fun refreshModels() {
+        val snapshot = _state.value
+        if (snapshot.connecting || snapshot.modelsLoading) return
+        _state.update { it.copy(modelsLoading = true) }
+        viewModelScope.launch {
+            fetchModels().fold(
+                onSuccess = { models -> applyModels(models) },
+                onFailure = { failure ->
+                    _state.update {
+                        it.copy(
+                            modelsLoading = false,
+                            error = failure.message ?: "failed to load models",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    private fun applyModels(models: List<String>) {
+        _state.update { state ->
+            val selected = if (models.isEmpty()) {
+                ""
+            } else {
+                models.firstOrNull { it == state.model } ?: models.first()
+            }
+            state.copy(
+                models = models,
+                model = selected,
+                modelsLoading = false,
+                error = when {
+                    models.isEmpty() -> NO_MODELS_ERROR
+                    state.error == NO_MODELS_ERROR -> null
+                    else -> state.error
+                },
+            )
+        }
     }
 
     fun setForeground(active: Boolean) {
@@ -116,14 +407,22 @@ class MiniChatViewModel(
     }
 
     fun disconnect() {
+        routerGeneration++
         pollJob?.cancel()
         pollJob = null
+        routerPollJob?.cancel()
+        routerPollJob = null
+        cancelRouterRefresh()
         runtimeScope.launch { runtime.close() }
     }
 
     override fun onCleared() {
+        routerGeneration++
         pollJob?.cancel()
         pollJob = null
+        routerPollJob?.cancel()
+        routerPollJob = null
+        cancelRouterRefresh()
         runtimeScope.launch { runtime.close() }
         super.onCleared()
     }
@@ -137,7 +436,9 @@ class MiniChatViewModel(
     }
 
     fun selectModel(model: String) {
-        _state.update { it.copy(model = model) }
+        val selected = model.trim()
+        if (selected.isEmpty()) return
+        _state.update { it.copy(model = selected) }
     }
 
     fun newSession() {
@@ -171,42 +472,35 @@ class MiniChatViewModel(
             "session.open",
             buildJsonObject { put("session_id", id) },
         )
-        if (response["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+        if (response.boolOrNull("ok") != true) {
             _state.update { it.copy(error = responseError(response)) }
             if (responseErrorCode(response) == "NotFound") {
                 fetchSessions()
             }
             return
         }
-        val session = response["result"]?.jsonObject?.get("session")?.jsonObject
+        val session = response.objectOrNull("result")?.objectOrNull("session")
         val headerId = session
-            ?.get("header")?.jsonObject
-            ?.get("session_id")?.jsonPrimitive?.contentOrNull
+            ?.objectOrNull("header")
+            ?.stringOrNull("session_id")
         if (session == null || headerId.isNullOrBlank()) {
             _state.update { it.copy(error = "session.open returned no session") }
             return
         }
-        val events = runCatching {
-            session["events"]?.jsonArray?.mapNotNull { element ->
-                runCatching { element.jsonObject }.getOrNull()
-            }.orEmpty()
-        }.getOrDefault(emptyList())
-        val interrupted = runCatching {
-            session["interrupted_calls"]?.jsonArray?.mapNotNull { element ->
-                element.jsonPrimitive.contentOrNull
-            }.orEmpty()
-        }.getOrDefault(emptyList())
-        val interruptedTurns = runCatching {
-            session["interrupted_turns"]?.jsonArray?.mapNotNull { element ->
-                element.jsonPrimitive.contentOrNull
-            }.orEmpty()
-        }.getOrDefault(emptyList())
-        val messages = replayMessages(events, interrupted, interruptedTurns)
+        val events = (session["events"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        val interrupted = (session["interrupted_calls"] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.contentOrNull
+        }.orEmpty()
+        val interruptedTurns = (session["interrupted_turns"] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.contentOrNull
+        }.orEmpty()
+        val timeline = replayTimeline(events, interrupted, interruptedTurns)
         currentAssistantMessageId = null
+        knownToolCalls.clear()
         _state.update {
             it.copy(
                 sessionId = headerId,
-                messages = messages,
+                timeline = timeline,
                 approval = null,
                 approvalSubmitting = false,
                 running = false,
@@ -236,22 +530,11 @@ class MiniChatViewModel(
             "session.delete",
             buildJsonObject { put("session_id", id) },
         )
-        if (response["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+        if (response.boolOrNull("ok") != true) {
             _state.update { it.copy(error = responseError(response)) }
             if (responseErrorCode(response) == "NotFound") {
                 if (_state.value.sessionId == id) {
-                    currentAssistantMessageId = null
-                    _state.update {
-                        it.copy(
-                            sessionId = null,
-                            messages = emptyList(),
-                            approval = null,
-                            approvalSubmitting = false,
-                            running = false,
-                            error = null,
-                            status = "ready",
-                        )
-                    }
+                    resetActiveSession()
                     createSession()
                 } else {
                     fetchSessions()
@@ -259,22 +542,27 @@ class MiniChatViewModel(
             }
             return
         }
-        currentAssistantMessageId = null
         if (_state.value.sessionId == id) {
-            _state.update {
-                it.copy(
-                    sessionId = null,
-                    messages = emptyList(),
-                    approval = null,
-                    approvalSubmitting = false,
-                    running = false,
-                    error = null,
-                    status = "ready",
-                )
-            }
+            resetActiveSession()
             createSession()
         } else {
             fetchSessions()
+        }
+    }
+
+    private fun resetActiveSession() {
+        currentAssistantMessageId = null
+        knownToolCalls.clear()
+        _state.update {
+            it.copy(
+                sessionId = null,
+                timeline = emptyList(),
+                approval = null,
+                approvalSubmitting = false,
+                running = false,
+                error = null,
+                status = "ready",
+            )
         }
     }
 
@@ -284,29 +572,23 @@ class MiniChatViewModel(
         try {
             val response = sendRequest("session.list", buildJsonObject {})
             if (generation != sessionsRequestGeneration) return
-            if (response["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+            if (response.boolOrNull("ok") != true) {
                 _state.update { it.copy(error = responseError(response)) }
                 return
             }
             val sessions = runCatching {
-                response["result"]?.jsonObject
-                    ?.get("sessions")
-                    ?.jsonArray
+                (response.objectOrNull("result")?.get("sessions") as? JsonArray)
                     ?.mapNotNull { element ->
-                        runCatching {
-                            val obj = element.jsonObject
-                            val id = obj["id"]?.jsonPrimitive?.contentOrNull
-                            if (id.isNullOrBlank()) {
-                                null
-                            } else {
-                                UiSession(
-                                    id = id,
-                                    createdAt = obj["created_at"]?.jsonPrimitive?.longOrNull
-                                        ?: obj["created_at"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
-                                        ?: 0L,
-                                )
-                            }
-                        }.getOrNull()
+                        val obj = element as? JsonObject ?: return@mapNotNull null
+                        val id = obj.stringOrNull("id")
+                        if (id.isNullOrBlank()) {
+                            null
+                        } else {
+                            UiSession(
+                                id = id,
+                                createdAt = obj.longOrNull("created_at") ?: 0L,
+                            )
+                        }
                     }
             }.getOrNull()
             if (sessions == null) {
@@ -322,95 +604,136 @@ class MiniChatViewModel(
         }
     }
 
-    private fun replayMessages(
+    private fun replayTimeline(
         events: List<JsonObject>,
         interruptedCalls: List<String>,
         interruptedTurns: List<String> = emptyList(),
-    ): List<UiMessage> {
-        val messages = mutableListOf<UiMessage>()
-        val seenToolCalls = mutableSetOf<String>()
+    ): List<ChatTimelineItem> {
+        var entries: List<ChatTimelineItem> = emptyList()
+        val toolNames = mutableMapOf<String, String>()
+        val toolArgs = mutableMapOf<String, String>()
+        val seenToolResults = mutableSetOf<String>()
         events.forEachIndexed { index, event ->
-            val type = event["type"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
-            val data = event["data"]?.jsonObject
-            val seq = event["seq"]?.jsonPrimitive?.contentOrNull ?: index.toString()
+            val type = event.stringOrNull("type") ?: return@forEachIndexed
+            val data = event.objectOrNull("data")
+            val seq = event.stringOrNull("seq") ?: index.toString()
             when (type) {
                 "user.message" -> {
-                    val text = data?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
-                    messages += UiMessage("event-$seq-$index", "user", text)
+                    val text = data?.stringOrNull("text").orEmpty()
+                    entries = entries + ChatTimelineItem.Message(
+                        ChatMessage(id = "event-$seq-$index", role = "user", text = text),
+                    )
                 }
                 "assistant.message" -> {
-                    val text = data?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val text = data?.stringOrNull("text").orEmpty()
                     if (text.isNotBlank()) {
-                        messages += UiMessage("event-$seq-$index", "assistant", text)
+                        entries = entries + ChatTimelineItem.Message(
+                            ChatMessage(id = "event-$seq-$index", role = "assistant", text = text),
+                        )
+                    }
+                    parseToolCalls(data?.get("tool_calls")).forEach { (callId, info) ->
+                        toolNames[callId] = info.name
+                        if (info.args.isNotBlank()) toolArgs[callId] = info.args
                     }
                 }
                 "tool.result" -> {
-                    val callId = data?.get("call_id")?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
-                    seenToolCalls += callId
-                    val ok = data?.get("ok")?.jsonPrimitive?.booleanOrNull == true
-                    val content = data?.get("content")?.jsonPrimitive?.contentOrNull
-                    val error = data?.get("error")?.jsonObject
+                    val toolData = event.objectOrNull("data") ?: return@forEachIndexed
+                    val callId = toolData.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
+                        ?: return@forEachIndexed
+                    seenToolResults += callId
+                    val ok = toolData.boolOrNull("ok") == true
+                    val content = toolData.stringOrNull("content")
+                    val error = toolData.objectOrNull("error")
                     val text = toolResultText(ok, content, error)
-                    val id = "tool-$callId"
-                    val existing = messages.indexOfFirst { it.id == id }
-                    if (existing >= 0) {
-                        messages[existing] = UiMessage(id, "tool", text)
-                    } else {
-                        messages += UiMessage(id, "tool", text)
-                    }
+                    val name = toolNames[callId]?.takeIf { it.isNotBlank() } ?: "tool"
+                    val args = toolArgs[callId].orEmpty()
+                    val tool = ToolRun(
+                        id = callId,
+                        name = name,
+                        args = args,
+                        argsSummary = toolArgsSummary(args, name),
+                        output = text,
+                        running = false,
+                        isError = !ok,
+                    )
+                    entries = upsertTool(entries, tool)
                 }
                 "turn.finished" -> {
-                    val status = data?.get("status")?.jsonPrimitive?.contentOrNull ?: "completed"
-                    val error = data?.get("error")?.jsonObject
-                    val reason = data?.get("reason")?.jsonPrimitive?.contentOrNull
-                    val message = if (error != null) {
-                        val code = error["code"]?.jsonPrimitive?.contentOrNull
-                        val text = error["message"]?.jsonPrimitive?.contentOrNull
-                        listOfNotNull(code, text).joinToString(": ")
-                    } else {
-                        null
-                    }
-                    when {
-                        !message.isNullOrBlank() -> messages += UiMessage(
-                            "event-$seq-$index",
-                            "status",
-                            message,
-                        )
-                        status == "cancelled" -> messages += UiMessage(
-                            "event-$seq-$index",
-                            "cancel",
-                            reason ?: "cancelled",
-                        )
-                        status == "failed" -> messages += UiMessage(
-                            "event-$seq-$index",
-                            "status",
-                            reason ?: "failed",
-                        )
+                    val status = data?.stringOrNull("status") ?: "completed"
+                    val error = data?.objectOrNull("error")
+                    val reason = data?.stringOrNull("reason")
+                    val notice = turnNotice(status, error, reason, "event-$seq-$index")
+                    if (notice != null) {
+                        entries = entries + ChatTimelineItem.Message(notice)
                     }
                 }
             }
         }
         interruptedCalls.forEach { callId ->
-            if (callId.isNotBlank() && seenToolCalls.add(callId)) {
-                messages += UiMessage("tool-$callId", "tool", "interrupted: $callId")
+            if (callId.isNotBlank() && seenToolResults.add(callId)) {
+                val name = toolNames[callId]?.takeIf { it.isNotBlank() } ?: "tool"
+                val args = toolArgs[callId].orEmpty()
+                entries = upsertTool(
+                    entries,
+                    ToolRun(
+                        id = callId,
+                        name = name,
+                        args = args,
+                        argsSummary = toolArgsSummary(args, name),
+                        output = "interrupted: $callId",
+                        running = false,
+                        isError = true,
+                    ),
+                )
             }
         }
         interruptedTurns.forEach { turnId ->
             if (turnId.isNotBlank()) {
-                messages += UiMessage(
-                    "interrupted-$turnId",
-                    "cancel",
-                    "interrupted turn $turnId (no turn.finished)",
+                entries = entries + ChatTimelineItem.Message(
+                    ChatMessage(
+                        id = "interrupted-$turnId",
+                        role = "cancel",
+                        text = "interrupted turn $turnId (no turn.finished)",
+                    ),
                 )
             }
         }
-        return messages
+        return entries
+    }
+
+    private fun turnNotice(
+        status: String,
+        error: JsonObject?,
+        reason: String?,
+        id: String,
+    ): ChatMessage? {
+        val message = if (error != null) {
+            val code = error.stringOrNull("code")
+            val text = error.stringOrNull("message")
+            listOfNotNull(code, text).joinToString(": ")
+        } else {
+            null
+        }
+        return when {
+            !message.isNullOrBlank() -> ChatMessage(id = id, role = "status", text = message)
+            status == "cancelled" -> ChatMessage(
+                id = id,
+                role = "cancel",
+                text = reason ?: "cancelled",
+            )
+            status == "failed" -> ChatMessage(
+                id = id,
+                role = "status",
+                text = reason ?: "failed",
+            )
+            else -> null
+        }
     }
 
     private fun toolResultText(ok: Boolean, content: String?, error: JsonObject?): String {
         if (ok) return content.orEmpty().ifBlank { "ok" }
-        val code = error?.get("code")?.jsonPrimitive?.contentOrNull
-        val message = error?.get("message")?.jsonPrimitive?.contentOrNull
+        val code = error?.stringOrNull("code")
+        val message = error?.stringOrNull("message")
         return listOfNotNull(code, message, content).joinToString(": ").ifBlank { "tool failed" }
     }
 
@@ -425,7 +748,7 @@ class MiniChatViewModel(
         val text = snapshot.input.trim()
         if (text.isEmpty()) return
         if (snapshot.model.isBlank()) {
-            _state.update { it.copy(error = "select or enter a model id first") }
+            _state.update { it.copy(error = "select a model first") }
             return
         }
         val promptId = UUID.randomUUID().toString()
@@ -437,10 +760,12 @@ class MiniChatViewModel(
                 approval = null,
                 error = null,
                 status = "thinking",
-                messages = state.messages + UiMessage(
-                    id = "user-$promptId",
-                    role = "user",
-                    text = text,
+                timeline = state.timeline + ChatTimelineItem.Message(
+                    ChatMessage(
+                        id = "user-$promptId",
+                        role = "user",
+                        text = text,
+                    ),
                 ),
             )
         }
@@ -454,7 +779,7 @@ class MiniChatViewModel(
                     put("model", model)
                 },
             )
-            if (response["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+            if (response.boolOrNull("ok") != true) {
                 _state.update {
                     it.copy(running = false, error = responseError(response))
                 }
@@ -485,7 +810,7 @@ class MiniChatViewModel(
                     put("allow", allow)
                 },
             )
-            val ok = response["ok"]?.jsonPrimitive?.booleanOrNull == true
+            val ok = response.boolOrNull("ok") == true
             if (ok) {
                 _state.update { state ->
                     if (state.approval?.requestId == approval.requestId) {
@@ -512,12 +837,13 @@ class MiniChatViewModel(
 
     private suspend fun start() {
         currentAssistantMessageId = null
+        knownToolCalls.clear()
         _state.update {
             it.copy(
                 connecting = true,
                 connected = false,
                 sessionId = null,
-                messages = emptyList(),
+                timeline = emptyList(),
                 sessions = emptyList(),
                 sessionsOpen = false,
                 sessionsLoading = false,
@@ -541,14 +867,20 @@ class MiniChatViewModel(
             }
             return
         }
-        val models = fetchModels()
-        _state.update {
-            it.copy(
-                connected = true,
-                models = models,
-                error = if (models.isEmpty()) it.error ?: "router returned no models" else null,
-            )
-        }
+        fetchModels().fold(
+            onSuccess = { models -> applyModels(models) },
+            onFailure = { failure ->
+                _state.update {
+                    it.copy(
+                        models = emptyList(),
+                        model = "",
+                        modelsLoading = false,
+                        error = failure.message ?: "failed to load models",
+                    )
+                }
+            },
+        )
+        _state.update { it.copy(connected = true) }
         createSession()
         if (_state.value.sessionId == null) {
             _state.update {
@@ -565,48 +897,40 @@ class MiniChatViewModel(
         startPolling()
     }
 
-    private suspend fun fetchModels(): List<String> {
+    private suspend fun fetchModels(): Result<List<String>> {
         val response = sendRequest("models.list", buildJsonObject {})
-        if (response["ok"]?.jsonPrimitive?.booleanOrNull != true) {
-            _state.update { it.copy(error = responseError(response)) }
-            return emptyList()
+        if (response.boolOrNull("ok") != true) {
+            return Result.failure(IllegalStateException(responseError(response)))
         }
-        return runCatching {
-            response["result"]?.jsonObject
-                ?.get("models")
-                ?.jsonArray
-                ?.mapNotNull { element ->
-                    element.jsonObject["id"]?.jsonPrimitive?.contentOrNull
-                }
-                .orEmpty()
-        }.getOrDefault(emptyList())
+        val array = response.objectOrNull("result")?.get("models") as? JsonArray
+            ?: return Result.success(emptyList())
+        val models = array.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            obj.stringOrNull("id")?.takeIf { it.isNotBlank() }
+        }
+        return Result.success(models)
     }
 
     private suspend fun createSession() {
         val response = sendRequest("session.create", buildJsonObject {})
-        if (response["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+        if (response.boolOrNull("ok") != true) {
             _state.update { it.copy(error = responseError(response)) }
             return
         }
-        val sessionId = runCatching {
-            response["result"]?.jsonObject
-                ?.get("session")
-                ?.jsonObject
-                ?.get("header")
-                ?.jsonObject
-                ?.get("session_id")
-                ?.jsonPrimitive
-                ?.contentOrNull
-        }.getOrNull()
+        val sessionId = response.objectOrNull("result")
+            ?.objectOrNull("session")
+            ?.objectOrNull("header")
+            ?.stringOrNull("session_id")
         if (sessionId.isNullOrBlank()) {
             _state.update { it.copy(error = "session.create returned no session id") }
             return
         }
         currentAssistantMessageId = null
+        knownToolCalls.clear()
         _state.update {
             it.copy(
                 sessionId = sessionId,
-                messages = emptyList(),
+                timeline = emptyList(),
                 approval = null,
                 approvalSubmitting = false,
                 running = false,
@@ -638,6 +962,7 @@ class MiniChatViewModel(
     }
 
     private fun handleDisconnected() {
+        currentAssistantMessageId = null
         _state.update {
             it.copy(
                 connected = false,
@@ -649,55 +974,88 @@ class MiniChatViewModel(
                 sessionsOpen = false,
                 status = "disconnected",
                 error = "server connection lost",
+                timeline = finishStreaming(it.timeline),
             )
         }
     }
 
     private fun handleEvent(raw: String) {
         val event = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
-        val eventSession = event["session_id"]?.jsonPrimitive?.contentOrNull
+        val eventSession = event.stringOrNull("session_id")
         if (eventSession != null && eventSession != _state.value.sessionId) return
-        when (event["type"]?.jsonPrimitive?.contentOrNull) {
+        when (event.stringOrNull("type")) {
             "turn.started" -> {
                 _state.update { it.copy(running = true, status = "thinking", error = null) }
             }
             "assistant.delta" -> {
-                val delta = event["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val delta = event.stringOrNull("text").orEmpty()
                 if (delta.isNotEmpty()) {
-                    val messageId = currentAssistantMessageId ?: UUID.randomUUID().toString().also {
-                        currentAssistantMessageId = it
+                    val messageId = currentAssistantMessageId ?: UUID.randomUUID().toString().also { id ->
+                        currentAssistantMessageId = id
                         _state.update { state ->
-                            state.copy(messages = state.messages + UiMessage(it, "assistant", ""))
+                            state.copy(
+                                timeline = state.timeline + ChatTimelineItem.Message(
+                                    ChatMessage(
+                                        id = id,
+                                        role = "assistant",
+                                        text = "",
+                                        streaming = true,
+                                    ),
+                                ),
+                            )
                         }
                     }
                     _state.update { state ->
                         state.copy(
-                            messages = state.messages.map { message ->
-                                if (message.id == messageId) message.copy(text = message.text + delta)
-                                else message
+                            timeline = state.timeline.map { entry ->
+                                if (entry is ChatTimelineItem.Message && entry.message.id == messageId) {
+                                    entry.copy(
+                                        message = entry.message.copy(
+                                            text = entry.message.text + delta,
+                                            streaming = true,
+                                        ),
+                                    )
+                                } else {
+                                    entry
+                                }
                             },
                         )
                     }
                 }
             }
             "assistant.message" -> {
-                val text = event["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val text = event.stringOrNull("text").orEmpty()
+                parseToolCalls(event["tool_calls"]).forEach { (callId, info) ->
+                    rememberToolCall(callId, info.name, info.args)
+                }
                 val messageId = currentAssistantMessageId
                 if (messageId != null) {
                     _state.update { state ->
                         state.copy(
-                            messages = state.messages.map { message ->
-                                if (message.id == messageId) message.copy(text = text) else message
+                            timeline = state.timeline.map { entry ->
+                                if (entry is ChatTimelineItem.Message && entry.message.id == messageId) {
+                                    entry.copy(
+                                        message = entry.message.copy(
+                                            text = text,
+                                            streaming = false,
+                                        ),
+                                    )
+                                } else {
+                                    entry
+                                }
                             },
                         )
                     }
                 } else if (text.isNotEmpty()) {
                     _state.update { state ->
                         state.copy(
-                            messages = state.messages + UiMessage(
-                                UUID.randomUUID().toString(),
-                                "assistant",
-                                text,
+                            timeline = state.timeline + ChatTimelineItem.Message(
+                                ChatMessage(
+                                    id = UUID.randomUUID().toString(),
+                                    role = "assistant",
+                                    text = text,
+                                    streaming = false,
+                                ),
                             ),
                         )
                     }
@@ -705,31 +1063,77 @@ class MiniChatViewModel(
                 currentAssistantMessageId = null
             }
             "tool.started" -> {
-                val callId = event["call_id"]?.jsonPrimitive?.contentOrNull ?: return
-                val name = event["name"]?.jsonPrimitive?.contentOrNull ?: "tool"
-                upsertToolMessage(callId, "running: $name")
+                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
+                val name = event.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
+                rememberToolCall(callId, name)
+                val args = knownToolCalls[callId]?.args.orEmpty()
+                _state.update { state ->
+                    val tool = ToolRun(
+                        id = callId,
+                        name = name,
+                        args = args,
+                        argsSummary = toolArgsSummary(args, name),
+                        output = "",
+                        running = true,
+                        isError = false,
+                    )
+                    state.copy(timeline = upsertTool(state.timeline, tool))
+                }
             }
             "tool.result" -> {
-                val callId = event["call_id"]?.jsonPrimitive?.contentOrNull ?: return
-                val ok = event["ok"]?.jsonPrimitive?.booleanOrNull == true
-                val content = event["content"]?.jsonPrimitive?.contentOrNull
-                val error = event["error"]?.jsonObject
-                upsertToolMessage(callId, toolResultText(ok, content, error))
-                if (callId.isNotEmpty()) {
-                    _state.update { state ->
-                        if (state.approval?.callId == callId) {
-                            state.copy(approval = null, approvalSubmitting = false)
+                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
+                val ok = event.boolOrNull("ok") == true
+                val content = event.stringOrNull("content")
+                val error = event.objectOrNull("error")
+                val text = toolResultText(ok, content, error)
+                val known = knownToolCalls[callId]
+                _state.update { state ->
+                    val existing = state.timeline
+                        .filterIsInstance<ChatTimelineItem.Tool>()
+                        .firstOrNull { it.tool.id == callId }
+                        ?.tool
+                    val tool = if (existing != null) {
+                        val name = existing.name.takeIf { it.isNotBlank() } ?: known?.name ?: "tool"
+                        val args = existing.args.ifBlank { known?.args.orEmpty() }
+                        val argsSummary = if (args == existing.args && existing.argsSummary.isNotBlank()) {
+                            existing.argsSummary
                         } else {
-                            state
+                            toolArgsSummary(args, name)
                         }
+                        existing.copy(
+                            name = name,
+                            args = args,
+                            argsSummary = argsSummary,
+                            output = text,
+                            running = false,
+                            isError = !ok,
+                        )
+                    } else {
+                        val name = known?.name?.takeIf { it.isNotBlank() } ?: "tool"
+                        val args = known?.args.orEmpty()
+                        ToolRun(
+                            id = callId,
+                            name = name,
+                            args = args,
+                            argsSummary = toolArgsSummary(args, name),
+                            output = text,
+                            running = false,
+                            isError = !ok,
+                        )
                     }
+                    val clearApproval = state.approval?.callId == callId
+                    state.copy(
+                        timeline = upsertTool(state.timeline, tool),
+                        approval = if (clearApproval) null else state.approval,
+                        approvalSubmitting = if (clearApproval) false else state.approvalSubmitting,
+                    )
                 }
             }
             "approval.requested" -> {
-                val requestId = event["request_id"]?.jsonPrimitive?.contentOrNull ?: return
-                val callId = event["call_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val tool = event["tool"]?.jsonPrimitive?.contentOrNull ?: "tool"
-                val summary = event["summary"]?.jsonPrimitive?.contentOrNull ?: ""
+                val requestId = event.stringOrNull("request_id") ?: return
+                val callId = event.stringOrNull("call_id").orEmpty()
+                val tool = event.stringOrNull("tool") ?: "tool"
+                val summary = event.stringOrNull("summary") ?: ""
                 _state.update {
                     it.copy(
                         approval = UiApproval(requestId, tool, summary, callId),
@@ -738,53 +1142,88 @@ class MiniChatViewModel(
                 }
             }
             "turn.finished" -> {
-                val status = event["status"]?.jsonPrimitive?.contentOrNull ?: "completed"
-                val error = event["error"]?.jsonObject
-                val message = if (error != null) {
-                    val code = error["code"]?.jsonPrimitive?.contentOrNull
-                    val text = error["message"]?.jsonPrimitive?.contentOrNull
-                    listOfNotNull(code, text).joinToString(": ")
-                } else {
-                    null
-                }
-                val reason = event["reason"]?.jsonPrimitive?.contentOrNull
+                val status = event.stringOrNull("status") ?: "completed"
+                val error = event.objectOrNull("error")
+                val reason = event.stringOrNull("reason")
                 currentAssistantMessageId = null
                 _state.update { state ->
-                    val nextMessages = if (message != null) {
-                        state.messages + UiMessage(UUID.randomUUID().toString(), "status", message)
-                    } else if (status == "cancelled") {
-                        state.messages + UiMessage(UUID.randomUUID().toString(), "cancel", reason ?: "cancelled")
-                    } else if (status == "failed") {
-                        state.messages + UiMessage(UUID.randomUUID().toString(), "status", reason ?: "failed")
+                    val notice = turnNotice(
+                        status = status,
+                        error = error,
+                        reason = reason,
+                        id = UUID.randomUUID().toString(),
+                    )
+                    val finalized = finishStreaming(state.timeline)
+                    val nextTimeline = if (notice != null) {
+                        finalized + ChatTimelineItem.Message(notice)
                     } else {
-                        state.messages
+                        finalized
                     }
                     state.copy(
                         running = false,
                         status = status,
                         approval = null,
                         approvalSubmitting = false,
-                        messages = nextMessages,
+                        timeline = nextTimeline,
                     )
                 }
             }
         }
     }
 
-    private fun upsertToolMessage(callId: String, text: String) {
-        _state.update { state ->
-            val id = "tool-$callId"
-            val exists = state.messages.any { it.id == id }
-            val messages = if (exists) {
-                state.messages.map { message ->
-                    if (message.id == id) message.copy(text = text) else message
-                }
-            } else {
-                state.messages + UiMessage(id, "tool", text)
-            }
-            state.copy(messages = messages)
+    private fun rememberToolCall(callId: String, name: String?, args: String? = null) {
+        if (callId.isBlank()) return
+        val existing = knownToolCalls[callId]
+        val resolvedName = name?.takeIf { it.isNotBlank() }
+            ?: existing?.name?.takeIf { it.isNotBlank() }
+            ?: "tool"
+        val resolvedArgs = args?.takeIf { it.isNotBlank() } ?: existing?.args.orEmpty()
+        knownToolCalls[callId] = ToolCallInfo(resolvedName, resolvedArgs)
+    }
+
+    private fun toolArgsSummary(args: String, fallback: String): String {
+        val compact = args.trim().replace(Regex("\\s+"), " ")
+        if (compact.isEmpty()) return fallback
+        return if (compact.length <= MAX_ARGS_SUMMARY_CHARS) {
+            compact
+        } else {
+            compact.take(MAX_ARGS_SUMMARY_CHARS - 1) + "…"
         }
     }
+
+    private fun parseToolCalls(element: JsonElement?): Map<String, ToolCallInfo> {
+        val array = element as? JsonArray ?: return emptyMap()
+        val result = linkedMapOf<String, ToolCallInfo>()
+        array.forEach { item ->
+            val obj = item as? JsonObject ?: return@forEach
+            val callId = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@forEach
+            val name = obj.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
+            val args = when (val arguments = obj["arguments"]) {
+                null -> ""
+                is JsonPrimitive -> arguments.contentOrNull.orEmpty()
+                else -> arguments.toString()
+            }
+            result[callId] = ToolCallInfo(name, args)
+        }
+        return result
+    }
+
+    private fun upsertTool(timeline: List<ChatTimelineItem>, tool: ToolRun): List<ChatTimelineItem> {
+        val index = timeline.indexOfFirst { it is ChatTimelineItem.Tool && it.tool.id == tool.id }
+        if (index < 0) return timeline + ChatTimelineItem.Tool(tool)
+        return timeline.mapIndexed { i, entry ->
+            if (i == index) ChatTimelineItem.Tool(tool) else entry
+        }
+    }
+
+    private fun finishStreaming(timeline: List<ChatTimelineItem>): List<ChatTimelineItem> =
+        timeline.map { entry ->
+            if (entry is ChatTimelineItem.Message && entry.message.streaming) {
+                entry.copy(message = entry.message.copy(streaming = false))
+            } else {
+                entry
+            }
+        }
 
     private suspend fun sendRequest(method: String, params: JsonObject): JsonObject {
         val id = UUID.randomUUID().toString()
@@ -807,17 +1246,26 @@ class MiniChatViewModel(
     }
 
     private fun responseError(response: JsonObject): String {
-        val error = response["error"]?.jsonObject ?: return "request failed"
-        val code = error["code"]?.jsonPrimitive?.contentOrNull
-        val message = error["message"]?.jsonPrimitive?.contentOrNull
+        val error = response.objectOrNull("error") ?: return "request failed"
+        val code = error.stringOrNull("code")
+        val message = error.stringOrNull("message")
         return listOfNotNull(code, message).joinToString(": ").ifBlank { "request failed" }
     }
 
     private fun responseErrorCode(response: JsonObject): String? =
-        response["error"]?.jsonObject?.get("code")?.jsonPrimitive?.contentOrNull
+        response.objectOrNull("error")?.stringOrNull("code")
+
+    private data class ToolCallInfo(
+        val name: String,
+        val args: String,
+    )
 
     companion object {
         private const val POLL_INTERVAL_MS = 120L
+        private const val MAX_ROUTER_POLLS = 30
+        private const val ROUTER_POLL_INTERVAL_MS = 500L
+        private const val NO_MODELS_ERROR = "router returned no models"
+        private const val MAX_ARGS_SUMMARY_CHARS = 80
 
         fun factory(context: Context): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
@@ -828,3 +1276,18 @@ class MiniChatViewModel(
             }
     }
 }
+
+internal fun isRouterStopSuccessful(resultCode: Int): Boolean = resultCode == 0
+
+private fun JsonObject.stringOrNull(key: String): String? =
+    (this[key] as? JsonPrimitive)?.contentOrNull
+
+private fun JsonObject.boolOrNull(key: String): Boolean? =
+    (this[key] as? JsonPrimitive)?.booleanOrNull
+
+private fun JsonObject.longOrNull(key: String): Long? {
+    val primitive = this[key] as? JsonPrimitive ?: return null
+    return primitive.longOrNull ?: primitive.contentOrNull?.toLongOrNull()
+}
+
+private fun JsonObject.objectOrNull(key: String): JsonObject? = this[key] as? JsonObject

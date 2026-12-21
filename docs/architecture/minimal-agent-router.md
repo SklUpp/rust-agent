@@ -12,20 +12,30 @@ domain: core
 Статус: **draft / проект первого вертикального среза**. Это не замена
 [слоистой архитектуры](native-android-agent-architecture.md) и не нормативное решение до
 утверждения пользователем. Цель — минимальный, но корректный агент, который можно собрать,
-проверить и расширять без наследования текущих связей `aragent`/`pi-agent`.
+проверить и расширять, **точечно переиспользуя** проверенные части существующего кода вместо
+написания дубликатов с нуля.
 
 Входы, принятые для этого среза:
 
 - Платформа — нативный Android-агент, но Rust-ядро остаётся переносимым и не знает Android/JNI.
 - Провайдер — только loopback-роутер (`router-android`, OpenAI-compatible `/v1/chat/completions`);
   прямые провайдеры и выбор моделей через каталог в v0 не входят.
-- Старый код `crates/aragent`, `crates/pi-agent`, `crates/aragent-jni`, `crates/pi-*` и
-  `android/` **остаётся в репозитории без изменений**, но не является зависимостью минимальной
-  сборки и не вызывается из неё. Новый код добавляется в существующие корни (`crates/`,
-  `android/`) двумя новыми элементами без переноса/удаления старого.
-- Политика подтверждений следует действующему `D04`/`D50`: по умолчанию действие разрешено без
-  интерактивного подтверждения; если политика требует `ask`, без управляющего клиента или после
-  ухода UI в фон возвращается немедленный отказ (`DeniedUnattended`), без таймера и авто-разрешения.
+- Точечное переиспользование существующего кода разрешено и применяется:
+  - L3-адаптер shell зависит от workspace-крейта `pi-shell` (persistent brush-shell);
+  - TLS-клиент, SSE-парсер/аккумулятор и atomic-write helpers адаптированы из `pi-agent`
+    локальными копиями в `mini-agent-jni` (без зависимости от крейта `pi-agent`);
+  - презентационные компоненты чата вынесены из `feature:chat` в общий `:core:chat-ui`,
+    который используют и старый чат, и `mini-app`;
+  - панель авторизации провайдеров (management WebView роутера, loopback guard, status parser,
+    OAuth callback ports) вынесена из `feature:router` в общий `:core:router-ui`, который
+    используют legacy RouterScreen и `mini-app` Providers screen.
+  Старые агентные runtime/крейты (`crates/aragent`, `crates/pi-agent`, `crates/aragent-jni`)
+  целиком не подключаются и не удаляются; полные legacy `:app`, `:feature:*`, `:core:data`,
+  `:core:native` в новый APK не линкуются.
+- Политика подтверждений: `read=Allow`, `write`/`edit`/`bash=Ask` для v0 (выбор пользователя);
+  `pi_shell::policy::BashPolicy` дополнительно запрещает destructive-команды и не может быть
+  ослаблена матрицей; при `ask` без управляющего клиента или после ухода UI в фон возвращается
+  немедленный отказ (`DeniedUnattended`), без таймера и авто-разрешения.
 
 ## 1. Минимальный объём (v0)
 
@@ -37,25 +47,28 @@ domain: core
 4. дать модели выполнить `read`, `write`, `edit` или `bash` в одном app-private workspace;
 5. перезапустить приложение и восстановить сессию из журнала без автоматического продолжения
    turn;
-6. увидеть типизированную ошибку, если роутер недоступен или запрос отклонён политикой.
+6. увидеть типизированную ошибку, если роутер недоступен или запрос отклонён политикой;
+7. авторизовать провайдеров (OAuth/API-ключи) через локальную management-панель роутера.
 
-В v0 **не входят**: отдельный процесс `:server` с AIDL, SQLite-индекс и поиск, ветвление/fork,
-компакция, сабагенты/task/hub, память, skills, MCP, LSP, plugins, hooks, eval, изображения,
-web-поиск, SAF import/export, WebView-панель управления роутером, прямые провайдеры, каталог
-моделей, несколько одновременно активных сессий и несколько параллельных turn.
+В v0 **не входят**: SQLite-индекс и поиск, ветвление/fork, компакция, сабагенты/task/hub,
+память, skills, MCP, LSP, plugins, hooks, eval, изображения, web-поиск, SAF import/export,
+прямые провайдеры, каталог моделей, несколько одновременно активных сессий и несколько
+параллельных turn.
 
 ## 2. Архитектура v0
 
 ```mermaid
 flowchart LR
-  UI["android/mini-app :mini-app<br/>Compose ChatScreen + ViewModel"]
-  HOST["android/mini-app<br/>MiniAgentService (FGS) + MiniAgentJni"]
+  UI["android/mini-app :mini-app<br/>Compose MiniChatScreen + ViewModel"]
+  CHATUI["android/core/chat-ui<br/>общие компоненты чата из feature:chat"]
+  HOST["процесс :server<br/>MiniAgentService (FGS) + MiniAgentJni"]
   CORE["crates/mini-agent<br/>L0 domain + L1 ports + L2 engine + protocol"]
-  ADAPTERS["crates/mini-agent-jni<br/>L3 adapters: JSONL/workspace/exec/router + L4 JNI"]
+  ADAPTERS["crates/mini-agent-jni<br/>L3: JSONL/workspace/pi-shell/adapted router + L4 JNI"]
   ROUTER[":router<br/>router-android librouter.so<br/>loopback OpenAI-compatible"]
   FS[("app-private filesDir<br/>sessions/*.jsonl + workspaces/default")]
 
-  UI -->|JSON commands| HOST
+  UI --> CHATUI
+  UI -->|JSON commands via AIDL| HOST
   HOST -->|JSON events| UI
   HOST --> CORE
   CORE --> ADAPTERS
@@ -66,34 +79,95 @@ flowchart LR
 Границы:
 
 - `mini-agent` (L0–L2 + чистые типы протокола) не импортирует Android, JNI, HTTP, файловую
-  систему, SQLite или `aragent`/`pi-agent`. Он принимает порты L1 и отдаёт типизированные
+  систему, SQLite или legacy-агентные крейты. Он принимает порты L1 и отдаёт типизированные
   команды/события.
 - `mini-agent-jni` (L3/L4) реализует порты: JSONL-журнал с lock, workspace, shell, router
   HTTP/SSE, approval-канал, JSON-кодек протокола и тонкую JNI-оболочку (`catch_unwind`,
-  redaction, очередь событий). Доменных правил здесь нет.
+  redaction, очередь событий). Доменных правил здесь нет. Переиспользование точечное: shell —
+  адаптер над `pi_shell::Shell`; atomic-write helpers и TLS/SSE-транспорт — локально
+  адаптированные копии из `pi-agent` (`router/tls.rs`, `router/sse.rs`), без зависимости от
+  крейта `pi-agent`/`aragent`/`aragent-jni`.
 - `android/mini-app` — минимальная Compose-сборка с тем же `minSdk 26`/`targetSdk 28` и
   правилами Android из слоистой архитектуры. Она добавляется в существующий Android-проект
-  (`android/settings.gradle.kts`) и не зависит от старых `:app`, `:feature:*`, `:core:data`,
-  `:core:native`. Тема и примитивы переиспользуются из `:core:ui`; минимальные router-классы
-  копируются из `:core:native` (старые файлы не перемещаются и не удаляются).
+  (`android/settings.gradle.kts`) и зависит от `:core:ui`, общего `:core:chat-ui` и
+  `:core:router-ui`; от старых `:app`, `:feature:*`, `:core:data`, `:core:native` не зависит.
+  Минимальные router-классы копируются из `:core:native` (старые файлы не перемещаются и не
+  удаляются).
+- `android/core/chat-ui` (пакет `dev.aragent.core.chatui`) — презентационные компоненты чата,
+  вынесенные из `android/feature/chat`: `ChatMessage`, `ToolRun`, `ChatModelOption`,
+  `ChatTimelineItem`, карточки сообщений/tool, `ModelPickerSheet`, `ChatComposerCore` и строковые
+  ресурсы. Модуль не зависит от `:core:data`/RPC/ViewModel; его используют и legacy-чат, и
+  `mini-app`. В `feature:chat` и `AppNavHost` изменены только импорты вынесенных типов.
+- `android/core/router-ui` (пакет `dev.aragent.core.routerui`) — переиспользованная
+  management-панель роутера из `android/feature/router`: `RouterScreen`, `RouterUiState`,
+  `RouterStatusParser`, `RouterUrlGuard`, `RouterErrorCodes`, `OAuthCallbackPort` и строковые
+  ресурсы. Не зависит от `:core:data`/RPC; legacy `RouterViewModel` и `mini-app` используют её
+  с разными `expectedPort` (8199 legacy / 8299 mini). Панель открывается только по loopback URL
+  `http://<loopback>:<port>/management.html`; management secret передаётся в `Authorization`/
+  `X-Management-Key` при загрузке и не попадает в JS/DOM (роутер обменивает его на HttpOnly
+  cookie); внешние OAuth-ссылки открываются в системном браузере.
 - Роутер — существующий `router-android` как отдельный процесс/бинарь за контрактом
   `127.0.0.1` + OpenAI-compatible API. Rust-крейты не импортируют Go-код и не зависят от
   `CLIProxyAPI` напрямую.
 
-**Осознанное упрощение v0:** ядро исполняется в процессе `:app` (внутри
-`MiniAgentService`/JNI), а не в отдельном `:server` с AIDL. Шов протокола сохранён: перенос
-engine в `:server` позже меняет только host-адаптер и не меняет core, JSON-схему и UI-код.
+**Осознанное упрощение v0:** engine исполняется в отдельном процессе `:server`
+(`MiniAgentService` + AIDL `IMiniAgent`), а роутер — в отдельном процессе `:router`. Шов
+JSON-протокола сохранён: замена транспорта (JNI/AIDL/NDJSON) не меняет core, JSON-схему и
+UI-код.
+
+## 2.1. Уровни кода и стабильность типов
+
+Код разделяется не только по слоям, но и по **частоте изменений**, чтобы редкие и стабильные
+контракты не зависели от быстро меняющейся логики. При переносе кода из legacy/OMP сохраняется
+это разделение: стабильный механизм выносится в переиспользуемый модуль, а изменчивая
+продуктовая обвязка остаётся в host/feature.
+
+| Уровень | Частота изменений | Что входит | Правило зависимостей |
+|---|---|---|---|
+| **A. Контракты и стабильные типы** | Редко; менять только осознанно | `domain.rs`/`ports.rs`/`protocol.rs` (wire v1, error codes, порты); `ModelGateway`/`Shell`/`Workspace`/`Policy`; `RouterUrlGuard`, `RouterStatusParser`/`RouterStatusSnapshot`; `MiniAgentRuntime`; публичные сигнатуры `ChatComposerCore`/`ModelPickerSheet`/`ToolExecutionCard` | Не зависят от B/C; изменение требует проверки обоих host'ов и совместимости протокола |
+| **B. Переиспользуемые механизмы и адаптеры** | Низкая/средняя; код переносится из legacy/OMP | `PiShellAdapter` поверх `pi-shell`; локальные TLS/SSE из `pi-agent`; `AppPrivateWorkspace` (path guard/atomic); `JsonlSessionStore`; `:core:chat-ui`; `:core:router-ui` (`RouterScreen` + WebView guard); AIDL/JNI composition | Зависят от A; C может зависеть от B через A |
+| **C. Часто редактируемая логика и экран** | Высокая | `ToolPolicy`/`PolicyConfig` и `BashAwarePolicy` (матрица разрешений), turn loop/prompt в `engine.rs`, `MiniChatViewModel`/`MiniChatScreen`, `RouterViewModel`, legacy `ChatScreen`/`Composer`, UI-тексты и порядок элементов | Может менять поведение и тексты, но не типы A и не реализацию B; не протекает вниз |
+
+Практические правила при написании и переносе:
+
+- Зависимости идут только `C → B → A`. Стабильный разбор URL/статуса, TLS/SSE, shell-адаптер
+  и презентационные компоненты не импортируют ViewModel, RPC, `:core:data` или policy-матрицу.
+- Граница между уровнями типизирована: сырой JSON/строки декодируются на краю (wire decoder,
+  `RouterStatusParser`) в типизированные `data class`/`enum`/sealed-типы; порты принимают
+  `ModelRequest`, `ShellOutput`, `RouterStatusSnapshot`, `RouterUiState`, а не произвольные
+  `Map`/JSON. Ошибки передаются кодом (`ErrorCode`, `RouterErrorCodes`), а не только текстом.
+- Изменчивое поведение (матрица approval, лимиты/шаги, тексты, условная логика экрана) не
+  зашивается в стабильные механизмы; для него есть `PolicyConfig`, `EngineConfig` и колбэки
+  composable. Изменение C не должно требовать правок A/B.
+- При переносе из legacy выносится только стабильная часть (presentational component/parser/
+  механизм); feature-state, навигация, RPC-lifecycle и screen-specific контролы остаются в
+  legacy `feature:*` или в `mini-app`. Оригинальные legacy-модули не удаляются; перенесённые
+  файлы получают ссылку на источник.
+- Если изменчивый экран разрастается (например, `MiniChatViewModel` уже совмещает wire-decode,
+  router-controller и chat-state), следующим шагом выделяются отдельные типизированные
+  контроллеры/декодеры без изменения уровня A; общие типы при этом не расширяются UI-полями.
 
 ## 3. Дерево новых единиц и изоляция
 
 ```text
 crates/mini-agent/                 L0–L2 + типы протокола (новый член существующего workspace)
-crates/mini-agent-jni/             L3/L4: JSONL, workspace, exec, router HTTP/SSE, JNI (новый член)
+crates/mini-agent-jni/             L3/L4: JSONL, workspace, PiShellAdapter (pi-shell), BashAwarePolicy,
+                                   router (adapted TLS/SSE), JNI (новый член)
+android/core/chat-ui/              общие презентационные компоненты чата из feature:chat:
+                                   ChatMessage/ToolRun/ChatModelOption/ChatTimelineItem,
+                                   UserMessageBubble/AssistantMessageCard/ToolExecutionCard,
+                                   ModelPickerSheet/ChatComposerCore + strings
+android/core/router-ui/            общая management-панель роутера из feature:router:
+                                   RouterScreen, RouterUiState, RouterStatusParser,
+                                   RouterUrlGuard, RouterErrorCodes + strings
+android/feature/chat/              legacy-чат, переведённый на импорты :core:chat-ui (поведение сохранено)
+android/feature/router/            legacy RouterViewModel, переведённый на импорты :core:router-ui
 android/mini-app/                  новая минимальная app-сборка в существующем android/ (dev.aragent.mini)
-├── build.gradle.kts               application, minSdk 26/targetSdk 28, Compose, :core:ui, jniLibs
+├── build.gradle.kts               application, minSdk 26/targetSdk 28, Compose, :core:ui,
+│                                  :core:chat-ui, :core:router-ui, jniLibs
 └── src/main/
-    ├── AndroidManifest.xml        Activity, MiniAgentService (FGS), RouterService (:router)
-    ├── kotlin/dev/aragent/mini/   MainActivity, ChatScreen, ViewModel, MiniAgentJni, MiniAgentService
+    ├── AndroidManifest.xml        Activity, MiniAgentService (:server FGS), RouterService (:router)
+    ├── kotlin/dev/aragent/mini/   MainActivity, MiniChatScreen, ViewModel, MiniAgentJni, MiniAgentService
     ├── kotlin/dev/aragent/core/nativebridge/
     │                              минимальные копии RouterJni/RouterService/RouterClient/RouterIpc/NativeLog
     └── jniLibs/arm64-v8a/         libminiagent.so + librouter.so (копируются CI)
@@ -101,13 +175,17 @@ android/mini-app/                  новая минимальная app-сбо�
 router-android/                    существующий внешний роутер; не переписывается
 ```
 
-Изменения в существующих файлах — только подключение новых единиц: `Cargo.toml` (члены
-workspace), `android/settings.gradle.kts` (`:mini-app`), `.github/workflows/android-apk.yml`
-(сборка `mini-agent-jni` и `:mini-app`), `Cargo.lock` (от новых пакетов, без новых внешних
-зависимостей). Старые `crates/*`, `android/`-модули, их исходники и CI-джобы не удаляются и не
-перемещаются; старый APK `dev.aragent.app` и его данные не затрагиваются. Минимальный CI-набор
-собирает только `mini-agent`/`mini-agent-jni` и `android/mini-app` (плюс существующий роутер как
-внешний артефакт).
+Изменения в существующих файлах: `Cargo.toml` (члены workspace), `Cargo.lock` (записи новых
+зависимостей), `crates/mini-agent-jni/Cargo.toml` (`pi-shell`/`flume` из workspace),
+`android/settings.gradle.kts` (`:mini-app`, `:core:chat-ui`, `:core:router-ui`),
+`android/feature/chat/**`, `android/feature/router/**` и
+`android/app/src/main/kotlin/dev/aragent/app/AppNavHost.kt` (переход на общие UI-типы
+`:core:chat-ui`/`:core:router-ui`), `.github/workflows/android-apk.yml` (сборка mini-agent
+и `:mini-app`), документация. Старые `crates/*` (включая `aragent`, `pi-agent`, `pi-shell`)
+не удаляются и не перемещаются; старые Android-модули, не участвующие в extraction UI, не
+меняются; старый APK `dev.aragent.app` и его данные не затрагиваются. Минимальный CI-набор
+собирает `mini-agent`/`mini-agent-jni` и `android/mini-app`, а также проверяет сборку legacy
+`:app` после перехода на `:core:chat-ui`/`:core:router-ui`.
 
 ## 4. Доменная модель и формат журнала
 
@@ -207,27 +285,31 @@ workspace), `android/settings.gradle.kts` (`:mini-app`), `.github/workflows/andr
 
 | Tool | Аргументы | Поведение |
 |---|---|---|
-| `read` | `path`, опционально `offset`, `limit` | читает UTF-8 текст в пределах workspace; максимальный размер/сдвиг ограничены |
-| `write` | `path`, `content` | атомарная запись: temp в том же каталоге → `fsync` → `rename`; лимит размера |
-| `edit` | `path`, `old`, `new` | замена ровно одного вхождения; 0 или >1 совпадений — ошибка без записи |
-| `bash` | `command` | `/system/bin/sh -c` в workspace, timeout по умолчанию 30 с, лимит stdout/stderr |
+| `read` | `path`, опционально `offset`, `limit` | читает UTF-8 текст в пределах workspace bounded-read с лимитом 4 MiB; смещение/лимит строк ограничены |
+| `write` | `path`, `content` | атомарная запись: temp в том же каталоге → `fsync` → `rename`; helpers адаптированы из `pi-agent`, root проверяется до temp/rename; лимит размера |
+| `edit` | `path`, `old`, `new` | замена ровно одного вхождения; 0 или >1 совпадений — ошибка без записи; bounded-read как у `read` |
+| `bash` | `command` | persistent `pi_shell::Shell` (brush) на workspace/сессию: `cd`/export сохраняются между вызовами; timeout 30 с + `CancelToken`; общий bounded collector (256 KiB tail + маркер усечения) |
 
 Workspace по умолчанию — `<data_root>/workspaces/default`, права `0700`; файлы — `0600`.
-`..`, абсолютные пути, выход через symlink и не-UTF-8 для текстовых операций отклоняются.
-В v0 нет параллельных запишетелей: один активный turn выполняет tools последовательно в одном
-workspace.
+`..`, абсолютные пути, выход через symlink (включая parent/target) и не-UTF-8 для текстовых
+операций отклоняются. В v0 нет параллельных писателей: один активный turn выполняет tools
+последовательно в одном workspace.
 
 `bash` — это same-UID процесс, а не security sandbox: он видит доступные файлы процесса.
-Поэтому окружение очищается (без API-ключей/секретов; только безопасный `PATH` и `HOME` внутри
-workspace), вывод ограничивается, процесс запускается в отдельной группе и убивается всей группой
-при отмене/timeout. Системный `/system/bin/sh` проверяется capability-пробой; при отсутствии —
-`UnsupportedCapability`, без скрытого fallback.
+`pi-shell` фильтрует ambient environment до platform essentials; host добавляет только `HOME`
+и `TMPDIR` внутри workspace, поэтому API-ключи/секреты не попадают в shell. Постоянная сессия
+brush-shell выполняется с cwd в workspace; при отмене/timeout действуют правила `pi-shell`
+(сброс сессии/остановка команды), без собственного `/system/bin/sh` fallback. Вывод ограничен
+256 KiB tail с явным маркером; память не растёт неограниченно.
 
 Политика v0:
 
-- `read` разрешён;
-- `write`/`edit`/`bash` по умолчанию разрешены согласно D04, но конфиг хоста может перевести их
-  в `ask` (или явный `deny` для отдельного tool);
+- `read` разрешён; `write`/`edit`/`bash` по умолчанию требуют подтверждения (`Ask`, выбор
+  пользователя);
+- `BashAwarePolicy` объединяет `ToolPolicy` и `pi_shell::policy::BashPolicy`: встроенные
+  `Forbidden` (destructive-команды) не могут быть ослаблены матрицей; `Prompt` становится
+  `Ask`, только если матрица не вернула `Deny`; битые/пустые аргументы `bash` отклоняются;
+  действует порядок `deny > ask > allow`;
 - при `ask` без foreground UI или при уходе `MainActivity` в фон запрос немедленно становится
   `DeniedUnattended`; ответы `approval.respond` одноразовые и привязаны к `request_id`;
 - никакие project-файлы/инструкции/расширения в v0 policy не добавляют.
@@ -238,20 +320,43 @@ workspace), вывод ограничивается, процесс запуск
 
 - endpoint: `base_url` от хоста (`http://127.0.0.1:<port>`), путь `POST /v1/chat/completions`;
 - заголовок `Authorization: Bearer <api_key>`; ключ хранится в Android host/Keystore и никогда
-  не попадает в журнал, UI-состояние, prompt или окружение `bash`;
+  не попадает в журнал, UI-состояние, prompt или окружение `bash`; redaction выполняется до
+  обрезки текста ошибки;
 - запрос: `model` из конфигурации, `messages`, `tools` (OpenAI function schema), `tool_choice:
   "auto"`, `stream: true`; `model` не угадывается и не подменяется при ошибке;
-- разбор SSE: `choices[0].delta.content` → текст, `delta.tool_calls` накапливаются по индексу
-  до финального `assistant.message`, `[DONE]` закрывает поток; malformed JSON/SSE → `Protocol`;
-- ошибки: 401/403 → `AuthRejected`, 429 → `RateLimited`, 4xx → `InvalidRequest`, 5xx/network →
-  `Unavailable`/`Network`; тело ошибки обрезается и редактируется;
-- redirects выключены; HTTP разрешён только для loopback; proxy environment не используется;
-  автоматических retry в v0 нет (только явное действие пользователя).
+- TLS-клиент (`router/tls.rs`) и SSE-парсер/аккумулятор (`router/sse.rs`) адаптированы из
+  существующего `pi-agent` (`tls.rs`, `provider.rs`): rustls + webpki roots; разбор
+  `choices[].delta.content`/`reasoning` и `delta.tool_calls` по `index`; `[DONE]` или
+  `finish_reason` закрывает поток; битые/неизвестные кадры, дубли id tool call, невалидные
+  аргументы и пустой финальный ответ → `Protocol`; лимиты строки/накопления/ответа — 4 MiB;
+- ошибки: 401/403 → `AuthRejected`, 404 → `NotFound`, 409 → `Conflict`, 408/504/таймаут →
+  `Timeout`, 429 → `RateLimited`, 4xx → `InvalidRequest`, 5xx/network →
+  `Unavailable`/`Network`; тело ошибки обрезается после redaction;
+- redirects выключены; HTTP/HTTPS разрешены только для loopback; proxy environment не
+  используется; автоматических retry в v0 нет (только явное действие пользователя);
+- `/v1/models` (`GET`) ограничен 4 MiB; порядок ID из ответа роутера сохраняется, приложение
+  не сортирует и не подменяет список.
 
 Роутер — отдельный процесс/бинарь: его запуск и health относятся к Android host-адаптеру
 (`RouterService`/`RouterSupervisor`). Если роутер не запущен или упал, сессии и журнал остаются
 доступными, а `turn.prompt` возвращает типизированную `Unavailable` (`RouterUnavailable`) без
-молчаливого перехода на другой endpoint. Management-панель/WebView в v0 не входит.
+молчаливого перехода на другой endpoint.
+
+Авторизация провайдеров v0 переиспользует существующую management-панель роутера (решение
+пользователя 2026-12-21):
+
+- в APK уже есть loopback `/management.html` с OAuth/API-key управлением из `router-android`;
+- общий `:core:router-ui` (`RouterScreen`, `RouterUrlGuard`, `RouterStatusParser`) вынесен из
+  legacy `feature:router`; `mini-app` открывает его по кнопке Providers в top bar, передавая
+  management secret из Keystore только в HTTP-заголовок загрузки (роутер меняет его на HttpOnly
+  cookie; секрет не попадает в JS/DOM/логи/UI state);
+- WebView разрешён только для точного loopback `/management.html` и hash-навигации SPA;
+  внешние `https://` OAuth-ссылки уходят в системный браузер; redirect/popup на сторонние
+  адреса блокируются; JavaScript/domStorage включены только локально, file/content access
+  выключены, mixed content запрещён;
+- Providers screen может остановить/запустить router-процесс (как legacy), ожидая status
+  running/baseUrl; после остановки агент остаётся подключён, но запросы к модели получают
+  `Network/Unavailable` до повторного запуска.
 
 ## 9. Протокол host ↔ UI/JNI
 
@@ -299,18 +404,26 @@ workspace), вывод ограничивается, процесс запуск
 ## 10. Android host и минимальный UI
 
 - `MiniAgentService` — foreground service (`specialUse` на API 34+, как в слоистой архитектуре)
-  в процессе `:app`; владеет JNI-инициализацией, очередью команд и lifecycle runtime.
-  UI и сервис находятся в одном процессе v0; `MainActivity` связана с сервисом локально.
-- `MiniAgentJni` вызывает только четыре операции: `init(config)`, `send(command)`,
-  `setForegroundActive(active)`, `shutdown()`. Все JNI-вызовы защищены `catch_unwind`; события
-  отправляются в Kotlin через потокобезопасный callback и буферизуются в bounded queue.
+  в отдельном процессе `:server`; владеет JNI-инициализацией, очередью команд и lifecycle
+  runtime. UI работает в процессе приложения и общается с сервисом через AIDL `IMiniAgent`.
+- `MiniAgentJni` вызывает четыре операции: `initRuntime`, `request`, `drainEvents`,
+  `setForeground`, `shutdown`. Все JNI-вызовы защищены `catch_unwind`; события отправляются в
+  Kotlin через потокобезопасную очередь.
 - `RouterService` (`:router`) запускает существующий `librouter.so`; host передаёт агенту
   только loopback base URL и opaque API-key. Если `:router` недоступен, UI показывает
   состояние «роутер недоступен»; открытие/удаление сессий продолжает работать.
-- Единственный экран `ChatScreen` (Material 3): выбор/создание/удаление сессии, лента
-  сообщений, потоковый ответ, карточки tool, поле ввода, Send/Cancel, модальный диалог
-  approval, баннер ошибки. ViewModel хранит только UI-проекцию; после create/open/delete
-  список перечитывается из `session.list`, а не правится локальной эвристикой.
+- Единственный основной экран `MiniChatScreen` (Material 3) построен на общих компонентах
+  `:core:chat-ui` (`UserMessageBubble`, `AssistantMessageCard`, `ToolExecutionCard`,
+  `ModelPickerSheet`, `ChatComposerCore`) и примитивах `:core:ui`: выбор/создание/удаление
+  сессии, лента сообщений, потоковый ответ, карточки tool (включая аргументы и результат),
+  поле ввода, Send/Stop, модальный диалог approval, баннер ошибки, диалог действий сообщения.
+  Модель выбирается через общий `ModelPickerSheet` строго из `models.list` (router
+  `/v1/models`, порядок сохраняется), без hardcoded chips и free-text поля. ViewModel хранит
+  только UI-проекцию; после create/open/delete список перечитывается из `session.list`, а не
+  правится локальной эвристикой. Кнопка Providers открывает `RouterScreen` из
+  `:core:router-ui` (management WebView/OAuth/API-ключи) и использует router status/lifecycle
+  через runtime-адаптер (`routerStatus`/`startRouter`/`stopRouter`), не храня management secret
+  в UI state.
 - Lifecycle: `onStop`/фон вызывает `setForegroundActive(false)` до того, как UI станет
   недоступен; `onStart` — `true`. После убийства процесса приложение восстанавливает список и
   последнюю открытую сессию **только по явному открытию**, не запускает prompt автоматически.
@@ -345,10 +458,11 @@ workspace), вывод ограничивается, процесс запуск
    atomic write; тесты повреждённого хвоста, конкурентного lock, switch/delete.
 3. **M2 — router/model loop:** SSE fixtures, tool-call accumulation, error mapping, таймауты;
    fake router + тест потока, tool cycle, отмены и отсутствия retry.
-4. **M3 — Android host:** `android/mini-app` + JNI + `MiniAgentService` + `ChatScreen`; JVM-тесты
-   ViewModel/JSON и smoke-проверка запуска; сборка и 16 KB/ELF проверки в CI. `MiniAgentService`
-   и минимальные router-классы добавляются в `mini-app`; старые `:core:native`/`:app` остаются
-   нетронутыми и не подключаются.
+4. **M3 — Android host:** `android/mini-app` + JNI + `MiniAgentService` (:server) +
+   `MiniChatScreen`; общий `:core:chat-ui` из `feature:chat`; JVM-тесты ViewModel/JSON и
+   smoke-проверка запуска; сборка и 16 KB/ELF проверки в CI. Минимальные router-классы
+   добавляются в `mini-app`; старые `:core:native`/`:app`/`:feature:*` не подключаются напрямую
+   к `mini-app`.
 5. **M4 — реальный роутер:** существующий `router-android` как отдельный процесс; smoke на
    устройстве/эмуляторе: список/создание/открытие/удаление, prompt, tool, cancel, роутер down,
    фон/approval; фиксировать фактические ограничения Android/OEM.
@@ -358,19 +472,26 @@ workspace), вывод ограничивается, процесс запуск
 через `ExtensionHost`; `:server` — через Binder-адаптер того же JSON-протокола; прямые
 провайдеры — через новый `ModelGateway` adapter.
 
-## 13. Открытые решения перед реализацией
+## 13. Решения (согласованы для реализации)
 
-- [ ] Утвердить добавление `crates/mini-agent` + `crates/mini-agent-jni` в существующий Cargo
-      workspace и `:mini-app` в существующий Android-проект, временный `applicationId`
-      (`dev.aragent.mini`); старые модули не удаляются и не подключаются.
-- [ ] Утвердить v0-набор tools (`read`/`write`/`edit`/`bash`) и `Ask`-режим для write/edit/bash
-      (при сохранении D04 allow-default в host-конфиге).
-- [ ] Утвердить перенос отдельного `:server`/AIDL на следующий этап (v0 — один `:app` процесса
-      с JNI, за тем же JSON-протоколом).
-- [ ] Утвердить лимиты v0: максимальный размер сообщения/результата, `max_steps`, таймаут
-      `bash`, число отображаемых сессий.
-- [ ] Утвердить, что управление роутером/WebView-панель в v0 отсутствует; роутер — внешний
-      процесс и источник модели/ключей.
+- [x] Добавлены `crates/mini-agent` + `crates/mini-agent-jni` в существующий Cargo workspace,
+      `:mini-app` и общий `:core:chat-ui` в существующий Android-проект; `applicationId`
+      `dev.aragent.mini`; старые модули не удаляются, не подключаются целиком к `mini-app`.
+- [x] v0-набор tools: `read`/`write`/`edit`/`bash`; политика `read=Allow`,
+      `write/edit/bash=Ask`; фоновый отказ `DeniedUnattended`; destructive bash дополнительно
+      ограничен `pi-shell` `BashPolicy`.
+- [x] Engine в отдельном процессе `:server` через AIDL (`IMiniAgent`); `:router` — отдельный
+      процесс с `librouter.so`; JSON-протокол сохраняется.
+- [x] Лимиты v0: `max_steps=8`, `bash_timeout_ms=30000`, `max_output_bytes=262144` (256 KiB),
+      bounded-read 4 MiB, SSE/model-list limit 4 MiB.
+- [x] Авторизация провайдеров выполняется через переиспользованную локальную management-панель
+      роутера (`:core:router-ui` из `feature:router` + Providers screen в mini), а не через
+      ручную правку config; модели запрашиваются только через `GET /v1/models` loopback-роутера
+      и показываются в общем `ModelPickerSheet` в порядке ответа (без сортировки/hardcoded
+      списка).
+- [x] Точечное переиспользование: `pi-shell` как dependency L3 для persistent bash; локально
+      адаптированные TLS/SSE/atomic-write helpers из `pi-agent` без линковки `pi-agent`;
+      `:core:chat-ui` из `feature:chat` как общая UI-база.
 
 Связанные документы:
 [слоистая архитектура](native-android-agent-architecture.md),
