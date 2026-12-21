@@ -1,0 +1,278 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::Value;
+
+use crate::domain::{
+	ApiError, EventKind, JournalEvent, Message, ModelInfo, ModelRequest, ModelResponse, Result,
+	SessionHeader, SessionSummary,
+};
+
+pub type CancelSignal = tokio::sync::watch::Receiver<bool>;
+pub type DeltaCallback = Arc<dyn Fn(String) + Send + Sync>;
+
+#[must_use]
+pub fn is_cancelled(cancel: &CancelSignal) -> bool {
+	*cancel.borrow()
+}
+
+/// Resolve when the watch sender publishes `true` (or is dropped).
+pub async fn wait_cancelled(cancel: &mut CancelSignal) {
+	if is_cancelled(cancel) {
+		return;
+	}
+	loop {
+		if cancel.changed().await.is_err() || is_cancelled(cancel) {
+			return;
+		}
+	}
+}
+
+pub trait EventSink: Send + Sync {
+	fn emit(&self, event: crate::domain::AgentEvent);
+}
+
+pub struct OpenedSession {
+	pub header: SessionHeader,
+	pub events: Vec<JournalEvent>,
+	pub writer: Box<dyn SessionWriter>,
+}
+
+#[async_trait]
+pub trait SessionWriter: Send {
+	async fn append(&mut self, kind: EventKind) -> Result<JournalEvent>;
+	async fn flush(&mut self) -> Result<()>;
+}
+
+#[async_trait]
+pub trait SessionLog: Send + Sync {
+	async fn list(&self) -> Result<Vec<SessionSummary>>;
+	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader>;
+	async fn open_writer(&self, session_id: &str) -> Result<OpenedSession>;
+	async fn delete(&self, session_id: &str) -> Result<()>;
+}
+
+#[async_trait]
+pub trait Workspace: Send + Sync {
+	async fn read_text(
+		&self,
+		path: &str,
+		offset: Option<usize>,
+		limit: Option<usize>,
+	) -> Result<String>;
+	async fn write_text(&self, path: &str, content: &str) -> Result<()>;
+	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()>;
+}
+
+#[derive(Debug, Clone)]
+pub struct ShellOutput {
+	pub stdout: String,
+	pub stderr: String,
+	pub exit_code: Option<i32>,
+	pub truncated: bool,
+	pub timed_out: bool,
+}
+
+#[async_trait]
+pub trait Shell: Send + Sync {
+	async fn exec(&self, command: &str, cancel: CancelSignal) -> Result<ShellOutput>;
+}
+
+#[async_trait]
+pub trait ModelGateway: Send + Sync {
+	async fn stream(
+		&self,
+		request: ModelRequest,
+		cancel: CancelSignal,
+		on_delta: DeltaCallback,
+	) -> Result<ModelResponse>;
+	async fn list_models(&self) -> Result<Vec<ModelInfo>>;
+}
+
+#[derive(Debug, Clone)]
+pub struct ApprovalPrompt {
+	pub session_id: String,
+	pub call_id: String,
+	pub tool: String,
+	pub summary: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalDecision {
+	Allow,
+	Deny,
+	Cancelled,
+}
+
+#[async_trait]
+pub trait ApprovalPort: Send + Sync {
+	async fn request(&self, prompt: ApprovalPrompt, cancel: CancelSignal) -> ApprovalDecision;
+	fn respond(&self, request_id: &str, allow: bool) -> Result<()>;
+	fn set_foreground(&self, active: bool);
+}
+
+pub trait Policy: Send + Sync {
+	fn evaluate(&self, tool: &str, args: &Value) -> crate::policy::PolicyAction;
+}
+
+/// Builds the portable message history from durable journal events.
+#[must_use]
+pub fn history_from_events(events: &[JournalEvent]) -> Vec<Message> {
+	let mut messages = Vec::new();
+	for event in events {
+		match &event.kind {
+			EventKind::UserMessage { data, .. } => {
+				messages.push(Message::user(data.text.clone()));
+			},
+			EventKind::AssistantMessage { data, .. } => {
+				messages.push(Message::assistant(data.text.clone(), data.tool_calls.clone()));
+			},
+			EventKind::ToolResult { data, .. } => {
+				let text = tool_result_text(data);
+				messages.push(Message::tool(data.call_id.clone(), text));
+			},
+			EventKind::TurnFinished { .. } => {},
+		}
+	}
+	messages
+}
+
+#[must_use]
+pub fn tool_result_text(data: &crate::domain::ToolResultData) -> String {
+	if data.ok {
+		return data.content.clone().unwrap_or_default();
+	}
+	match (&data.error, &data.content) {
+		(Some(error), Some(content)) if !content.is_empty() => {
+			format!("Error ({}): {}\n{}", error.code.as_str(), error.message, content)
+		},
+		(Some(error), _) => format!("Error ({}): {}", error.code.as_str(), error.message),
+		(None, Some(content)) => content.clone(),
+		(None, None) => "Tool failed".to_string(),
+	}
+}
+
+/// Finds assistant tool calls that have no matching durable tool result.
+#[must_use]
+pub fn interrupted_tool_calls(events: &[JournalEvent]) -> Vec<String> {
+	let mut results = std::collections::HashSet::new();
+	for event in events {
+		if let EventKind::ToolResult { data, .. } = &event.kind {
+			results.insert(data.call_id.clone());
+		}
+	}
+	let mut interrupted = Vec::new();
+	for event in events {
+		if let EventKind::AssistantMessage { data, .. } = &event.kind {
+			for call in &data.tool_calls {
+				if !results.contains(&call.id) && !interrupted.contains(&call.id) {
+					interrupted.push(call.id.clone());
+				}
+			}
+		}
+	}
+	interrupted
+}
+
+/// Ensures every assistant tool_call has a tool result before a new model request.
+#[must_use]
+pub fn sanitize_history(history: &[Message]) -> Vec<Message> {
+	use crate::domain::MessageRole;
+
+	let mut out = Vec::new();
+	let mut index = 0;
+	while index < history.len() {
+		let message = &history[index];
+		if message.role == MessageRole::Assistant && !message.tool_calls.is_empty() {
+			out.push(message.clone());
+			let mut cursor = index + 1;
+			let mut seen = std::collections::HashSet::new();
+			while cursor < history.len() && history[cursor].role == MessageRole::Tool {
+				let tool = &history[cursor];
+				if let Some(call_id) = &tool.tool_call_id {
+					seen.insert(call_id.clone());
+				}
+				out.push(tool.clone());
+				cursor += 1;
+			}
+			for call in &message.tool_calls {
+				if !seen.contains(&call.id) {
+					out.push(Message::tool(
+						call.id.clone(),
+						"interrupted before execution; not retried".to_string(),
+					));
+				}
+			}
+			index = cursor;
+		} else {
+			out.push(message.clone());
+			index += 1;
+		}
+	}
+	out
+}
+
+/// Tool definitions advertised to an OpenAI-compatible model.
+#[must_use]
+pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
+	use serde_json::json;
+
+	vec![
+		crate::domain::ToolDefinition {
+			name:        "read".to_string(),
+			description: "Read a UTF-8 text file inside the workspace.".to_string(),
+			parameters:  json!({
+				"type": "object",
+				"properties": {
+					"path": {"type": "string"},
+					"offset": {"type": "integer", "minimum": 0},
+					"limit": {"type": "integer", "minimum": 1}
+				},
+				"required": ["path"]
+			}),
+		},
+		crate::domain::ToolDefinition {
+			name:        "write".to_string(),
+			description: "Atomically write a UTF-8 text file inside the workspace.".to_string(),
+			parameters:  json!({
+				"type": "object",
+				"properties": {
+					"path": {"type": "string"},
+					"content": {"type": "string"}
+				},
+				"required": ["path", "content"]
+			}),
+		},
+		crate::domain::ToolDefinition {
+			name:        "edit".to_string(),
+			description: "Replace exactly one occurrence of old text in a file.".to_string(),
+			parameters:  json!({
+				"type": "object",
+				"properties": {
+					"path": {"type": "string"},
+					"old": {"type": "string"},
+					"new": {"type": "string"}
+				},
+				"required": ["path", "old", "new"]
+			}),
+		},
+		crate::domain::ToolDefinition {
+			name:        "bash".to_string(),
+			description: "Run a shell command in the workspace with output limits.".to_string(),
+			parameters:  json!({
+				"type": "object",
+				"properties": {"command": {"type": "string"}},
+				"required": ["command"]
+			}),
+		},
+	]
+}
+
+/// Returns an error rather than guessing when a model requests an unknown tool.
+pub fn ensure_known_tool(name: &str) -> Result<()> {
+	if matches!(name, "read" | "write" | "edit" | "bash") {
+		Ok(())
+	} else {
+		Err(ApiError::invalid_request(format!("unknown tool: {name}")))
+	}
+}

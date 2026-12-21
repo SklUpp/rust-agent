@@ -1,0 +1,16 @@
+//! Minimal, portable core for the `mini-agent` vertical slice.
+//!
+//! This crate contains only domain types, ports, the session actor/engine and
+//! the JSON protocol types. It does not know Android, JNI, HTTP, SQLite or the
+//! legacy `aragent`/`pi-agent` crates.
+
+pub mod domain;
+pub mod engine;
+pub mod policy;
+pub mod ports;
+pub mod protocol;
+
+pub use domain::*;
+pub use engine::{AppHost, EngineConfig};
+pub use policy::{PolicyAction, PolicyConfig, ToolPolicy};
+pub use ports::*;

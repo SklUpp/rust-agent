@@ -1,0 +1,63 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::ports::Policy;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PolicyAction {
+	Allow,
+	Ask,
+	Deny,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PolicyConfig {
+	pub read: PolicyAction,
+	pub write: PolicyAction,
+	pub edit: PolicyAction,
+	pub bash: PolicyAction,
+}
+
+impl Default for PolicyConfig {
+	fn default() -> Self {
+		// Minimal app default: reads are allowed, mutating or arbitrary shell
+		// operations require explicit in-app approval (fail-closed in background).
+		Self {
+			read:  PolicyAction::Allow,
+			write: PolicyAction::Ask,
+			edit:  PolicyAction::Ask,
+			bash:  PolicyAction::Ask,
+		}
+	}
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolPolicy {
+	config: PolicyConfig,
+}
+
+impl ToolPolicy {
+	#[must_use]
+	pub const fn new(config: PolicyConfig) -> Self {
+		Self { config }
+	}
+
+	#[must_use]
+	pub const fn config(&self) -> &PolicyConfig {
+		&self.config
+	}
+}
+
+impl Policy for ToolPolicy {
+	fn evaluate(&self, tool: &str, _args: &Value) -> PolicyAction {
+		match tool {
+			"read" => self.config.read,
+			"write" => self.config.write,
+			"edit" => self.config.edit,
+			"bash" => self.config.bash,
+			_ => PolicyAction::Deny,
+		}
+	}
+}

@@ -1,0 +1,448 @@
+use std::{
+	fmt,
+	process,
+	sync::atomic::{AtomicU64, Ordering},
+	time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub type SessionId = String;
+pub type EventId = String;
+pub type TurnId = String;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub enum ErrorCode {
+	InvalidRequest,
+	NotFound,
+	Conflict,
+	Cancelled,
+	Timeout,
+	Network,
+	AuthRejected,
+	RateLimited,
+	Unavailable,
+	Denied,
+	Protocol,
+	Internal,
+	CommandFailed,
+	Corrupt,
+	UnsupportedCapability,
+	MaxSteps,
+}
+
+impl ErrorCode {
+	#[must_use]
+	pub const fn as_str(&self) -> &'static str {
+		match self {
+			Self::InvalidRequest => "InvalidRequest",
+			Self::NotFound => "NotFound",
+			Self::Conflict => "Conflict",
+			Self::Cancelled => "Cancelled",
+			Self::Timeout => "Timeout",
+			Self::Network => "Network",
+			Self::AuthRejected => "AuthRejected",
+			Self::RateLimited => "RateLimited",
+			Self::Unavailable => "Unavailable",
+			Self::Denied => "Denied",
+			Self::Protocol => "Protocol",
+			Self::Internal => "Internal",
+			Self::CommandFailed => "CommandFailed",
+			Self::Corrupt => "Corrupt",
+			Self::UnsupportedCapability => "UnsupportedCapability",
+			Self::MaxSteps => "MaxSteps",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiError {
+	pub code: ErrorCode,
+	pub message: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub details: Option<Value>,
+}
+
+impl ApiError {
+	#[must_use]
+	pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+		Self { code, message: message.into(), details: None }
+	}
+
+	#[must_use]
+	pub fn cancelled() -> Self {
+		Self::new(ErrorCode::Cancelled, "operation cancelled")
+	}
+
+	#[must_use]
+	pub fn internal(message: impl Into<String>) -> Self {
+		Self::new(ErrorCode::Internal, message)
+	}
+
+	#[must_use]
+	pub fn invalid_request(message: impl Into<String>) -> Self {
+		Self::new(ErrorCode::InvalidRequest, message)
+	}
+
+	#[must_use]
+	pub fn conflict(message: impl Into<String>) -> Self {
+		Self::new(ErrorCode::Conflict, message)
+	}
+}
+
+impl fmt::Display for ApiError {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(f, "{}: {}", self.code.as_str(), self.message)
+	}
+}
+
+impl std::error::Error for ApiError {}
+
+pub type Result<T, E = ApiError> = std::result::Result<T, E>;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStatus {
+	Completed,
+	Cancelled,
+	Failed,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageRole {
+	System,
+	User,
+	Assistant,
+	Tool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolCall {
+	pub id: String,
+	pub name: String,
+	pub arguments: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolDefinition {
+	pub name: String,
+	pub description: String,
+	pub parameters: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+	pub role: MessageRole,
+	pub text: String,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub tool_calls: Vec<ToolCall>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub tool_call_id: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub name: Option<String>,
+}
+
+impl Message {
+	#[must_use]
+	pub fn system(text: impl Into<String>) -> Self {
+		Self {
+			role: MessageRole::System,
+			text: text.into(),
+			tool_calls: Vec::new(),
+			tool_call_id: None,
+			name: None,
+		}
+	}
+
+	#[must_use]
+	pub fn user(text: impl Into<String>) -> Self {
+		Self {
+			role: MessageRole::User,
+			text: text.into(),
+			tool_calls: Vec::new(),
+			tool_call_id: None,
+			name: None,
+		}
+	}
+
+	#[must_use]
+	pub fn assistant(text: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
+		Self {
+			role: MessageRole::Assistant,
+			text: text.into(),
+			tool_calls,
+			tool_call_id: None,
+			name: None,
+		}
+	}
+
+	#[must_use]
+	pub fn tool(call_id: impl Into<String>, text: impl Into<String>) -> Self {
+		Self {
+			role: MessageRole::Tool,
+			text: text.into(),
+			tool_calls: Vec::new(),
+			tool_call_id: Some(call_id.into()),
+			name: None,
+		}
+	}
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionHeader {
+	#[serde(rename = "type")]
+	pub kind: String,
+	pub v: u32,
+	pub session_id: String,
+	pub created_at: u64,
+	pub workspace: String,
+}
+
+impl SessionHeader {
+	#[must_use]
+	pub fn new(session_id: impl Into<String>, workspace: impl Into<String>) -> Self {
+		Self {
+			kind: "session.header".to_string(),
+			v: 1,
+			session_id: session_id.into(),
+			created_at: now_ms(),
+			workspace: workspace.into(),
+		}
+	}
+
+	pub fn validate(&self, expected_id: &str) -> Result<()> {
+		if self.kind != "session.header" {
+			return Err(ApiError::new(ErrorCode::Corrupt, "invalid session header type"));
+		}
+		if self.v != 1 {
+			return Err(ApiError::new(ErrorCode::Corrupt, "unsupported session log version"));
+		}
+		if self.session_id != expected_id {
+			return Err(ApiError::new(ErrorCode::Corrupt, "session id mismatch in journal"));
+		}
+		Ok(())
+	}
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserMessageData {
+	pub text: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub prompt_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssistantMessageData {
+	pub text: String,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub tool_calls: Vec<ToolCall>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolResultData {
+	pub call_id: String,
+	pub ok: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub content: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub error: Option<ApiError>,
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurnFinishedData {
+	pub status: TurnStatus,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub error: Option<ApiError>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum EventKind {
+	#[serde(rename = "user.message")]
+	UserMessage {
+		turn_id: TurnId,
+		data: UserMessageData,
+	},
+	#[serde(rename = "assistant.message")]
+	AssistantMessage {
+		turn_id: TurnId,
+		data: AssistantMessageData,
+	},
+	#[serde(rename = "tool.result")]
+	ToolResult {
+		turn_id: TurnId,
+		data: ToolResultData,
+	},
+	#[serde(rename = "turn.finished")]
+	TurnFinished {
+		turn_id: TurnId,
+		data: TurnFinishedData,
+	},
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalEvent {
+	pub seq: u64,
+	pub event_id: String,
+	pub ts: u64,
+	#[serde(flatten)]
+	pub kind: EventKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSummary {
+	pub id: String,
+	pub created_at: u64,
+	pub workspace: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSnapshot {
+	pub header: SessionHeader,
+	pub events: Vec<JournalEvent>,
+	pub interrupted_calls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelInfo {
+	pub id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelRequest {
+	pub model: String,
+	pub messages: Vec<Message>,
+	pub tools: Vec<ToolDefinition>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelResponse {
+	pub text: String,
+	pub tool_calls: Vec<ToolCall>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum AgentEvent {
+	#[serde(rename = "turn.started")]
+	TurnStarted {
+		session_id: String,
+		turn_id: TurnId,
+	},
+	#[serde(rename = "assistant.delta")]
+	AssistantDelta {
+		session_id: String,
+		turn_id: TurnId,
+		text: String,
+	},
+	#[serde(rename = "assistant.message")]
+	AssistantMessage {
+		session_id: String,
+		seq: u64,
+		turn_id: TurnId,
+		text: String,
+		#[serde(default, skip_serializing_if = "Vec::is_empty")]
+		tool_calls: Vec<ToolCall>,
+	},
+	#[serde(rename = "tool.started")]
+	ToolStarted {
+		session_id: String,
+		call_id: String,
+		name: String,
+	},
+	#[serde(rename = "tool.result")]
+	ToolResult {
+		session_id: String,
+		seq: u64,
+		call_id: String,
+		ok: bool,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		content: Option<String>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		error: Option<ApiError>,
+		#[serde(default, skip_serializing_if = "is_false")]
+		truncated: bool,
+	},
+	#[serde(rename = "approval.requested")]
+	ApprovalRequested {
+		request_id: String,
+		session_id: String,
+		call_id: String,
+		tool: String,
+		summary: String,
+	},
+	#[serde(rename = "turn.finished")]
+	TurnFinished {
+		session_id: String,
+		seq: u64,
+		turn_id: TurnId,
+		status: TurnStatus,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		error: Option<ApiError>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		reason: Option<String>,
+	},
+}
+
+fn is_false(value: &bool) -> bool {
+	!*value
+}
+
+#[must_use]
+pub fn now_ms() -> u64 {
+	let duration = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+	u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Opaque, monotonic-ish ID without `:` or path separators.
+#[must_use]
+pub fn unique_id(prefix: &str) -> String {
+	static COUNTER: AtomicU64 = AtomicU64::new(0);
+	let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+	let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+	format!("{prefix}-{ts:x}-{:x}-{counter:x}", process::id())
+}
+
+pub fn validate_session_id(id: &str) -> Result<()> {
+	if id.is_empty() || id == "." || id == ".." || id.len() > 128 {
+		return Err(ApiError::invalid_request("invalid session id"));
+	}
+	if !id
+		.bytes()
+		.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+	{
+		return Err(ApiError::invalid_request(
+			"session id allows only [A-Za-z0-9._-] and no path separators",
+		));
+	}
+	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn session_ids_reject_colons_and_paths() {
+		assert!(validate_session_id("s-1").is_ok());
+		assert!(validate_session_id("bad:id").is_err());
+		assert!(validate_session_id("..").is_err());
+		assert!(validate_session_id("a/b").is_err());
+	}
+
+	#[test]
+	fn ids_are_opaque_and_unique() {
+		let first = unique_id("ev");
+		let second = unique_id("ev");
+		assert_ne!(first, second);
+		assert!(!first.contains(':'));
+		assert!(validate_session_id(&first).is_ok());
+	}
+}

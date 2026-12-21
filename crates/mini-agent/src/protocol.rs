@@ -1,0 +1,132 @@
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
+
+use crate::domain::{AgentEvent, ApiError, ErrorCode, Result};
+
+pub const PROTOCOL_VERSION: u32 = 1;
+
+#[derive(Debug, Deserialize)]
+pub struct CommandEnvelope {
+	#[serde(default)]
+	pub v: Option<u32>,
+	#[serde(default)]
+	pub id: String,
+	pub method: String,
+	#[serde(default)]
+	pub params: Value,
+}
+
+#[derive(Debug, Serialize)]
+struct WireResponse<'a> {
+	v: u32,
+	id: &'a str,
+	ok: bool,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	result: Option<Value>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	error: Option<&'a ApiError>,
+}
+
+/// Parse one command frame and validate its envelope version.
+pub fn parse_command(raw: &str) -> std::result::Result<CommandEnvelope, (String, ApiError)> {
+	let envelope: CommandEnvelope = serde_json::from_str(raw).map_err(|error| {
+		(String::new(), ApiError::invalid_request(format!("invalid command JSON: {error}")))
+	})?;
+	if let Some(version) = envelope.v
+		&& version != PROTOCOL_VERSION
+	{
+		return Err((
+			envelope.id,
+			ApiError::invalid_request(format!("unsupported protocol version: {version}")),
+		));
+	}
+	Ok(envelope)
+}
+
+pub fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T> {
+	serde_json::from_value(params).map_err(|error| ApiError::invalid_request(format!("invalid params: {error}")))
+}
+
+#[must_use]
+pub fn encode_response(id: &str, result: std::result::Result<Value, ApiError>) -> String {
+	let (ok, value, error) = match result {
+		Ok(value) => (true, Some(value), None),
+		Err(error) => (false, None, Some(error)),
+	};
+	let response = WireResponse {
+		v: PROTOCOL_VERSION,
+		id,
+		ok,
+		result: value,
+		error: error.as_ref(),
+	};
+	serde_json::to_string(&response).unwrap_or_else(|_| {
+		r#"{"v":1,"id":"","ok":false,"error":{"code":"Internal","message":"serialize failed"}}"#
+			.to_string()
+	})
+}
+
+#[must_use]
+pub fn encode_error(id: &str, error: ApiError) -> String {
+	encode_response(id, Err(error))
+}
+
+#[must_use]
+pub fn encode_event(event: &AgentEvent) -> String {
+	let mut map = match serde_json::to_value(event) {
+		Ok(Value::Object(map)) => map,
+		_ => Map::new(),
+	};
+	map.insert("v".to_string(), json!(PROTOCOL_VERSION));
+	map.insert("kind".to_string(), json!("event"));
+	serde_json::to_string(&Value::Object(map)).unwrap_or_else(|_| {
+		r#"{"v":1,"kind":"event","type":"protocol.error"}"#.to_string()
+	})
+}
+
+pub fn parse_id_only(raw: &str) -> String {
+	serde_json::from_str::<Value>(raw)
+		.ok()
+		.and_then(|value| value.get("id").and_then(Value::as_str).map(ToOwned::to_owned))
+		.unwrap_or_default()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionCreateParams {
+	#[serde(default)]
+	pub workspace: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionOpenParams {
+	pub session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionDeleteParams {
+	pub session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TurnPromptParams {
+	pub session_id: String,
+	pub prompt_id: String,
+	pub text: String,
+	pub model: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TurnCancelParams {
+	#[serde(default)]
+	pub session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApprovalRespondParams {
+	pub request_id: String,
+	pub allow: bool,
+}
+
+pub fn invalid_method(method: &str) -> ApiError {
+	ApiError::new(ErrorCode::InvalidRequest, format!("unknown method: {method}"))
+}

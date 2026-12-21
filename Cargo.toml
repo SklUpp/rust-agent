@@ -2,6 +2,8 @@
 members = [
    "crates/aragent",
    "crates/aragent-jni",
+   "crates/mini-agent",
+   "crates/mini-agent-jni",
    "crates/pi-agent",
    "crates/pi-ast",
    "crates/pi-builtins",

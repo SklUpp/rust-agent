@@ -4454,6 +4454,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "mini-agent"
+version = "0.2.0-dev.1"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+]
+
+[[package]]
+name = "mini-agent-jni"
+version = "0.2.0-dev.1"
+dependencies = [
+ "async-trait",
+ "futures",
+ "jni",
+ "libc",
+ "mini-agent",
+ "reqwest 0.13.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "webpki-roots",
+]
+
+[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
