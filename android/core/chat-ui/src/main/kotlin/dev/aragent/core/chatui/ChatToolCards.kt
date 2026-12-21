@@ -54,6 +54,8 @@ import dev.aragent.core.ui.LocalStatusColors
 private const val MAX_ARG_LINES = 10
 private const val MAX_CHANGE_LINES = 200
 private const val MAX_OUTPUT_PREVIEW_LINES = 8
+private const val COLLAPSED_PREVIEW_MAX_LINES = 5
+private val COLLAPSED_PREVIEW_MAX_HEIGHT = 150.dp
 
 private val SHELL_TOOL_NAMES = setOf("bash", "shell")
 private val PATCH_TOOL_NAMES = setOf("edit", "apply_patch", "patch", "str_replace")
@@ -75,6 +77,27 @@ fun ToolExecutionCard(tool: ToolRun) {
         buildToolPresentation(tool)
     }
     val toolNameLower = tool.name.lowercase()
+    val parsedArgs = remember(tool.name, tool.args) {
+        parseToolArgs(tool.args.trim())
+    }
+    val actionTarget = remember(tool.name, tool.args, tool.argsSummary, presentation.primaryTarget) {
+        actionTargetFor(tool, toolNameLower, parsedArgs, presentation)
+    }
+    val actionTitle = if (actionTarget.isBlank()) {
+        tool.name
+    } else {
+        when (toolNameLower) {
+            "read" -> stringResource(R.string.tool_action_read, actionTarget)
+            "write" -> stringResource(R.string.tool_action_write, actionTarget)
+            "edit", "apply_patch", "patch", "str_replace" ->
+                stringResource(R.string.tool_action_edit, actionTarget)
+            "bash", "shell" -> stringResource(R.string.tool_action_run, actionTarget)
+            "glob", "grep", "web_search" ->
+                stringResource(R.string.tool_action_search, actionTarget)
+            else -> "${tool.name} $actionTarget"
+        }
+    }
+    val time = remember(tool.createdAt) { formatChatTime(tool.createdAt) }
     val showOutput = tool.output.isNotBlank() && !(
         toolNameLower in TRIVIAL_OK_TOOL_NAMES &&
             !failed &&
@@ -104,43 +127,37 @@ fun ToolExecutionCard(tool: ToolRun) {
                     .fillMaxWidth()
                     .heightIn(min = AragentDimensTokens.touchTarget)
                     .clickable { expanded = !expanded }
-                    .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                    .padding(start = 10.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = when {
-                        failed -> MaterialTheme.colorScheme.error
-                        benign -> MaterialTheme.colorScheme.onSurfaceVariant
-                        else -> MaterialTheme.colorScheme.primary
-                    },
+                    tint = toolNameColor,
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = tool.name,
-                    style = AragentMono.label,
+                    text = actionTitle,
+                    style = MaterialTheme.typography.labelLarge,
                     color = toolNameColor,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                if (presentation.summary.isNotBlank()) {
-                    Text(
-                        text = presentation.summary,
-                        style = AragentMono.body,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
                 if (tool.truncated) {
                     Text(
                         text = stringResource(R.string.tool_truncated),
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColors.warning,
+                        maxLines = 1,
+                    )
+                }
+                if (time != null) {
+                    Text(
+                        text = time,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
                 }
@@ -179,6 +196,15 @@ fun ToolExecutionCard(tool: ToolRun) {
                     ),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
+                )
+            }
+
+            AnimatedVisibility(visible = !expanded) {
+                CollapsedToolPreview(
+                    tool = tool,
+                    presentation = presentation,
+                    toolNameLower = toolNameLower,
+                    isError = failed,
                 )
             }
 
@@ -223,6 +249,136 @@ fun ToolExecutionCard(tool: ToolRun) {
                 }
             }
         }
+    }
+}
+
+/**
+ * Collapsed card preview. The preview is bounded to [COLLAPSED_PREVIEW_MAX_HEIGHT]
+ * with deterministic line budgets: the raw command/args region takes ~30% of the
+ * bounded height (at most 2 lines) and the output region takes ~70% (at most
+ * [COLLAPSED_PREVIEW_MAX_LINES] lines, tail-biased for shell tools).
+ */
+@Composable
+private fun CollapsedToolPreview(
+    tool: ToolRun,
+    presentation: ToolPresentation,
+    toolNameLower: String,
+    isError: Boolean,
+) {
+    val isShell = toolNameLower in SHELL_TOOL_NAMES
+    val rawPreview = remember(tool.name, tool.args, toolNameLower, presentation.primaryTarget, presentation.summary) {
+        when {
+            isShell -> {
+                val command = presentation.primaryTarget.ifBlank {
+                    compactSingleLine(tool.args, 240)
+                }
+                if (command.isNotBlank()) "$ $command" else ""
+            }
+            else -> compactSingleLine(tool.args, 240).ifBlank { presentation.summary }
+        }
+    }
+    val trimmedOutput = remember(tool.output) { tool.output.trimEnd('\n') }
+    val outputPreview = remember(trimmedOutput, isShell) {
+        when {
+            trimmedOutput.isEmpty() -> LinePreview(emptyList(), 0)
+            isShell -> tailLinePreview(trimmedOutput, COLLAPSED_PREVIEW_MAX_LINES)
+            else -> headLinePreview(trimmedOutput, COLLAPSED_PREVIEW_MAX_LINES)
+        }
+    }
+    val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 8.dp, end = 8.dp, bottom = 6.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = COLLAPSED_PREVIEW_MAX_HEIGHT),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.3f, fill = false)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = rawPreview.ifBlank { tool.name },
+                        style = AragentMono.label,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            Surface(
+                color = if (isError) {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.7f, fill = false),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    when {
+                        tool.running && trimmedOutput.isEmpty() -> Text(
+                            text = stringResource(R.string.tool_running),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        trimmedOutput.isEmpty() -> Text(
+                            text = stringResource(R.string.tool_no_output),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        else -> SelectionContainer {
+                            Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                outputPreview.lines.forEach { line ->
+                                    Text(
+                                        text = line.ifEmpty { " " },
+                                        style = AragentMono.label.copy(lineHeight = 16.sp),
+                                        color = outputColor,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun actionTargetFor(
+    tool: ToolRun,
+    toolName: String,
+    args: Map<String, JsonValue>?,
+    presentation: ToolPresentation,
+): String {
+    val path = args?.let { firstString(it, "path", "file_path", "file", "filename") }
+    val command = args?.let { firstString(it, "command", "cmd", "script") }
+    val pattern = args?.let { firstString(it, "pattern", "query") }
+    val url = args?.let { firstString(it, "url") }
+    val patchText = args?.let { firstCodeString(it, "input", "patch", "diff") }
+    return when (toolName) {
+        "read", "write", "edit", "apply_patch", "patch", "str_replace", "create", "delete" ->
+            path ?: pathFromPatch(patchText ?: tool.args) ?: presentation.primaryTarget
+        "bash", "shell" ->
+            command ?: compactSingleLine(tool.args, 160).ifBlank { presentation.primaryTarget }
+        "glob", "grep", "web_search" -> pattern ?: presentation.primaryTarget
+        else -> url ?: presentation.primaryTarget.ifBlank { tool.argsSummary }
     }
 }
 

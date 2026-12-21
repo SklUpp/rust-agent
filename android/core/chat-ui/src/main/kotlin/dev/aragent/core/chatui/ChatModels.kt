@@ -15,6 +15,14 @@ data class ChatMessage(
     val tokensPerSecond: Double? = null,
     val stopReason: String? = null,
     val errorMessage: String? = null,
+    val createdAt: Long? = null,
+)
+
+/** Actions exposed by the anchored message menu in redesigned chat surfaces. */
+data class MessageMenuActions(
+    val onCopy: (ChatMessage) -> Unit,
+    val onFork: (ChatMessage) -> Unit,
+    val onRollback: (ChatMessage) -> Unit,
 )
 
 data class ToolRun(
@@ -26,6 +34,7 @@ data class ToolRun(
     val running: Boolean = true,
     val isError: Boolean = false,
     val truncated: Boolean = false,
+    val createdAt: Long? = null,
 )
 
 data class ChatModelOption(
