@@ -11,17 +11,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -68,7 +74,9 @@ import dev.aragent.core.ui.LoadingRow
 fun AgentChatScreen(viewModel: AgentChatViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var modelPickerOpen by rememberSaveable { mutableStateOf(false) }
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
     var actionMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    val canMutateSession = state.connected && !state.connecting && !state.running && !state.sessionBusy
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val copyMessage: (ChatMessage) -> Unit = { message ->
@@ -87,28 +95,103 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                 )
             } else {
                 TopAppBar(
-                    title = { Text("Aragent") },
+                    title = {
+                        Column(verticalArrangement = Arrangement.Center) {
+                            Text(
+                                text = "Aragent",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = if (state.running) "running" else state.status,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.running) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
                     actions = {
-                        TextButton(
-                            onClick = viewModel::openProviders,
-                            enabled = state.connected && !state.connecting && !state.running && !state.sessionBusy,
-                        ) {
-                            Text("Providers")
-                        }
-                        TextButton(
-                            onClick = viewModel::openSessions,
-                            enabled = state.connected && !state.running && !state.connecting && !state.sessionBusy,
-                        ) {
-                            Text("Sessions")
-                        }
-                        TextButton(
-                            onClick = viewModel::newSession,
-                            enabled = state.connected && !state.running && !state.connecting && !state.sessionBusy,
-                        ) {
-                            Text("New")
-                        }
-                        if (state.running) {
-                            TextButton(onClick = viewModel::cancelTurn) { Text("Cancel") }
+                        AragentPill(
+                            text = state.model.ifBlank { "Select model" },
+                            onClick = if (state.connected && !state.connecting) {
+                                { modelPickerOpen = true }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier
+                                .widthIn(max = 150.dp)
+                                .semantics {
+                                    contentDescription = "Model: ${state.model.ifBlank { "none" }}"
+                                },
+                        )
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = "More actions",
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false },
+                            ) {
+                                Text(
+                                    text = state.sessionId?.let { "Session $it" } ?: "No session",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .widthIn(max = 220.dp)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Sessions") },
+                                    onClick = {
+                                        menuOpen = false
+                                        viewModel.openSessions()
+                                    },
+                                    enabled = canMutateSession,
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("New session") },
+                                    onClick = {
+                                        menuOpen = false
+                                        viewModel.newSession()
+                                    },
+                                    enabled = canMutateSession,
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Providers") },
+                                    onClick = {
+                                        menuOpen = false
+                                        viewModel.openProviders()
+                                    },
+                                    enabled = canMutateSession,
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Refresh models") },
+                                    onClick = {
+                                        menuOpen = false
+                                        viewModel.refreshModels()
+                                    },
+                                    enabled = state.connected && !state.connecting,
+                                )
+                                if (state.running) {
+                                    DropdownMenuItem(
+                                        text = { Text("Cancel turn") },
+                                        onClick = {
+                                            menuOpen = false
+                                            viewModel.cancelTurn()
+                                        },
+                                    )
+                                }
+                            }
                         }
                     },
                 )
@@ -154,7 +237,6 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                     else -> ChatContent(
                         state = state,
                         viewModel = viewModel,
-                        onOpenModelPicker = { modelPickerOpen = true },
                         onCopyMessage = copyMessage,
                         onOpenMessageActions = { message -> actionMessage = message },
                     )
@@ -293,7 +375,6 @@ private fun ApprovalDialog(
 private fun ChatContent(
     state: AgentChatUiState,
     viewModel: AgentChatViewModel,
-    onOpenModelPicker: () -> Unit,
     onCopyMessage: (ChatMessage) -> Unit,
     onOpenMessageActions: (ChatMessage) -> Unit,
 ) {
@@ -305,39 +386,6 @@ private fun ChatContent(
         }
     }
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    horizontal = AragentSpacingTokens.lg,
-                    vertical = AragentSpacingTokens.xs,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
-        ) {
-            Text(
-                text = if (state.sessionId != null) {
-                    "session ${state.sessionId} · ${state.status}"
-                } else {
-                    state.status
-                },
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            AragentPill(
-                text = state.model.ifBlank { "Select model" },
-                onClick = if (state.connected && !state.connecting) {
-                    { onOpenModelPicker() }
-                } else {
-                    null
-                },
-                modifier = Modifier.semantics {
-                    contentDescription = "Model: ${state.model.ifBlank { "none" }}"
-                },
-            )
-        }
         val error = state.error
         if (!state.connected && !state.connecting) {
             ErrorStateCard(
@@ -346,8 +394,8 @@ private fun ChatContent(
                 actionLabel = "Retry",
                 onAction = viewModel::reconnect,
                 modifier = Modifier.padding(
-                    horizontal = AragentSpacingTokens.lg,
-                    vertical = AragentSpacingTokens.sm,
+                    horizontal = AragentSpacingTokens.md,
+                    vertical = AragentSpacingTokens.xs,
                 ),
             )
         } else if (error != null) {
@@ -355,8 +403,8 @@ private fun ChatContent(
                 errorText = error,
                 onDismiss = viewModel::dismissError,
                 modifier = Modifier.padding(
-                    horizontal = AragentSpacingTokens.lg,
-                    vertical = AragentSpacingTokens.xs,
+                    horizontal = AragentSpacingTokens.md,
+                    vertical = AragentSpacingTokens.xxs,
                 ),
             )
         }
@@ -370,15 +418,19 @@ private fun ChatContent(
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(AragentSpacingTokens.lg),
-            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+            contentPadding = PaddingValues(
+                horizontal = AragentSpacingTokens.md,
+                vertical = AragentSpacingTokens.sm,
+            ),
+            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
         ) {
             if (state.timeline.isEmpty()) {
                 item(key = "empty-state") {
                     Text(
                         text = "No messages yet — type below to start",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = AragentSpacingTokens.md),
                     )
                 }
             }

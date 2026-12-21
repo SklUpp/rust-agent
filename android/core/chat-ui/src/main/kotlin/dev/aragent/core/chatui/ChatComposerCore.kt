@@ -1,9 +1,7 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -53,17 +51,18 @@ fun ChatComposerCore(
             .fillMaxWidth()
             .imePadding(),
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             OutlinedTextField(
                 value = draft,
                 onValueChange = onDraftChange,
                 enabled = enabled,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.weight(1f),
                 textStyle = MaterialTheme.typography.bodyMedium,
                 placeholder = if (placeholder.isNotBlank()) {
                     { Text(text = placeholder) }
@@ -74,7 +73,7 @@ fun ChatComposerCore(
                 keyboardActions = KeyboardActions(
                     onSend = { if (canSend) onSend() },
                 ),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -86,40 +85,38 @@ fun ChatComposerCore(
                         IconButton(
                             onClick = { onDraftChange("") },
                             enabled = enabled,
+                            modifier = Modifier.size(AragentDimensTokens.touchTarget),
                         ) {
-                            Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.clear))
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.clear),
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
                     }
                 } else {
                     null
                 },
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Spacer(Modifier.weight(1f))
-                if (streaming) {
-                    FilledIconButton(
-                        onClick = onAbort,
-                        enabled = enabled,
-                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        ),
-                    ) {
-                        Icon(AragentIcons.Outlined.Stop, contentDescription = stringResource(R.string.stop_turn))
-                    }
-                } else {
-                    FilledIconButton(
-                        onClick = onSend,
-                        enabled = enabled && sendEnabled && draft.isNotBlank(),
-                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.send))
-                    }
+            if (streaming) {
+                FilledIconButton(
+                    onClick = onAbort,
+                    enabled = enabled,
+                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                ) {
+                    Icon(AragentIcons.Outlined.Stop, contentDescription = stringResource(R.string.stop_turn))
+                }
+            } else {
+                FilledIconButton(
+                    onClick = onSend,
+                    enabled = enabled && sendEnabled && draft.isNotBlank(),
+                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.send))
                 }
             }
         }

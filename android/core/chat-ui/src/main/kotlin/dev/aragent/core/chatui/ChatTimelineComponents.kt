@@ -51,7 +51,7 @@ fun UserMessageBubble(
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
+                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 4.dp),
                 modifier = Modifier
                     .widthIn(max = 300.dp)
                     .combinedClickable(
@@ -63,7 +63,7 @@ fun UserMessageBubble(
                     Text(
                         text = message.text,
                         style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -74,7 +74,7 @@ fun UserMessageBubble(
                 Icon(
                     imageVector = Icons.Outlined.MoreVert,
                     contentDescription = stringResource(R.string.message_actions),
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -90,11 +90,22 @@ fun AssistantMessageCard(
     onContextRequest: (ChatMessage) -> Unit = {},
 ) {
     var showThinking by rememberSaveable(message.id) { mutableStateOf(false) }
+    var showDetails by rememberSaveable(message.id) { mutableStateOf(false) }
     val isAdvisor = message.customType == "advisor"
     val accent = if (isAdvisor) {
         MaterialTheme.colorScheme.tertiary
     } else {
         MaterialTheme.colorScheme.primary
+    }
+    val metrics = remember(
+        message.tokensIn,
+        message.tokensOut,
+        message.cacheRead,
+        message.cacheWrite,
+        message.durationMs,
+        message.tokensPerSecond,
+    ) {
+        assistantMetricsText(message)
     }
 
     Surface(
@@ -112,15 +123,16 @@ fun AssistantMessageCard(
             ),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -132,7 +144,7 @@ fun AssistantMessageCard(
                         },
                         contentDescription = null,
                         tint = accent,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                     Text(
                         text = if (isAdvisor) {
@@ -142,6 +154,7 @@ fun AssistantMessageCard(
                         },
                         style = MaterialTheme.typography.labelLarge,
                         color = accent,
+                        maxLines = 1,
                     )
                     if (message.streaming) {
                         StatusPill(label = "Streaming", tone = StatusTone.Info, loading = true)
@@ -165,6 +178,19 @@ fun AssistantMessageCard(
                             )
                         }
                     }
+                    if (metrics.isNotEmpty()) {
+                        IconButton(
+                            onClick = { showDetails = !showDetails },
+                            modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                        ) {
+                            Icon(
+                                imageVector = AragentIcons.Outlined.BarChart,
+                                contentDescription = stringResource(R.string.message_details),
+                                tint = if (showDetails) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = { onContextRequest(message) },
                         modifier = Modifier.size(AragentDimensTokens.touchTarget),
@@ -173,7 +199,7 @@ fun AssistantMessageCard(
                             imageVector = Icons.Outlined.MoreVert,
                             contentDescription = stringResource(R.string.message_actions),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }
@@ -187,7 +213,7 @@ fun AssistantMessageCard(
                         .fillMaxWidth()
                         .clickable { showThinking = !showThinking },
                 ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -201,7 +227,7 @@ fun AssistantMessageCard(
                                     imageVector = AragentIcons.Outlined.Psychology,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(14.dp),
                                 )
                                 Text(
                                     text = stringResource(R.string.thinking_chars, message.thinking.length),
@@ -210,7 +236,11 @@ fun AssistantMessageCard(
                                 )
                             }
                             Icon(
-                                imageVector = if (showThinking) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
+                                imageVector = if (showThinking) {
+                                    AragentIcons.Outlined.ExpandLess
+                                } else {
+                                    AragentIcons.Outlined.ExpandMore
+                                },
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp),
@@ -239,32 +269,28 @@ fun AssistantMessageCard(
                 }
             }
 
-            AssistantMetricsFooter(message)
+            if (metrics.isNotEmpty()) {
+                AnimatedVisibility(visible = showDetails) {
+                    AssistantMetricsFooter(metrics)
+                }
+            }
         }
     }
 }
 
-@Composable
-private fun AssistantMetricsFooter(message: ChatMessage) {
-    val text = remember(
-        message.tokensIn,
-        message.tokensOut,
-        message.cacheRead,
-        message.cacheWrite,
-        message.durationMs,
-        message.tokensPerSecond,
-    ) {
-        buildList {
-            message.tokensIn?.let { add("in ${formatTokens(it)}") }
-            message.tokensOut?.let { add("out ${formatTokens(it)}") }
-            message.cacheRead?.takeIf { it > 0L }?.let { add("cache ${formatTokens(it)}") }
-            message.cacheWrite?.takeIf { it > 0L }?.let { add("cache miss +${formatTokens(it)}") }
-            message.durationMs?.takeIf { it > 0L }?.let {
-                add(if (it < 1000L) "${it}ms" else formatElapsed(it))
-            }
-            message.tokensPerSecond?.takeIf { it > 0.0 }?.let { add("%.1f tok/s".format(it)) }
-        }.joinToString(" · ")
+private fun assistantMetricsText(message: ChatMessage): String = buildList {
+    message.tokensIn?.let { add("in ${formatTokens(it)}") }
+    message.tokensOut?.let { add("out ${formatTokens(it)}") }
+    message.cacheRead?.takeIf { it > 0L }?.let { add("cache ${formatTokens(it)}") }
+    message.cacheWrite?.takeIf { it > 0L }?.let { add("cache miss +${formatTokens(it)}") }
+    message.durationMs?.takeIf { it > 0L }?.let {
+        add(if (it < 1000L) "${it}ms" else formatElapsed(it))
     }
+    message.tokensPerSecond?.takeIf { it > 0.0 }?.let { add("%.1f tok/s".format(it)) }
+}.joinToString(" · ")
+
+@Composable
+private fun AssistantMetricsFooter(text: String) {
     if (text.isEmpty()) return
     Text(
         text = text,
