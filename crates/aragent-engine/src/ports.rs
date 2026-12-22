@@ -714,7 +714,7 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 				"type": "object",
 				"properties": {
 					"pattern": {"type": "string", "description": "glob pattern to match"},
-					"path": {"type": "string", "description": "glob, file, or directory to search"},
+					"path": {"type": "string", "description": "glob, file, or directory to search; several roots as a semicolon-delimited list (\"src; tests\")"},
 					"hidden": {"type": "boolean", "description": "include hidden files"},
 					"limit": {"type": "number", "description": "max results"}
 				},
@@ -728,7 +728,7 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 				"type": "object",
 				"properties": {
 					"pattern": {"type": "string", "description": "Regex pattern to search for"},
-					"path": {"type": "string", "description": "glob, file, or directory to search"},
+					"path": {"type": "string", "description": "glob, file, or directory to search; several roots as a semicolon-delimited list (\"src; tests\")"},
 					"case": {"type": "boolean", "description": "case-sensitive search"},
 					"skip": {"type": "number", "description": "matched files to skip before collecting results"},
 					"context": {"type": "number", "description": "lines of context before/after each match (-C)"},

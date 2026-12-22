@@ -33,6 +33,7 @@ use std::{
 	fs,
 	io::Read,
 	path::{Component, Path, PathBuf},
+	time::{Duration, Instant},
 };
 
 use aragent_engine::{ApiError, CancelSignal, ErrorCode, FileSearch, GrepRequest, Result};
@@ -62,6 +63,11 @@ const MAX_PARSE_ERRORS: usize = 20;
 const MAX_AST_FILES: usize = 2000;
 /// Per-file read cap for ast_grep, same 4 MiB as grep reads.
 const MAX_AST_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Scan deadlines (OMP TS glob.ts 5 s, grep.ts 30 s); ast_grep follows grep.
+const GLOB_SCAN_TIMEOUT: Duration = Duration::from_secs(5);
+const GREP_SCAN_TIMEOUT: Duration = Duration::from_secs(30);
+const AST_SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct WalkerFileSearch {
 	root: PathBuf,
@@ -140,6 +146,7 @@ impl WalkerFileSearch {
 		pattern: Option<&str>,
 		hidden: bool,
 		cancel: &CancelSignal,
+		deadline: Instant,
 	) -> Result<Vec<CollectedEntry>> {
 		let mentions_node_modules = pattern.is_some_and(|value| value.contains("node_modules"));
 		let mut filter = if pattern.is_some() {
@@ -175,12 +182,17 @@ impl WalkerFileSearch {
 			.collect_with_heartbeat(|| {
 				if *heartbeat_cancel.borrow() {
 					Err("cancelled".to_string())
+				} else if Instant::now() >= deadline {
+					Err("timeout".to_string())
 				} else {
 					Ok(())
 				}
 			})
 			.map_err(|error| match error {
 				WalkError::Interrupted(_) if *cancel.borrow() => ApiError::cancelled(),
+				WalkError::Interrupted(message) if message == "timeout" => {
+					ApiError::new(ErrorCode::Timeout, "search scan timed out")
+				},
 				WalkError::Interrupted(message) => {
 					ApiError::internal(format!("walk interrupted: {message}"))
 				},
@@ -252,7 +264,8 @@ impl FileSearch for WalkerFileSearch {
 			}
 			return Ok(vec![display]);
 		}
-		let entries = self.walk_entries(&base, pattern, hidden, &cancel)?;
+		let entries =
+			self.walk_entries(&base, pattern, hidden, &cancel, Instant::now() + GLOB_SCAN_TIMEOUT)?;
 		// Newest first, path ascending on ties (legacy RankedGlobEntry order,
 		// crates/pi-agent/src/tools/mod.rs glob ranking).
 		let mut ranked: Vec<(String, f64)> = entries
@@ -283,6 +296,7 @@ impl FileSearch for WalkerFileSearch {
 	}
 
 	async fn grep_text(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<String> {
+		let deadline = Instant::now() + GREP_SCAN_TIMEOUT;
 		let regex = regex::RegexBuilder::new(&request.pattern)
 			.case_insensitive(!request.case_sensitive)
 			.multi_line(true)
@@ -303,7 +317,8 @@ impl FileSearch for WalkerFileSearch {
 		if single_file {
 			candidates.push(base.clone());
 		} else {
-			let entries = self.walk_entries(&base, glob_pattern.as_deref(), true, &cancel)?;
+			let entries =
+				self.walk_entries(&base, glob_pattern.as_deref(), true, &cancel, deadline)?;
 			for entry in entries {
 				if entry.is_file() {
 					candidates.push(entry.absolute_path(&base));
@@ -322,6 +337,12 @@ impl FileSearch for WalkerFileSearch {
 		for path in &candidates {
 			if *cancel.borrow() {
 				return Err(ApiError::cancelled());
+			}
+			if Instant::now() >= deadline {
+				return Err(ApiError::new(
+					ErrorCode::Timeout,
+					"grep scan timed out after 30s",
+				));
 			}
 			if matches >= match_limit || output.len() > MAX_GREP_OUTPUT_BYTES {
 				break;
@@ -448,6 +469,7 @@ impl FileSearch for WalkerFileSearch {
 		// a glob target keeps its leading-segment base). Filtered below
 		// through is_supported_file so compiled-out grammars never parse.
 		let (single_file, candidates) = self.ast_candidates(sub_path, &cancel).await?;
+		let deadline = Instant::now() + AST_SCAN_TIMEOUT;
 
 		let mut compiled: HashMap<&'static str, std::result::Result<Vec<Pattern>, String>> =
 			HashMap::new();
@@ -460,6 +482,12 @@ impl FileSearch for WalkerFileSearch {
 		for display in &candidates {
 			if *cancel.borrow() {
 				return Err(ApiError::cancelled());
+			}
+			if Instant::now() >= deadline {
+				return Err(ApiError::new(
+					ErrorCode::Timeout,
+					"ast_grep scan timed out after 30s",
+				));
 			}
 			if parsed_files >= MAX_AST_FILES {
 				break;

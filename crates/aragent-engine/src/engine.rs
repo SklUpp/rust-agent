@@ -1049,7 +1049,21 @@ impl SessionActor {
 					return Err(ApiError::cancelled());
 				}
 				let combined = combine_output(&output);
-				let (content, truncated) = truncate_text(&combined, max);
+				let mut notice_source = if combined.is_empty() {
+					"(no output)".to_string()
+				} else {
+					combined
+				};
+				if output.timed_out {
+					notice_source.push_str("\nCommand timed out");
+				} else if let Some(code) = output.exit_code {
+					if code != 0 {
+						notice_source.push_str(&format!("\n[Exit code: {code}]"));
+					}
+				} else {
+					notice_source.push_str("\n[Exit code: unknown]");
+				}
+				let (content, truncated) = truncate_text(&notice_source, max);
 				let mut execution = ToolExecution {
 					ok: true,
 					content: Some(content),
@@ -1079,15 +1093,29 @@ impl SessionActor {
 			// "No files found matching pattern" (:4335).
 			"glob" => {
 				let pattern = required_nonempty_str(args, "pattern")?;
-				let sub_path = optional_str(args, "path")?;
 				let include_hidden = optional_bool(args, "hidden")?.unwrap_or(true);
 				let limit = optional_usize(args, "limit")?
 					.unwrap_or(DEFAULT_GLOB_LIMIT)
 					.clamp(1, MAX_GLOB_LIMIT);
-				let files = self
-					.file_search
-					.list_files(Some(pattern), sub_path, include_hidden, limit, cancel.clone())
-					.await?;
+				let mut files: Vec<String> = Vec::new();
+				for root in split_path_list(optional_str(args, "path")?) {
+					let found = self.file_search.list_files(
+						Some(pattern),
+						root.as_deref(),
+						include_hidden,
+						limit,
+						cancel.clone(),
+					).await?;
+					for file in found {
+						if !files.contains(&file) {
+							files.push(file);
+						}
+					}
+					if files.len() >= limit {
+						break;
+					}
+				}
+				files.truncate(limit);
 				if is_cancelled(cancel) {
 					return Err(ApiError::cancelled());
 				}
@@ -1105,23 +1133,39 @@ impl SessionActor {
 			// regex walk and 2000-file / 4 MiB caps live in the FileSearch adapter.
 			"grep" => {
 				let pattern = required_nonempty_str(args, "pattern")?;
-				let request = GrepRequest {
-					pattern: pattern.to_string(),
-					sub_path: optional_str(args, "path")?.map(str::to_string),
-					case_sensitive: optional_bool(args, "case")?.unwrap_or(true),
-					multiline: optional_bool(args, "multiline")?.unwrap_or(false),
-					context: optional_usize(args, "context")?
-						.unwrap_or(0)
-						.min(MAX_GREP_CONTEXT),
-					limit: optional_usize(args, "limit")?
-						.unwrap_or(MAX_GREP_MATCHES)
-						.clamp(1, MAX_GREP_MATCHES),
-					skip: optional_usize(args, "skip")?.unwrap_or(0),
-				};
-				let text = self.file_search.grep_text(&request, cancel.clone()).await?;
+				let case_sensitive = optional_bool(args, "case")?.unwrap_or(true);
+				let multiline = optional_bool(args, "multiline")?.unwrap_or(false);
+				let context = optional_usize(args, "context")?
+					.unwrap_or(0)
+					.min(MAX_GREP_CONTEXT);
+				let limit = optional_usize(args, "limit")?
+					.unwrap_or(MAX_GREP_MATCHES)
+					.clamp(1, MAX_GREP_MATCHES);
+				let skip = optional_usize(args, "skip")?.unwrap_or(0);
+				let mut sections: Vec<String> = Vec::new();
+				for root in split_path_list(optional_str(args, "path")?) {
+					let request = GrepRequest {
+						pattern: pattern.to_string(),
+						sub_path: root,
+						case_sensitive,
+						multiline,
+						context,
+						limit,
+						skip,
+					};
+					let text = self.file_search.grep_text(&request, cancel.clone()).await?;
+					if text != "No matches found" {
+						sections.push(text);
+					}
+				}
 				if is_cancelled(cancel) {
 					return Err(ApiError::cancelled());
 				}
+				let text = if sections.is_empty() {
+					"No matches found".to_string()
+				} else {
+					sections.join("\n")
+				};
 				let (content, truncated) = truncate_head(&text, max);
 				Ok(ToolExecution::success(content, truncated))
 			},
@@ -1130,15 +1174,25 @@ impl SessionActor {
 			// 50-match window and candidate filtering live in the adapter).
 			"ast_grep" => {
 				let pat = required_str(args, "pat")?.trim().to_string();
-				let sub_path = optional_str(args, "path")?.map(str::to_string);
 				let skip = optional_usize(args, "skip")?.unwrap_or(0);
-				let text = self
-					.file_search
-					.ast_grep_text(&pat, sub_path.as_deref(), skip, cancel.clone())
-					.await?;
+				let mut sections: Vec<String> = Vec::new();
+				for root in split_path_list(optional_str(args, "path")?) {
+					let text = self
+						.file_search
+						.ast_grep_text(&pat, root.as_deref(), skip, cancel.clone())
+						.await?;
+					if text != "No matches found" {
+						sections.push(text);
+					}
+				}
 				if is_cancelled(cancel) {
 					return Err(ApiError::cancelled());
 				}
+				let text = if sections.is_empty() {
+					"No matches found".to_string()
+				} else {
+					sections.join("\n")
+				};
 				let (content, truncated) = truncate_head(&text, max);
 				Ok(ToolExecution::success(content, truncated))
 			},
@@ -1151,7 +1205,8 @@ impl SessionActor {
 			// opaque legacy marker and the thoughts are never stored.
 			"think" => {
 				let _ = required_str(args, "thoughts")?;
-				Ok(ToolExecution::success("------".to_string(), false))
+				Ok(ToolExecution::success("------".to_string(), false)
+					.with_details(json!({"recorded": true})))
 			},
 			_ => Err(ApiError::invalid_request(format!("unknown tool: {name}"))),
 		}
@@ -2065,6 +2120,9 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 				let items = items
 					.as_array()
 					.ok_or_else(|| ApiError::invalid_request("\"items\" must be an array of strings"))?;
+				if items.is_empty() {
+					return Err(ApiError::invalid_request("\"items\" must contain at least one item"));
+				}
 				if items.iter().any(|item| !item.is_string()) {
 					return Err(ApiError::invalid_request("\"items\" must be an array of strings"));
 				}
@@ -2075,13 +2133,19 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 					.ok_or_else(|| ApiError::invalid_request("\"list\" must be an array of phases"))?;
 				for entry in list {
 					ensure_only_keys(entry, &["phase", "items"])?;
-					let _ = required_str(entry, "phase")?;
+					let phase = required_str(entry, "phase")?;
+					if phase.trim().is_empty() {
+						return Err(ApiError::invalid_request("\"phase\" must not be empty"));
+					}
 					let entry_items = entry
 						.get("items")
 						.and_then(Value::as_array)
 						.ok_or_else(|| {
 							ApiError::invalid_request("\"items\" must be an array of strings")
 						})?;
+					if entry_items.is_empty() {
+						return Err(ApiError::invalid_request("\"items\" must contain at least one item"));
+					}
 					if entry_items.iter().any(|item| !item.is_string()) {
 						return Err(ApiError::invalid_request("\"items\" must be an array of strings"));
 					}
@@ -2106,6 +2170,26 @@ fn ensure_only_keys(args: &Value, allowed: &[&str]) -> Result<()> {
 		}
 	}
 	Ok(())
+}
+
+/// Split a `;`-separated path list (OMP TS `toPathList` semantics: trim
+/// segments, drop empties; absent/blank = workspace root sentinel `None`).
+fn split_path_list(raw: Option<&str>) -> Vec<Option<String>> {
+	let parts: Vec<Option<String>> = raw
+		.map(|value| {
+			value
+				.split(';')
+				.map(str::trim)
+				.filter(|part| !part.is_empty())
+				.map(|part| Some(part.to_string()))
+				.collect()
+		})
+		.unwrap_or_default();
+	if parts.is_empty() {
+		vec![None]
+	} else {
+		parts
+	}
 }
 
 fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {

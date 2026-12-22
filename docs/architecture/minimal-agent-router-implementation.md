@@ -1128,6 +1128,16 @@ python3 .github/scripts/check-docs.py
   с seq и prompt_id), интерфейс дедуплицирует оптимистичный пузырь по prompt_id
   и регистрирует seq для форка; отказ queued-запроса не трогает running-ход
   (восстанавливает черновик и откатывает инкремент статистики).
+- Инструменты, пачка 20: think возвращает `details: {"recorded": true}`
+  (OMP `think.ts`); bash-результат дополняется нотисами в контенте —
+  `(no output)`, `Command timed out`, `[Exit code: N]`/`unknown` (OMP `bash.ts`),
+  семантика ok/error прежняя; валидация todo отклоняет пустые имена фаз
+  и пустые `items` (OMP `atLeastLength(1)`); glob/grep/ast_grep принимают
+  списки путей через `;` (`split_path_list` в движке: корни опрашиваются
+  по очереди, glob дедуплицирует и режется общим limit, grep/ast_grep
+  отбрасывают «No matches found» пустых корней); у хост-сканирования
+  появились дедлайны — glob 5 с, grep/ast_grep 30 с (OMP `glob.ts`/`grep.ts`),
+  превышение отдаёт `ErrorCode::Timeout` вместо вечного скана до отмены.
 - Фаза чата в интерфейсе типизирована (`UiPhase` вместо свободной строки статуса движка);
   строковый статус остаётся только у управляющей плоскости роутера (`RouterUiState`).
 
