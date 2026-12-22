@@ -161,20 +161,22 @@ jobs:
           # Rebuild the patched source and compile the out-of-process plugin
           # shim with the same NDK clang used for librouter.so.
           "$GITHUB_WORKSPACE/router-android/scripts/prepare-cpa.sh" --build-shim
+          "$GITHUB_WORKSPACE/router-android/scripts/build-opencode-plugin.sh"
           mkdir -p dist-native
           cd router-android
           # -s -w keeps the shipped c-shared library small; unstripped was ~105 MB.
           # -checklinkname=0 is required on Go 1.23+ for wlynxg/anet's Android net.zoneCache linkname.
           go build -trimpath -buildmode=c-shared -ldflags="-s -w -checklinkname=0" \
             -o "$GITHUB_WORKSPACE/dist-native/librouter.so" .
-      - name: Assert librouter.so and plugin shim PT_LOAD alignment (16 KB)
+      - name: Assert librouter.so, plugin shim, and cpa-opencode-go.so PT_LOAD alignment (16 KB)
         env:
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           .github/scripts/check-16kb-elf.sh \
             "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
             dist-native/librouter.so \
-            router-android/.cpa-src/internal/pluginhost/plugin_shim_android_arm64
+            router-android/.cpa-src/internal/pluginhost/plugin_shim_android_arm64 \
+            router-android/embed/cpa-opencode-go.so
       - name: Upload librouter.so
         uses: actions/upload-artifact@v4
         with:
@@ -706,6 +708,12 @@ jobs:
                   "FAIL: unapproved copyleft Go module license; review and exempt explicitly:\n  "
                   + "\n  ".join(copyleft)
               )
+
+          rule("Embedded router plugin cpa-opencode-go v0.4.3: MIT (router-android/plugin-licenses/cpa-opencode-go-LICENSE.txt)")
+          lines.append(read("router-android/plugin-licenses/cpa-opencode-go-LICENSE.txt"))
+
+          rule("Embedded router plugin dependency dillonzq/apix v0.4.0: MIT (router-android/plugin-licenses/apix-LICENSE.txt)")
+          lines.append(read("router-android/plugin-licenses/apix-LICENSE.txt"))
 
           rule("Bundled router management panel: Cli-Proxy-API-Management-Center v1.29.5 (MIT)")
           lines.extend(

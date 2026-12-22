@@ -592,6 +592,8 @@ func parseStartInput(raw string) (*sdkconfig.Config, string, []string, string, e
 		}
 	}
 
+	configBytes = injectOpenCodeGoPluginConfig(configBytes)
+
 	var meta rawMgmtMeta
 	_ = yaml.Unmarshal(configBytes, &meta)
 	rawMgmtKey := strings.TrimSpace(meta.RemoteManagement.SecretKey)
@@ -651,6 +653,15 @@ func enforceConfig(cfg *sdkconfig.Config, stateDir string) error {
 	cfg.LoggingToFile = true
 	if strings.TrimSpace(cfg.Plugins.Dir) == "" || !filepath.IsAbs(cfg.Plugins.Dir) {
 		cfg.Plugins.Dir = filepath.Join(stateDir, "plugins")
+	}
+	if openCodeGoPluginEnabled(cfg) {
+		extracted, err := extractOpenCodeGoPlugin(stateDir)
+		if err != nil {
+			return fmt.Errorf("extract opencode-go plugin: %w", err)
+		}
+		if extracted {
+			cfg.Plugins.Enabled = true
+		}
 	}
 	if cfg.LogsMaxTotalSizeMB <= 0 || cfg.LogsMaxTotalSizeMB > 5 {
 		cfg.LogsMaxTotalSizeMB = 5

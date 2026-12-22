@@ -822,6 +822,19 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
 - `router-android` ставит Go по `router-android/go.mod`, один раз готовит patched CLIProxyAPI
   source и plugin shim (раньше `prepare-cpa.sh` вызывался дважды), проверяет Go-модуль, собирает
   и проверяет 16 KB alignment `librouter.so`, публикует `android-router-lib`;
+- `router-android` дополнительно собирает community provider-плагин OpenCode Go
+  (`dillonzq/cpa-opencode-go` v0.4.3, MIT; pinned source, `scripts/build-opencode-plugin.sh`,
+  `replace` на patched `.cpa-src` v8.1.17, android/arm64 c-shared, 16 KB gate) и встраивает
+  `.so` в `librouter.so` через android-only `go:embed` (`opencode_plugin_embed_android.go`;
+  host-сборка — nil-stub). При включённом гейте router извлекает плагин в
+  `<stateDir>/plugins/android/arm64/cpa-opencode-go.so` (0700, atomic) и ставит
+  `Plugins.Enabled=true`. Гейт: явный env `ARAGENT_OPENCODE_GO_PLUGIN` (`1`/`0`) решает всё;
+  без него — наличие `OPENCODE_GO_API_KEY` в env процесса router или включённого
+  `plugins.configs.cpa-opencode-go` в конфиге; при env-ключе без готовой записи в конфиг
+  router сам добавляет `plugins.configs.cpa-opencode-go` с `api-keys: [{value: "${OPENCODE_GO_API_KEY}"}]`.
+  Лицензии плагина и `dillonzq/apix` v0.4.0 (MIT) лежат в `router-android/plugin-licenses/`
+  и попадают в APK-notices через audit-job. App-side инжекция ключа в env процесса router
+  пока не реализована (follow-up): сегодня ключ задаётся через конфиг router вручную.
 - `android-unit-tests` запускает только новые модули:
   `:agent-app:testDebugUnitTest`, `:core:router-ui:testDebugUnitTest`,
   `:core:ui:testDebugUnitTest`;
@@ -892,9 +905,16 @@ python3 .github/scripts/check-docs.py
   общий `:core:chat-ui` для UI.
 - Не добавлять `material-icons-extended`, свободный WebView вне `:core:router-ui` (панель
   провайдеров), SAF/pickers, notification actions с approval-кнопкой, SQLite, compaction,
-  subagents, MCP/LSP/plugins/hooks, eval, прямые провайдеры, catalog, свободный ввод model ID в
+  subagents, MCP/LSP/произвольные plugins/hooks, eval, прямые провайдеры, catalog, свободный ввод model ID в
   обход router-списка.
 - Не менять AI-ключи/модели и не зашивать секреты в ресурсы, журнал, тесты или логи.
+- Backend-разрывы с OMP TS (аудит 2026-12-22, не реализованы; wire-методы сейчас только
+  `session.list/create/open/delete`, `turn.prompt/cancel`, `approval.respond`, `models.list`):
+  P0 — `context_window` в `models.list` (иначе `ctx —` в статус-баре), per-turn model в
+  событиях turn, метаданные `session.list` (title/activity/size/model уже парсятся оппортунистически
+  в UI, но backend их не отдаёт) и durable rename, scoped approvals (сейчас только foreground
+  fail-closed), tool details/diff-stats и tool progress. Fork/rewind/branch и compaction —
+  отдельные backend-команды, UI-пункты пока честные заглушки.
 
 ## 13. Решения (согласованы и реализованы)
 
