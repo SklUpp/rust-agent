@@ -1011,7 +1011,7 @@ python3 .github/scripts/check-docs.py
 - Локальная таблица окон контекста по семействам моделей **не** добавлена: авторитетных чисел
   в референсах нет, выдумывать нельзя. Неизвестное окно — `None`, процент контекста скрыт.
 - Патч CPA `0006-models-metadata-passthrough.patch` пропускает `display_name`,
-  `context_length`, `max_completion_tokens` в обычный ответ `/v1/models`, когда
+  `context_length`, `max_context_length`, `max_completion_tokens` в обычный ответ `/v1/models`, когда
   реестр их предоставляет (поля условные; внутренние вроде `metadata_model_id`
   по-прежнему срезаются). До патча фильтр `OpenAIModels` срезал все три поля
   и процент контекста в статус-баре мог оставаться скрытым.
@@ -1221,7 +1221,7 @@ python3 .github/scripts/check-docs.py
   ветвями `├─/└─`, в раскрытом — стопка полных карточек (свои тоглы и меню).
 - CPA `/v1/models` metadata pass-through: патч серии `router-android/patches/cpa/0006-*`
   (применяется `prepare-cpa.sh` глобом `patches/cpa/*.patch`) снимает фильтрацию
-  `OpenAIModels` для `display_name`/`context_length`/`max_completion_tokens` при
+  `OpenAIModels` для `display_name`/`context_length`/`max_context_length`/`max_completion_tokens` при
   наличии в реестре; Rust-сторона (`parse_models`, `router.rs`) эти поля уже
   разбирала с фолбэками — оживлён только CPA-слой, ничего не вырезано.
 

@@ -1,17 +1,18 @@
 --- orig/sdk/api/handlers/openai/openai_handlers.go
 +++ new/sdk/api/handlers/openai/openai_handlers.go
-@@ -84,7 +84,9 @@
+@@ -84,7 +84,10 @@
  	// Get all available models
  	allModels := h.Models()
  
 -	// Filter to only include the 4 required fields: id, object, created, owned_by
 +	// Filter to the core fields, passing through optional metadata fields
-+	// (display_name, context_length, max_completion_tokens) when the
-+	// registry provides them; absent fields stay absent.
++	// (display_name, context_length, max_context_length,
++	// max_completion_tokens) when the registry provides them;
++	// absent fields stay absent.
  	filteredModels := make([]map[string]any, len(allModels))
  	for i, model := range allModels {
  		filteredModel := map[string]any{
-@@ -102,6 +104,21 @@
+@@ -102,6 +105,26 @@
  			filteredModel["owned_by"] = ownedBy
  		}
  
@@ -28,6 +29,11 @@
 +		// Add max_completion_tokens field if it exists
 +		if maxCompletionTokens, exists := model["max_completion_tokens"]; exists {
 +			filteredModel["max_completion_tokens"] = maxCompletionTokens
++		}
++
++		// Add max_context_length field if it exists
++		if maxContextLength, exists := model["max_context_length"]; exists {
++			filteredModel["max_context_length"] = maxContextLength
 +		}
 +
  		filteredModels[i] = filteredModel
