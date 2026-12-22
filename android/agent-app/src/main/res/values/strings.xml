@@ -81,6 +81,7 @@
     <string name="message_rewind_confirm">Rewind</string>
     <string name="timeline_status">Status</string>
     <string name="timeline_cancelled">Cancelled</string>
+    <string name="timeline_compaction">Compacted</string>
     <string name="timeline_notice_description">%1$s: %2$s</string>
 
     <string name="sessions_title">Sessions</string>

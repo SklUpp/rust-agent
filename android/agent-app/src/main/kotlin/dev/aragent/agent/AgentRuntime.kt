@@ -34,4 +34,10 @@ interface AgentRuntime {
 
     /** Persists (or clears, when blank) the OpenCode Go plugin key. */
     fun setOpenCodeKey(value: String)
+
+    /** Last opened session id persisted for cold-start reopen; null when unset. */
+    fun lastOpenedSessionId(): String? = null
+
+    /** Persists [id] as the last opened session (clears when blank or null). */
+    fun setLastOpenedSessionId(id: String?) = Unit
 }

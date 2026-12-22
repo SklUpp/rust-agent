@@ -662,7 +662,7 @@ private fun ChatContent(
             draft = state.input,
             streaming = state.running,
             enabled = state.connected && state.sessionId != null,
-            sendEnabled = state.model.isNotBlank() && !state.sessionInfo.corrupt,
+            sendEnabled = state.model.isNotBlank() && !state.sessionInfo.corrupt && !state.sessionBusy,
             placeholder = placeholder,
             onDraftChange = viewModel::updateInput,
             onSend = viewModel::sendMessage,
@@ -871,7 +871,7 @@ private fun TimelineMessage(
             message = message,
             menuActions = menuActions,
         )
-        "status", "cancel" -> TimelineNotice(message)
+        "status", "cancel", "compaction" -> TimelineNotice(message)
         else -> AssistantMessageCard(
             message = message,
             menuActions = menuActions,
@@ -882,20 +882,26 @@ private fun TimelineMessage(
 @Composable
 private fun TimelineNotice(message: ChatMessage) {
     val cancelled = message.role == "cancel"
+    val compaction = message.role == "compaction"
+    val neutral = cancelled || compaction
     val label = stringResource(
-        if (cancelled) R.string.timeline_cancelled else R.string.timeline_status,
+        when {
+            cancelled -> R.string.timeline_cancelled
+            compaction -> R.string.timeline_compaction
+            else -> R.string.timeline_status
+        },
     )
     val noticeDescription = stringResource(
         R.string.timeline_notice_description,
         label,
         message.text,
     )
-    val containerColor = if (cancelled) {
+    val containerColor = if (neutral) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
         MaterialTheme.colorScheme.errorContainer
     }
-    val contentColor = if (cancelled) {
+    val contentColor = if (neutral) {
         MaterialTheme.colorScheme.onSurfaceVariant
     } else {
         MaterialTheme.colorScheme.onErrorContainer
@@ -917,10 +923,10 @@ private fun TimelineNotice(message: ChatMessage) {
             horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
         ) {
             Icon(
-                imageVector = if (cancelled) {
-                    AragentIcons.Outlined.Stop
-                } else {
-                    AragentIcons.Outlined.ErrorOutline
+                imageVector = when {
+                    cancelled -> AragentIcons.Outlined.Stop
+                    compaction -> AragentIcons.Outlined.History
+                    else -> AragentIcons.Outlined.ErrorOutline
                 },
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
@@ -1393,8 +1399,22 @@ private fun buildTimelineRows(
     for (entry in timeline) {
         val startsTurn = entry is ChatTimelineItem.Message && entry.message.role == "user"
         if (startsTurn && current.isNotEmpty()) {
-            turns += current
-            current = ArrayList()
+            val segmentTurnId = current.firstOrNull {
+                it is ChatTimelineItem.Message && it.message.role == "user"
+            }?.let { (it as ChatTimelineItem.Message).message.turnId }.orEmpty()
+            val entryTurnId = (entry as? ChatTimelineItem.Message)?.message?.turnId.orEmpty()
+            // An absorbed steer journals its user.message into the running
+            // turn (same turnId): it continues the segment instead of
+            // splitting a new footer. Blank ids (legacy/optimistic) split
+            // as before.
+            if (
+                segmentTurnId.isBlank() ||
+                entryTurnId.isBlank() ||
+                entryTurnId != segmentTurnId
+            ) {
+                turns += current
+                current = ArrayList()
+            }
         }
         current += entry
     }
@@ -1490,7 +1510,10 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
                     }
                 }
             }
-            is ChatTimelineItem.Tool -> record(entry.tool.createdAt)
+            is ChatTimelineItem.Tool -> {
+                record(entry.tool.createdAt)
+                record(entry.tool.finishedAt)
+            }
             is ChatTimelineItem.BashResult -> Unit
         }
     }
@@ -1526,7 +1549,7 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
 }
 
 private fun ChatMessage.isAssistantTurnMessage(): Boolean =
-    role != "user" && role != "status" && role != "cancel"
+    role != "user" && role != "status" && role != "cancel" && role != "compaction"
 
 internal fun shortSessionId(id: String): String =
     if (id.length <= 8) id else id.take(8)

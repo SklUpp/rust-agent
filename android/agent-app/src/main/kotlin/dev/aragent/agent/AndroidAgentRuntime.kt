@@ -45,6 +45,14 @@ internal class AndroidAgentRuntime(
     private val stateMutex = Mutex()
     private var routerClient: RouterClient? = null
     private var routerLifecycle = 0L
+
+    private val sessionPrefs by lazy {
+        appContext.getSharedPreferences(PREFS_LAST_SESSION, Context.MODE_PRIVATE)
+    }
+
+    // Guarded by stateMutex: close() is idempotent, connect() reopens.
+    @Volatile
+    private var closed = false
     private var connection: ServiceConnection? = null
     private var serviceStarted = false
 
@@ -166,6 +174,7 @@ internal class AndroidAgentRuntime(
                 routerClient = newClient
                 connection = serviceConnection
                 serviceStarted = true
+                closed = false
                 _disconnected.value = false
                 Result.success(Unit)
             } catch (error: Throwable) {
@@ -230,6 +239,8 @@ internal class AndroidAgentRuntime(
     override suspend fun close() {
         withContext(Dispatchers.IO) {
             stateMutex.withLock {
+                if (closed) return@withLock
+                closed = true
                 cleanupLocked()
                 _disconnected.value = false
             }
@@ -329,6 +340,19 @@ internal class AndroidAgentRuntime(
         RouterCredentials.from(appContext).setOpenCodeKey(value)
     }
 
+    override fun lastOpenedSessionId(): String? =
+        sessionPrefs.getString(KEY_LAST_SESSION, null)?.takeIf { it.isNotBlank() }
+
+    override fun setLastOpenedSessionId(id: String?) {
+        val editor = sessionPrefs.edit()
+        if (id.isNullOrBlank()) {
+            editor.remove(KEY_LAST_SESSION)
+        } else {
+            editor.putString(KEY_LAST_SESSION, id)
+        }
+        editor.apply()
+    }
+
     private fun isRouterFailurePayload(raw: String): Boolean {
         val root = runCatching {
             Json.parseToJsonElement(raw) as? JsonObject
@@ -372,5 +396,7 @@ internal class AndroidAgentRuntime(
 
     private companion object {
         const val CONNECT_TIMEOUT_MS = 10_000L
+        const val PREFS_LAST_SESSION = "agent_last_session"
+        const val KEY_LAST_SESSION = "last_session_id"
     }
 }

@@ -24,6 +24,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -219,6 +221,16 @@ const val MAX_PENDING_ATTACHMENTS = 4
 const val MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
 private val SUPPORTED_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 
+/** Quoted durable event type values; a malformed poll payload carrying
+ *  one of these looks durable (journaled) and triggers a resync. */
+private val DURABLE_EVENT_TYPE_MARKERS = listOf(
+    "\"assistant.message\"",
+    "\"tool.result\"",
+    "\"turn.finished\"",
+    "\"user.message\"",
+    "\"session.compacted\"",
+)
+
 class AgentChatViewModel(
     private val runtime: AgentRuntime,
 ) : ViewModel() {
@@ -231,6 +243,12 @@ class AgentChatViewModel(
     // the reload lands and the bridge queue is drained (rewind reuses
     // seqs, so stale cancelled-turn events would pass the watermark).
     private val rewindSuppressedSessionIds = mutableSetOf<String>()
+    // Bumped when a session enters rewind suppression. A poll batch
+    // captures the epoch at drainEvents; a batch still in flight when
+    // suppression begins (parsed during suspension) carries the old
+    // epoch, so applyEvents drops its durable events for the session.
+    @Volatile
+    private var rewindEpoch = 0L
     private var connectJob: Job? = null
     private var routerPollJob: Job? = null
     private var routerRefreshJob: Job? = null
@@ -243,6 +261,19 @@ class AgentChatViewModel(
      *  `turn_id|attempt|slot` until the provider identity resolves;
      *  dropped when the call binds or the turn finishes. */
     private val pendingPartialArgs = mutableMapOf<String, String>()
+    /** Per-session composer drafts (input + staged attachments), saved
+     *  on switch/create/delete/disconnect and restored on open; an
+     *  absent entry means an empty draft (new session). */
+    private val sessionDrafts = mutableMapOf<String, Pair<String, List<UiAttachment>>>()
+
+    private fun saveCurrentDraft() {
+        val snapshot = _state.value
+        val sessionId = snapshot.sessionId?.takeIf { it.isNotBlank() } ?: return
+        sessionDrafts[sessionId] = snapshot.input to snapshot.pendingAttachments
+    }
+
+    private fun savedDraft(sessionId: String): Pair<String, List<UiAttachment>> =
+        sessionDrafts[sessionId] ?: ("" to emptyList())
     private var foreground = false
     private val pollWake = Channel<Unit>(Channel.CONFLATED)
     private var activeTurnStarted = false
@@ -613,6 +644,8 @@ class AgentChatViewModel(
     }
 
     fun disconnect() {
+        saveCurrentDraft()
+        pendingPartialArgs.clear()
         activeTurnStarted = false
         currentAssistantMessageId = null
         resetReplayWatermark()
@@ -653,7 +686,8 @@ class AgentChatViewModel(
         routerPollJob?.cancel()
         routerPollJob = null
         cancelRouterRefresh()
-        runtimeScope.launch { runtime.close() }
+        runtimeScope.launch(NonCancellable) { runtime.close() }
+        runtimeScope.cancel()
         super.onCleared()
     }
 
@@ -842,8 +876,11 @@ class AgentChatViewModel(
             ?.mapNotNull { it as? JsonObject }
         val replay = timelineItems?.let { mapTimelineItems(it, interruptedTurns, events) }
             ?: replayTimeline(events, interrupted, interruptedTurns)
-        val restoredModel = session.stringOrNull("last_model")
-            ?.takeIf { candidate -> _state.value.models.any { it == candidate } }
+        saveCurrentDraft()
+        pendingPartialArgs.clear()
+        runtime.setLastOpenedSessionId(header.id)
+        val restoredModel = session.stringOrNull("last_model")?.takeIf { it.isNotBlank() }
+        val draftForOpen = savedDraft(header.id)
         activeTurnStarted = false
         currentAssistantMessageId = null
         knownToolCalls.clear()
@@ -852,6 +889,8 @@ class AgentChatViewModel(
             it.copy(
                 sessionId = header.id,
                 model = restoredModel ?: it.model,
+                input = draftForOpen.first,
+                pendingAttachments = draftForOpen.second,
                 timeline = replay.timeline,
                 queuedPrompts = emptyList(),
                 approval = null,
@@ -942,6 +981,7 @@ class AgentChatViewModel(
                 } else {
                     fetchSessions()
                 }
+                sessionDrafts.remove(id)
             }
             return
         }
@@ -951,6 +991,7 @@ class AgentChatViewModel(
         } else {
             fetchSessions()
         }
+        sessionDrafts.remove(id)
     }
 
     /**
@@ -1050,8 +1091,10 @@ class AgentChatViewModel(
             onFailure()
             return
         }
+        val inputAtStart = snapshot.input
         _state.update { it.copy(sessionBusy = true) }
         rewindSuppressedSessionIds.add(sessionId)
+        rewindEpoch++
         viewModelScope.launch {
             var rewound = false
             try {
@@ -1073,7 +1116,11 @@ class AgentChatViewModel(
                 openSessionInternal(sessionId)
                 _state.update { state ->
                     if (state.sessionId == sessionId) {
-                        state.copy(input = text, running = false, cancelling = false)
+                        state.copy(
+                            input = if (state.input == inputAtStart) text else state.input,
+                            running = false,
+                            cancelling = false,
+                        )
                     } else {
                         state
                     }
@@ -1118,6 +1165,8 @@ class AgentChatViewModel(
     }
 
     private fun resetActiveSession() {
+        saveCurrentDraft()
+        pendingPartialArgs.clear()
         activeTurnStarted = false
         currentAssistantMessageId = null
         knownToolCalls.clear()
@@ -1140,6 +1189,8 @@ class AgentChatViewModel(
                 contextPercent = null,
                 sessionStats = null,
                 turnSummaries = emptyList(),
+                input = "",
+                pendingAttachments = emptyList(),
             )
         }
     }
@@ -1556,7 +1607,7 @@ class AgentChatViewModel(
         }
         return ChatMessage(
             id = id,
-            role = "status",
+            role = "compaction",
             text = text,
             createdAt = createdAt ?: nowMs(),
         )
@@ -1853,8 +1904,11 @@ class AgentChatViewModel(
      * texts as-is, an already-identical draft is kept, otherwise the
      * restored block (FIFO order) goes on top. */
     private fun restoredDraft(current: String, restoredTexts: List<String>): String {
-        if (restoredTexts.isEmpty()) return current
-        val block = restoredTexts.joinToString("\n\n")
+        // Blank texts (attachments-only queued prompts) contribute no
+        // block, so they never prepend a leading "\n\n" to the draft.
+        val texts = restoredTexts.filter { it.isNotBlank() }
+        if (texts.isEmpty()) return current
+        val block = texts.joinToString("\n\n")
         return when {
             current.isBlank() -> block
             current.trim() == block -> current
@@ -2080,11 +2134,15 @@ class AgentChatViewModel(
         val ask = snapshot.ask ?: return
         if (snapshot.askSubmitting) return
         _state.update { it.copy(askSubmitting = true) }
+        launchAskResponse(ask.requestId, answers, cancelled)
+    }
+
+    private fun launchAskResponse(requestId: String, answers: List<UiAskAnswer>, cancelled: Boolean) {
         viewModelScope.launch {
             val response = sendRequest(
                 "ask.respond",
                 buildJsonObject {
-                    put("request_id", ask.requestId)
+                    put("request_id", requestId)
                     put("cancelled", cancelled)
                     putJsonArray("answers") {
                         answers.forEach { answer ->
@@ -2107,7 +2165,7 @@ class AgentChatViewModel(
             val ok = response.boolOrNull("ok") == true
             if (ok || responseErrorCode(response) == "NotFound") {
                 _state.update { state ->
-                    if (state.ask?.requestId == ask.requestId) {
+                    if (state.ask?.requestId == requestId) {
                         state.copy(ask = null, askSubmitting = false)
                     } else {
                         state.copy(askSubmitting = false)
@@ -2122,6 +2180,8 @@ class AgentChatViewModel(
     }
 
     private suspend fun start() {
+        saveCurrentDraft()
+        pendingPartialArgs.clear()
         activeTurnStarted = false
         currentAssistantMessageId = null
         knownToolCalls.clear()
@@ -2182,7 +2242,13 @@ class AgentChatViewModel(
             },
         )
         _state.update { it.copy(connected = true) }
-        createSession()
+        val lastOpenedId = runtime.lastOpenedSessionId()?.takeIf { it.isNotBlank() }
+        if (lastOpenedId != null) {
+            openSessionInternal(lastOpenedId)
+        }
+        if (_state.value.sessionId == null) {
+            createSession()
+        }
         if (_state.value.sessionId == null) {
             _state.update {
                 it.copy(
@@ -2309,6 +2375,9 @@ class AgentChatViewModel(
             return
         }
         val sessionId = header.id
+        saveCurrentDraft()
+        pendingPartialArgs.clear()
+        runtime.setLastOpenedSessionId(sessionId)
         activeTurnStarted = false
         currentAssistantMessageId = null
         messageSeqById.clear()
@@ -2338,6 +2407,8 @@ class AgentChatViewModel(
                 sessionStats = null,
                 turnSummaries = emptyList(),
                 contextPercent = null,
+                input = "",
+                pendingAttachments = emptyList(),
             )
         }
         fetchSessions()
@@ -2351,17 +2422,40 @@ class AgentChatViewModel(
                     handleDisconnected()
                     break
                 }
+                val batchEpoch = rewindEpoch
+                val batchSessionId = _state.value.sessionId
                 val rawEvents = runtime.drainEvents()
+                var malformedDurable = false
                 val events = if (rawEvents.isEmpty()) {
                     emptyList()
                 } else {
                     withContext(Dispatchers.IO) {
                         rawEvents.mapNotNull { raw ->
                             runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                                ?: run {
+                                    Log.w(TAG, "poll: dropped malformed event payload (${raw.take(120)})")
+                                    if (looksDurablePayload(raw)) malformedDurable = true
+                                    null
+                                }
                         }
                     }
                 }
-                applyEvents(events)
+                applyEvents(events, batchEpoch)
+                if (
+                    malformedDurable &&
+                    batchSessionId != null &&
+                    _state.value.sessionId == batchSessionId &&
+                    !_state.value.sessionBusy &&
+                    _state.value.connected
+                ) {
+                    try {
+                        openSessionInternal(batchSessionId)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        Log.w(TAG, "poll: resync after malformed durable payload failed: ${failure.message}")
+                    }
+                }
                 if (runtime.disconnected.value) {
                     handleDisconnected()
                     break
@@ -2416,7 +2510,7 @@ class AgentChatViewModel(
         }
     }
 
-    private fun applyEvents(events: List<JsonObject>) {
+    private fun applyEvents(events: List<JsonObject>, batchEpoch: Long) {
         if (events.isEmpty()) return
         val deltaBuffer = StringBuilder()
         fun flushDeltas() {
@@ -2445,6 +2539,18 @@ class AgentChatViewModel(
                 continue
             }
             flushDeltas()
+            val eventSession = event.stringOrNull("session_id")
+            if (
+                batchEpoch != rewindEpoch &&
+                isDurableEventType(type.orEmpty()) &&
+                eventSession != null &&
+                eventSession in rewindSuppressedSessionIds
+            ) {
+                // Batch was drained before suppression began (parsed
+                // during suspension): its durable events predate the
+                // rewind reload and must not be applied on top of it.
+                continue
+            }
             applyEvent(event)
         }
         flushDeltas()
@@ -2470,6 +2576,9 @@ class AgentChatViewModel(
         // The session.rewind response path reloads the snapshot instead.
         else -> false
     }
+
+    private fun looksDurablePayload(raw: String): Boolean =
+        DURABLE_EVENT_TYPE_MARKERS.any { raw.contains(it) }
 
     private fun acceptDurableEvent(event: JsonObject): Boolean {
         val state = _state.value
@@ -3143,6 +3252,11 @@ class AgentChatViewModel(
                             askSubmitting = false,
                         )
                     }
+                } else {
+                    // No parsable questions: no card can be shown, so cancel
+                    // immediately instead of leaving the engine waiting.
+                    Log.w(TAG, "ask.requested with no parsable questions; cancelling request_id=$requestId")
+                    launchAskResponse(requestId, emptyList(), cancelled = true)
                 }
             }
             "turn.finished" -> {

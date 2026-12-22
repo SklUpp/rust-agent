@@ -587,7 +587,10 @@ private fun LegacyMessageFooter(message: ChatMessage) {
 @Composable
 private fun legacyMessageFooterMetrics(message: ChatMessage): String {
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
-    val isAssistant = message.role != "user"
+    val isAssistant = message.role != "user" &&
+        message.role != "status" &&
+        message.role != "cancel" &&
+        message.role != "compaction"
     val parts = ArrayList<String>(6)
     if (isAssistant) {
         parts += stringResource(
