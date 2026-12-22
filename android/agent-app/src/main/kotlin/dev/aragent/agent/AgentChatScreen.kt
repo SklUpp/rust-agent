@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDecoration
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -730,7 +731,7 @@ private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> 
     } as? ChatTimelineItem.Tool ?: return emptyList()
     val fromDetails = tool.tool.detailsJson.takeIf { it.isNotBlank() }?.let { text ->
         runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
-    }?.takeIf { it["phases"]?.jsonArray != null }
+    }?.takeIf { it["phases"] is JsonArray }
     val root = fromDetails ?: run {
         val start = tool.tool.output.indexOf('{')
         val end = tool.tool.output.lastIndexOf('}')
@@ -739,7 +740,7 @@ private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> 
             Json.parseToJsonElement(tool.tool.output.substring(start, end + 1)) as? JsonObject
         }.getOrNull() ?: return emptyList()
     }
-    val phases = root["phases"]?.jsonArray ?: return emptyList()
+    val phases = root["phases"] as? JsonArray ?: return emptyList()
     val result = ArrayList<TodoUiItem>()
     for (phase in phases) {
         val tasks = phase.jsonObject["tasks"]?.jsonArray ?: continue
