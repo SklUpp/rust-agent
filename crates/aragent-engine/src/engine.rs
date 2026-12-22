@@ -3984,6 +3984,21 @@ fn numbered_diff_from_ops(ops: &[DiffOp<'_>]) -> (String, Option<usize>) {
 			DiffOp::Insert { new_line, text } => out.push(format!("+{new_line}|{text}")),
 		}
 	}
+	// Bound the journal/UI payload: the index-zip fallback in diff_ops
+	// can label a whole shifted tail as changed on large files, and a
+	// minified single-line file would otherwise emit the full line.
+	const MAX_DIFF_LINES: usize = 400;
+	const MAX_DIFF_LINE_CHARS: usize = 500;
+	let truncated = out.len() > MAX_DIFF_LINES;
+	out.truncate(MAX_DIFF_LINES);
+	for line in &mut out {
+		if line.chars().count() > MAX_DIFF_LINE_CHARS {
+			*line = line.chars().take(MAX_DIFF_LINE_CHARS).collect::<String>() + "…";
+		}
+	}
+	if truncated {
+		out.push("… diff truncated".to_string());
+	}
 	(out.join("\n"), Some(first_changed_line))
 }
 

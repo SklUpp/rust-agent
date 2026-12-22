@@ -469,8 +469,10 @@ func stopRouterPayload() int {
 		select {
 		case <-done:
 			router.mu.Lock()
-			router.resetStoppedLocked()
-			router.lastErr = ""
+			if router.done == done && router.state == stateStopping {
+				router.resetStoppedLocked()
+				router.lastErr = ""
+			}
 			router.mu.Unlock()
 			return 0
 		default:
