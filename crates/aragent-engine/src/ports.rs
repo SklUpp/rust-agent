@@ -88,6 +88,7 @@ pub struct GrepRequest {
 	pub context: usize,
 	pub limit: usize,
 	pub skip: usize,
+	pub gitignore: bool,
 }
 
 /// Host filesystem search over the workspace: file listing plus formatted
@@ -105,14 +106,15 @@ pub trait FileSearch: Send + Sync {
 	/// List workspace-relative paths matching `pattern` (a glob evaluated
 	/// under `sub_path`, or everything under `sub_path` when `None`), newest
 	/// first, at most `limit` entries. Hidden entries are included only when
-	/// `hidden` is set; `.gitignore` is always respected (legacy defaults:
+	/// `hidden` is set; `.gitignore` rules apply only when `gitignore` is set
+	/// (OMP glob/grep knob, default true; legacy defaults:
 	/// crates/pi-agent/src/tools/mod.rs:4004-4014, limit clamped to
-	/// DEFAULT_GLOB_LIMIT/MAX_GLOB_LIMIT = 200 at :112-113).
 	async fn list_files(
 		&self,
 		pattern: Option<&str>,
 		sub_path: Option<&str>,
 		hidden: bool,
+		gitignore: bool,
 		limit: usize,
 		cancel: CancelSignal,
 	) -> Result<Vec<String>>;
@@ -717,6 +719,7 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 					"pattern": {"type": "string", "description": "glob pattern to match"},
 					"path": {"type": "string", "description": "glob, file, or directory to search; several roots as a semicolon-delimited list (\"src; tests\")"},
 					"hidden": {"type": "boolean", "description": "include hidden files"},
+					"gitignore": {"type": "boolean", "description": "respect .gitignore rules (default true)"},
 					"limit": {"type": "number", "description": "max results"}
 				},
 				"required": ["pattern"]
@@ -734,6 +737,7 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 					"skip": {"type": "number", "description": "matched files to skip before collecting results"},
 					"context": {"type": "number", "description": "lines of context before/after each match (-C)"},
 					"multiline": {"type": "boolean", "description": "allow patterns to match across lines"},
+					"gitignore": {"type": "boolean", "description": "respect .gitignore rules (default true)"},
 					"limit": {"type": "number", "description": "max matches to return"}
 				},
 				"required": ["pattern"]

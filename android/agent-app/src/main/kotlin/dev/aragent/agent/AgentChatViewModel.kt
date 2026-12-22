@@ -610,7 +610,10 @@ class AgentChatViewModel(
                     },
                 )
             }
-            fetchSessions()
+            // A queued mid-turn rename is not durable yet: refreshing the
+            // list now would revert the optimistic title until the live
+            // session.renamed event (turn end) re-applies it.
+            if (!_state.value.running) fetchSessions()
             return
         }
         _state.update { it.copy(error = responseError(response)) }

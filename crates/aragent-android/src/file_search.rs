@@ -145,6 +145,7 @@ impl WalkerFileSearch {
 		base: &Path,
 		pattern: Option<&str>,
 		hidden: bool,
+		gitignore: bool,
 		cancel: &CancelSignal,
 		deadline: Instant,
 	) -> Result<Vec<CollectedEntry>> {
@@ -166,7 +167,7 @@ impl WalkerFileSearch {
 		let depth_bound = pattern.map_or(usize::MAX, walk_depth_bound);
 		let request = WalkRequest::new(base.to_path_buf())
 			.hidden(hidden)
-			.gitignore(true)
+			.gitignore(gitignore)
 			.skip_git(true)
 			.skip_node_modules(!mentions_node_modules)
 			.follow_links(FollowLinks::Never)
@@ -237,6 +238,7 @@ impl FileSearch for WalkerFileSearch {
 		pattern: Option<&str>,
 		sub_path: Option<&str>,
 		hidden: bool,
+		gitignore: bool,
 		limit: usize,
 		cancel: CancelSignal,
 	) -> Result<Vec<String>> {
@@ -264,8 +266,9 @@ impl FileSearch for WalkerFileSearch {
 			}
 			return Ok(vec![display]);
 		}
-		let entries =
-			self.walk_entries(&base, pattern, hidden, &cancel, Instant::now() + GLOB_SCAN_TIMEOUT)?;
+		let entries = self.walk_entries(
+			&base, pattern, hidden, gitignore, &cancel, Instant::now() + GLOB_SCAN_TIMEOUT,
+		)?;
 		// Newest first, path ascending on ties (legacy RankedGlobEntry order,
 		// crates/pi-agent/src/tools/mod.rs glob ranking).
 		let mut ranked: Vec<(String, f64)> = entries
@@ -317,8 +320,9 @@ impl FileSearch for WalkerFileSearch {
 		if single_file {
 			candidates.push(base.clone());
 		} else {
-			let entries =
-				self.walk_entries(&base, glob_pattern.as_deref(), true, &cancel, deadline)?;
+			let entries = self.walk_entries(
+				&base, glob_pattern.as_deref(), true, request.gitignore, &cancel, deadline,
+			)?;
 			for entry in entries {
 				if entry.is_file() {
 					candidates.push(entry.absolute_path(&base));
@@ -667,7 +671,7 @@ impl WalkerFileSearch {
 	) -> Result<(bool, Vec<String>)> {
 		let Some(raw) = sub_path.filter(|value| !value.trim().is_empty()) else {
 			let files = self
-				.list_files(None, None, true, usize::MAX, cancel.clone())
+				.list_files(None, None, true, true, usize::MAX, cancel.clone())
 				.await?;
 			return Ok((false, files));
 		};
@@ -680,7 +684,7 @@ impl WalkerFileSearch {
 			return Err(ApiError::new(ErrorCode::NotFound, format!("Path not found: {raw}")));
 		}
 		let files = self
-			.list_files(pattern.as_deref(), Some(&base_rel), true, usize::MAX, cancel.clone())
+			.list_files(pattern.as_deref(), Some(&base_rel), true, true, usize::MAX, cancel.clone())
 			.await?;
 		Ok((false, files))
 	}

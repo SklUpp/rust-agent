@@ -1153,6 +1153,11 @@ python3 .github/scripts/check-docs.py
   в очередь); интерфейс разрешает rename при running и обновляет заголовок
   списка по живому `session.renamed`. Отмена хода очередь не сбрасывает,
   завершение актора — сбрасывает.
+- Knob `gitignore` у glob/grep (OMP `glob.ts`/`grep.ts`): необязательный
+  boolean, по умолчанию true; проброшен через порт `FileSearch`
+  (`GrepRequest.gitignore`, параметр `list_files`) в хост-walker;
+  `gitignore: false` находит игнорируемые файлы (`.env` и подобные).
+  ast_grep остаётся с gitignore=true (его внутренний `list_files`).
 - Фаза чата в интерфейсе типизирована (`UiPhase` вместо свободной строки статуса движка);
   строковый статус остаётся только у управляющей плоскости роутера (`RouterUiState`).
 

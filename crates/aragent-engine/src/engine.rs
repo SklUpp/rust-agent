@@ -1120,6 +1120,7 @@ impl SessionActor {
 			"glob" => {
 				let pattern = required_nonempty_str(args, "pattern")?;
 				let include_hidden = optional_bool(args, "hidden")?.unwrap_or(true);
+				let gitignore = optional_bool(args, "gitignore")?.unwrap_or(true);
 				let limit = optional_usize(args, "limit")?
 					.unwrap_or(DEFAULT_GLOB_LIMIT)
 					.clamp(1, MAX_GLOB_LIMIT);
@@ -1129,6 +1130,7 @@ impl SessionActor {
 						Some(pattern),
 						root.as_deref(),
 						include_hidden,
+						gitignore,
 						limit,
 						cancel.clone(),
 					).await?;
@@ -1161,6 +1163,7 @@ impl SessionActor {
 				let pattern = required_nonempty_str(args, "pattern")?;
 				let case_sensitive = optional_bool(args, "case")?.unwrap_or(true);
 				let multiline = optional_bool(args, "multiline")?.unwrap_or(false);
+				let gitignore = optional_bool(args, "gitignore")?.unwrap_or(true);
 				let context = optional_usize(args, "context")?
 					.unwrap_or(0)
 					.min(MAX_GREP_CONTEXT);
@@ -1178,6 +1181,7 @@ impl SessionActor {
 						context,
 						limit,
 						skip,
+						gitignore,
 					};
 					let text = self.file_search.grep_text(&request, cancel.clone()).await?;
 					if text != "No matches found" {
@@ -2101,21 +2105,23 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 		// deeper semantic errors (unknown task/phase, bad regex) surface from
 		// execution like the legacy tool results.
 		"glob" => {
-			ensure_only_keys(args, &["pattern", "path", "hidden", "limit"])?;
+			ensure_only_keys(args, &["pattern", "path", "hidden", "gitignore", "limit"])?;
 			let _ = required_nonempty_str(args, "pattern")?;
 			let _ = optional_str(args, "path")?;
 			let _ = optional_bool(args, "hidden")?;
+			let _ = optional_bool(args, "gitignore")?;
 			let _ = optional_usize(args, "limit")?;
 		},
 		"grep" => {
 			ensure_only_keys(
 				args,
-				&["pattern", "path", "case", "multiline", "context", "limit", "skip"],
+				&["pattern", "path", "case", "multiline", "context", "limit", "skip", "gitignore"],
 			)?;
 			let _ = required_nonempty_str(args, "pattern")?;
 			let _ = optional_str(args, "path")?;
 			let _ = optional_bool(args, "case")?;
 			let _ = optional_bool(args, "multiline")?;
+			let _ = optional_bool(args, "gitignore")?;
 			let _ = optional_usize(args, "context")?;
 			let _ = optional_usize(args, "skip")?;
 			let _ = optional_usize(args, "limit")?;
@@ -3281,6 +3287,7 @@ mod tests {
 			pattern: Option<&str>,
 			sub_path: Option<&str>,
 			_hidden: bool,
+			_gitignore: bool,
 			limit: usize,
 			_cancel: CancelSignal,
 		) -> Result<Vec<String>> {
