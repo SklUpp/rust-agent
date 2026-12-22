@@ -471,7 +471,7 @@ impl FileSearch for WalkerFileSearch {
 		}
 		if capped_files > 0 {
 			output.push_str(&format!(
-				"[{capped_files} file(s) capped at {MAX_GREP_MATCHES_PER_FILE} matches; narrow pattern/path or paginate with skip]\n"
+				"[{capped_files} file(s) capped at {MAX_GREP_MATCHES_PER_FILE} result lines; narrow pattern/path or paginate with skip]\n"
 			));
 		}
 		if output.len() > MAX_GREP_OUTPUT_BYTES {
@@ -876,6 +876,39 @@ mod tests {
 			.await
 			.expect("list ignore-off");
 		assert!(ignored_off.contains(&"ignored.txt".to_string()), "ignored listed: {ignored_off:?}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn grep_per_file_budget_caps_multi_file_but_not_single() {
+		let dir = std::env::temp_dir().join(format!(
+			"aragent-file-search-test-{}",
+			aragent_engine::unique_id("test")
+		));
+		fs::create_dir_all(&dir).expect("dir");
+		let hot = "needle\n".repeat(25);
+		fs::write(dir.join("hot1.txt"), &hot).expect("hot1");
+		fs::write(dir.join("hot2.txt"), &hot).expect("hot2");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let request = |sub_path: Option<&str>| GrepRequest {
+			pattern: "needle".to_string(),
+			sub_path: sub_path.map(str::to_string),
+			case_sensitive: true,
+			multiline: false,
+			context: 0,
+			limit: 100,
+			skip: 0,
+			gitignore: true,
+		};
+		let multi = search.grep_text(&request(None), cancel.clone()).await.expect("multi grep");
+		assert_eq!(multi.matches("hot1.txt:").count(), 20, "hot1 capped: {multi}");
+		assert_eq!(multi.matches("hot2.txt:").count(), 20, "hot2 capped: {multi}");
+		assert!(multi.contains("[2 file(s) capped at 20 result lines;"), "trailer: {multi}");
+		let single =
+			search.grep_text(&request(Some("hot1.txt")), cancel).await.expect("single grep");
+		assert_eq!(single.matches("hot1.txt:").count(), 25, "single uncapped: {single}");
+		assert!(!single.contains("capped at"), "no trailer: {single}");
 		let _ = fs::remove_dir_all(&dir);
 	}
 }
