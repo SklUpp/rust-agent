@@ -55,7 +55,7 @@ class ChatModelsTest {
     @Test
     fun unknownCodeIsNotBenignEvenWithInterruptText() {
         assertFalse(
-            failed(errorCode = "Internal", output = "interrupted by steering").isBenignSkip(),
+            failed(errorCode = "Mystery", output = "interrupted by steering").isBenignSkip(),
         )
     }
 

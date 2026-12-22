@@ -724,7 +724,7 @@ class AgentChatViewModel(
             onFailure()
             return
         }
-        forkFromMessage(sessionId, messageSeqById[message.id], onFailure)
+        forkFromMessage(sessionId, message.seq ?: messageSeqById[message.id], onFailure)
     }
 
     private fun resetActiveSession() {
@@ -832,6 +832,7 @@ class AgentChatViewModel(
                             role = "user",
                             text = text,
                             createdAt = eventTs ?: lastEventTs ?: nowMs(),
+                            seq = eventSeq,
                         ),
                     )
                     if (eventSeq != null) messageSeqById["event-$seq-$index"] = eventSeq
@@ -852,6 +853,7 @@ class AgentChatViewModel(
                                 cacheRead = usage?.cacheReadTokens,
                                 cacheWrite = usage?.cacheWriteTokens,
                                 createdAt = eventTs ?: nowMs(),
+                                seq = eventSeq,
                             ),
                         )
                         if (eventSeq != null) messageSeqById["event-$seq-$index"] = eventSeq
@@ -1594,6 +1596,7 @@ class AgentChatViewModel(
                                 cacheRead = usage?.cacheReadTokens ?: entry.message.cacheRead,
                                 cacheWrite = usage?.cacheWriteTokens ?: entry.message.cacheWrite,
                                 createdAt = ts ?: entry.message.createdAt ?: nowMs(),
+                                seq = assistantSeq ?: entry.message.seq,
                             ),
                         )
                         state.copy(timeline = updated)
@@ -1613,6 +1616,7 @@ class AgentChatViewModel(
                                     cacheRead = usage?.cacheReadTokens,
                                     cacheWrite = usage?.cacheWriteTokens,
                                     createdAt = ts ?: nowMs(),
+                                    seq = assistantSeq,
                                 ),
                             ),
                         )

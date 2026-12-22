@@ -16,6 +16,7 @@ data class ChatMessage(
     val stopReason: String? = null,
     val errorMessage: String? = null,
     val createdAt: Long? = null,
+    val seq: Long? = null,
 )
 
 /** Actions exposed by the anchored message menu in redesigned chat surfaces. */
