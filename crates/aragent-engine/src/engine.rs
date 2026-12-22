@@ -662,6 +662,13 @@ impl SessionActor {
 			.into_iter()
 			.filter_map(|value| serde_json::from_value(value).ok())
 			.collect();
+		// Keep history_seqs parallel to history (the compaction guard
+		// compares lengths) and drop pre-rewind context/pending state:
+		// the discarded tail must not feed the next compaction cut.
+		self.history_seqs = folded.history_seqs;
+		self.last_context = None;
+		self.compaction_in_flight = false;
+		self.ast_pending.clear();
 		self.emit(AgentEvent::SessionRewound {
 			session_id: self.session_id.clone(),
 			target_seq: seq,
@@ -2185,15 +2192,34 @@ impl SessionActor {
 				let file = format!("{}{}", ".aragent-eval-", unique_id("e"));
 				let file = format!("{file}.py");
 				self.workspace.write_text(&file, code).await?;
-				// Generated filename is [a-z0-9.-] only, so no quoting is
-				// needed; rm runs even when python3 is missing/fails so no
+				// The shared shell's cwd drifts after `cd`, so run the
+				// cell by absolute path when the workspace exposes its
+				// root; rm runs even when python3 is missing/fails so no
 				// temp cell is left behind on a shell that supports rm.
-				let command = format!("python3 -u {file}; __ec=$?; rm -f {file}; exit $__ec");
+				let target = self
+					.workspace
+					.root()
+					.map(|root| root.join(&file).to_string_lossy().into_owned())
+					.unwrap_or_else(|| file.clone());
+				let quoted = format!("'{}'", target.replace('\'', "'\\''"));
+				let command = format!("python3 -u {quoted}; __ec=$?; rm -f {quoted}; exit $__ec");
 				let outcome = self
 					.shell
 					.exec(&command, Some(Duration::from_secs(u64::try_from(timeout_secs).unwrap_or(120))), cancel.clone())
 					.await;
+				if outcome.is_err() {
+					let _ = self
+						.shell
+						.exec(&format!("rm -f {quoted}"), Some(Duration::from_secs(10)), cancel.clone())
+						.await;
+				}
 				let output = outcome?;
+				if output.timed_out || is_cancelled(cancel) {
+					let _ = self
+						.shell
+						.exec(&format!("rm -f {quoted}"), Some(Duration::from_secs(10)), cancel.clone())
+						.await;
+				}
 				if is_cancelled(cancel) {
 					return Err(ApiError::cancelled());
 				}

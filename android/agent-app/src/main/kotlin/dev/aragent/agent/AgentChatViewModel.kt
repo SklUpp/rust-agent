@@ -227,6 +227,10 @@ class AgentChatViewModel(
 
     private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
+    // Sessions mid-rewind: live events are dropped in applyEvent until
+    // the reload lands and the bridge queue is drained (rewind reuses
+    // seqs, so stale cancelled-turn events would pass the watermark).
+    private val rewindSuppressedSessionIds = mutableSetOf<String>()
     private var connectJob: Job? = null
     private var routerPollJob: Job? = null
     private var routerRefreshJob: Job? = null
@@ -654,7 +658,7 @@ class AgentChatViewModel(
 
     /** Stage one picked image (bytes already read by the caller on IO).
      *  Rejections surface as a clear VM error and stage nothing. */
-    fun addPendingAttachment(name: String, mime: String, bytes: ByteArray) {
+    suspend fun addPendingAttachment(name: String, mime: String, bytes: ByteArray) {
         val cleanMime = mime.trim().lowercase()
         val error = when {
             cleanMime !in SUPPORTED_IMAGE_MIMES ->
@@ -670,11 +674,14 @@ class AgentChatViewModel(
             _state.update { it.copy(error = error) }
             return
         }
+        val dataBase64 = withContext(Dispatchers.Default) {
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }
         val attachment = UiAttachment(
             kind = "image",
             mime = cleanMime,
             name = name.trim().take(255),
-            dataBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+            dataBase64 = dataBase64,
         )
         _state.update { state ->
             if (state.pendingAttachments.size >= MAX_PENDING_ATTACHMENTS) {
@@ -1039,7 +1046,9 @@ class AgentChatViewModel(
             return
         }
         _state.update { it.copy(sessionBusy = true) }
+        rewindSuppressedSessionIds.add(sessionId)
         viewModelScope.launch {
+            var rewound = false
             try {
                 val response = sendRequest(
                     "session.rewind",
@@ -1052,6 +1061,7 @@ class AgentChatViewModel(
                     onFailure()
                     return@launch
                 }
+                rewound = true
                 val text = response.objectOrNull("result")?.stringOrNull("text")
                     ?.takeIf { it.isNotEmpty() }
                     ?: fallbackText
@@ -1064,6 +1074,19 @@ class AgentChatViewModel(
                     }
                 }
             } finally {
+                // Stale live events from the cancelled turn may still
+                // sit in the bridge queue; suppression drops them in
+                // applyEvent while set. Drain-until-empty discards the
+                // buffered batch, then unsuppress. On failure the
+                // suppressed window may have dropped legit events, so
+                // resync from a fresh snapshot before unsuppressing.
+                if (!rewound) runCatching { openSessionInternal(sessionId) }
+                runCatching {
+                    var drains = 0
+                    while (runtime.drainEvents().isNotEmpty() && drains++ < 100) {
+                    }
+                }
+                rewindSuppressedSessionIds.remove(sessionId)
                 _state.update { it.copy(sessionBusy = false) }
             }
         }
@@ -1899,6 +1922,11 @@ class AgentChatViewModel(
                                 input = restoredDraft(state.input, listOf(chip.text)),
                                 pendingAttachments = (chip.attachments + state.pendingAttachments)
                                     .take(MAX_PENDING_ATTACHMENTS),
+                                error = if (chip.attachments.size + state.pendingAttachments.size > MAX_PENDING_ATTACHMENTS) {
+                                    "some attachments could not be restored: limit $MAX_PENDING_ATTACHMENTS"
+                                } else {
+                                    state.error
+                                },
                             )
                         }
                     }
@@ -1988,6 +2016,11 @@ class AgentChatViewModel(
                             ),
                             pendingAttachments = (vanished.flatMap { it.attachments } +
                                 state.pendingAttachments).take(MAX_PENDING_ATTACHMENTS),
+                            error = if (vanished.flatMap { it.attachments }.size + state.pendingAttachments.size > MAX_PENDING_ATTACHMENTS) {
+                                "some attachments could not be restored: limit $MAX_PENDING_ATTACHMENTS"
+                            } else {
+                                state.error
+                            },
                         )
                     }
                 }
@@ -2532,6 +2565,7 @@ class AgentChatViewModel(
     private fun applyEvent(event: JsonObject) {
         val eventSession = event.stringOrNull("session_id")
         if (eventSession != null && eventSession != _state.value.sessionId) return
+        if (eventSession != null && eventSession in rewindSuppressedSessionIds) return
         val type = event.stringOrNull("type") ?: return
         if (isDurableEventType(type) && !acceptDurableEvent(event)) return
         when (type) {
@@ -3207,6 +3241,8 @@ class AgentChatViewModel(
                         queuedPrompts = emptyList(),
                         approval = null,
                         approvalSubmitting = false,
+                        ask = null,
+                        askSubmitting = false,
                         phase = UiPhase.Ready,
                     )
                 }

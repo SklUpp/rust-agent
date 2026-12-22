@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -693,7 +694,7 @@ private fun ChatContent(
 private fun readPickedImage(
     context: android.content.Context,
     uri: android.net.Uri,
-): Triple<String, String, ByteArray>? {
+): Triple<String, String, ByteArray>? = runCatching {
     val resolver = context.contentResolver
     var name = ""
     resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -703,11 +704,22 @@ private fun readPickedImage(
         }
     }
     val mime = resolver.getType(uri).orEmpty()
-    val bytes = runCatching {
-        resolver.openInputStream(uri)?.use { input -> input.readBytes() }
-    }.getOrNull() ?: return null
-    return Triple(name, mime, bytes)
-}
+    val stream = resolver.openInputStream(uri) ?: return@runCatching null
+    val bytes = stream.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(chunk)
+            if (read < 0) break
+            total += read
+            if (total > MAX_ATTACHMENT_BYTES) return@runCatching null
+            out.write(chunk, 0, read)
+        }
+        out.toByteArray()
+    }
+    Triple(name, mime, bytes)
+}.getOrNull()
 
 /** Thumbnail strip of staged attachments above the composer, each with
  *  a remove affordance (OMP TS composer chips, adapted). */
@@ -725,8 +737,10 @@ private fun PendingAttachmentStrip(
     ) {
         attachments.forEachIndexed { index, attachment ->
             Box {
-                val bitmap = remember(index, attachment.dataBase64.length, attachment.dataBase64.hashCode()) {
-                    decodeChatAttachmentBitmap(attachment.dataBase64, maxPx = 256)
+                val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, index, attachment.dataBase64.length, attachment.dataBase64.hashCode()) {
+                    value = withContext(Dispatchers.Default) {
+                        decodeChatAttachmentBitmap(attachment.dataBase64, maxPx = 256)
+                    }
                 }
                 if (bitmap != null) {
                     Image(

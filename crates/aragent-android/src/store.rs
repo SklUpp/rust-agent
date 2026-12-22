@@ -208,6 +208,7 @@ struct JsonlSessionWriter {
 	size: u64,
 	poisoned: Option<String>,
 	meta_path: PathBuf,
+	path: PathBuf,
 	meta: SessionMeta,
 }
 
@@ -290,11 +291,7 @@ impl SessionWriter for JsonlSessionWriter {
 			));
 		}
 		self.file.sync_data().await.map_err(io_error)?;
-		let mut reader_file = self.file.try_clone().await.map_err(io_error)?;
-		reader_file
-			.seek(std::io::SeekFrom::Start(0))
-			.await
-			.map_err(io_error)?;
+		let mut reader_file = tokio::fs::File::open(&self.path).await.map_err(io_error)?;
 		let mut reader = TokioBufReader::new(reader_file);
 		let mut offset: u64 = 0;
 		let mut prefix: Vec<JournalEvent> = Vec::new();
@@ -558,6 +555,7 @@ impl SessionLog for JsonlSessionStore {
 		let meta = meta_from_events(&parsed.events, size);
 		let writer = JsonlSessionWriter {
 			file: tokio::fs::File::from_std(std_file),
+			path: path.clone(),
 			_lock: lock,
 			next_seq,
 			size,

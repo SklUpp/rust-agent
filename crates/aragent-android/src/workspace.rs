@@ -179,6 +179,10 @@ impl AppPrivateWorkspace {
 
 #[async_trait]
 impl Workspace for AppPrivateWorkspace {
+	fn root(&self) -> Option<&Path> {
+		Some(&self.root)
+	}
+
 	async fn read_text(
 		&self,
 		path: &str,

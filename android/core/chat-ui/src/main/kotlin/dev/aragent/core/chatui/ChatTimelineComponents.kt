@@ -32,8 +32,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,7 +80,7 @@ fun decodeChatAttachmentBitmap(dataBase64: String, maxPx: Int = 512): androidx.c
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
-    while (bounds.outWidth / (sample * 2) >= maxPx || bounds.outHeight / (sample * 2) >= maxPx) {
+    while (bounds.outWidth / sample > maxPx || bounds.outHeight / sample > maxPx) {
         sample *= 2
     }
     val options = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -91,8 +94,10 @@ internal fun ChatAttachmentThumbnails(attachments: List<ChatAttachment>) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         attachments.forEachIndexed { index, attachment ->
             if (attachment.kind == "image") {
-                val bitmap = remember(index, attachment.dataBase64.length, attachment.dataBase64.hashCode()) {
-                    decodeChatAttachmentBitmap(attachment.dataBase64)
+                val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, index, attachment.dataBase64.length, attachment.dataBase64.hashCode()) {
+                    value = withContext(Dispatchers.Default) {
+                        decodeChatAttachmentBitmap(attachment.dataBase64)
+                    }
                 }
                 if (bitmap != null) {
                     Image(

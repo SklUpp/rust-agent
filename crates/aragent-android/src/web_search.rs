@@ -305,7 +305,7 @@ pub(crate) fn map_and_format(payload: &Value, limit: usize, api_key: &str) -> Re
 						_ => None,
 					})
 					.unwrap_or_else(|| "upstream search failed".to_string());
-				redact(&truncate_chars(&first, MAX_ERROR_BODY_CHARS))
+				truncate_chars(&redact(&first), MAX_ERROR_BODY_CHARS)
 			});
 		return Err(match upstream {
 			Some(detail) => ApiError::new(ErrorCode::Unavailable, format!("search gateway: {detail}")),

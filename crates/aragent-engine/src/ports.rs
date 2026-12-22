@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -123,6 +123,12 @@ pub trait Workspace: Send + Sync {
 	) -> Result<String>;
 	async fn write_text(&self, path: &str, content: &str) -> Result<()>;
 	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()>;
+	/// Absolute filesystem root when the host workspace has one: the
+	/// `eval` temp cell runs in the shared shell whose cwd drifts after
+	/// `cd`, so it needs an absolute path. `None` keeps relative paths.
+	fn root(&self) -> Option<&Path> {
+		None
+	}
 	/// Out-of-workspace context files for system-prompt assembly, ordered
 	/// least to most authoritative: user-level files first (no depth), then
 	/// ancestor context files from the farthest ancestor to the nearest
@@ -501,12 +507,16 @@ pub fn apply_history_event(
 		// `compacted_until_seq`, then head the kept tail with the framed
 		// summary. Prompt idempotency records survive untouched — a
 		// dropped prompt_id stays deduplicated. A second compaction
-		// drops the first summary too (its seq is <= the new cut).
+		// drops the first summary too: seqs are NOT ascending after the
+		// first fold (the summary carries the newest seq at index 0), so
+		// the cut is the last position at or before
+		// `compacted_until_seq`, which sweeps the leading summary into
+		// the dropped prefix.
 		EventKind::ContextCompacted { summary, compacted_until_seq, .. } => {
 			let keep_from = history_seqs
 				.iter()
-				.position(|seq| *seq > *compacted_until_seq)
-				.unwrap_or(history_seqs.len());
+				.rposition(|seq| *seq <= *compacted_until_seq)
+				.map_or(0, |index| index + 1);
 			messages.drain(..keep_from);
 			history_seqs.drain(..keep_from);
 			if !summary.trim().is_empty() {
@@ -1541,6 +1551,68 @@ mod tests {
 			Some(TimelineItem::Compaction { seq: 4, tokens_before: 900, tokens_after: 120, .. })
 		));
 		assert_eq!(session_stats(&events).compactions, 1);
+	}
+
+	#[test]
+	fn second_compaction_fold_drops_first_summary() {
+		use crate::domain::{AssistantMessageData, MessageRole};
+		let user = |seq: u64, turn: &str, text: &str, prompt_id: Option<&str>| {
+			event(
+				seq,
+				EventKind::UserMessage {
+					turn_id: turn.to_string(),
+					data: UserMessageData {
+						text: text.to_string(),
+						prompt_id: prompt_id.map(str::to_string),
+						attachments: Vec::new(),
+					},
+				},
+			)
+		};
+		let assistant = |seq: u64, turn: &str, text: &str| {
+			event(
+				seq,
+				EventKind::AssistantMessage {
+					turn_id: turn.to_string(),
+					data: AssistantMessageData {
+						text: text.to_string(),
+						tool_calls: Vec::new(),
+						reasoning: String::new(),
+						usage: None,
+						model: None,
+					},
+				},
+			)
+		};
+		let compacted = |seq: u64, summary: &str, until: u64| {
+			event(
+				seq,
+				EventKind::ContextCompacted {
+					summary: summary.to_string(),
+					compacted_until_seq: until,
+					tokens_before: 900,
+					tokens_after: 120,
+					model: Some("m1".to_string()),
+				},
+			)
+		};
+		let events = vec![
+			user(1, "t1", "first ask", Some("p1")),
+			assistant(2, "t1", "first answer"),
+			user(3, "t2", "second ask", None),
+			compacted(4, "goals: ship it", 2),
+			assistant(5, "t2", "second answer"),
+			user(6, "t3", "third ask", None),
+			assistant(7, "t3", "third answer"),
+			compacted(8, "goals: later", 6),
+		];
+		let snapshot = history_snapshot_from_events(&events);
+		assert_eq!(snapshot.messages.len(), 2);
+		assert_eq!(snapshot.messages[0].role, MessageRole::User);
+		assert!(snapshot.messages[0].text.contains("goals: later"));
+		assert_eq!(snapshot.messages[1].text, "third answer");
+		assert_eq!(snapshot.history_seqs, vec![8, 7]);
+		assert_eq!(snapshot.prompt_records["p1"].text, "first ask");
 	}
 
 	#[test]
