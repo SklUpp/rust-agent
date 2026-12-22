@@ -1242,11 +1242,7 @@ class AgentChatViewModel(
         val models = array.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
             val id = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val window = listOfNotNull(
-                obj.longOrNull("context_window"),
-                obj.longOrNull("contextWindow"),
-                obj.longOrNull("context_length"),
-            ).firstOrNull { it > 0 }
+            val window = obj.longOrNull("context_window")?.takeIf { it > 0 }
             if (window != null) {
                 windows[id] = window
             }

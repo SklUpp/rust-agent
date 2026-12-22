@@ -64,6 +64,7 @@ fun ToolRun.isBenignSkip(): Boolean {
         "denied", "commandfailed", "command_failed", "timeout", "invalidrequest",
         "invalid_request", "notfound", "not_found", "panic" -> return false
     }
+    if (errorCode.isNotBlank()) return false
     val text = "$output $args".lowercase()
     val interruption = listOf("interrupt", "aborted", "cancelled", "canceled", "skipped", "steering")
         .any { it in text }
