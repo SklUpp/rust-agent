@@ -1950,7 +1950,7 @@ class AgentChatViewModel(
                         updated[index] = entry.copy(
                             message = entry.message.copy(
                                 text = text,
-                                thinking = reasoning ?: entry.message.thinking,
+                                thinking = reasoning.orEmpty(),
                                 streaming = false,
                                 tokensIn = usage?.inputTokens ?: entry.message.tokensIn,
                                 tokensOut = usage?.outputTokens ?: entry.message.tokensOut,

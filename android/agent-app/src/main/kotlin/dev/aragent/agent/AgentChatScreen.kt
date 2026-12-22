@@ -715,7 +715,7 @@ private sealed interface TimelineRow {
     }
 }
 
-private data class TodoUiItem(val content: String, val status: String, val phase: String = "", val phaseIndex: Int = 0)
+private data class TodoUiItem(val content: String, val status: String, val phase: String = "", val phaseIndex: Int = 0, val blocker: String = "")
 
 private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> {
     val tool = timeline.lastOrNull {
@@ -746,7 +746,8 @@ private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> 
             val content = (obj["content"] as? JsonPrimitive)?.contentOrNull
                 ?.takeIf { it.isNotBlank() } ?: continue
             val status = (obj["status"] as? JsonPrimitive)?.contentOrNull ?: "pending"
-            result += TodoUiItem(content = content, status = status, phase = phaseName, phaseIndex = phaseIndex)
+            val blocker = (obj["blocker"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: ""
+            result += TodoUiItem(content = content, status = status, phase = phaseName, phaseIndex = phaseIndex, blocker = blocker)
         }
     }
     return result
@@ -961,7 +962,7 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
     val current = items.firstOrNull { it.status == "in_progress" }
         ?: items.firstOrNull { it.status == "blocked" }
         ?: items.firstOrNull { it.status == "pending" }
-    val doneCount = items.count { it.status == "completed" }
+    val doneCount = items.count { it.status == "completed" || it.status == "abandoned" }
     val barDescription = stringResource(
         if (expanded) R.string.chat_todo_collapse else R.string.chat_todo_expand,
     )
@@ -1022,7 +1023,7 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
                     }?.key
                     items(phaseGroups.size) { groupIndex ->
                         val (phase, phaseItems) = phaseGroups.entries.elementAt(groupIndex)
-                        val doneCount = phaseItems.count { it.status == "completed" }
+                        val doneCount = phaseItems.count { it.status == "completed" || it.status == "abandoned" }
                         Column(modifier = Modifier.fillMaxWidth()) {
                             if (phase.isNotBlank()) {
                                 Row(
@@ -1070,7 +1071,7 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
                                             },
                                         )
                                         Text(
-                                            text = item.content,
+                                            text = if (item.blocker.isNotBlank()) "${item.content} — ${item.blocker}" else item.content,
                                             style = MaterialTheme.typography.bodySmall.copy(
                                                 textDecoration = if (item.status == "completed") {
                                                     TextDecoration.LineThrough

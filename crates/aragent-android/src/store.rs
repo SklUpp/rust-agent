@@ -328,8 +328,9 @@ impl SessionLog for JsonlSessionStore {
 		}
 		sessions.sort_by(|left, right| {
 			right
-				.created_at
-				.cmp(&left.created_at)
+				.last_activity_at
+				.cmp(&left.last_activity_at)
+				.then_with(|| right.created_at.cmp(&left.created_at))
 				.then_with(|| left.id.cmp(&right.id))
 		});
 		Ok(sessions)
@@ -447,6 +448,12 @@ impl SessionLog for JsonlSessionStore {
 		}
 		// Snapshot copy without the writer lock: forking the active (even running) session is allowed because fork never mutates the source (legacy fork settles writes, copies, then switches: crates/aragent/src/rpc/session.rs:1828-1830,1900). read_journal drops a torn final line left by a concurrent append (partial-tail recovery in parse_journal), so the copy is a consistent prefix.
 		let parsed = read_journal(&source_path, source_session_id)?;
+		if parsed.corrupt {
+			return Err(ApiError::new(
+				ErrorCode::Corrupt,
+				"session journal is corrupt; fork unavailable (valid prefix is not silently truncated)",
+			));
+		}
 		let prefix: Vec<&JournalEvent> = parsed
 			.events
 			.iter()

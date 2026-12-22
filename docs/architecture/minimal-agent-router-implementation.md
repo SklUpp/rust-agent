@@ -1224,6 +1224,32 @@ python3 .github/scripts/check-docs.py
   `OpenAIModels` для `display_name`/`context_length`/`max_context_length`/`max_completion_tokens` при
   наличии в реестре; Rust-сторона (`parse_models`, `router.rs`) эти поля уже
   разбирала с фолбэками — оживлён только CPA-слой, ничего не вырезано.
+- Steer чата: сообщение во время хода поглощается на границе шага в тот же
+  ход (`absorb_steers`, журнал `user.message` под running turn_id; VM —
+  пузырь по живому событию, restore черновика при отказе отправки).
+  Отступления от OMP: нет mid-batch прерывания инструментов; absorb-all
+  вместо `one-at-a-time`; steer сохраняет модель бегущего хода. Не
+  реализовано: настройки `steeringMode`/`followUpMode`/`interruptMode`.
+- Cancel очереди: пользовательский abort (`turn.cancel`) сбрасывает
+  pending-очередь (OMP `clearQueue({forInterrupt})`) — queued prompt'ы не
+  исполняются follow-up'ами, их `prompt_id` снова пригодны; restore
+  черновика при abort-drop в UI не подключён (нет уведомления о дропе).
+- Параллельные read-only инструменты: подряд идущие `read/glob/grep/ast_grep`
+  (все прошли preflight и Allow) выполняются конкурентно (JoinSet, до 4
+  одновременно), `ToolStarted` — в call-order, результаты в журнал — в
+  call-order; мутирующие вызовы строго последовательны.
+- Аудит backend↔UI по реализованным функциям (OMP TS/omp2): закрыты мелочи —
+  fork из corrupt-журнала явной ошибкой `Corrupt` (torn tail corrupt не
+  считается), список сессий по last-activity, `op` в error-details todo,
+  approval-prompt до 2000 симв., retry не воскрешает stale thinking
+  (reasoning копится по попыткам в движке), todo-бар: closed =
+  completed+abandoned и blocker из details. Остальное — отдельными срезами:
+  `tool.update`, видимая очередь, header-corrupt в списке, метаданные
+  моделей в пикере, подмножество контекста, TTFT/стоимость, elapsed
+  инструментов, картинки в деталях, streaming-аргументы. Реализованное, но
+  не подключённое (pi-agent ToolUpdate/held-steering, legacy ModelInfo/
+  PromptAssembly/RPC-статистика, `:app` chat-wiring, approval machinery при
+  безусловном YOLO) сохранено как есть и помечено здесь, не вырезано.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

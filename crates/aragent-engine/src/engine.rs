@@ -369,6 +369,7 @@ impl SessionActor {
 					// prompt_records was updated by the fold inside
 					// append_event -> apply_history (ports::apply_history_event).
 					let (cancel_tx, cancel_rx) = watch::channel(false);
+					let cancel_flag = cancel_tx.clone();
 					*self.lock_cancel_slot() = Some(cancel_tx);
 					let _ = reply.send(Ok((turn_id.clone(), user_seq)));
 					self.emit(AgentEvent::TurnStarted {
@@ -385,6 +386,9 @@ impl SessionActor {
 								let _ = self
 									.finish_turn(&turn_id, TurnStatus::Failed, Some(error), None)
 									.await;
+							}
+							if *cancel_flag.borrow() {
+								self.drop_pending_followups();
 							}
 							*self.lock_cancel_slot() = None;
 							self.running.store(false, Ordering::SeqCst);
@@ -405,6 +409,28 @@ impl SessionActor {
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.pop_front()
+	}
+
+	/// User abort (OMP `clearQueue({forInterrupt})`, agent-session.ts:6834-6848):
+	/// queued prompts are dropped, not executed as follow-ups, and their
+	/// prompt_ids become retryable. UI draft restore on abort-drop is not
+	/// wired yet (no drop notification) — see architecture §14.
+	fn drop_pending_followups(&mut self) {
+		let dropped: Vec<QueuedPrompt> = self
+			.pending_followups
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.drain(..)
+			.collect();
+		for queued in dropped {
+			let stale = self
+				.prompt_records
+				.get(&queued.input.prompt_id)
+				.is_some_and(|record| record.seq.is_none() && record.turn_id == queued.turn_id);
+			if stale {
+				self.prompt_records.remove(&queued.input.prompt_id);
+			}
+		}
 	}
 
 	async fn run_queued(
@@ -435,6 +461,7 @@ impl SessionActor {
 			return TurnInterrupt::Finished(Ok(()));
 		}
 		let (cancel_tx, cancel_rx) = watch::channel(false);
+		let cancel_flag = cancel_tx.clone();
 		*self.lock_cancel_slot() = Some(cancel_tx);
 		self.emit(AgentEvent::TurnStarted {
 			session_id: self.session_id.clone(),
@@ -444,6 +471,9 @@ impl SessionActor {
 		*self.lock_cancel_slot() = None;
 		self.running.store(false, Ordering::SeqCst);
 		self.merge_prompt_records(&shared_records);
+		if *cancel_flag.borrow() {
+			self.drop_pending_followups();
+		}
 		match outcome {
 			TurnInterrupt::Finished(Err(error)) => {
 				let _ = self
@@ -882,9 +912,11 @@ impl SessionActor {
 			messages.extend(history);
 			let request =
 				ModelRequest { model: input.model.clone(), messages, tools: tool_definitions() };
+			let attempt_reasoning = Arc::new(std::sync::Mutex::new(String::new()));
 			let on_delta: DeltaCallback = {
 				let sink = self.sink.clone();
 				let session_id = self.session_id.clone();
+				let attempt_reasoning = Arc::clone(&attempt_reasoning);
 				let turn_id = turn_id.to_string();
 				Arc::new(move |delta: ModelDelta| match delta {
 					ModelDelta::Text(text) => {
@@ -898,6 +930,7 @@ impl SessionActor {
 					},
 					ModelDelta::Reasoning(text) => {
 						if !text.is_empty() {
+							attempt_reasoning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push_str(&text);
 							sink.emit(AgentEvent::AssistantReasoningDelta {
 								session_id: session_id.clone(),
 								turn_id: turn_id.clone(),
@@ -909,6 +942,7 @@ impl SessionActor {
 			};
 			let mut attempt = 0u32;
 			let response = loop {
+				attempt_reasoning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 				match self.model.stream(request.clone(), cancel.clone(), on_delta.clone()).await {
 					Ok(response) => break response,
 					Err(error) => {
@@ -966,7 +1000,11 @@ impl SessionActor {
 			let assistant_data = AssistantMessageData {
 				text: response.text,
 				tool_calls: response.tool_calls,
-				reasoning: response.reasoning,
+				reasoning: if response.reasoning.trim().is_empty() {
+					attempt_reasoning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+				} else {
+					response.reasoning
+				},
 				usage: response.usage,
 				model: Some(input.model.clone()),
 			};
@@ -1158,7 +1196,7 @@ impl SessionActor {
 					session_id: self.session_id.clone(),
 					call_id: call.id.clone(),
 					tool: call.name.clone(),
-					summary: summarize_tool(&call.name, &call.arguments),
+					summary: approval_prompt_text(&call.name, &call.arguments),
 					arguments: call.arguments.clone(),
 				};
 				match self.approval.request(prompt, cancel.clone()).await {
@@ -1398,7 +1436,7 @@ impl SessionActor {
 		let params = match resolve_todo_params(args, !previous.is_empty()) {
 			Ok(params) => params,
 			Err(message) => {
-				let details = json!({"phases": previous, "storage": "memory", "error": message});
+				let details = json!({"op": args.get("op").and_then(Value::as_str).unwrap_or("view"), "phases": previous, "storage": "memory", "error": message});
 				let content = serde_json::to_string(&details).unwrap_or_default();
 				let message = details["error"]
 					.as_str()
@@ -2702,6 +2740,16 @@ fn is_read_only_tool(name: &str) -> bool {
 }
 
 fn summarize_tool(name: &str, args: &Value) -> String {
+	summarize_tool_capped(name, args, 160)
+}
+
+/// Approval prompt body (OMP `formatApprovalPrompt`/`truncateForPrompt`):
+/// same one-line tool summary, with room for long commands and payloads.
+fn approval_prompt_text(name: &str, args: &Value) -> String {
+	summarize_tool_capped(name, args, 2000)
+}
+
+fn summarize_tool_capped(name: &str, args: &Value, cap: usize) -> String {
 	let raw = match name {
 		"read" => format!("read {}", args.get("path").and_then(Value::as_str).unwrap_or("?")),
 		"write" => format!("write {}", args.get("path").and_then(Value::as_str).unwrap_or("?")),
@@ -2714,7 +2762,7 @@ fn summarize_tool(name: &str, args: &Value) -> String {
 		"think" => "think".to_string(),
 		_ => name.to_string(),
 	};
-	let (text, _) = truncate_text(&raw, 160);
+	let (text, _) = truncate_text(&raw, cap);
 	text
 }
 
@@ -4003,7 +4051,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn cancel_during_steer_keeps_message_as_followup_once() {
+	async fn cancel_during_steer_drops_queued_message_and_prompt_id_retryable() {
 		struct GateFirstModel {
 			release: Arc<tokio::sync::Notify>,
 			calls: Arc<Mutex<usize>>,
@@ -4076,9 +4124,10 @@ mod tests {
 			assert!(std::time::Instant::now() < deadline, "first model call did not start");
 			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 		}
-		// Steer queued, then the running turn is cancelled before the
-		// gated model call returns: the steer is not absorbed, so it
-		// must survive as a follow-up turn (cancel keeps the queue).
+		// Steer queued, then the user aborts the running turn before the
+		// gated model call returns: per OMP abort semantics
+		// (clearQueue({forInterrupt})) the queued steer is dropped, not
+		// executed as a follow-up, and its prompt_id becomes retryable.
 		host.execute(
 			"turn.prompt",
 			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
@@ -4090,22 +4139,26 @@ mod tests {
 			.expect("cancel accepted");
 		release.notify_one();
 		wait_for_completed(&sink_events, 1).await;
-		let recorded = requests.lock().expect("requests");
-		assert_eq!(recorded.len(), 2, "cancelled turn plus one follow-up call");
-		assert!(
-			format!("{:?}", recorded[1].messages).contains("second"),
-			"follow-up call sees steer text: {:?}",
-			recorded[1].messages
-		);
-		drop(recorded);
-		// Duplicate steer prompt_id resolves idempotently against the
-		// journaled follow-up: no second journal entry.
+		{
+			let recorded = requests.lock().expect("requests");
+			assert_eq!(recorded.len(), 1, "cancelled turn only; queued steer dropped");
+		}
+		// prompt_id p2 is retryable after the abort-drop: resend runs a fresh turn.
 		host.execute(
 			"turn.prompt",
 			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
 		)
 		.await
-		.expect("duplicate steer prompt accepted");
+		.expect("resend after abort-drop accepted");
+		wait_for_completed(&sink_events, 2).await;
+		let recorded = requests.lock().expect("requests");
+		assert_eq!(recorded.len(), 2, "cancelled turn plus retried prompt call");
+		assert!(
+			format!("{:?}", recorded[1].messages).contains("second"),
+			"retried call sees steer text: {:?}",
+			recorded[1].messages
+		);
+		drop(recorded);
 		let events = stored_events(&store, &session_id);
 		let user_turns: Vec<&str> = events
 			.iter()
@@ -4120,7 +4173,7 @@ mod tests {
 		assert_ne!(
 			user_turns[0],
 			running_turn_id.as_str(),
-			"unabsorbed steer runs as its own follow-up turn"
+			"retried prompt runs as its own turn"
 		);
 		let statuses: Vec<TurnStatus> = events
 			.iter()
