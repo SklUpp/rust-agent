@@ -999,9 +999,10 @@ impl ToolExecution {
 // Adapted from crates/pi-agent/src/tools/todo.rs (types :29-95, helpers
 // :97-360, apply/summary :361-600, params resolution :595-660): phased
 // tasks addressed by exact content, one in-progress task at a time, whole
-// batch discarded on any error. Dropped from legacy: RwLock storage wrapper,
-// session restore/journaling (this slice is in-memory on the actor), and
-// the separate `details` channel (folded into the JSON content text).
+// batch discarded on any error. Dropped from legacy: RwLock storage wrapper
+// and session restore/journaling (this slice is in-memory on the actor).
+// The legacy `details` value is threaded as structured `details` on the
+// tool result and also folded into the JSON content text for the model.
 
 /// Phase name used by a flat `items` init when no `phase` is given
 /// (crates/pi-agent/src/tools/todo.rs DEFAULT_INIT_PHASE).
