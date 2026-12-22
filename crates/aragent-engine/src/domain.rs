@@ -218,9 +218,7 @@ impl Attachment {
 			)));
 		}
 		if self.kind == "file" && std::str::from_utf8(&decoded).is_err() {
-			return Err(ApiError::invalid_request(
-				"text file attachment is not valid UTF-8",
-			));
+			return Err(ApiError::invalid_request("text file attachment is not valid UTF-8"));
 		}
 		Ok(())
 	}
@@ -283,6 +281,13 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>> {
 pub struct Message {
 	pub role: MessageRole,
 	pub text: String,
+	/// Provider reasoning/thinking for assistant messages, replayed on
+	/// the next request (OMP TS preserves thinking blocks in history,
+	/// `session-context.ts:505-546`). Empty for non-assistant roles and
+	/// for providers that report none; serde default keeps pre-field
+	/// journals deserializable.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub reasoning: String,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub attachments: Vec<Attachment>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -299,6 +304,7 @@ impl Message {
 		Self {
 			role: MessageRole::System,
 			text: text.into(),
+			reasoning: String::new(),
 			attachments: Vec::new(),
 			tool_calls: Vec::new(),
 			tool_call_id: None,
@@ -311,6 +317,7 @@ impl Message {
 		Self {
 			role: MessageRole::User,
 			text: text.into(),
+			reasoning: String::new(),
 			attachments: Vec::new(),
 			tool_calls: Vec::new(),
 			tool_call_id: None,
@@ -326,6 +333,7 @@ impl Message {
 		Self {
 			role: MessageRole::User,
 			text: text.into(),
+			reasoning: String::new(),
 			attachments,
 			tool_calls: Vec::new(),
 			tool_call_id: None,
@@ -335,9 +343,21 @@ impl Message {
 
 	#[must_use]
 	pub fn assistant(text: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
+		Self::assistant_with_reasoning(text, tool_calls, String::new())
+	}
+
+	/// Assistant message carrying the provider's reasoning so the fold
+	/// and replay preserve it (`AssistantMessageData.reasoning`).
+	#[must_use]
+	pub fn assistant_with_reasoning(
+		text: impl Into<String>,
+		tool_calls: Vec<ToolCall>,
+		reasoning: impl Into<String>,
+	) -> Self {
 		Self {
 			role: MessageRole::Assistant,
 			text: text.into(),
+			reasoning: reasoning.into(),
 			attachments: Vec::new(),
 			tool_calls,
 			tool_call_id: None,
@@ -350,6 +370,7 @@ impl Message {
 		Self {
 			role: MessageRole::Tool,
 			text: text.into(),
+			reasoning: String::new(),
 			attachments: Vec::new(),
 			tool_calls: Vec::new(),
 			tool_call_id: Some(call_id.into()),

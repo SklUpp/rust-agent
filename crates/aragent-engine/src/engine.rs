@@ -15,25 +15,26 @@ use crate::{
 	domain::{
 		AgentEvent, ApiError, AskAnswer, AskOption, AskQuestion, AssistantMessageData, ContextUsage,
 		ErrorCode, EventKind, JournalEvent, Message, MessageRole, ModelDelta, ModelRequest,
-		ModelUsage, Result, SessionSnapshot, ToolCall, ToolResultData, TurnFinishedData,
-		TurnStatus, UserMessageData, unique_id, validate_session_id,
+		ModelUsage, Result, SessionSnapshot, ToolCall, ToolResultData, TurnFinishedData, TurnStatus,
+		UserMessageData, unique_id, validate_session_id,
 	},
 	policy::PolicyAction,
 	ports::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt,
-		CancelSignal, COMPACTION_SUMMARY_PREFIX, DeltaCallback, EventSink, FileSearch, GrepRequest,
+		COMPACTION_SUMMARY_PREFIX, CancelSignal, DeltaCallback, EventSink, FileSearch, GrepRequest,
 		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
 		ShellProgressCallback, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
-		WebSearchRequest, Workspace, apply_history_event, compaction_summary_message,
+		WebSearchRequest, Workspace, add_usage, apply_history_event, compaction_summary_message,
 		ensure_known_tool, estimate_message_tokens, evict_oldest_prompt_records,
-		history_snapshot_from_events,
-		interrupted_tool_calls, interrupted_turns, is_cancelled, sanitize_history, stable_text_hash,
-		todo_phases_from_events, tool_definitions, wait_cancelled,
+		history_snapshot_from_events, interrupted_tool_calls, interrupted_turns, is_cancelled,
+		sanitize_history, stable_text_hash, todo_phases_from_events, tool_definitions,
+		wait_cancelled,
 	},
 	protocol::{
-		ApprovalRespondParams, AskRespondParams, QueueDropParams, QueueListParams, SessionCreateParams,
-		SessionDeleteParams, SessionForkParams, SessionOpenParams, SessionRenameParams,
-		SessionRewindParams, TurnCancelParams, TurnPromptParams, invalid_method, parse_params,
+		ApprovalRespondParams, AskRespondParams, QueueDropParams, QueueListParams,
+		SessionCreateParams, SessionDeleteParams, SessionForkParams, SessionOpenParams,
+		SessionRenameParams, SessionRewindParams, TurnCancelParams, TurnPromptParams, invalid_method,
+		parse_params,
 	},
 };
 
@@ -216,11 +217,10 @@ fn snapshot_queue(
 /// prompt was removed; journaled/absorbed prompts never match because
 /// absorption removes them from the queue (a steer already drained into
 /// `absorb_steers`' local batch is likewise missed and journals normally).
-fn drop_queued(
-	queue: &Mutex<std::collections::VecDeque<QueuedPrompt>>,
-	prompt_id: &str,
-) -> bool {
-	let mut locked = queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+fn drop_queued(queue: &Mutex<std::collections::VecDeque<QueuedPrompt>>, prompt_id: &str) -> bool {
+	let mut locked = queue
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner);
 	let Some(position) = locked.iter().position(|q| q.input.prompt_id == prompt_id) else {
 		return false;
 	};
@@ -228,12 +228,14 @@ fn drop_queued(
 	true
 }
 
-fn drop_seq_none_record(
-	records: &Mutex<HashMap<String, PromptRecord>>,
-	prompt_id: &str,
-) {
-	let mut locked = records.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-	if locked.get(prompt_id).is_some_and(|record| record.seq.is_none()) {
+fn drop_seq_none_record(records: &Mutex<HashMap<String, PromptRecord>>, prompt_id: &str) {
+	let mut locked = records
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner);
+	if locked
+		.get(prompt_id)
+		.is_some_and(|record| record.seq.is_none())
+	{
 		locked.remove(prompt_id);
 	}
 }
@@ -244,7 +246,10 @@ enum TurnInterrupt {
 	/// A rewind arrived mid-turn: the turn was cancelled and wound down;
 	/// applying the truncation is the caller's job (it owns `&mut self`
 	/// after the turn future is dropped).
-	Rewind { seq: u64, reply: oneshot::Sender<Result<String>> },
+	Rewind {
+		seq: u64,
+		reply: oneshot::Sender<Result<String>>,
+	},
 }
 
 struct TurnPromptInput {
@@ -515,7 +520,9 @@ impl SessionActor {
 						if record.text == input.text && record.attachments == input.attachments {
 							Ok((record.turn_id.clone(), record.seq))
 						} else {
-							Err(ApiError::conflict("prompt_id already used with different text or attachments"))
+							Err(ApiError::conflict(
+								"prompt_id already used with different text or attachments",
+							))
 						}
 					});
 					if let Some(result) = existing {
@@ -573,14 +580,13 @@ impl SessionActor {
 					// prompt_records was updated by the fold inside
 					// append_event -> apply_history (ports::apply_history_event).
 					let (cancel_tx, cancel_rx) = watch::channel(false);
-					let cancel_flag = cancel_tx.clone();
 					*self.lock_cancel_slot() = Some(cancel_tx);
 					let _ = reply.send(Ok((turn_id.clone(), user_seq)));
 					self.emit(AgentEvent::TurnStarted {
 						session_id: self.session_id.clone(),
 						turn_id: turn_id.clone(),
 					});
-					let (outcome, shared_records) = self
+					let (outcome, shared_records, was_cancelled) = self
 						.run_turn_interactive(&input, &turn_id, cancel_rx, &mut rx)
 						.await;
 					self.merge_prompt_records(&shared_records);
@@ -591,7 +597,7 @@ impl SessionActor {
 									.finish_turn(&turn_id, TurnStatus::Failed, Some(error), None)
 									.await;
 							}
-							if *cancel_flag.borrow() {
+							if was_cancelled {
 								self.drop_pending_followups();
 							}
 							*self.lock_cancel_slot() = None;
@@ -702,24 +708,29 @@ impl SessionActor {
 		{
 			// Mirror the idle prompt path: nothing was started, the
 			// queued prompt is dropped with the journal error.
-			if self.prompt_records.get(&input.prompt_id).is_some_and(|record| record.seq.is_none()) {
+			if self
+				.prompt_records
+				.get(&input.prompt_id)
+				.is_some_and(|record| record.seq.is_none())
+			{
 				self.prompt_records.remove(&input.prompt_id);
 			}
 			self.running.store(false, Ordering::SeqCst);
 			return TurnInterrupt::Finished(Ok(()));
 		}
 		let (cancel_tx, cancel_rx) = watch::channel(false);
-		let cancel_flag = cancel_tx.clone();
 		*self.lock_cancel_slot() = Some(cancel_tx);
 		self.emit(AgentEvent::TurnStarted {
 			session_id: self.session_id.clone(),
 			turn_id: turn_id.clone(),
 		});
-		let (outcome, shared_records) = self.run_turn_interactive(input, &turn_id, cancel_rx, rx).await;
+		let (outcome, shared_records, was_cancelled) = self
+			.run_turn_interactive(input, &turn_id, cancel_rx, rx)
+			.await;
 		*self.lock_cancel_slot() = None;
 		self.running.store(false, Ordering::SeqCst);
 		self.merge_prompt_records(&shared_records);
-		if *cancel_flag.borrow() {
+		if was_cancelled {
 			self.drop_pending_followups();
 		}
 		match outcome {
@@ -744,7 +755,7 @@ impl SessionActor {
 		turn_id: &str,
 		cancel: CancelSignal,
 		rx: &mut mpsc::Receiver<ActorCommand>,
-	) -> (TurnInterrupt, Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>) {
+	) -> (TurnInterrupt, Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>, bool) {
 		// Move (not clone) the record map into the shared slot the turn and
 		// the mid-turn command loop reconcile against; `self.prompt_records`
 		// starts empty and only gains fold-inserted records during the turn.
@@ -754,12 +765,18 @@ impl SessionActor {
 		let max_text_bytes = self.config.max_text_bytes;
 		let cancel_slot = self.cancel_slot.clone();
 		let records_for_turn = Arc::clone(&records);
+		// Snapshot taken the moment the turn future completes (below):
+		// a `turn.cancel` landing after the turn already finished must
+		// not drop the queue (idle/finished turns are a no-op), while a
+		// cancel of a genuinely running turn keeps today's drop.
+		let cancel_snapshot = cancel.clone();
 		let turn = self.run_turn(input, turn_id, cancel, &records_for_turn);
 		tokio::pin!(turn);
 		loop {
 			tokio::select! {
 				result = &mut turn => {
-					return (TurnInterrupt::Finished(result), records);
+					let was_cancelled = *cancel_snapshot.borrow();
+					return (TurnInterrupt::Finished(result), records, was_cancelled);
 				},
 				command = rx.recv() => {
 					match command {
@@ -847,18 +864,18 @@ impl SessionActor {
 							// turn future still borrows `self` here.
 							signal_cancel(&cancel_slot);
 							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
-							return (TurnInterrupt::Rewind { seq, reply }, records);
+							return (TurnInterrupt::Rewind { seq, reply }, records, false);
 						},
 						Some(ActorCommand::Shutdown { reply }) => {
 							signal_cancel(&cancel_slot);
 							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
 							let _ = reply.send(());
-							return (TurnInterrupt::Shutdown, records);
+							return (TurnInterrupt::Shutdown, records, false);
 						},
 						None => {
 							signal_cancel(&cancel_slot);
 							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
-							return (TurnInterrupt::Shutdown, records);
+							return (TurnInterrupt::Shutdown, records, false);
 						},
 					}
 				},
@@ -931,10 +948,8 @@ impl SessionActor {
 		&self,
 		call_id: &str,
 	) -> (ShellProgressCallback, Arc<Mutex<ToolProgressBuffer>>) {
-		let buffer = Arc::new(Mutex::new(ToolProgressBuffer {
-			pending: String::new(),
-			last_emit: None,
-		}));
+		let buffer =
+			Arc::new(Mutex::new(ToolProgressBuffer { pending: String::new(), last_emit: None }));
 		let sink = Arc::clone(&self.sink);
 		let session_id = self.session_id.clone();
 		let call_id = call_id.to_string();
@@ -949,7 +964,12 @@ impl SessionActor {
 					.unwrap_or_else(std::sync::PoisonError::into_inner);
 				buffer.pending.push_str(&chunk);
 				match buffer.last_emit {
-					Some(at) if at.elapsed() < TOOL_UPDATE_MIN_INTERVAL && buffer.pending.len() <= TOOL_UPDATE_CAP => None,
+					Some(at)
+						if at.elapsed() < TOOL_UPDATE_MIN_INTERVAL
+							&& buffer.pending.len() <= TOOL_UPDATE_CAP =>
+					{
+						None
+					},
 					_ => {
 						buffer.last_emit = Some(Instant::now());
 						Some(std::mem::take(&mut buffer.pending))
@@ -1057,15 +1077,27 @@ impl SessionActor {
 	/// logs to stderr only — no fake summary, no journal event.
 	/// Single-flight via `compaction_in_flight`; corrupt/read-only
 	/// sessions never reach an actor, so they never compact.
-	async fn maybe_compact_history(&mut self, model_id: &str, cancel: &CancelSignal) {
+	async fn maybe_compact_history(
+		&mut self,
+		model_id: &str,
+		cancel: &CancelSignal,
+		system_tokens: u64,
+	) {
 		if self.compaction_in_flight {
 			return;
 		}
-		let Some(ctx) = self.last_context.clone() else { return; };
-		let (Some(percent), Some(window)) = (ctx.percent, ctx.window.filter(|w| *w > 0)) else {
+		let Some(ctx) = self.last_context.clone() else {
 			return;
 		};
-		if percent < self.config.compaction_threshold_percent {
+		let Some(window) = ctx.window.filter(|w| *w > 0) else {
+			return;
+		};
+		// Cross-multiply instead of comparing the integer-floored
+		// display percent: 84.9% of the window must still trigger an
+		// 85% threshold only when it truly reaches it.
+		if ctx.used_tokens.saturating_mul(100)
+			< u64::from(self.config.compaction_threshold_percent).saturating_mul(window)
+		{
 			return;
 		}
 		if self.history_seqs.len() != self.history.len() || self.history.len() < 2 {
@@ -1099,9 +1131,9 @@ impl SessionActor {
 		let mut conversation = String::new();
 		for message in &self.history[..cut_idx] {
 			if message.text.starts_with(COMPACTION_SUMMARY_PREFIX) {
-				previous_summary = Some(
-					message.text[COMPACTION_SUMMARY_PREFIX.len()..].trim().to_string(),
-				);
+				previous_summary = Some(Self::unwrap_summary_fence(
+					message.text[COMPACTION_SUMMARY_PREFIX.len()..].trim(),
+				));
 				continue;
 			}
 			let role = match message.role {
@@ -1136,18 +1168,20 @@ impl SessionActor {
 			"<conversation>\n{conversation}\n</conversation>\n\nWrite the structured summary now (Goals / Decisions / Files and commands / Current state / Next steps)."
 		));
 		let tokens_before = ctx.used_tokens;
-		let tail_tokens: u64 =
-			self.history[cut_idx..].iter().map(estimate_message_tokens).sum();
+		let tail_tokens: u64 = self.history[cut_idx..]
+			.iter()
+			.map(estimate_message_tokens)
+			.sum();
 		self.compaction_in_flight = true;
 		let request = ModelRequest {
 			model: model_id.to_string(),
-			messages: vec![
-				Message::system(COMPACTION_SYSTEM_PROMPT),
-				Message::user(user_prompt),
-			],
+			messages: vec![Message::system(COMPACTION_SYSTEM_PROMPT), Message::user(user_prompt)],
 			tools: Vec::new(),
 		};
-		let result = self.model.stream(request, cancel.clone(), Arc::new(|_| {})).await;
+		let result = self
+			.model
+			.stream(request, cancel.clone(), Arc::new(|_| {}))
+			.await;
 		let summary = match result {
 			Ok(response) => response.text.trim().to_string(),
 			Err(error) => {
@@ -1162,7 +1196,8 @@ impl SessionActor {
 			return;
 		}
 		let tokens_after = estimate_message_tokens(&compaction_summary_message(&summary))
-			.saturating_add(tail_tokens);
+			.saturating_add(tail_tokens)
+			.saturating_add(system_tokens);
 		let appended = self
 			.append_event(EventKind::ContextCompacted {
 				summary,
@@ -1176,6 +1211,22 @@ impl SessionActor {
 		if let Err(error) = appended {
 			eprintln!("[compaction] journal append failed, history kept: {error}");
 		}
+	}
+
+	/// Strips the `<summary>` fence `compaction_summary_message` wraps a
+	/// journaled summary in, so a second compaction re-summarizes the raw
+	/// summary text instead of the framed presentation copy.
+	fn unwrap_summary_fence(text: &str) -> String {
+		let trimmed = text.trim();
+		let inner = trimmed
+			.strip_prefix("<summary>")
+			.map(str::trim)
+			.unwrap_or(trimmed);
+		let inner = inner
+			.strip_suffix("</summary>")
+			.map(str::trim)
+			.unwrap_or(inner);
+		inner.to_string()
 	}
 
 	fn emit_journal_event(&self, event: &JournalEvent, context: Option<ContextUsage>) {
@@ -1445,6 +1496,49 @@ impl SessionActor {
 		Ok(absorbed)
 	}
 
+	/// Whether a steer is queued right now (mid-batch skip probe; the
+	/// queue itself is drained only at the loop-top boundary).
+	fn has_pending_steer(&self) -> bool {
+		!self
+			.pending_followups
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.is_empty()
+	}
+
+	/// Journals billed usage (and any reasoning) accumulated from
+	/// empty attempts as a synthetic assistant row before a terminal
+	/// failure, so journal folds count tokens the provider billed even
+	/// though no actionable reply was produced. No-op when nothing was
+	/// billed and no reasoning is carried.
+	async fn journal_pending_attempt_usage(
+		&mut self,
+		turn_id: &str,
+		model: &str,
+		usage: &Option<ModelUsage>,
+		reasoning: &str,
+	) -> Result<()> {
+		let billed = usage.as_ref().is_some_and(|usage| {
+			usage.has_token_counts() || usage.cost.is_some() || usage.premium_requests.is_some()
+		});
+		if !billed && reasoning.trim().is_empty() {
+			return Ok(());
+		}
+		self
+			.append_event(EventKind::AssistantMessage {
+				turn_id: turn_id.to_string(),
+				data: AssistantMessageData {
+					text: String::new(),
+					tool_calls: Vec::new(),
+					reasoning: reasoning.to_string(),
+					usage: usage.clone(),
+					model: Some(model.to_string()),
+				},
+			})
+			.await
+			.map(|_| ())
+	}
+
 	async fn run_turn(
 		&mut self,
 		input: &TurnPromptInput,
@@ -1455,7 +1549,22 @@ impl SessionActor {
 		let max_steps = self.config.max_steps.max(1);
 		let mut steps = 0usize;
 		let mut empty_stops = 0usize;
-		let context_blocks = Self::build_context_blocks(Arc::clone(&self.workspace), &self.config, &self.workspace_name, &input.model).await;
+		// Usage billed by failed/empty attempts in this turn, folded
+		// into the next journaled assistant (or a terminal-failure
+		// assistant) so journal folds count every billed token.
+		let mut pending_usage: Option<ModelUsage> = None;
+		let mut pending_reasoning = String::new();
+		let context_blocks = Self::build_context_blocks(
+			Arc::clone(&self.workspace),
+			&self.config,
+			&self.workspace_name,
+			&input.model,
+		)
+		.await;
+		let system_tokens: u64 = context_blocks
+			.iter()
+			.map(|block| u64::try_from(block.len() / 4).unwrap_or(u64::MAX))
+			.sum();
 		loop {
 			if is_cancelled(&cancel) {
 				return self
@@ -1481,13 +1590,14 @@ impl SessionActor {
 			// Compaction boundary: previous step's tool batch is done and
 			// the last assistant usage may have crossed the threshold —
 			// never mid-tool-execution. Cheap no-op below threshold.
-			self.maybe_compact_history(&input.model, &cancel).await;
+			self
+				.maybe_compact_history(&input.model, &cancel, system_tokens)
+				.await;
 			if is_cancelled(&cancel) {
 				return self
 					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 					.await;
 			}
-
 
 			let mut messages: Vec<Message> = context_blocks
 				.iter()
@@ -1506,6 +1616,12 @@ impl SessionActor {
 			// retried stream reuses tool slots, so `tool.arguments_delta`
 			// previews are keyed by attempt as well as slot.
 			let stream_attempt = Arc::new(AtomicU32::new(0));
+			// Any live delta emitted by the current attempt (text,
+			// reasoning, or tool-arguments preview): a retryable error
+			// after emission must not replay the request, because the
+			// already-emitted deltas cannot be retracted (OMP TS
+			// `turn-recovery.ts:1091` replay-unsafe veto).
+			let attempt_emitted = Arc::new(AtomicBool::new(false));
 			// First-delta stamp for this step's attempts (reset per
 			// attempt below); measured TTFT is attempt-start → first
 			// `on_delta` fire (OMP TS usage-row.ts:61-63).
@@ -1515,12 +1631,14 @@ impl SessionActor {
 				let session_id = self.session_id.clone();
 				let attempt_reasoning = Arc::clone(&attempt_reasoning);
 				let stream_attempt = Arc::clone(&stream_attempt);
+				let attempt_emitted = Arc::clone(&attempt_emitted);
 				let first_delta_at = Arc::clone(&first_delta_at);
 				let turn_id = turn_id.to_string();
 				Arc::new(move |delta: ModelDelta| {
 					{
-						let mut slot =
-							first_delta_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+						let mut slot = first_delta_at
+							.lock()
+							.unwrap_or_else(std::sync::PoisonError::into_inner);
 						if slot.is_none() {
 							*slot = Some(Instant::now());
 						}
@@ -1528,6 +1646,7 @@ impl SessionActor {
 					match delta {
 					ModelDelta::Text(text) => {
 						if !text.is_empty() {
+								attempt_emitted.store(true, Ordering::Relaxed);
 							sink.emit(AgentEvent::AssistantDelta {
 								session_id: session_id.clone(),
 								turn_id: turn_id.clone(),
@@ -1537,7 +1656,11 @@ impl SessionActor {
 					},
 					ModelDelta::Reasoning(text) => {
 						if !text.is_empty() {
-							attempt_reasoning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push_str(&text);
+								attempt_emitted.store(true, Ordering::Relaxed);
+								attempt_reasoning
+									.lock()
+									.unwrap_or_else(std::sync::PoisonError::into_inner)
+									.push_str(&text);
 							sink.emit(AgentEvent::AssistantReasoningDelta {
 								session_id: session_id.clone(),
 								turn_id: turn_id.clone(),
@@ -1553,6 +1676,7 @@ impl SessionActor {
 							|| id.as_ref().is_some_and(|value| !value.is_empty())
 							|| name.as_ref().is_some_and(|value| !value.is_empty())
 						{
+								attempt_emitted.store(true, Ordering::Relaxed);
 							sink.emit(AgentEvent::ToolArgumentsDelta {
 								session_id: session_id.clone(),
 								turn_id: turn_id.clone(),
@@ -1570,38 +1694,72 @@ impl SessionActor {
 			let mut attempt = 0u32;
 			let mut attempt_started_at = Instant::now();
 			let mut response = loop {
-				attempt_reasoning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-				*first_delta_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+				attempt_reasoning
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner)
+					.clear();
+				*first_delta_at
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+				attempt_emitted.store(false, Ordering::Relaxed);
 				attempt_started_at = Instant::now();
-				match self.model.stream(request.clone(), cancel.clone(), on_delta.clone()).await {
+				match self
+					.model
+					.stream(request.clone(), cancel.clone(), on_delta.clone())
+					.await
+				{
 					Ok(response) => break response,
 					Err(error) => {
 						if is_cancelled(&cancel) || error.code == ErrorCode::Cancelled {
 							return self
-								.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
+								.finish_turn(
+									turn_id,
+									TurnStatus::Cancelled,
+									None,
+									Some("cancelled".to_string()),
+								)
 								.await;
 						}
-						// OMP parity (narrower): retry transient provider errors
-						// before anything is journaled, with exponential
-						// backoff; auth/protocol failures surface immediately.
-						// Deltas emitted by a failed attempt are replaced for
-						// the UI by the finalized assistant message.
+						// OMP parity (narrower): retry transient provider
+						// errors before anything is journaled, with
+						// exponential backoff; auth/protocol failures
+						// surface immediately. A retry after any live
+						// delta was emitted is vetoed (OMP TS
+						// `turn-recovery.ts:1091`): emitted deltas are
+						// irreversible on the wire and carry no attempt
+						// discriminator for text/reasoning, so replaying
+						// the request would splice both attempts live.
 						let retryable = matches!(
 							error.code,
 							ErrorCode::Network
 								| ErrorCode::RateLimited
 								| ErrorCode::Timeout
 								| ErrorCode::Unavailable
+								| ErrorCode::Conflict
 						);
-						if !retryable || attempt >= self.config.stream_retries {
+						let retry_after =
+							std::time::Duration::from_millis(error.retry_after_ms.unwrap_or(0));
+						if attempt_emitted.load(Ordering::Relaxed)
+							|| !retryable || attempt >= self.config.stream_retries
+						{
+							// Billed usage from earlier empty attempts in
+							// this turn still belongs in the journal.
+							self
+								.journal_pending_attempt_usage(
+									turn_id,
+									&input.model,
+									&pending_usage,
+									&pending_reasoning,
+								)
+								.await?;
 							return self
 								.finish_turn(turn_id, TurnStatus::Failed, Some(error), None)
 								.await;
 						}
 						attempt += 1;
 						stream_attempt.store(attempt, Ordering::Relaxed);
-						let backoff =
-							std::time::Duration::from_millis(500u64 << (attempt - 1).min(4));
+						let backoff = std::time::Duration::from_millis(500u64 << (attempt - 1).min(4))
+							.max(retry_after);
 						let mut cancel_wait = cancel.clone();
 						tokio::select! {
 							_ = tokio::time::sleep(backoff) => {},
@@ -1640,30 +1798,36 @@ impl SessionActor {
 				});
 			}
 			if usage.duration_ms.is_none() {
-				usage.duration_ms = Some(
-					u64::try_from(attempt_started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
-				);
+				usage.duration_ms =
+					Some(u64::try_from(attempt_started_at.elapsed().as_millis()).unwrap_or(u64::MAX));
 			}
 
-			let assistant_data = AssistantMessageData {
+			let mut assistant_data = AssistantMessageData {
 				text: response.text,
 				tool_calls: response.tool_calls,
 				reasoning: if response.reasoning.trim().is_empty() {
-					attempt_reasoning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+					attempt_reasoning
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner)
+						.clone()
 				} else {
 					response.reasoning
 				},
 				usage: response.usage,
 				model: Some(input.model.clone()),
 			};
-			if assistant_data.text.trim().is_empty()
-				&& assistant_data.reasoning.trim().is_empty()
-				&& assistant_data.tool_calls.is_empty()
-			{
-				// OMP parity: empty stops retry a few times before completing
-				// without an assistant message (nothing was journaled for an
-				// empty response, so re-requesting is safe).
-				// Retries consume the step budget like any other request.
+			// Actionable = visible text or tool calls (OMP TS
+			// `turn-recovery.ts:666-674`): reasoning alone is an empty
+			// stop (no signature-backed thinking exists on this wire),
+			// retried a few times, then terminal — never a silent
+			// successful completion (`turn-recovery.ts:675-750`).
+			if assistant_data.text.trim().is_empty() && assistant_data.tool_calls.is_empty() {
+				if let Some(usage) = &assistant_data.usage {
+					add_usage(&mut pending_usage, usage);
+				}
+				if !assistant_data.reasoning.trim().is_empty() {
+					pending_reasoning = assistant_data.reasoning.clone();
+				}
 				empty_stops += 1;
 				if empty_stops < 3 {
 					continue;
@@ -1678,10 +1842,32 @@ impl SessionActor {
 						.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 						.await;
 				}
+				self
+					.journal_pending_attempt_usage(
+						turn_id,
+						&input.model,
+						&pending_usage,
+						&pending_reasoning,
+					)
+					.await?;
 				return self
-					.finish_turn(turn_id, TurnStatus::Completed, None, None)
+					.finish_turn(
+						turn_id,
+						TurnStatus::Failed,
+						Some(ApiError::new(
+							ErrorCode::Protocol,
+							"provider returned an empty response (no text or tool calls) 3 times; giving up",
+						)),
+						Some("empty_stop".to_string()),
+					)
 					.await;
 			}
+			// Fold billed usage from earlier empty attempts into this
+			// journaled assistant so turn/session folds count it.
+			if let Some(pending) = pending_usage.take() {
+				add_usage(&mut assistant_data.usage, &pending);
+			}
+			pending_reasoning.clear();
 			empty_stops = 0;
 			self
 				.append_event(EventKind::AssistantMessage {
@@ -1694,7 +1880,9 @@ impl SessionActor {
 				// Post-assistant compaction check (last usage just
 				// journaled): runs before turn.finished so a crossing
 				// compacts this turn, not the next one.
-				self.maybe_compact_history(&input.model, &cancel).await;
+				self
+					.maybe_compact_history(&input.model, &cancel, system_tokens)
+					.await;
 				// Stop boundary (OMP TS `agent-loop.ts:1455-1458,1478-1483`):
 				// steering forces another turn in the same run; without a
 				// steer the turn completes. A late steer landing after this
@@ -1742,6 +1930,32 @@ impl SessionActor {
 					continue;
 				}
 
+				// Steer mid-batch (OMP TS `agent.ts:994-998`,
+				// `agent-loop.ts:2447`): once at least one tool ran, a
+				// pending steer skips every not-yet-started call in
+				// this batch (journaled as skipped, in call order) and
+				// ends the batch; the steer is absorbed at the loop-top
+				// boundary as usual. The running tool is never aborted
+				// for a steer.
+				if call_index > 0 && self.has_pending_steer() {
+					let guidance = "tool call skipped: new user message arrived before this call ran; remaining tools in this batch were not executed";
+					for remaining in &tool_calls[call_index..] {
+						let execution = ToolExecution {
+							ok: false,
+							content: Some(guidance.to_string()),
+							error: Some(ApiError::invalid_request(guidance)),
+							truncated: false,
+							edit_context_before: None,
+							edit_context_after: None,
+							details: None,
+						};
+						self
+							.append_tool_result(turn_id, remaining, &execution)
+							.await?;
+					}
+					break;
+				}
+
 				// A maximal run of consecutive read-only calls (see
 				// `is_read_only_tool`) that all pass the `execute_call`
 				// preflight runs concurrently, bounded by
@@ -1776,16 +1990,17 @@ impl SessionActor {
 							file_search: Arc::clone(&self.file_search),
 							max_output_bytes: self.config.max_output_bytes,
 						};
-						let executions = Self::execute_read_only_run_concurrent(ports, run, &cancel).await;
+						let executions =
+							Self::execute_read_only_run_concurrent(ports, run, &cancel).await;
 						// Append results in CALL order, not completion
 						// order: the journal pairs each result with its
 						// assistant call, and history/timeline folds assume
 						// results follow the calls in emitted order.
-						for (run_call, mut execution) in run.iter().zip(executions) {
-							if is_cancelled(&cancel) && execution.ok {
-								cancelled = true;
-								execution = ToolExecution::failed(ApiError::cancelled());
-							}
+						for (run_call, execution) in run.iter().zip(executions) {
+							// Completed executions keep their real result
+							// even if cancel landed while they ran; the
+							// batch still ends cancelled before the next
+							// not-started tool.
 							if execution
 								.error
 								.as_ref()
@@ -1844,6 +2059,17 @@ impl SessionActor {
 		cancel: &CancelSignal,
 		cancelled: &mut bool,
 	) -> Result<ToolExecution> {
+		// `ToolStarted` at entry, before validation/policy, so denied or
+		// invalid calls pair start+result for live consumers too
+		// (journal unchanged; the concurrent read-only path emits its
+		// own starts and never reaches here).
+		self.emit(AgentEvent::ToolStarted {
+			session_id: self.session_id.clone(),
+			call_id: call.id.clone(),
+			name: call.name.clone(),
+			arguments: call.arguments.clone(),
+			args_summary: summarize_tool(&call.name, &call.arguments),
+		});
 		if call.id.trim().is_empty() {
 			return Ok(ToolExecution::failed(ApiError::invalid_request("missing tool call id")));
 		}
@@ -1883,14 +2109,11 @@ impl SessionActor {
 			PolicyAction::Allow => {},
 		}
 
-		self.emit(AgentEvent::ToolStarted {
-			session_id: self.session_id.clone(),
-			call_id: call.id.clone(),
-			name: call.name.clone(),
-			arguments: call.arguments.clone(),
-			args_summary: summarize_tool(&call.name, &call.arguments),
-		});
-		let execution = match self.execute_tool_inner(&call.name, &call.arguments, cancel, &call.id).await {
+		// Started already emitted at entry (above).
+		let execution = match self
+			.execute_tool_inner(&call.name, &call.arguments, cancel, &call.id)
+			.await
+		{
 			Ok(execution) => execution,
 			Err(error) => {
 				if is_cancelled(cancel) || error.code == ErrorCode::Cancelled {
@@ -1901,10 +2124,9 @@ impl SessionActor {
 				}
 			},
 		};
-		if is_cancelled(cancel) && execution.ok {
-			*cancelled = true;
-			return Ok(ToolExecution::failed(ApiError::cancelled()));
-		}
+		// A completed execution keeps its real result even if cancel
+		// landed while it ran; the batch loop ends cancelled before
+		// the next not-started tool.
 		Ok(execution)
 	}
 
@@ -2103,9 +2325,8 @@ impl SessionActor {
 					self.flush_tool_progress(buffer, call_id);
 				}
 				let output = outcome?;
-				if is_cancelled(cancel) {
-					return Err(ApiError::cancelled());
-				}
+				// Completed output keeps its real result even if cancel
+				// landed while the command ran (entry check above stays).
 				let combined = combine_output(&output);
 				let (mut content, truncated) = truncate_text(&combined, max);
 				if content.is_empty() {
@@ -2184,11 +2405,11 @@ impl SessionActor {
 						}
 					})
 					.unwrap_or(DEFAULT_WEB_SEARCH_LIMIT);
-				let request = WebSearchRequest { query: query.clone(), recency: recency.clone(), limit };
+				let request =
+					WebSearchRequest { query: query.clone(), recency: recency.clone(), limit };
 				let text = self.web_search.search(&request, cancel.clone()).await?;
-				if is_cancelled(cancel) {
-					return Err(ApiError::cancelled());
-				}
+				// Completed search keeps its real result even if cancel
+				// landed while it ran (entry check above stays).
 				let (content, truncated) = truncate_head(&text, max);
 				let mut details = json!({"query": query, "backend": "gateway"});
 				if let Some(recency) = recency {
@@ -2207,7 +2428,14 @@ impl SessionActor {
 					questions: questions.clone(),
 				};
 				match self.ask.ask(prompt, cancel.clone()).await {
-					AskOutcome::Cancelled => Ok(ToolExecution {
+					AskOutcome::Cancelled => {
+						// Dismissed/unavailable ask aborts the turn (OMP
+						// TS `ask.ts` `context.abort()`): signal the
+						// running turn's cancel watch via the slot so the
+						// batch ends instead of executing remaining tools.
+						// No-op outside a live turn (direct test calls).
+						signal_cancel(&self.cancel_slot);
+						Ok(ToolExecution {
 						ok: false,
 						content: Some("(cancelled)".to_string()),
 						error: Some(ApiError::cancelled()),
@@ -2215,7 +2443,8 @@ impl SessionActor {
 						edit_context_before: None,
 						edit_context_after: None,
 						details: Some(json!({"cancelled": true})),
-					}),
+						})
+					},
 					AskOutcome::Answered(answers) => {
 						if answers.len() != questions.len()
 							|| answers.iter().zip(&questions).any(|(a, q)| a.id != q.id)
@@ -2276,14 +2505,22 @@ impl SessionActor {
 				if outcome.is_err() {
 					let _ = self
 						.shell
-						.exec(&format!("rm -f {quoted}"), Some(Duration::from_secs(10)), cleanup_cancel.clone())
+						.exec(
+							&format!("rm -f {quoted}"),
+							Some(Duration::from_secs(10)),
+							cleanup_cancel.clone(),
+						)
 						.await;
 				}
 				let output = outcome?;
 				if output.timed_out || is_cancelled(cancel) {
 					let _ = self
 						.shell
-						.exec(&format!("rm -f {quoted}"), Some(Duration::from_secs(10)), cleanup_cancel.clone())
+						.exec(
+							&format!("rm -f {quoted}"),
+							Some(Duration::from_secs(10)),
+							cleanup_cancel.clone(),
+						)
 						.await;
 				}
 				if is_cancelled(cancel) {
@@ -2432,7 +2669,11 @@ impl SessionActor {
 	/// (legacy preview_pending_notice + plain-line rendering,
 	/// crates/pi-agent/src/tools/ast_edit.rs:60-66,814-859 narrowed: no
 	/// hashline tags). An unchanged preview stages nothing.
-	fn stage_ast_edit(&mut self, preview: crate::ports::AstEditPreview, max: usize) -> ToolExecution {
+	fn stage_ast_edit(
+		&mut self,
+		preview: crate::ports::AstEditPreview,
+		max: usize,
+	) -> ToolExecution {
 		let total_replacements: u32 = preview.files.iter().map(|f| f.replacements).sum();
 		let mut details = json!({
 			"applied": false,
@@ -3652,7 +3893,9 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 							ApiError::invalid_request("\"items\" must be an array of strings")
 						})?;
 					if entry_items.is_empty() {
-						return Err(ApiError::invalid_request("\"items\" must contain at least one item"));
+						return Err(ApiError::invalid_request(
+							"\"items\" must contain at least one item",
+						));
 					}
 					if entry_items.iter().any(|item| !item.is_string()) {
 						return Err(ApiError::invalid_request("\"items\" must be an array of strings"));
@@ -3977,7 +4220,11 @@ fn diff_ops<'a>(before: &'a str, after: &'a str) -> Vec<DiffOp<'a>> {
 		for index in 0..max_lines {
 			match (old.get(index), after_lines.get(index)) {
 				(Some(old_line), Some(new_line)) if old_line == new_line => {
-					ops.push(DiffOp::Context { old_line: index + 1, new_line: index + 1, text: old_line });
+					ops.push(DiffOp::Context {
+						old_line: index + 1,
+						new_line: index + 1,
+						text: old_line,
+					});
 				},
 				(old_line, new_line) => {
 					if let Some(line) = old_line {
@@ -4191,14 +4438,10 @@ fn shell_single_quote(value: &str) -> String {
 /// the default synchronous non-PTY behavior.
 fn ensure_bash_pty_async_supported(args: &Value) -> Result<()> {
 	if optional_bool(args, "pty")? == Some(true) {
-		return Err(ApiError::invalid_request(
-			"bash pty mode is not supported by this host",
-		));
+		return Err(ApiError::invalid_request("bash pty mode is not supported by this host"));
 	}
 	if optional_bool(args, "async")? == Some(true) {
-		return Err(ApiError::invalid_request(
-			"bash async mode is not supported by this host",
-		));
+		return Err(ApiError::invalid_request("bash async mode is not supported by this host"));
 	}
 	Ok(())
 }
@@ -4233,7 +4476,9 @@ fn eval_timeout_duration(args: &Value) -> Result<Duration> {
 	match optional_usize(args, "timeout")? {
 		None => Ok(Duration::from_secs(u64::try_from(DEFAULT_EVAL_TIMEOUT_SECS).unwrap_or(30))),
 		Some(0) => Ok(Duration::ZERO),
-		Some(seconds) => Ok(Duration::from_secs(u64::try_from(seconds.min(MAX_EVAL_TIMEOUT_SECS)).unwrap_or(3600))),
+		Some(seconds) => {
+			Ok(Duration::from_secs(u64::try_from(seconds.min(MAX_EVAL_TIMEOUT_SECS)).unwrap_or(3600)))
+		},
 	}
 }
 
@@ -4390,9 +4635,14 @@ fn summarize_tool_capped(name: &str, args: &Value, cap: usize) -> String {
 		"ast_grep" => format!("ast_grep {}", args.get("pat").and_then(Value::as_str).unwrap_or("?")),
 		"todo" => format!("todo {}", args.get("op").and_then(Value::as_str).unwrap_or("view")),
 		"think" => "think".to_string(),
-		"web_search" => format!("web_search {}", args.get("query").and_then(Value::as_str).unwrap_or("?")),
+		"web_search" => {
+			format!("web_search {}", args.get("query").and_then(Value::as_str).unwrap_or("?"))
+		},
 		"ask" => {
-			let count = args.get("questions").and_then(Value::as_array).map_or(0, Vec::len);
+			let count = args
+				.get("questions")
+				.and_then(Value::as_array)
+				.map_or(0, Vec::len);
 			let first = args
 				.get("questions")
 				.and_then(Value::as_array)
@@ -4762,7 +5012,10 @@ impl AppHost {
 	/// Active-session tx for queue ops: `None` session means the active
 	/// session (like cancel); a mismatched id conflicts, no active
 	/// session yields `None` (list reads empty, drop reads not-dropped).
-	async fn queue_tx(&self, session_id: Option<&str>) -> Result<Option<mpsc::Sender<ActorCommand>>> {
+	async fn queue_tx(
+		&self,
+		session_id: Option<&str>,
+	) -> Result<Option<mpsc::Sender<ActorCommand>>> {
 		let guard = self.active.lock().await;
 		let Some(active) = guard.as_ref() else {
 			return Ok(None);
@@ -4792,10 +5045,7 @@ impl AppHost {
 		};
 		let (reply_tx, reply_rx) = oneshot::channel();
 		if tx
-			.send(ActorCommand::QueueDrop {
-				prompt_id: prompt_id.to_string(),
-				reply: reply_tx,
-			})
+			.send(ActorCommand::QueueDrop { prompt_id: prompt_id.to_string(), reply: reply_tx })
 			.await
 			.is_err()
 		{
@@ -4835,11 +5085,8 @@ impl AppHost {
 		let opened = self.store.open_writer(session_id).await?;
 		let OpenedSession { header, events, writer, corrupt } = opened;
 		let folded = history_snapshot_from_events(&events);
-		let crate::ports::HistorySnapshot {
-			messages: history,
-			history_seqs,
-			prompt_records,
-		} = folded;
+		let crate::ports::HistorySnapshot { messages: history, history_seqs, prompt_records } =
+			folded;
 		let interrupted_calls = interrupted_tool_calls(&events);
 		let interrupted_turns = interrupted_turns(&events);
 		// A fork prefix cut at `forked_from_seq` leaves its last turn/tool
@@ -4925,12 +5172,15 @@ impl AppHost {
 					.as_deref()
 					.filter(|id| !id.is_empty())
 					.and_then(|id| {
-						self.model_windows.read().ok().and_then(|cache| cache.get(id).copied())
+						self
+							.model_windows
+							.read()
+							.ok()
+							.and_then(|cache| cache.get(id).copied())
 					})
 					.or_else(|| context.as_ref().and_then(|ctx| ctx.window));
-				let percent = window.map(|w| {
-					u32::try_from(tokens_after.saturating_mul(100) / w.max(1)).unwrap_or(100)
-				});
+				let percent = window
+					.map(|w| u32::try_from(tokens_after.saturating_mul(100) / w.max(1)).unwrap_or(100));
 				context = Some(ContextUsage { used_tokens: tokens_after, window, percent });
 			}
 		}
@@ -5216,18 +5466,36 @@ mod tests {
 			.is_err()
 		);
 		assert!(
-			validate_tool_arguments("ast_edit", &json!({"ops": [], "paths": ["src"]}), &config).is_err()
+			validate_tool_arguments("ast_edit", &json!({"ops": [], "paths": ["src"]}), &config)
+				.is_err()
 		);
-		assert!(validate_tool_arguments("eval", &json!({"language": "py", "code": "1+1"}), &config).is_ok());
-		assert!(validate_tool_arguments("eval", &json!({"language": "js", "code": "1+1"}), &config).is_err());
+		assert!(
+			validate_tool_arguments("eval", &json!({"language": "py", "code": "1+1"}), &config)
+				.is_ok()
+		);
+		assert!(
+			validate_tool_arguments("eval", &json!({"language": "js", "code": "1+1"}), &config)
+				.is_err()
+		);
 		assert!(validate_tool_arguments("eval", &json!({"code": "1+1"}), &config).is_err());
 		assert!(
-			validate_tool_arguments("eval", &json!({"language": "py", "code": "x", "bogus": 1}), &config).is_err()
+			validate_tool_arguments(
+				"eval",
+				&json!({"language": "py", "code": "x", "bogus": 1}),
+				&config
+			)
+			.is_err()
 		);
 		// Batch A parity: bash cwd accepted, pty/async true explicitly rejected.
-		assert!(validate_tool_arguments("bash", &json!({"command": "pwd", "cwd": "sub"}), &config).is_ok());
-		assert!(validate_tool_arguments("bash", &json!({"command": "pwd", "cwd": "  "}), &config).is_err());
-		assert!(validate_tool_arguments("bash", &json!({"command": "pwd", "pty": false}), &config).is_ok());
+		assert!(
+			validate_tool_arguments("bash", &json!({"command": "pwd", "cwd": "sub"}), &config).is_ok()
+		);
+		assert!(
+			validate_tool_arguments("bash", &json!({"command": "pwd", "cwd": "  "}), &config).is_err()
+		);
+		assert!(
+			validate_tool_arguments("bash", &json!({"command": "pwd", "pty": false}), &config).is_ok()
+		);
 		assert!(
 			validate_tool_arguments("bash", &json!({"command": "pwd", "pty": true}), &config)
 				.expect_err("pty rejected")
@@ -5537,7 +5805,12 @@ mod tests {
 
 	#[async_trait::async_trait]
 	impl Shell for MemoryShell {
-		async fn exec(&self, _command: &str, _timeout: Option<std::time::Duration>, _cancel: CancelSignal) -> Result<ShellOutput> {
+		async fn exec(
+			&self,
+			_command: &str,
+			_timeout: Option<std::time::Duration>,
+			_cancel: CancelSignal,
+		) -> Result<ShellOutput> {
 			Ok(ShellOutput {
 				stdout: String::new(),
 				stderr: String::new(),
@@ -5554,7 +5827,12 @@ mod tests {
 
 	#[async_trait::async_trait]
 	impl Shell for ProgressShell {
-		async fn exec(&self, _command: &str, _timeout: Option<std::time::Duration>, _cancel: CancelSignal) -> Result<ShellOutput> {
+		async fn exec(
+			&self,
+			_command: &str,
+			_timeout: Option<std::time::Duration>,
+			_cancel: CancelSignal,
+		) -> Result<ShellOutput> {
 			Ok(ShellOutput {
 				stdout: "hello".to_string(),
 				stderr: String::new(),
@@ -5835,8 +6113,17 @@ mod tests {
 
 	#[async_trait::async_trait]
 	impl Shell for RecordingShell {
-		async fn exec(&self, command: &str, timeout: Option<Duration>, _cancel: CancelSignal) -> Result<ShellOutput> {
-			self.commands.lock().expect("commands").push((command.to_string(), timeout));
+		async fn exec(
+			&self,
+			command: &str,
+			timeout: Option<Duration>,
+			_cancel: CancelSignal,
+		) -> Result<ShellOutput> {
+			self
+				.commands
+				.lock()
+				.expect("commands")
+				.push((command.to_string(), timeout));
 			Ok(ShellOutput {
 				stdout: "ok".to_string(),
 				stderr: String::new(),
@@ -5912,10 +6199,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn ast_edit_queue_newest_first_reject_empty_and_retain_failed() {
-		let initial: HashMap<String, String> = [
-			("a.txt".to_string(), "foo".to_string()),
-			("b.txt".to_string(), "baz".to_string()),
-		]
+		let initial: HashMap<String, String> =
+			[("a.txt".to_string(), "foo".to_string()), ("b.txt".to_string(), "baz".to_string())]
 		.into_iter()
 		.collect();
 		let workspace = Arc::new(MemoryWorkspace {
@@ -5926,20 +6211,33 @@ mod tests {
 		let file_search = Arc::new(MemoryFileSearch { files: Mutex::new(initial) });
 		let mut actor = batch_a_actor(workspace.clone(), Arc::new(MemoryShell), file_search.clone());
 		let (_tx, cancel) = watch::channel(false);
-		let stage = |pat: &str, out: &str, path: &str| {
-			json!({"ops": [{"pat": pat, "out": out}], "paths": [path]})
-		};
-		actor.execute_tool_inner("ast_edit", &stage("foo", "bar", "a.txt"), &cancel, "").await.expect("stage a");
-		actor.execute_tool_inner("ast_edit", &stage("baz", "qux", "b.txt"), &cancel, "").await.expect("stage b");
+		let stage = |pat: &str, out: &str, path: &str| json!({"ops": [{"pat": pat, "out": out}], "paths": [path]});
+		actor
+			.execute_tool_inner("ast_edit", &stage("foo", "bar", "a.txt"), &cancel, "")
+			.await
+			.expect("stage a");
+		actor
+			.execute_tool_inner("ast_edit", &stage("baz", "qux", "b.txt"), &cancel, "")
+			.await
+			.expect("stage b");
 		assert_eq!(actor.ast_pending.len(), 2);
 		// Resolve applies the newest (b) first, not the oldest staged (a).
 		let resolved = actor
-			.execute_tool_inner("write", &json!({"path": "xd://resolve", "content": "why"}), &cancel, "")
+			.execute_tool_inner(
+				"write",
+				&json!({"path": "xd://resolve", "content": "why"}),
+				&cancel,
+				"",
+			)
 			.await
 			.expect("resolve");
 		assert!(resolved.ok, "resolve ok: {resolved:?}");
 		assert_eq!(workspace.files.lock().expect("files")["b.txt"], "qux");
-		assert_eq!(workspace.files.lock().expect("files")["a.txt"], "foo", "older preview still staged");
+		assert_eq!(
+			workspace.files.lock().expect("files")["a.txt"],
+			"foo",
+			"older preview still staged"
+		);
 		assert_eq!(actor.ast_pending.len(), 1);
 		let rejected = actor
 			.execute_tool_inner("write", &json!({"path": "xd://reject", "content": "no"}), &cancel, "")
@@ -5976,7 +6274,12 @@ mod tests {
 			.await
 			.expect("stage both");
 		let partial = actor
-			.execute_tool_inner("write", &json!({"path": "xd://resolve", "content": "why"}), &cancel, "")
+			.execute_tool_inner(
+				"write",
+				&json!({"path": "xd://resolve", "content": "why"}),
+				&cancel,
+				"",
+			)
 			.await
 			.expect("partial resolve");
 		assert!(!partial.ok, "partial apply fails: {partial:?}");
@@ -5987,7 +6290,12 @@ mod tests {
 		assert_eq!(actor.ast_pending[0].files[0].path, "b.txt");
 		workspace.write_failures.lock().expect("failures").clear();
 		let retried = actor
-			.execute_tool_inner("write", &json!({"path": "xd://resolve", "content": "again"}), &cancel, "")
+			.execute_tool_inner(
+				"write",
+				&json!({"path": "xd://resolve", "content": "again"}),
+				&cancel,
+				"",
+			)
 			.await
 			.expect("retry resolve");
 		assert!(retried.ok, "retry ok: {retried:?}");
@@ -6300,7 +6608,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn empty_stop_response_completes_and_next_prompt_is_not_blocked() {
+	async fn empty_stop_retries_then_terminal_failure_and_next_prompt_is_not_blocked() {
 		let sink_events = Arc::new(Mutex::new(Vec::new()));
 		let requests = Arc::new(Mutex::new(Vec::new()));
 		let empty = || ModelResponse {
@@ -6321,13 +6629,14 @@ mod tests {
 			usage: None,
 			finish_reason: None,
 		});
-		// Turn 2: three empty stops exhaust the retry budget and the turn
-		// completes without an assistant message.
+		// Turn 2: three empty stops hit the cap; the turn fails
+		// terminally (reason `empty_stop`), not a silent completion.
 		responses.push_back(empty());
 		responses.push_back(empty());
 		responses.push_back(empty());
+		let store = Arc::new(MemorySessionLog::default());
 		let host = AppHost::new(
-			Arc::new(MemorySessionLog::default()),
+			store.clone(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
 				requests: Arc::clone(&requests),
@@ -6364,14 +6673,16 @@ mod tests {
 			)
 			.await
 			.expect("second prompt");
-		wait_for_completed(&sink_events, 2).await;
+		wait_for_terminal(&sink_events, 2).await;
 		let recorded = requests.lock().expect("requests");
 		assert_eq!(recorded.len(), 6);
 		let second_messages = &recorded[3].messages;
 		assert!(
-			second_messages.iter().any(|message| message.role == MessageRole::User
-				&& message.text.starts_with("Date (UTC): ")
-				&& message.text.ends_with("hello")),
+			second_messages
+				.iter()
+				.any(|message| message.role == MessageRole::User
+					&& message.text.starts_with("Date (UTC): ")
+					&& message.text.ends_with("hello")),
 			"first user copy carries unconditional date/cwd prefix: {second_messages:?}"
 		);
 		assert!(
@@ -6386,6 +6697,544 @@ mod tests {
 					&& message.tool_calls.is_empty()
 					&& message.text.trim().is_empty()))
 		);
+		let events = stored_events(&store, &session_id);
+		let finished: Vec<&TurnFinishedData> = events
+			.iter()
+			.filter_map(|event| match &event.kind {
+				EventKind::TurnFinished { data, .. } => Some(data),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(finished.len(), 2, "both turns finished: {events:?}");
+		assert_eq!(finished[0].status, TurnStatus::Completed);
+		assert_eq!(finished[1].status, TurnStatus::Failed);
+		assert_eq!(finished[1].reason.as_deref(), Some("empty_stop"));
+		assert!(
+			finished[1]
+				.error
+				.as_ref()
+				.is_some_and(|error| error.message.contains("empty")),
+			"empty terminal carries error text: {:?}",
+			finished[1].error
+		);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn retryable_error_after_emitted_delta_is_not_retried() {
+		struct EmitThenFail {
+			calls: Arc<Mutex<usize>>,
+		}
+		#[async_trait::async_trait]
+		impl ModelGateway for EmitThenFail {
+			async fn stream(
+				&self,
+				_request: ModelRequest,
+				_cancel: CancelSignal,
+				on_delta: DeltaCallback,
+			) -> Result<ModelResponse> {
+				*self.calls.lock().expect("calls") += 1;
+				on_delta(ModelDelta::Text("partial".to_string()));
+				Err(ApiError::new(ErrorCode::RateLimited, "slow down"))
+			}
+
+			async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+				Ok(Vec::new())
+			}
+		}
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let calls = Arc::new(Mutex::new(0usize));
+		let store = Arc::new(MemorySessionLog::default());
+		let host = AppHost::new(
+			store.clone(),
+			Arc::new(EmitThenFail { calls: Arc::clone(&calls) }),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
+		wait_for_terminal(&sink_events, 1).await;
+		assert_eq!(*calls.lock().expect("calls"), 1, "emitted delta vetoes replay");
+		let events = stored_events(&store, &session_id);
+		let finished = events.iter().find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		});
+		let finished = finished.expect("turn finished");
+		assert_eq!(finished.status, TurnStatus::Failed);
+		assert_eq!(finished.error.as_ref().expect("error").code, ErrorCode::RateLimited);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn conflict_error_is_retried() {
+		struct ConflictThenOk {
+			calls: Arc<Mutex<usize>>,
+		}
+		#[async_trait::async_trait]
+		impl ModelGateway for ConflictThenOk {
+			async fn stream(
+				&self,
+				_request: ModelRequest,
+				_cancel: CancelSignal,
+				_on_delta: DeltaCallback,
+			) -> Result<ModelResponse> {
+				let mut calls = self.calls.lock().expect("calls");
+				*calls += 1;
+				if *calls == 1 {
+					return Err(ApiError::conflict("409 from provider"));
+				}
+				Ok(ModelResponse {
+					text: "ok".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: Some("stop".to_string()),
+				})
+			}
+
+			async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+				Ok(Vec::new())
+			}
+		}
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let calls = Arc::new(Mutex::new(0usize));
+		let host = AppHost::new(
+			Arc::new(MemorySessionLog::default()),
+			Arc::new(ConflictThenOk { calls: Arc::clone(&calls) }),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
+		wait_for_completed(&sink_events, 1).await;
+		assert_eq!(*calls.lock().expect("calls"), 2, "409 retried once then succeeds");
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn reasoning_only_stops_are_empty_and_terminal_usage_is_journaled() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let usage =
+			|| ModelUsage { input_tokens: Some(10), output_tokens: Some(2), ..ModelUsage::default() };
+		let mut responses = std::collections::VecDeque::new();
+		for reasoning in ["t1", "t2", "t3"] {
+			responses.push_back(ModelResponse {
+				text: String::new(),
+				tool_calls: Vec::new(),
+				reasoning: reasoning.to_string(),
+				usage: Some(usage()),
+				finish_reason: Some("stop".to_string()),
+			});
+		}
+		let store = Arc::new(MemorySessionLog::default());
+		let host = AppHost::new(
+			store.clone(),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::clone(&requests),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
+		wait_for_terminal(&sink_events, 1).await;
+		assert_eq!(requests.lock().expect("requests").len(), 3, "reasoning-only retried to cap");
+		let events = stored_events(&store, &session_id);
+		let assistants: Vec<&AssistantMessageData> = events
+			.iter()
+			.filter_map(|event| match &event.kind {
+				EventKind::AssistantMessage { data, .. } => Some(data),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(assistants.len(), 1, "terminal usage row journaled: {events:?}");
+		let usage = assistants[0].usage.as_ref().expect("usage");
+		assert_eq!(usage.input_tokens, Some(30), "empty attempts' billed input folded in");
+		assert_eq!(usage.output_tokens, Some(6));
+		assert_eq!(assistants[0].reasoning, "t3", "last reasoning preserved");
+		let finished = events.iter().find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		});
+		let finished = finished.expect("turn finished");
+		assert_eq!(finished.status, TurnStatus::Failed);
+		assert_eq!(finished.reason.as_deref(), Some("empty_stop"));
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn steer_skips_remaining_tools_in_batch() {
+		struct AskFirstThinkPolicy;
+		impl Policy for AskFirstThinkPolicy {
+			fn evaluate(&self, tool: &str, args: &Value) -> PolicyAction {
+				if tool == "think" && args.get("thoughts").and_then(Value::as_str) == Some("first") {
+					PolicyAction::Ask
+				} else {
+					PolicyAction::Allow
+				}
+			}
+		}
+		struct GatedApproval {
+			entered: Arc<AtomicBool>,
+			release: Arc<tokio::sync::Notify>,
+		}
+		#[async_trait::async_trait]
+		impl ApprovalPort for GatedApproval {
+			async fn request(
+				&self,
+				_prompt: ApprovalPrompt,
+				_cancel: CancelSignal,
+			) -> ApprovalDecision {
+				self.entered.store(true, Ordering::SeqCst);
+				self.release.notified().await;
+				ApprovalDecision::Allow
+			}
+
+			fn respond(&self, _request_id: &str, _allow: bool) -> Result<()> {
+				Ok(())
+			}
+
+			fn set_foreground(&self, _active: bool) {}
+		}
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let mut responses = std::collections::VecDeque::new();
+		responses.push_back(ModelResponse {
+			text: String::new(),
+			tool_calls: vec![
+				ToolCall {
+					id: "c1".to_string(),
+					name: "think".to_string(),
+					arguments: json!({"thoughts": "first"}),
+				},
+				ToolCall {
+					id: "c2".to_string(),
+					name: "think".to_string(),
+					arguments: json!({"thoughts": "second"}),
+				},
+			],
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("stop".to_string()),
+		});
+		responses.push_back(ModelResponse {
+			text: "after steer".to_string(),
+			tool_calls: Vec::new(),
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("stop".to_string()),
+		});
+		let entered = Arc::new(AtomicBool::new(false));
+		let release = Arc::new(tokio::sync::Notify::new());
+		let store = Arc::new(MemorySessionLog::default());
+		let host = AppHost::new(
+			store.clone(),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::clone(&requests),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AskFirstThinkPolicy),
+			Arc::new(GatedApproval { entered: Arc::clone(&entered), release: Arc::clone(&release) }),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
+		for _ in 0..200 {
+			if entered.load(Ordering::SeqCst) {
+				break;
+			}
+			tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+		}
+		assert!(entered.load(Ordering::SeqCst), "approval for first tool reached");
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p2", "text": "steer now", "model": "m"}),
+			)
+			.await
+			.expect("steer accepted");
+		release.notify_one();
+		wait_for_completed(&sink_events, 1).await;
+		let events = stored_events(&store, &session_id);
+		let results: Vec<&ToolResultData> = events
+			.iter()
+			.filter_map(|event| match &event.kind {
+				EventKind::ToolResult { data, .. } => Some(data),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(results.len(), 2, "both calls journaled: {events:?}");
+		assert!(results[0].ok, "first tool ran: {results:?}");
+		assert!(!results[1].ok, "second tool skipped");
+		assert!(
+			results[1]
+				.content
+				.as_deref()
+				.is_some_and(|text| text.contains("new user message")),
+			"skip content notes the steer: {:?}",
+			results[1].content
+		);
+		assert_eq!(requests.lock().expect("requests").len(), 2, "steer absorbed at loop top");
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn cancel_after_bash_completes_keeps_real_result() {
+		struct GatedShell {
+			entered: Arc<AtomicBool>,
+			release: Arc<tokio::sync::Notify>,
+		}
+		#[async_trait::async_trait]
+		impl Shell for GatedShell {
+			async fn exec(
+				&self,
+				_command: &str,
+				_timeout: Option<Duration>,
+				_cancel: CancelSignal,
+			) -> Result<ShellOutput> {
+				self.entered.store(true, Ordering::SeqCst);
+				self.release.notified().await;
+				Ok(ShellOutput {
+					stdout: "done-output".to_string(),
+					stderr: String::new(),
+					exit_code: Some(0),
+					truncated: false,
+					timed_out: false,
+				})
+			}
+		}
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let mut responses = std::collections::VecDeque::new();
+		responses.push_back(ModelResponse {
+			text: String::new(),
+			tool_calls: vec![ToolCall {
+				id: "c1".to_string(),
+				name: "bash".to_string(),
+				arguments: json!({"command": "echo hi"}),
+			}],
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("stop".to_string()),
+		});
+		let entered = Arc::new(AtomicBool::new(false));
+		let release = Arc::new(tokio::sync::Notify::new());
+		let store = Arc::new(MemorySessionLog::default());
+		let host = AppHost::new(
+			store.clone(),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::clone(&requests),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(GatedShell { entered: Arc::clone(&entered), release: Arc::clone(&release) }),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
+		for _ in 0..200 {
+			if entered.load(Ordering::SeqCst) {
+				break;
+			}
+			tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+		}
+		assert!(entered.load(Ordering::SeqCst), "bash reached the gated shell");
+		host
+			.execute("turn.cancel", json!({"session_id": session_id}))
+			.await
+			.expect("cancel");
+		release.notify_one();
+		wait_for_terminal(&sink_events, 1).await;
+		let events = stored_events(&store, &session_id);
+		let result = events.iter().find_map(|event| match &event.kind {
+			EventKind::ToolResult { data, .. } => Some(data),
+			_ => None,
+		});
+		let result = result.expect("tool result journaled");
+		assert!(result.ok, "completed bash keeps its real result: {result:?}");
+		assert!(
+			result
+				.content
+				.as_deref()
+				.is_some_and(|text| text.contains("done-output")),
+			"real output journaled: {:?}",
+			result.content
+		);
+		let finished = events.iter().find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		});
+		assert_eq!(finished.expect("finished").status, TurnStatus::Cancelled);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn unavailable_ask_aborts_turn_and_skips_remaining_tools() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let mut responses = std::collections::VecDeque::new();
+		responses.push_back(ModelResponse {
+			text: String::new(),
+			tool_calls: vec![
+				ToolCall {
+					id: "c1".to_string(),
+					name: "ask".to_string(),
+					arguments: json!({"questions": [{"id": "q1", "question": "Pick?", "options": [{"label": "A"}, {"label": "B"}]}]}),
+				},
+				ToolCall {
+					id: "c2".to_string(),
+					name: "think".to_string(),
+					arguments: json!({"thoughts": "later"}),
+				},
+			],
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("stop".to_string()),
+		});
+		let store = Arc::new(MemorySessionLog::default());
+		let host = AppHost::new(
+			store.clone(),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::clone(&requests),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+			)
+			.await
+			.expect("prompt");
+		wait_for_terminal(&sink_events, 1).await;
+		assert_eq!(requests.lock().expect("requests").len(), 1, "ask abort ends the turn");
+		let events = stored_events(&store, &session_id);
+		let results: Vec<&ToolResultData> = events
+				.iter()
+			.filter_map(|event| match &event.kind {
+				EventKind::ToolResult { data, .. } => Some(data),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(results.len(), 2, "both calls journaled: {events:?}");
+		assert!(!results[0].ok, "ask cancelled");
+		assert!(!results[1].ok, "remaining tool not executed after ask abort");
+		assert_eq!(
+			results[1].error.as_ref().expect("second error").code,
+			ErrorCode::Cancelled,
+			"second tool cancelled-filled: {results:?}"
+		);
+		let finished = events.iter().find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		});
+		assert_eq!(finished.expect("finished").status, TurnStatus::Cancelled);
 		host.shutdown().await;
 	}
 
@@ -7175,11 +8024,15 @@ mod tests {
 		let events = sink_events.lock().expect("events");
 		let started = events
 			.iter()
-			.position(|event| matches!(event, AgentEvent::ToolStarted { call_id, .. } if call_id == "c1"))
+			.position(
+				|event| matches!(event, AgentEvent::ToolStarted { call_id, .. } if call_id == "c1"),
+			)
 			.expect("tool.started");
 		let result = events
 			.iter()
-			.position(|event| matches!(event, AgentEvent::ToolResult { call_id, .. } if call_id == "c1"))
+			.position(
+				|event| matches!(event, AgentEvent::ToolResult { call_id, .. } if call_id == "c1"),
+			)
 			.expect("tool.result");
 		let updates: Vec<(usize, &str)> = events
 			.iter()
@@ -8041,7 +8894,11 @@ mod tests {
 				responses: Mutex::new(std::collections::VecDeque::new()),
 				requests: Arc::new(Mutex::new(Vec::new())),
 			}),
-			Arc::new(MemoryWorkspace { files: Mutex::new(HashMap::new()), external, write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())) }),
+			Arc::new(MemoryWorkspace {
+				files: Mutex::new(HashMap::new()),
+				external,
+				write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+			}),
 			"test".to_string(),
 			Arc::new(MemoryShell),
 			Arc::new(MemoryFileSearch { files: Mutex::new(map) }),
@@ -8104,11 +8961,7 @@ mod tests {
 			history,
 			vec![1, 2, 3, 4, 5, 6],
 			HashMap::new(),
-			Some(ContextUsage {
-				used_tokens: 900,
-				window: Some(1000),
-				percent: Some(90),
-			}),
+			Some(ContextUsage { used_tokens: 900, window: Some(1000), percent: Some(90) }),
 			Vec::new(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(std::collections::VecDeque::from([ModelResponse {
@@ -8133,18 +8986,22 @@ mod tests {
 			Arc::new(Mutex::new(None)),
 		);
 		let (_cancel_tx, cancel_rx) = watch::channel(false);
-		actor.maybe_compact_history("m1", &cancel_rx).await;
+		actor.maybe_compact_history("m1", &cancel_rx, 400).await;
 		let journaled = writer_events.lock().expect("writer");
 		assert_eq!(journaled.len(), 1);
 		match &journaled[0].kind {
 			EventKind::ContextCompacted {
 				compacted_until_seq,
 				tokens_before,
+				tokens_after,
 				summary,
 				..
 			} => {
 				assert_eq!(*compacted_until_seq, 2);
 				assert_eq!(*tokens_before, 900);
+				// tokens_after includes the 400 system-block tokens
+				// passed in plus the summary + kept tail estimates.
+				assert!(*tokens_after >= 400, "tokens_after={tokens_after}");
 				assert!(summary.contains("ship the thing"));
 			},
 			other => panic!("expected compaction event, got {other:?}"),
@@ -8156,12 +9013,9 @@ mod tests {
 		assert_eq!(actor.history_seqs.len(), actor.history.len());
 		// Second trigger over the same crossing is a no-op (anti-loop:
 		// only the framed summary precedes the next user boundary).
-		actor.last_context = Some(ContextUsage {
-			used_tokens: 900,
-			window: Some(1000),
-			percent: Some(90),
-		});
-		actor.maybe_compact_history("m1", &cancel_rx).await;
+		actor.last_context =
+			Some(ContextUsage { used_tokens: 900, window: Some(1000), percent: Some(90) });
+		actor.maybe_compact_history("m1", &cancel_rx, 0).await;
 		assert_eq!(writer_events.lock().expect("writer").len(), 1);
 	}
 
@@ -8188,7 +9042,13 @@ mod tests {
 			.write_text(".omp/APPEND_SYSTEM.md", "append-body")
 			.await
 			.expect("write append");
-		let blocks = SessionActor::build_context_blocks(Arc::clone(&actor.workspace), &actor.config, &actor.workspace_name, "m1").await;
+		let blocks = SessionActor::build_context_blocks(
+			Arc::clone(&actor.workspace),
+			&actor.config,
+			&actor.workspace_name,
+			"m1",
+		)
+		.await;
 		assert_eq!(blocks.len(), 1, "blank base prompt yields workspace block only: {blocks:?}");
 		let block = &blocks[0];
 		assert!(block.contains("- workspace: test"), "workspace line: {block}");
@@ -8209,7 +9069,13 @@ mod tests {
 			.write_text("AGENTS.md", &big)
 			.await
 			.expect("write big agents");
-		let blocks = SessionActor::build_context_blocks(Arc::clone(&actor.workspace), &actor.config, &actor.workspace_name, "m").await;
+		let blocks = SessionActor::build_context_blocks(
+			Arc::clone(&actor.workspace),
+			&actor.config,
+			&actor.workspace_name,
+			"m",
+		)
+		.await;
 		let block = blocks.last().expect("workspace block");
 		assert!(block.contains("[...truncated]"), "oversize file truncated: {block:.80}");
 	}
@@ -8230,7 +9096,13 @@ mod tests {
 			.write_text("AGENTS.md", "shared-para\n\nroot-more")
 			.await
 			.expect("write root agents");
-		let blocks = SessionActor::build_context_blocks(Arc::clone(&actor.workspace), &actor.config, &actor.workspace_name, "m").await;
+		let blocks = SessionActor::build_context_blocks(
+			Arc::clone(&actor.workspace),
+			&actor.config,
+			&actor.workspace_name,
+			"m",
+		)
+		.await;
 		let block = blocks.last().expect("workspace block");
 		let user_at = block.find("user-rules").expect("user file present");
 		let near_at = block.find("near-para").expect("near ancestor present");
@@ -8245,15 +9117,22 @@ mod tests {
 
 	#[tokio::test]
 	async fn context_blocks_caps_keep_most_authoritative_tail() {
-		let external: Vec<(String, String)> =
-			(0..10).map(|index| (format!("/ext-{index}.md"), format!("ext-body-{index}"))).collect();
+		let external: Vec<(String, String)> = (0..10)
+			.map(|index| (format!("/ext-{index}.md"), format!("ext-body-{index}")))
+			.collect();
 		let actor = test_actor_with_external(&[], external);
 		actor
 			.workspace
 			.write_text("AGENTS.md", "root-body")
 			.await
 			.expect("write root agents");
-		let blocks = SessionActor::build_context_blocks(Arc::clone(&actor.workspace), &actor.config, &actor.workspace_name, "m").await;
+		let blocks = SessionActor::build_context_blocks(
+			Arc::clone(&actor.workspace),
+			&actor.config,
+			&actor.workspace_name,
+			"m",
+		)
+		.await;
 		let block = blocks.last().expect("workspace block");
 		assert_eq!(block.matches("<file path=").count(), MAX_CONTEXT_FILES, "file cap: {block}");
 		assert!(block.contains("ext-body-9"), "nearest external kept: {block}");
@@ -8426,7 +9305,12 @@ mod tests {
 			AskOutcome::Answered(self.answers.clone())
 		}
 
-		fn respond(&self, _request_id: &str, _answers: Vec<AskAnswer>, _cancelled: bool) -> Result<()> {
+		fn respond(
+			&self,
+			_request_id: &str,
+			_answers: Vec<AskAnswer>,
+			_cancelled: bool,
+		) -> Result<()> {
 			Ok(())
 		}
 
@@ -8607,7 +9491,11 @@ mod tests {
 			.await
 			.expect("seed");
 		let edited = actor
-			.execute_tool("edit", &json!({"path": "src/a.txt", "old": "three", "new": "THREE"}), &cancel)
+			.execute_tool(
+				"edit",
+				&json!({"path": "src/a.txt", "old": "three", "new": "THREE"}),
+				&cancel,
+			)
 			.await
 			.expect("edit executes");
 		assert!(edited.ok, "edit must succeed: {:?}", edited.error);

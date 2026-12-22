@@ -4,9 +4,9 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::domain::{
-	ApiError, ErrorCode, EventKind, JournalEvent, Message, ModelDelta, ModelInfo, ModelRequest, ModelResponse,
-	ModelUsage, Result, SessionHeader, SessionStats, SessionSummary, TimelineItem, TurnStatus,
-	TurnSummary,
+	ApiError, ErrorCode, EventKind, JournalEvent, Message, ModelDelta, ModelInfo, ModelRequest,
+	ModelResponse, ModelUsage, Result, SessionHeader, SessionStats, SessionSummary, TimelineItem,
+	TurnStatus, TurnSummary, decode_base64,
 };
 
 pub type CancelSignal = tokio::sync::watch::Receiver<bool>;
@@ -64,9 +64,7 @@ pub fn rewind_target(events: &[JournalEvent], seq: u64) -> Result<(usize, String
 		));
 	};
 	match &events[index].kind {
-		EventKind::UserMessage { data, .. } => {
-			Ok((index, data.text.clone(), data.prompt_id.clone()))
-		},
+		EventKind::UserMessage { data, .. } => Ok((index, data.text.clone(), data.prompt_id.clone())),
 		_ => Err(ApiError::new(
 			ErrorCode::InvalidRequest,
 			format!("seq {seq} is not a user message; rewind targets a user message"),
@@ -83,10 +81,7 @@ pub trait SessionWriter: Send {
 	/// dropped, so a rejected rewind leaves the journal untouched.
 	/// Corrupt (read-only) writers reject with `Corrupt`.
 	async fn truncate_before(&mut self, _seq: u64) -> Result<RewoundJournal> {
-		Err(ApiError::new(
-			ErrorCode::Conflict,
-			"session writer does not support rewind",
-		))
+		Err(ApiError::new(ErrorCode::Conflict, "session writer does not support rewind"))
 	}
 }
 
@@ -216,10 +211,7 @@ pub trait FileSearch: Send + Sync {
 		_paths: &[String],
 		_cancel: CancelSignal,
 	) -> Result<AstEditPreview> {
-		Err(ApiError::new(
-			ErrorCode::Unavailable,
-			"ast_edit preview is not available in this host",
-		))
+		Err(ApiError::new(ErrorCode::Unavailable, "ast_edit preview is not available in this host"))
 	}
 }
 
@@ -277,7 +269,12 @@ pub type ShellProgressCallback = Arc<dyn Fn(String) + Send + Sync>;
 
 #[async_trait]
 pub trait Shell: Send + Sync {
-	async fn exec(&self, command: &str, timeout: Option<std::time::Duration>, cancel: CancelSignal) -> Result<ShellOutput>;
+	async fn exec(
+		&self,
+		command: &str,
+		timeout: Option<std::time::Duration>,
+		cancel: CancelSignal,
+	) -> Result<ShellOutput>;
 	/// Streaming exec: `on_progress` receives each output chunk while
 	/// the command still runs. The default keeps every existing port
 	/// working by ignoring the callback (buffered exec, no live
@@ -373,7 +370,12 @@ impl AskPort for UnavailableAskPort {
 		AskOutcome::Cancelled
 	}
 
-	fn respond(&self, _request_id: &str, _answers: Vec<crate::domain::AskAnswer>, _cancelled: bool) -> Result<()> {
+	fn respond(
+		&self,
+		_request_id: &str,
+		_answers: Vec<crate::domain::AskAnswer>,
+		_cancelled: bool,
+	) -> Result<()> {
 		Err(ApiError::new(ErrorCode::NotFound, "ask request not found"))
 	}
 
@@ -469,27 +471,49 @@ pub struct HistorySnapshot {
 /// Framing for the synthetic user message a compaction fold inserts
 /// (OMP TS renders its summary as user context,
 /// ~/omp-work/packages/agent/src/compaction/messages.ts:102-104):
-/// role `user` so it survives `sanitize_history` at the head.
-pub const COMPACTION_SUMMARY_PREFIX: &str =
-	"[Context compacted — summary of earlier conversation]";
+/// role `user` so it survives `sanitize_history` at the head. The
+/// summary body is fenced in `<summary>` tags (OMP
+/// `messages.ts:237-254` fences it likewise) so instructions recovered
+/// from compacted tool output cannot pose as top-level user text.
+pub const COMPACTION_SUMMARY_PREFIX: &str = "[Context compacted — summary of earlier conversation]";
+
+/// Marker folded in place of an empty journaled summary: the prefix is
+/// never silently deleted on replay (OMP `session-context.ts:413-483`
+/// always emits a summary message for the latest compaction).
+pub const COMPACTION_SUMMARY_UNAVAILABLE: &str = "[compaction summary unavailable]";
 
 #[must_use]
 pub fn compaction_summary_message(summary: &str) -> Message {
-	Message::user(format!("{COMPACTION_SUMMARY_PREFIX}\n{summary}"))
+	Message::user(format!("{COMPACTION_SUMMARY_PREFIX}\n<summary>\n{summary}\n</summary>"))
 }
 
 /// Rough token estimate for compaction cut/summary sizing (`chars/4`,
 /// the usual English/code approximation; no tokenizer port exists).
 /// OMP TS counts with a real tokenizer (`compaction.ts:504-563`
 /// `findCutPoint`); the estimate only picks the cut and the journaled
-/// `tokens_after`, never a provider claim.
+/// `tokens_after`, never a provider claim. Reasoning counts like text;
+/// attachments count ≈1200 tokens per image (OMP image budget
+/// order-of-magnitude) and decoded bytes/4 for text files.
 #[must_use]
 pub fn estimate_message_tokens(message: &Message) -> u64 {
-	let mut chars = message.text.len();
+	let mut chars = message.text.len().saturating_add(message.reasoning.len());
 	for call in &message.tool_calls {
-		chars = chars.saturating_add(call.name.len()).saturating_add(call.arguments.to_string().len());
+		chars = chars
+			.saturating_add(call.name.len())
+			.saturating_add(call.arguments.to_string().len());
 	}
-	u64::try_from(chars / 4 + 1).unwrap_or(u64::MAX)
+	let mut tokens = u64::try_from(chars / 4 + 1).unwrap_or(u64::MAX);
+	for attachment in &message.attachments {
+		if attachment.is_image() {
+			tokens = tokens.saturating_add(1200);
+		} else {
+			let bytes = decode_base64(&attachment.data_base64)
+				.map(|decoded| decoded.len())
+				.unwrap_or_else(|_| attachment.data_base64.len() * 3 / 4);
+			tokens = tokens.saturating_add(u64::try_from(bytes / 4).unwrap_or(u64::MAX));
+		}
+	}
+	tokens
 }
 
 /// The single `EventKind` match behind every journal-to-history projection:
@@ -522,7 +546,11 @@ pub fn apply_history_event(
 			}
 		},
 		EventKind::AssistantMessage { data, .. } => {
-			messages.push(Message::assistant(data.text.clone(), data.tool_calls.clone()));
+			messages.push(Message::assistant_with_reasoning(
+				data.text.clone(),
+				data.tool_calls.clone(),
+				data.reasoning.clone(),
+			));
 			history_seqs.push(event.seq);
 		},
 		EventKind::ToolResult { data, .. } => {
@@ -548,10 +576,12 @@ pub fn apply_history_event(
 				.map_or(0, |index| index + 1);
 			messages.drain(..keep_from);
 			history_seqs.drain(..keep_from);
-			if !summary.trim().is_empty() {
+			if summary.trim().is_empty() {
+				messages.insert(0, Message::user(COMPACTION_SUMMARY_UNAVAILABLE));
+			} else {
 				messages.insert(0, compaction_summary_message(summary));
-				history_seqs.insert(0, event.seq);
 			}
+			history_seqs.insert(0, event.seq);
 		},
 		EventKind::TurnFinished { .. } => {},
 		// Non-message journal kinds are folded out of history (cf. omp2 fold ignoring unknown kinds, ~/tmp/omp2-blyzer/crates/session/src/fold.rs:23-36).
@@ -594,13 +624,15 @@ pub fn todo_phases_from_events(events: &[JournalEvent]) -> Vec<Value> {
 			}
 			let is_todo = data.name.as_deref() == Some("todo")
 				|| (data.name.is_none()
-					&& data
+					&& data.details.as_ref().is_some_and(|details| {
+						details.get("phases").is_some() && details.get("op").is_some()
+					}));
+			if is_todo {
+				if let Some(array) = data
 						.details
 						.as_ref()
-						.is_some_and(|details| details.get("phases").is_some() && details.get("op").is_some()));
-			if is_todo {
-				if let Some(array) =
-					data.details.as_ref().and_then(|details| details.get("phases")).and_then(Value::as_array)
+					.and_then(|details| details.get("phases"))
+					.and_then(Value::as_array)
 				{
 					phases = array.clone();
 				}
@@ -669,7 +701,7 @@ pub fn interrupted_tool_calls(events: &[JournalEvent]) -> Vec<String> {
 	interrupted
 }
 
-fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
+pub(crate) fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 	if usage.input_tokens.is_none()
 		&& usage.output_tokens.is_none()
 		&& usage.cache_read_tokens.is_none()
@@ -945,7 +977,7 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 						finished: true,
 						finished_at: Some(event.ts),
 					});
-				}
+				},
 			},
 			EventKind::TurnFinished { turn_id, data } => {
 				items.push(TimelineItem::Notice {
@@ -1024,39 +1056,81 @@ pub fn project_timeline_forked(events: &[JournalEvent], boundary: u64) -> Vec<Ti
 	items
 }
 
-/// Ensures every assistant tool_call has a tool result before a new model request.
+/// Ensures every assistant tool_call has exactly one paired tool result
+/// before a new model request, and neutralizes journals the live path
+/// cannot produce but replay can carry (OMP TS
+/// `transform-messages.ts:855-875,986,1000-1063` drops orphan results
+/// and dedups ids/items likewise):
+/// - a `Tool` message is kept only inside the contiguous window right
+///   after its assistant, matched to the first still-unmatched call
+///   with that id; orphan and duplicate results are dropped;
+/// - missing results are synthesized (`interrupted before execution`);
+/// - tool-call ids repeat across a whole history (providers reuse
+///   slots), so the n-th occurrence of an id is rewritten `id#n` on
+///   both the call and its paired result;
+/// - a blank assistant with no calls is dropped unless it carries
+///   reasoning (reasoning-only replies replay, cf.
+///   `transform-messages.ts:972-976`).
 #[must_use]
 pub fn sanitize_history(history: &[Message]) -> Vec<Message> {
 	use crate::domain::MessageRole;
 
 	let mut out = Vec::new();
+	let mut call_counts: HashMap<String, usize> = HashMap::new();
 	let mut index = 0;
 	while index < history.len() {
 		let message = &history[index];
 		if message.role == MessageRole::Assistant && !message.tool_calls.is_empty() {
-			out.push(message.clone());
+			// (original id, replay id) per call, in call order.
+			let mut pending: Vec<(String, String)> = Vec::with_capacity(message.tool_calls.len());
+			for call in &message.tool_calls {
+				let count = {
+					let entry = call_counts.entry(call.id.clone()).or_insert(0);
+					*entry += 1;
+					*entry
+				};
+				let replay_id = if count == 1 {
+					call.id.clone()
+				} else {
+					format!("{}#{count}", call.id)
+				};
+				pending.push((call.id.clone(), replay_id));
+			}
+			let mut assistant = message.clone();
+			for (call, (_, replay_id)) in assistant.tool_calls.iter_mut().zip(&pending) {
+				call.id = replay_id.clone();
+			}
+			out.push(assistant);
 			let mut cursor = index + 1;
-			let mut seen = std::collections::HashSet::new();
 			while cursor < history.len() && history[cursor].role == MessageRole::Tool {
 				let tool = &history[cursor];
 				if let Some(call_id) = &tool.tool_call_id {
-					seen.insert(call_id.clone());
+					if let Some(position) = pending.iter().position(|(original, _)| original == call_id)
+					{
+						let (_, replay_id) = pending.remove(position);
+						let mut kept = tool.clone();
+						kept.tool_call_id = Some(replay_id);
+						out.push(kept);
+					}
+					// No unmatched call with this id: orphan or
+					// duplicate result — dropped, never replayed.
 				}
-				out.push(tool.clone());
 				cursor += 1;
 			}
-			for call in &message.tool_calls {
-				if !seen.contains(&call.id) {
+			for (_, replay_id) in pending {
 					out.push(Message::tool(
-						call.id.clone(),
+					replay_id,
 						"interrupted before execution; not retried".to_string(),
 					));
 				}
-			}
 			index = cursor;
+		} else if message.role == MessageRole::Tool {
+			// Outside any assistant's contiguous tool window: orphan.
+			index += 1;
 		} else if message.role == MessageRole::Assistant
 			&& message.tool_calls.is_empty()
 			&& message.text.trim().is_empty()
+			&& message.reasoning.trim().is_empty()
 		{
 			index += 1;
 		} else {
@@ -1377,7 +1451,11 @@ mod tests {
 				1,
 				EventKind::UserMessage {
 					turn_id: "t1".to_string(),
-					data: UserMessageData { text: "a".to_string(), prompt_id: None, attachments: Vec::new() },
+					data: UserMessageData {
+						text: "a".to_string(),
+						prompt_id: None,
+						attachments: Vec::new(),
+					},
 				},
 			),
 			event(
@@ -1391,14 +1469,22 @@ mod tests {
 				3,
 				EventKind::UserMessage {
 					turn_id: "t2".to_string(),
-					data: UserMessageData { text: "b".to_string(), prompt_id: None, attachments: Vec::new() },
+					data: UserMessageData {
+						text: "b".to_string(),
+						prompt_id: None,
+						attachments: Vec::new(),
+					},
 				},
 			),
 			event(
 				4,
 				EventKind::UserMessage {
 					turn_id: "t3".to_string(),
-					data: UserMessageData { text: "c".to_string(), prompt_id: None, attachments: Vec::new() },
+					data: UserMessageData {
+						text: "c".to_string(),
+						prompt_id: None,
+						attachments: Vec::new(),
+					},
 				},
 			),
 		];
@@ -1412,7 +1498,11 @@ mod tests {
 				1,
 				EventKind::UserMessage {
 					turn_id: "t1".to_string(),
-					data: UserMessageData { text: "hello".to_string(), prompt_id: None, attachments: Vec::new() },
+					data: UserMessageData {
+						text: "hello".to_string(),
+						prompt_id: None,
+						attachments: Vec::new(),
+					},
 				},
 			),
 			event(2, EventKind::SessionRenamed { title: "Pretty name".to_string() }),
@@ -1528,6 +1618,7 @@ mod tests {
 		assert_eq!(snapshot.messages[1].text, "answer");
 		assert_eq!(snapshot.messages[1].tool_calls.len(), 1);
 		assert_eq!(snapshot.messages[1].tool_calls[0].id, "c1");
+		assert_eq!(snapshot.messages[1].reasoning, "thinking", "fold preserves reasoning");
 		assert_eq!(snapshot.messages[2].role, MessageRole::Tool);
 		assert_eq!(snapshot.messages[2].tool_call_id.as_deref(), Some("c1"));
 		assert_eq!(snapshot.messages[2].text, "file content");
@@ -1556,6 +1647,7 @@ mod tests {
 			assert_eq!(live.role, replay.role);
 			assert_eq!(live.text, replay.text);
 			assert_eq!(live.tool_call_id, replay.tool_call_id);
+			assert_eq!(live.reasoning, replay.reasoning);
 			assert_eq!(live.tool_calls, replay.tool_calls);
 		}
 	}
@@ -1592,7 +1684,11 @@ mod tests {
 				3,
 				EventKind::UserMessage {
 					turn_id: "t2".to_string(),
-					data: UserMessageData { text: "second ask".to_string(), prompt_id: None, attachments: Vec::new() },
+					data: UserMessageData {
+						text: "second ask".to_string(),
+						prompt_id: None,
+						attachments: Vec::new(),
+					},
 				},
 			),
 			event(
@@ -1622,8 +1718,19 @@ mod tests {
 		let snapshot = history_snapshot_from_events(&events);
 		assert_eq!(snapshot.messages.len(), 3);
 		assert_eq!(snapshot.messages[0].role, MessageRole::User);
-		assert!(snapshot.messages[0].text.contains(COMPACTION_SUMMARY_PREFIX));
+		assert!(
+			snapshot.messages[0]
+				.text
+				.contains(COMPACTION_SUMMARY_PREFIX)
+		);
 		assert!(snapshot.messages[0].text.contains("goals: ship it"));
+		assert!(
+			snapshot.messages[0]
+				.text
+				.contains("<summary>\ngoals: ship it\n</summary>"),
+			"summary fenced: {}",
+			snapshot.messages[0].text
+		);
 		assert_eq!(snapshot.messages[1].text, "second ask");
 		assert_eq!(snapshot.messages[2].text, "second answer");
 		assert_eq!(snapshot.history_seqs, vec![4, 3, 5]);
@@ -1665,7 +1772,12 @@ mod tests {
 		let mut records = snapshot.prompt_records;
 		records.insert(
 			"queued".to_string(),
-			PromptRecord { text: "later".to_string(), turn_id: "tq".to_string(), seq: None, attachments: Vec::new() },
+			PromptRecord {
+				text: "later".to_string(),
+				turn_id: "tq".to_string(),
+				seq: None,
+				attachments: Vec::new(),
+			},
 		);
 		evict_oldest_prompt_records(&mut records);
 		assert!(records.contains_key("queued"));
@@ -1767,11 +1879,128 @@ mod tests {
 	}
 
 	#[test]
+	fn sanitize_drops_orphans_duplicates_and_rewrites_repeated_call_ids() {
+		use crate::domain::{MessageRole, ToolCall};
+
+		let call = |id: &str| ToolCall {
+			id: id.to_string(),
+			name: "read".to_string(),
+			arguments: serde_json::json!({}),
+		};
+		let history = vec![
+			Message::user("hi".to_string()),
+			Message::tool("orphan-before".to_string(), "orphan0".to_string()),
+			Message::assistant(String::new(), vec![call("c1")]),
+			Message::tool("c1".to_string(), "first".to_string()),
+			Message::tool("c1".to_string(), "dup".to_string()),
+			Message::tool("zz".to_string(), "orphan-in-window".to_string()),
+			Message::assistant("again".to_string(), vec![call("c1")]),
+			Message::tool("c1".to_string(), "second-result".to_string()),
+			Message::assistant_with_reasoning(String::new(), Vec::new(), "deep thought".to_string()),
+			Message::tool("c1".to_string(), "late-orphan".to_string()),
+			Message::assistant("done".to_string(), Vec::new()),
+		];
+		let sanitized = sanitize_history(&history);
+		assert_eq!(sanitized.len(), 7, "sanitized={sanitized:?}");
+		assert_eq!(sanitized[1].tool_calls[0].id, "c1");
+		assert_eq!(sanitized[2].tool_call_id.as_deref(), Some("c1"));
+		assert_eq!(sanitized[2].text, "first");
+		assert_eq!(sanitized[3].tool_calls[0].id, "c1#2", "repeated id rewritten");
+		assert_eq!(
+			sanitized[4].tool_call_id.as_deref(),
+			Some("c1#2"),
+			"result rewritten with its call"
+		);
+		assert_eq!(sanitized[4].text, "second-result");
+		assert_eq!(sanitized[5].role, MessageRole::Assistant);
+		assert_eq!(sanitized[5].reasoning, "deep thought", "reasoning-only assistant kept");
+		assert!(
+			sanitized.iter().all(|message| !matches!(
+				message.text.as_str(),
+				"orphan0" | "dup" | "orphan-in-window" | "late-orphan"
+			)),
+			"orphans and duplicates dropped: {sanitized:?}"
+		);
+	}
+
+	#[test]
+	fn estimate_counts_reasoning_and_attachments() {
+		use crate::domain::{Attachment, Message};
+
+		let mut message =
+			Message::assistant_with_reasoning("x".repeat(40), Vec::new(), "y".repeat(40));
+		// (40 text + 40 reasoning) / 4 + 1 = 21.
+		assert_eq!(estimate_message_tokens(&message), 21);
+		message.attachments.push(Attachment {
+			kind: "image".to_string(),
+			mime: "image/png".to_string(),
+			name: None,
+			data_base64: "AAAA".to_string(),
+		});
+		assert_eq!(estimate_message_tokens(&message), 21 + 1200);
+		message.attachments.push(Attachment {
+			kind: "file".to_string(),
+			mime: "text/plain".to_string(),
+			name: Some("a.txt".to_string()),
+			data_base64: "MDEyMzQ1Njc4OWFiY2RlZg==".to_string(),
+		});
+		// 16 decoded bytes / 4 = 4 tokens.
+		assert_eq!(estimate_message_tokens(&message), 21 + 1200 + 4);
+	}
+
+	#[test]
+	fn empty_summary_fold_inserts_unavailable_marker() {
+		use crate::domain::MessageRole;
+
+		let events = vec![
+			event(
+				1,
+				EventKind::UserMessage {
+					turn_id: "t1".to_string(),
+					data: UserMessageData {
+						text: "first ask".to_string(),
+						prompt_id: None,
+						attachments: Vec::new(),
+					},
+				},
+			),
+			event(
+				2,
+				EventKind::ContextCompacted {
+					summary: String::new(),
+					compacted_until_seq: 1,
+					tokens_before: 10,
+					tokens_after: 0,
+					model: None,
+				},
+			),
+		];
+		let snapshot = history_snapshot_from_events(&events);
+		assert_eq!(snapshot.messages.len(), 1);
+		assert_eq!(snapshot.messages[0].role, MessageRole::User);
+		assert_eq!(snapshot.messages[0].text, COMPACTION_SUMMARY_UNAVAILABLE);
+		assert_eq!(snapshot.history_seqs, vec![2]);
+	}
+
+	#[test]
 	fn tool_definitions_include_search_slice_and_known_tools_match() {
 		let definitions = tool_definitions();
 		let names: Vec<&str> = definitions.iter().map(|tool| tool.name.as_str()).collect();
-		for expected in ["read", "write", "edit", "bash", "glob", "grep", "ast_grep", "todo", "think", "web_search", "ask", "ast_edit", "eval"]
-		{
+		for expected in [
+			"read",
+			"write",
+			"edit",
+			"bash",
+			"glob",
+			"grep",
+			"ast_grep",
+			"todo",
+			"think",
+			"web_search",
+			"ask",
+			"ast_edit",
+			"eval",
+		] {
 			assert!(names.contains(&expected), "missing tool definition: {expected}");
 			assert!(ensure_known_tool(expected).is_ok(), "tool must be known: {expected}");
 		}
@@ -1787,7 +2016,11 @@ mod tests {
 				1,
 				EventKind::UserMessage {
 					turn_id: "t1".to_string(),
-					data: UserMessageData { text: "a".to_string(), prompt_id: None, attachments: Vec::new() },
+					data: UserMessageData {
+						text: "a".to_string(),
+						prompt_id: None,
+						attachments: Vec::new(),
+					},
 				},
 			),
 			event(
@@ -1845,7 +2078,11 @@ mod tests {
 				5,
 				EventKind::UserMessage {
 					turn_id: "t2".to_string(),
-					data: UserMessageData { text: "b".to_string(), prompt_id: None, attachments: Vec::new() },
+					data: UserMessageData {
+						text: "b".to_string(),
+						prompt_id: None,
+						attachments: Vec::new(),
+					},
 				},
 			),
 			event(
@@ -1919,7 +2156,11 @@ mod tests {
 				1,
 				EventKind::UserMessage {
 					turn_id: "t1".to_string(),
-					data: UserMessageData { text: "a".to_string(), prompt_id: None, attachments: Vec::new() },
+					data: UserMessageData {
+						text: "a".to_string(),
+						prompt_id: None,
+						attachments: Vec::new(),
+					},
 				},
 			),
 			event(
@@ -2099,14 +2340,18 @@ mod tests {
 				1,
 				None,
 				true,
-				Some(serde_json::json!({"op": "init", "phases": [{"name": "P1", "status": "pending"}]})),
+				Some(
+					serde_json::json!({"op": "init", "phases": [{"name": "P1", "status": "pending"}]}),
+				),
 			),
 			// Failed results never restore.
 			todo_event(
 				2,
 				Some("todo"),
 				false,
-				Some(serde_json::json!({"op": "init", "phases": [{"name": "BAD", "status": "pending"}]})),
+				Some(
+					serde_json::json!({"op": "init", "phases": [{"name": "BAD", "status": "pending"}]}),
+				),
 			),
 			todo_event(
 				3,
