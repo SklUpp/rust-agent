@@ -1135,7 +1135,8 @@ python3 .github/scripts/check-docs.py
   и пустые `items` (OMP `atLeastLength(1)`); glob/grep/ast_grep принимают
   списки путей через `;` (`split_path_list` в движке: корни опрашиваются
   по очереди, glob дедуплицирует и режется общим limit, grep/ast_grep
-  отбрасывают «No matches found» пустых корней); у хост-сканирования
+  отбрасывают «No matches found» пустых корней; limit/skip grep/ast_grep
+  применяются к каждому корню отдельно); у хост-сканирования
   появились дедлайны — glob 5 с, grep/ast_grep 30 с (OMP `glob.ts`/`grep.ts`),
   превышение отдаёт `ErrorCode::Timeout` вместо вечного скана до отмены.
 - Фаза чата в интерфейсе типизирована (`UiPhase` вместо свободной строки статуса движка);

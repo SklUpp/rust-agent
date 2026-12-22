@@ -1049,21 +1049,19 @@ impl SessionActor {
 					return Err(ApiError::cancelled());
 				}
 				let combined = combine_output(&output);
-				let mut notice_source = if combined.is_empty() {
-					"(no output)".to_string()
-				} else {
-					combined
-				};
+				let (mut content, truncated) = truncate_text(&combined, max);
+				if content.is_empty() {
+					content = "(no output)".to_string();
+				}
 				if output.timed_out {
-					notice_source.push_str("\nCommand timed out");
+					content.push_str("\nCommand timed out");
 				} else if let Some(code) = output.exit_code {
 					if code != 0 {
-						notice_source.push_str(&format!("\n[Exit code: {code}]"));
+						content.push_str(&format!("\n[Exit code: {code}]"));
 					}
 				} else {
-					notice_source.push_str("\n[Exit code: unknown]");
+					content.push_str("\n[Exit code: unknown]");
 				}
-				let (content, truncated) = truncate_text(&notice_source, max);
 				let mut execution = ToolExecution {
 					ok: true,
 					content: Some(content),
@@ -1206,7 +1204,7 @@ impl SessionActor {
 			"think" => {
 				let _ = required_str(args, "thoughts")?;
 				Ok(ToolExecution::success("------".to_string(), false)
-					.with_details(json!({"recorded": true})))
+					.with_details(Some(json!({"recorded": true}))))
 			},
 			_ => Err(ApiError::invalid_request(format!("unknown tool: {name}"))),
 		}
