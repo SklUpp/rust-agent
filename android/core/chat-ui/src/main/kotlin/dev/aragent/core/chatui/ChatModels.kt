@@ -73,6 +73,24 @@ fun ToolRun.isBenignSkip(): Boolean {
     return interruption && !hardFailure
 }
 
+/** Roman numeral for todo phase headers (OMP todo widget: `IX. Name · n/m`). */
+fun romanPhaseLabel(index: Int): String {
+    if (index <= 0) return index.toString()
+    val table = listOf(
+        1000 to "M", 900 to "CM", 500 to "D", 400 to "CD", 100 to "C",
+        90 to "XC", 50 to "L", 40 to "XL", 10 to "X", 9 to "IX", 5 to "V", 4 to "IV", 1 to "I",
+    )
+    var remaining = index
+    val result = StringBuilder()
+    for ((amount, symbol) in table) {
+        while (remaining >= amount) {
+            result.append(symbol)
+            remaining -= amount
+        }
+    }
+    return result.toString()
+}
+
 sealed interface ChatTimelineItem {
     val key: String
 

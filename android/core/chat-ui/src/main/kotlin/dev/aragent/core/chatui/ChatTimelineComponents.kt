@@ -18,6 +18,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -129,11 +131,13 @@ fun UserMessageBubble(
                             onTextLayout = { if (!textExpanded) textOverflow = it.hasVisualOverflow },
                         )
                         if (textExpanded || textOverflow) {
-                            Text(
-                                text = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.clickable(role = Role.Button) { textExpanded = !textExpanded },
+                            Icon(
+                                imageVector = if (textExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .clickable(role = Role.Button) { textExpanded = !textExpanded }
+                                    .size(20.dp),
                             )
                         }
                     } else {
@@ -302,11 +306,13 @@ fun AssistantMessageCard(
                         SelectionContainer { markdown() }
                     }
                     if ((textExpanded || textTruncated) && !message.streaming) {
-                        Text(
-                            text = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.clickable(role = Role.Button) { textExpanded = !textExpanded },
+                        Icon(
+                            imageVector = if (textExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .clickable(role = Role.Button) { textExpanded = !textExpanded }
+                                .size(20.dp),
                         )
                     }
                 }
@@ -335,15 +341,16 @@ fun AssistantMessageCard(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (errorLines.size > 8) {
-                            Text(
-                                text = if (errorExpanded) {
-                                    stringResource(R.string.tool_show_less)
-                                } else {
-                                    stringResource(R.string.tool_more_lines, errorLines.size - 8)
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.clickable(role = Role.Button) { errorExpanded = !errorExpanded },
+                            Icon(
+                                imageVector = if (errorExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = stringResource(
+                                    if (errorExpanded) R.string.tool_show_less else R.string.tool_more_lines,
+                                    errorLines.size - 8,
+                                ),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .clickable(role = Role.Button) { errorExpanded = !errorExpanded }
+                                    .size(18.dp),
                             )
                         }
                     }

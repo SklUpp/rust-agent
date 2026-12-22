@@ -28,6 +28,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -144,9 +146,25 @@ fun ToolExecutionCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            Spacer(modifier = Modifier.weight(1f))
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
             }
             Box(modifier = Modifier.padding(start = 18.dp)) {
                 Column {
+                    if (presentation.targetLine.isNotBlank()) {
+                        Text(
+                            text = presentation.targetLine,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = titleColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (expanded) {
                         ExpandedToolPreview(
                             presentation = presentation,
@@ -578,6 +596,7 @@ private data class ToolPresentation(
     val primaryText: String,
     val argsInline: String,
     val argsText: String,
+    val targetLine: String,
 )
 
 private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
@@ -619,15 +638,13 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         else -> outputText
     }
     val (argsInline, argsText) = toolArgsPresentation(toolName, args, tool.args, isDiffEdit)
-    val header = when {
-        toolName == "edit" -> {
-            val path = editPath(args, tool.args)
-            if (path.isNullOrBlank()) "edit [diff]" else "edit:$path [diff]"
-        }
-        else -> {
-            val target = toolTargetSummary(toolName, args)
-            if (target.isNullOrBlank()) tool.name else "$toolName:$target"
-        }
+    val displayName = toolName.replaceFirstChar { it.uppercase() }
+    val header = if (toolName == "edit" && isDiffEdit) "$displayName [diff]" else displayName
+    val targetLine = when {
+        toolName == "edit" -> editPath(args, tool.args).orEmpty()
+        toolName == "bash" || toolName == "shell" ->
+            verbatimStringArg(args, "command")?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+        else -> toolTargetSummary(toolName, args).orEmpty()
     }
     return ToolPresentation(
         header = header,
@@ -636,6 +653,7 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         primaryText = primaryText,
         argsInline = argsInline,
         argsText = argsText,
+        targetLine = targetLine,
         diffLines = diffLines,
     )
 }
@@ -708,7 +726,7 @@ private fun structuredTodoText(detailsJson: String): String? {
     val errorText = (root.entries["error"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() }
     val lines = ArrayList<String>()
     if (errorText != null) lines += "error: $errorText"
-    for (phaseValue in phases) {
+    phases.forEachIndexed { phaseIndex, phaseValue ->
         val phase = phaseValue as? JsonValue.Obj ?: continue
         val name = (phase.entries["name"] as? JsonValue.Str)?.value.orEmpty()
         val tasks = (phase.entries["tasks"] as? JsonValue.Arr)?.items.orEmpty()
@@ -716,9 +734,9 @@ private fun structuredTodoText(detailsJson: String): String? {
             ((task as? JsonValue.Obj)?.entries?.get("status") as? JsonValue.Str)?.value == "completed"
         }
         if (name.isNotBlank()) {
-            lines += "$name  $done/${tasks.size}"
+            lines += "${romanPhaseLabel(phaseIndex + 1)}. $name · $done/${tasks.size}"
         }
-        for (taskValue in tasks) {
+        tasks.forEachIndexed { taskIndex, taskValue ->
             val task = taskValue as? JsonValue.Obj ?: continue
             val content = (task.entries["content"] as? JsonValue.Str)?.value
                 ?.takeIf { it.isNotBlank() } ?: continue
@@ -732,7 +750,8 @@ private fun structuredTodoText(detailsJson: String): String? {
             }
             val blocker = (task.entries["blocker"] as? JsonValue.Str)?.value
                 ?.takeIf { it.isNotBlank() }
-            lines += if (blocker != null) "$glyph $content — $blocker" else "$glyph $content"
+            val branch = if (taskIndex < tasks.lastIndex) "├─" else "└─"
+            lines += if (blocker != null) "$branch $glyph $content — $blocker" else "$branch $glyph $content"
         }
     }
     return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
@@ -757,7 +776,11 @@ private fun toolArgsPresentation(
         else -> null
     }
     if (verbatim != null) {
-        val inline = verbatim.lineSequence().firstOrNull()?.trim().orEmpty()
+        val inline = if (toolName == "bash" || toolName == "shell") {
+            ""
+        } else {
+            verbatim.lineSequence().firstOrNull()?.trim().orEmpty()
+        }
         return inline to verbatim
     }
     if (args != null && args.isEmpty()) return "" to ""

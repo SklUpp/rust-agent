@@ -69,6 +69,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonPrimitive
+import dev.aragent.core.chatui.romanPhaseLabel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -707,7 +708,7 @@ private sealed interface TimelineRow {
     }
 }
 
-private data class TodoUiItem(val content: String, val status: String, val phase: String = "")
+private data class TodoUiItem(val content: String, val status: String, val phase: String = "", val phaseIndex: Int = 0)
 
 private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> {
     val tool = timeline.lastOrNull {
@@ -729,7 +730,7 @@ private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> 
     }
     val phases = root["phases"] as? JsonArray ?: return emptyList()
     val result = ArrayList<TodoUiItem>()
-    for (phase in phases) {
+    for ((phaseIndex, phase) in phases.withIndex()) {
         val phaseObject = phase as? JsonObject ?: continue
         val phaseName = (phaseObject["name"] as? JsonPrimitive)?.contentOrNull ?: ""
         val tasks = phaseObject["tasks"] as? JsonArray ?: continue
@@ -738,7 +739,7 @@ private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> 
             val content = (obj["content"] as? JsonPrimitive)?.contentOrNull
                 ?.takeIf { it.isNotBlank() } ?: continue
             val status = (obj["status"] as? JsonPrimitive)?.contentOrNull ?: "pending"
-            result += TodoUiItem(content = content, status = status, phase = phaseName)
+            result += TodoUiItem(content = content, status = status, phase = phaseName, phaseIndex = phaseIndex)
         }
     }
     return result
@@ -1009,6 +1010,9 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
                         .padding(vertical = 4.dp),
                 ) {
                     val phaseGroups = items.groupBy { it.phase }
+                    val expandedPhase = phaseGroups.entries.firstOrNull { (_, groupItems) ->
+                        groupItems.any { it.status != "completed" && it.status != "abandoned" }
+                    }?.key
                     items(phaseGroups.size) { groupIndex ->
                         val (phase, phaseItems) = phaseGroups.entries.elementAt(groupIndex)
                         val doneCount = phaseItems.count { it.status == "completed" }
@@ -1022,21 +1026,16 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = phase,
+                                        text = "${romanPhaseLabel((phaseItems.firstOrNull()?.phaseIndex ?: 0) + 1)}. $phase · $doneCount/${phaseItems.size}",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    Text(
-                                        text = "$doneCount/${phaseItems.size}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
                                 }
                             }
-                            phaseItems.forEach { item ->
+                            if (phase == expandedPhase) phaseItems.forEachIndexed { itemIndex, item ->
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1048,6 +1047,11 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
+                                        Text(
+                                            text = if (itemIndex < phaseItems.lastIndex) "├─" else "└─",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                         Text(
                                             text = todoStatusGlyph(item.status),
                                             style = MaterialTheme.typography.labelMedium,
@@ -1074,6 +1078,7 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
                                         )
                                     }
                                 }
+                            }
                             }
                         }
                     }

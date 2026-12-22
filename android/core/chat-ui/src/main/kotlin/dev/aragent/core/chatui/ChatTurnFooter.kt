@@ -63,14 +63,9 @@ fun ChatTurnFooter(
     } else {
         null
     }
-    val timeParts = ArrayList<String>(2)
-    time?.let { timeParts += it }
-    durationMs?.takeIf { it > 0L }?.let { elapsed ->
-        timeParts += if (elapsed < 1000L) "${elapsed}ms" else formatElapsed(elapsed)
-    }
-    val timeLabel = timeParts.joinToString(" | ")
+    val timeLabel = time ?: ""
     val metrics = turnMetricsText(summary, durationMs)
-    val showOutcome = summary.hasAssistant || summary.outcome != ChatTurnOutcome.Completed
+    val showOutcome = summary.outcome != ChatTurnOutcome.Completed
     if (timeLabel.isEmpty() && metrics.isEmpty() && !showOutcome) return
     val outcomeLabel = when (summary.outcome) {
         ChatTurnOutcome.Completed -> stringResource(R.string.completed)
@@ -89,7 +84,6 @@ fun ChatTurnFooter(
             .padding(top = 4.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
@@ -138,30 +132,20 @@ fun ChatTurnFooter(
 private fun turnMetricsText(summary: ChatTurnSummary, durationMs: Long?): String {
     if (!summary.hasAssistant) return ""
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
-    val parts = ArrayList<String>(5)
-    // Prompt tokens include cache writes (input excludes cache
-    // read/write after normalization, so writes are added back).
+    val parts = ArrayList<String>(6)
+    // OMP footer shape: ↘ in ↷ out 💾 cache ⏱ duration ⚡ rate/s.
     val promptTokens = summary.tokensIn?.let { it + (summary.cacheWrite ?: 0L) }
-    parts += stringResource(
-        R.string.chat_metrics_in,
-        promptTokens?.let { formatTokens(it) } ?: placeholder,
-    )
-    parts += stringResource(
-        R.string.chat_metrics_out,
-        summary.tokensOut?.let { formatTokens(it) } ?: placeholder,
-    )
-    val cacheRead = summary.cacheRead
-    val cacheWrite = summary.cacheWrite
-    if (cacheRead != null && cacheRead > 0L) {
-        parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead))
-    }
-    if (cacheWrite != null && cacheWrite > 0L) {
-        parts += stringResource(R.string.chat_metrics_cache_write, formatTokens(cacheWrite))
+    parts += "↘ ${promptTokens?.let { formatTokens(it) } ?: placeholder}"
+    parts += "↷ ${summary.tokensOut?.let { formatTokens(it) } ?: placeholder}"
+    val cacheTotal = (summary.cacheRead ?: 0L) + (summary.cacheWrite ?: 0L)
+    if (cacheTotal > 0L) parts += "💾 ${formatTokens(cacheTotal)}"
+    durationMs?.takeIf { it > 0L }?.let { elapsed ->
+        parts += "⏱ ${if (elapsed < 1000L) "${elapsed}ms" else formatElapsed(elapsed)}"
     }
     val tokensOut = summary.tokensOut
     if (durationMs != null && durationMs > 100L && tokensOut != null && tokensOut > 0L) {
         val rate = tokensOut * 1000.0 / durationMs.toDouble()
         parts += stringResource(R.string.chat_metrics_throughput, String.format(Locale.US, "%.1f", rate))
     }
-    return parts.joinToString(" | ")
+    return parts.joinToString(" ")
 }
