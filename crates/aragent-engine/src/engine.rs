@@ -19,9 +19,9 @@ use crate::{
 	policy::PolicyAction,
 	ports::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, DeltaCallback, EventSink,
-		ModelGateway, OpenedSession, Policy, SessionLog, SessionWriter, Shell, Workspace,
-		ensure_known_tool, history_from_events, interrupted_tool_calls, interrupted_turns,
-		is_cancelled, sanitize_history, tool_definitions, tool_result_text,
+		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
+		Workspace, apply_history_event, ensure_known_tool, history_snapshot_from_events,
+		interrupted_tool_calls, interrupted_turns, is_cancelled, sanitize_history, tool_definitions,
 	},
 	protocol::{
 		ApprovalRespondParams, SessionCreateParams, SessionDeleteParams, SessionForkParams,
@@ -83,12 +83,7 @@ struct TurnPromptInput {
 	model: String,
 }
 
-#[derive(Clone)]
-struct PromptRecord {
-	text: String,
-	turn_id: String,
-	seq: Option<u64>,
-}
+// PromptRecord is defined in ports.rs next to the fold that rebuilds it.
 
 struct ActiveSession {
 	session_id: String,
@@ -199,14 +194,8 @@ impl SessionActor {
 							continue;
 						},
 					};
-					self.prompt_records.insert(
-						input.prompt_id.clone(),
-						PromptRecord {
-							text: input.text.clone(),
-							turn_id: turn_id.clone(),
-							seq: user_seq,
-						},
-					);
+					// prompt_records was updated by the fold inside
+					// append_event -> apply_history (ports::apply_history_event).
 					let (cancel_tx, cancel_rx) = watch::channel(false);
 					*self.lock_cancel_slot() = Some(cancel_tx);
 					let _ = reply.send(Ok((turn_id.clone(), user_seq)));
@@ -301,24 +290,9 @@ impl SessionActor {
 	}
 
 	fn apply_history(&mut self, event: &JournalEvent) {
-		match &event.kind {
-			EventKind::UserMessage { data, .. } => {
-				self.history.push(Message::user(data.text.clone()));
-			},
-			EventKind::AssistantMessage { data, .. } => {
-				self
-					.history
-					.push(Message::assistant(data.text.clone(), data.tool_calls.clone()));
-			},
-			EventKind::ToolResult { data, .. } => {
-				self
-					.history
-					.push(Message::tool(data.call_id.clone(), tool_result_text(data)));
-			},
-			EventKind::TurnFinished { .. } => {},
-			// Non-message journal kinds are folded out of history (cf. omp2 fold ignoring unknown kinds, ~/tmp/omp2-blyzer/crates/session/src/fold.rs:23-36).
-			EventKind::SessionRenamed { .. } => {},
-		}
+		// Live incremental fold: delegates to the single ports.rs match
+		// shared with bulk replay, so history/prompt_records cannot drift.
+		apply_history_event(&mut self.history, &mut self.prompt_records, event);
 	}
 
 	fn emit_journal_event(&self, event: &JournalEvent) {
@@ -1119,8 +1093,9 @@ impl AppHost {
 	async fn open_session(&self, session_id: &str) -> Result<SessionSnapshot> {
 		let opened = self.store.open_writer(session_id).await?;
 		let OpenedSession { header, events, writer } = opened;
-		let history = history_from_events(&events);
-		let prompt_records = prompt_records_from_events(&events);
+		let folded = history_snapshot_from_events(&events);
+		let history = folded.messages;
+		let prompt_records = folded.prompt_records;
 		let interrupted_calls = interrupted_tool_calls(&events);
 		let interrupted_turns = interrupted_turns(&events);
 		// A fork prefix cut at `forked_from_seq` leaves its last turn/tool
@@ -1239,25 +1214,6 @@ async fn close_active_session(active: ActiveSession) {
 		let _ = reply_rx.await;
 	}
 	let _ = active.join.await;
-}
-
-fn prompt_records_from_events(events: &[JournalEvent]) -> HashMap<String, PromptRecord> {
-	let mut records = HashMap::new();
-	for event in events {
-		if let EventKind::UserMessage { turn_id, data } = &event.kind
-			&& let Some(prompt_id) = &data.prompt_id
-		{
-			records.insert(
-				prompt_id.clone(),
-				PromptRecord {
-					text: data.text.clone(),
-					turn_id: turn_id.clone(),
-					seq: Some(event.seq),
-				},
-			);
-		}
-	}
-	records
 }
 
 #[cfg(test)]
@@ -1893,7 +1849,7 @@ mod tests {
 			})
 			.collect();
 		assert_eq!(titles, vec!["My Title", "Second"]);
-		assert_eq!(history_from_events(&events).len(), 2);
+		assert_eq!(history_snapshot_from_events(&events).messages.len(), 2);
 		let live = sink_events
 			.lock()
 			.expect("sink")

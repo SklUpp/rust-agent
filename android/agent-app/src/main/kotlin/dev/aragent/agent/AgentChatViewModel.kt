@@ -910,6 +910,19 @@ class AgentChatViewModel(
                         if (eventSeq != null) messageSeqById[notice.id] = eventSeq
                     }
                 }
+                "session.renamed" -> {
+                    // Durable rename: no timeline entry (mirrors the Rust
+                    // history fold); the title comes from the session
+                    // snapshot/list, refreshed by renameSessionInternal.
+                }
+                else -> {
+                    // Unknown/future durable kind: no timeline entry. NOTE:
+                    // maxSeq above already advanced for this event, so it
+                    // counts as seen - a new durable kind must add branches
+                    // here, in live applyEvent, and in isDurableEventType,
+                    // or it will be silently lost after replay.
+                    Log.w(TAG, "replayTimeline: unknown event type=$type seq=${eventSeq ?: seq} (maxSeq advanced)")
+                }
             }
         }
         interruptedCalls.forEach { callId ->
@@ -1376,6 +1389,12 @@ class AgentChatViewModel(
 
     private fun isDurableEventType(type: String): Boolean = when (type) {
         "assistant.message", "tool.result", "turn.finished" -> true
+        // Everything else - including future durable kinds - is not
+        // watermarked on the live path, so an unhandled durable event is
+        // not silently marked seen. Add a new durable kind here together
+        // with its replayTimeline and applyEvent branches.
+        // session.renamed is deliberately excluded: its title arrives via
+        // session.list, not the timeline.
         else -> false
     }
 
@@ -1722,6 +1741,21 @@ class AgentChatViewModel(
                         timeline = nextTimeline,
                     )
                 }
+            }
+            "session.renamed" -> {
+                // Durable rename: title already refreshed via the
+                // session.rename response + session.list
+                // (renameSessionInternal); nothing to render here. Not in
+                // isDurableEventType, so the live watermark is unaffected.
+            }
+            else -> {
+                // Unknown/future event type: ignore rendering. A durable
+                // kind (carries seq) unknown to this build is NOT marked
+                // seen above (acceptDurableEvent is gated by
+                // isDurableEventType), but it still needs a branch here,
+                // in replayTimeline, and in isDurableEventType before the
+                // new kind ships - otherwise it stays invisible.
+                Log.w(TAG, "applyEvent: unknown event type=$type seq=${event.longOrNull("seq")} ignored")
             }
         }
     }
