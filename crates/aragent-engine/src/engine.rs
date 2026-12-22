@@ -73,6 +73,9 @@ const SHUTDOWN_TURN_GRACE: Duration = Duration::from_secs(1);
 /// window coalesce into the next update instead of flooding the event
 /// channel (and recomposing the card) per pipe read.
 const TOOL_UPDATE_MIN_INTERVAL: Duration = Duration::from_millis(100);
+/// Force-emit threshold for tool progress: a fast producer cannot grow
+/// the coalesced buffer without bound between timed emits.
+const TOOL_UPDATE_CAP: usize = 64 * 1024;
 
 /// Buffered live-progress state for one bash call. The progress
 /// callback appends chunks and emits at most once per
@@ -758,7 +761,7 @@ impl SessionActor {
 					.unwrap_or_else(std::sync::PoisonError::into_inner);
 				buffer.pending.push_str(&chunk);
 				match buffer.last_emit {
-					Some(at) if at.elapsed() < TOOL_UPDATE_MIN_INTERVAL => None,
+					Some(at) if at.elapsed() < TOOL_UPDATE_MIN_INTERVAL && buffer.pending.len() <= TOOL_UPDATE_CAP => None,
 					_ => {
 						buffer.last_emit = Some(Instant::now());
 						Some(std::mem::take(&mut buffer.pending))

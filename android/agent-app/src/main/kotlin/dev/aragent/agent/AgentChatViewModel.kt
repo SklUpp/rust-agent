@@ -1412,7 +1412,8 @@ class AgentChatViewModel(
                         ?.stringOrNull("turn_id").orEmpty()
                     _state.update { state ->
                         if (state.sessionId != sessionId ||
-                            state.queuedPrompts.any { it.promptId == promptId }
+                            state.queuedPrompts.any { it.promptId == promptId } ||
+                            messageSeqById.containsKey("user-$promptId")
                         ) {
                             state
                         } else {
@@ -1554,6 +1555,21 @@ class AgentChatViewModel(
                                 },
                                 input = restoredDraft(state.input, listOf(chip.text)),
                             )
+                        }
+                    }
+                } else if (messageSeqById.containsKey("user-$promptId")) {
+                    // Already journaled: the live user.message raced ahead of
+                    // the ack, so dropped=false and the chip is stale. Remove
+                    // it without draft restore (the message is in history).
+                    _state.update { state ->
+                        if (state.sessionId == sessionId) {
+                            state.copy(
+                                queuedPrompts = state.queuedPrompts.filterNot {
+                                    it.promptId == promptId
+                                },
+                            )
+                        } else {
+                            state
                         }
                     }
                 }
