@@ -31,6 +31,16 @@
 
     <string name="more_actions">More actions</string>
     <string name="model_select_placeholder">Select model</string>
+    <string name="chat_stats_button">Session statistics</string>
+    <string name="chat_stats_session">Session</string>
+    <string name="chat_stats_model">Model</string>
+    <string name="chat_stats_workspace">Workspace</string>
+    <string name="chat_stats_messages">Messages</string>
+    <string name="chat_stats_turns">Turns</string>
+    <string name="chat_stats_tokens_in">Input tokens</string>
+    <string name="chat_stats_tokens_out">Output tokens</string>
+    <string name="chat_stats_size">Session size</string>
+    <string name="chat_stats_updated">Updated</string>
     <string name="model_none">none</string>
     <string name="model_pill_description">Model: %1$s</string>
     <string name="menu_sessions">Sessions</string>

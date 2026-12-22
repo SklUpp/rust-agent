@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -23,6 +24,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -63,6 +65,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aragent.core.chatui.AssistantMessageCard
@@ -523,7 +528,7 @@ private fun ChatContent(
                 )
             }
             val todoItems = remember(state.timeline) { latestTodoItems(state.timeline) }
-            if (todoItems.isNotEmpty()) {
+            if (todoItems.any { it.status == "in_progress" || it.status == "pending" || it.status == "blocked" }) {
                 TodoFloatingBar(
                     items = todoItems,
                     modifier = Modifier
@@ -531,6 +536,13 @@ private fun ChatContent(
                         .padding(start = 56.dp, top = 8.dp, end = 8.dp),
                 )
             }
+            SessionStatsFloatingButton(
+                state = state,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 8.dp, top = 8.dp)
+                    .fillMaxWidth(),
+            )
         }
         val approval = state.approval
         if (approval != null) {
@@ -730,6 +742,132 @@ private fun todoStatusGlyph(status: String): String = when (status) {
     "blocked" -> "!"
     "abandoned" -> "—"
     else -> "○"
+}
+
+private fun formatSessionBytes(bytes: Long): String {
+    var value = bytes.coerceAtLeast(0).toDouble()
+    var unit = "B"
+    for (next in listOf("KB", "MB", "GB")) {
+        if (value < 1024.0) break
+        value /= 1024.0
+        unit = next
+    }
+    return if (unit == "B") {
+        "${bytes.coerceAtLeast(0)} B"
+    } else {
+        String.format(Locale.US, "%.1f %s", value, unit)
+    }
+}
+
+@Composable
+private fun SessionStatRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifier = Modifier) {
+    var open by remember { mutableStateOf(false) }
+    val session = state.sessions.firstOrNull { it.id == state.sessionId }
+    val assistantMessages = state.timeline.filterIsInstance<ChatTimelineItem.Message>()
+        .filter { it.message.role == "assistant" }
+    val messageCount = state.timeline.count { it is ChatTimelineItem.Message }
+    val tokensIn = assistantMessages.sumOf { it.message.tokensIn ?: 0L }
+    val tokensOut = assistantMessages.sumOf { it.message.tokensOut ?: 0L }
+    val updatedLabel = session?.lastActivityAt?.let { at ->
+        SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(at))
+    } ?: "—"
+    Box(modifier = modifier.fillMaxWidth()) {
+        SmallFloatingActionButton(
+            onClick = { open = !open },
+            modifier = Modifier.align(Alignment.TopEnd),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Info,
+                contentDescription = stringResource(R.string.chat_stats_button),
+            )
+        }
+        if (open) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 52.dp)
+                    .width(264.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SessionStatRow(
+                        label = stringResource(R.string.chat_stats_session),
+                        value = session?.title?.takeIf { it.isNotBlank() }
+                            ?: state.sessionId?.take(8)
+                            ?: "—",
+                    )
+                    SessionStatRow(
+                        label = stringResource(R.string.chat_stats_model),
+                        value = session?.model?.takeIf { it.isNotBlank() }
+                            ?: state.model.takeIf { it.isNotBlank() }
+                            ?: "—",
+                    )
+                    val workspace = session?.workspace.orEmpty()
+                    if (workspace.isNotBlank()) {
+                        SessionStatRow(
+                            label = stringResource(R.string.chat_stats_workspace),
+                            value = workspace,
+                        )
+                    }
+                    SessionStatRow(
+                        label = stringResource(R.string.chat_stats_messages),
+                        value = messageCount.toString(),
+                    )
+                    SessionStatRow(
+                        label = stringResource(R.string.chat_stats_turns),
+                        value = assistantMessages.size.toString(),
+                    )
+                    SessionStatRow(
+                        label = stringResource(R.string.chat_stats_tokens_in),
+                        value = tokensIn.toString(),
+                    )
+                    SessionStatRow(
+                        label = stringResource(R.string.chat_stats_tokens_out),
+                        value = tokensOut.toString(),
+                    )
+                    session?.fileSizeBytes?.let { size ->
+                        SessionStatRow(
+                            label = stringResource(R.string.chat_stats_size),
+                            value = formatSessionBytes(size),
+                        )
+                    }
+                    SessionStatRow(
+                        label = stringResource(R.string.chat_stats_updated),
+                        value = updatedLabel,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
