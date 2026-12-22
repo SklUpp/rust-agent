@@ -24,7 +24,7 @@ use crate::{
 		CancelSignal, COMPACTION_SUMMARY_PREFIX, DeltaCallback, EventSink, FileSearch, GrepRequest,
 		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
 		ShellProgressCallback, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
-		WebSearchRequest, Workspace, apply_history_event, compaction_summary_message,
+		WebSearchRequest, Workspace, add_usage, apply_history_event, compaction_summary_message,
 		ensure_known_tool, estimate_message_tokens, evict_oldest_prompt_records,
 		history_snapshot_from_events,
 		interrupted_tool_calls, interrupted_turns, is_cancelled, sanitize_history, stable_text_hash,
@@ -574,14 +574,13 @@ impl SessionActor {
 					// prompt_records was updated by the fold inside
 					// append_event -> apply_history (ports::apply_history_event).
 					let (cancel_tx, cancel_rx) = watch::channel(false);
-					let cancel_flag = cancel_tx.clone();
 					*self.lock_cancel_slot() = Some(cancel_tx);
 					let _ = reply.send(Ok((turn_id.clone(), user_seq)));
 					self.emit(AgentEvent::TurnStarted {
 						session_id: self.session_id.clone(),
 						turn_id: turn_id.clone(),
 					});
-					let (outcome, shared_records) = self
+					let (outcome, shared_records, was_cancelled) = self
 						.run_turn_interactive(&input, &turn_id, cancel_rx, &mut rx)
 						.await;
 					self.merge_prompt_records(&shared_records);
@@ -592,7 +591,7 @@ impl SessionActor {
 									.finish_turn(&turn_id, TurnStatus::Failed, Some(error), None)
 									.await;
 							}
-							if *cancel_flag.borrow() {
+							if was_cancelled {
 								self.drop_pending_followups();
 							}
 							*self.lock_cancel_slot() = None;
@@ -709,7 +708,6 @@ impl SessionActor {
 			return TurnInterrupt::Finished(Ok(()));
 		}
 		let (cancel_tx, cancel_rx) = watch::channel(false);
-		let cancel_flag = cancel_tx.clone();
 		*self.lock_cancel_slot() = Some(cancel_tx);
 		self.emit(AgentEvent::TurnStarted {
 			session_id: self.session_id.clone(),
@@ -719,7 +717,7 @@ impl SessionActor {
 		*self.lock_cancel_slot() = None;
 		self.running.store(false, Ordering::SeqCst);
 		self.merge_prompt_records(&shared_records);
-		if *cancel_flag.borrow() {
+		if was_cancelled {
 			self.drop_pending_followups();
 		}
 		match outcome {
@@ -744,7 +742,7 @@ impl SessionActor {
 		turn_id: &str,
 		cancel: CancelSignal,
 		rx: &mut mpsc::Receiver<ActorCommand>,
-	) -> (TurnInterrupt, Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>) {
+	) -> (TurnInterrupt, Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>, bool) {
 		// Move (not clone) the record map into the shared slot the turn and
 		// the mid-turn command loop reconcile against; `self.prompt_records`
 		// starts empty and only gains fold-inserted records during the turn.
@@ -754,12 +752,18 @@ impl SessionActor {
 		let max_text_bytes = self.config.max_text_bytes;
 		let cancel_slot = self.cancel_slot.clone();
 		let records_for_turn = Arc::clone(&records);
+		// Snapshot taken the moment the turn future completes (below):
+		// a `turn.cancel` landing after the turn already finished must
+		// not drop the queue (idle/finished turns are a no-op), while a
+		// cancel of a genuinely running turn keeps today's drop.
+		let cancel_snapshot = cancel.clone();
 		let turn = self.run_turn(input, turn_id, cancel, &records_for_turn);
 		tokio::pin!(turn);
 		loop {
 			tokio::select! {
 				result = &mut turn => {
-					return (TurnInterrupt::Finished(result), records);
+					let was_cancelled = *cancel_snapshot.borrow();
+					return (TurnInterrupt::Finished(result), records, was_cancelled);
 				},
 				command = rx.recv() => {
 					match command {
@@ -847,18 +851,18 @@ impl SessionActor {
 							// turn future still borrows `self` here.
 							signal_cancel(&cancel_slot);
 							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
-							return (TurnInterrupt::Rewind { seq, reply }, records);
+							return (TurnInterrupt::Rewind { seq, reply }, records, false);
 						},
 						Some(ActorCommand::Shutdown { reply }) => {
 							signal_cancel(&cancel_slot);
 							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
 							let _ = reply.send(());
-							return (TurnInterrupt::Shutdown, records);
+							return (TurnInterrupt::Shutdown, records, false);
 						},
 						None => {
 							signal_cancel(&cancel_slot);
 							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
-							return (TurnInterrupt::Shutdown, records);
+							return (TurnInterrupt::Shutdown, records, false);
 						},
 					}
 				},
@@ -1042,7 +1046,12 @@ impl SessionActor {
 	/// logs to stderr only — no fake summary, no journal event.
 	/// Single-flight via `compaction_in_flight`; corrupt/read-only
 	/// sessions never reach an actor, so they never compact.
-	async fn maybe_compact_history(&mut self, model_id: &str, cancel: &CancelSignal) {
+	async fn maybe_compact_history(
+		&mut self,
+		model_id: &str,
+		cancel: &CancelSignal,
+		system_tokens: u64,
+	) {
 		if self.compaction_in_flight {
 			return;
 		}
@@ -1084,9 +1093,9 @@ impl SessionActor {
 		let mut conversation = String::new();
 		for message in &self.history[..cut_idx] {
 			if message.text.starts_with(COMPACTION_SUMMARY_PREFIX) {
-				previous_summary = Some(
-					message.text[COMPACTION_SUMMARY_PREFIX.len()..].trim().to_string(),
-				);
+				previous_summary = Some(Self::unwrap_summary_fence(
+					message.text[COMPACTION_SUMMARY_PREFIX.len()..].trim(),
+				));
 				continue;
 			}
 			let role = match message.role {
@@ -1147,7 +1156,8 @@ impl SessionActor {
 			return;
 		}
 		let tokens_after = estimate_message_tokens(&compaction_summary_message(&summary))
-			.saturating_add(tail_tokens);
+			.saturating_add(tail_tokens)
+			.saturating_add(system_tokens);
 		let appended = self
 			.append_event(EventKind::ContextCompacted {
 				summary,
@@ -1440,7 +1450,16 @@ impl SessionActor {
 		let max_steps = self.config.max_steps.max(1);
 		let mut steps = 0usize;
 		let mut empty_stops = 0usize;
+		// Usage billed by failed/empty attempts in this turn, folded
+		// into the next journaled assistant (or a terminal-failure
+		// assistant) so journal folds count every billed token.
+		let mut pending_usage: Option<ModelUsage> = None;
+		let mut pending_reasoning = String::new();
 		let context_blocks = Self::build_context_blocks(Arc::clone(&self.workspace), &self.config, &self.workspace_name, &input.model).await;
+		let system_tokens: u64 = context_blocks
+			.iter()
+			.map(|block| u64::try_from(block.len() / 4).unwrap_or(u64::MAX))
+			.sum();
 		loop {
 			if is_cancelled(&cancel) {
 				return self
@@ -1491,6 +1510,12 @@ impl SessionActor {
 			// retried stream reuses tool slots, so `tool.arguments_delta`
 			// previews are keyed by attempt as well as slot.
 			let stream_attempt = Arc::new(AtomicU32::new(0));
+			// Any live delta emitted by the current attempt (text,
+			// reasoning, or tool-arguments preview): a retryable error
+			// after emission must not replay the request, because the
+			// already-emitted deltas cannot be retracted (OMP TS
+			// `turn-recovery.ts:1091` replay-unsafe veto).
+			let attempt_emitted = Arc::new(AtomicBool::new(false));
 			// First-delta stamp for this step's attempts (reset per
 			// attempt below); measured TTFT is attempt-start → first
 			// `on_delta` fire (OMP TS usage-row.ts:61-63).
@@ -1500,6 +1525,7 @@ impl SessionActor {
 				let session_id = self.session_id.clone();
 				let attempt_reasoning = Arc::clone(&attempt_reasoning);
 				let stream_attempt = Arc::clone(&stream_attempt);
+				let attempt_emitted = Arc::clone(&attempt_emitted);
 				let first_delta_at = Arc::clone(&first_delta_at);
 				let turn_id = turn_id.to_string();
 				Arc::new(move |delta: ModelDelta| {
@@ -1557,6 +1583,7 @@ impl SessionActor {
 			let mut response = loop {
 				attempt_reasoning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 				*first_delta_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+				attempt_emitted.store(false, Ordering::Relaxed);
 				attempt_started_at = Instant::now();
 				match self.model.stream(request.clone(), cancel.clone(), on_delta.clone()).await {
 					Ok(response) => break response,
@@ -1566,17 +1593,22 @@ impl SessionActor {
 								.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 								.await;
 						}
-						// OMP parity (narrower): retry transient provider errors
-						// before anything is journaled, with exponential
-						// backoff; auth/protocol failures surface immediately.
-						// Deltas emitted by a failed attempt are replaced for
-						// the UI by the finalized assistant message.
+						// OMP parity (narrower): retry transient provider
+						// errors before anything is journaled, with
+						// exponential backoff; auth/protocol failures
+						// surface immediately. A retry after any live
+						// delta was emitted is vetoed (OMP TS
+						// `turn-recovery.ts:1091`): emitted deltas are
+						// irreversible on the wire and carry no attempt
+						// discriminator for text/reasoning, so replaying
+						// the request would splice both attempts live.
 						let retryable = matches!(
 							error.code,
 							ErrorCode::Network
 								| ErrorCode::RateLimited
 								| ErrorCode::Timeout
 								| ErrorCode::Unavailable
+								| ErrorCode::Conflict
 						);
 						if !retryable || attempt >= self.config.stream_retries {
 							return self
@@ -1630,7 +1662,7 @@ impl SessionActor {
 				);
 			}
 
-			let assistant_data = AssistantMessageData {
+			let mut assistant_data = AssistantMessageData {
 				text: response.text,
 				tool_calls: response.tool_calls,
 				reasoning: if response.reasoning.trim().is_empty() {
@@ -1641,14 +1673,18 @@ impl SessionActor {
 				usage: response.usage,
 				model: Some(input.model.clone()),
 			};
-			if assistant_data.text.trim().is_empty()
-				&& assistant_data.reasoning.trim().is_empty()
-				&& assistant_data.tool_calls.is_empty()
-			{
-				// OMP parity: empty stops retry a few times before completing
-				// without an assistant message (nothing was journaled for an
-				// empty response, so re-requesting is safe).
-				// Retries consume the step budget like any other request.
+			// Actionable = visible text or tool calls (OMP TS
+			// `turn-recovery.ts:666-674`): reasoning alone is an empty
+			// stop (no signature-backed thinking exists on this wire),
+			// retried a few times, then terminal — never a silent
+			// successful completion (`turn-recovery.ts:675-750`).
+			if assistant_data.text.trim().is_empty() && assistant_data.tool_calls.is_empty() {
+				if let Some(usage) = &assistant_data.usage {
+					add_usage(&mut pending_usage, usage);
+				}
+				if !assistant_data.reasoning.trim().is_empty() {
+					pending_reasoning = assistant_data.reasoning.clone();
+				}
 				empty_stops += 1;
 				if empty_stops < 3 {
 					continue;
@@ -1664,9 +1700,23 @@ impl SessionActor {
 						.await;
 				}
 				return self
-					.finish_turn(turn_id, TurnStatus::Completed, None, None)
+					.finish_turn(
+						turn_id,
+						TurnStatus::Failed,
+						Some(ApiError::new(
+							ErrorCode::Protocol,
+							"provider returned an empty response (no text or tool calls) 3 times; giving up",
+						)),
+						Some("empty_stop".to_string()),
+					)
 					.await;
 			}
+			// Fold billed usage from earlier empty attempts into this
+			// journaled assistant so turn/session folds count it.
+			if let Some(pending) = pending_usage.take() {
+				add_usage(&mut assistant_data.usage, &pending);
+			}
+			pending_reasoning.clear();
 			empty_stops = 0;
 			self
 				.append_event(EventKind::AssistantMessage {
@@ -1766,11 +1816,11 @@ impl SessionActor {
 						// order: the journal pairs each result with its
 						// assistant call, and history/timeline folds assume
 						// results follow the calls in emitted order.
-						for (run_call, mut execution) in run.iter().zip(executions) {
-							if is_cancelled(&cancel) && execution.ok {
-								cancelled = true;
-								execution = ToolExecution::failed(ApiError::cancelled());
-							}
+						for (run_call, execution) in run.iter().zip(executions) {
+							// Completed executions keep their real result
+							// even if cancel landed while they ran; the
+							// batch still ends cancelled before the next
+							// not-started tool.
 							if execution
 								.error
 								.as_ref()
@@ -1829,6 +1879,17 @@ impl SessionActor {
 		cancel: &CancelSignal,
 		cancelled: &mut bool,
 	) -> Result<ToolExecution> {
+		// `ToolStarted` at entry, before validation/policy, so denied or
+		// invalid calls pair start+result for live consumers too
+		// (journal unchanged; the concurrent read-only path emits its
+		// own starts and never reaches here).
+		self.emit(AgentEvent::ToolStarted {
+			session_id: self.session_id.clone(),
+			call_id: call.id.clone(),
+			name: call.name.clone(),
+			arguments: call.arguments.clone(),
+			args_summary: summarize_tool(&call.name, &call.arguments),
+		});
 		if call.id.trim().is_empty() {
 			return Ok(ToolExecution::failed(ApiError::invalid_request("missing tool call id")));
 		}
@@ -1868,13 +1929,7 @@ impl SessionActor {
 			PolicyAction::Allow => {},
 		}
 
-		self.emit(AgentEvent::ToolStarted {
-			session_id: self.session_id.clone(),
-			call_id: call.id.clone(),
-			name: call.name.clone(),
-			arguments: call.arguments.clone(),
-			args_summary: summarize_tool(&call.name, &call.arguments),
-		});
+		// Started already emitted at entry (above).
 		let execution = match self.execute_tool_inner(&call.name, &call.arguments, cancel, &call.id).await {
 			Ok(execution) => execution,
 			Err(error) => {
@@ -1886,10 +1941,9 @@ impl SessionActor {
 				}
 			},
 		};
-		if is_cancelled(cancel) && execution.ok {
-			*cancelled = true;
-			return Ok(ToolExecution::failed(ApiError::cancelled()));
-		}
+		// A completed execution keeps its real result even if cancel
+		// landed while it ran; the batch loop ends cancelled before
+		// the next not-started tool.
 		Ok(execution)
 	}
 
@@ -2088,9 +2142,8 @@ impl SessionActor {
 					self.flush_tool_progress(buffer, call_id);
 				}
 				let output = outcome?;
-				if is_cancelled(cancel) {
-					return Err(ApiError::cancelled());
-				}
+				// Completed output keeps its real result even if cancel
+				// landed while the command ran (entry check above stays).
 				let combined = combine_output(&output);
 				let (mut content, truncated) = truncate_text(&combined, max);
 				if content.is_empty() {
@@ -2165,9 +2218,8 @@ impl SessionActor {
 					.unwrap_or(DEFAULT_WEB_SEARCH_LIMIT);
 				let request = WebSearchRequest { query: query.clone(), recency: recency.clone(), limit };
 				let text = self.web_search.search(&request, cancel.clone()).await?;
-				if is_cancelled(cancel) {
-					return Err(ApiError::cancelled());
-				}
+				// Completed search keeps its real result even if cancel
+				// landed while it ran (entry check above stays).
 				let (content, truncated) = truncate_head(&text, max);
 				let mut details = json!({"query": query, "backend": "gateway"});
 				if let Some(recency) = recency {
@@ -2186,7 +2238,14 @@ impl SessionActor {
 					questions: questions.clone(),
 				};
 				match self.ask.ask(prompt, cancel.clone()).await {
-					AskOutcome::Cancelled => Ok(ToolExecution {
+					AskOutcome::Cancelled => {
+						// Dismissed/unavailable ask aborts the turn (OMP
+						// TS `ask.ts` `context.abort()`): signal the
+						// running turn's cancel watch via the slot so the
+						// batch ends instead of executing remaining tools.
+						// No-op outside a live turn (direct test calls).
+						signal_cancel(&self.cancel_slot);
+						Ok(ToolExecution {
 						ok: false,
 						content: Some("(cancelled)".to_string()),
 						error: Some(ApiError::cancelled()),
@@ -2194,7 +2253,8 @@ impl SessionActor {
 						edit_context_before: None,
 						edit_context_after: None,
 						details: Some(json!({"cancelled": true})),
-					}),
+						})
+					},
 					AskOutcome::Answered(answers) => {
 						if answers.len() != questions.len()
 							|| answers.iter().zip(&questions).any(|(a, q)| a.id != q.id)
@@ -6039,7 +6099,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn empty_stop_response_completes_and_next_prompt_is_not_blocked() {
+	async fn empty_stop_retries_then_terminal_failure_and_next_prompt_is_not_blocked() {
 		let sink_events = Arc::new(Mutex::new(Vec::new()));
 		let requests = Arc::new(Mutex::new(Vec::new()));
 		let empty = || ModelResponse {
@@ -6060,13 +6120,14 @@ mod tests {
 			usage: None,
 			finish_reason: None,
 		});
-		// Turn 2: three empty stops exhaust the retry budget and the turn
-		// completes without an assistant message.
+		// Turn 2: three empty stops hit the cap; the turn fails
+		// terminally (reason `empty_stop`), not a silent completion.
 		responses.push_back(empty());
 		responses.push_back(empty());
 		responses.push_back(empty());
+		let store = Arc::new(MemorySessionLog::default());
 		let host = AppHost::new(
-			Arc::new(MemorySessionLog::default()),
+			store.clone(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(responses),
 				requests: Arc::clone(&requests),
@@ -6103,7 +6164,7 @@ mod tests {
 			)
 			.await
 			.expect("second prompt");
-		wait_for_completed(&sink_events, 2).await;
+		wait_for_terminal(&sink_events, 2).await;
 		let recorded = requests.lock().expect("requests");
 		assert_eq!(recorded.len(), 6);
 		let second_messages = &recorded[3].messages;
@@ -7800,18 +7861,22 @@ mod tests {
 			Arc::new(Mutex::new(None)),
 		);
 		let (_cancel_tx, cancel_rx) = watch::channel(false);
-		actor.maybe_compact_history("m1", &cancel_rx).await;
+		actor.maybe_compact_history("m1", &cancel_rx, 400).await;
 		let journaled = writer_events.lock().expect("writer");
 		assert_eq!(journaled.len(), 1);
 		match &journaled[0].kind {
 			EventKind::ContextCompacted {
 				compacted_until_seq,
 				tokens_before,
+				tokens_after,
 				summary,
 				..
 			} => {
 				assert_eq!(*compacted_until_seq, 2);
 				assert_eq!(*tokens_before, 900);
+				// tokens_after includes the 400 system-block tokens
+				// passed in plus the summary + kept tail estimates.
+				assert!(*tokens_after >= 400, "tokens_after={tokens_after}");
 				assert!(summary.contains("ship the thing"));
 			},
 			other => panic!("expected compaction event, got {other:?}"),
@@ -7828,7 +7893,7 @@ mod tests {
 			window: Some(1000),
 			percent: Some(90),
 		});
-		actor.maybe_compact_history("m1", &cancel_rx).await;
+		actor.maybe_compact_history("m1", &cancel_rx, 0).await;
 		assert_eq!(writer_events.lock().expect("writer").len(), 1);
 	}
 

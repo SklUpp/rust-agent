@@ -469,27 +469,48 @@ pub struct HistorySnapshot {
 /// Framing for the synthetic user message a compaction fold inserts
 /// (OMP TS renders its summary as user context,
 /// ~/omp-work/packages/agent/src/compaction/messages.ts:102-104):
-/// role `user` so it survives `sanitize_history` at the head.
+/// role `user` so it survives `sanitize_history` at the head. The
+/// summary body is fenced in `<summary>` tags (OMP
+/// `messages.ts:237-254` fences it likewise) so instructions recovered
+/// from compacted tool output cannot pose as top-level user text.
 pub const COMPACTION_SUMMARY_PREFIX: &str =
 	"[Context compacted — summary of earlier conversation]";
 
+/// Marker folded in place of an empty journaled summary: the prefix is
+/// never silently deleted on replay (OMP `session-context.ts:413-483`
+/// always emits a summary message for the latest compaction).
+pub const COMPACTION_SUMMARY_UNAVAILABLE: &str = "[compaction summary unavailable]";
+
 #[must_use]
 pub fn compaction_summary_message(summary: &str) -> Message {
-	Message::user(format!("{COMPACTION_SUMMARY_PREFIX}\n{summary}"))
+	Message::user(format!("{COMPACTION_SUMMARY_PREFIX}\n<summary>\n{summary}\n</summary>"))
 }
 
 /// Rough token estimate for compaction cut/summary sizing (`chars/4`,
 /// the usual English/code approximation; no tokenizer port exists).
 /// OMP TS counts with a real tokenizer (`compaction.ts:504-563`
 /// `findCutPoint`); the estimate only picks the cut and the journaled
-/// `tokens_after`, never a provider claim.
+/// `tokens_after`, never a provider claim. Reasoning counts like text;
+/// attachments count ≈1200 tokens per image (OMP image budget
+/// order-of-magnitude) and decoded bytes/4 for text files.
 #[must_use]
 pub fn estimate_message_tokens(message: &Message) -> u64 {
-	let mut chars = message.text.len();
+	let mut chars = message.text.len().saturating_add(message.reasoning.len());
 	for call in &message.tool_calls {
 		chars = chars.saturating_add(call.name.len()).saturating_add(call.arguments.to_string().len());
 	}
-	u64::try_from(chars / 4 + 1).unwrap_or(u64::MAX)
+	let mut tokens = u64::try_from(chars / 4 + 1).unwrap_or(u64::MAX);
+	for attachment in &message.attachments {
+		if attachment.is_image() {
+			tokens = tokens.saturating_add(1200);
+		} else {
+			let bytes = decode_base64(&attachment.data_base64)
+				.map(|decoded| decoded.len())
+				.unwrap_or_else(|_| attachment.data_base64.len() * 3 / 4);
+			tokens = tokens.saturating_add(u64::try_from(bytes / 4).unwrap_or(u64::MAX));
+		}
+	}
+	tokens
 }
 
 /// The single `EventKind` match behind every journal-to-history projection:
@@ -522,7 +543,11 @@ pub fn apply_history_event(
 			}
 		},
 		EventKind::AssistantMessage { data, .. } => {
-			messages.push(Message::assistant(data.text.clone(), data.tool_calls.clone()));
+			messages.push(Message::assistant_with_reasoning(
+				data.text.clone(),
+				data.tool_calls.clone(),
+				data.reasoning.clone(),
+			));
 			history_seqs.push(event.seq);
 		},
 		EventKind::ToolResult { data, .. } => {
@@ -548,10 +573,12 @@ pub fn apply_history_event(
 				.map_or(0, |index| index + 1);
 			messages.drain(..keep_from);
 			history_seqs.drain(..keep_from);
-			if !summary.trim().is_empty() {
+			if summary.trim().is_empty() {
+				messages.insert(0, Message::user(COMPACTION_SUMMARY_UNAVAILABLE));
+			} else {
 				messages.insert(0, compaction_summary_message(summary));
-				history_seqs.insert(0, event.seq);
 			}
+			history_seqs.insert(0, event.seq);
 		},
 		EventKind::TurnFinished { .. } => {},
 		// Non-message journal kinds are folded out of history (cf. omp2 fold ignoring unknown kinds, ~/tmp/omp2-blyzer/crates/session/src/fold.rs:23-36).
@@ -669,7 +696,7 @@ pub fn interrupted_tool_calls(events: &[JournalEvent]) -> Vec<String> {
 	interrupted
 }
 
-fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
+pub(crate) fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 	if usage.input_tokens.is_none()
 		&& usage.output_tokens.is_none()
 		&& usage.cache_read_tokens.is_none()
@@ -977,39 +1004,55 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 	items
 }
 
-/// Ensures every assistant tool_call has a tool result before a new model request.
+/// Ensures every assistant tool_call has exactly one paired tool result
+/// before a new model request, and neutralizes journals the live path
+/// cannot produce but replay can carry (OMP TS
+/// `transform-messages.ts:855-875,986,1000-1063` drops orphan results
+/// and dedups ids/items likewise):
+/// - a `Tool` message is kept only inside the contiguous window right
+///   after its assistant, matched to the first still-unmatched call
+///   with that id; orphan and duplicate results are dropped;
+/// - missing results are synthesized (`interrupted before execution`);
+/// - tool-call ids repeat across a whole history (providers reuse
+///   slots), so the n-th occurrence of an id is rewritten `id#n` on
+///   both the call and its paired result;
+/// - a blank assistant with no calls is dropped unless it carries
+///   reasoning (reasoning-only replies replay, cf.
+///   `transform-messages.ts:972-976`).
 #[must_use]
 pub fn sanitize_history(history: &[Message]) -> Vec<Message> {
 	use crate::domain::MessageRole;
 
 	let mut out = Vec::new();
+	let mut call_counts: HashMap<String, usize> = HashMap::new();
 	let mut index = 0;
 	while index < history.len() {
 		let message = &history[index];
 		if message.role == MessageRole::Assistant && !message.tool_calls.is_empty() {
 			out.push(message.clone());
 			let mut cursor = index + 1;
-			let mut seen = std::collections::HashSet::new();
 			while cursor < history.len() && history[cursor].role == MessageRole::Tool {
 				let tool = &history[cursor];
 				if let Some(call_id) = &tool.tool_call_id {
 					seen.insert(call_id.clone());
 				}
-				out.push(tool.clone());
 				cursor += 1;
 			}
-			for call in &message.tool_calls {
-				if !seen.contains(&call.id) {
+			for (_, replay_id) in pending {
 					out.push(Message::tool(
-						call.id.clone(),
+					replay_id,
 						"interrupted before execution; not retried".to_string(),
 					));
 				}
 			}
 			index = cursor;
+		} else if message.role == MessageRole::Tool {
+			// Outside any assistant's contiguous tool window: orphan.
+			index += 1;
 		} else if message.role == MessageRole::Assistant
 			&& message.tool_calls.is_empty()
 			&& message.text.trim().is_empty()
+			&& message.reasoning.trim().is_empty()
 		{
 			index += 1;
 		} else {
@@ -1480,6 +1523,7 @@ mod tests {
 		assert_eq!(snapshot.messages[1].text, "answer");
 		assert_eq!(snapshot.messages[1].tool_calls.len(), 1);
 		assert_eq!(snapshot.messages[1].tool_calls[0].id, "c1");
+		assert_eq!(snapshot.messages[1].reasoning, "thinking", "fold preserves reasoning");
 		assert_eq!(snapshot.messages[2].role, MessageRole::Tool);
 		assert_eq!(snapshot.messages[2].tool_call_id.as_deref(), Some("c1"));
 		assert_eq!(snapshot.messages[2].text, "file content");
@@ -1508,6 +1552,7 @@ mod tests {
 			assert_eq!(live.role, replay.role);
 			assert_eq!(live.text, replay.text);
 			assert_eq!(live.tool_call_id, replay.tool_call_id);
+			assert_eq!(live.reasoning, replay.reasoning);
 			assert_eq!(live.tool_calls, replay.tool_calls);
 		}
 	}
