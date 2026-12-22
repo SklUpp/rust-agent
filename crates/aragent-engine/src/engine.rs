@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::{
 	domain::{
 		AgentEvent, ApiError, AssistantMessageData, ErrorCode, EventKind, JournalEvent, Message,
-		ModelDelta, ModelRequest, Result, SessionSnapshot, ToolCall, ToolResultData,
+		MessageRole, ModelDelta, ModelRequest, Result, SessionSnapshot, ToolCall, ToolResultData,
 		TurnFinishedData, TurnStatus, UserMessageData, unique_id, validate_session_id,
 	},
 	policy::PolicyAction,
@@ -400,8 +400,8 @@ impl SessionActor {
 			.map(|_| ())
 	}
 
-	async fn read_context_file(&self, path: &str) -> Option<String> {
-		match self.workspace.read_text(path, None, None).await {
+	async fn read_context_file(workspace: &Arc<dyn Workspace>, path: &str) -> Option<String> {
+		match workspace.read_text(path, None, None).await {
 			Ok(content) if !content.trim().is_empty() => Some(content),
 			_ => None,
 		}
@@ -417,27 +417,32 @@ impl SessionActor {
 	/// above the workspace root and user-level files are deferred: the
 	/// workspace port only resolves paths inside the workspace.
 	async fn build_context_blocks(&self, model: &str) -> Vec<String> {
+		let workspace = Arc::clone(&self.workspace);
+		let system_prompt = self.config.system_prompt.clone();
+		let context_files = self.config.context_files;
+		let append_config = self.config.append_system_prompt.clone();
+		let workspace_name = self.workspace_name.clone();
 		let mut blocks = Vec::new();
-		let base = if !self.config.system_prompt.trim().is_empty() {
-			Some(self.config.system_prompt.clone())
+		let base = if !system_prompt.trim().is_empty() {
+			Some(system_prompt)
 		} else {
-			self.read_context_file(".omp/SYSTEM.md").await
+			Self::read_context_file(&workspace, ".omp/SYSTEM.md").await
 		};
 		if let Some(base) = base {
 			blocks.push(base);
 		}
 		let mut files: Vec<(String, String)> = Vec::new();
-		if self.config.context_files {
+		if context_files {
 			let pairs =
 				[(".aragent/RULES.md", ".omp/RULES.md"), (".aragent/AGENTS.md", ".omp/AGENTS.md")];
 			for (first, second) in pairs {
-				if let Some(content) = self.read_context_file(first).await {
+				if let Some(content) = Self::read_context_file(&workspace, first).await {
 					files.push((first.to_string(), content));
-				} else if let Some(content) = self.read_context_file(second).await {
+				} else if let Some(content) = Self::read_context_file(&workspace, second).await {
 					files.push((second.to_string(), content));
 				}
 			}
-			if let Some(content) = self.read_context_file("AGENTS.md").await {
+			if let Some(content) = Self::read_context_file(&workspace, "AGENTS.md").await {
 				files.push(("AGENTS.md".to_string(), content));
 			}
 			// Dedupe by paragraph containment: an earlier (less
@@ -470,18 +475,18 @@ impl SessionActor {
 				files.push((path, text));
 			}
 		}
-		let mut append = match &self.config.append_system_prompt {
+		let mut append = match &append_config {
 			Some(value) if !value.trim().is_empty() => Some(value.clone()),
 			_ => None,
 		};
 		if append.is_none() {
-			append = self.read_context_file(".aragent/APPEND_SYSTEM.md").await;
+			append = Self::read_context_file(&workspace, ".aragent/APPEND_SYSTEM.md").await;
 		}
 		if append.is_none() {
-			append = self.read_context_file(".omp/APPEND_SYSTEM.md").await;
+			append = Self::read_context_file(&workspace, ".omp/APPEND_SYSTEM.md").await;
 		}
 		if !blocks.is_empty() || !files.is_empty() || append.is_some() {
-			let mut block = format!("## Workspace\n- workspace: {}", self.workspace_name);
+			let mut block = format!("## Workspace\n- workspace: {}", workspace_name);
 			if !model.trim().is_empty() {
 				block.push_str(&format!("\n- Model: {}", model.trim()));
 			}
@@ -3268,7 +3273,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn context_blocks_include_rules_agents_append_in_order() {
-		let mut actor = test_actor(&[]);
+		let actor = test_actor(&[]);
 		actor
 			.workspace
 			.write_text(".omp/RULES.md", "rules-body-shared")
@@ -3303,7 +3308,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn context_blocks_truncate_oversize_file() {
-		let mut actor = test_actor(&[]);
+		let actor = test_actor(&[]);
 		let big = "x".repeat(MAX_CONTEXT_FILE_BYTES + 100);
 		actor
 			.workspace
