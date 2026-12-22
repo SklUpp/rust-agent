@@ -1108,6 +1108,17 @@ class AgentChatViewModel(
                     // history fold); the title comes from the session
                     // snapshot/list, refreshed by renameSessionInternal.
                 }
+                "session.compacted" -> {
+                    val id = "event-$seq-$index"
+                    val note = compactionNote(
+                        tokensBefore = event.longOrNull("tokens_before"),
+                        tokensAfter = event.longOrNull("tokens_after"),
+                        id = id,
+                        createdAt = eventTs ?: lastEventTs ?: nowMs(),
+                    )
+                    entries = entries + ChatTimelineItem.Message(note)
+                    if (eventSeq != null) messageSeqById[id] = eventSeq
+                }
                 else -> {
                     // Unknown/future durable kind: no timeline entry. NOTE:
                     // maxSeq above already advanced for this event, so it
@@ -1270,6 +1281,17 @@ class AgentChatViewModel(
                         if (seqValue != null) messageSeqById[id] = seqValue
                     }
                 }
+                "compaction" -> {
+                    val id = "event-$seq-$index"
+                    val note = compactionNote(
+                        tokensBefore = item.longOrNull("tokens_before"),
+                        tokensAfter = item.longOrNull("tokens_after"),
+                        id = id,
+                        createdAt = ts ?: nowMs(),
+                    )
+                    entries = entries + ChatTimelineItem.Message(note)
+                    if (seqValue != null) messageSeqById[id] = seqValue
+                }
                 else -> {
                     Log.w(TAG, "mapTimelineItems: unknown kind=${item.stringOrNull("kind")} seq=$seq")
                 }
@@ -1293,6 +1315,28 @@ class AgentChatViewModel(
     private fun resetReplayWatermark(sessionId: String? = null, maxSeq: Long = -1L) {
         lastReplayedSessionId = sessionId
         lastReplayedSeq = maxSeq
+    }
+
+    /** Subtle timeline note for a durable `session.compacted` event
+     *  (engine `TimelineItem::Compaction` rows and live events alike):
+     *  counts only — the summary text stays in the journal/snapshot. */
+    private fun compactionNote(
+        tokensBefore: Long?,
+        tokensAfter: Long?,
+        id: String,
+        createdAt: Long? = null,
+    ): ChatMessage {
+        val text = if (tokensBefore != null && tokensAfter != null && tokensBefore > 0L) {
+            "Context compacted · $tokensBefore → $tokensAfter tokens"
+        } else {
+            "Context compacted"
+        }
+        return ChatMessage(
+            id = id,
+            role = "status",
+            text = text,
+            createdAt = createdAt ?: nowMs(),
+        )
     }
 
     private fun turnNotice(
@@ -2064,7 +2108,7 @@ class AgentChatViewModel(
     }
 
     private fun isDurableEventType(type: String): Boolean = when (type) {
-        "assistant.message", "tool.result", "turn.finished", "user.message" -> true
+        "assistant.message", "tool.result", "turn.finished", "user.message", "session.compacted" -> true
         // Everything else - including future durable kinds - is not
         // watermarked on the live path, so an unhandled durable event is
         // not silently marked seen. Add a new durable kind here together
@@ -2783,6 +2827,22 @@ class AgentChatViewModel(
                             },
                         )
                     }
+                }
+            }
+            "session.compacted" -> {
+                val note = compactionNote(
+                    tokensBefore = event.longOrNull("tokens_before"),
+                    tokensAfter = event.longOrNull("tokens_after"),
+                    id = UUID.randomUUID().toString(),
+                    createdAt = eventTimestamp(event) ?: nowMs(),
+                )
+                _state.update { state ->
+                    state.copy(timeline = state.timeline + ChatTimelineItem.Message(note))
+                }
+                // Compacted percent drops now, not on the next reply.
+                val percent = event.objectOrNull("context")?.longOrNull("percent")?.toInt()
+                if (percent != null) {
+                    _state.update { it.copy(contextPercent = percent) }
                 }
             }
             else -> {

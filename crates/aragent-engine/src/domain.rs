@@ -307,6 +307,23 @@ pub enum EventKind {
 	TurnFinished { turn_id: TurnId, data: TurnFinishedData },
 	#[serde(rename = "session.renamed")]
 	SessionRenamed { title: String },
+	/// Automatic context compaction (OMP TS `CompactionEntry`,
+	/// ~/omp-work/packages/agent/src/compaction/entries.ts:38-56, narrowed
+	/// to this journal): `summary` replaces every history message with
+	/// `seq <= compacted_until_seq` on fold; the kept tail plus the
+	/// framed summary stay in context. `tokens_after` is an estimate
+	/// (chars/4) of summary + kept tail, never provider-reported.
+	#[serde(rename = "session.compacted")]
+	ContextCompacted {
+		summary: String,
+		compacted_until_seq: u64,
+		#[serde(default, skip_serializing_if = "is_zero_u64")]
+		tokens_before: u64,
+		#[serde(default, skip_serializing_if = "is_zero_u64")]
+		tokens_after: u64,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		model: Option<String>,
+	},
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -419,6 +436,9 @@ pub struct SessionStats {
 	/// Sum of per-request stream durations (successful attempts only).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub duration_ms: Option<u64>,
+	/// Number of durable `session.compacted` events folded so far.
+	#[serde(default)]
+	pub compactions: u64,
 }
 
 /// One display row of the folded timeline projection (`ports::project_timeline`).
@@ -481,6 +501,22 @@ pub enum TimelineItem {
 		error: Option<ApiError>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		reason: Option<String>,
+	},
+	/// Slim divider for a durable `session.compacted` event (OMP TS
+	/// compaction summary divider,
+	/// ~/omp-work/packages/coding-agent/src/modes/components/compaction-summary-message.ts:93-163,
+	/// minus method/frames): summary text rides along for an expandable
+	/// row; absent/empty renders as a counts-only note.
+	#[serde(rename = "compaction")]
+	Compaction {
+		seq: u64,
+		ts: u64,
+		#[serde(default, skip_serializing_if = "String::is_empty")]
+		summary: String,
+		#[serde(default, skip_serializing_if = "is_zero_u64")]
+		tokens_before: u64,
+		#[serde(default, skip_serializing_if = "is_zero_u64")]
+		tokens_after: u64,
 	},
 }
 
@@ -774,6 +810,27 @@ pub enum AgentEvent {
 	},
 	#[serde(rename = "session.renamed")]
 	SessionRenamed { session_id: String, seq: u64, ts: u64, title: String },
+	/// Live mirror of a durable `session.compacted` journal event.
+	#[serde(rename = "session.compacted")]
+	ContextCompacted {
+		session_id: String,
+		seq: u64,
+		ts: u64,
+		#[serde(default, skip_serializing_if = "String::is_empty")]
+		summary: String,
+		compacted_until_seq: u64,
+		#[serde(default, skip_serializing_if = "is_zero_u64")]
+		tokens_before: u64,
+		#[serde(default, skip_serializing_if = "is_zero_u64")]
+		tokens_after: u64,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		model: Option<String>,
+		/// Compacted context load (summary+tail estimate vs window),
+		/// mirroring `AssistantMessage.context` so live UIs drop their
+		/// percent immediately instead of on the next reply.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		context: Option<ContextUsage>,
+	},
 }
 
 fn is_false(value: &bool) -> bool {
@@ -785,6 +842,10 @@ fn is_zero_usize(value: &usize) -> bool {
 }
 
 fn is_zero_u32(value: &u32) -> bool {
+	*value == 0
+}
+
+fn is_zero_u64(value: &u64) -> bool {
 	*value == 0
 }
 
