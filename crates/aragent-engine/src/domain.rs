@@ -279,6 +279,8 @@ pub struct ToolResultData {
 	pub edit_context_before: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub edit_context_after: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub details: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -430,6 +432,8 @@ pub enum AgentEvent {
 		edit_context_before: Option<String>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		edit_context_after: Option<String>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		details: Option<Value>,
 	},
 	#[serde(rename = "approval.requested")]
 	ApprovalRequested {

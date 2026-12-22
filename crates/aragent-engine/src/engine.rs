@@ -651,6 +651,7 @@ impl SessionActor {
 					truncated: execution.truncated,
 					edit_context_before: execution.edit_context_before.clone(),
 					edit_context_after: execution.edit_context_after.clone(),
+					details: execution.details.clone(),
 				},
 			})
 			.await
@@ -774,6 +775,7 @@ impl SessionActor {
 					truncated,
 					edit_context_before: None,
 					edit_context_after: None,
+					details: None,
 				};
 				execution.truncated = execution.truncated || output.truncated;
 				if output.timed_out {
@@ -887,17 +889,18 @@ impl SessionActor {
 			Err(message) => {
 				let details = json!({"phases": previous, "storage": "memory", "error": message});
 				let content = serde_json::to_string(&details).unwrap_or_default();
+				let message = details["error"]
+					.as_str()
+					.unwrap_or("invalid todo arguments")
+					.to_string();
 				return ToolExecution {
 					ok: false,
 					content: Some(content),
-					error: Some(ApiError::invalid_request(
-						details["error"]
-							.as_str()
-							.unwrap_or("invalid todo arguments"),
-					)),
+					error: Some(ApiError::invalid_request(message)),
 					truncated: false,
 					edit_context_before: None,
 					edit_context_after: None,
+					details: Some(details),
 				};
 			},
 		};
@@ -937,9 +940,10 @@ impl SessionActor {
 				truncated: false,
 				edit_context_before: None,
 				edit_context_after: None,
+				details: Some(details),
 			}
 		} else {
-			ToolExecution::success(content, false)
+			ToolExecution::success(content, false).with_details(Some(details))
 		}
 	}
 }
@@ -951,6 +955,7 @@ struct ToolExecution {
 	truncated: bool,
 	edit_context_before: Option<String>,
 	edit_context_after: Option<String>,
+	details: Option<Value>,
 }
 
 impl ToolExecution {
@@ -962,12 +967,18 @@ impl ToolExecution {
 			truncated,
 			edit_context_before: None,
 			edit_context_after: None,
+			details: None,
 		}
 	}
 
 	fn with_edit_context(mut self, before: Option<String>, after: Option<String>) -> Self {
 		self.edit_context_before = before;
 		self.edit_context_after = after;
+		self
+	}
+
+	fn with_details(mut self, details: Option<Value>) -> Self {
+		self.details = details;
 		self
 	}
 
@@ -979,6 +990,7 @@ impl ToolExecution {
 			truncated: false,
 			edit_context_before: None,
 			edit_context_after: None,
+			details: None,
 		}
 	}
 }
@@ -2270,6 +2282,7 @@ fn project_journal_event(session_id: &str, event: &JournalEvent) -> Option<Agent
 			truncated: data.truncated,
 			edit_context_before: data.edit_context_before.clone(),
 			edit_context_after: data.edit_context_after.clone(),
+			details: data.details.clone(),
 		}),
 		EventKind::TurnFinished { turn_id, data } => Some(AgentEvent::TurnFinished {
 			session_id: session_id.to_string(),
@@ -3017,17 +3030,24 @@ mod tests {
 					truncated: false,
 					edit_context_before: Some("before".to_string()),
 					edit_context_after: Some("after".to_string()),
+					details: Some(json!({"phases": [{"name": "P", "tasks": []}]})),
 				},
 			},
 		};
 		match project_journal_event("s-1", &tool_event) {
 			Some(AgentEvent::ToolResult {
-				seq, ts, edit_context_before, edit_context_after, ..
+				seq,
+				ts,
+				edit_context_before,
+				edit_context_after,
+				details,
+				..
 			}) => {
 				assert_eq!(seq, 3);
 				assert_eq!(ts, 1235);
 				assert_eq!(edit_context_before.as_deref(), Some("before"));
 				assert_eq!(edit_context_after.as_deref(), Some("after"));
+				assert_eq!(details, Some(json!({"phases": [{"name": "P", "tasks": []}]})));
 			},
 			other => panic!("unexpected projection: {other:?}"),
 		}
@@ -3410,6 +3430,7 @@ mod tests {
 		assert!(init.ok, "init must succeed: {:?}", init.error);
 		let init_json: Value =
 			serde_json::from_str(&init.content.expect("todo content")).expect("todo JSON");
+		assert_eq!(init.details.clone(), Some(init_json.clone()));
 		assert_eq!(init_json["phases"][0]["name"], "Foundation");
 		assert_eq!(init_json["phases"][0]["tasks"][0]["status"], "in_progress");
 		assert_eq!(init_json["phases"][0]["tasks"][1]["status"], "pending");
@@ -3466,5 +3487,17 @@ mod tests {
 		let failed_json: Value =
 			serde_json::from_str(&failed.content.expect("todo content")).expect("todo JSON");
 		assert_eq!(failed_json["phases"][0]["tasks"][1]["status"], "blocked");
+		assert_eq!(
+			failed.details.expect("failed todo details")["phases"][0]["tasks"][1]["status"],
+			"blocked"
+		);
+	}
+
+	#[test]
+	fn tool_result_data_without_details_still_deserializes() {
+		let legacy: crate::domain::ToolResultData =
+			serde_json::from_str(r#"{"call_id":"c1","ok":true,"content":"x","truncated":false}"#)
+				.expect("legacy tool result");
+		assert_eq!(legacy.details, None);
 	}
 }

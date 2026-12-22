@@ -38,6 +38,7 @@ data class ToolRun(
     val createdAt: Long? = null,
     val editContextBefore: String = "",
     val editContextAfter: String = "",
+    val detailsJson: String = "",
 )
 
 data class ChatModelOption(

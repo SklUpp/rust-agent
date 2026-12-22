@@ -239,10 +239,12 @@ mod tests {
 			truncated: false,
 			edit_context_before: None,
 			edit_context_after: None,
+			details: Some(serde_json::json!({"phases": [{"name": "P"}]})),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&tool)).expect("parse event");
 		assert_eq!(value["type"], "tool.result");
 		assert_eq!(value["ts"], 1235);
+		assert_eq!(value["details"]["phases"][0]["name"], "P");
 
 		let finished = AgentEvent::TurnFinished {
 			session_id: "s-1".to_string(),

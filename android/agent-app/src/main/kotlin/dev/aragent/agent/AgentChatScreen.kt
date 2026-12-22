@@ -726,14 +726,19 @@ private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> 
         it is ChatTimelineItem.Tool &&
             it.tool.name.equals("todo", ignoreCase = true) &&
             !it.tool.running &&
-            it.tool.output.isNotBlank()
+            (it.tool.output.isNotBlank() || it.tool.detailsJson.isNotBlank())
     } as? ChatTimelineItem.Tool ?: return emptyList()
-    val start = tool.tool.output.indexOf('{')
-    val end = tool.tool.output.lastIndexOf('}')
-    if (start < 0 || end <= start) return emptyList()
-    val root = runCatching {
-        Json.parseToJsonElement(tool.tool.output.substring(start, end + 1)) as? JsonObject
-    }.getOrNull() ?: return emptyList()
+    val fromDetails = tool.tool.detailsJson.takeIf { it.isNotBlank() }?.let { text ->
+        runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+    }
+    val root = fromDetails ?: run {
+        val start = tool.tool.output.indexOf('{')
+        val end = tool.tool.output.lastIndexOf('}')
+        if (start < 0 || end <= start) return emptyList()
+        runCatching {
+            Json.parseToJsonElement(tool.tool.output.substring(start, end + 1)) as? JsonObject
+        }.getOrNull() ?: return emptyList()
+    }
     val phases = root["phases"]?.jsonArray ?: return emptyList()
     val result = ArrayList<TodoUiItem>()
     for (phase in phases) {

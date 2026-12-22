@@ -138,4 +138,5 @@
     <string name="sessions_rename_hint">Session name</string>
     <string name="sessions_rename_save">Save</string>
     <string name="sessions_action_open">Open</string>
+    <string name="sessions_actions_label">Session actions</string>
 </resources>
