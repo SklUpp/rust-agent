@@ -426,6 +426,34 @@ pub struct PromptRecord {
 	pub attachments: Vec<crate::domain::Attachment>,
 }
 
+/// Retention bound for journaled prompt idempotency records. Beyond this,
+/// the oldest (lowest journal seq) records are evicted FIFO; a retry of an
+/// evicted `prompt_id` re-executes instead of deduplicating. Queued
+/// (seq-`None`, not yet journaled) records are never counted or evicted.
+pub const MAX_PROMPT_RECORDS: usize = 512;
+
+/// Evicts oldest journaled records until at most [`MAX_PROMPT_RECORDS`]
+/// remain. Insertion order for journaled records is journal-seq order, so
+/// the minimum seq is the FIFO head.
+pub fn evict_oldest_prompt_records(records: &mut HashMap<String, PromptRecord>) {
+	loop {
+		if records.values().filter(|record| record.seq.is_some()).count() <= MAX_PROMPT_RECORDS {
+			break;
+		}
+		let oldest = records
+			.iter()
+			.filter_map(|(prompt_id, record)| record.seq.map(|seq| (seq, prompt_id)))
+			.min_by_key(|(seq, _)| *seq)
+			.map(|(_, prompt_id)| prompt_id.clone());
+		match oldest {
+			Some(prompt_id) => {
+				records.remove(&prompt_id);
+			},
+			None => break,
+		}
+	}
+}
+
 /// Pure journal-to-actor-state projection: history plus the prompt
 /// idempotency records rebuilt from the same events, in journal order.
 #[derive(Debug, Clone, Default)]
@@ -490,6 +518,7 @@ pub fn apply_history_event(
 						seq: Some(event.seq),
 					},
 				);
+				evict_oldest_prompt_records(prompt_records);
 			}
 		},
 		EventKind::AssistantMessage { data, .. } => {
@@ -1551,6 +1580,40 @@ mod tests {
 			Some(TimelineItem::Compaction { seq: 4, tokens_before: 900, tokens_after: 120, .. })
 		));
 		assert_eq!(session_stats(&events).compactions, 1);
+	}
+
+	#[test]
+	fn prompt_records_evict_oldest_journaled_beyond_bound() {
+		let events: Vec<JournalEvent> = (1..=600u64)
+			.map(|seq| {
+				event(
+					seq,
+					EventKind::UserMessage {
+						turn_id: format!("t{seq}"),
+						data: UserMessageData {
+							text: format!("ask {seq}"),
+							prompt_id: Some(format!("p{seq}")),
+							attachments: Vec::new(),
+						},
+					},
+				)
+			})
+			.collect();
+		let snapshot = history_snapshot_from_events(&events);
+		assert_eq!(snapshot.prompt_records.len(), MAX_PROMPT_RECORDS);
+		assert!(!snapshot.prompt_records.contains_key("p1"), "oldest evicted");
+		assert!(!snapshot.prompt_records.contains_key("p88"));
+		assert!(snapshot.prompt_records.contains_key("p89"));
+		assert_eq!(snapshot.prompt_records["p600"].seq, Some(600));
+		// Queued (seq-None) records are never evicted by the bound.
+		let mut records = snapshot.prompt_records;
+		records.insert(
+			"queued".to_string(),
+			PromptRecord { text: "later".to_string(), turn_id: "tq".to_string(), seq: None, attachments: Vec::new() },
+		);
+		evict_oldest_prompt_records(&mut records);
+		assert!(records.contains_key("queued"));
+		assert_eq!(records.values().filter(|r| r.seq.is_some()).count(), MAX_PROMPT_RECORDS);
 	}
 
 	#[test]

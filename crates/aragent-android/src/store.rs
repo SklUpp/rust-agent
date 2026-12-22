@@ -16,7 +16,11 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
 
-const MAX_JOURNAL_BYTES: u64 = 32 * 1024 * 1024;
+// Journal size ceiling. 256 MiB defers (does not eliminate) the brick risk:
+// compaction is logical-only and never reclaims bytes, so an unbounded
+// session eventually hits this cap on append/read/fork alike. The real fix
+// is a CAS blob store for large payloads, already deferred in §14.
+const MAX_JOURNAL_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
 const FILE_MODE: u32 = 0o600;
 const DIR_MODE: u32 = 0o700;
@@ -64,9 +68,11 @@ impl JsonlSessionStore {
 }
 
 /// Aggregated list metadata cached next to the journal (`<id>.meta.json`).
-/// Updated on every append; `session.list` trusts it only when its
-/// `journal_len` matches the journal file size, otherwise the aggregates are
-/// recomputed with a bounded streaming scan and the cache is rewritten.
+/// Written at create/open/rewind/fork and by the `session.list` heal path;
+/// `session.list` trusts it only when its `journal_len` matches the journal
+/// file size, otherwise the aggregates are recomputed with a bounded
+/// streaming scan and the cache is rewritten. Appends advance only the
+/// in-memory copy, so a stale sidecar self-heals on the next list.
 #[derive(Clone, Serialize, Deserialize)]
 struct SessionMeta {
 	journal_len: u64,
@@ -262,7 +268,6 @@ impl SessionWriter for JsonlSessionWriter {
 		self.next_seq += 1;
 		self.meta.apply(&event.kind, event.ts);
 		self.meta.journal_len = self.size;
-		let _ = write_meta(&self.meta_path, &self.meta);
 		Ok(event)
 	}
 
@@ -683,7 +688,7 @@ struct ParsedJournal {
 	corrupt: bool,
 }
 
-const MAX_EVENT_LINE_BYTES: usize = 1024 * 1024;
+const MAX_EVENT_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Bounded streaming recomputation of list aggregates (self-heal path when
 /// the sidecar cache is missing or stale): header and every event line are
@@ -1495,6 +1500,40 @@ mod tests {
 		assert!(opened.header.parent_session_id.is_none());
 		assert!(opened.header.forked_from_seq.is_none());
 		assert_eq!(opened.events.len(), 2);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn list_heals_stale_meta_after_appends_without_meta_rewrite() {
+		let dir = temp_dir("aragent-store");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-heal", "default").await.expect("create");
+		let meta_path = meta_path_for(&dir, "s-heal");
+		let journal_path = dir.join("s-heal.jsonl");
+		let meta_at_open = read_meta(&meta_path).expect("meta written at create/open");
+		let mut opened = store.open_writer("s-heal").await.expect("open");
+		// >1 MiB line: counted by the heal scan under the raised 16 MiB cap.
+		let big = format!("{}tail", "x".repeat(1024 * 1024 + 16));
+		opened.writer.append(user(&big)).await.expect("big user");
+		let last = opened
+			.writer
+			.append(assistant("answer", Some("m-heal")))
+			.await
+			.expect("assistant");
+		drop(opened);
+		let stale = read_meta(&meta_path).expect("meta still readable");
+		let file_len = fs::metadata(&journal_path).expect("journal meta").len();
+		assert_eq!(stale.journal_len, meta_at_open.journal_len, "append must not rewrite meta");
+		assert_ne!(stale.journal_len, file_len, "sidecar is stale until list heals it");
+		let sessions = store.list().await.expect("list");
+		let healed = sessions.iter().find(|s| s.id == "s-heal").expect("listed");
+		assert_eq!(healed.message_count, Some(2));
+		assert_eq!(healed.model.as_deref(), Some("m-heal"));
+		assert_eq!(healed.title.as_deref(), Some("x".repeat(80).as_str()));
+		assert_eq!(healed.last_activity_at, Some(last.ts));
+		let rewritten = read_meta(&meta_path).expect("meta rewritten by heal");
+		assert_eq!(rewritten.journal_len, file_len);
+		assert_eq!(rewritten.message_count, 2);
 		let _ = fs::remove_dir_all(&dir);
 	}
 }

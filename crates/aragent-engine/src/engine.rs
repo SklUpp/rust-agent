@@ -25,7 +25,8 @@ use crate::{
 		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
 		ShellProgressCallback, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
 		WebSearchRequest, Workspace, apply_history_event, compaction_summary_message,
-		ensure_known_tool, estimate_message_tokens, history_snapshot_from_events,
+		ensure_known_tool, estimate_message_tokens, evict_oldest_prompt_records,
+		history_snapshot_from_events,
 		interrupted_tool_calls, interrupted_turns, is_cancelled, sanitize_history, stable_text_hash,
 		todo_phases_from_events, tool_definitions, wait_cancelled,
 	},
@@ -743,7 +744,10 @@ impl SessionActor {
 		cancel: CancelSignal,
 		rx: &mut mpsc::Receiver<ActorCommand>,
 	) -> (TurnInterrupt, Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>) {
-		let records = Arc::new(std::sync::Mutex::new(self.prompt_records.clone()));
+		// Move (not clone) the record map into the shared slot the turn and
+		// the mid-turn command loop reconcile against; `self.prompt_records`
+		// starts empty and only gains fold-inserted records during the turn.
+		let records = Arc::new(std::sync::Mutex::new(std::mem::take(&mut self.prompt_records)));
 		let followups = Arc::clone(&self.pending_followups);
 		let pending_rename = Arc::clone(&self.pending_rename);
 		let max_text_bytes = self.config.max_text_bytes;
@@ -878,18 +882,18 @@ impl SessionActor {
 		&mut self,
 		shared: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) {
-		let locked = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-		// Reconcile in-turn removals: shared started as a clone of own, so a
-		// seq-None own entry missing from shared was deliberately dropped
-		// (mid-turn queue.drop or absorb journal-error) — delete it here so
-		// the prompt_id stays retryable instead of hitting stale idempotency.
-		self.prompt_records
-			.retain(|prompt_id, record| record.seq.is_some() || locked.contains_key(prompt_id));
-		for (prompt_id, record) in locked.iter() {
-			self.prompt_records
-				.entry(prompt_id.clone())
-				.or_insert_with(|| record.clone());
+		// Drain the shared map taken at turn start back by move (no payload
+		// clones): records folded into `self` during the turn (absorbed
+		// steers, seq `Some`) win over their shared duplicates. Seq-`None`
+		// entries dropped mid-turn (queue.drop / absorb journal-error) are
+		// already absent from shared, so they stay absent here and their
+		// prompt_ids remain retryable.
+		let mut locked = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		for (prompt_id, record) in locked.drain() {
+			self.prompt_records.entry(prompt_id).or_insert(record);
 		}
+		drop(locked);
+		evict_oldest_prompt_records(&mut self.prompt_records);
 	}
 
 	fn lock_cancel_slot(&self) -> std::sync::MutexGuard<'_, Option<watch::Sender<bool>>> {
@@ -1378,18 +1382,19 @@ impl SessionActor {
 				.await;
 			match append {
 				Ok(event) => {
-					shared_records
+					let mut shared = shared_records
 						.lock()
-						.unwrap_or_else(std::sync::PoisonError::into_inner)
-						.insert(
-							steer.input.prompt_id.clone(),
-							PromptRecord {
-								text: steer.input.text.clone(),
-								turn_id: turn_id.to_string(),
-								attachments: steer.input.attachments.clone(),
-								seq: Some(event.seq),
-							},
-						);
+						.unwrap_or_else(std::sync::PoisonError::into_inner);
+					shared.insert(
+						steer.input.prompt_id.clone(),
+						PromptRecord {
+							text: steer.input.text.clone(),
+							turn_id: turn_id.to_string(),
+							attachments: steer.input.attachments.clone(),
+							seq: Some(event.seq),
+						},
+					);
+					evict_oldest_prompt_records(&mut shared);
 					absorbed = true;
 				},
 				Err(error) => {
@@ -7335,6 +7340,37 @@ mod tests {
 			Arc::new(AtomicBool::new(false)),
 			Arc::new(Mutex::new(None)),
 		)
+	}
+
+	#[test]
+	fn merge_prompt_records_drains_shared_and_keeps_folded() {
+		fn record(text: &str, seq: Option<u64>) -> PromptRecord {
+			PromptRecord {
+				text: text.to_string(),
+				turn_id: "t-1".to_string(),
+				seq,
+				attachments: Vec::new(),
+			}
+		}
+		let mut actor = test_actor(&[]);
+		actor.prompt_records.insert("base".to_string(), record("base ask", Some(1)));
+		actor.prompt_records.insert("dropped".to_string(), record("queued ask", None));
+		// Turn start: map is taken into the shared slot, not cloned.
+		let shared = Arc::new(std::sync::Mutex::new(std::mem::take(&mut actor.prompt_records)));
+		assert!(actor.prompt_records.is_empty());
+		{
+			let mut locked = shared.lock().expect("shared");
+			locked.remove("dropped");
+			locked.insert("steer".to_string(), record("steer ask", Some(3)));
+		}
+		// Fold-inserted during the turn (absorbed steer duplicate).
+		actor.prompt_records.insert("steer".to_string(), record("steer ask", Some(3)));
+		actor.merge_prompt_records(&shared);
+		assert!(shared.lock().expect("shared").is_empty(), "drained by move");
+		assert_eq!(actor.prompt_records["base"].text, "base ask");
+		assert_eq!(actor.prompt_records["steer"].seq, Some(3));
+		assert!(!actor.prompt_records.contains_key("dropped"), "mid-turn drop stays retryable");
+		assert_eq!(actor.prompt_records.len(), 2);
 	}
 
 	#[tokio::test]
