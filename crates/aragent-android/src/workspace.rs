@@ -403,6 +403,14 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 			return Ok(format!("Line {} is beyond end of file.", skip.saturating_add(1)));
 		}
 	}
+	if limit == Some(0) {
+		// Match the small-file path, which checks EOF before applying
+		// the limit: past-EOF still signals, in-range returns empty.
+		if next_line_bounded(&mut reader, 0).map_err(io_error)?.is_none() {
+			return Ok(format!("Line {} is beyond end of file.", skip.saturating_add(1)));
+		}
+		return Ok(String::new());
+	}
 	let mut out = String::new();
 	let mut collected = 0usize;
 	let mut emitted = 0usize;
@@ -1074,6 +1082,11 @@ mod tests {
 			.await
 			.expect("windowed read past EOF");
 		assert_eq!(beyond, "Line 1400001 is beyond end of file.", "exact-EOF windowed signal");
+		let beyond_zero = workspace
+			.read_text("crlf.txt", Some(1_400_001), Some(0))
+			.await
+			.expect("windowed limit-zero past EOF");
+		assert_eq!(beyond_zero, "Line 1400001 is beyond end of file.", "EOF precedes limit");
 		let _ = fs::remove_dir_all(root);
 	}
 
