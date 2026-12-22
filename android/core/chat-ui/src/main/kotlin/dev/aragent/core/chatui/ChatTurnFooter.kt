@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,7 +62,15 @@ fun ChatTurnFooter(
     } else {
         null
     }
-    val timeLabel = time ?: ""
+    val timeLabel = buildString {
+        append(time ?: "")
+        if (!summary.hasAssistant) {
+            durationMs?.takeIf { it > 0L }?.let { elapsed ->
+                if (isNotEmpty()) append(" | ")
+                append(if (elapsed < 1000L) "${elapsed}ms" else formatElapsed(elapsed))
+            }
+        }
+    }
     val metrics = turnMetricsText(summary, durationMs)
     val showOutcome = summary.outcome != ChatTurnOutcome.Completed
     if (timeLabel.isEmpty() && metrics.isEmpty() && !showOutcome) return

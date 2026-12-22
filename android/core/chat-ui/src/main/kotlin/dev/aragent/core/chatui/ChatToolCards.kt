@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -28,8 +29,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -148,7 +147,7 @@ fun ToolExecutionCard(
                 )
             Spacer(modifier = Modifier.weight(1f))
             Icon(
-                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                 contentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
@@ -726,21 +725,22 @@ private fun structuredTodoText(detailsJson: String): String? {
     val errorText = (root.entries["error"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() }
     val lines = ArrayList<String>()
     if (errorText != null) lines += "error: $errorText"
-    phases.forEachIndexed { phaseIndex, phaseValue ->
+    for ((phaseIndex, phaseValue) in phases.withIndex()) {
         val phase = phaseValue as? JsonValue.Obj ?: continue
         val name = (phase.entries["name"] as? JsonValue.Str)?.value.orEmpty()
         val tasks = (phase.entries["tasks"] as? JsonValue.Arr)?.items.orEmpty()
-        val done = tasks.count { task ->
-            ((task as? JsonValue.Obj)?.entries?.get("status") as? JsonValue.Str)?.value == "completed"
-        }
-        if (name.isNotBlank()) {
-            lines += "${romanPhaseLabel(phaseIndex + 1)}. $name · $done/${tasks.size}"
-        }
-        tasks.forEachIndexed { taskIndex, taskValue ->
-            val task = taskValue as? JsonValue.Obj ?: continue
+        val validTasks = tasks.mapNotNull { taskValue ->
+            val task = taskValue as? JsonValue.Obj ?: return@mapNotNull null
             val content = (task.entries["content"] as? JsonValue.Str)?.value
-                ?.takeIf { it.isNotBlank() } ?: continue
-            val status = (task.entries["status"] as? JsonValue.Str)?.value ?: "pending"
+                ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            Triple(task, content, (task.entries["status"] as? JsonValue.Str)?.value ?: "pending")
+        }
+        val done = validTasks.count { it.third == "completed" }
+        if (name.isNotBlank()) {
+            lines += "${romanPhaseLabel(phaseIndex + 1)}. $name · $done/${validTasks.size}"
+        }
+        for ((taskIndex, valid) in validTasks.withIndex()) {
+            val (task, content, status) = valid
             val glyph = when (status) {
                 "completed" -> "✓"
                 "in_progress" -> "●"
@@ -750,7 +750,7 @@ private fun structuredTodoText(detailsJson: String): String? {
             }
             val blocker = (task.entries["blocker"] as? JsonValue.Str)?.value
                 ?.takeIf { it.isNotBlank() }
-            val branch = if (taskIndex < tasks.lastIndex) "├─" else "└─"
+            val branch = if (taskIndex < validTasks.lastIndex) "├─" else "└─"
             lines += if (blocker != null) "$branch $glyph $content — $blocker" else "$branch $glyph $content"
         }
     }
