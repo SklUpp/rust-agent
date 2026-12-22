@@ -13,22 +13,24 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
 	domain::{
-		AgentEvent, ApiError, AssistantMessageData, ContextUsage, ErrorCode, EventKind, JournalEvent,
-		Message, MessageRole, ModelDelta, ModelRequest, ModelUsage, Result, SessionSnapshot, ToolCall,
-		ToolResultData, TurnFinishedData, TurnStatus, UserMessageData, unique_id,
-		validate_session_id,
+		AgentEvent, ApiError, AskAnswer, AskOption, AskQuestion, AssistantMessageData, ContextUsage,
+		ErrorCode, EventKind, JournalEvent, Message, MessageRole, ModelDelta, ModelRequest,
+		ModelUsage, Result, SessionSnapshot, ToolCall, ToolResultData, TurnFinishedData,
+		TurnStatus, UserMessageData, unique_id, validate_session_id,
 	},
 	policy::PolicyAction,
 	ports::{
-		ApprovalDecision, ApprovalPort, ApprovalPrompt, COMPACTION_SUMMARY_PREFIX, CancelSignal,
-		DeltaCallback, EventSink, FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy,
-		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, Workspace,
-		apply_history_event, compaction_summary_message, ensure_known_tool, estimate_message_tokens,
-		history_snapshot_from_events, interrupted_tool_calls, interrupted_turns, is_cancelled,
-		sanitize_history, todo_phases_from_events, tool_definitions, wait_cancelled,
+		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt,
+		CancelSignal, COMPACTION_SUMMARY_PREFIX, DeltaCallback, EventSink, FileSearch, GrepRequest,
+		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
+		ShellProgressCallback, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
+		WebSearchRequest, Workspace, apply_history_event, compaction_summary_message,
+		ensure_known_tool, estimate_message_tokens, history_snapshot_from_events,
+		interrupted_tool_calls, interrupted_turns, is_cancelled, sanitize_history, stable_text_hash,
+		todo_phases_from_events, tool_definitions, wait_cancelled,
 	},
 	protocol::{
-		ApprovalRespondParams, QueueDropParams, QueueListParams, SessionCreateParams,
+		ApprovalRespondParams, AskRespondParams, QueueDropParams, QueueListParams, SessionCreateParams,
 		SessionDeleteParams, SessionForkParams, SessionOpenParams, SessionRenameParams,
 		SessionRewindParams, TurnCancelParams, TurnPromptParams, invalid_method, parse_params,
 	},
@@ -128,6 +130,38 @@ const MAX_GREP_CONTEXT: usize = 20;
 /// concurrently (bounded in-flight window in
 /// `execute_read_only_run_concurrent`).
 const MAX_CONCURRENT_READ_ONLY_TOOLS: usize = 4;
+
+/// Slice-2 caps (OMP/legacy schemas carry no explicit ceilings; these bound
+/// prompt/answer payloads): ask questions/options, ast_edit ops/paths, and
+/// the default web_search/eval limits (legacy web_search.rs:53-55 defaults).
+const MAX_ASK_QUESTIONS: usize = 8;
+const MAX_ASK_OPTIONS: usize = 8;
+const MAX_AST_EDIT_OPS: usize = 16;
+const MAX_AST_EDIT_PATHS: usize = 64;
+const DEFAULT_WEB_SEARCH_LIMIT: usize = 10;
+const MAX_WEB_SEARCH_LIMIT: usize = 20;
+const DEFAULT_EVAL_TIMEOUT_SECS: usize = 120;
+const MAX_EVAL_TIMEOUT_SECS: usize = 3600;
+/// Option labels the ask UI owns itself (OMP TS ask.ts:18-25; legacy
+/// crates/pi-agent/src/tools/ask.rs:18-25).
+const RESERVED_ASK_LABELS: [&str; 3] = ["Other (type your own)", "Chat about this", "Next →"];
+
+/// One staged ast_edit file awaiting `write xd://resolve` (legacy
+/// PendingStore/staged_ops shape, crates/pi-agent/src/tools/pending.rs:1-12):
+/// the preview-time content hash gates the apply.
+#[derive(Debug, Clone)]
+struct StagedAstEditFile {
+	path: String,
+	before_hash: u64,
+	after: String,
+	replacements: u32,
+}
+
+#[derive(Debug, Clone)]
+struct StagedAstEdit {
+	label: String,
+	files: Vec<StagedAstEditFile>,
+}
 
 fn signal_cancel(cancel_slot: &CancelSlot) {
 	if let Some(cancel) = cancel_slot
@@ -273,6 +307,11 @@ struct SessionActor {
 	file_search: Arc<dyn FileSearch>,
 	policy: Arc<dyn Policy>,
 	approval: Arc<dyn ApprovalPort>,
+	ask: Arc<dyn AskPort>,
+	web_search: Arc<dyn WebSearchPort>,
+	/// Staged ast_edit previews awaiting write xd://resolve|reject
+	/// (session-scoped like the legacy PendingStore; FIFO head applies).
+	ast_pending: Vec<StagedAstEdit>,
 	sink: Arc<dyn EventSink>,
 	config: EngineConfig,
 	/// In-memory todo phases (crates/pi-agent/src/tools/todo.rs state machine,
@@ -407,6 +446,9 @@ impl SessionActor {
 			model_windows,
 			policy,
 			approval,
+			ask: Arc::new(UnavailableAskPort),
+			web_search: Arc::new(UnavailableWebSearchPort),
+			ast_pending: Vec::new(),
 			sink,
 			config,
 			running,
@@ -1953,6 +1995,17 @@ impl SessionActor {
 			"write" => {
 				let path = required_nonempty_str(args, "path")?;
 				let content = required_str(args, "content")?;
+				// Staged-action devices (legacy pending.rs RESOLVE/REJECT):
+				// writing a reason to xd://resolve applies the head staged
+				// ast_edit preview; xd://reject discards it. Neither ever
+				// touches a workspace file at that literal path.
+				let device = path.trim();
+				if device.eq_ignore_ascii_case("xd://resolve") {
+					return self.execute_ast_edit_resolve(content).await;
+				}
+				if device.eq_ignore_ascii_case("xd://reject") {
+					return Ok(self.execute_ast_edit_reject(content));
+				}
 				self.workspace.write_text(path, content).await?;
 				Ok(ToolExecution::success("ok".to_string(), false))
 			},
@@ -2042,6 +2095,150 @@ impl SessionActor {
 				Ok(ToolExecution::success("------".to_string(), false)
 					.with_details(Some(json!({"recorded": true}))))
 			},
+			// web_search: one configured gateway via the WebSearchPort
+			// (legacy gateway_search, crates/pi-agent/src/tools/web_search.rs
+			// :644-695; OMP formatForLLM shape comes from the adapter).
+			// Sequential path on purpose: network latency must not hold a
+			// concurrent read-only slot.
+			"web_search" => {
+				let query = required_nonempty_str(args, "query")?.trim().to_string();
+				let recency = optional_str(args, "recency")?.map(str::to_string);
+				let limit = optional_usize(args, "limit")?
+					.map(|value| {
+						if value == 0 {
+							DEFAULT_WEB_SEARCH_LIMIT
+						} else {
+							value.clamp(1, MAX_WEB_SEARCH_LIMIT)
+						}
+					})
+					.unwrap_or(DEFAULT_WEB_SEARCH_LIMIT);
+				let request = WebSearchRequest { query: query.clone(), recency: recency.clone(), limit };
+				let text = self.web_search.search(&request, cancel.clone()).await?;
+				if is_cancelled(cancel) {
+					return Err(ApiError::cancelled());
+				}
+				let (content, truncated) = truncate_head(&text, max);
+				let mut details = json!({"query": query, "backend": "gateway"});
+				if let Some(recency) = recency {
+					details["recency"] = json!(recency);
+				}
+				Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
+			},
+			// ask: exclusive interactive round-trip (OMP ask.ts; legacy
+			// crates/pi-agent/src/tools/ask.rs:408-518 narrowed to
+			// selected/custom answers — no note/timed_out/chat-redirect).
+			"ask" => {
+				let questions = parse_ask_questions(args)?;
+				let prompt = AskPrompt {
+					session_id: self.session_id.clone(),
+					call_id: call_id.to_string(),
+					questions: questions.clone(),
+				};
+				match self.ask.ask(prompt, cancel.clone()).await {
+					AskOutcome::Cancelled => Ok(ToolExecution {
+						ok: false,
+						content: Some("(cancelled)".to_string()),
+						error: Some(ApiError::cancelled()),
+						truncated: false,
+						edit_context_before: None,
+						edit_context_after: None,
+						details: Some(json!({"cancelled": true})),
+					}),
+					AskOutcome::Answered(answers) => {
+						if answers.len() != questions.len()
+							|| answers.iter().zip(&questions).any(|(a, q)| a.id != q.id)
+						{
+							return Err(ApiError::internal(
+								"ask dialog returned answers that do not match the requested questions",
+							));
+						}
+						let content = format_ask_answers(&questions, &answers);
+						let details = json!({
+							"questions": serde_json::to_value(&questions).unwrap_or(Value::Null),
+							"answers": serde_json::to_value(&answers).unwrap_or(Value::Null),
+						});
+						let (content, truncated) = truncate_text(&content, max);
+						Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
+					},
+				}
+			},
+			// ast_edit: dry-run preview staged in-session (legacy
+			// crates/pi-agent/src/tools/ast_edit.rs:137-382 plain-line
+			// rendering; no hashline tags in this slice).
+			"ast_edit" => {
+				let ops = parse_ast_edit_ops(args)?;
+				let paths = parse_ast_edit_paths(args)?;
+				let preview = self.file_search.ast_edit_preview(&ops, &paths, cancel.clone()).await?;
+				if is_cancelled(cancel) {
+					return Err(ApiError::cancelled());
+				}
+				Ok(self.stage_ast_edit(preview, max))
+			},
+			// eval: stateless python3 cell via Workspace+Shell ports
+			// (OMP eval py backend narrowed: no persistent kernel, no
+			// js/rb/jl, reset is a no-op — see tool description).
+			"eval" => {
+				let code = required_str(args, "code")?;
+				let timeout_secs = optional_usize(args, "timeout")?
+					.map(|value| value.clamp(1, MAX_EVAL_TIMEOUT_SECS))
+					.unwrap_or(DEFAULT_EVAL_TIMEOUT_SECS);
+				let file = format!("{}{}", ".aragent-eval-", unique_id("e"));
+				let file = format!("{file}.py");
+				self.workspace.write_text(&file, code).await?;
+				// Generated filename is [a-z0-9.-] only, so no quoting is
+				// needed; rm runs even when python3 is missing/fails so no
+				// temp cell is left behind on a shell that supports rm.
+				let command = format!("python3 -u {file}; __ec=$?; rm -f {file}; exit $__ec");
+				let outcome = self
+					.shell
+					.exec(&command, Some(Duration::from_secs(u64::try_from(timeout_secs).unwrap_or(120))), cancel.clone())
+					.await;
+				let output = outcome?;
+				if is_cancelled(cancel) {
+					return Err(ApiError::cancelled());
+				}
+				let combined = combine_output(&output);
+				let (mut content, truncated) = truncate_text(&combined, max);
+				if content.is_empty() {
+					content = "(no output)".to_string();
+				}
+				if output.timed_out {
+					content.push_str("\nCommand timed out");
+				} else if let Some(code) = output.exit_code {
+					if code != 0 {
+						content.push_str(&format!("\n[Exit code: {code}]"));
+					}
+				} else {
+					content.push_str("\n[Exit code: unknown]");
+				}
+				let mut details = json!({"language": "py", "stateless": true});
+				if let Some(code) = output.exit_code {
+					details["exit_code"] = json!(code);
+				}
+				if output.timed_out {
+					details["timed_out"] = json!(true);
+				}
+				let mut execution = ToolExecution {
+					ok: true,
+					content: Some(content),
+					error: None,
+					truncated: truncated || output.truncated,
+					edit_context_before: None,
+					edit_context_after: None,
+					details: Some(details),
+				};
+				if output.timed_out {
+					execution.ok = false;
+					execution.error = Some(ApiError::new(ErrorCode::Timeout, "eval timed out"));
+				} else if output.exit_code != Some(0) {
+					execution.ok = false;
+					execution.error = Some(ApiError::new(
+						ErrorCode::CommandFailed,
+						format!("eval exited with {:?}", output.exit_code),
+					));
+				}
+				Ok(execution)
+			},
 			_ => Err(ApiError::invalid_request(format!("unknown tool: {name}"))),
 		}
 	}
@@ -2116,6 +2313,173 @@ impl SessionActor {
 		} else {
 			ToolExecution::success(content, false).with_details(Some(details))
 		}
+	}
+
+	/// Stage a dry-run ast_edit preview for a later write xd://resolve
+	/// (legacy preview_pending_notice + plain-line rendering,
+	/// crates/pi-agent/src/tools/ast_edit.rs:60-66,814-859 narrowed: no
+	/// hashline tags). An unchanged preview stages nothing.
+	fn stage_ast_edit(&mut self, preview: crate::ports::AstEditPreview, max: usize) -> ToolExecution {
+		let total_replacements: u32 = preview.files.iter().map(|f| f.replacements).sum();
+		let mut details = json!({
+			"applied": false,
+			"totalReplacements": total_replacements,
+			"filesTouched": preview.files.len(),
+			"filesSearched": preview.files_searched,
+			"files": preview.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+		});
+		if !preview.parse_errors.is_empty() {
+			details["parseErrors"] = json!(preview.parse_errors);
+		}
+		if preview.files.is_empty() {
+			let content = truncate_head("No replacements made", max).0;
+			return ToolExecution::success(content, false).with_details(Some(details));
+		}
+		let label = format!(
+			"AST Edit: {} replacement{} in {} file{}",
+			total_replacements,
+			if total_replacements == 1 { "" } else { "s" },
+			preview.files.len(),
+			if preview.files.len() == 1 { "" } else { "s" },
+		);
+		let mut lines = vec![
+			"Staged as a proposal — files NOT modified yet. To apply: write a one-sentence reason to xd://resolve. To discard: write to xd://reject.".to_string(),
+			String::new(),
+			label.clone(),
+		];
+		let mut staged_files = Vec::with_capacity(preview.files.len());
+		for file in &preview.files {
+			lines.push(String::new());
+			lines.push(format!(
+				"{} ({} replacement{}):",
+				file.path,
+				file.replacements,
+				if file.replacements == 1 { "" } else { "s" }
+			));
+			lines.extend(diff_lines(&file.before, &file.after));
+			staged_files.push(StagedAstEditFile {
+				path: file.path.clone(),
+				before_hash: file.before_hash,
+				after: file.after.clone(),
+				replacements: file.replacements,
+			});
+		}
+		if !preview.parse_errors.is_empty() {
+			lines.push(String::new());
+			lines.push("Parse issues:".to_string());
+			for error in &preview.parse_errors {
+				lines.push(format!("- {error}"));
+			}
+		}
+		self.ast_pending.push(StagedAstEdit { label, files: staged_files });
+		let (content, truncated) = truncate_head(&lines.join("\n"), max);
+		ToolExecution::success(content, truncated).with_details(Some(details))
+	}
+
+	fn execute_ast_edit_reject(&mut self, reason: &str) -> ToolExecution {
+		let Some(staged) = self.ast_pending.first().cloned() else {
+			return ToolExecution {
+				ok: false,
+				content: Some("No staged ast_edit preview to discard.".to_string()),
+				error: Some(ApiError::invalid_request("no staged ast_edit preview")),
+				truncated: false,
+				edit_context_before: None,
+				edit_context_after: None,
+				details: None,
+			};
+		};
+		self.ast_pending.remove(0);
+		let reason = reason.trim();
+		let content = if reason.is_empty() {
+			format!("Discarded: {}.", staged.label)
+		} else {
+			format!("Discarded: {}. Reason: {reason}", staged.label)
+		};
+		ToolExecution::success(content, false)
+			.with_details(Some(json!({"discarded": true, "label": staged.label})))
+	}
+
+	/// Apply the head staged preview (legacy byte gate,
+	/// crates/pi-agent/src/tools/ast_edit.rs:1-16): every file is re-read
+	/// and hash-compared before the first write; a stale file writes
+	/// nothing and the preview stays staged. A failure mid-apply is
+	/// reported as a partial apply, never a transaction.
+	async fn execute_ast_edit_resolve(&mut self, reason: &str) -> Result<ToolExecution> {
+		let Some(staged) = self.ast_pending.first().cloned() else {
+			return Ok(ToolExecution {
+				ok: false,
+				content: Some("No staged ast_edit preview to apply.".to_string()),
+				error: Some(ApiError::invalid_request("no staged ast_edit preview")),
+				truncated: false,
+				edit_context_before: None,
+				edit_context_after: None,
+				details: None,
+			});
+		};
+		let mut stale: Vec<String> = Vec::new();
+		for file in &staged.files {
+			match self.workspace.read_text(&file.path, None, None).await {
+				Ok(current) if stable_text_hash(&current) == file.before_hash => {},
+				Ok(_) => stale.push(file.path.clone()),
+				Err(_) => stale.push(file.path.clone()),
+			}
+		}
+		if !stale.is_empty() {
+			let content = format!(
+				"Stale preview — files changed since the ast_edit preview, nothing was written: {}. Re-run ast_edit to stage a fresh preview, or discard it with xd://reject.",
+				stale.join(", ")
+			);
+			return Ok(ToolExecution {
+				ok: false,
+				content: Some(content),
+				error: Some(ApiError::conflict("staged ast_edit preview is stale")),
+				truncated: false,
+				edit_context_before: None,
+				edit_context_after: None,
+				details: Some(json!({"applied": Vec::<String>::new(), "stale": stale, "label": staged.label})),
+			});
+		}
+		let mut applied: Vec<String> = Vec::new();
+		let mut failed: Vec<String> = Vec::new();
+		for file in &staged.files {
+			match self.workspace.write_text(&file.path, &file.after).await {
+				Ok(()) => applied.push(file.path.clone()),
+				Err(error) => failed.push(format!("{}: {error}", file.path)),
+			}
+		}
+		self.ast_pending.remove(0);
+		let reason = reason.trim();
+		let mut content = format!(
+			"Applied: {} ({} file{}). Reason: {reason}",
+			staged.label,
+			applied.len(),
+			if applied.len() == 1 { "" } else { "s" }
+		);
+		if !failed.is_empty() {
+			content.push_str(&format!(
+				"\nPartial apply — {} file(s) failed to write: {}",
+				failed.len(),
+				failed.join("; ")
+			));
+		}
+		let ok = failed.is_empty();
+		Ok(ToolExecution {
+			ok,
+			content: Some(content),
+			error: if ok {
+				None
+			} else {
+				Some(ApiError::internal("ast_edit apply partially failed"))
+			},
+			truncated: false,
+			edit_context_before: None,
+			edit_context_after: None,
+			details: Some(json!({
+				"applied": applied,
+				"failed": failed,
+				"label": staged.label,
+			})),
+		})
 	}
 }
 
@@ -3154,6 +3518,49 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 			ensure_only_keys(args, &["thoughts"])?;
 			let _ = required_str(args, "thoughts")?;
 		},
+		"web_search" => {
+			ensure_only_keys(args, &["query", "recency", "limit"])?;
+			let query = required_nonempty_str(args, "query")?;
+			if query.len() > config.max_text_bytes {
+				return Err(ApiError::invalid_request("search query exceeds maximum size"));
+			}
+			if let Some(recency) = optional_str(args, "recency")? {
+				if !matches!(recency, "day" | "week" | "month" | "year") {
+					return Err(ApiError::invalid_request(
+						"recency must be one of day, week, month, year",
+					));
+				}
+			}
+			let _ = optional_usize(args, "limit")?;
+		},
+		"ask" => {
+			ensure_only_keys(args, &["questions"])?;
+			// Full shape/reserved-label validation lives in
+			// parse_ask_questions, shared with execution so the two
+			// cannot drift.
+			let _ = parse_ask_questions(args)?;
+		},
+		"ast_edit" => {
+			ensure_only_keys(args, &["ops", "paths"])?;
+			let _ = parse_ast_edit_ops(args)?;
+			let _ = parse_ast_edit_paths(args)?;
+		},
+		"eval" => {
+			ensure_only_keys(args, &["language", "code", "title", "timeout", "reset"])?;
+			let language = required_nonempty_str(args, "language")?;
+			if language != "py" {
+				return Err(ApiError::invalid_request(format!(
+					"unknown eval language `{language}` (expected py; js/rb/jl are not wired in this host)"
+				)));
+			}
+			let code = required_str(args, "code")?;
+			if code.len() > config.max_text_bytes {
+				return Err(ApiError::invalid_request("eval code exceeds maximum size"));
+			}
+			let _ = optional_str(args, "title")?;
+			let _ = optional_usize(args, "timeout")?;
+			let _ = optional_bool(args, "reset")?;
+		},
 		_ => return Err(ApiError::invalid_request(format!("unknown tool: {name}"))),
 	}
 	Ok(())
@@ -3168,6 +3575,263 @@ fn ensure_only_keys(args: &Value, allowed: &[&str]) -> Result<()> {
 		}
 	}
 	Ok(())
+}
+
+/// Parse + normalize `ask` arguments (OMP TS ask.ts schema narrowing;
+/// legacy parse_questions/normalize_questions,
+/// crates/pi-agent/src/tools/ask.rs:176-222): 1..=8 questions, 1..=8
+/// options each, reserved runtime labels and duplicate ids/labels are
+/// rejected, blank ids/questions/labels are rejected.
+fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
+	let raw = args
+		.get("questions")
+		.and_then(Value::as_array)
+		.ok_or_else(|| ApiError::invalid_request("missing questions array"))?;
+	if raw.is_empty() || raw.len() > MAX_ASK_QUESTIONS {
+		return Err(ApiError::invalid_request(format!(
+			"questions must contain 1..={MAX_ASK_QUESTIONS} entries"
+		)));
+	}
+	let mut seen_ids: Vec<String> = Vec::new();
+	let mut questions = Vec::with_capacity(raw.len());
+	for (index, entry) in raw.iter().enumerate() {
+		ensure_only_keys(entry, &["id", "question", "header", "options", "multi", "recommended"])?;
+		let id = required_nonempty_str(entry, "id")?.trim().to_string();
+		if seen_ids.contains(&id) {
+			return Err(ApiError::invalid_request(format!("duplicate question id: {id}")));
+		}
+		seen_ids.push(id.clone());
+		let question = required_nonempty_str(entry, "question")?.to_string();
+		let header = optional_str(entry, "header")?
+			.map(str::trim)
+			.filter(|text| !text.is_empty())
+			.map(str::to_string);
+		let raw_options = entry
+			.get("options")
+			.and_then(Value::as_array)
+			.ok_or_else(|| ApiError::invalid_request(format!("questions[{index}].options must be an array")))?;
+		if raw_options.is_empty() || raw_options.len() > MAX_ASK_OPTIONS {
+			return Err(ApiError::invalid_request(format!(
+				"questions[{index}].options must contain 1..={MAX_ASK_OPTIONS} entries"
+			)));
+		}
+		let mut seen_labels: Vec<String> = Vec::new();
+		let mut options = Vec::with_capacity(raw_options.len());
+		for option in raw_options {
+			ensure_only_keys(option, &["label", "description", "preview"])?;
+			let label = required_nonempty_str(option, "label")?.trim().to_string();
+			if RESERVED_ASK_LABELS.contains(&label.as_str()) {
+				return Err(ApiError::invalid_request(format!(
+					"question \"{id}\": option label \"{label}\" is reserved by the runtime"
+				)));
+			}
+			if seen_labels.contains(&label) {
+				return Err(ApiError::invalid_request(format!(
+					"question \"{id}\": duplicate option label \"{label}\""
+				)));
+			}
+			seen_labels.push(label.clone());
+			let description = optional_str(option, "description")?
+				.map(str::trim)
+				.filter(|text| !text.is_empty())
+				.map(str::to_string);
+			let preview = optional_str(option, "preview")?
+				.filter(|text| !text.trim().is_empty())
+				.map(str::to_string);
+			options.push(AskOption { label, description, preview });
+		}
+		let multi = optional_bool(entry, "multi")?.unwrap_or(false);
+		let recommended = match entry.get("recommended") {
+			None | Some(Value::Null) => None,
+			Some(value) => value
+				.as_f64()
+				.filter(|n| n.is_finite() && n.fract() == 0.0)
+				.map(|n| n as i64)
+				.ok_or_else(|| ApiError::invalid_request("recommended must be an integer index"))?,
+		};
+		questions.push(AskQuestion { id, question, header, options, multi, recommended });
+	}
+	Ok(questions)
+}
+
+/// Format ask answers for the model (legacy format_question_result /
+/// format_single_question_response, crates/pi-agent/src/tools/ask.rs:252-326
+/// narrowed: no note, no timed_out suffix).
+fn format_ask_answers(questions: &[AskQuestion], answers: &[AskAnswer]) -> String {
+	fn one(question: &AskQuestion, answer: &AskAnswer) -> String {
+		if let Some(custom) = answer.custom_input.as_deref().filter(|text| !text.trim().is_empty()) {
+			return format!("{}: \"{}\"", question.id, custom.trim());
+		}
+		if answer.selected_options.is_empty() {
+			return if question.multi {
+				format!("{}: []", question.id)
+			} else {
+				format!("{}: (cancelled)", question.id)
+			};
+		}
+		if question.multi {
+			format!("{}: [{}]", question.id, answer.selected_options.join(", "))
+		} else {
+			format!("{}: {}", question.id, answer.selected_options[0])
+		}
+	}
+	if questions.len() == 1 {
+		let question = &questions[0];
+		let answer = &answers[0];
+		let mut parts: Vec<String> = Vec::new();
+		if !answer.selected_options.is_empty() {
+			parts.push(format!("User selected: {}", answer.selected_options.join(", ")));
+		}
+		if let Some(custom) = answer.custom_input.as_deref().filter(|text| !text.trim().is_empty()) {
+			parts.push(format!("User provided custom input: {}", custom.trim()));
+		}
+		if parts.is_empty() {
+			one(question, answer)
+		} else {
+			parts.join("\n")
+		}
+	} else {
+		format!(
+			"User answers:\n{}",
+			questions
+				.iter()
+				.zip(answers)
+				.map(|(q, a)| one(q, a))
+				.collect::<Vec<_>>()
+				.join("\n")
+		)
+	}
+}
+
+/// Parse ast_edit ops (legacy parse_ops,
+/// crates/pi-agent/src/tools/ast_edit.rs:434-476): 1..=16 entries,
+/// non-empty unique patterns.
+fn parse_ast_edit_ops(args: &Value) -> Result<Vec<(String, String)>> {
+	let entries = args
+		.get("ops")
+		.and_then(Value::as_array)
+		.ok_or_else(|| ApiError::invalid_request("missing 'ops' parameter"))?;
+	if entries.is_empty() || entries.len() > MAX_AST_EDIT_OPS {
+		return Err(ApiError::invalid_request(format!(
+			"`ops` must include 1..={MAX_AST_EDIT_OPS} op entries"
+		)));
+	}
+	let mut seen: Vec<String> = Vec::new();
+	let mut ops = Vec::with_capacity(entries.len());
+	for (index, entry) in entries.iter().enumerate() {
+		ensure_only_keys(entry, &["pat", "out"])?;
+		let pat = required_nonempty_str(entry, "pat")?.to_string();
+		let out = entry
+			.get("out")
+			.and_then(Value::as_str)
+			.ok_or_else(|| ApiError::invalid_request(format!("`ops[{index}].out` must be a string")))?
+			.to_string();
+		if seen.contains(&pat) {
+			return Err(ApiError::invalid_request(format!("Duplicate rewrite pattern: {pat}")));
+		}
+		seen.push(pat.clone());
+		ops.push((pat, out));
+	}
+	Ok(ops)
+}
+
+/// Parse ast_edit paths (legacy parse_paths,
+/// crates/pi-agent/src/tools/ast_edit.rs:478-501): 1..=64 non-blank strings.
+fn parse_ast_edit_paths(args: &Value) -> Result<Vec<String>> {
+	let entries = args
+		.get("paths")
+		.and_then(Value::as_array)
+		.ok_or_else(|| ApiError::invalid_request("missing 'paths' parameter"))?;
+	if entries.is_empty() || entries.len() > MAX_AST_EDIT_PATHS {
+		return Err(ApiError::invalid_request(format!(
+			"`paths` must include 1..={MAX_AST_EDIT_PATHS} entries"
+		)));
+	}
+	let mut paths = Vec::with_capacity(entries.len());
+	for (index, entry) in entries.iter().enumerate() {
+		let path = entry
+			.as_str()
+			.ok_or_else(|| ApiError::invalid_request(format!("`paths[{index}]` must be a string")))?;
+		if path.trim().is_empty() {
+			return Err(ApiError::invalid_request(format!("`paths[{index}]` must be a non-empty path")));
+		}
+		paths.push(path.to_string());
+	}
+	Ok(paths)
+}
+
+/// Plain line diff for ast_edit previews: `-LINE:text` / `+LINE:text`
+/// (legacy render_file_changes without hashline tags,
+/// crates/pi-agent/src/tools/ast_edit.rs:843-859). LCS when the line
+/// product is small, index-zip fallback otherwise; output capped.
+fn diff_lines(before: &str, after: &str) -> Vec<String> {
+	const MAX_DIFF_LINES: usize = 120;
+	const MAX_DIFF_LINE_CHARS: usize = 200;
+	fn cap(text: &str) -> String {
+		text.chars().take(MAX_DIFF_LINE_CHARS).collect()
+	}
+	let old: Vec<&str> = before.lines().collect();
+	let after_lines: Vec<&str> = after.lines().collect();
+	let mut out: Vec<String> = Vec::new();
+	// Trailing newline-only differences (same lines) render nothing.
+	if old != after_lines {
+		let product = old.len().saturating_mul(after_lines.len());
+		if product <= 1_000_000 && !old.is_empty() && !after_lines.is_empty() {
+			// LCS lengths table (old.len()+1) x (after.len()+1).
+			let cols = after_lines.len() + 1;
+			let mut table = vec![0u32; (old.len() + 1) * cols];
+			for i in (0..old.len()).rev() {
+				for j in (0..after_lines.len()).rev() {
+					table[i * cols + j] = if old[i] == after_lines[j] {
+						table[(i + 1) * cols + (j + 1)] + 1
+					} else {
+						table[(i + 1) * cols + j].max(table[i * cols + (j + 1)])
+					};
+				}
+			}
+			let (mut i, mut j) = (0usize, 0usize);
+			while i < old.len() && j < after_lines.len() {
+				if old[i] == after_lines[j] {
+					i += 1;
+					j += 1;
+				} else if table[(i + 1) * cols + j] >= table[i * cols + (j + 1)] {
+					out.push(format!("-{}:{}", i + 1, cap(old[i])));
+					i += 1;
+				} else {
+					out.push(format!("+{}:{}", j + 1, cap(after_lines[j])));
+					j += 1;
+				}
+			}
+			while i < old.len() {
+				out.push(format!("-{}:{}", i + 1, cap(old[i])));
+				i += 1;
+			}
+			while j < after_lines.len() {
+				out.push(format!("+{}:{}", j + 1, cap(after_lines[j])));
+				j += 1;
+			}
+		} else {
+			let max_lines = old.len().max(after_lines.len());
+			for index in 0..max_lines {
+				let old_line = old.get(index);
+				let new_line = after_lines.get(index);
+				if old_line != new_line {
+					if let Some(line) = old_line {
+						out.push(format!("-{}:{}", index + 1, cap(line)));
+					}
+					if let Some(line) = new_line {
+						out.push(format!("+{}:{}", index + 1, cap(line)));
+					}
+				}
+			}
+		}
+	}
+	if out.len() > MAX_DIFF_LINES {
+		let total = out.len();
+		out.truncate(MAX_DIFF_LINES);
+		out.push(format!("… [diff truncated: showing {MAX_DIFF_LINES} of {total} changed lines]"));
+	}
+	out
 }
 
 /// Split a `;`-separated path list (OMP TS `toPathList` semantics: trim
@@ -3360,13 +4024,14 @@ fn combine_output(output: &crate::ports::ShellOutput) -> String {
 	combined
 }
 
-/// Read-only tools, verified against the engine ports: `read` only calls
-/// `Workspace::read_text` (ports.rs `Workspace` also has `write_text` /
-/// `edit_text`), and `glob`/`grep`/`ast_grep` only call `FileSearch`
-/// methods (`list_files` / `grep_text` / `ast_grep_text`), which take a
-/// `CancelSignal` and never write. Everything with effects (`write`,
-/// `edit`, `bash`, `todo`, `think`, and any future `apply_patch` / `ask` /
-/// `eval`) stays on the strictly sequential path in `run_turn`.
+/// Read-only tools eligible for the concurrent path, verified against the
+/// engine ports: `read` only calls `Workspace::read_text`, and
+/// `glob`/`grep`/`ast_grep` only call `FileSearch` methods
+/// (`list_files` / `grep_text` / `ast_grep_text`), which take a
+/// `CancelSignal` and never write. Everything else (`write` incl.
+/// xd://resolve|reject, `edit`, `bash`, `todo`, `think`, `web_search`,
+/// `ask`, `ast_edit`, `eval`) stays on the strictly sequential path in
+/// `run_turn` (ask is exclusive by design).
 fn is_read_only_tool(name: &str) -> bool {
 	matches!(name, "read" | "glob" | "grep" | "ast_grep")
 }
@@ -3392,6 +4057,24 @@ fn summarize_tool_capped(name: &str, args: &Value, cap: usize) -> String {
 		"ast_grep" => format!("ast_grep {}", args.get("pat").and_then(Value::as_str).unwrap_or("?")),
 		"todo" => format!("todo {}", args.get("op").and_then(Value::as_str).unwrap_or("view")),
 		"think" => "think".to_string(),
+		"web_search" => format!("web_search {}", args.get("query").and_then(Value::as_str).unwrap_or("?")),
+		"ask" => {
+			let count = args.get("questions").and_then(Value::as_array).map_or(0, Vec::len);
+			let first = args
+				.get("questions")
+				.and_then(Value::as_array)
+				.and_then(|items| items.first())
+				.and_then(|item| item.get("question"))
+				.and_then(Value::as_str)
+				.unwrap_or("?");
+			format!("ask [{count} question(s)] {first}")
+		},
+		"ast_edit" => {
+			let ops = args.get("ops").and_then(Value::as_array).map_or(0, Vec::len);
+			let paths = args.get("paths").and_then(Value::as_array).map_or(0, Vec::len);
+			format!("ast_edit [{ops} op(s) x {paths} path(s)]")
+		},
+		"eval" => format!("eval {}", args.get("language").and_then(Value::as_str).unwrap_or("?")),
 		_ => name.to_string(),
 	};
 	let (text, _) = truncate_text(&raw, cap);
@@ -3407,6 +4090,8 @@ pub struct AppHost {
 	file_search: Arc<dyn FileSearch>,
 	policy: Arc<dyn Policy>,
 	approval: Arc<dyn ApprovalPort>,
+	ask: Arc<dyn AskPort>,
+	web_search: Arc<dyn WebSearchPort>,
 	sink: Arc<dyn EventSink>,
 	config: EngineConfig,
 	active: tokio::sync::Mutex<Option<ActiveSession>>,
@@ -3428,6 +4113,38 @@ impl AppHost {
 		sink: Arc<dyn EventSink>,
 		config: EngineConfig,
 	) -> Arc<Self> {
+		Self::new_with_extra(
+			store,
+			model,
+			workspace,
+			shell,
+			file_search,
+			policy,
+			approval,
+			Arc::new(UnavailableAskPort),
+			Arc::new(UnavailableWebSearchPort),
+			sink,
+			config,
+		)
+	}
+
+	/// `new` plus the slice-2 interactive/search ports. Hosts with no ask
+	/// surface or no search gateway keep the unavailable defaults from
+	/// `new` (ask reports cancelled, web_search reports unavailable).
+	#[allow(clippy::too_many_arguments, reason = "explicit port injection for tests and hosts")]
+	pub fn new_with_extra(
+		store: Arc<dyn SessionLog>,
+		model: Arc<dyn ModelGateway>,
+		workspace: Arc<dyn Workspace>,
+		shell: Arc<dyn Shell>,
+		file_search: Arc<dyn FileSearch>,
+		policy: Arc<dyn Policy>,
+		approval: Arc<dyn ApprovalPort>,
+		ask: Arc<dyn AskPort>,
+		web_search: Arc<dyn WebSearchPort>,
+		sink: Arc<dyn EventSink>,
+		config: EngineConfig,
+	) -> Arc<Self> {
 		Arc::new(Self {
 			store,
 			model,
@@ -3436,6 +4153,8 @@ impl AppHost {
 			file_search,
 			policy,
 			approval,
+			ask,
+			web_search,
 			sink,
 			config,
 			active: tokio::sync::Mutex::new(None),
@@ -3563,6 +4282,11 @@ impl AppHost {
 			"approval.respond" => {
 				let params: ApprovalRespondParams = parse_params(params)?;
 				self.approval.respond(&params.request_id, params.allow)?;
+				Ok(json!({}))
+			},
+			"ask.respond" => {
+				let params: AskRespondParams = parse_params(params)?;
+				self.ask.respond(&params.request_id, params.answers, params.cancelled)?;
 				Ok(json!({}))
 			},
 			"models.list" => {
@@ -3913,7 +4637,7 @@ impl AppHost {
 		let (tx, rx) = mpsc::channel(16);
 		let running = Arc::new(AtomicBool::new(false));
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
-		let actor = SessionActor::new(
+		let mut actor = SessionActor::new(
 			session_id.to_string(),
 			writer,
 			history,
@@ -3934,6 +4658,8 @@ impl AppHost {
 			running,
 			cancel_slot.clone(),
 		);
+		actor.ask = self.ask.clone();
+		actor.web_search = self.web_search.clone();
 		let join = tokio::spawn(actor.run(rx));
 		let active = ActiveSession { session_id: session_id.to_string(), tx, join, cancel_slot };
 		*self.active.lock().await = Some(active);
@@ -4103,6 +4829,54 @@ mod tests {
 		assert!(
 			validate_tool_arguments("think", &json!({"thoughts": "x", "extra": true}), &config)
 				.is_err()
+		);
+		// Slice-2 validation.
+		assert!(validate_tool_arguments("web_search", &json!({"query": "rust"}), &config).is_ok());
+		assert!(validate_tool_arguments("web_search", &json!({"query": "  "}), &config).is_err());
+		assert!(
+			validate_tool_arguments("web_search", &json!({"query": "x", "recency": "hour"}), &config).is_err()
+		);
+		assert!(
+			validate_tool_arguments("web_search", &json!({"query": "x", "bogus": 1}), &config).is_err()
+		);
+		let ask_args = json!({"questions": [{"id": "q1", "question": "Pick?", "options": [{"label": "A"}, {"label": "B"}]}]});
+		assert!(validate_tool_arguments("ask", &ask_args, &config).is_ok());
+		assert!(validate_tool_arguments("ask", &json!({"questions": []}), &config).is_err());
+		assert!(
+			validate_tool_arguments(
+				"ask",
+				&json!({"questions": [{"id": "q1", "question": "Pick?", "options": [{"label": "Other (type your own)"}]}]}),
+				&config
+			)
+			.is_err()
+		);
+		assert!(
+			validate_tool_arguments(
+				"ask",
+				&json!({"questions": [{"id": "q1", "question": "Pick?", "options": []}]}),
+				&config
+			)
+			.is_err()
+		);
+		assert!(
+			validate_tool_arguments("ast_edit", &json!({"ops": [{"pat": "a", "out": "b"}], "paths": ["src"]}), &config).is_ok()
+		);
+		assert!(
+			validate_tool_arguments(
+				"ast_edit",
+				&json!({"ops": [{"pat": "a", "out": "b"}, {"pat": "a", "out": "c"}], "paths": ["src"]}),
+				&config
+			)
+			.is_err()
+		);
+		assert!(
+			validate_tool_arguments("ast_edit", &json!({"ops": [], "paths": ["src"]}), &config).is_err()
+		);
+		assert!(validate_tool_arguments("eval", &json!({"language": "py", "code": "1+1"}), &config).is_ok());
+		assert!(validate_tool_arguments("eval", &json!({"language": "js", "code": "1+1"}), &config).is_err());
+		assert!(validate_tool_arguments("eval", &json!({"code": "1+1"}), &config).is_err());
+		assert!(
+			validate_tool_arguments("eval", &json!({"language": "py", "code": "x", "bogus": 1}), &config).is_err()
 		);
 	}
 
@@ -4602,6 +5376,44 @@ mod tests {
 			} else {
 				Ok(visible.join("\n"))
 			}
+		}
+
+		// Test double only: literal pat->out replacement stands in for the
+		// host's tree-sitter rewrite (real semantics live in the android
+		// adapter over pi_ast::ops::rewrite_source).
+		async fn ast_edit_preview(
+			&self,
+			ops: &[(String, String)],
+			paths: &[String],
+			_cancel: CancelSignal,
+		) -> Result<crate::ports::AstEditPreview> {
+			let files = self.files.lock().expect("files");
+			let mut preview = crate::ports::AstEditPreview { files_searched: 0, ..Default::default() };
+			for path in files.keys().cloned().collect::<Vec<_>>() {
+				if !paths.iter().any(|p| path == p || path.starts_with(&format!("{p}/"))) {
+					continue;
+				}
+				preview.files_searched += 1;
+				let before = files[path].clone();
+				let mut after = before.clone();
+				let mut replacements = 0u32;
+				for (pat, out) in ops {
+					let count = after.matches(pat.as_str()).count() as u32;
+					replacements += count;
+					after = after.replace(pat.as_str(), out);
+				}
+				if after != before {
+					preview.files.push(crate::ports::AstEditFilePreview {
+						path: path.clone(),
+						before_hash: stable_text_hash(&before),
+						before,
+						after,
+						replacements,
+					});
+				}
+			}
+			preview.files.sort_by(|a, b| a.path.cmp(&b.path));
+			Ok(preview)
 		}
 	}
 
@@ -6683,6 +7495,177 @@ mod tests {
 			failed.details.expect("failed todo details")["phases"][0]["tasks"][1]["status"],
 			"blocked"
 		);
+	}
+
+	struct ScriptedAsk {
+		answers: Vec<AskAnswer>,
+		seen: Arc<Mutex<Option<Vec<AskQuestion>>>>,
+	}
+
+	#[async_trait::async_trait]
+	impl AskPort for ScriptedAsk {
+		async fn ask(&self, prompt: AskPrompt, _cancel: CancelSignal) -> AskOutcome {
+			*self.seen.lock().expect("seen") = Some(prompt.questions.clone());
+			AskOutcome::Answered(self.answers.clone())
+		}
+
+		fn respond(&self, _request_id: &str, _answers: Vec<AskAnswer>, _cancelled: bool) -> Result<()> {
+			Ok(())
+		}
+
+		fn set_foreground(&self, _active: bool) {}
+	}
+
+	struct ScriptedWebSearch;
+
+	#[async_trait::async_trait]
+	impl WebSearchPort for ScriptedWebSearch {
+		async fn search(&self, request: &WebSearchRequest, _cancel: CancelSignal) -> Result<String> {
+			Ok(format!("[1] Result for {}\n    https://example.com\n    snippet", request.query))
+		}
+	}
+
+	#[tokio::test]
+	async fn execute_slice2_tools_web_search_ask_ast_edit_eval() {
+		let seen = Arc::new(Mutex::new(None));
+		let mut actor = test_actor(&[("src/main.rs", "fn main() { foo(1); }\n")]);
+		actor.ask = Arc::new(ScriptedAsk {
+			answers: vec![AskAnswer {
+				id: "q1".to_string(),
+				selected_options: vec!["Rust".to_string()],
+				custom_input: None,
+			}],
+			seen: Arc::clone(&seen),
+		});
+		actor.web_search = Arc::new(ScriptedWebSearch);
+		let (_tx, cancel) = watch::channel(false);
+
+		let search = actor
+			.execute_tool("web_search", &json!({"query": "rust cli"}), &cancel)
+			.await
+			.expect("web_search executes");
+		assert!(search.ok, "search must succeed: {:?}", search.error);
+		assert!(search.content.expect("search content").contains("https://example.com"));
+
+		let asked = actor
+			.execute_tool(
+				"ask",
+				&json!({"questions": [{"id": "q1", "question": "Language?", "options": [{"label": "Rust"}, {"label": "Go"}]}]}),
+				&cancel,
+			)
+			.await
+			.expect("ask executes");
+		assert!(asked.ok);
+		assert_eq!(asked.content.as_deref(), Some("User selected: Rust"));
+		assert_eq!(
+			seen.lock().expect("seen").as_ref().expect("ask saw questions")[0].id,
+			"q1"
+		);
+
+		// eval via MemoryShell ("hello", exit 0) after writing the cell file.
+		let eval = actor
+			.execute_tool("eval", &json!({"language": "py", "code": "print(1)"}), &cancel)
+			.await
+			.expect("eval executes");
+		assert!(eval.ok, "eval must succeed: {:?}", eval.error);
+		assert_eq!(eval.details.expect("eval details")["language"], json!("py"));
+
+		// ast_edit: preview stages, does not write; resolve applies after
+		// the byte gate; the workspace copy is seeded to the same bytes.
+		actor
+			.workspace
+			.write_text("src/main.rs", "fn main() { foo(1); }\n")
+			.await
+			.expect("seed workspace file");
+		let preview = actor
+			.execute_tool(
+				"ast_edit",
+				&json!({"ops": [{"pat": "foo(1)", "out": "bar(1)"}], "paths": ["src/main.rs"]}),
+				&cancel,
+			)
+			.await
+			.expect("ast_edit executes");
+		assert!(preview.ok, "preview must succeed: {:?}", preview.error);
+		let preview_text = preview.content.expect("preview content");
+		assert!(preview_text.contains("NOT modified yet"), "preview notice: {preview_text}");
+		assert!(preview_text.contains("-1:"), "preview diff: {preview_text}");
+		assert_eq!(
+			actor.workspace.read_text("src/main.rs", None, None).await.expect("read back"),
+			"fn main() { foo(1); }\n",
+			"preview must not write"
+		);
+		let applied = actor
+			.execute_tool("write", &json!({"path": "xd://resolve", "content": "looks good"}), &cancel)
+			.await
+			.expect("resolve executes");
+		assert!(applied.ok, "resolve must succeed: {:?}", applied.error);
+		assert_eq!(
+			actor.workspace.read_text("src/main.rs", None, None).await.expect("read back"),
+			"fn main() { bar(1); }\n"
+		);
+
+		// Second preview discarded via xd://reject leaves the file alone.
+		// (The fake FileSearch map still holds the pre-edit bytes, so the
+		// second preview re-stages foo(1); xd://reject never checks hashes.)
+		let preview2 = actor
+			.execute_tool(
+				"ast_edit",
+				&json!({"ops": [{"pat": "foo(1)", "out": "baz(1)"}], "paths": ["src/main.rs"]}),
+				&cancel,
+			)
+			.await
+			.expect("second preview executes");
+		assert!(preview2.ok, "second preview: {:?}", preview2.error);
+		let rejected = actor
+			.execute_tool("write", &json!({"path": "xd://reject", "content": "not now"}), &cancel)
+			.await
+			.expect("reject executes");
+		assert!(rejected.ok);
+		assert_eq!(
+			actor.workspace.read_text("src/main.rs", None, None).await.expect("read back"),
+			"fn main() { bar(1); }\n"
+		);
+	}
+
+	#[tokio::test]
+	async fn ast_edit_resolve_rejects_stale_preview_without_writing() {
+		let mut actor = test_actor(&[("src/main.rs", "foo(1)\n")]);
+		let (_tx, cancel) = watch::channel(false);
+		actor
+			.workspace
+			.write_text("src/main.rs", "foo(1)\n")
+			.await
+			.expect("seed");
+		let preview = actor
+			.execute_tool(
+				"ast_edit",
+				&json!({"ops": [{"pat": "foo(1)", "out": "bar(1)"}], "paths": ["src/main.rs"]}),
+				&cancel,
+			)
+			.await
+			.expect("preview");
+		assert!(preview.ok);
+		// File changes between preview and resolve: nothing is written and
+		// the staged preview stays (so it can still be discarded).
+		actor
+			.workspace
+			.write_text("src/main.rs", "changed()\n")
+			.await
+			.expect("mutate");
+		let resolved = actor
+			.execute_tool("write", &json!({"path": "xd://resolve", "content": "go"}), &cancel)
+			.await
+			.expect("resolve");
+		assert!(!resolved.ok, "stale resolve must fail");
+		assert_eq!(
+			actor.workspace.read_text("src/main.rs", None, None).await.expect("read back"),
+			"changed()\n"
+		);
+		let rejected = actor
+			.execute_tool("write", &json!({"path": "xd://reject", "content": "stale"}), &cancel)
+			.await
+			.expect("reject");
+		assert!(rejected.ok);
 	}
 
 	#[test]

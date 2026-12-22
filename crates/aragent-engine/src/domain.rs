@@ -454,6 +454,44 @@ pub struct ToolResultData {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub details: Option<Value>,
 }
+/// One selectable answer in an `ask` question (OMP TS
+/// `~/omp-work/packages/coding-agent/src/tools/ask.ts:54-67` OptionItem;
+/// legacy `crates/pi-agent/src/tools/ask.rs:50-58`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskOption {
+	pub label: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub description: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub preview: Option<String>,
+}
+
+/// One normalized `ask` question handed to the interactive surface
+/// (legacy `crates/pi-agent/src/tools/ask.rs:60-73`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskQuestion {
+	pub id: String,
+	pub question: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub header: Option<String>,
+	pub options: Vec<AskOption>,
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub multi: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub recommended: Option<i64>,
+}
+
+/// Answer for one `ask` question: the chosen option labels and/or a
+/// free-text ("Other") entry. `custom_input` absent renders as absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskAnswer {
+	pub id: String,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub selected_options: Vec<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub custom_input: Option<String>,
+}
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnFinishedData {
@@ -983,6 +1021,18 @@ pub enum AgentEvent {
 		summary: String,
 		#[serde(default)]
 		arguments: Value,
+	},
+	/// Ephemeral interactive `ask` prompt (OMP TS `ask.ts` dialog; legacy
+	/// `AskChannel`, crates/pi-agent/src/tools/ask.rs:103-106): the tool is
+	/// waiting on the user. Wire shape mirrors `approval.requested` plus the
+	/// normalized questions. Never journaled; the durable `tool.result`
+	/// carries the formatted answer.
+	#[serde(rename = "ask.requested")]
+	AskRequested {
+		request_id: String,
+		session_id: String,
+		call_id: String,
+		questions: Vec<AskQuestion>,
 	},
 	#[serde(rename = "turn.finished")]
 	TurnFinished {

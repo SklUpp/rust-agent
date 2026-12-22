@@ -141,6 +141,11 @@
     <string name="approval_mutation_warning">Allowing a mutating tool may change files in this workspace. Deny if you did not expect this action.</string>
     <string name="approval_allow">Allow</string>
     <string name="approval_deny">Deny</string>
+    <string name="ask_required">Input needed</string>
+    <string name="ask_answer">Answer</string>
+    <string name="ask_cancel">Cancel</string>
+    <string name="ask_other">Other (type your own)</string>
+    <string name="ask_recommended_suffix">" (Recommended)"</string>
     <string name="open_menu">Open menu</string>
     <string name="sessions_filter_all">All projects</string>
     <string name="sessions_filter_current">Current folder</string>

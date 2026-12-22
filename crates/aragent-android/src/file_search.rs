@@ -36,11 +36,15 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use aragent_engine::{ApiError, CancelSignal, ErrorCode, FileSearch, GrepRequest, Result};
+use aragent_engine::{
+	ApiError, AstEditFilePreview, AstEditPreview, CancelSignal, ErrorCode, FileSearch, GrepRequest,
+	Result, stable_text_hash,
+};
 use async_trait::async_trait;
 use pi_ast::ops::{
-	AstMatch, Pattern, SourceAst, collect_matches_in, compile_search_patterns, is_supported_file,
-	parse_source, resolve_language, tree_has_parse_error,
+	AstMatch, CompiledRewrite, Pattern, SourceAst, collect_matches_in, compile_rewrite_rules,
+	compile_search_patterns, is_supported_file, parse_source, resolve_language, rewrite_source,
+	tree_has_parse_error,
 };
 use pi_walker::{
 	CollectedEntry, CompiledWalkGlob, DirectoryErrorMode, EmptyRecheck, FollowLinks, WalkDetail,
@@ -66,6 +70,10 @@ const MAX_PARSE_ERRORS: usize = 20;
 const MAX_AST_FILES: usize = 2000;
 /// Per-file read cap for ast_grep, same 4 MiB as grep reads.
 const MAX_AST_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Slice cap on ast_edit files actually rewritten per call (the engine
+/// stages before+after text in-session; legacy reads up to 1000 files —
+/// this host bounds staged memory at 200 files x 4 MiB reads).
+const MAX_AST_EDIT_FILES: usize = 200;
 
 /// Scan deadlines (OMP TS glob.ts 5 s, grep.ts 30 s); ast_grep follows grep.
 const GLOB_SCAN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -646,6 +654,101 @@ impl FileSearch for WalkerFileSearch {
 		}
 		append_ast_parse_errors_block(&mut lines, &capped_errors, parse_errors_total);
 		Ok(lines.join("\n"))
+	}
+
+	/// Dry-run structural rewrite (legacy `compute_edits`,
+	/// crates/pi-agent/src/tools/ast_edit.rs:511-747 narrowed): candidates
+	/// resolve through the same `ast_candidates` walk as ast_grep, rules
+	/// compile per language via `pi_ast::ops::compile_rewrite_rules`, and
+	/// `rewrite_source` produces each file's prepared output. Nothing is
+	/// written; the engine stages the returned previews.
+	async fn ast_edit_preview(
+		&self,
+		ops: &[(String, String)],
+		paths: &[String],
+		cancel: CancelSignal,
+	) -> Result<AstEditPreview> {
+		let mut candidates: Vec<String> = Vec::new();
+		for path in paths {
+			let (_single, found) = self.ast_candidates(Some(path), &cancel).await?;
+			for file in found {
+				if !candidates.contains(&file) {
+					candidates.push(file);
+				}
+			}
+		}
+		let deadline = Instant::now() + AST_SCAN_TIMEOUT;
+		let mut compiled: HashMap<
+			&'static str,
+			std::result::Result<Vec<CompiledRewrite>, String>,
+		> = HashMap::new();
+		let mut parse_errors: Vec<String> = Vec::new();
+		let mut files: Vec<AstEditFilePreview> = Vec::new();
+		let mut files_searched = 0usize;
+		for display in &candidates {
+			if *cancel.borrow() {
+				return Err(ApiError::cancelled());
+			}
+			if Instant::now() >= deadline {
+				return Err(ApiError::new(ErrorCode::Timeout, "ast_edit scan timed out after 30s"));
+			}
+			if files_searched >= MAX_AST_EDIT_FILES {
+				break;
+			}
+			let absolute = self.root.join(display);
+			if !is_supported_file(&absolute, None) {
+				continue;
+			}
+			let language = match resolve_language(None, &absolute) {
+				Ok(language) => language,
+				Err(error) => {
+					parse_errors.push(format!("{display}: {error}"));
+					continue;
+				},
+			};
+			if !language.is_available() {
+				continue;
+			}
+			files_searched += 1;
+			let rules = match compiled.entry(language.canonical_name()).or_insert_with(|| {
+				compile_rewrite_rules(ops, language).map_err(|(index, error)| {
+					format!("ops[{index}]: invalid pattern: {error}")
+				})
+			}) {
+				Ok(rules) => rules,
+				Err(error) => {
+					parse_errors.push(format!("{display}: {error}"));
+					continue;
+				},
+			};
+			let Some(source) = self.read_capped(&absolute, MAX_AST_FILE_BYTES) else {
+				parse_errors.push(format!("{display}: unreadable"));
+				continue;
+			};
+			let ast = parse_source(&source, language);
+			if tree_has_parse_error(&ast) {
+				parse_errors.push(format!("{display}: parse error (syntax tree contains error nodes)"));
+			}
+			match rewrite_source(&source, rules) {
+				Ok((after, replacements)) => {
+					if replacements > 0 && after != source {
+						files.push(AstEditFilePreview {
+							path: display.clone(),
+							before_hash: stable_text_hash(&source),
+							before: source,
+							after,
+							replacements,
+						});
+					}
+				},
+				Err(error) => parse_errors.push(format!("{display}: {error}")),
+			}
+		}
+		// Legacy cap_parse_errors: dedupe, keep at most 20 messages.
+		let mut seen = HashSet::new();
+		parse_errors.retain(|error| seen.insert(error.clone()));
+		parse_errors.truncate(MAX_PARSE_ERRORS);
+		Ok(AstEditPreview { files, files_searched, parse_errors })
 	}
 }
 

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::domain::{
-	ApiError, ErrorCode, EventKind, JournalEvent, Message, ModelDelta, ModelInfo, ModelRequest,
+	ApiError, ErrorCode, EventKind, JournalEvent, Message, ModelDelta, ModelInfo, ModelRequest, ModelResponse,
 	ModelUsage, Result, SessionHeader, SessionStats, SessionSummary, TimelineItem, TurnStatus,
 	TurnSummary,
 };
@@ -199,6 +199,58 @@ pub trait FileSearch: Send + Sync {
 		skip: usize,
 		cancel: CancelSignal,
 	) -> Result<String>;
+	/// Dry-run an `ast_edit` preview: compile each `(pat, out)` rule per
+	/// language found among `paths` candidates and return the files whose
+	/// content would change, without writing anything. The default keeps
+	/// hosts without a structural-rewrite adapter honest (unavailable)
+	/// instead of applying text replacements under an AST name.
+	async fn ast_edit_preview(
+		&self,
+		_ops: &[(String, String)],
+		_paths: &[String],
+		_cancel: CancelSignal,
+	) -> Result<AstEditPreview> {
+		Err(ApiError::new(
+			ErrorCode::Unavailable,
+			"ast_edit preview is not available in this host",
+		))
+	}
+}
+
+/// One file an `ast_edit` preview would rewrite, with the hash of the bytes
+/// read at preview time (legacy byte-compare gate,
+/// crates/pi-agent/src/tools/ast_edit.rs:1-16) and the prepared output.
+/// The engine stages these in-session; applying re-reads the file and
+/// compares hashes before writing anything.
+#[derive(Debug, Clone)]
+pub struct AstEditFilePreview {
+	pub path: String,
+	pub before_hash: u64,
+	pub before: String,
+	pub after: String,
+	pub replacements: u32,
+}
+
+/// Result of a dry-run `ast_edit` preview (OMP TS `ast-edit.ts` dry-run;
+/// legacy `compute_edits` in crates/pi-agent/src/tools/ast_edit.rs:511).
+#[derive(Debug, Clone, Default)]
+pub struct AstEditPreview {
+	pub files: Vec<AstEditFilePreview>,
+	pub files_searched: usize,
+	pub parse_errors: Vec<String>,
+}
+
+/// Stable content hash for the ast_edit byte gate (FNV-1a 64 over the UTF-8
+/// bytes). Host adapters and the engine share this so a staged preview can
+/// detect a file changed between preview and resolve. Not cryptographic.
+#[must_use]
+pub fn stable_text_hash(text: &str) -> u64 {
+	let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+	for byte in text.as_bytes() {
+		hash ^= u64::from(*byte);
+		hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+	}
+	hash
 }
 
 #[derive(Debug, Clone)]
@@ -269,6 +321,90 @@ pub trait ApprovalPort: Send + Sync {
 	async fn request(&self, prompt: ApprovalPrompt, cancel: CancelSignal) -> ApprovalDecision;
 	fn respond(&self, request_id: &str, allow: bool) -> Result<()>;
 	fn set_foreground(&self, active: bool);
+}
+
+/// Interactive `ask` prompt handed to the host surface (OMP TS
+/// `src/tools/ask.ts` exclusive dialog; legacy `AskChannel`,
+/// crates/pi-agent/src/tools/ask.rs:103-106). Carries the normalized
+/// questions; the host emits `AgentEvent::AskRequested` and waits for
+/// `ask.respond`, exactly like the approval round-trip.
+#[derive(Debug, Clone)]
+pub struct AskPrompt {
+	pub session_id: String,
+	pub call_id: String,
+	pub questions: Vec<crate::domain::AskQuestion>,
+}
+
+/// Outcome of one `ask` round-trip. `Cancelled` covers user dismissal,
+/// background fail-closed, and turn cancellation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskOutcome {
+	Answered(Vec<crate::domain::AskAnswer>),
+	Cancelled,
+}
+
+#[async_trait]
+pub trait AskPort: Send + Sync {
+	async fn ask(&self, prompt: AskPrompt, cancel: CancelSignal) -> AskOutcome;
+	fn respond(
+		&self,
+		request_id: &str,
+		answers: Vec<crate::domain::AskAnswer>,
+		cancelled: bool,
+	) -> Result<()>;
+	fn set_foreground(&self, active: bool);
+}
+
+/// Default `AskPort` for hosts with no interactive surface: always
+/// cancelled, so the engine reports the ask as cancelled instead of
+/// inventing answers (legacy headless `ToolAbortError` path,
+/// crates/pi-agent/src/tools/ask.rs:421-425, narrowed to an outcome).
+pub struct UnavailableAskPort;
+
+#[async_trait]
+impl AskPort for UnavailableAskPort {
+	async fn ask(&self, _prompt: AskPrompt, _cancel: CancelSignal) -> AskOutcome {
+		AskOutcome::Cancelled
+	}
+
+	fn respond(&self, _request_id: &str, _answers: Vec<crate::domain::AskAnswer>, _cancelled: bool) -> Result<()> {
+		Err(ApiError::new(ErrorCode::NotFound, "ask request not found"))
+	}
+
+	fn set_foreground(&self, _active: bool) {}
+}
+
+/// Parameters for a web search (OMP TS `web/search/index.ts:41-48` schema;
+/// legacy `crates/pi-agent/src/tools/web_search.rs:291-342` narrowing:
+/// only `query`/`recency`/`limit` reach this adapter).
+#[derive(Debug, Clone)]
+pub struct WebSearchRequest {
+	pub query: String,
+	pub recency: Option<String>,
+	pub limit: usize,
+}
+
+/// Host web-search port: runs one search and returns LLM-formatted text
+/// (answer + numbered sources, legacy `format_for_llm` shape). The engine
+/// owns argument validation, timeouts are the adapter's, and output is
+/// truncated by the engine cap. Endpoint and credentials never come from
+/// tool arguments (legacy module docs, web_search.rs:10-20).
+#[async_trait]
+pub trait WebSearchPort: Send + Sync {
+	async fn search(&self, request: &WebSearchRequest, cancel: CancelSignal) -> Result<String>;
+}
+
+/// Default `WebSearchPort` for hosts with no search gateway configured.
+pub struct UnavailableWebSearchPort;
+
+#[async_trait]
+impl WebSearchPort for UnavailableWebSearchPort {
+	async fn search(&self, _request: &WebSearchRequest, _cancel: CancelSignal) -> Result<String> {
+		Err(ApiError::new(
+			ErrorCode::Unavailable,
+			"web_search is not configured in this host (no search gateway)",
+		))
+	}
 }
 
 pub trait Policy: Send + Sync {
@@ -1009,6 +1145,112 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 				"additionalProperties": false
 			}),
 		},
+		// Slice-2 tools. Schemas follow OMP TS (web/search/index.ts:41-48,
+		// tools/ask.ts askSchema, tools/ast-edit.ts ops/paths) narrowed to
+		// what this host wires: web_search forwards query/recency/limit to
+		// the configured gateway; ask is single-surface (exclusive); ast_edit
+		// is preview-then-resolve via write xd://resolve|reject; eval is a
+		// stateless python3 cell through the shell port (no persistence).
+		crate::domain::ToolDefinition {
+			name: "web_search".to_string(),
+			description: "Web search: current information beyond the knowledge cutoff. Prefer primary sources and link cited sources in the final response. Never use for known URLs (use read directly).".to_string(),
+			parameters: json!({
+				"type": "object",
+				"properties": {
+					"query": {"type": "string", "description": "search query; Google-style site:/after:/inurl:/filetype: operators are forwarded to the search backend"},
+					"recency": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "restrict results by publication window"},
+					"limit": {"type": "number", "description": "maximum number of sources to return (clamped 1-20, default 10)"}
+				},
+				"required": ["query"],
+				"additionalProperties": false
+			}),
+		},
+		crate::domain::ToolDefinition {
+			name: "ask".to_string(),
+			description: "Ask the user for clarification/input during task execution. Default to action and exhaust repo sources before asking; ask only when options have materially different tradeoffs the user must decide. Provide 2-5 concise distinct options per question; do not include an Other option (the UI adds free text). Use questions for related questions, not one at a time.".to_string(),
+			parameters: json!({
+				"type": "object",
+				"properties": {
+					"questions": {
+						"type": "array",
+						"minItems": 1,
+						"description": "questions to ask",
+						"items": {
+							"type": "object",
+							"properties": {
+								"id": {"type": "string", "description": "question id"},
+								"question": {"type": "string", "description": "question text"},
+								"header": {"type": "string", "description": "optional short display chip"},
+								"options": {
+									"type": "array",
+									"description": "available options",
+									"items": {
+										"type": "object",
+										"properties": {
+											"label": {"type": "string", "description": "display label"},
+											"description": {"type": "string", "description": "optional explanatory text displayed below the label"},
+											"preview": {"type": "string", "description": "optional rich preview content"}
+										},
+										"required": ["label"]
+									}
+								},
+								"multi": {"type": "boolean", "description": "allow multiple selections"},
+								"recommended": {"type": "number", "description": "recommended option index (0-based)"}
+							},
+							"required": ["id", "question", "options"]
+						}
+					}
+				},
+				"required": ["questions"],
+				"additionalProperties": false
+			}),
+		},
+		crate::domain::ToolDefinition {
+			name: "ast_edit".to_string(),
+			description: "Perform AST-aware structural rewrites. Always returns a staged preview (files are NOT modified); apply it by writing a one-sentence reason to xd://resolve with the write tool, discard with xd://reject.".to_string(),
+			parameters: json!({
+				"type": "object",
+				"properties": {
+					"ops": {
+						"type": "array",
+						"minItems": 1,
+						"description": "rewrite ops",
+						"items": {
+							"type": "object",
+							"properties": {
+								"pat": {"type": "string", "description": "ast pattern"},
+								"out": {"type": "string", "description": "replacement template; reuse named captures such as $NAME from pat"}
+							},
+							"required": ["pat", "out"]
+						}
+					},
+					"paths": {
+						"type": "array",
+						"minItems": 1,
+						"description": "files, directories, or globs to rewrite",
+						"items": {"type": "string"}
+					}
+				},
+				"required": ["ops", "paths"],
+				"additionalProperties": false
+			}),
+		},
+		crate::domain::ToolDefinition {
+			name: "eval".to_string(),
+			description: "Execute one stateless python3 cell and return its stdout/stderr. State does not persist across calls (use bash for shell work). Only language py is available in this host.".to_string(),
+			parameters: json!({
+				"type": "object",
+				"properties": {
+					"language": {"type": "string", "enum": ["py"], "description": "cell language (only py is wired)"},
+					"code": {"type": "string", "description": "python code to execute"},
+					"title": {"type": "string", "description": "optional short cell title"},
+					"timeout": {"type": "number", "description": "seconds; clamped 1..=3600, default 120"},
+					"reset": {"type": "boolean", "description": "accepted for compatibility; stateless eval has no kernel state to reset"}
+				},
+				"required": ["language", "code"],
+				"additionalProperties": false
+			}),
+		},
 	]
 }
 
@@ -1016,7 +1258,7 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 pub fn ensure_known_tool(name: &str) -> Result<()> {
 	if matches!(
 		name,
-		"read" | "write" | "edit" | "bash" | "glob" | "grep" | "ast_grep" | "todo" | "think"
+		"read" | "write" | "edit" | "bash" | "glob" | "grep" | "ast_grep" | "todo" | "think" | "web_search" | "ask" | "ast_edit" | "eval"
 	) {
 		Ok(())
 	} else {
@@ -1336,12 +1578,12 @@ mod tests {
 	fn tool_definitions_include_search_slice_and_known_tools_match() {
 		let definitions = tool_definitions();
 		let names: Vec<&str> = definitions.iter().map(|tool| tool.name.as_str()).collect();
-		for expected in ["read", "write", "edit", "bash", "glob", "grep", "ast_grep", "todo", "think"]
+		for expected in ["read", "write", "edit", "bash", "glob", "grep", "ast_grep", "todo", "think", "web_search", "ask", "ast_edit", "eval"]
 		{
 			assert!(names.contains(&expected), "missing tool definition: {expected}");
 			assert!(ensure_known_tool(expected).is_ok(), "tool must be known: {expected}");
 		}
-		assert!(ensure_known_tool("ast_edit").is_err());
+		assert!(ensure_known_tool("no_such_tool").is_err());
 	}
 
 	#[test]

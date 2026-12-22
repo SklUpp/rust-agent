@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -35,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -240,6 +242,177 @@ internal fun ApprovalCard(
                         .heightIn(min = AragentDimensTokens.touchTarget),
                 ) {
                     Text(stringResource(R.string.approval_allow))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Interactive `ask` prompt card (engine `ask.requested`): one selectable
+ * option set per question (radio, or checkbox when `multi`) plus a free-text
+ * "Other" field. Answering submits via `ask.respond`; cancel dismisses.
+ */
+@Composable
+internal fun AskCard(
+    ask: UiAsk,
+    error: String?,
+    submitting: Boolean,
+    onRespond: (List<UiAskAnswer>, Boolean) -> Unit,
+) {
+    var selections by remember(ask.requestId) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var customs by remember(ask.requestId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val recommendedSuffix = stringResource(R.string.ask_recommended_suffix)
+    val allAnswered = ask.questions.all { question ->
+        selections[question.id].orEmpty().isNotEmpty() ||
+            customs[question.id].orEmpty().isNotBlank()
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = MaterialTheme.shapes.medium,
+        tonalElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.Chat,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stringResource(R.string.ask_required),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (submitting) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                }
+            }
+            ask.questions.forEach { question ->
+                if (question.header.isNotBlank()) {
+                    Text(
+                        text = question.header,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Text(
+                    text = question.question,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                question.options.forEachIndexed { index, option ->
+                    val selected = option.label in selections[question.id].orEmpty()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = {
+                                    val current = selections[question.id].orEmpty()
+                                    selections = selections + (
+                                        question.id to if (question.multi) {
+                                            if (selected) current - option.label else current + option.label
+                                        } else {
+                                            listOf(option.label)
+                                        }
+                                        )
+                                },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (question.multi) {
+                            Checkbox(checked = selected, onCheckedChange = null)
+                        } else {
+                            RadioButton(selected = selected, onClick = null)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = option.label +
+                                    if (question.recommended == index) recommendedSuffix else "",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            if (option.description.isNotBlank()) {
+                                Text(
+                                    text = option.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (option.preview.isNotBlank()) {
+                                Text(
+                                    text = option.preview,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = customs[question.id].orEmpty(),
+                    onValueChange = { text -> customs = customs + (question.id to text) },
+                    label = { Text(stringResource(R.string.ask_other)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !submitting,
+                )
+            }
+            if (error != null) {
+                Text(
+                    text = error,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+            ) {
+                OutlinedButton(
+                    onClick = { onRespond(emptyList(), true) },
+                    enabled = !submitting,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = AragentDimensTokens.touchTarget),
+                ) {
+                    Text(stringResource(R.string.ask_cancel))
+                }
+                Button(
+                    onClick = {
+                        onRespond(
+                            ask.questions.map { question ->
+                                UiAskAnswer(
+                                    id = question.id,
+                                    selectedOptions = selections[question.id].orEmpty(),
+                                    customInput = customs[question.id].orEmpty().trim(),
+                                )
+                            },
+                            false,
+                        )
+                    },
+                    enabled = allAnswered && !submitting,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = AragentDimensTokens.touchTarget),
+                ) {
+                    Text(stringResource(R.string.ask_answer))
                 }
             }
         }
