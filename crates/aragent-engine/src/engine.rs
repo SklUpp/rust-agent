@@ -3643,11 +3643,13 @@ fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 		let multi = optional_bool(entry, "multi")?.unwrap_or(false);
 		let recommended = match entry.get("recommended") {
 			None | Some(Value::Null) => None,
-			Some(value) => value
-				.as_f64()
-				.filter(|n| n.is_finite() && n.fract() == 0.0)
-				.map(|n| n as i64)
-				.ok_or_else(|| ApiError::invalid_request("recommended must be an integer index"))?,
+			Some(value) => Some(
+				value
+					.as_f64()
+					.filter(|n| n.is_finite() && n.fract() == 0.0)
+					.map(|n| n as i64)
+					.ok_or_else(|| ApiError::invalid_request("recommended must be an integer index"))?,
+			),
 		};
 		questions.push(AskQuestion { id, question, header, options, multi, recommended });
 	}
@@ -5390,11 +5392,11 @@ mod tests {
 			let files = self.files.lock().expect("files");
 			let mut preview = crate::ports::AstEditPreview { files_searched: 0, ..Default::default() };
 			for path in files.keys().cloned().collect::<Vec<_>>() {
-				if !paths.iter().any(|p| path == p || path.starts_with(&format!("{p}/"))) {
+				if !paths.iter().any(|p| path == *p || path.starts_with(&format!("{p}/"))) {
 					continue;
 				}
 				preview.files_searched += 1;
-				let before = files[path].clone();
+				let before = files[&path].clone();
 				let mut after = before.clone();
 				let mut replacements = 0u32;
 				for (pat, out) in ops {

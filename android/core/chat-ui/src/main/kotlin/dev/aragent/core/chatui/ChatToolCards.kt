@@ -659,7 +659,7 @@ private fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
     "write", "edit", "apply_patch", "ast_edit" -> AragentIcons.Outlined.EditNote
     "grep", "glob", "web_search" -> Icons.Outlined.Search
     "eval" -> AragentIcons.Outlined.Code
-    "ask" -> AragentIcons.Outlined.Chat
+    "ask" -> AragentIcons.AutoMirrored.Outlined.Chat
     else -> Icons.Outlined.Build
 }
 

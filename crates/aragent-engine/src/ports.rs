@@ -1476,6 +1476,7 @@ mod tests {
 					data: UserMessageData {
 						text: "first ask".to_string(),
 						prompt_id: Some("p1".to_string()),
+						attachments: Vec::new(),
 					},
 				},
 			),
@@ -1496,7 +1497,7 @@ mod tests {
 				3,
 				EventKind::UserMessage {
 					turn_id: "t2".to_string(),
-					data: UserMessageData { text: "second ask".to_string(), prompt_id: None },
+					data: UserMessageData { text: "second ask".to_string(), prompt_id: None, attachments: Vec::new() },
 				},
 			),
 			event(
