@@ -7,6 +7,7 @@ object RouterIpc {
     const val MSG_ROUTER_STATUS = 3
 
     const val KEY_CONFIG = "config"
+    const val KEY_OPENCODE_KEY = "openCodeKey"
     const val KEY_RESULT = "result"
     const val KEY_RESULT_INT = "resultInt"
 

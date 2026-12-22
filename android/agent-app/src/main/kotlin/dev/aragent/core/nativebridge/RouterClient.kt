@@ -102,8 +102,8 @@ class RouterClient(private val context: Context) {
         failPending()
     }
 
-    fun start(configJson: String): String =
-        request(RouterIpc.MSG_START_ROUTER, configJson, START_TIMEOUT_MS)
+    fun start(configJson: String, openCodeKey: String = ""): String =
+        request(RouterIpc.MSG_START_ROUTER, configJson, START_TIMEOUT_MS, openCodeKey)
             ?.getString(RouterIpc.KEY_RESULT)
             ?: RouterIpc.ERROR_DISCONNECTED
 
@@ -117,7 +117,7 @@ class RouterClient(private val context: Context) {
             ?.getString(RouterIpc.KEY_RESULT)
             ?: RouterIpc.ERROR_DISCONNECTED
 
-    private fun request(what: Int, configJson: String?, timeoutMs: Long): Bundle? {
+    private fun request(what: Int, configJson: String?, timeoutMs: Long, openCodeKey: String = ""): Bundle? {
         if (closed) return null
         var service = messenger
         if (service == null) {
@@ -151,6 +151,7 @@ class RouterClient(private val context: Context) {
             replyTo = replyMessenger
             data = Bundle().apply {
                 configJson?.let { putString(RouterIpc.KEY_CONFIG, it) }
+                if (openCodeKey.isNotEmpty()) putString(RouterIpc.KEY_OPENCODE_KEY, openCodeKey)
             }
         }
         try {

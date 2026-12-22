@@ -845,8 +845,10 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
   и попадают в APK-notices через audit-job. App-side инжекция реализована: пользовательский
   ключ хранится в запечатанном `RouterCredentials` (слот `opencode_go_key`, только ввод
   пользователем — без автогенерации), поле ввода — в экране провайдеров; при старте роутера
-  `RouterService` (процесс `:router`) ставит `Os.setenv("OPENCODE_GO_API_KEY", …)`, пустой
-  ключ — `unsetenv`; значение нигде не логируется, применяется со следующего старта роутера.
+  ключ передаётся из основного процесса полем `KEY_OPENCODE_KEY` стартового Messenger-вызова
+  (хранилище в `:router` не читается — SharedPreferences не когерентны между процессами),
+  `RouterService` ставит `Os.setenv("OPENCODE_GO_API_KEY", …)`, пустой ключ — `unsetenv`;
+  значение нигде не логируется, применяется со следующего старта роутера.
   Путь через management-панель остаётся фолбэком.
 - `android-unit-tests` запускает только новые модули:
   `:agent-app:testDebugUnitTest`, `:core:router-ui:testDebugUnitTest`,

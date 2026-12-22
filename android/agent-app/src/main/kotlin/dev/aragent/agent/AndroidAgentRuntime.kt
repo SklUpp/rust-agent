@@ -267,7 +267,7 @@ internal class AndroidAgentRuntime(
             )
             if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
             lastManagementSecret = credentials.managementSecret
-            val raw = lease.client.start(config)
+            val raw = lease.client.start(config, credentials.openCodeKey)
             if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
             if (isRouterFailurePayload(raw)) {
                 routerUnavailable()

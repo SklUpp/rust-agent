@@ -10,7 +10,6 @@ import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
 import android.system.Os
-import dev.aragent.agent.RouterCredentials
 import java.io.File
 
 /**
@@ -37,7 +36,7 @@ class RouterService : Service() {
                 RouterIpc.MSG_START_ROUTER -> {
                     val config = message.data?.getString(RouterIpc.KEY_CONFIG).orEmpty()
                     NativeLog.i("RouterService MSG_START_ROUTER bytes=${config.length}")
-                    replyString(message, startRouter(config))
+                    replyString(message, startRouter(config, message.data?.getString(RouterIpc.KEY_OPENCODE_KEY).orEmpty()))
                 }
                 RouterIpc.MSG_STOP_ROUTER -> {
                     NativeLog.i("RouterService MSG_STOP_ROUTER")
@@ -72,7 +71,7 @@ class RouterService : Service() {
         super.onDestroy()
     }
 
-    private fun startRouter(configJson: String): String {
+    private fun startRouter(configJson: String, openCodeKey: String): String {
         loadError?.let {
             NativeLog.e("RouterService startRouter skipped: $it")
             return it
@@ -81,14 +80,14 @@ class RouterService : Service() {
             NativeLog.w("RouterService startRouter rejected empty config")
             return """{"status":"error","error":"router config is empty"}"""
         }
-        val openCodeKey = runCatching { RouterCredentials.from(applicationContext).openCodeKey }
-            .getOrDefault("")
         if (openCodeKey.isBlank()) {
             runCatching { Os.unsetenv("OPENCODE_GO_API_KEY") }
             NativeLog.i("RouterService startRouter opencode key absent")
-        } else {
-            Os.setenv("OPENCODE_GO_API_KEY", openCodeKey, true)
+        } else if (runCatching { Os.setenv("OPENCODE_GO_API_KEY", openCodeKey, true) }.isSuccess) {
             NativeLog.i("RouterService startRouter opencode key present")
+        } else {
+            runCatching { Os.unsetenv("OPENCODE_GO_API_KEY") }
+            NativeLog.e("RouterService startRouter opencode key inject failed")
         }
         return runCatching { RouterJni.start(configJson) }
             .getOrElse {

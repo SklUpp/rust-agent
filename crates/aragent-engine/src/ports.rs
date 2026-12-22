@@ -339,9 +339,8 @@ fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 /// never finished (see [`interrupted_turns`]), else `open`.
 #[must_use]
 pub fn turn_summaries(events: &[JournalEvent]) -> Vec<TurnSummary> {
-	let interrupted: std::collections::HashSet<&str> = interrupted_turns(events)
-		.iter()
-		.map(String::as_str)
+	let interrupted: std::collections::HashSet<String> = interrupted_turns(events)
+		.into_iter()
 		.collect();
 	let mut turns: Vec<TurnSummary> = Vec::new();
 	let mut index_by_id: HashMap<String, usize> = HashMap::new();

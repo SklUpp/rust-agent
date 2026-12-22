@@ -1111,7 +1111,7 @@ class AgentChatViewModel(
                     val callId = item.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
                         ?: return@forEachIndexed
                     val name = item.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
-                    val args = item["arguments"]?.let { if (it is kotlinx.serialization.json.JsonNull) "" else it.toString() }.orEmpty(),
+                    val args = item["arguments"]?.let { if (it is kotlinx.serialization.json.JsonNull) "" else it.toString() }.orEmpty()
                     val finished = item.boolOrNull("finished") == true
                     val ok = item.boolOrNull("ok") == true
                     val error = item.objectOrNull("error")

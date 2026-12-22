@@ -438,12 +438,16 @@ impl SessionActor {
 	/// base block (existing host/test semantics). Ancestor AGENTS.md walk
 	/// above the workspace root and user-level files are deferred: the
 	/// workspace port only resolves paths inside the workspace.
-	async fn build_context_blocks(&self, model: &str) -> Vec<String> {
-		let workspace = Arc::clone(&self.workspace);
-		let system_prompt = self.config.system_prompt.clone();
-		let context_files = self.config.context_files;
-		let append_config = self.config.append_system_prompt.clone();
-		let workspace_name = self.workspace_name.clone();
+	async fn build_context_blocks(
+		workspace: Arc<dyn Workspace>,
+		config: &EngineConfig,
+		workspace_name: &str,
+		model: &str,
+	) -> Vec<String> {
+		let system_prompt = config.system_prompt.clone();
+		let context_files = config.context_files;
+		let append_config = config.append_system_prompt.clone();
+		let workspace_name = workspace_name.to_string();
 		let mut blocks = Vec::new();
 		let base = if !system_prompt.trim().is_empty() {
 			Some(system_prompt)
@@ -532,7 +536,7 @@ impl SessionActor {
 	) -> Result<()> {
 		let max_steps = self.config.max_steps.max(1);
 		let mut steps = 0usize;
-		let context_blocks = self.build_context_blocks(&input.model).await;
+		let context_blocks = Self::build_context_blocks(Arc::clone(&self.workspace), &self.config, &self.workspace_name, &input.model).await;
 		loop {
 			if is_cancelled(&cancel) {
 				return self
@@ -3390,7 +3394,7 @@ mod tests {
 			.write_text(".omp/APPEND_SYSTEM.md", "append-body")
 			.await
 			.expect("write append");
-		let blocks = actor.build_context_blocks("m1").await;
+		let blocks = SessionActor::build_context_blocks(Arc::clone(&actor.workspace), &actor.config, &actor.workspace_name, "m1").await;
 		assert_eq!(blocks.len(), 1, "blank base prompt yields workspace block only: {blocks:?}");
 		let block = &blocks[0];
 		assert!(block.contains("- workspace: test"), "workspace line: {block}");
@@ -3411,7 +3415,7 @@ mod tests {
 			.write_text("AGENTS.md", &big)
 			.await
 			.expect("write big agents");
-		let blocks = actor.build_context_blocks("m").await;
+		let blocks = SessionActor::build_context_blocks(Arc::clone(&actor.workspace), &actor.config, &actor.workspace_name, "m").await;
 		let block = blocks.last().expect("workspace block");
 		assert!(block.contains("[...truncated]"), "oversize file truncated: {block:.80}");
 	}
