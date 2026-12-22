@@ -1289,9 +1289,10 @@ class AgentChatViewModel(
         val model = snapshot.model.trim()
         val queuedWhileRunning = snapshot.running
         if (snapshot.running) {
-            // Follow-up queued in the engine: no optimistic bubble yet —
-            // the journaled UserMessage arrives live when the queued
-            // turn drains after the current one.
+            // Steer queued in the engine while a turn runs: no optimistic
+            // bubble yet — the journaled UserMessage arrives live when
+            // the steer is absorbed into the running turn (or when it
+            // drains as a follow-up after a cancel/failure).
             _state.update { state ->
                 state.copy(
                     input = "",
@@ -1326,15 +1327,30 @@ class AgentChatViewModel(
             }
         }
         viewModelScope.launch {
-            val response = sendRequest(
-                "turn.prompt",
+            val response = try {
+                sendRequest(
+                    "turn.prompt",
+                    buildJsonObject {
+                        put("session_id", sessionId)
+                        put("prompt_id", promptId)
+                        put("text", text)
+                        put("model", model)
+                    },
+                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // Transport failure: same restore path as a rejected send
+                // (the seq guard below keeps a landed-but-unacknowledged
+                // prompt from being restored as a duplicate draft).
                 buildJsonObject {
-                    put("session_id", sessionId)
-                    put("prompt_id", promptId)
-                    put("text", text)
-                    put("model", model)
-                },
-            )
+                    put("ok", false)
+                    putJsonObject("error") {
+                        put("code", "Internal")
+                        put("message", failure.message ?: "send failed")
+                    }
+                }
+            }
             if (response.boolOrNull("ok") == true) {
                 // Fork-from-message needs this message's journal seq; the
                 // engine returns it on turn.prompt (additive `seq` field).
@@ -1342,24 +1358,45 @@ class AgentChatViewModel(
                     messageSeqById["user-$promptId"] = seq
                 }
             }
-            if (response.boolOrNull("ok") != true) {
+            if (response.boolOrNull("ok") != true &&
+                !messageSeqById.containsKey("user-$promptId")
+            ) {
+                // Rejected/failed send, and no live user.message journaled
+                // this prompt_id (a known seq means the send landed despite
+                // the failed response — keep the bubble, draft, and stats;
+                // turn.finished settles `running`). Restore the draft —
+                // prepended to any text typed since, mirroring the OMP
+                // Alt+Up dequeue (input-controller.ts restoreQueuedMessagesToEditor)
+                // — undo the stat increment, and drop the optimistic
+                // bubble so no phantom message survives the failure.
+                // A queued steer leaves the running turn untouched.
+                val optimisticId = "user-$promptId"
                 _state.update { state ->
+                    val restoredInput = when {
+                        state.input.isBlank() -> text
+                        state.input.trim() == text -> state.input
+                        else -> "$text\n\n${state.input}"
+                    }
+                    val restoredStats = state.sessionStats?.copy(
+                        userMessages = (state.sessionStats.userMessages - 1).coerceAtLeast(0),
+                    )
                     if (queuedWhileRunning) {
-                        // The running turn is unaffected by a rejected
-                        // follow-up: restore the draft, undo the queued
-                        // stat increment, surface only the error.
                         state.copy(
-                            input = state.input.takeIf { it.isNotBlank() } ?: text,
+                            input = restoredInput,
                             error = responseError(response),
-                            sessionStats = state.sessionStats?.copy(
-                                userMessages = (state.sessionStats.userMessages - 1).coerceAtLeast(0),
-                            ),
+                            sessionStats = restoredStats,
                         )
                     } else {
                         state.copy(
+                            input = restoredInput,
                             running = false,
                             cancelling = false,
+                            phase = UiPhase.Ready,
                             error = responseError(response),
+                            sessionStats = restoredStats,
+                            timeline = state.timeline.filterNot {
+                                it is ChatTimelineItem.Message && it.message.id == optimisticId
+                            },
                         )
                     }
                 }

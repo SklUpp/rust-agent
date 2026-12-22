@@ -99,9 +99,17 @@ struct TurnPromptInput {
 	model: String,
 }
 
-/// A follow-up prompt accepted while a turn is running: journaled only
-/// when drained after the current turn, so it is session-local (lost on
-/// shutdown/reopen, kept across cancel).
+/// A prompt accepted while a turn is running (steer) or while an idle
+/// follow-up is already pending: journaled only when delivered — steered
+/// into the running turn at the next model-call boundary (after the
+/// current tool batch; OMP TS `agent-loop.ts:1449-1458,1478-1483` folds
+/// steering into the same run, and `agent-session.ts:5758-5770` routes a
+/// streaming prompt with `streamingBehavior: "steer"` there), or drained
+/// as its own follow-up turn after the current turn if cancel/failure/
+/// max-steps ends the turn first. Session-local until journaled: lost on
+/// shutdown, kept across cancel. `turn_id` is the pre-generated follow-up
+/// turn id, used only on that fallback path; a steer absorbed mid-turn is
+/// journaled under the running turn's id instead.
 struct QueuedPrompt {
 	input: TurnPromptInput,
 	turn_id: String,
@@ -454,7 +462,8 @@ impl SessionActor {
 		let pending_rename = Arc::clone(&self.pending_rename);
 		let max_text_bytes = self.config.max_text_bytes;
 		let cancel_slot = self.cancel_slot.clone();
-		let turn = self.run_turn(input, turn_id, cancel);
+		let records_for_turn = Arc::clone(&records);
+		let turn = self.run_turn(input, turn_id, cancel, &records_for_turn);
 		tokio::pin!(turn);
 		loop {
 			tokio::select! {
@@ -484,9 +493,17 @@ impl SessionActor {
 								let _ = reply.send(Err(error));
 								continue;
 							}
-							// Follow-up queue: accepted now (idempotency
-							// record with seq=None), journaled when drained
-							// after this turn; cancel keeps it, shutdown drops it.
+							// Steer queue (OMP TS `agent-session.ts:5758-5770`
+							// streaming prompt with `streamingBehavior:
+							// "steer"`): accepted now with the running turn's
+							// id and an idempotency record (seq=None) the
+							// turn updates once the steer is journaled at the
+							// next model-call boundary. If cancel/failure/
+							// max-steps ends the turn first, the queue is
+							// drained as follow-ups at the actor loop top
+							// (pre-generated turn_id); cancel keeps it,
+							// shutdown drops it. Absorbed steers keep the
+							// running turn's model; their own model is dropped.
 							let queued_turn_id = unique_id("t");
 							records
 								.lock()
@@ -495,15 +512,15 @@ impl SessionActor {
 									input.prompt_id.clone(),
 									PromptRecord {
 										text: input.text.clone(),
-										turn_id: queued_turn_id.clone(),
+										turn_id: turn_id.to_string(),
 										seq: None,
 									},
 								);
 							followups
 								.lock()
 								.unwrap_or_else(std::sync::PoisonError::into_inner)
-								.push_back(QueuedPrompt { input, turn_id: queued_turn_id.clone() });
-							let _ = reply.send(Ok((queued_turn_id, None)));
+								.push_back(QueuedPrompt { input, turn_id: queued_turn_id });
+							let _ = reply.send(Ok((turn_id.to_string(), None)));
 						},
 						Some(ActorCommand::Rename { title, reply }) => {
 							// Queued like follow-ups: answered now, journaled
@@ -742,11 +759,90 @@ impl SessionActor {
 		blocks
 	}
 
+	/// Journals every queued steer into history under the running turn
+	/// (OMP TS `agent-loop.ts:1449-1458`: steering is folded into the next
+	/// model call of the same run; a steer forces another iteration at the
+	/// stop boundary instead of finishing). Returns whether any steer was
+	/// absorbed. Steers arriving during the awaits stay queued for the
+	/// next boundary. On a journal error the failed steer's idempotency
+	/// record (still seq=None) is dropped from both record maps so the
+	/// prompt_id may be retried, unabsorbed steers are requeued in FIFO
+	/// order ahead of newer arrivals, and the error fails the turn.
+	async fn absorb_steers(
+		&mut self,
+		turn_id: &str,
+		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
+	) -> Result<bool> {
+		let mut pending: std::collections::VecDeque<QueuedPrompt> = self
+			.pending_followups
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.drain(..)
+			.collect();
+		let mut absorbed = false;
+		while let Some(steer) = pending.pop_front() {
+			let append = self
+				.append_event(EventKind::UserMessage {
+					turn_id: turn_id.to_string(),
+					data: UserMessageData {
+						text: steer.input.text.clone(),
+						prompt_id: Some(steer.input.prompt_id.clone()),
+					},
+				})
+				.await;
+			match append {
+				Ok(event) => {
+					shared_records
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner)
+						.insert(
+							steer.input.prompt_id.clone(),
+							PromptRecord {
+								text: steer.input.text.clone(),
+								turn_id: turn_id.to_string(),
+								seq: Some(event.seq),
+							},
+						);
+					absorbed = true;
+				},
+				Err(error) => {
+					if self
+						.prompt_records
+						.get(&steer.input.prompt_id)
+						.is_some_and(|record| record.seq.is_none())
+					{
+						self.prompt_records.remove(&steer.input.prompt_id);
+					}
+					let mut shared = shared_records
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner);
+					if shared
+						.get(&steer.input.prompt_id)
+						.is_some_and(|record| record.seq.is_none())
+					{
+						shared.remove(&steer.input.prompt_id);
+					}
+					drop(shared);
+					let mut queue = self
+						.pending_followups
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner);
+					while let Some(rest) = pending.pop_back() {
+						queue.push_front(rest);
+					}
+					return Err(error);
+				},
+			}
+		}
+		Ok(absorbed)
+	}
+
 	async fn run_turn(
 		&mut self,
 		input: &TurnPromptInput,
 		turn_id: &str,
 		cancel: CancelSignal,
+		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
 		let max_steps = self.config.max_steps.max(1);
 		let mut steps = 0usize;
@@ -764,6 +860,11 @@ impl SessionActor {
 					.await;
 			}
 			steps += 1;
+			// Steer boundary (OMP TS `agent-loop.ts:1040-1044,1449-1458`):
+			// fold queued steers in before this model call, after the
+			// previous tool batch. Cancel/max-steps above leave the queue
+			// intact for the follow-up drain at the actor loop top.
+			self.absorb_steers(turn_id, shared_records).await?;
 
 			let mut messages: Vec<Message> = context_blocks
 				.iter()
@@ -876,6 +977,11 @@ impl SessionActor {
 				if empty_stops < 3 {
 					continue;
 				}
+				// Stop boundary: a queued steer forces another model call
+				// in this turn (OMP TS `agent-loop.ts:1455-1458,1478-1483`).
+				if self.absorb_steers(turn_id, shared_records).await? {
+					continue;
+				}
 				return self
 					.finish_turn(turn_id, TurnStatus::Completed, None, None)
 					.await;
@@ -889,6 +995,14 @@ impl SessionActor {
 				.await?;
 
 			if assistant_data.tool_calls.is_empty() {
+				// Stop boundary (OMP TS `agent-loop.ts:1455-1458,1478-1483`):
+				// steering forces another turn in the same run; without a
+				// steer the turn completes. A late steer landing after this
+				// check but before turn.finished is drained as a follow-up
+				// by the actor loop top.
+				if self.absorb_steers(turn_id, shared_records).await? {
+					continue;
+				}
 				return self
 					.finish_turn(turn_id, TurnStatus::Completed, None, None)
 					.await;
@@ -3545,23 +3659,53 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn prompt_during_turn_is_queued_and_runs_after() {
+	async fn prompt_during_turn_steers_into_same_turn() {
+		struct GatedFirstModel {
+			release: Arc<tokio::sync::Notify>,
+			calls: Arc<Mutex<usize>>,
+			requests: Arc<Mutex<Vec<ModelRequest>>>,
+		}
+		#[async_trait::async_trait]
+		impl ModelGateway for GatedFirstModel {
+			async fn stream(
+				&self,
+				request: ModelRequest,
+				_cancel: CancelSignal,
+				_on_delta: DeltaCallback,
+			) -> Result<ModelResponse> {
+				let call = {
+					let mut calls = self.calls.lock().expect("calls");
+					let call = *calls;
+					*calls += 1;
+					call
+				};
+				self.requests.lock().expect("requests").push(request);
+				if call == 0 {
+					self.release.notified().await;
+				}
+				Ok(ModelResponse {
+					text: if call == 0 { "one".to_string() } else { "ok".to_string() },
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: Some("stop".to_string()),
+				})
+			}
+
+			async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+				Ok(Vec::new())
+			}
+		}
 		let sink_events = Arc::new(Mutex::new(Vec::new()));
 		let requests = Arc::new(Mutex::new(Vec::new()));
-		let mut responses = std::collections::VecDeque::new();
-		for text in ["one", "ok"] {
-			responses.push_back(ModelResponse {
-				text: text.to_string(),
-				tool_calls: Vec::new(),
-				reasoning: String::new(),
-				usage: None,
-				finish_reason: Some("stop".to_string()),
-			});
-		}
+		let release = Arc::new(tokio::sync::Notify::new());
+		let store = Arc::new(MemorySessionLog::default());
+		let store_dyn: Arc<dyn SessionLog> = store.clone();
 		let host = AppHost::new(
-			Arc::new(MemorySessionLog::default()),
-			Arc::new(ScriptedModel {
-				responses: Mutex::new(responses),
+			store_dyn,
+			Arc::new(GatedFirstModel {
+				release: Arc::clone(&release),
+				calls: Arc::new(Mutex::new(0)),
 				requests: Arc::clone(&requests),
 			}),
 			Arc::new(MemoryWorkspace::default()),
@@ -3577,49 +3721,222 @@ mod tests {
 			.as_str()
 			.expect("session id")
 			.to_string();
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
-		)
-		.await
-		.expect("first prompt");
+		let first = host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
+			)
+			.await
+			.expect("first prompt");
+		let running_turn_id =
+			first["turn_id"].as_str().expect("first turn_id").to_string();
+		// Deterministic gate: wait until model call 0 has been recorded
+		// (it then blocks on the release notify, storing the permit).
 		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-		while !sink_events
-			.lock()
-			.expect("events")
-			.iter()
-			.any(|event| matches!(event, AgentEvent::TurnStarted { .. }))
-		{
-			assert!(std::time::Instant::now() < deadline, "turn did not start");
+		while requests.lock().expect("requests").is_empty() {
+			assert!(std::time::Instant::now() < deadline, "first model call did not start");
 			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 		}
-		// Second prompt while running: queued, accepted immediately.
+		// Second prompt while the first model call is gated: accepted
+		// immediately as a steer into the running turn.
+		let steer = host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+			)
+			.await
+			.expect("steer prompt accepted");
+		assert_eq!(
+			steer["turn_id"].as_str(),
+			Some(running_turn_id.as_str()),
+			"steer replies with the running turn id: {steer}"
+		);
+		// Duplicate of the queued steer resolves idempotently.
 		host.execute(
 			"turn.prompt",
 			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
 		)
 		.await
-		.expect("queued prompt accepted");
-		// Duplicate of the queued prompt resolves idempotently.
-		host.execute(
-			"turn.prompt",
-			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
-		)
-		.await
-		.expect("duplicate queued prompt accepted");
-		wait_for_completed(&sink_events, 2).await;
+		.expect("duplicate steer prompt accepted");
+		assert_eq!(
+			requests.lock().expect("requests").len(),
+			1,
+			"steer must not start a parallel model call"
+		);
+		release.notify_one();
+		wait_for_completed(&sink_events, 1).await;
 		let recorded = requests.lock().expect("requests");
-		assert_eq!(recorded.len(), 2, "queued prompt ran exactly one extra turn");
+		assert_eq!(recorded.len(), 2, "steer absorbed into exactly one extra model call");
 		assert!(
 			format!("{:?}", recorded[1].messages).contains("second"),
-			"second turn sees queued text: {:?}",
+			"second model call sees steer text: {:?}",
 			recorded[1].messages
 		);
 		assert!(
 			format!("{:?}", recorded[1].messages).contains("one"),
-			"second turn sees first answer: {:?}",
+			"second model call sees first answer: {:?}",
 			recorded[1].messages
 		);
+		drop(recorded);
+		// One turn total: both user messages journaled under the running
+		// turn id, exactly one turn.finished. Duplicate after absorption
+		// resolves to the same journaled steer (no re-journal).
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+		)
+		.await
+		.expect("post-absorption duplicate accepted");
+		let events = stored_events(&store, &session_id);
+		let user_turns: Vec<&str> = events
+			.iter()
+			.filter_map(|event| match &event.kind {
+				EventKind::UserMessage { turn_id, data } if data.text == "second" => {
+					Some(turn_id.as_str())
+				},
+				_ => None,
+			})
+			.collect();
+		assert_eq!(user_turns, vec![running_turn_id.as_str()], "steer journaled once, same turn");
+		assert_eq!(
+			events
+				.iter()
+				.filter(|event| matches!(event.kind, EventKind::TurnFinished { .. }))
+				.count(),
+			1,
+			"steer must not finish/start a second turn"
+		);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn cancel_during_steer_keeps_message_as_followup_once() {
+		struct GateFirstModel {
+			release: Arc<tokio::sync::Notify>,
+			calls: Arc<Mutex<usize>>,
+			requests: Arc<Mutex<Vec<ModelRequest>>>,
+		}
+		#[async_trait::async_trait]
+		impl ModelGateway for GateFirstModel {
+			async fn stream(
+				&self,
+				request: ModelRequest,
+				_cancel: CancelSignal,
+				_on_delta: DeltaCallback,
+			) -> Result<ModelResponse> {
+				let call = {
+					let mut calls = self.calls.lock().expect("calls");
+					let call = *calls;
+					*calls += 1;
+					call
+				};
+				self.requests.lock().expect("requests").push(request);
+				if call == 0 {
+					self.release.notified().await;
+				}
+				Ok(ModelResponse {
+					text: if call == 0 { "one".to_string() } else { "ok".to_string() },
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: Some("stop".to_string()),
+				})
+			}
+
+			async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+				Ok(Vec::new())
+			}
+		}
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let release = Arc::new(tokio::sync::Notify::new());
+		let store = Arc::new(MemorySessionLog::default());
+		let store_dyn: Arc<dyn SessionLog> = store.clone();
+		let host = AppHost::new(
+			store_dyn,
+			Arc::new(GateFirstModel {
+				release: Arc::clone(&release),
+				calls: Arc::new(Mutex::new(0)),
+				requests: Arc::clone(&requests),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id =
+			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+		let first = host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
+			)
+			.await
+			.expect("first prompt");
+		let running_turn_id = first["turn_id"].as_str().expect("first turn_id").to_string();
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+		while requests.lock().expect("requests").is_empty() {
+			assert!(std::time::Instant::now() < deadline, "first model call did not start");
+			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+		}
+		// Steer queued, then the running turn is cancelled before the
+		// gated model call returns: the steer is not absorbed, so it
+		// must survive as a follow-up turn (cancel keeps the queue).
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+		)
+		.await
+		.expect("steer prompt accepted");
+		host.execute("turn.cancel", json!({"session_id": session_id}))
+			.await
+			.expect("cancel accepted");
+		release.notify_one();
+		wait_for_completed(&sink_events, 1).await;
+		let recorded = requests.lock().expect("requests");
+		assert_eq!(recorded.len(), 2, "cancelled turn plus one follow-up call");
+		assert!(
+			format!("{:?}", recorded[1].messages).contains("second"),
+			"follow-up call sees steer text: {:?}",
+			recorded[1].messages
+		);
+		drop(recorded);
+		// Duplicate steer prompt_id resolves idempotently against the
+		// journaled follow-up: no second journal entry.
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+		)
+		.await
+		.expect("duplicate steer prompt accepted");
+		let events = stored_events(&store, &session_id);
+		let user_turns: Vec<&str> = events
+			.iter()
+			.filter_map(|event| match &event.kind {
+				EventKind::UserMessage { turn_id, data } if data.text == "second" => {
+					Some(turn_id.as_str())
+				},
+				_ => None,
+			})
+			.collect();
+		assert_eq!(user_turns.len(), 1, "steer journaled exactly once: {user_turns:?}");
+		assert_ne!(
+			user_turns[0],
+			running_turn_id.as_str(),
+			"unabsorbed steer runs as its own follow-up turn"
+		);
+		let statuses: Vec<TurnStatus> = events
+			.iter()
+			.filter_map(|event| match &event.kind {
+				EventKind::TurnFinished { data, .. } => Some(data.status),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(statuses, vec![TurnStatus::Cancelled, TurnStatus::Completed]);
 		host.shutdown().await;
 	}
 
