@@ -914,6 +914,9 @@ class AgentChatViewModel(
         messageSeqById.clear()
         val toolNames = mutableMapOf<String, String>()
         val toolArgs = mutableMapOf<String, String>()
+        // Journal has no durable `tool.started`; the assistant.message ts
+        // that carries the call is the best available start instant.
+        val toolCallTs = mutableMapOf<String, Long>()
         val seenToolResults = mutableSetOf<String>()
         events.forEachIndexed { index, event ->
             val eventSeq = event.longOrNull("seq")
@@ -963,6 +966,7 @@ class AgentChatViewModel(
                     parseToolCalls(data?.get("tool_calls")).forEach { (callId, info) ->
                         toolNames[callId] = info.name
                         if (info.args.isNotBlank()) toolArgs[callId] = info.args
+                        eventTs?.let { toolCallTs[callId] = it }
                     }
                 }
                 "tool.result" -> {
@@ -997,6 +1001,8 @@ class AgentChatViewModel(
                         isError = !ok,
                         truncated = truncated,
                         createdAt = createdAt,
+                        startedAt = toolCallTs[callId] ?: existingCreatedAt,
+                        finishedAt = createdAt,
                         editContextBefore = editContextBefore,
                         editContextAfter = editContextAfter,
                         detailsJson = detailsJson,
@@ -1143,6 +1149,10 @@ class AgentChatViewModel(
                             isError = !ok,
                             truncated = item.boolOrNull("truncated") == true,
                             createdAt = ts ?: nowMs(),
+                            // Snapshot `ts` is the call-site instant;
+                            // `finished_at` (additive engine field) the result.
+                            startedAt = ts,
+                            finishedAt = item.longOrNull("finished_at"),
                             editContextBefore = item.stringOrNull("edit_context_before").orEmpty(),
                             editContextAfter = item.stringOrNull("edit_context_after").orEmpty(),
                             detailsJson = item.objectOrNull("details")?.toString().orEmpty(),
@@ -1159,6 +1169,7 @@ class AgentChatViewModel(
                             isError = true,
                             truncated = false,
                             createdAt = ts ?: nowMs(),
+                            startedAt = ts,
                             errorCode = "Cancelled",
                         )
                     }
@@ -2035,6 +2046,7 @@ class AgentChatViewModel(
                 rememberToolCall(callId, name, eventArgs.takeIf { it.isNotBlank() })
                 val args = eventArgs.ifBlank { knownToolCalls[callId]?.args.orEmpty() }
                 val eventSummary = event.stringOrNull("args_summary").orEmpty()
+                val startedAt = eventTimestamp(event) ?: nowMs()
                 _state.update { state ->
                     val tool = ToolRun(
                         id = callId,
@@ -2045,7 +2057,8 @@ class AgentChatViewModel(
                         running = true,
                         isError = false,
                         truncated = false,
-                        createdAt = nowMs(),
+                        createdAt = startedAt,
+                        startedAt = startedAt,
                     )
                     state.copy(timeline = upsertTool(state.timeline, tool))
                 }
@@ -2097,7 +2110,11 @@ class AgentChatViewModel(
                             running = false,
                             isError = !ok,
                             truncated = truncated,
-                            createdAt = ts ?: existing.createdAt ?: nowMs(),
+                            // Preserve the start instant (was overwritten with
+                            // the result ts, destroying elapsed time).
+                            createdAt = existing.createdAt ?: existing.startedAt ?: ts ?: nowMs(),
+                            startedAt = existing.startedAt ?: existing.createdAt,
+                            finishedAt = ts ?: nowMs(),
                             editContextBefore = editContextBefore,
                             editContextAfter = editContextAfter,
                             detailsJson = detailsJson.ifBlank { existing.detailsJson },
@@ -2116,6 +2133,8 @@ class AgentChatViewModel(
                             isError = !ok,
                             truncated = truncated,
                             createdAt = ts ?: nowMs(),
+                            startedAt = null,
+                            finishedAt = ts ?: nowMs(),
                             editContextBefore = editContextBefore,
                             editContextAfter = editContextAfter,
                             detailsJson = detailsJson,

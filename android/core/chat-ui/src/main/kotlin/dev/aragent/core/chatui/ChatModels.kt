@@ -37,6 +37,10 @@ data class ToolRun(
     val isError: Boolean = false,
     val truncated: Boolean = false,
     val createdAt: Long? = null,
+    /** Wall-clock start (`tool.started` ts, or call-site ts on replay). */
+    val startedAt: Long? = null,
+    /** Wall-clock finish (`tool.result` ts); null while running. */
+    val finishedAt: Long? = null,
     val editContextBefore: String = "",
     val editContextAfter: String = "",
     val detailsJson: String = "",

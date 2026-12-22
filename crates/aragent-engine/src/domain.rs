@@ -444,6 +444,10 @@ pub enum TimelineItem {
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		edit_context_after: Option<String>,
 		finished: bool,
+		/// `ts` of the merging `ToolResult` event (`ts` above stays the
+		/// call-site ts); absent while unfinished or name-only rows.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		finished_at: Option<u64>,
 	},
 	#[serde(rename = "notice")]
 	Notice {

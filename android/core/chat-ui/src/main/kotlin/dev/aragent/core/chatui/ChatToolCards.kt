@@ -57,7 +57,29 @@ import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.formatElapsed
+import java.util.Locale
 
+
+/**
+ * Elapsed label for a finished, non-error tool (`1.2s`, `12s`, `3m 04s`),
+ * mirroring OMP's tool-execution header suffix semantics
+ * (tool-execution.ts:1035-1043); >=10s delegates to the shared
+ * [formatElapsed] used by the turn footer. Null while running/failed or
+ * when either instant is missing/non-positive.
+ */
+internal fun toolElapsedLabel(tool: ToolRun): String? {
+    if (tool.running || tool.isError) return null
+    val start = tool.startedAt ?: return null
+    val finish = tool.finishedAt ?: return null
+    val elapsedMs = finish - start
+    if (elapsedMs <= 0) return null
+    return if (elapsedMs < 10_000) {
+        String.format(Locale.US, "%.1fs", elapsedMs / 1_000.0)
+    } else {
+        formatElapsed(elapsedMs)
+    }
+}
 private val COLLAPSED_SECTION_MAX_HEIGHT = 56.dp
 private val COLLAPSED_DIFF_MAX_HEIGHT = COLLAPSED_SECTION_MAX_HEIGHT * 2
 private val EXPANDED_SECTION_MAX_HEIGHT = 280.dp
@@ -140,7 +162,8 @@ fun ToolExecutionCard(
                     modifier = Modifier.size(14.dp),
                 )
                 Text(
-                    text = presentation.header,
+                    text = toolElapsedLabel(tool)?.let { "${presentation.header} · $it" }
+                        ?: presentation.header,
                     style = MaterialTheme.typography.labelLarge,
                     color = titleColor,
                     maxLines = 1,

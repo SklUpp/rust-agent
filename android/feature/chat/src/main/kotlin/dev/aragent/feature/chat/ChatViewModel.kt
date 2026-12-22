@@ -2114,7 +2114,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
                 timeline = current.timeline.map { item ->
                     if (item is ChatTimelineItem.Tool && item.tool.id == callId) {
                         ChatTimelineItem.Tool(
-                            item.tool.copy(output = output, running = false, isError = isError),
+                            item.tool.copy(output = output, running = false, isError = isError, finishedAt = System.currentTimeMillis()),
                         )
                     } else {
                         item
@@ -2140,7 +2140,7 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             name = name,
             args = argsRaw,
             argsSummary = summarizeToolArgs(name, frame.args),
-        )
+            startedAt = System.currentTimeMillis(),
         _state.update { current ->
             val timeline = current.timeline.toMutableList()
             val existing = timeline.indexOfFirst { it is ChatTimelineItem.Tool && it.tool.id == id }

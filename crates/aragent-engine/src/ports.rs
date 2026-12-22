@@ -540,6 +540,7 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 						edit_context_before: None,
 						edit_context_after: None,
 						finished: false,
+						finished_at: None,
 					});
 				}
 			},
@@ -554,7 +555,7 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 						edit_context_before,
 						edit_context_after,
 						finished,
-						..
+						finished_at,
 					} = &mut items[index]
 					{
 						*content = data.content.clone();
@@ -565,6 +566,7 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 						*edit_context_before = data.edit_context_before.clone();
 						*edit_context_after = data.edit_context_after.clone();
 						*finished = true;
+						*finished_at = Some(event.ts);
 					}
 				},
 				None => {
@@ -584,8 +586,9 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 						edit_context_before: data.edit_context_before.clone(),
 						edit_context_after: data.edit_context_after.clone(),
 						finished: true,
+						finished_at: Some(event.ts),
 					});
-				},
+				}
 			},
 			EventKind::TurnFinished { turn_id, data } => {
 				items.push(TimelineItem::Notice {
