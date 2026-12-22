@@ -304,8 +304,6 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                         onStop = viewModel::stopRouter,
                         onRefresh = viewModel::refreshRouterStatus,
                         onDismissError = viewModel::dismissRouterError,
-                        onOpenCodeKeySave = viewModel::saveOpenCodeKey,
-                        onOpenCodeKeyClear = viewModel::clearOpenCodeKey,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 }
