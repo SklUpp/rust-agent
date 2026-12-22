@@ -74,6 +74,9 @@ jobs:
           cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android
 
   agent-cli:
+    # Temporarily disabled (2026-12-22): CLI build paused while the Android
+    # agent is the focus. Re-enable by removing the next line.
+    if: false
     name: Build arag CLI (${{ matrix.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
