@@ -882,7 +882,7 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         primaryText = primaryText,
         collapsedInput = collapsedInput,
         argsText = argsText,
-        diffLines = diffLines,
+        diffLines = allDiffLines,
         images = if ("\"images\"" in tool.detailsJson) toolImagesFromDetails(tool.detailsJson) else emptyList(),
     )
 }
