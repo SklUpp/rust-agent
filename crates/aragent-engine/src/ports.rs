@@ -757,10 +757,8 @@ mod tests {
 
 	#[test]
 	fn tool_definitions_include_search_slice_and_known_tools_match() {
-		let names: Vec<&str> = tool_definitions()
-			.iter()
-			.map(|tool| tool.name.as_str())
-			.collect();
+		let definitions = tool_definitions();
+		let names: Vec<&str> = definitions.iter().map(|tool| tool.name.as_str()).collect();
 		for expected in ["read", "write", "edit", "bash", "glob", "grep", "ast_grep", "todo", "think"]
 		{
 			assert!(names.contains(&expected), "missing tool definition: {expected}");
