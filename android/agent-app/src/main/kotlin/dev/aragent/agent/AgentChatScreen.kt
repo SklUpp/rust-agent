@@ -706,7 +706,7 @@ private sealed interface TimelineRow {
     }
 }
 
-private data class TodoUiItem(val content: String, val status: String)
+private data class TodoUiItem(val content: String, val status: String, val phase: String = "")
 
 private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> {
     val tool = timeline.lastOrNull {
@@ -729,13 +729,14 @@ private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> 
     val phases = root["phases"] as? JsonArray ?: return emptyList()
     val result = ArrayList<TodoUiItem>()
     for (phase in phases) {
+        val phaseName = phase.jsonObject["name"]?.jsonPrimitive?.contentOrNull ?: ""
         val tasks = phase.jsonObject["tasks"]?.jsonArray ?: continue
         for (task in tasks) {
             val obj = task.jsonObject
             val content = obj["content"]?.jsonPrimitive?.contentOrNull
                 ?.takeIf { it.isNotBlank() } ?: continue
             val status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "pending"
-            result += TodoUiItem(content = content, status = status)
+            result += TodoUiItem(content = content, status = status, phase = phaseName)
         }
     }
     return result
@@ -1005,43 +1006,72 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
                         .height(248.dp)
                         .padding(vertical = 4.dp),
                 ) {
-                    items(items.size) { index ->
-                        val item = items[index]
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp)
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = todoStatusGlyph(item.status),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = when (item.status) {
-                                        "completed" -> MaterialTheme.colorScheme.tertiary
-                                        "in_progress" -> MaterialTheme.colorScheme.primary
-                                        "blocked" -> MaterialTheme.colorScheme.error
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                                Text(
-                                    text = item.content,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        textDecoration = if (item.status == "completed") {
-                                            TextDecoration.LineThrough
-                                        } else {
-                                            TextDecoration.None
-                                        },
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
+                    val phaseGroups = items.groupBy { it.phase }
+                    items(phaseGroups.size) { groupIndex ->
+                        val (phase, phaseItems) = phaseGroups.entries.elementAt(groupIndex)
+                        val doneCount = phaseItems.count { it.status == "completed" }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (phase.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = phase,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "$doneCount/${phaseItems.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            phaseItems.forEach { item ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = todoStatusGlyph(item.status),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = when (item.status) {
+                                                "completed" -> MaterialTheme.colorScheme.tertiary
+                                                "in_progress" -> MaterialTheme.colorScheme.primary
+                                                "blocked" -> MaterialTheme.colorScheme.error
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                        Text(
+                                            text = item.content,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                textDecoration = if (item.status == "completed") {
+                                                    TextDecoration.LineThrough
+                                                } else {
+                                                    TextDecoration.None
+                                                },
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

@@ -3,6 +3,8 @@ package dev.aragent.core.chatui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -307,7 +309,7 @@ fun AssistantMessageCard(
                             .toList()
                     }
                     val visibleError = if (errorExpanded) {
-                        errorLines.joinToString("\n")
+                        errorText
                     } else {
                         errorLines.take(8).joinToString("\n")
                     }
@@ -327,7 +329,7 @@ fun AssistantMessageCard(
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.clickable { errorExpanded = !errorExpanded },
+                                modifier = Modifier.clickable(role = Role.Button) { errorExpanded = !errorExpanded },
                             )
                         }
                     }
@@ -383,9 +385,8 @@ private fun ThinkingBlock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = AragentDimensTokens.touchTarget)
                 .clickable { expanded = !expanded }
-                .padding(horizontal = 2.dp),
+                .padding(horizontal = 2.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -406,8 +407,9 @@ private fun ThinkingBlock(
             val bodyModifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = THINKING_EXPANDED_MAX_HEIGHT)
+                .nestedScroll(blockParentScrollConnection)
                 .verticalScroll(scrollState)
-                .padding(bottom = 8.dp)
+                .padding(start = 2.dp, end = 2.dp, bottom = 8.dp)
             if (selectable) {
                 SelectionContainer {
                     Box(modifier = bodyModifier) {

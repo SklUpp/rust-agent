@@ -3653,8 +3653,9 @@ mod tests {
 		let sink_events = Arc::new(Mutex::new(Vec::new()));
 		let release = Arc::new(tokio::sync::Notify::new());
 		let store = Arc::new(MemorySessionLog::default());
+		let store_dyn: Arc<dyn SessionLog> = Arc::clone(&store);
 		let host = AppHost::new(
-			Arc::clone(&store),
+			store_dyn,
 			Arc::new(GatedModel { release: Arc::clone(&release) }),
 			Arc::new(MemoryWorkspace::default()),
 			Arc::new(MemoryShell),
