@@ -336,7 +336,7 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 32.dp)
-                        .clickable {
+                        .clickable(enabled = expanded) {
                             expandedChildren = if (childOpen) expandedChildren - tool.id else expandedChildren + tool.id
                         },
                     verticalAlignment = Alignment.CenterVertically,
@@ -1071,7 +1071,8 @@ private fun todoExpandedText(detailsJson: String, args: Map<String, JsonValue>?,
         (obj.entries["content"] as? JsonValue.Str)?.value?.let { changedContents += it }
         (obj.entries["phase"] as? JsonValue.Str)?.value?.let { changedPhases += it }
     }
-    val op = parsedArgs?.let { verbatimStringArg(it, "op")?.trim() }
+    val op = (root.entries["op"] as? JsonValue.Str)?.value?.trim()
+        ?: parsedArgs?.let { verbatimStringArg(it, "op")?.trim() }
     val argPhase = parsedArgs?.let { verbatimStringArg(it, "phase")?.trim()?.takeIf { p -> p.isNotEmpty() } }
     when (op) {
         "init" -> {
