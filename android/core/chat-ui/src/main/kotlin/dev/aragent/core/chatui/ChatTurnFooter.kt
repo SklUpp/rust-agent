@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import dev.aragent.core.ui.formatElapsed
 import dev.aragent.core.ui.formatTokens
 
@@ -68,7 +69,7 @@ fun ChatTurnFooter(
         timeParts += if (elapsed < 1000L) "${elapsed}ms" else formatElapsed(elapsed)
     }
     val timeLabel = timeParts.joinToString(" | ")
-    val metrics = turnMetricsText(summary)
+    val metrics = turnMetricsText(summary, durationMs)
     val showOutcome = summary.hasAssistant || summary.outcome != ChatTurnOutcome.Completed
     if (timeLabel.isEmpty() && metrics.isEmpty() && !showOutcome) return
     val outcomeLabel = when (summary.outcome) {
@@ -134,13 +135,16 @@ fun ChatTurnFooter(
 }
 
 @Composable
-private fun turnMetricsText(summary: ChatTurnSummary): String {
+private fun turnMetricsText(summary: ChatTurnSummary, durationMs: Long?): String {
     if (!summary.hasAssistant) return ""
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
-    val parts = ArrayList<String>(4)
+    val parts = ArrayList<String>(5)
+    // Prompt tokens include cache writes (input excludes cache
+    // read/write after normalization, so writes are added back).
+    val promptTokens = summary.tokensIn?.let { it + (summary.cacheWrite ?: 0L) }
     parts += stringResource(
         R.string.chat_metrics_in,
-        summary.tokensIn?.let { formatTokens(it) } ?: placeholder,
+        promptTokens?.let { formatTokens(it) } ?: placeholder,
     )
     parts += stringResource(
         R.string.chat_metrics_out,
@@ -148,11 +152,16 @@ private fun turnMetricsText(summary: ChatTurnSummary): String {
     )
     val cacheRead = summary.cacheRead
     val cacheWrite = summary.cacheWrite
-    if (cacheRead == null && cacheWrite == null) {
-        parts += stringResource(R.string.chat_metrics_cache, placeholder)
-    } else {
-        cacheRead?.let { parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(it)) }
-        cacheWrite?.let { parts += stringResource(R.string.chat_metrics_cache_write, formatTokens(it)) }
+    if (cacheRead != null && cacheRead > 0L) {
+        parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead))
+    }
+    if (cacheWrite != null && cacheWrite > 0L) {
+        parts += stringResource(R.string.chat_metrics_cache_write, formatTokens(cacheWrite))
+    }
+    val tokensOut = summary.tokensOut
+    if (durationMs != null && durationMs > 100L && tokensOut != null && tokensOut > 0L) {
+        val rate = tokensOut * 1000.0 / durationMs.toDouble()
+        parts += stringResource(R.string.chat_metrics_throughput, String.format(Locale.US, "%.1f", rate))
     }
     return parts.joinToString(" | ")
 }

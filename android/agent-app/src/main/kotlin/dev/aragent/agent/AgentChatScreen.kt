@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Menu
@@ -496,16 +498,20 @@ private fun ChatContent(
                 }
                 items(turnRows, key = { it.key }) { row ->
                     when (row) {
-                        is TimelineRow.Entry -> when (val entry = row.entry) {
-                            is ChatTimelineItem.Message -> TimelineMessage(
-                                message = entry.message,
-                                menuActions = menuActions,
-                            )
-                            is ChatTimelineItem.Tool -> ToolExecutionCard(
-                                tool = entry.tool,
-                                showTimestamp = false,
-                            )
-                            is ChatTimelineItem.BashResult -> Unit
+                        is TimelineRow.Entry -> Box(
+                            modifier = Modifier.turnSpineModifier(row.isFirstInTurn, row.isLastInTurn),
+                        ) {
+                            when (val entry = row.entry) {
+                                is ChatTimelineItem.Message -> TimelineMessage(
+                                    message = entry.message,
+                                    menuActions = menuActions,
+                                )
+                                is ChatTimelineItem.Tool -> ToolExecutionCard(
+                                    tool = entry.tool,
+                                    showTimestamp = false,
+                                )
+                                is ChatTimelineItem.BashResult -> Unit
+                            }
                         }
                         is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)
                     }
@@ -694,7 +700,11 @@ private fun TimelineNotice(message: ChatMessage) {
 private sealed interface TimelineRow {
     val key: String
 
-    data class Entry(val entry: ChatTimelineItem) : TimelineRow {
+    data class Entry(
+        val entry: ChatTimelineItem,
+        val isFirstInTurn: Boolean = false,
+        val isLastInTurn: Boolean = false,
+    ) : TimelineRow {
         override val key: String get() = entry.key
     }
 
@@ -1107,7 +1117,13 @@ private fun buildTimelineRows(
     if (current.isNotEmpty()) turns += current
     val rows = ArrayList<TimelineRow>(timeline.size + turns.size)
     turns.forEachIndexed { index, turn ->
-        for (entry in turn) rows += TimelineRow.Entry(entry)
+        turn.forEachIndexed { entryIndex, entry ->
+            rows += TimelineRow.Entry(
+                entry = entry,
+                isFirstInTurn = entryIndex == 0,
+                isLastInTurn = entryIndex == turn.lastIndex,
+            )
+        }
         val active = running && index == turns.lastIndex
         if (!active) {
             val backend = turn.firstOrNull {
@@ -1250,5 +1266,23 @@ internal fun formatRelativeAge(timestampMs: Long?, nowMs: Long = System.currentT
         days < 7L -> "${days}d"
         weeks < 10L -> "${weeks}w"
         else -> formatSessionTime(timestampMs) ?: "${days}d"
+    }
+}
+
+/** Vertical tree spine connecting one turn's entries (text scheme:
+ *  no boxes — entries hang on a shared left rule). Runs from below
+ *  the first entry's top to above the last entry's bottom;
+ *  single-entry turns get no line. */
+@Composable
+private fun Modifier.turnSpineModifier(isFirst: Boolean, isLast: Boolean): Modifier {
+    if (isFirst && isLast) return this
+    val lineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    return drawBehind {
+        val x = 2.dp.toPx()
+        val top = if (isFirst) 14.dp.toPx() else 0f
+        val bottom = if (isLast) size.height - 14.dp.toPx() else size.height
+        if (bottom > top) {
+            drawLine(lineColor, Offset(x, top), Offset(x, bottom), strokeWidth = 1.5.dp.toPx())
+        }
     }
 }

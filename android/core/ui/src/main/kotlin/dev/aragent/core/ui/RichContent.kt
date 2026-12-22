@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -466,8 +467,12 @@ private fun renderInlineMarkdownCached(
 fun MarkdownText(
     text: String,
     modifier: Modifier = Modifier,
+    blockLimit: Int = Int.MAX_VALUE,
+    onTruncated: (Boolean) -> Unit = {},
 ) {
     val blocks = remember(text) { parseMarkdownBlocksCached(text) }
+    LaunchedEffect(blocks.size, blockLimit) { onTruncated(blocks.size > blockLimit) }
+    val visibleBlocks = if (blocks.size > blockLimit) blocks.take(blockLimit) else blocks
     val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHighest
     val inlineCodeFg = MaterialTheme.colorScheme.primary
 
@@ -475,7 +480,7 @@ fun MarkdownText(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        blocks.forEach { block ->
+        visibleBlocks.forEach { block ->
             when (block) {
                 is MarkdownBlock.Heading -> {
                     val style = when (block.level) {

@@ -53,11 +53,11 @@ import java.util.Locale
 // Expanded thinking caps at 280dp; collapsed thinking is not rendered at all.
 private val THINKING_EXPANDED_MAX_HEIGHT = 280.dp
 
-/** Local HH:mm for turn timestamps; null when absent or unparsable. */
+/** Local yyyy-MM-dd HH:mm:ss for turn timestamps; null when absent or unparsable. */
 internal fun formatChatTime(createdAt: Long?): String? {
     if (createdAt == null || createdAt <= 0L) return null
     return runCatching {
-        DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
             .format(Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault()))
     }.getOrNull()
 }
@@ -70,20 +70,15 @@ fun UserMessageBubble(
     menuActions: MessageMenuActions? = null,
 ) {
     var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
+    var textExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
+    var textOverflow by remember(message.id) { mutableStateOf(false) }
     val compact = menuActions != null
     Box(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    if (compact) {
-                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                )
                 .combinedClickable(
-                    onClick = {},
+                    onClick = { if (textOverflow) textExpanded = !textExpanded },
                     onLongClick = {
                         if (menuActions != null) {
                             menuExpanded = true
@@ -96,7 +91,7 @@ fun UserMessageBubble(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (!compact) {
@@ -131,7 +126,17 @@ fun UserMessageBubble(
                             text = message.text,
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.fillMaxWidth(),
+                            maxLines = if (textExpanded) Int.MAX_VALUE else 4,
+                            onTextLayout = { textOverflow = it.hasVisualOverflow },
                         )
+                        if (textOverflow) {
+                            Text(
+                                text = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.clickable(role = Role.Button) { textExpanded = !textExpanded },
+                            )
+                        }
                     } else {
                         SelectionContainer {
                             Text(
@@ -166,6 +171,8 @@ fun AssistantMessageCard(
 ) {
     var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     var errorExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
+    var textExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
+    var textTruncated by remember(message.id) { mutableStateOf(false) }
     val compact = menuActions != null
     val isAdvisor = message.customType == "advisor"
     val accent = if (isAdvisor) {
@@ -282,18 +289,26 @@ fun AssistantMessageCard(
                 }
 
                 if (message.text.isNotEmpty()) {
-                    if (compact) {
+                    val markdown = @Composable {
                         MarkdownText(
                             text = message.text,
                             modifier = Modifier.fillMaxWidth(),
+                            blockLimit = if (textExpanded || message.streaming) Int.MAX_VALUE else 3,
+                            onTruncated = { textTruncated = it },
                         )
+                    }
+                    if (compact) {
+                        markdown()
                     } else {
-                        SelectionContainer {
-                            MarkdownText(
-                                text = message.text,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                        SelectionContainer { markdown() }
+                    }
+                    if (textTruncated && !message.streaming) {
+                        Text(
+                            text = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable(role = Role.Button) { textExpanded = !textExpanded },
+                        )
                     }
                 }
 
@@ -407,7 +422,7 @@ private fun ThinkingBlock(
             val bodyModifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = THINKING_EXPANDED_MAX_HEIGHT)
-                .nestedScroll(blockParentScrollConnectionFor(scrollState))
+                .nestedScroll(rememberBlockParentScrollConnection(scrollState))
                 .verticalScroll(scrollState)
                 .padding(start = 2.dp, end = 2.dp, bottom = 8.dp)
             if (selectable) {

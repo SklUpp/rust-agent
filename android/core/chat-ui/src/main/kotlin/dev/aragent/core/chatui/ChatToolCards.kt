@@ -45,7 +45,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Velocity
-import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +77,10 @@ internal fun blockParentScrollConnectionFor(state: ScrollState) = object : Neste
     override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
         if (state.maxValue > 0) available else Velocity.Zero
 }
+
+@Composable
+internal fun rememberBlockParentScrollConnection(state: ScrollState) =
+    remember(state) { blockParentScrollConnectionFor(state) }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -114,8 +117,6 @@ fun ToolExecutionCard(
     }
     val runningAlpha = rememberRunningTitleAlpha(tool.running)
     val titleColor = accent.copy(alpha = runningAlpha)
-    val borderColor = accent.copy(alpha = if (failed) 0.75f else 0.55f)
-    val labelBackground = MaterialTheme.colorScheme.background
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
@@ -123,65 +124,54 @@ fun ToolExecutionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp),
+                .combinedClickable(
+                    onClick = { expanded = !expanded },
+                    onLongClick = { menuExpanded = true },
+                )
+                .padding(horizontal = 2.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, borderColor, RoundedCornerShape(8.dp))
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(labelBackground)
-                    .combinedClickable(
-                        onClick = { expanded = !expanded },
-                        onLongClick = { menuExpanded = true },
-                    )
-                    .padding(horizontal = 2.dp, vertical = 10.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                Icon(
+                    imageVector = toolIconFor(tool.name),
+                    contentDescription = null,
+                    tint = titleColor,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = presentation.header,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(modifier = Modifier.padding(start = 18.dp)) {
                 Column {
-                if (expanded) {
-                    ExpandedToolPreview(
-                        presentation = presentation,
-                        isError = failed,
-                    )
-                } else {
-                    CollapsedToolPreview(
-                        presentation = presentation,
-                        isError = failed,
-                    )
-                }
-                if (tool.truncated) {
-                    Text(
-                        text = stringResource(R.string.tool_output_truncated),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
+                    if (expanded) {
+                        ExpandedToolPreview(
+                            presentation = presentation,
+                            isError = failed,
+                        )
+                    } else {
+                        CollapsedToolPreview(
+                            presentation = presentation,
+                            isError = failed,
+                        )
+                    }
+                    if (tool.truncated) {
+                        Text(
+                            text = stringResource(R.string.tool_output_truncated),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 2.dp),
+                        )
+                    }
                 }
             }
-        }
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .offset(x = 12.dp, y = 2.dp)
-                .background(labelBackground)
-                .padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                imageVector = toolIconFor(tool.name),
-                contentDescription = null,
-                tint = titleColor,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = presentation.header,
-                style = MaterialTheme.typography.labelLarge,
-                color = titleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
 
         DropdownMenu(
@@ -260,7 +250,7 @@ private fun CollapsedToolPreview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = COLLAPSED_DIFF_MAX_HEIGHT)
-                    .nestedScroll(blockParentScrollConnectionFor(diffScrollState))
+                    .nestedScroll(rememberBlockParentScrollConnection(diffScrollState))
                     .verticalScroll(diffScrollState)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
@@ -283,7 +273,7 @@ private fun CollapsedToolPreview(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = COLLAPSED_SECTION_MAX_HEIGHT)
-                            .nestedScroll(blockParentScrollConnectionFor(outputScrollState))
+                            .nestedScroll(rememberBlockParentScrollConnection(outputScrollState))
                             .verticalScroll(outputScrollState)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
@@ -314,7 +304,7 @@ private fun ExpandedToolPreview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = EXPANDED_DIFF_MAX_HEIGHT)
-                    .nestedScroll(blockParentScrollConnectionFor(diffScrollState))
+                    .nestedScroll(rememberBlockParentScrollConnection(diffScrollState))
                     .verticalScroll(diffScrollState)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
@@ -333,7 +323,7 @@ private fun ExpandedToolPreview(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = EXPANDED_SECTION_MAX_HEIGHT)
-                            .nestedScroll(blockParentScrollConnectionFor(argsScrollState))
+                            .nestedScroll(rememberBlockParentScrollConnection(argsScrollState))
                             .verticalScroll(argsScrollState)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
@@ -351,7 +341,7 @@ private fun ExpandedToolPreview(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = EXPANDED_SECTION_MAX_HEIGHT)
-                            .nestedScroll(blockParentScrollConnectionFor(outputScrollState))
+                            .nestedScroll(rememberBlockParentScrollConnection(outputScrollState))
                             .verticalScroll(outputScrollState)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
@@ -742,7 +732,7 @@ private fun structuredTodoText(detailsJson: String): String? {
                 "in_progress" -> "●"
                 "blocked" -> "!"
                 "abandoned" -> "—"
-                else -> "☐"
+                else -> "○"
             }
             val blocker = (task.entries["blocker"] as? JsonValue.Str)?.value
                 ?.takeIf { it.isNotBlank() }
@@ -774,6 +764,7 @@ private fun toolArgsPresentation(
         val inline = verbatim.lineSequence().firstOrNull()?.trim().orEmpty()
         return inline to verbatim
     }
+    if (args != null && args.isEmpty()) return "" to ""
     if (args.isNullOrEmpty()) return "" to rawArgs.trim()
     val shownKeys = setOf("path", "file_path", "file", "filename", "pattern", "pat")
     val inlineParts = ArrayList<String>()
