@@ -51,6 +51,9 @@ use pi_walker::{
 const MAX_GREP_FILES: usize = 2000;
 const MAX_GREP_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_GREP_MATCHES: usize = 100;
+/// Per-file match budget for multi-file grep (OMP grep.ts: 20 matches/file
+/// across files so one hot file cannot starve the total limit).
+const MAX_GREP_MATCHES_PER_FILE: usize = 20;
 const MAX_GREP_OUTPUT_BYTES: usize = 32 * 1024;
 const MAX_GREP_LINE_CHARS: usize = 200;
 /// Legacy grep context clamp (crates/pi-agent/src/tools/mod.rs:4415 `.min(20)`).
@@ -332,6 +335,10 @@ impl FileSearch for WalkerFileSearch {
 		candidates.sort();
 		let limit_reached = candidates.len() > MAX_GREP_FILES;
 		candidates.truncate(MAX_GREP_FILES);
+		// Per-file budget applies to multi-file searches only; a single-file
+		// target is bounded by the total match_limit alone.
+		let per_file_cap = if single_file { usize::MAX } else { MAX_GREP_MATCHES_PER_FILE };
+		let mut capped_files = 0usize;
 
 		let mut output = String::new();
 		let mut matches = 0usize;
@@ -406,12 +413,18 @@ impl FileSearch for WalkerFileSearch {
 			if file_matched {
 				total_matching_files += 1;
 				if !is_skipping_file {
+					let mut file_appended = 0usize;
 					for line in file_lines {
 						if matches >= match_limit {
 							break;
 						}
+						if file_appended >= per_file_cap {
+							capped_files += 1;
+							break;
+						}
 						output.push_str(&line);
 						matches += 1;
+						file_appended += 1;
 					}
 				}
 			}
@@ -454,6 +467,11 @@ impl FileSearch for WalkerFileSearch {
 		if limit_reached {
 			output.push_str(&format!(
 				"[Search limit reached: {MAX_GREP_FILES} files scanned; scan truncated]\n"
+			));
+		}
+		if capped_files > 0 {
+			output.push_str(&format!(
+				"[{capped_files} file(s) capped at {MAX_GREP_MATCHES_PER_FILE} matches; narrow pattern/path or paginate with skip]\n"
 			));
 		}
 		if output.len() > MAX_GREP_OUTPUT_BYTES {
