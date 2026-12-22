@@ -50,7 +50,7 @@
     <string name="message_actions_title">Message actions</string>
     <string name="message_copied">Message copied</string>
     <string name="message_quoted">Quote added to composer</string>
-    <string name="message_fork_unavailable">Forking from a message is not implemented by the backend yet</string>
+    <string name="message_fork_failed">Could not fork session</string>
     <string name="message_rollback_unavailable">Rolling back to a message is not implemented by the backend yet</string>
     <string name="timeline_status">Status</string>
     <string name="timeline_cancelled">Cancelled</string>
@@ -89,6 +89,7 @@
     <string name="session_info_workspace">Workspace</string>
     <string name="session_info_created">Created</string>
     <string name="session_info_last_seq">Last journal seq</string>
+    <string name="session_info_message_count">Messages</string>
     <string name="session_info_interrupted_calls">Interrupted calls</string>
     <string name="session_info_interrupted_turns">Interrupted turns</string>
     <string name="session_info_not_recorded">Not recorded</string>
@@ -123,5 +124,5 @@
     <string name="sessions_rename_title">Rename session</string>
     <string name="sessions_rename_hint">Session name</string>
     <string name="sessions_rename_save">Save</string>
-    <string name="sessions_rename_local_note">Backend rename is not available yet; this name is kept locally for the current app session.</string>
+    <string name="sessions_rename_local_note">If the backend does not support rename yet, this name is kept only on this device for the current app session.</string>
 </resources>

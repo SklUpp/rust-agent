@@ -497,7 +497,7 @@ internal fun SessionsSheet(
             initialTitle = initialTitle,
             onConfirm = { newTitle ->
                 renameTarget = null
-                viewModel.renameSessionLocally(rename.id, newTitle)
+                viewModel.renameSession(rename.id, newTitle)
             },
             onDismiss = { renameTarget = null },
         )
@@ -834,6 +834,13 @@ internal fun SessionInfoSheet(
                         } else {
                             stringResource(R.string.session_info_no_events)
                         },
+                    )
+                    val currentMessageCount = state.sessions
+                        .firstOrNull { it.id == sessionId }?.messageCount
+                    InfoRow(
+                        label = stringResource(R.string.session_info_message_count),
+                        value = currentMessageCount?.toString()
+                            ?: stringResource(R.string.session_info_not_recorded),
                     )
                     InfoRow(
                         label = stringResource(R.string.session_info_interrupted_calls),

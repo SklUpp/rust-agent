@@ -47,6 +47,7 @@ data class UiSession(
     val title: String = "",
     val lastActivityAt: Long? = null,
     val fileSizeBytes: Long? = null,
+    val messageCount: Long? = null,
     val model: String = "",
 )
 
@@ -112,6 +113,7 @@ class AgentChatViewModel(
     private var lastReplayedSessionId: String? = null
     private var lastReplayedSeq: Long = -1L
     private val localSessionTitles = mutableMapOf<String, String>()
+    private val messageSeqById = mutableMapOf<String, Long>()
 
     @Volatile
     private var cachedManagementSecret: String? = null
@@ -514,14 +516,60 @@ class AgentChatViewModel(
         }
     }
 
-    fun renameSessionLocally(sessionId: String, title: String) {
+    fun renameSession(sessionId: String, title: String) {
         val trimmed = title.trim()
         if (sessionId.isBlank() || trimmed.isEmpty()) return
-        localSessionTitles[sessionId] = trimmed
+        val snapshot = _state.value
+        if (snapshot.running || snapshot.connecting || snapshot.sessionBusy) return
+        _state.update { it.copy(sessionBusy = true) }
+        viewModelScope.launch {
+            try {
+                renameSessionInternal(sessionId, trimmed)
+            } finally {
+                _state.update { it.copy(sessionBusy = false) }
+            }
+        }
+    }
+
+    private suspend fun renameSessionInternal(sessionId: String, title: String) {
+        val response = sendRequest(
+            "session.rename",
+            buildJsonObject {
+                put("session_id", sessionId)
+                put("title", title)
+            },
+        )
+        if (response.boolOrNull("ok") == true) {
+            // Backend persisted the rename: drop any local-only override so
+            // session.list stays authoritative, show the title right away,
+            // then refresh the list from the backend.
+            localSessionTitles.remove(sessionId)
+            _state.update { state ->
+                state.copy(
+                    sessions = state.sessions.map { session ->
+                        if (session.id == sessionId) session.copy(title = title) else session
+                    },
+                )
+            }
+            fetchSessions()
+            return
+        }
+        if (responseErrorCode(response) == "InvalidRequest") {
+            // Old backend without session.rename: unknown methods surface as
+            // InvalidRequest, so keep the previous local-only behaviour (the
+            // rename dialog note explains this fallback to the user).
+            applyLocalRename(sessionId, title)
+            return
+        }
+        _state.update { it.copy(error = responseError(response)) }
+    }
+
+    private fun applyLocalRename(sessionId: String, title: String) {
+        localSessionTitles[sessionId] = title
         _state.update { state ->
             state.copy(
                 sessions = state.sessions.map { session ->
-                    if (session.id == sessionId) session.copy(title = trimmed) else session
+                    if (session.id == sessionId) session.copy(title = title) else session
                 },
             )
         }
@@ -631,10 +679,75 @@ class AgentChatViewModel(
         }
     }
 
+    /**
+     * Forks [sessionId] on the backend and opens the new session through the
+     * regular open flow. [atSeq] limits the copy to journal entries with
+     * seq <= atSeq; null copies the whole journal. [onFailure] runs when the
+     * fork cannot be performed (busy/running turn or a backend error) so the
+     * UI can surface a snackbar.
+     */
+    fun forkFromMessage(sessionId: String, atSeq: Long?, onFailure: () -> Unit = {}) {
+        val snapshot = _state.value
+        if (
+            sessionId.isBlank() ||
+            snapshot.running ||
+            snapshot.connecting ||
+            snapshot.sessionBusy ||
+            !snapshot.connected
+        ) {
+            onFailure()
+            return
+        }
+        _state.update { it.copy(sessionBusy = true) }
+        viewModelScope.launch {
+            try {
+                val response = sendRequest(
+                    "session.fork",
+                    buildJsonObject {
+                        put("session_id", sessionId)
+                        if (atSeq != null) put("at_seq", atSeq)
+                    },
+                )
+                if (response.boolOrNull("ok") != true) {
+                    onFailure()
+                    return@launch
+                }
+                val header = parseSessionHeader(
+                    response.objectOrNull("result")?.objectOrNull("session"),
+                )
+                val newSessionId = header?.id?.takeIf { it.isNotBlank() }
+                if (newSessionId == null) {
+                    onFailure()
+                    return@launch
+                }
+                openSessionInternal(newSessionId)
+            } finally {
+                _state.update { it.copy(sessionBusy = false) }
+            }
+        }
+    }
+
+    /**
+     * Forks the active session at [message]. ChatMessage carries no journal
+     * seq, so the seq is resolved from VM-side bookkeeping populated during
+     * replay (and when a live assistant.message is finalized). Messages
+     * without a known seq — e.g. a just-sent optimistic user message, whose
+     * journal seq the UI never sees — fork the whole journal (atSeq = null).
+     */
+    fun forkFromMessage(message: ChatMessage, onFailure: () -> Unit = {}) {
+        val sessionId = _state.value.sessionId?.takeIf { it.isNotBlank() }
+        if (sessionId == null) {
+            onFailure()
+            return
+        }
+        forkFromMessage(sessionId, messageSeqById[message.id], onFailure)
+    }
+
     private fun resetActiveSession() {
         activeTurnStarted = false
         currentAssistantMessageId = null
         knownToolCalls.clear()
+        messageSeqById.clear()
         resetReplayWatermark()
         _state.update {
             it.copy(
@@ -680,6 +793,8 @@ class AgentChatViewModel(
                                 fileSizeBytes = obj.longOrNull("file_size_bytes")
                                     ?: obj.longOrNull("size_bytes")
                                     ?: obj.longOrNull("fileSizeBytes"),
+                                messageCount = obj.longOrNull("message_count")
+                                    ?: obj.longOrNull("messageCount"),
                                 model = obj.stringOrNull("model").orEmpty(),
                             )
                         }
@@ -711,6 +826,8 @@ class AgentChatViewModel(
         var entries: List<ChatTimelineItem> = emptyList()
         var maxSeq = -1L
         var lastEventTs: Long? = null
+        // Fork-from-message resolves journal seqs from this map; replay rebuilds it.
+        messageSeqById.clear()
         val toolNames = mutableMapOf<String, String>()
         val toolArgs = mutableMapOf<String, String>()
         val seenToolResults = mutableSetOf<String>()
@@ -733,6 +850,7 @@ class AgentChatViewModel(
                             createdAt = eventTs ?: lastEventTs ?: nowMs(),
                         ),
                     )
+                    if (eventSeq != null) messageSeqById["event-$seq-$index"] = eventSeq
                 }
                 "assistant.message" -> {
                     val text = data?.stringOrNull("text").orEmpty()
@@ -752,6 +870,7 @@ class AgentChatViewModel(
                                 createdAt = eventTs ?: nowMs(),
                             ),
                         )
+                        if (eventSeq != null) messageSeqById["event-$seq-$index"] = eventSeq
                     }
                     parseToolCalls(data?.get("tool_calls")).forEach { (callId, info) ->
                         toolNames[callId] = info.name
@@ -806,6 +925,7 @@ class AgentChatViewModel(
                     )
                     if (notice != null) {
                         entries = entries + ChatTimelineItem.Message(notice)
+                        if (eventSeq != null) messageSeqById[notice.id] = eventSeq
                     }
                 }
             }
@@ -1034,6 +1154,7 @@ class AgentChatViewModel(
         activeTurnStarted = false
         currentAssistantMessageId = null
         knownToolCalls.clear()
+        messageSeqById.clear()
         resetReplayWatermark()
         _state.update {
             it.copy(
@@ -1127,6 +1248,7 @@ class AgentChatViewModel(
         val sessionId = header.id
         activeTurnStarted = false
         currentAssistantMessageId = null
+        messageSeqById.clear()
         knownToolCalls.clear()
         resetReplayWatermark(sessionId)
         _state.update {
@@ -1402,6 +1524,8 @@ class AgentChatViewModel(
                     rememberToolCall(callId, info.name, info.args)
                 }
                 val messageId = currentAssistantMessageId
+                val assistantSeq = event.longOrNull("seq")
+                val fallbackMessageId = UUID.randomUUID().toString()
                 if (messageId != null) {
                     _state.update { state ->
                         val index = state.timeline.indexOfFirst {
@@ -1412,7 +1536,7 @@ class AgentChatViewModel(
                             return@update state.copy(
                                 timeline = state.timeline + ChatTimelineItem.Message(
                                     ChatMessage(
-                                        id = UUID.randomUUID().toString(),
+                                        id = fallbackMessageId,
                                         role = "assistant",
                                         text = text,
                                         thinking = reasoning.orEmpty(),
@@ -1447,7 +1571,7 @@ class AgentChatViewModel(
                         state.copy(
                             timeline = state.timeline + ChatTimelineItem.Message(
                                 ChatMessage(
-                                    id = UUID.randomUUID().toString(),
+                                    id = fallbackMessageId,
                                     role = "assistant",
                                     text = text,
                                     thinking = reasoning.orEmpty(),
@@ -1461,6 +1585,12 @@ class AgentChatViewModel(
                             ),
                         )
                     }
+                }
+                if (assistantSeq != null) {
+                    // The branch taken above decides which id landed in the
+                    // timeline; record both candidates (an unused key is inert).
+                    messageSeqById[fallbackMessageId] = assistantSeq
+                    messageId?.let { messageSeqById[it] = assistantSeq }
                 }
                 currentAssistantMessageId = null
             }
