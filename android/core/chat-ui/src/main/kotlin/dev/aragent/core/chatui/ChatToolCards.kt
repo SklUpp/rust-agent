@@ -811,7 +811,7 @@ private fun structuredTodoText(detailsJson: String): String? {
                 ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             Triple(task, content, (task.entries["status"] as? JsonValue.Str)?.value ?: "pending")
         }
-        val done = validTasks.count { it.third == "completed" }
+        val done = validTasks.count { it.third == "completed" || it.third == "abandoned" }
         if (name.isNotBlank()) {
             lines += "${romanPhaseLabel(phaseIndex + 1)}. $name · $done/${validTasks.size}"
         }

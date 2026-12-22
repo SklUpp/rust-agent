@@ -1293,13 +1293,12 @@ class AgentChatViewModel(
             // bubble yet — the journaled UserMessage arrives live when
             // the steer is absorbed into the running turn (or when it
             // drains as a follow-up after a cancel/failure).
+            // Stats increment on that live event, not here: abort-dropped steers
+            // are never journaled and must not inflate the counter.
             _state.update { state ->
                 state.copy(
                     input = "",
                     error = null,
-                    sessionStats = state.sessionStats?.copy(
-                        userMessages = state.sessionStats.userMessages + 1,
-                    ),
                 )
             }
         } else {
@@ -1377,9 +1376,13 @@ class AgentChatViewModel(
                         state.input.trim() == text -> state.input
                         else -> "$text\n\n${state.input}"
                     }
-                    val restoredStats = state.sessionStats?.copy(
-                        userMessages = (state.sessionStats.userMessages - 1).coerceAtLeast(0),
-                    )
+                    val restoredStats = if (queuedWhileRunning) {
+                        state.sessionStats
+                    } else {
+                        state.sessionStats?.copy(
+                            userMessages = (state.sessionStats.userMessages - 1).coerceAtLeast(0),
+                        )
+                    }
                     if (queuedWhileRunning) {
                         state.copy(
                             input = restoredInput,
@@ -1888,6 +1891,9 @@ class AgentChatViewModel(
                     } else {
                         val messageId = optimisticId ?: fallbackId
                         state.copy(
+                            sessionStats = state.sessionStats?.copy(
+                                userMessages = state.sessionStats.userMessages + 1,
+                            ),
                             timeline = state.timeline + ChatTimelineItem.Message(
                                 ChatMessage(
                                     id = messageId,

@@ -426,7 +426,7 @@ impl SessionActor {
 			let stale = self
 				.prompt_records
 				.get(&queued.input.prompt_id)
-				.is_some_and(|record| record.seq.is_none() && record.turn_id == queued.turn_id);
+				.is_some_and(|record| record.seq.is_none());
 			if stale {
 				self.prompt_records.remove(&queued.input.prompt_id);
 			}
@@ -807,7 +807,11 @@ impl SessionActor {
 		&mut self,
 		turn_id: &str,
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
+		cancel: &CancelSignal,
 	) -> Result<bool> {
+		if is_cancelled(cancel) {
+			return Ok(false);
+		}
 		let mut pending: std::collections::VecDeque<QueuedPrompt> = self
 			.pending_followups
 			.lock()
@@ -816,6 +820,17 @@ impl SessionActor {
 			.collect();
 		let mut absorbed = false;
 		while let Some(steer) = pending.pop_front() {
+			if is_cancelled(cancel) {
+				let mut queue = self
+					.pending_followups
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+				while let Some(rest) = pending.pop_back() {
+					queue.push_front(rest);
+				}
+				queue.push_front(steer);
+				return Ok(absorbed);
+			}
 			let append = self
 				.append_event(EventKind::UserMessage {
 					turn_id: turn_id.to_string(),
@@ -899,7 +914,7 @@ impl SessionActor {
 			// fold queued steers in before this model call, after the
 			// previous tool batch. Cancel/max-steps above leave the queue
 			// intact for the follow-up drain at the actor loop top.
-			self.absorb_steers(turn_id, shared_records).await?;
+			self.absorb_steers(turn_id, shared_records, &cancel).await?;
 
 			let mut messages: Vec<Message> = context_blocks
 				.iter()
@@ -1022,7 +1037,7 @@ impl SessionActor {
 				}
 				// Stop boundary: a queued steer forces another model call
 				// in this turn (OMP TS `agent-loop.ts:1455-1458,1478-1483`).
-				if self.absorb_steers(turn_id, shared_records).await? {
+				if self.absorb_steers(turn_id, shared_records, &cancel).await? {
 					continue;
 				}
 				return self
@@ -1043,7 +1058,7 @@ impl SessionActor {
 				// steer the turn completes. A late steer landing after this
 				// check but before turn.finished is drained as a follow-up
 				// by the actor loop top.
-				if self.absorb_steers(turn_id, shared_records).await? {
+				if self.absorb_steers(turn_id, shared_records, &cancel).await? {
 					continue;
 				}
 				return self
@@ -1109,7 +1124,12 @@ impl SessionActor {
 								args_summary: summarize_tool(&run_call.name, &run_call.arguments),
 							});
 						}
-						let executions = self.execute_read_only_run_concurrent(run, &cancel).await;
+						let ports = ReadOnlyPorts {
+							workspace: Arc::clone(&self.workspace),
+							file_search: Arc::clone(&self.file_search),
+							max_output_bytes: self.config.max_output_bytes,
+						};
+						let executions = Self::execute_read_only_run_concurrent(ports, run, &cancel).await;
 						// Append results in CALL order, not completion
 						// order: the journal pairs each result with its
 						// assistant call, and history/timeline folds assume
@@ -1264,7 +1284,7 @@ impl SessionActor {
 	/// the race is what drops an in-flight read promptly on cancellation
 	/// (shutdown drops the `JoinSet`, aborting any stragglers).
 	async fn execute_read_only_run_concurrent(
-		&self,
+		ports_template: ReadOnlyPorts,
 		calls: &[ToolCall],
 		cancel: &CancelSignal,
 	) -> Vec<ToolExecution> {
@@ -1276,9 +1296,9 @@ impl SessionActor {
 				let index = next_index;
 				next_index += 1;
 				let ports = ReadOnlyPorts {
-					workspace: Arc::clone(&self.workspace),
-					file_search: Arc::clone(&self.file_search),
-					max_output_bytes: self.config.max_output_bytes,
+					workspace: Arc::clone(&ports_template.workspace),
+					file_search: Arc::clone(&ports_template.file_search),
+					max_output_bytes: ports_template.max_output_bytes,
 				};
 				let name = calls[index].name.clone();
 				let args = calls[index].arguments.clone();
@@ -3810,6 +3830,22 @@ mod tests {
 		panic!("timed out waiting for {count} completed turns");
 	}
 
+	async fn wait_for_terminal(events: &Arc<Mutex<Vec<AgentEvent>>>, count: usize) {
+		for _ in 0..200 {
+			let terminal = events
+				.lock()
+				.expect("events")
+				.iter()
+				.filter(|event| matches!(event, AgentEvent::TurnFinished { .. }))
+				.count();
+			if terminal >= count {
+				return;
+			}
+			tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+		}
+		panic!("timed out waiting for {count} terminal turns");
+	}
+
 	#[tokio::test]
 	async fn empty_stop_response_completes_and_next_prompt_is_not_blocked() {
 		let sink_events = Arc::new(Mutex::new(Vec::new()));
@@ -4138,7 +4174,7 @@ mod tests {
 			.await
 			.expect("cancel accepted");
 		release.notify_one();
-		wait_for_completed(&sink_events, 1).await;
+		wait_for_terminal(&sink_events, 1).await;
 		{
 			let recorded = requests.lock().expect("requests");
 			assert_eq!(recorded.len(), 1, "cancelled turn only; queued steer dropped");
@@ -4150,7 +4186,7 @@ mod tests {
 		)
 		.await
 		.expect("resend after abort-drop accepted");
-		wait_for_completed(&sink_events, 2).await;
+		wait_for_terminal(&sink_events, 2).await;
 		let recorded = requests.lock().expect("requests");
 		assert_eq!(recorded.len(), 2, "cancelled turn plus retried prompt call");
 		assert!(
@@ -4470,7 +4506,7 @@ mod tests {
 			in_flight: std::sync::atomic::AtomicUsize::new(0),
 			max_in_flight: std::sync::atomic::AtomicUsize::new(0),
 		});
-		let workspace: Arc<dyn Workspace> = Arc::clone(&barrier_workspace);
+		let workspace: Arc<dyn Workspace> = barrier_workspace.clone();
 		let mut responses = std::collections::VecDeque::new();
 		responses.push_back(ModelResponse {
 			text: String::new(),
