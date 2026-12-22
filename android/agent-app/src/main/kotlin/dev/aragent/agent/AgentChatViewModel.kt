@@ -249,6 +249,12 @@ class AgentChatViewModel(
     // epoch, so applyEvents drops its durable events for the session.
     @Volatile
     private var rewindEpoch = 0L
+    // Session targeted by the latest rewind (set with the epoch bump,
+    // kept after suppression ends): applyEvents must still drop a
+    // stale-epoch batch's events for this session even though it is
+    // no longer in rewindSuppressedSessionIds.
+    @Volatile
+    private var rewindTargetSessionId: String? = null
     private var connectJob: Job? = null
     private var routerPollJob: Job? = null
     private var routerRefreshJob: Job? = null
@@ -1092,9 +1098,11 @@ class AgentChatViewModel(
             return
         }
         val inputAtStart = snapshot.input
+        val attachmentsAtStart = snapshot.pendingAttachments.toList()
         _state.update { it.copy(sessionBusy = true) }
         rewindSuppressedSessionIds.add(sessionId)
         rewindEpoch++
+        rewindTargetSessionId = sessionId
         viewModelScope.launch {
             var rewound = false
             try {
@@ -1117,7 +1125,10 @@ class AgentChatViewModel(
                 _state.update { state ->
                     if (state.sessionId == sessionId) {
                         state.copy(
-                            input = if (state.input == inputAtStart) text else state.input,
+                            input = if (
+                                state.input == inputAtStart &&
+                                    state.pendingAttachments == attachmentsAtStart
+                            ) text else state.input,
                             running = false,
                             cancelling = false,
                         )
@@ -2446,6 +2457,9 @@ class AgentChatViewModel(
                     batchSessionId != null &&
                     _state.value.sessionId == batchSessionId &&
                     !_state.value.sessionBusy &&
+                    !_state.value.running &&
+                    _state.value.approval == null &&
+                    _state.value.ask == null &&
                     _state.value.connected
                 ) {
                     try {
@@ -2483,6 +2497,7 @@ class AgentChatViewModel(
     }
 
     private fun handleDisconnected() {
+        pendingPartialArgs.clear()
         activeTurnStarted = false
         currentAssistantMessageId = null
         resetReplayWatermark()
@@ -2544,7 +2559,7 @@ class AgentChatViewModel(
                 batchEpoch != rewindEpoch &&
                 isDurableEventType(type.orEmpty()) &&
                 eventSession != null &&
-                eventSession in rewindSuppressedSessionIds
+                eventSession == rewindTargetSessionId
             ) {
                 // Batch was drained before suppression began (parsed
                 // during suspension): its durable events predate the
