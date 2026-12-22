@@ -12,6 +12,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -20,6 +23,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -43,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.LocalStatusColors
+import dev.aragent.core.ui.AragentIcons
 
 private val COLLAPSED_SECTION_MAX_HEIGHT = 56.dp
 private val COLLAPSED_DIFF_MAX_HEIGHT = COLLAPSED_SECTION_MAX_HEIGHT * 2
@@ -117,18 +126,29 @@ fun ToolExecutionCard(
                 }
             }
         }
-        Text(
-            text = presentation.header,
-            style = MaterialTheme.typography.labelLarge,
-            color = titleColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .offset(x = 12.dp, y = 2.dp)
                 .background(labelBackground)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = toolIconFor(tool.name),
+                contentDescription = null,
+                tint = titleColor,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = presentation.header,
+                style = MaterialTheme.typography.labelLarge,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
 
         DropdownMenu(
             expanded = menuExpanded,
@@ -345,6 +365,15 @@ private fun DiffLinesView(
     }
 }
 
+
+private fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
+    "bash", "shell" -> AragentIcons.Outlined.Terminal
+    "read" -> AragentIcons.Outlined.Description
+    "write", "edit", "apply_patch" -> AragentIcons.Outlined.EditNote
+    "grep", "glob", "web_search" -> Icons.Outlined.Search
+    "eval" -> AragentIcons.Outlined.Code
+    else -> Icons.Outlined.Build
+}
 
 private sealed interface JsonValue {
     data class Str(val value: String) : JsonValue
