@@ -35,6 +35,8 @@ IRC — те мерджатся вручную).
 | CourageousBobcat | Глубина инструментов: недокументированные расхождения с OMP TS | `history://CourageousBobcat` |
 | PowerfulWoodpecker | Глубина ядра/сессий: недокументированная поверхностность (компакция, журнал, prompt-records) | `history://PowerfulWoodpecker` |
 | CuddlyShrew | Механизм вложенности инструментов OMP TS (registry/xd:// /eval-bridge) и шов для нашего движка | `history://CuddlyShrew` |
+| PastViper | Модульное переиспользование в OSS-экосистеме (аналоги OMP TS: pi/OpenCode/Aider/Cline/SWE-agent/skills/MCP/OTel) + второй глубокий проход (API-поверхности rmcp/pi/OpenCode/skills, сигнатуры портов) | `history://PastViper` |
+| SlightSailfish | Расширяемость OMP TS изнутри (extension points, custom-tools loader, MCP/LSP, trust-модель) + второй глубокий проход (механики) | `history://SlightSailfish` |
 
 Ранние безымянные сессии (батчи 1–28): `history://AttractiveTakin`,
 `history://DangerousPlatypus`, `agent://FewCrow`, `agent://OldWhippet`,
