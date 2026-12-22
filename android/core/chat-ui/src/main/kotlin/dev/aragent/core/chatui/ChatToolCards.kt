@@ -232,7 +232,7 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
     if (tools.isEmpty()) return
     val first = tools.first()
     var expanded by rememberSaveable(first.id) { mutableStateOf(false) }
-    val presentations = remember(tools.map { it.id }) { tools.map { buildToolPresentation(it) } }
+    val presentations = remember(tools.map { listOf(it.id, it.name, it.args, it.detailsJson, it.output) }) { tools.map { buildToolPresentation(it) } }
     val anyFailed = tools.any { it.isError && !it.isBenignSkip() }
     val titleColor = if (anyFailed) {
         MaterialTheme.colorScheme.error
@@ -835,7 +835,7 @@ private fun structuredTodoText(detailsJson: String): String? {
 
 private data class GrepLineParts(val file: String, val no: String, val marker: String, val text: String)
 
-private val GREP_LINE_REGEX = Regex("""^(.+):(\d+)([:\-])\s?(.*)$""")
+private val GREP_LINE_REGEX = Regex("""^(.+?):(\d+)([:\-])\s?(.*)$""")
 
 private fun parseGrepLine(line: String): GrepLineParts? {
     val match = GREP_LINE_REGEX.find(line) ?: return null
