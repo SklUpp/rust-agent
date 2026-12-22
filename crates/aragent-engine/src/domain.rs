@@ -218,9 +218,7 @@ impl Attachment {
 			)));
 		}
 		if self.kind == "file" && std::str::from_utf8(&decoded).is_err() {
-			return Err(ApiError::invalid_request(
-				"text file attachment is not valid UTF-8",
-			));
+			return Err(ApiError::invalid_request("text file attachment is not valid UTF-8"));
 		}
 		Ok(())
 	}
