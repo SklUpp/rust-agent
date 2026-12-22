@@ -7,7 +7,6 @@ use aragent_engine::{
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
 use reqwest::Url;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 mod sse;
@@ -76,13 +75,22 @@ fn validate_loopback_base_url(base_url: &str) -> Result<()> {
 	Ok(())
 }
 
+/// Whether one listed model declares `image` among its input
+/// modalities. Absent modalities declare nothing.
+fn declares_image_support(model: &ModelInfo) -> bool {
+	model.input.as_ref().is_some_and(|modalities| {
+		modalities.iter().any(|modality| modality.eq_ignore_ascii_case("image"))
+	})
+}
+
 pub struct RouterModelGateway {
 	config: RouterConfig,
 	client: reqwest::Client,
-	/// Declared input modalities per model id, learned from `models.list`
-	/// so image attachments can be gated per request without a fetch on
-	/// the hot path. `None` value = upstream declared no modalities.
-	model_inputs: RwLock<HashMap<String, Option<Vec<String>>>>,
+	/// Resolved image support per model id (`true` only when the
+	/// declared input modalities include `image`). Resolved once per
+	/// model — absent models and failed lookups cache `false`
+	/// (placeholder path) instead of refetching on every step.
+	image_cache: RwLock<HashMap<String, bool>>,
 }
 
 impl RouterModelGateway {
@@ -94,7 +102,7 @@ impl RouterModelGateway {
 			.connect_timeout(CONNECT_TIMEOUT)
 			.build()
 			.map_err(|error| ApiError::internal(format!("HTTP client build failed: {error}")))?;
-		Ok(Self { config, client, model_inputs: RwLock::new(HashMap::new()) })
+		Ok(Self { config, client, image_cache: RwLock::new(HashMap::new()) })
 	}
 
 	fn endpoint(&self, path: &str) -> String {
@@ -148,11 +156,14 @@ impl RouterModelGateway {
 		response: reqwest::Response,
 		cancel: Option<&CancelSignal>,
 	) -> Result<ApiError> {
+		// Capture before the body read consumes the response (OMP
+		// `turn-recovery.ts:2086-2091` honors the server-asked delay).
+		let retry_after_ms = parse_retry_after_ms(response.headers());
 		let detail = match read_error_body(response, cancel).await? {
 			Some(body) => sanitize_error_detail(&body, &self.config.api_key),
 			None => None,
 		};
-		Ok(status_error_with_detail(status, detail))
+		Ok(status_error_with_detail(status, detail, retry_after_ms))
 	}
 
 	fn redact_error(&self, error: ApiError) -> ApiError {
@@ -165,7 +176,7 @@ impl RouterModelGateway {
 		cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse> {
-		let supports_images = self.resolve_supports_images(&request).await;
+		let supports_images = self.resolve_supports_images(&request, &cancel).await;
 		let body = chat_request_body(&request, supports_images)?;
 		let request_builder = self
 			.request(reqwest::Method::POST, "/v1/chat/completions")?
@@ -224,12 +235,20 @@ impl RouterModelGateway {
 	}
 
 	/// Image capability for one request (OMP TS `model.input` gate,
-	/// `session/session-provider-boundary.ts:233`): declared modalities
-	/// decide; undeclared models are attempted with `image_url` parts
-	/// (many OpenAI-compatible endpoints declare nothing) and the
-	/// provider's own error surfaces instead of a silent strip. Only a
-	/// model that declared modalities without `image` gets placeholders.
-	async fn resolve_supports_images(&self, request: &ModelRequest) -> bool {
+	/// `session/session-provider-boundary.ts:233`): declared input
+	/// modalities decide. The resolution is fetched once per model
+	/// (via the models list) and cached per model in `image_cache`;
+	/// a model absent from the list, one declaring no modalities, or
+	/// a failed/timed-out fetch resolves to unsupported (placeholder
+	/// path) and is cached — never refetched per step, and never
+	/// attempted with `image_url` parts on a guess. The fetch races
+	/// the caller's cancel token so cancelling during the models
+	/// fetch is honored immediately; a cancelled fetch caches nothing.
+	async fn resolve_supports_images(
+		&self,
+		request: &ModelRequest,
+		cancel: &CancelSignal,
+	) -> bool {
 		let has_image = request
 			.messages
 			.iter()
@@ -238,58 +257,37 @@ impl RouterModelGateway {
 		if !has_image {
 			return false;
 		}
-		let cached = |gateway: &Self| -> Option<Option<Vec<String>>> {
-			gateway
-				.model_inputs
-				.read()
-				.ok()
-				.and_then(|cache| cache.get(&request.model).cloned())
-		};
-		if cached(self).is_none()
-			&& let Ok(models) =
-				tokio::time::timeout(LIST_MODELS_TIMEOUT, self.list_models_inner()).await
-			&& let Ok(models) = models
-			&& let Ok(mut cache) = self.model_inputs.write()
+		if let Ok(cache) = self.image_cache.read()
+			&& let Some(supports) = cache.get(&request.model).copied()
 		{
-			for model in &models {
-				cache.insert(model.id.clone(), model.input.clone());
-			}
+			return supports;
 		}
-		match cached(self) {
-			Some(Some(modalities)) => {
-				modalities.iter().any(|m| m.eq_ignore_ascii_case("image"))
-			},
-			_ => true,
+		let mut cancel_watch = cancel.clone();
+		let fetched = tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut cancel_watch) => return false,
+			result = tokio::time::timeout(LIST_MODELS_TIMEOUT, self.list_models_inner()) => result,
+		};
+		let supports = match fetched {
+			Ok(Ok(models)) => models
+				.iter()
+				.find(|model| model.id == request.model)
+				.is_some_and(declares_image_support),
+			_ => false,
+		};
+		if let Ok(mut cache) = self.image_cache.write() {
+			cache.insert(request.model.clone(), supports);
 		}
+		supports
 	}
 
 	async fn consume_stream_chunks(
 		&self,
-		mut chunks: ChunkStream,
+		chunks: ChunkStream,
 		cancel: &CancelSignal,
 		on_delta: &DeltaCallback,
 	) -> Result<ModelResponse> {
-		let mut accumulator = StreamAccumulator::default();
-		let mut terminal = false;
-		while let Some(item) = chunks.next().await {
-			if is_cancelled(cancel) {
-				return Err(ApiError::cancelled());
-			}
-			let chunk = item?;
-			let is_done = chunk.is_done;
-			accumulator.push(chunk, on_delta)?;
-			if is_done {
-				terminal = true;
-				break;
-			}
-		}
-		if !terminal {
-			return Err(ApiError::new(
-				ErrorCode::Protocol,
-				"router stream ended without a terminal event",
-			));
-		}
-		accumulator.finish()
+		consume_stream_chunks_with_grace(chunks, cancel, on_delta, POST_FINISH_GRACE).await
 	}
 
 	fn consume_non_stream_body(
@@ -312,6 +310,63 @@ impl RouterModelGateway {
 			.finish()
 			.map_err(|error| non_stream_error(error, &body, secret))
 	}
+}
+
+/// Drain parsed chunks into the final response.
+///
+/// Once a `finish_reason` has been seen, the deadline for the next
+/// chunk shrinks to `grace` (OMP `openai-completions.ts:589,1099-1133`
+/// post-finish grace of 2.5s): compliant hosts follow the finish chunk
+/// with an optional usage trailer and `[DONE]`, so the window only
+/// elapses on hosts that hold the connection open after the response
+/// logically completed. Expiry finalizes the accumulated response as a
+/// success (synthetic terminal) instead of letting the idle timeout
+/// discard a complete answer; the 60s idle timeout remains the
+/// pre-finish behavior enforced by `guarded_body_stream`.
+async fn consume_stream_chunks_with_grace(
+	mut chunks: ChunkStream,
+	cancel: &CancelSignal,
+	on_delta: &DeltaCallback,
+	grace: Duration,
+) -> Result<ModelResponse> {
+	let mut accumulator = StreamAccumulator::default();
+	let mut terminal = false;
+	loop {
+		if is_cancelled(cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let next = if accumulator.finish_reason_seen() {
+			let mut cancel_watch = cancel.clone();
+			tokio::select! {
+				biased;
+				_ = wait_cancelled(&mut cancel_watch) => return Err(ApiError::cancelled()),
+				_ = tokio::time::sleep(grace) => {
+					terminal = true;
+					break;
+				},
+				item = chunks.next() => item,
+			}
+		} else {
+			chunks.next().await
+		};
+		let Some(item) = next else {
+			break;
+		};
+		let chunk = item?;
+		let is_done = chunk.is_done;
+		accumulator.push(chunk, on_delta)?;
+		if is_done {
+			terminal = true;
+			break;
+		}
+	}
+	if !terminal {
+		return Err(ApiError::new(
+			ErrorCode::Protocol,
+			"router stream ended without a terminal event",
+		));
+	}
+	accumulator.finish()
 }
 
 async fn collect_body<S, B>(mut stream: S, cancel: &CancelSignal) -> Result<Vec<u8>>
@@ -337,9 +392,9 @@ impl ModelGateway for RouterModelGateway {
 			.await
 			.unwrap_or_else(|_| Err(ApiError::new(ErrorCode::Timeout, "router model list timed out")));
 		let models = result.map_err(|error| self.redact_error(error))?;
-		if let Ok(mut cache) = self.model_inputs.write() {
+		if let Ok(mut cache) = self.image_cache.write() {
 			for model in &models {
-				cache.insert(model.id.clone(), model.input.clone());
+				cache.insert(model.id.clone(), declares_image_support(model));
 			}
 		}
 		Ok(models)
@@ -360,7 +415,12 @@ impl ModelGateway for RouterModelGateway {
 }
 
 const MAX_MODELS_BYTES: usize = 4 * 1024 * 1024;
-const MAX_SSE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// Total SSE wire bound. The 4 MiB predecessor counted per-token SSE
+/// framing overhead (~100B per 1-3 char delta), so a long completion
+/// died mid-stream despite a small accumulated payload; OMP's
+/// `readSseJson` (`utils/stream.ts:239+`) imposes no total cap. 64 MiB
+/// keeps a hard safety bound without the framing false positives.
+const MAX_SSE_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ERROR_MESSAGE_CHARS: usize = 500;
 const MAX_ERROR_DETAIL_CHARS: usize = 500;
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
@@ -368,6 +428,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(30);
 const RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Post-finish grace before finalizing without `[DONE]` (OMP
+/// `openai-completions.ts:589` `OPENAI_COMPLETIONS_POST_FINISH_GRACE_MS`).
+const POST_FINISH_GRACE: Duration = Duration::from_millis(2500);
 const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn request_error(context: &str, error: reqwest::Error) -> ApiError {
@@ -538,7 +601,7 @@ fn non_stream_error(mut error: ApiError, body: &[u8], secret: &str) -> ApiError 
 }
 
 fn redact_error(error: ApiError, secret: &str) -> ApiError {
-	let ApiError { code, message, details } = error;
+	let ApiError { code, message, details, retry_after_ms } = error;
 	let message = if secret.is_empty() {
 		message
 	} else {
@@ -553,7 +616,7 @@ fn redact_error(error: ApiError, secret: &str) -> ApiError {
 		};
 		sanitize_error_body_detail(value)
 	});
-	ApiError { code, message, details }
+	ApiError { code, message, details, retry_after_ms }
 }
 
 /// Normalize the optional raw body snippet attached by SSE JSON fallback
@@ -624,19 +687,46 @@ impl RouterModelGateway {
 }
 
 fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
-	fn positive(value: Option<serde_json::Value>) -> Option<u64> {
-		value.and_then(|v| v.as_u64()).filter(|n| *n > 0)
+	// Per-entry tolerance: the body parses as a generic value first and
+	// each entry is read field-by-field, so one non-object or mistyped
+	// entry is skipped instead of failing the whole list. Only a body
+	// that is not a `{"data": [...]}` object or a bare array at all is
+	// a protocol error.
+	fn positive(value: Option<&Value>) -> Option<u64> {
+		let count = match value? {
+			Value::Number(number) => {
+				number.as_u64().or_else(|| number.as_i64().and_then(|n| u64::try_from(n).ok())).or_else(|| {
+					number.as_f64().and_then(|float| {
+						(float.is_finite() && float >= 0.0 && float.fract() == 0.0
+							&& float < 18_446_744_073_709_551_616.0)
+							.then(|| float as u64)
+					})
+				})
+			},
+			Value::String(text) => {
+				let text = text.trim();
+				text.parse::<u64>().ok().or_else(|| {
+					text.parse::<f64>().ok().and_then(|float| {
+						(float.is_finite() && float >= 0.0 && float.fract() == 0.0
+							&& float < 18_446_744_073_709_551_616.0)
+							.then(|| float as u64)
+					})
+				})
+			},
+			_ => None,
+		}?;
+		(count > 0).then_some(count)
 	}
-	fn text(value: Option<serde_json::Value>) -> Option<String> {
-		value.and_then(|v| v.as_str().map(str::to_string))
+	fn text(value: Option<&Value>) -> Option<String> {
+		value.and_then(Value::as_str).map(str::to_string)
 	}
-	fn nested_value(parent: &Option<serde_json::Value>, key: &str) -> Option<serde_json::Value> {
-		parent.as_ref().and_then(|v| v.get(key)).cloned()
+	fn nested<'a>(parent: Option<&'a Value>, key: &str) -> Option<&'a Value> {
+		parent.and_then(|value| value.get(key))
 	}
-	fn flag(value: Option<serde_json::Value>) -> Option<bool> {
+	fn flag(value: Option<&Value>) -> Option<bool> {
 		match value {
-			Some(serde_json::Value::Bool(b)) => Some(b),
-			Some(serde_json::Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+			Some(Value::Bool(flag)) => Some(*flag),
+			Some(Value::String(text)) => match text.trim().to_ascii_lowercase().as_str() {
 				"true" => Some(true),
 				"false" => Some(false),
 				_ => None,
@@ -644,48 +734,39 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 			_ => None,
 		}
 	}
-	fn modalities(value: Option<serde_json::Value>) -> Option<Vec<String>> {
+	fn modalities(value: Option<&Value>) -> Option<Vec<String>> {
 		let items: Vec<String> = match value {
-			Some(serde_json::Value::Array(items)) => items
+			Some(Value::Array(items)) => items
 				.iter()
-				.filter_map(|item| item.as_str())
-				.map(|s| s.trim().to_string())
-				.filter(|s| !s.is_empty())
+				.filter_map(Value::as_str)
+				.map(|text| text.trim().to_string())
+				.filter(|text| !text.is_empty())
 				.collect(),
-			Some(serde_json::Value::String(s)) => s
+			Some(Value::String(text)) => text
 				.split(',')
 				.map(|part| part.trim().to_string())
 				.filter(|part| !part.is_empty())
 				.collect(),
 			_ => Vec::new(),
 		};
-		if items.is_empty() {
-			None
-		} else {
-			Some(items)
-		}
+		(!items.is_empty()).then_some(items)
 	}
-	fn rate(value: Option<serde_json::Value>) -> Option<f64> {
-		let raw = value.and_then(|v| match &v {
-			serde_json::Value::Number(n) => n.as_f64(),
-			serde_json::Value::String(s) => s.trim().parse::<f64>().ok(),
-			_ => None,
-		})?;
-		if raw.is_finite() && raw >= 0.0 {
-			Some(raw)
-		} else {
-			None
-		}
+	fn rate(value: Option<&Value>) -> Option<f64> {
+		let raw = match value? {
+			Value::Number(number) => number.as_f64()?,
+			Value::String(text) => text.trim().parse::<f64>().ok()?,
+			_ => return None,
+		};
+		(raw.is_finite() && raw >= 0.0).then_some(raw)
 	}
-	fn rate_of(parent: &Option<serde_json::Value>, keys: &[&str]) -> Option<f64> {
-		keys.iter()
-			.find_map(|key| rate(nested_value(parent, key)))
+	fn rate_of(parent: Option<&Value>, keys: &[&str]) -> Option<f64> {
+		keys.iter().find_map(|key| rate(nested(parent, key)))
 	}
 	// Cost shapes seen on /v1/models wires: OMP/legacy catalog
 	// `{input,output,cacheRead,cacheWrite}` and OpenRouter-style
 	// `pricing{prompt,completion,...}` with string rates. Unknown or
 	// negative entries are dropped per-field; all-absent stays absent.
-	fn parse_cost(block: &Option<serde_json::Value>) -> Option<ModelCost> {
+	fn parse_cost(block: Option<&Value>) -> Option<ModelCost> {
 		let cost = ModelCost {
 			input: rate_of(block, &["input", "prompt"]),
 			output: rate_of(block, &["output", "completion"]),
@@ -703,50 +784,66 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 		}
 	}
 	let invalid = || ApiError::new(ErrorCode::Protocol, "invalid router model list JSON");
-	let entries: Vec<ModelEntry> = match serde_json::from_slice::<ModelsResponse>(body) {
-		Ok(parsed) => parsed.data,
-		Err(_) => serde_json::from_slice(body).map_err(|_| invalid())?,
+	let root: Value = serde_json::from_slice(body).map_err(|_| invalid())?;
+	let entries: &Vec<Value> = match &root {
+		Value::Array(items) => items,
+		Value::Object(object) => match object.get("data").and_then(Value::as_array) {
+			Some(items) => items,
+			None => return Err(invalid()),
+		},
+		_ => return Err(invalid()),
 	};
 	let models: Vec<ModelInfo> = entries
-		.into_iter()
+		.iter()
 		.filter_map(|entry| {
-			let id = entry.id.as_ref().and_then(serde_json::Value::as_str)?.to_string();
-			let limit_context = nested_value(&entry.limit, "context");
-			let limit_output = nested_value(&entry.limit, "output");
-			let model_info_context = nested_value(&entry.model_info, "max_input_tokens");
-			let context_window = positive(entry.context_window)
-				.or_else(|| positive(entry.context_length))
-				.or_else(|| positive(entry.max_model_len))
-				.or_else(|| positive(entry.max_context_length))
-				.or_else(|| positive(entry.context_window_camel))
-				.or_else(|| positive(entry.max_input_tokens))
-				.or_else(|| positive(limit_context))
-				.or_else(|| positive(model_info_context));
-			let max_output_tokens = positive(entry.max_output_tokens)
-				.or_else(|| positive(entry.max_tokens))
-				.or_else(|| positive(entry.max_completion_tokens))
-				.or_else(|| positive(limit_output))
+			let object = entry.as_object()?;
+			let id = object.get("id").and_then(Value::as_str)?.to_string();
+			let get = |key: &str| object.get(key);
+			let limit = get("limit");
+			let model_info = get("model_info");
+			let capabilities = get("capabilities");
+			let context_length = positive(get("context_length"));
+			let max_context_length = positive(get("max_context_length"));
+			// A deployment cap (`max_context_length`) below the model
+			// window (`context_length`) binds: both present takes the
+			// smaller, at the `context_length` precedence position.
+			let paired_window = match (context_length, max_context_length) {
+				(Some(length), Some(cap)) => Some(length.min(cap)),
+				(Some(length), None) => Some(length),
+				(None, _) => None,
+			};
+			let context_window = positive(get("context_window"))
+				.or(paired_window)
+				.or_else(|| positive(get("max_model_len")))
+				.or(max_context_length)
+				.or_else(|| positive(get("contextWindow")))
+				.or_else(|| positive(get("max_input_tokens")))
+				.or_else(|| positive(nested(limit, "context")))
+				.or_else(|| positive(nested(model_info, "max_input_tokens")));
+			let max_output_tokens = positive(get("max_output_tokens"))
+				.or_else(|| positive(get("max_tokens")))
+				.or_else(|| positive(get("max_completion_tokens")))
+				.or_else(|| positive(nested(limit, "output")))
 				.map(|output| context_window.map_or(output, |window| output.min(window)));
 			// Optional capability/cost metadata (OMP TS
 			// config/model-registry.ts:2768-2772): absent upstream
 			// stays absent here and renders as no badge downstream.
-			let capabilities = entry.capabilities.clone();
-			let reasoning = flag(entry.reasoning)
-				.or_else(|| flag(nested_value(&capabilities, "reasoning")));
-			let mut input = modalities(entry.input)
-				.or_else(|| modalities(entry.input_modalities))
-				.or_else(|| modalities(entry.modalities))
-				.or_else(|| modalities(nested_value(&capabilities, "input")));
-			if input.is_none() && flag(nested_value(&capabilities, "vision")) == Some(true) {
+			let reasoning =
+				flag(get("reasoning")).or_else(|| flag(nested(capabilities, "reasoning")));
+			let mut input = modalities(get("input"))
+				.or_else(|| modalities(get("input_modalities")))
+				.or_else(|| modalities(get("modalities")))
+				.or_else(|| modalities(nested(capabilities, "input")));
+			if input.is_none() && flag(nested(capabilities, "vision")) == Some(true) {
 				input = Some(vec!["image".to_string()]);
 			}
-			let cost = parse_cost(&entry.cost).or_else(|| parse_cost(&entry.pricing));
+			let cost = parse_cost(get("cost")).or_else(|| parse_cost(get("pricing")));
 			Some(ModelInfo {
 				id,
 				context_window,
 				max_output_tokens,
-				display_name: text(entry.display_name).or_else(|| text(entry.name)),
-				owned_by: text(entry.owned_by),
+				display_name: text(get("display_name")).or_else(|| text(get("name"))),
+				owned_by: text(get("owned_by")),
 				reasoning,
 				input,
 				cost,
@@ -766,58 +863,6 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 	Ok(deduped)
 }
 
-#[derive(Debug, Deserialize)]
-struct ModelsResponse {
-	data: Vec<ModelEntry>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ModelEntry {
-	id: Option<serde_json::Value>,
-	#[serde(default)]
-	context_window: Option<serde_json::Value>,
-	#[serde(default)]
-	context_length: Option<serde_json::Value>,
-	#[serde(default)]
-	max_model_len: Option<serde_json::Value>,
-	#[serde(default)]
-	max_context_length: Option<serde_json::Value>,
-	#[serde(default, rename = "contextWindow")]
-	context_window_camel: Option<serde_json::Value>,
-	#[serde(default)]
-	max_input_tokens: Option<serde_json::Value>,
-	#[serde(default)]
-	max_output_tokens: Option<serde_json::Value>,
-	#[serde(default)]
-	max_tokens: Option<serde_json::Value>,
-	#[serde(default)]
-	max_completion_tokens: Option<serde_json::Value>,
-	#[serde(default)]
-	display_name: Option<serde_json::Value>,
-	#[serde(default)]
-	name: Option<serde_json::Value>,
-	#[serde(default)]
-	owned_by: Option<serde_json::Value>,
-	#[serde(default)]
-	limit: Option<serde_json::Value>,
-	#[serde(default)]
-	model_info: Option<serde_json::Value>,
-	#[serde(default)]
-	reasoning: Option<serde_json::Value>,
-	#[serde(default)]
-	input: Option<serde_json::Value>,
-	#[serde(default)]
-	input_modalities: Option<serde_json::Value>,
-	#[serde(default)]
-	modalities: Option<serde_json::Value>,
-	#[serde(default)]
-	cost: Option<serde_json::Value>,
-	#[serde(default)]
-	pricing: Option<serde_json::Value>,
-	#[serde(default)]
-	capabilities: Option<serde_json::Value>,
-}
-
 fn status_error(status: reqwest::StatusCode) -> ApiError {
 	let code = match status.as_u16() {
 		401 | 403 => ErrorCode::AuthRejected,
@@ -832,11 +877,88 @@ fn status_error(status: reqwest::StatusCode) -> ApiError {
 	ApiError::new(code, format!("router returned HTTP {}", status.as_u16()))
 }
 
-fn status_error_with_detail(status: reqwest::StatusCode, detail: Option<String>) -> ApiError {
+/// Parse a `Retry-After` header into milliseconds: delay-seconds
+/// (integer or fractional) or an IMF-fixdate HTTP-date (RFC 9110
+/// preferred form). Past dates and garbage yield `None`.
+fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+	let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+	if value.is_empty() {
+		return None;
+	}
+	if let Ok(seconds) = value.parse::<u64>() {
+		return seconds.checked_mul(1000);
+	}
+	if let Ok(seconds) = value.parse::<f64>()
+		&& seconds.is_finite()
+		&& seconds >= 0.0
+	{
+		return Some((seconds * 1000.0).round() as u64);
+	}
+	let target = parse_http_date_epoch_secs(value)?;
+	let now = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.ok()?
+		.as_secs();
+	target.checked_sub(now).and_then(|delta| delta.checked_mul(1000))
+}
+
+/// Parse an IMF-fixdate (`Wed, 21 Oct 2015 07:28:00 GMT`) to epoch
+/// seconds. Only the preferred HTTP-date form is accepted; the
+/// obsolete RFC 850/asctime forms fall back to no hint.
+fn parse_http_date_epoch_secs(value: &str) -> Option<u64> {
+	let rest = value.split_once(", ")?.1;
+	let mut parts = rest.split_whitespace();
+	let day: i64 = parts.next()?.parse().ok()?;
+	let month_name = parts.next()?;
+	let month: i64 = match month_name {
+		"Jan" => 1,
+		"Feb" => 2,
+		"Mar" => 3,
+		"Apr" => 4,
+		"May" => 5,
+		"Jun" => 6,
+		"Jul" => 7,
+		"Aug" => 8,
+		"Sep" => 9,
+		"Oct" => 10,
+		"Nov" => 11,
+		"Dec" => 12,
+		_ => return None,
+	};
+	let year: i64 = parts.next()?.parse().ok()?;
+	let time = parts.next()?;
+	if parts.next() != Some("GMT") {
+		return None;
+	}
+	let mut hms = time.split(':');
+	let hour: i64 = hms.next()?.parse().ok()?;
+	let minute: i64 = hms.next()?.parse().ok()?;
+	let second: i64 = hms.next()?.parse().ok()?;
+	if hms.next().is_some() || !(1..=31).contains(&day) || year < 1970 || hour > 23 || minute > 59 || second > 60 {
+		return None;
+	}
+	// Days-from-civil (Howard Hinnant's algorithm).
+	let shifted_year = if month <= 2 { year - 1 } else { year };
+	let era = if shifted_year >= 0 { shifted_year } else { shifted_year - 399 } / 400;
+	let year_of_era = shifted_year - era * 400;
+	let shifted_month = (month + 9) % 12;
+	let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
+	let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+	let days = era * 146_097 + day_of_era - 719_468;
+	let epoch = days * 86_400 + hour * 3600 + minute * 60 + second;
+	u64::try_from(epoch).ok()
+}
+
+fn status_error_with_detail(
+	status: reqwest::StatusCode,
+	detail: Option<String>,
+	retry_after_ms: Option<u64>,
+) -> ApiError {
 	let mut error = status_error(status);
 	if let Some(detail) = detail {
 		error.details = Some(Value::String(detail));
 	}
+	error.retry_after_ms = retry_after_ms;
 	error
 }
 
@@ -889,6 +1011,13 @@ fn wire_message(message: &Message, supports_images: bool) -> Value {
 		"role": role,
 		"content": wire_content(message, supports_images),
 	});
+	// Replay preserved reasoning for thinking providers (OMP
+	// `transform-messages.ts:972-976`): `Message.reasoning` is added by
+	// the loop/context slice; emitted only when non-empty so plain
+	// assistant turns stay byte-identical.
+	if message.role == MessageRole::Assistant && !message.reasoning.is_empty() {
+		value["reasoning_content"] = json!(message.reasoning);
+	}
 	if message.role == MessageRole::Assistant && !message.tool_calls.is_empty() {
 		let calls = message
 			.tool_calls
@@ -1145,6 +1274,7 @@ mod tests {
 			code: ErrorCode::Protocol,
 			message: format!("provider echoed {secret}"),
 			details: Some(json!({"note": format!("again {secret}")})),
+			retry_after_ms: None,
 		};
 		let redacted = redact_error(error, secret);
 		assert!(!redacted.message.contains(secret));
@@ -1165,6 +1295,7 @@ mod tests {
 				code: ErrorCode::Protocol,
 				message,
 				details: Some(json!({"note": format!("provider echoed {secret}")})),
+				retry_after_ms: None,
 			};
 			let redacted = redact_error(error, secret);
 			assert!(
@@ -1196,6 +1327,7 @@ mod tests {
 			code: ErrorCode::Protocol,
 			message: "invalid JSON".to_string(),
 			details: Some(json!({"body": body})),
+			retry_after_ms: None,
 		};
 		let redacted = redact_error(error, secret);
 		let details = redacted.details.expect("details");
@@ -1209,6 +1341,7 @@ mod tests {
 			code: ErrorCode::Protocol,
 			message: "invalid JSON".to_string(),
 			details: Some(json!({"body": "\n\t\x00"})),
+			retry_after_ms: None,
 		};
 		assert!(
 			redact_error(empty, secret)
@@ -1245,13 +1378,37 @@ mod tests {
 
 	#[test]
 	fn status_error_with_detail_keeps_classification() {
-		let error =
-			status_error_with_detail(reqwest::StatusCode::UNAUTHORIZED, Some("bad key".to_string()));
+		let error = status_error_with_detail(
+			reqwest::StatusCode::UNAUTHORIZED,
+			Some("bad key".to_string()),
+			Some(60_000),
+		);
 		assert_eq!(error.code, ErrorCode::AuthRejected);
 		assert_eq!(error.details, Some(Value::String("bad key".to_string())));
-		let plain = status_error_with_detail(reqwest::StatusCode::BAD_GATEWAY, None);
+		assert_eq!(error.retry_after_ms, Some(60_000));
+		let plain = status_error_with_detail(reqwest::StatusCode::BAD_GATEWAY, None, None);
 		assert_eq!(plain.code, ErrorCode::Unavailable);
 		assert!(plain.details.is_none());
+		assert_eq!(plain.retry_after_ms, None);
+	}
+
+	#[test]
+	fn parses_retry_after_seconds_fraction_and_http_date() {
+		fn headers(value: &str) -> reqwest::header::HeaderMap {
+			let mut headers = reqwest::header::HeaderMap::new();
+			headers.insert(
+				reqwest::header::RETRY_AFTER,
+				reqwest::header::HeaderValue::from_str(value).expect("header value"),
+			);
+			headers
+		}
+		assert_eq!(parse_retry_after_ms(&headers("120")), Some(120_000));
+		assert_eq!(parse_retry_after_ms(&headers("0")), Some(0));
+		assert_eq!(parse_retry_after_ms(&headers("1.5")), Some(1500));
+		assert!(parse_retry_after_ms(&headers("Wed, 21 Oct 2099 07:28:00 GMT")).is_some_and(|ms| ms > 0));
+		assert_eq!(parse_retry_after_ms(&headers("Wed, 21 Oct 2015 07:28:00 GMT")), None);
+		assert_eq!(parse_retry_after_ms(&headers("soon")), None);
+		assert_eq!(parse_retry_after_ms(&reqwest::header::HeaderMap::new()), None);
 	}
 
 	#[tokio::test]
@@ -1334,5 +1491,129 @@ mod tests {
 		assert_eq!(error.code, ErrorCode::Protocol);
 		assert!(error.message.contains("empty response body"));
 		assert!(error.details.is_none());
+	}
+
+	#[test]
+	fn model_list_skips_bad_entries_and_accepts_numeric_forms() {
+		let models = parse_models(
+			br#"{"data":["junk",42,null,{"id":"str","context_length":"128000"},{"id":"float","context_length":64000.0},{"id":"capped","context_length":100000,"max_context_length":50000},{"id":"plain","context_length":777000,"max_context_length":999000}]}"#,
+		)
+		.expect("one bad entry must not fail the list");
+		let by_id: std::collections::HashMap<&str, Option<u64>> =
+			models.iter().map(|model| (model.id.as_str(), model.context_window)).collect();
+		assert_eq!(by_id.get("str"), Some(&Some(128000)));
+		assert_eq!(by_id.get("float"), Some(&Some(64000)));
+		assert_eq!(by_id.get("capped"), Some(&Some(50000)));
+		assert_eq!(by_id.get("plain"), Some(&Some(777000)));
+		assert_eq!(models.len(), 4);
+	}
+
+	#[test]
+	fn wire_message_emits_reasoning_content_only_when_present() {
+		let mut message = Message::assistant("answer", Vec::new());
+		assert!(wire_message(&message, false).get("reasoning_content").is_none());
+		message.reasoning = "thinking".to_string();
+		let wired = wire_message(&message, false);
+		assert_eq!(wired["reasoning_content"], "thinking");
+		assert_eq!(wired["content"], "answer");
+	}
+
+	fn image_request(model: &str) -> ModelRequest {
+		use aragent_engine::Attachment;
+		ModelRequest {
+			model: model.to_string(),
+			messages: vec![Message::user_with_attachments(
+				"look",
+				vec![Attachment {
+					kind: "image".to_string(),
+					mime: "image/png".to_string(),
+					name: None,
+					data_base64: "aGVsbG8=".to_string(),
+				}],
+			)],
+			tools: Vec::new(),
+		}
+	}
+
+	#[tokio::test]
+	async fn image_gate_uses_cached_resolution_without_fetch() {
+		let gateway = RouterModelGateway::new(
+			RouterConfig::new("http://127.0.0.1:9", "key").expect("config"),
+		)
+		.expect("gateway");
+		gateway.image_cache.write().expect("cache").insert("vision".to_string(), true);
+		gateway.image_cache.write().expect("cache").insert("text".to_string(), false);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		assert!(gateway.resolve_supports_images(&image_request("vision"), &cancel).await);
+		assert!(!gateway.resolve_supports_images(&image_request("text"), &cancel).await);
+	}
+
+	#[tokio::test]
+	async fn image_gate_caches_failure_and_honors_cancel_without_caching() {
+		let gateway = RouterModelGateway::new(
+			RouterConfig::new("http://127.0.0.1:9", "key").expect("config"),
+		)
+		.expect("gateway");
+		// Failed fetch (nothing listens on the discard port) resolves
+		// unsupported and is cached, so later steps never refetch.
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		assert!(!gateway.resolve_supports_images(&image_request("ghost"), &cancel).await);
+		assert_eq!(
+			gateway.image_cache.read().expect("cache").get("ghost").copied(),
+			Some(false)
+		);
+		// A cancelled fetch returns promptly and caches nothing.
+		let (tx, cancelled) = tokio::sync::watch::channel(true);
+		drop(tx);
+		assert!(!gateway.resolve_supports_images(&image_request("other"), &cancelled).await);
+		assert!(
+			gateway.image_cache.read().expect("cache").get("other").is_none(),
+			"cancelled resolution must not be cached"
+		);
+	}
+
+	#[tokio::test]
+	async fn post_finish_grace_finalizes_without_done() {
+		use sse::parse_sse_line;
+		let finish = parse_sse_line(
+			r#"data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}"#,
+		)
+		.expect("data line")
+		.expect("finish chunk");
+		let chunks = futures::stream::iter(vec![Ok::<_, ApiError>(finish)])
+			.chain(futures::stream::pending())
+			.boxed();
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let delta: DeltaCallback = std::sync::Arc::new(|_: aragent_engine::ModelDelta| {});
+		let response = consume_stream_chunks_with_grace(
+			chunks,
+			&cancel,
+			&delta,
+			Duration::from_millis(50),
+		)
+		.await
+		.expect("grace expiry finalizes the accumulated response");
+		assert_eq!(response.text, "hi");
+	}
+
+	#[tokio::test]
+	async fn done_only_stream_finalizes_as_benign_empty() {
+		use sse::parse_sse_line;
+		let chunks: Vec<Result<sse::StreamChunk>> = vec![
+			Ok(parse_sse_line("data: [DONE]").expect("data line").expect("done chunk")),
+		];
+		let chunks = futures::stream::iter(chunks).boxed();
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let delta: DeltaCallback = std::sync::Arc::new(|_: aragent_engine::ModelDelta| {});
+		let response = consume_stream_chunks_with_grace(
+			chunks,
+			&cancel,
+			&delta,
+			Duration::from_millis(50),
+		)
+		.await
+		.expect("DONE-only empty stream is a benign stop, not Protocol");
+		assert!(response.text.is_empty());
+		assert!(response.tool_calls.is_empty());
 	}
 }

@@ -60,14 +60,19 @@ impl ErrorCode {
 pub struct ApiError {
 	pub code: ErrorCode,
 	pub message: String,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub details: Option<Value>,
+	/// Server-asked retry delay (`Retry-After`, OMP
+	/// `turn-recovery.ts:2086-2091` + `openai-completions.ts` error
+	/// mapping): the loop raises its exponential backoff to this when
+	/// larger instead of burning the retry budget while rate-limited.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub retry_after_ms: Option<u64>,
 }
 
 impl ApiError {
 	#[must_use]
 	pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-		Self { code, message: message.into(), details: None }
+		Self { code, message: message.into(), details: None, retry_after_ms: None }
 	}
 
 	#[must_use]

@@ -321,12 +321,16 @@ func startRouterPayload(rawConfig string) string {
 	}()
 	if err := waitForReady(done, result, cfg.Port, nonce); err != nil {
 		cancel()
-		waitDone(done)
+		if !waitDone(done) {
+			router.recordOrphan(done)
+		}
 		return fail(err)
 	}
 	if err := verifyLoopbackListeners(cfg.Port); err != nil {
 		cancel()
-		waitDone(done)
+		if !waitDone(done) {
+			router.recordOrphan(done)
+		}
 		return fail(err)
 	}
 
@@ -339,7 +343,9 @@ func startRouterPayload(rawConfig string) string {
 			f.close()
 		}
 		cancel()
-		waitDone(done)
+		if !waitDone(done) {
+			router.recordOrphan(done)
+		}
 		router.finishAbortedStart(generation)
 		return errorPayload(fmt.Errorf("router start aborted"))
 	}
@@ -496,6 +502,23 @@ func (r *routerRuntime) abandonTimedOut(done chan struct{}) int {
 	return -1
 }
 
+// recordOrphan remembers a still-running instance whose shutdown wait timed
+// out on a start-failure path, mirroring abandonTimedOut's stop path: the
+// caller then resets to stopped, but the orphan channel survives
+// resetStoppedLocked (which never clears orphanDone) so the next Start
+// refuses to overlap the hung Run until reapExitedInstance clears it.
+func (r *routerRuntime) recordOrphan(done chan struct{}) {
+	if done == nil {
+		return
+	}
+	routerError("router start cleanup timed out after %s; tracking orphan instance", stopTimeout)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !doneClosed(done) {
+		r.orphanDone = done
+	}
+}
+
 func routerStatusPayload() string {
 	router.mu.Lock()
 	defer router.mu.Unlock()
@@ -543,15 +566,20 @@ func doneClosed(done chan struct{}) bool {
 	}
 }
 
-func waitDone(done chan struct{}) {
+// waitDone blocks until done closes or stopTimeout elapses and reports
+// whether done closed: start-failure paths record an orphan instance
+// when it did not, mirroring the stop path's abandonTimedOut.
+func waitDone(done chan struct{}) bool {
 	if done == nil {
-		return
+		return true
 	}
 	timer := time.NewTimer(stopTimeout)
 	defer timer.Stop()
 	select {
 	case <-done:
+		return true
 	case <-timer.C:
+		return false
 	}
 }
 

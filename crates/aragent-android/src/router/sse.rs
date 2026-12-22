@@ -25,7 +25,7 @@ pub(crate) const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_SSE_ACCUMULATED_BYTES: usize = 4 * 1024 * 1024;
 
 /// Delta chunk emitted by streaming completions.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct StreamChunk {
 	pub content: Option<String>,
 	pub reasoning: Option<String>,
@@ -36,10 +36,16 @@ pub(crate) struct StreamChunk {
 	pub stop_reason: Option<StopReason>,
 	pub finish_reason: Option<String>,
 	pub error_message: Option<String>,
+	/// In-band provider error carried by a frame that also carried
+	/// choices/usage. The accumulator applies the frame's
+	/// content/usage/tool deltas first (OMP
+	/// `openai-completions.ts:1159+` processes the delta before the
+	/// error throw at `:1395+`) and only then raises this.
+	pub embedded_error: Option<ApiError>,
 }
 
 /// Incremental delta for a tool call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ToolCallDelta {
 	/// Explicit provider `tool_calls[].index`, when present.
 	pub index: Option<usize>,
@@ -48,7 +54,15 @@ pub(crate) struct ToolCallDelta {
 	pub fallback_index: Option<usize>,
 	pub id: Option<String>,
 	pub name: Option<String>,
+	/// String-form argument fragment (OpenAI contract), concatenated by
+	/// the accumulator exactly as streamed.
 	pub arguments_delta: Option<String>,
+	/// Non-string argument fragment (MiniMax-style hosts stream a formed
+	/// JSON value instead of a string fragment). Mutually exclusive with
+	/// `arguments_delta` per slot: object fragments deep-merge in the
+	/// accumulator (OMP `openai-completions.ts:1282-1305`), mixing the
+	/// two modes on one slot is a protocol error.
+	pub arguments_object: Option<Value>,
 }
 
 /// Domain stop reason folded from an OpenAI-compatible `finish_reason`.
@@ -74,6 +88,7 @@ fn empty_chunk(is_done: bool) -> StreamChunk {
 		stop_reason: None,
 		finish_reason: None,
 		error_message: None,
+		embedded_error: None,
 	}
 }
 
@@ -93,8 +108,26 @@ fn first_reasoning_text(object: &Map<String, Value>) -> Option<String> {
 		.find_map(|key| extract_content(object.get(key)).or_else(|| nonempty_string(object.get(key))))
 }
 
+/// One usage counter as `u64`. Providers encode counts as `4096.0` on
+/// some wires (OMP F6): integral floats (and numeric strings carrying
+/// either form) count; fractional, negative or non-finite values do not.
+fn integral_count(value: &Value) -> Option<u64> {
+	fn from_f64(value: f64) -> Option<u64> {
+		(value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value < 18_446_744_073_709_551_616.0)
+			.then(|| value as u64)
+	}
+	match value {
+		Value::Number(number) => number.as_u64().or_else(|| number.as_f64().and_then(from_f64)),
+		Value::String(text) => {
+			let text = text.trim();
+			text.parse::<u64>().ok().or_else(|| text.parse::<f64>().ok().and_then(from_f64))
+		},
+		_ => None,
+	}
+}
+
 fn usage_count(object: &Map<String, Value>, key: &str) -> Option<u64> {
-	object.get(key).and_then(Value::as_u64)
+	object.get(key).and_then(integral_count)
 }
 
 fn usage_count_any(object: &Map<String, Value>, keys: &[&str]) -> Option<u64> {
@@ -217,14 +250,17 @@ fn extract_refusal(value: Option<&Value>) -> Option<String> {
 	}
 }
 
-fn arguments_fragment(value: Option<&Value>) -> Option<String> {
+/// Split one `arguments` wire value into its string fragment and its
+/// formed-value fragment (exactly one is `Some`). Some
+/// OpenAI-compatible hosts stream an already-formed JSON value instead
+/// of a string fragment (OMP `openai-completions.ts:1282-1305`): the
+/// accumulator deep-merges those instead of concatenating bare JSON
+/// texts into invalid JSON.
+fn arguments_fragment(value: Option<&Value>) -> (Option<String>, Option<Value>) {
 	match value {
-		None | Some(Value::Null) => None,
-		Some(Value::String(text)) => (!text.is_empty()).then(|| text.clone()),
-		// Some OpenAI-compatible hosts stream an already-formed JSON value
-		// instead of a string fragment; serialize it rather than failing the
-		// whole frame and losing the tool call.
-		Some(other) => Some(other.to_string()),
+		None | Some(Value::Null) => (None, None),
+		Some(Value::String(text)) => ((!text.is_empty()).then(|| text.clone()), None),
+		Some(other) => (None, Some(other.clone())),
 	}
 }
 
@@ -291,19 +327,79 @@ fn with_json_body_detail(mut error: ApiError, body: &[u8]) -> ApiError {
 	error
 }
 
+/// Retry delay carried inside an error object, when present:
+/// `retry_after_ms` verbatim, `retry_after` as seconds (OMP
+/// `turn-recovery.ts:1872-1877` parses both spellings off the wire).
+fn embedded_retry_after_ms(error: &Value) -> Option<u64> {
+	let object = error.as_object()?;
+	if let Some(ms) = ["retry_after_ms", "retryAfterMs"].into_iter().find_map(|key| object.get(key)).and_then(integral_count) {
+		return Some(ms);
+	}
+	let seconds = ["retry_after", "retryAfter"].into_iter().find_map(|key| object.get(key)).and_then(|value| match value {
+		Value::Number(number) => number.as_f64(),
+		Value::String(text) => text.trim().parse::<f64>().ok(),
+		_ => None,
+	})?;
+	(seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1000.0) as u64)
+}
+
+/// Map an in-band error's `type`/`code`/`status` to a retry class (OMP
+/// `openai-completions.ts:589-630`: `SERVICE_UNAVAILABLE`/`INTERNAL` →
+/// 503-class, `TOO_MANY_REQUESTS` → 429-class, `REQUEST_TIMEOUT` →
+/// 408-class, numeric codes in 400..=599 pass through; anything else
+/// stays a non-retryable protocol/runtime error).
+fn embedded_error_code(object: &Map<String, Value>) -> ErrorCode {
+	let tokens: Vec<String> = ["type", "code", "status", "status_code", "kind"]
+		.into_iter()
+		.filter_map(|key| object.get(key))
+		.filter_map(|value| match value {
+			Value::String(text) => Some(text.trim().to_ascii_lowercase()),
+			Value::Number(number) => Some(number.to_string()),
+			_ => None,
+		})
+		.collect();
+	for token in &tokens {
+		if token == "429" || token.contains("rate_limit") || token.contains("ratelimit") || token.contains("too_many") {
+			return ErrorCode::RateLimited;
+		}
+		if matches!(token.as_str(), "408" | "504") || token.contains("timeout") || token.contains("timed_out") {
+			return ErrorCode::Timeout;
+		}
+		if matches!(token.as_str(), "500" | "502" | "503" | "529")
+			|| token.contains("unavailable")
+			|| token.contains("internal")
+			|| token.contains("server_error")
+			|| token.contains("overload")
+			|| token.contains("capacity")
+		{
+			return ErrorCode::Unavailable;
+		}
+	}
+	ErrorCode::Protocol
+}
+
 /// Return an error carried in-band by a provider payload, if any.
+/// Transient classes map to their retryable codes instead of flattening
+/// everything to `Protocol` (which the engine loop never retries):
+/// `SERVICE_UNAVAILABLE`/`INTERNAL` → `Unavailable`, rate-limit →
+/// `RateLimited`, timeout → `Timeout` (OMP
+/// `openai-completions.ts:603-630`).
 fn embedded_error(object: &Map<String, Value>) -> Option<ApiError> {
 	if let Some(error) = object.get("error").filter(|value| !value.is_null()) {
 		let message =
 			describe_error(error).unwrap_or_else(|| "provider returned an error".to_string());
-		return Some(ApiError::new(ErrorCode::Protocol, message));
+		let mut api_error = ApiError::new(embedded_error_code(error.as_object().unwrap_or(object)), message);
+		api_error.retry_after_ms = embedded_retry_after_ms(error);
+		return Some(api_error);
 	}
 	let error_type = object
 		.get("type")
 		.and_then(Value::as_str)
 		.is_some_and(|kind| kind.eq_ignore_ascii_case("error"));
 	if error_type && !object.contains_key("choices") {
-		return Some(ApiError::new(ErrorCode::Protocol, describe_error_object(object)));
+		let mut api_error = ApiError::new(embedded_error_code(object), describe_error_object(object));
+		api_error.retry_after_ms = embedded_retry_after_ms(&Value::Object(object.clone()));
+		return Some(api_error);
 	}
 	None
 }
@@ -367,10 +463,15 @@ fn parse_tool_call_deltas(value: Option<&Value>, streaming: bool) -> Result<Vec<
 		let name = function
 			.and_then(|function| nonempty_string(function.get("name")))
 			.or_else(|| nonempty_string(call.get("name")));
-		let arguments_delta = function
-			.and_then(|function| arguments_fragment(function.get("arguments")))
-			.or_else(|| arguments_fragment(call.get("arguments")));
-		deltas.push(ToolCallDelta { index, fallback_index, id, name, arguments_delta });
+		let (arguments_delta, arguments_object) = match function
+			.and_then(|function| function.get("arguments"))
+			.map(arguments_fragment)
+			.filter(|(text, object)| text.is_some() || object.is_some())
+		{
+			Some(parts) => parts,
+			None => arguments_fragment(call.get("arguments")),
+		};
+		deltas.push(ToolCallDelta { index, fallback_index, id, name, arguments_delta, arguments_object });
 	}
 	Ok(deltas)
 }
@@ -445,6 +546,7 @@ fn parse_choice(choice: &Map<String, Value>, streaming: bool) -> Result<StreamCh
 		stop_reason,
 		finish_reason,
 		error_message,
+		embedded_error: None,
 	})
 }
 
@@ -473,27 +575,21 @@ fn map_openai_finish_reason(reason: &str) -> (StopReason, Option<String>) {
 	}
 }
 
-/// Parse one SSE line (`data: {...}` / `data: [DONE]`).
+/// Parse one dispatched SSE event payload (the joined `data:` lines of
+/// one event, OMP `utils/stream.ts:340-365`).
 ///
-/// Returns `None` for lines that carry no payload (blank lines, `:` comments,
-/// `event:`/`id:`/`retry:` fields). Unknown non-data lines and malformed JSON
-/// are protocol errors, matching the router adapter's strict frame handling.
-pub(crate) fn parse_sse_line(line: &str) -> Option<Result<StreamChunk>> {
-	let trimmed = line.trim();
-	if trimmed.is_empty() || trimmed.starts_with(':') {
-		return None;
-	}
-	if trimmed.starts_with("event:") || trimmed.starts_with("id:") || trimmed.starts_with("retry:") {
-		return None;
-	}
-	let Some(data) = trimmed.strip_prefix("data:") else {
-		return Some(Err(ApiError::new(ErrorCode::Protocol, "malformed router SSE line")));
-	};
+/// Returns `None` for frames that carry nothing the completions loop
+/// consumes — `{}` pings and other choice-less, usage-less objects are
+/// skipped, not protocol errors (OMP `openai-completions.ts:1120-1133`).
+/// A frame carrying both an in-band error and choices/usage parses to a
+/// chunk with `embedded_error` set so the accumulator can apply its
+/// content/usage before raising; a pure error frame errors directly.
+/// Malformed JSON and non-object frames stay protocol errors.
+fn parse_sse_data(data: &str) -> Option<Result<StreamChunk>> {
 	let data = data.trim();
 	if data == "[DONE]" {
 		return Some(Ok(empty_chunk(true)));
 	}
-
 	let value: Value = match serde_json::from_str(data) {
 		Ok(value) => value,
 		Err(_) => {
@@ -506,25 +602,14 @@ pub(crate) fn parse_sse_line(line: &str) -> Option<Result<StreamChunk>> {
 			"router SSE frame must be a JSON object",
 		)));
 	};
-	if let Some(error) = embedded_error(object) {
-		return Some(Err(error));
-	}
-	// An arbitrary JSON object must not deserialize into an all-default chunk
-	// and disappear as if it were a valid empty frame. Accept only frames that
-	// carry a recognized OpenAI stream field, or a top-level error message.
+	let embedded = embedded_error(object);
 	let recognized =
 		object.contains_key("choices") || object.get("usage").is_some_and(Value::is_object);
 	if !recognized {
-		if let Some(message) = ["message", "detail"]
-			.into_iter()
-			.find_map(|key| nonempty_string(object.get(key)))
-		{
-			return Some(Err(ApiError::new(ErrorCode::Protocol, message)));
-		}
-		return Some(Err(ApiError::new(
-			ErrorCode::Protocol,
-			"router SSE frame has no recognized fields",
-		)));
+		return match embedded {
+			Some(error) => Some(Err(error)),
+			None => None,
+		};
 	}
 	let choices: &[Value] = match object.get("choices") {
 		None | Some(Value::Null) => &[][..],
@@ -538,14 +623,38 @@ pub(crate) fn parse_sse_line(line: &str) -> Option<Result<StreamChunk>> {
 	};
 	let mut chunk = match primary_choice(choices) {
 		Ok(Some(choice)) => match parse_choice(choice, true) {
-			Ok(chunk) => chunk,
+			Ok(mut chunk) => {
+				// Fall back to `choices[0].usage` when the top-level usage
+				// is absent (vLLM-style hosts; OMP
+				// `openai-completions.ts:1134-1140`).
+				chunk.usage = parse_usage(object.get("usage"))
+					.or_else(|| parse_usage(choice.get("usage")));
+				chunk
+			},
 			Err(error) => return Some(Err(error)),
 		},
-		Ok(None) => empty_chunk(false),
+		Ok(None) => {
+			let mut chunk = empty_chunk(false);
+			chunk.usage = parse_usage(object.get("usage"));
+			chunk
+		},
 		Err(error) => return Some(Err(error)),
 	};
-	chunk.usage = parse_usage(object.get("usage"));
+	chunk.embedded_error = embedded;
 	Some(Ok(chunk))
+}
+
+/// Parse one SSE line (`data: {...}` / `data: [DONE]`).
+///
+/// Returns `None` for lines that carry no payload (blank lines, `:`
+/// comments, `event:`/`id:`/`retry:` fields and any other unknown field
+/// line, which the SSE framing rules simply ignore — OMP
+/// `utils/stream.ts:340-365`). Multi-`data:` events are joined by
+/// [`sse_stream`] before dispatch; this single-line entry point remains
+/// for direct `data:` lines and tests.
+pub(crate) fn parse_sse_line(line: &str) -> Option<Result<StreamChunk>> {
+	let trimmed = line.trim();
+	trimmed.strip_prefix("data:").and_then(|data| parse_sse_data(data.trim()))
 }
 
 /// Parse a non-streaming OpenAI chat-completion JSON body (or an in-band error
@@ -563,10 +672,11 @@ pub(crate) fn parse_completion_json(body: &[u8]) -> Result<StreamChunk> {
 	let Some(object) = value.as_object() else {
 		return Err(ApiError::new(ErrorCode::Protocol, "router JSON response must be an object"));
 	};
-	if let Some(error) = embedded_error(object) {
-		return Err(error);
-	}
+	let embedded = embedded_error(object);
 	let Some(choices_value) = object.get("choices") else {
+		if let Some(error) = embedded {
+			return Err(error);
+		}
 		if let Some(message) = ["message", "detail"]
 			.into_iter()
 			.find_map(|key| nonempty_string(object.get(key)))
@@ -583,16 +693,11 @@ pub(crate) fn parse_completion_json(body: &[u8]) -> Result<StreamChunk> {
 	})?;
 	let mut chunk = parse_choice(choice, false)?;
 	chunk.is_done = true;
-	chunk.usage = parse_usage(object.get("usage"));
+	chunk.usage = parse_usage(object.get("usage")).or_else(|| parse_usage(choice.get("usage")));
+	chunk.embedded_error = embedded;
 	Ok(chunk)
 }
 
-fn parse_sse_bytes(line: &[u8]) -> Option<Result<StreamChunk>> {
-	match std::str::from_utf8(line) {
-		Ok(text) => parse_sse_line(text),
-		Err(_) => Some(Err(ApiError::new(ErrorCode::Protocol, "router SSE line is not UTF-8"))),
-	}
-}
 
 /// A body whose first meaningful byte is `{` or `[` is a non-SSE JSON
 /// response (some routers ignore `stream: true`), not an SSE record.
@@ -611,8 +716,11 @@ fn line_looks_like_json(line: &[u8]) -> bool {
 ///
 /// Records may be split across transport chunks and the stream may end without
 /// a trailing newline; both are handled by buffering until `\n` and flushing
-/// the tail on EOF. `[DONE]` terminates the stream. EOF after a `finish_reason`
-/// also terminates it: the final reason is carried on a synthetic done chunk.
+/// the tail on EOF. Events are framed by blank lines: successive `data:`
+/// lines join with `\n` before dispatch, and unknown field lines are
+/// ignored (OMP `utils/stream.ts:340-365`). `[DONE]` terminates the
+/// stream. EOF after a `finish_reason` also terminates it: the final
+/// reason is carried on a synthetic done chunk.
 pub(crate) fn sse_stream<S, B>(body: S) -> ChunkStream
 where
 	S: Stream<Item = Result<B>> + Send + Unpin + 'static,
@@ -633,6 +741,10 @@ where
 		seen_line: bool,
 		/// Buffered non-SSE JSON body after detecting a `{`/`[` first line.
 		json: Option<Vec<u8>>,
+		/// `data:` payloads of the event currently being framed; joined
+		/// with `\n` and dispatched on the blank line (OMP
+		/// `utils/stream.ts:340-365`).
+		event_data: Vec<String>,
 	}
 
 	/// Remember the terminal reason a parsed chunk carried.
@@ -668,7 +780,26 @@ where
 			stop_reason,
 			finish_reason,
 			error_message,
+			embedded_error: None,
 		}
+	}
+
+	/// Payload of one `data:` line (one optional leading space is
+	/// framing, not payload), or `None` for any other field line.
+	fn data_value(line: &str) -> Option<String> {
+		let rest = line.trim_start().strip_prefix("data:")?;
+		Some(rest.strip_prefix(' ').unwrap_or(rest).to_string())
+	}
+
+	/// Join the framed `data:` lines of one event with `\n` and parse
+	/// the dispatched payload (OMP `utils/stream.ts:340-365`).
+	fn dispatch_event(event_data: &mut Vec<String>) -> Option<Result<StreamChunk>> {
+		if event_data.is_empty() {
+			return None;
+		}
+		let data = event_data.join("\n");
+		event_data.clear();
+		parse_sse_data(&data)
 	}
 
 	futures::stream::unfold(
@@ -683,6 +814,7 @@ where
 			error_message: None,
 			seen_line: false,
 			json: None,
+			event_data: Vec::new(),
 		},
 		|mut st| async move {
 			loop {
@@ -767,34 +899,52 @@ where
 						st.json = Some(json);
 						continue;
 					}
-					if st.buf[line_start..=line_end]
-						.iter()
-						.any(|byte| !byte.is_ascii_whitespace())
-					{
+					let line_bytes = st.buf[line_start..line_end].to_vec();
+					let line_text = match std::str::from_utf8(&line_bytes) {
+						Ok(text) => text.to_string(),
+						Err(_) => {
+							st.done = true;
+							return Some((
+								Err(ApiError::new(
+									ErrorCode::Protocol,
+									"router SSE line is not UTF-8",
+								)),
+								st,
+							));
+						},
+					};
+					if line_bytes.iter().any(|byte| !byte.is_ascii_whitespace()) {
 						st.seen_line = true;
 					}
-					let parsed = parse_sse_bytes(&st.buf[line_start..=line_end]);
 					st.start = line_end + 1;
 					if st.start == st.buf.len() {
 						st.buf.clear();
 						st.start = 0;
 					}
-					match parsed {
-						None => {},
-						Some(Ok(chunk)) => {
-							record_terminal(
-								&chunk,
-								&mut st.stop_reason,
-								&mut st.finish_reason,
-								&mut st.error_message,
-							);
-							st.pending.push_back(chunk);
-						},
-						Some(Err(err)) => {
-							st.done = true;
-							return Some((Err(err), st));
-						},
+					let content = line_text.strip_suffix('\r').unwrap_or(&line_text);
+					if content.trim().is_empty() {
+						// Blank line dispatches the framed event.
+						match dispatch_event(&mut st.event_data) {
+							None => {},
+							Some(Ok(chunk)) => {
+								record_terminal(
+									&chunk,
+									&mut st.stop_reason,
+									&mut st.finish_reason,
+									&mut st.error_message,
+								);
+								st.pending.push_back(chunk);
+							},
+							Some(Err(err)) => {
+								st.done = true;
+								return Some((Err(err), st));
+							},
+						}
+					} else if let Some(value) = data_value(content) {
+						st.event_data.push(value);
 					}
+					// Any other field line (`event:`/`id:`/`retry:`/unknown)
+					// is framing metadata and is ignored.
 					continue;
 				}
 
@@ -837,9 +987,9 @@ where
 						// reason or trailing usage trailer.
 						let mut tail_done = false;
 						if st.start < st.buf.len() {
-							let tail = &st.buf[st.start..];
-							if !st.seen_line && line_looks_like_json(tail) {
-								match parse_completion_json(tail) {
+							let tail = st.buf[st.start..].to_vec();
+							if !st.seen_line && line_looks_like_json(&tail) {
+								match parse_completion_json(&tail) {
 									Ok(chunk) => {
 										record_terminal(
 											&chunk,
@@ -851,29 +1001,47 @@ where
 										st.pending.push_back(chunk);
 									},
 									Err(err) => {
-										let error = with_json_body_detail(err, tail);
+										let error = with_json_body_detail(err, &tail);
 										return Some((Err(error), st));
 									},
 								}
 							} else {
-								let parsed = parse_sse_bytes(tail);
-								match parsed {
-									None => {},
-									Some(Ok(chunk)) => {
-										record_terminal(
-											&chunk,
-											&mut st.stop_reason,
-											&mut st.finish_reason,
-											&mut st.error_message,
-										);
-										tail_done = chunk.is_done;
-										st.pending.push_back(chunk);
+								match std::str::from_utf8(&tail) {
+									Err(_) => {
+										return Some((
+											Err(ApiError::new(
+												ErrorCode::Protocol,
+												"router SSE line is not UTF-8",
+											)),
+											st,
+										));
 									},
-									Some(Err(err)) => return Some((Err(err), st)),
+									Ok(text) => {
+										let content = text.strip_suffix('\r').unwrap_or(text);
+										if let Some(value) = data_value(content) {
+											st.event_data.push(value);
+										}
+									},
 								}
 							}
 							st.buf.clear();
 							st.start = 0;
+						}
+						// Dispatch any event still framed at EOF (the stream
+						// ended without its blank line).
+						match dispatch_event(&mut st.event_data) {
+							None => {},
+							Some(Ok(chunk)) => {
+								record_terminal(
+									&chunk,
+									&mut st.stop_reason,
+									&mut st.finish_reason,
+									&mut st.error_message,
+								);
+								tail_done = chunk.is_done;
+								st.pending.push_back(chunk);
+							},
+							Some(Err(err)) => return Some((Err(err), st)),
 						}
 						// A closed body after `finish_reason` is a complete turn;
 						// synthesize the terminator so the router sees `is_done`.
@@ -907,6 +1075,18 @@ struct ToolCallAccumulator {
 	id: String,
 	name: String,
 	arguments: String,
+	/// Deep-merged object-form argument fragments (OMP
+	/// `openai-completions.ts:389+` `mergeStreamingArgumentObjects`):
+	/// serialized once by `finish()`, never re-concatenated per chunk.
+	object_args: Option<Value>,
+	/// True once a string-form fragment landed on this slot; mixing
+	/// string fragments with object fragments on one slot is Protocol.
+	has_string_args: bool,
+	/// Identity bytes already charged against the accumulated-size cap,
+	/// so repeated id/name deltas for one slot are charged once, not
+	/// once per delta.
+	charged_id: usize,
+	charged_name: usize,
 }
 
 fn id_compatible(current: &str, incoming: Option<&str>) -> bool {
@@ -920,9 +1100,34 @@ fn id_compatible(current: &str, incoming: Option<&str>) -> bool {
 }
 
 fn complete_tool_call(call: &ToolCallAccumulator) -> bool {
-	!call.name.trim().is_empty()
-		&& !call.arguments.trim().is_empty()
-		&& serde_json::from_str::<Value>(&call.arguments).is_ok()
+	if call.name.trim().is_empty() {
+		return false;
+	}
+	if let Some(object_args) = &call.object_args {
+		return object_args.is_object();
+	}
+	!call.arguments.trim().is_empty() && serde_json::from_str::<Value>(&call.arguments).is_ok()
+}
+
+/// Deep-merge one object-form argument fragment into the accumulated
+/// value: nested objects merge by key, later keys win (OMP
+/// `openai-completions.ts:389+`).
+fn merge_argument_objects(accumulated: &mut Value, fragment: Value) {
+	match (accumulated, fragment) {
+		(Value::Object(target), Value::Object(source)) => {
+			for (key, value) in source {
+				match target.get_mut(&key) {
+					Some(existing) => merge_argument_objects(existing, value),
+					None => {
+						target.insert(key, value);
+					},
+				}
+			}
+		},
+		(target, source) => {
+			*target = source;
+		},
+	}
 }
 
 /// Decide whether an incoming id delta belongs to an existing accumulator.
@@ -994,6 +1199,7 @@ pub(crate) struct StreamAccumulator {
 	had_reasoning: bool,
 	had_refusal: bool,
 	finish_reason: Option<String>,
+	done_seen: bool,
 	accumulated: usize,
 }
 
@@ -1111,11 +1317,10 @@ impl StreamAccumulator {
 					},
 					_ => false,
 				};
-				let current_args_complete = !call.arguments.trim().is_empty()
-					&& serde_json::from_str::<Value>(&call.arguments).is_ok();
+				let current_args_complete = complete_tool_call(call);
 				(name_conflict, current_args_complete)
 			};
-			if name_conflict && current_args_complete && delta.arguments_delta.is_some() {
+			if name_conflict && current_args_complete && (delta.arguments_delta.is_some() || delta.arguments_object.is_some()) {
 				return self.new_slot(None, None);
 			}
 			return slot;
@@ -1123,21 +1328,68 @@ impl StreamAccumulator {
 		self.new_slot(None, None)
 	}
 
-	fn push_tool_delta(&mut self, delta: ToolCallDelta) -> usize {
+	/// Apply one tool-call delta; returns the slot and the bytes to
+	/// charge against the accumulated cap (identity growth since the
+	/// last charge for this slot — repeated id/name deltas charge
+	/// nothing further — plus this fragment).
+	fn push_tool_delta(&mut self, delta: ToolCallDelta) -> Result<(usize, usize)> {
 		let slot = self.resolve_tool_slot(&delta);
-		let entry = &mut self.tool_calls[slot];
-		merge_identity(&mut entry.id, delta.id.as_deref());
-		merge_identity(&mut entry.name, delta.name.as_deref());
-		if let Some(arguments) = delta.arguments_delta
-			&& !arguments.is_empty()
+		let mut charged = 0usize;
 		{
-			entry.arguments.push_str(&arguments);
+			let entry = &mut self.tool_calls[slot];
+			if delta.arguments_object.is_some() && entry.has_string_args {
+				return Err(ApiError::new(
+					ErrorCode::Protocol,
+					"tool call arguments mix string and object fragments",
+				));
+			}
+			if delta.arguments_delta.as_deref().is_some_and(|text| !text.is_empty())
+				&& entry.object_args.is_some()
+			{
+				return Err(ApiError::new(
+					ErrorCode::Protocol,
+					"tool call arguments mix string and object fragments",
+				));
+			}
+			merge_identity(&mut entry.id, delta.id.as_deref());
+			merge_identity(&mut entry.name, delta.name.as_deref());
+			charged += entry.id.len().saturating_sub(entry.charged_id);
+			entry.charged_id = entry.id.len();
+			charged += entry.name.len().saturating_sub(entry.charged_name);
+			entry.charged_name = entry.name.len();
+			if let Some(arguments) = delta.arguments_delta.as_ref().filter(|text| !text.is_empty()) {
+				entry.has_string_args = true;
+				entry.arguments.push_str(arguments);
+				charged += arguments.len();
+			}
+			if let Some(fragment) = delta.arguments_object.clone() {
+				charged += fragment.to_string().len();
+				match &mut entry.object_args {
+					Some(accumulated) => merge_argument_objects(accumulated, fragment),
+					None => entry.object_args = Some(fragment),
+				}
+			}
 		}
 		self.last_slot = Some(slot);
-		slot
+		Ok((slot, charged))
+	}
+
+	/// Whether any chunk carried a `finish_reason` (drives the router's
+	/// post-finish grace window in `consume_stream_chunks`).
+	pub(crate) fn finish_reason_seen(&self) -> bool {
+		self.finish_reason.is_some()
 	}
 
 	/// Fold one parsed chunk into the accumulated response.
+	///
+	/// Content, reasoning, usage and tool deltas of the chunk are
+	/// applied first — including live delta emission — and only then is
+	/// a deferred error raised (embedded provider error, or an
+	/// error-valued `finish_reason`): the final delta of an error frame
+	/// must not be dropped (OMP `openai-completions.ts:1159+` processes
+	/// the delta before throwing at `:1395+`). `finish_reason="error"`
+	/// (and the capacity wording `insufficient_system_resource`) maps to
+	/// retryable `Unavailable`; other error reasons stay `Protocol`.
 	pub(crate) fn push(&mut self, chunk: StreamChunk, on_delta: &DeltaCallback) -> Result<()> {
 		let StreamChunk {
 			content,
@@ -1145,28 +1397,48 @@ impl StreamAccumulator {
 			refusal,
 			tool_call_deltas,
 			usage,
-			is_done: _,
+			is_done,
 			stop_reason,
 			finish_reason,
 			error_message,
+			embedded_error,
 		} = chunk;
 		if let Some(reason) = finish_reason {
 			self.finish_reason = Some(reason);
 		}
-		if let Some(message) = error_message {
-			let mut error = ApiError::new(ErrorCode::Protocol, message);
-			error.details = Some(json!({
-				"finish_reason": self.finish_reason.as_deref().map(safe_reason_detail),
-			}));
-			return Err(error);
+		if is_done {
+			self.done_seen = true;
 		}
-		if stop_reason == Some(StopReason::Error) {
-			let mut error =
-				ApiError::new(ErrorCode::Protocol, "router stream reported an error finish_reason");
+		let finish_is_unavailable = self.finish_reason.as_deref().is_some_and(|reason| {
+			reason.eq_ignore_ascii_case("error")
+				|| reason.eq_ignore_ascii_case("insufficient_system_resource")
+		});
+		let mut deferred_error = embedded_error;
+		if deferred_error.is_none()
+			&& let Some(message) = error_message
+		{
+			let code = if finish_is_unavailable {
+				ErrorCode::Unavailable
+			} else {
+				ErrorCode::Protocol
+			};
+			let mut error = ApiError::new(code, message);
 			error.details = Some(json!({
 				"finish_reason": self.finish_reason.as_deref().map(safe_reason_detail),
 			}));
-			return Err(error);
+			deferred_error = Some(error);
+		}
+		if deferred_error.is_none() && stop_reason == Some(StopReason::Error) {
+			let code = if finish_is_unavailable {
+				ErrorCode::Unavailable
+			} else {
+				ErrorCode::Protocol
+			};
+			let mut error = ApiError::new(code, "router stream reported an error finish_reason");
+			error.details = Some(json!({
+				"finish_reason": self.finish_reason.as_deref().map(safe_reason_detail),
+			}));
+			deferred_error = Some(error);
 		}
 		if let Some(usage) = usage
 			&& has_usage(&usage)
@@ -1176,10 +1448,25 @@ impl StreamAccumulator {
 		if let Some(reasoning) = reasoning
 			&& !reasoning.is_empty()
 		{
-			self.add_accumulated(reasoning.len())?;
-			self.had_reasoning = true;
-			self.reasoning.push_str(&reasoning);
-			on_delta(ModelDelta::Reasoning(reasoning));
+			// Cumulative hosts resend the growing reasoning text each
+			// chunk: when the incoming text has everything accumulated
+			// so far as a prefix it replaces the accumulation (only the
+			// new suffix is emitted/charged); otherwise it is a plain
+			// delta and appends (OMP `openai-completions.ts:980-1002`
+			// `appendThinkingDelta` cumulative handling).
+			let suffix: String = if !self.reasoning.is_empty() && reasoning.starts_with(self.reasoning.as_str()) {
+				let suffix = reasoning[self.reasoning.len()..].to_string();
+				self.reasoning = reasoning;
+				suffix
+			} else {
+				self.reasoning.push_str(&reasoning);
+				reasoning
+			};
+			if !suffix.is_empty() {
+				self.add_accumulated(suffix.len())?;
+				self.had_reasoning = true;
+				on_delta(ModelDelta::Reasoning(suffix));
+			}
 		}
 		if let Some(refusal) = refusal
 			&& !refusal.is_empty()
@@ -1195,16 +1482,17 @@ impl StreamAccumulator {
 			on_delta(ModelDelta::Text(content));
 		}
 		for delta in tool_call_deltas {
-			let added = delta.id.as_ref().map_or(0, String::len)
-				+ delta.name.as_ref().map_or(0, String::len)
-				+ delta.arguments_delta.as_ref().map_or(0, String::len);
-			self.add_accumulated(added)?;
 			// Capture the raw fragment before the merge consumes the
 			// delta, then surface the *resolved* slot identity so
 			// consumers can key the ephemeral preview without
-			// re-implementing slot resolution.
+			// re-implementing slot resolution. Object-form fragments
+			// emit no per-chunk preview text (concatenating their JSON
+			// would be invalid); `finish()` serializes the merged
+			// object once (OMP `openai-completions.ts:858-876`).
 			let arguments_delta = delta.arguments_delta.clone().unwrap_or_default();
-			let slot = self.push_tool_delta(delta);
+			let has_object_fragment = delta.arguments_object.is_some();
+			let (slot, charged) = self.push_tool_delta(delta)?;
+			self.add_accumulated(charged)?;
 			let (id, name) = {
 				let entry = &self.tool_calls[slot];
 				(
@@ -1212,11 +1500,14 @@ impl StreamAccumulator {
 					(!entry.name.is_empty()).then(|| entry.name.clone()),
 				)
 			};
-			if !arguments_delta.is_empty() || id.is_some() {
+			if (!arguments_delta.is_empty() && !has_object_fragment) || id.is_some() {
 				on_delta(ModelDelta::ToolArguments { slot, id, name, arguments_delta });
 			}
 		}
-		Ok(())
+		match deferred_error {
+			Some(error) => Err(error),
+			None => Ok(()),
+		}
 	}
 
 	/// Validate accumulated calls and produce the final response.
@@ -1236,7 +1527,12 @@ impl StreamAccumulator {
 			if !seen.insert(accumulator.id.clone()) {
 				return Err(ApiError::new(ErrorCode::Protocol, "duplicate tool call id"));
 			}
-			let mut arguments: Value = if accumulator.arguments.trim().is_empty() {
+			// Object fragments were deep-merged as fragments arrived;
+			// the merged value is authoritative here (serialized once,
+			// never re-parsed from a concatenation).
+			let mut arguments: Value = if let Some(object_args) = accumulator.object_args.take() {
+				object_args
+			} else if accumulator.arguments.trim().is_empty() {
 				Value::Object(serde_json::Map::new())
 			} else {
 				match serde_json::from_str(&accumulator.arguments) {
@@ -1273,9 +1569,16 @@ impl StreamAccumulator {
 		calls.sort_by_key(|(order, _)| *order);
 		let tool_calls = calls.into_iter().map(|(_, call)| call).collect::<Vec<_>>();
 		if self.text.trim().is_empty() && tool_calls.is_empty() {
-			let benign_stop = self.finish_reason.as_deref().is_some_and(|reason| {
-				reason.eq_ignore_ascii_case("stop") || reason.eq_ignore_ascii_case("end")
-			});
+			// `[DONE]` without any `finish_reason` finalizes as a stop
+			// (OMP `openai-completions.ts:1355-1368` maps a null reason
+			// to stop): an empty/reasoning-only body then flows to the
+			// engine's empty-stop handling instead of dying here as a
+			// non-retryable Protocol error.
+			let benign_done = self.done_seen && self.finish_reason.is_none();
+			let benign_stop = benign_done
+				|| self.finish_reason.as_deref().is_some_and(|reason| {
+					reason.eq_ignore_ascii_case("stop") || reason.eq_ignore_ascii_case("end")
+				});
 			if benign_stop && !self.had_refusal {
 				return Ok(ModelResponse {
 					text: self.text,
@@ -1311,7 +1614,12 @@ impl StreamAccumulator {
 				"text_chars": self.text.chars().count(),
 				"tool_calls": 0,
 			});
-			return Err(ApiError { code: ErrorCode::Protocol, message, details: Some(details) });
+			return Err(ApiError {
+				code: ErrorCode::Protocol,
+				message,
+				details: Some(details),
+				retry_after_ms: None,
+			});
 		}
 		Ok(ModelResponse {
 			text: self.text,
@@ -1358,11 +1666,11 @@ mod tests {
 	}
 
 	#[test]
-	fn parse_rejects_unknown_lines_and_malformed_json() {
-		let err = parse_sse_line("garbage")
-			.expect("some")
-			.expect_err("malformed line");
-		assert_eq!(err.code, ErrorCode::Protocol);
+	fn parse_ignores_unknown_fields_and_rejects_malformed_json() {
+		// Unknown field lines are framing metadata, not payload (OMP
+		// `utils/stream.ts:340-365` ignores them).
+		assert!(parse_sse_line("garbage").is_none());
+		assert!(parse_sse_line("x-keepalive: 1").is_none());
 
 		let err = parse_sse_line("data: {not json}")
 			.expect("some")
@@ -1376,12 +1684,17 @@ mod tests {
 	}
 
 	#[test]
-	fn parse_rejects_unknown_object_frames_and_accepts_usage_or_choices_frames() {
-		for line in [r#"data: {"message":"upstream error"}"#, r#"data: {"unexpected":true}"#] {
-			let err = parse_sse_line(line)
-				.expect("object frame")
-				.expect_err("unrecognized object frame");
-			assert_eq!(err.code, ErrorCode::Protocol);
+	fn parse_skips_choice_less_non_usage_frames_and_accepts_usage_or_choices_frames() {
+		// `{}` pings and other choice-less, usage-less frames are
+		// skipped, not protocol errors (OMP
+		// `openai-completions.ts:1120-1133`).
+		for line in [
+			r#"data: {}"#,
+			r#"data: {"message":"upstream error"}"#,
+			r#"data: {"unexpected":true}"#,
+			r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk"}"#,
+		] {
+			assert!(parse_sse_line(line).is_none(), "frame must be skipped: {line}");
 		}
 
 		let usage = parse(r#"data: {"usage":{"total_tokens":3}}"#);
@@ -1680,7 +1993,8 @@ mod tests {
 		assert_eq!(chunk.reasoning.as_deref(), Some("think"));
 		assert_eq!(chunk.refusal.as_deref(), Some("no"));
 		assert_eq!(chunk.tool_call_deltas[0].index, Some(1));
-		assert_eq!(chunk.tool_call_deltas[0].arguments_delta.as_deref(), Some(r#"{"command":"ls"}"#));
+		assert_eq!(chunk.tool_call_deltas[0].arguments_delta, None);
+		assert_eq!(chunk.tool_call_deltas[0].arguments_object, Some(json!({"command": "ls"})));
 
 		let chunk = parse(
 			r#"data: {"choices":[{"delta":{"reasoning_content":[{"type":"thinking","text":"deep "},{"type":"thinking","text":"thought"}]}}]}"#,
@@ -1705,18 +2019,16 @@ mod tests {
 	}
 
 	#[test]
-	fn parse_handles_string_error_and_message_payloads() {
+	fn parse_handles_string_error_and_skips_message_payloads() {
 		let err = parse_sse_line(r#"data: {"error":"boom"}"#)
 			.expect("some")
 			.expect_err("string error");
 		assert_eq!(err.code, ErrorCode::Protocol);
 		assert!(err.message.contains("boom"));
 
-		let err = parse_sse_line(r#"data: {"message":"upstream failed"}"#)
-			.expect("some")
-			.expect_err("message payload");
-		assert_eq!(err.code, ErrorCode::Protocol);
-		assert!(err.message.contains("upstream failed"));
+		// A bare `message` object with no choices/usage/error is a
+		// choice-less non-usage frame and is skipped, not an error.
+		assert!(parse_sse_line(r#"data: {"message":"upstream failed"}"#).is_none());
 	}
 
 	#[test]
@@ -2229,6 +2541,179 @@ mod tests {
 			.expect_err("error payload");
 		assert_eq!(err.code, ErrorCode::Protocol);
 		assert!(err.message.contains("model failed"));
+		assert!(stream.next().await.is_none());
+	}
+
+	#[test]
+	fn embedded_error_types_map_to_retryable_codes() {
+		let cases = [
+			(r#"data: {"error":{"type":"SERVICE_UNAVAILABLE","message":"down"}}"#, ErrorCode::Unavailable),
+			(r#"data: {"error":{"type":"INTERNAL","message":"oops"}}"#, ErrorCode::Unavailable),
+			(r#"data: {"error":{"code":"internal_error","message":"oops"}}"#, ErrorCode::Unavailable),
+			(r#"data: {"error":{"type":"TOO_MANY_REQUESTS","message":"slow down"}}"#, ErrorCode::RateLimited),
+			(r#"data: {"error":{"code":429,"message":"slow down"}}"#, ErrorCode::RateLimited),
+			(r#"data: {"error":{"type":"REQUEST_TIMEOUT","message":"late"}}"#, ErrorCode::Timeout),
+			(r#"data: {"error":{"type":"invalid_request_error","message":"bad"}}"#, ErrorCode::Protocol),
+		];
+		for (line, expected) in cases {
+			let err = parse_sse_line(line).expect("some").expect_err("error frame");
+			assert_eq!(err.code, expected, "{line}");
+		}
+		let retryable = parse_sse_line(
+			r#"data: {"error":{"type":"SERVICE_UNAVAILABLE","message":"down","retry_after":2}}"#,
+		)
+		.expect("some")
+		.expect_err("error frame");
+		assert_eq!(retryable.retry_after_ms, Some(2000));
+	}
+
+	#[test]
+	fn error_finish_applies_content_before_raising_unavailable() {
+		let (delta, deltas) = recording_delta_sink();
+		let mut accumulator = StreamAccumulator::default();
+		let err = accumulator
+			.push(
+				parse(r#"data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"error"}]}"#),
+				&delta,
+			)
+			.expect_err("error finish reason");
+		assert_eq!(err.code, ErrorCode::Unavailable);
+		let recorded = deltas.lock().expect("deltas").clone();
+		assert_eq!(recorded, vec![ModelDelta::Text("partial".to_string())]);
+	}
+
+	#[test]
+	fn embedded_error_with_choices_applies_content_before_raising() {
+		let (delta, deltas) = recording_delta_sink();
+		let mut accumulator = StreamAccumulator::default();
+		let chunk = parse(
+			r#"data: {"error":{"type":"SERVICE_UNAVAILABLE","message":"down"},"choices":[{"delta":{"content":"kept"}}]}"#,
+		);
+		let err = accumulator.push(chunk, &delta).expect_err("embedded error");
+		assert_eq!(err.code, ErrorCode::Unavailable);
+		assert_eq!(
+			deltas.lock().expect("deltas").clone(),
+			vec![ModelDelta::Text("kept".to_string())]
+		);
+	}
+
+	#[test]
+	fn accumulator_deep_merges_object_argument_fragments() {
+		let delta = delta_sink();
+		let mut accumulator = StreamAccumulator::default();
+		for line in [
+			r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"write","arguments":{"path":"a","nested":{"x":1}}}}]}}]}"#,
+			r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":{"nested":{"y":2},"content":"hi"}}}]}}]}"#,
+			r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":{"path":"b"}}}]}}]}"#,
+			"data: [DONE]",
+		] {
+			accumulator.push(parse(line), &delta).expect("push");
+		}
+		let response = accumulator.finish().expect("merged response");
+		assert_eq!(response.tool_calls.len(), 1);
+		assert_eq!(response.tool_calls[0].arguments["path"], "b");
+		assert_eq!(response.tool_calls[0].arguments["content"], "hi");
+		assert_eq!(response.tool_calls[0].arguments["nested"]["x"], 1);
+		assert_eq!(response.tool_calls[0].arguments["nested"]["y"], 2);
+
+		// Mixing string and object fragments on one slot is Protocol.
+		let mut mixed = StreamAccumulator::default();
+		mixed
+			.push(
+				parse(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"read","arguments":"{\"path\":"}}]}}]}"#),
+				&delta,
+			)
+			.expect("string fragment");
+		let err = mixed
+			.push(
+				parse(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":{"path":"a"}}}]}}]}"#),
+				&delta,
+			)
+			.expect_err("mixed fragments");
+		assert_eq!(err.code, ErrorCode::Protocol);
+	}
+
+	#[test]
+	fn choice_level_usage_and_float_counts_parse() {
+		let chunk = parse(
+			r#"data: {"choices":[{"delta":{"content":"hi"},"usage":{"prompt_tokens":4096.0,"completion_tokens":12.0}}]}"#,
+		);
+		let usage = chunk.usage.expect("choice usage fallback");
+		assert_eq!(usage.input_tokens, Some(4096));
+		assert_eq!(usage.output_tokens, Some(12));
+
+		let top = parse_usage(Some(&json!({"prompt_tokens": 20.0, "completion_tokens": 2.5})))
+			.expect("top-level float counts");
+		assert_eq!(top.input_tokens, Some(20));
+		assert_eq!(top.output_tokens, None, "fractional counts do not count");
+	}
+
+	#[test]
+	fn cumulative_reasoning_replaces_instead_of_appending() {
+		let (delta, deltas) = recording_delta_sink();
+		let mut accumulator = StreamAccumulator::default();
+		for line in [
+			r#"data: {"choices":[{"delta":{"reasoning_content":"plan"}}]}"#,
+			r#"data: {"choices":[{"delta":{"reasoning_content":"plan more"}}]}"#,
+			r#"data: {"choices":[{"delta":{"reasoning_content":"plan more"}}]}"#,
+			r#"data: {"choices":[{"delta":{"content":"answer"}}]}"#,
+			"data: [DONE]",
+		] {
+			accumulator.push(parse(line), &delta).expect("push");
+		}
+		let response = accumulator.finish().expect("response");
+		assert_eq!(response.reasoning, "plan more");
+		assert_eq!(
+			deltas.lock().expect("deltas").clone(),
+			vec![
+				ModelDelta::Reasoning("plan".to_string()),
+				ModelDelta::Reasoning(" more".to_string()),
+				ModelDelta::Text("answer".to_string()),
+			]
+		);
+	}
+
+	#[test]
+	fn done_only_empty_and_reasoning_only_finalize_benign() {
+		let delta = delta_sink();
+		let mut empty = StreamAccumulator::default();
+		empty.push(parse("data: [DONE]"), &delta).expect("done");
+		let response = empty.finish().expect("DONE-only empty is benign");
+		assert!(response.text.is_empty());
+		assert!(response.finish_reason.is_none());
+
+		let mut reasoning_only = StreamAccumulator::default();
+		reasoning_only
+			.push(parse(r#"data: {"choices":[{"delta":{"reasoning_content":"thinking"}}]}"#), &delta)
+			.expect("reasoning");
+		reasoning_only.push(parse("data: [DONE]"), &delta).expect("done");
+		let response = reasoning_only.finish().expect("DONE-only reasoning-only is benign");
+		assert_eq!(response.reasoning, "thinking");
+
+		// Without DONE, an empty accumulation still errors.
+		let err = StreamAccumulator::default().finish().expect_err("no terminal event");
+		assert_eq!(err.code, ErrorCode::Protocol);
+	}
+
+	#[tokio::test]
+	async fn sse_stream_joins_multi_data_event_and_skips_ping_frames() {
+		let body = concat!(
+			"x-keepalive: 1\n",
+			"data: {}\n",
+			"\n",
+			"data: {\"choices\":[{\"delta\":{\"content\":\n",
+			"data: \"hi\"}}]}\n",
+			"\n",
+			"data: [DONE]\n",
+			"\n",
+		)
+		.as_bytes()
+		.to_vec();
+		let mut stream = sse_stream(futures::stream::iter(vec![Ok::<_, ApiError>(body)]));
+		let chunk = stream.next().await.expect("content chunk").expect("parsed");
+		assert_eq!(chunk.content.as_deref(), Some("hi"));
+		let done = stream.next().await.expect("done chunk").expect("parsed");
+		assert!(done.is_done);
 		assert!(stream.next().await.is_none());
 	}
 }
