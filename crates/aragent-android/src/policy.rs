@@ -141,6 +141,10 @@ mod tests {
 			ast_grep: PolicyAction::Deny,
 			todo: PolicyAction::Allow,
 			think: PolicyAction::Allow,
+			web_search: PolicyAction::Allow,
+			ask: PolicyAction::Allow,
+			ast_edit: PolicyAction::Allow,
+			eval: PolicyAction::Allow,
 		};
 		let policy = policy(config);
 		assert_eq!(policy.evaluate("read", &json!({ "path": "a.txt" })), PolicyAction::Allow);

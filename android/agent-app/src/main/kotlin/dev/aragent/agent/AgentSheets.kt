@@ -290,7 +290,7 @@ internal fun AskCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
-                    imageVector = AragentIcons.Outlined.Chat,
+                    imageVector = AragentIcons.AutoMirrored.Outlined.Chat,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                 )

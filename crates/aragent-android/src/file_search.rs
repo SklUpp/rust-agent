@@ -729,7 +729,7 @@ impl FileSearch for WalkerFileSearch {
 			if tree_has_parse_error(&ast) {
 				parse_errors.push(format!("{display}: parse error (syntax tree contains error nodes)"));
 			}
-			match rewrite_source(&source, rules) {
+			match rewrite_source(&source, language, rules) {
 				Ok((after, replacements)) => {
 					if replacements > 0 && after != source {
 						files.push(AstEditFilePreview {
