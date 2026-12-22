@@ -578,7 +578,7 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 						edit_context_after,
 						finished,
 						finished_at,
-						..,
+						..
 					} = &mut items[index]
 					{
 						*content = data.content.clone();
