@@ -146,9 +146,9 @@ fun ToolExecutionCard(
                     .fillMaxWidth()
                     .heightIn(min = AragentDimensTokens.touchTarget)
                     .clickable { expanded = !expanded }
-                    .padding(start = 10.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     imageVector = icon,
@@ -239,8 +239,8 @@ fun ToolExecutionCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ToolArgsBlock(
                         lines = presentation.argLines,
@@ -334,7 +334,7 @@ private fun CollapsedToolPreview(
         shape = MaterialTheme.shapes.small,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 8.dp, end = 8.dp, bottom = 6.dp),
+            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
     ) {
         Column(
             modifier = Modifier

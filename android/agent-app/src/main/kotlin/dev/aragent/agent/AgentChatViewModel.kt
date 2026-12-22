@@ -43,6 +43,10 @@ data class UiSession(
     val id: String,
     val createdAt: Long,
     val workspace: String = "",
+    val title: String = "",
+    val lastActivityAt: Long? = null,
+    val fileSizeBytes: Long? = null,
+    val model: String = "",
 )
 
 data class UiApproval(
@@ -106,6 +110,7 @@ class AgentChatViewModel(
     private var activeTurnStarted = false
     private var lastReplayedSessionId: String? = null
     private var lastReplayedSeq: Long = -1L
+    private val localSessionTitles = mutableMapOf<String, String>()
 
     @Volatile
     private var cachedManagementSecret: String? = null
@@ -508,6 +513,19 @@ class AgentChatViewModel(
         }
     }
 
+    fun renameSessionLocally(sessionId: String, title: String) {
+        val trimmed = title.trim()
+        if (sessionId.isBlank() || trimmed.isEmpty()) return
+        localSessionTitles[sessionId] = trimmed
+        _state.update { state ->
+            state.copy(
+                sessions = state.sessions.map { session ->
+                    if (session.id == sessionId) session.copy(title = trimmed) else session
+                },
+            )
+        }
+    }
+
     fun openSession(id: String) {
         val snapshot = _state.value
         if (snapshot.running || snapshot.connecting || snapshot.sessionBusy) return
@@ -654,6 +672,14 @@ class AgentChatViewModel(
                                 id = id,
                                 createdAt = obj.longOrNull("created_at") ?: 0L,
                                 workspace = obj.stringOrNull("workspace").orEmpty(),
+                                title = localSessionTitles[id] ?: obj.stringOrNull("title").orEmpty(),
+                                lastActivityAt = obj.longOrNull("last_activity_at")
+                                    ?: obj.longOrNull("updated_at")
+                                    ?: obj.longOrNull("lastActivityAt"),
+                                fileSizeBytes = obj.longOrNull("file_size_bytes")
+                                    ?: obj.longOrNull("size_bytes")
+                                    ?: obj.longOrNull("fileSizeBytes"),
+                                model = obj.stringOrNull("model").orEmpty(),
                             )
                         }
                     }

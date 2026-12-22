@@ -1097,6 +1097,23 @@ object AragentIcons {
             }
         }
 
+        val Pause: ImageVector by lazy {
+            aragentIcon("Outlined.Pause") {
+                moveTo(6.0f, 19.0f)
+                horizontalLineToRelative(4.0f)
+                verticalLineTo(5.0f)
+                horizontalLineTo(6.0f)
+                verticalLineToRelative(14.0f)
+                close()
+                moveTo(14.0f, 5.0f)
+                verticalLineToRelative(14.0f)
+                horizontalLineToRelative(4.0f)
+                verticalLineTo(5.0f)
+                horizontalLineToRelative(-4.0f)
+                close()
+            }
+        }
+
         val Security: ImageVector by lazy {
             aragentIcon("Outlined.Security") {
                 moveTo(12.0f, 1.0f)

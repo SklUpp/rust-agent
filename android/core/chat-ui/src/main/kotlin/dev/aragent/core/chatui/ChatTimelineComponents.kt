@@ -95,8 +95,8 @@ fun UserMessageBubble(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (!compact) {
                     Row(
@@ -210,8 +210,8 @@ fun AssistantMessageCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (compact) {
                     if (isAdvisor || hasStatus) {
@@ -380,8 +380,8 @@ private fun ThinkingBlock(
         .fillMaxWidth()
         .heightIn(max = maxHeight)
         .verticalScroll(scrollState)
-        .padding(horizontal = 8.dp)
-        .padding(bottom = 6.dp)
+        .padding(horizontal = 12.dp)
+        .padding(bottom = 8.dp)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = MaterialTheme.shapes.small,
@@ -393,9 +393,9 @@ private fun ThinkingBlock(
                     .fillMaxWidth()
                     .heightIn(min = AragentDimensTokens.touchTarget)
                     .clickable { expanded = !expanded }
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     imageVector = AragentIcons.Outlined.Psychology,
@@ -565,5 +565,5 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
         }
         message.tokensPerSecond?.takeIf { it > 0.0 }?.let { parts += "%.1f tok/s".format(it) }
     }
-    return parts.joinToString(" · ")
+    return parts.joinToString(" | ")
 }

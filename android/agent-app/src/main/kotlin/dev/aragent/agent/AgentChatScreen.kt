@@ -19,23 +19,21 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,7 +44,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -63,6 +60,7 @@ import dev.aragent.core.chatui.ChatComposerCore
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatStatusBar
+import dev.aragent.core.chatui.ChatStatusKind
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ChatTurnFooter
 import dev.aragent.core.chatui.ChatTurnOutcome
@@ -85,7 +83,6 @@ import kotlinx.coroutines.launch
 fun AgentChatScreen(viewModel: AgentChatViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var modelPickerOpen by rememberSaveable { mutableStateOf(false) }
-    var menuOpen by rememberSaveable { mutableStateOf(false) }
     var sessionInfoOpen by rememberSaveable { mutableStateOf(false) }
     val canMutateSession = state.connected &&
         !state.connecting &&
@@ -138,12 +135,50 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
     } else {
         state.model
     }
-    val contextLabel = sessionContextLabel(state)
+    val workspaceLabel = remember(state.sessionInfo.workspace) {
+        val workspace = state.sessionInfo.workspace.trim()
+        if (workspace.isNotEmpty()) workspaceDisplayName(workspace) else ""
+    }
+    val sessionShort = state.sessionId?.takeIf { it.isNotBlank() }?.let(::shortSessionId).orEmpty()
+    val sessionFallback = sessionContextLabel(state)
     val statusLabel = agentStatusLabel(state)
-    val tokenTotals = remember(state.timeline) { aggregateTimelineTokens(state.timeline) }
-    Scaffold(
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-    ) { padding ->
+    val statusKind = when {
+        state.approval != null -> ChatStatusKind.Paused
+        state.running || state.connecting -> ChatStatusKind.Working
+        else -> ChatStatusKind.Ready
+    }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = !state.providerOpen && !state.connecting,
+        drawerContent = {
+            AgentSidebar(
+                state = state,
+                canMutateSession = canMutateSession,
+                onSessions = {
+                    scope.launch {
+                        drawerState.close()
+                        viewModel.openSessions()
+                    }
+                },
+                onProviders = {
+                    scope.launch {
+                        drawerState.close()
+                        viewModel.openProviders()
+                    }
+                },
+                onCancelTurn = {
+                    scope.launch {
+                        drawerState.close()
+                        viewModel.cancelTurn()
+                    }
+                },
+            )
+        },
+    ) {
+        Scaffold(
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        ) { padding ->
         BackHandler(enabled = state.providerOpen) {
             viewModel.closeProviders()
         }
@@ -222,97 +257,29 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                         state = state,
                         viewModel = viewModel,
                         menuActions = menuActions,
+                        onOpenSidebar = {
+                            scope.launch { drawerState.open() }
+                        },
                         statusBar = {
                             ChatStatusBar(
                                 status = statusLabel,
                                 active = state.running,
                                 model = modelPillText,
-                                session = contextLabel,
-                                tokensIn = tokenTotals.tokensIn,
-                                tokensOut = tokenTotals.tokensOut,
-                                cacheRead = tokenTotals.cacheRead,
-                                cacheWrite = tokenTotals.cacheWrite,
+                                session = if (workspaceLabel.isNotBlank()) {
+                                    sessionShort
+                                } else {
+                                    sessionFallback
+                                },
+                                statusKind = statusKind,
+                                workspace = workspaceLabel,
+                                // Backend does not expose a context window yet; renders "ctx —".
+                                contextPercent = null,
                                 onModelClick = if (state.connected && !state.connecting) {
                                     { modelPickerOpen = true }
                                 } else {
                                     null
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                                trailing = {
-                                    Box {
-                                        IconButton(
-                                            onClick = { menuOpen = true },
-                                            modifier = Modifier.size(AragentDimensTokens.touchTarget),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.MoreVert,
-                                                contentDescription = stringResource(R.string.more_actions),
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = menuOpen,
-                                            onDismissRequest = { menuOpen = false },
-                                        ) {
-                                            AgentMenuItem(
-                                                text = stringResource(R.string.menu_sessions),
-                                                icon = AragentIcons.Outlined.History,
-                                                onClick = {
-                                                    menuOpen = false
-                                                    viewModel.openSessions()
-                                                },
-                                                enabled = canMutateSession,
-                                            )
-                                            AgentMenuItem(
-                                                text = stringResource(R.string.menu_new_session),
-                                                icon = Icons.Outlined.Add,
-                                                onClick = {
-                                                    menuOpen = false
-                                                    viewModel.newSession()
-                                                },
-                                                enabled = canMutateSession,
-                                            )
-                                            AgentMenuItem(
-                                                text = stringResource(R.string.menu_session_info),
-                                                icon = Icons.Outlined.Info,
-                                                onClick = {
-                                                    menuOpen = false
-                                                    sessionInfoOpen = true
-                                                },
-                                            )
-                                            AgentMenuItem(
-                                                text = stringResource(R.string.providers_title),
-                                                icon = AragentIcons.Outlined.Router,
-                                                onClick = {
-                                                    menuOpen = false
-                                                    viewModel.openProviders()
-                                                },
-                                                enabled = canMutateSession,
-                                            )
-                                            AgentMenuItem(
-                                                text = stringResource(R.string.menu_refresh_models),
-                                                icon = Icons.Outlined.Refresh,
-                                                onClick = {
-                                                    menuOpen = false
-                                                    viewModel.refreshModels()
-                                                },
-                                                enabled = state.connected &&
-                                                    !state.connecting &&
-                                                    !state.modelsLoading,
-                                            )
-                                            if (state.running) {
-                                                AgentMenuItem(
-                                                    text = stringResource(R.string.menu_cancel_turn),
-                                                    icon = AragentIcons.Outlined.Stop,
-                                                    onClick = {
-                                                        menuOpen = false
-                                                        viewModel.cancelTurn()
-                                                    },
-                                                    enabled = !state.cancelling,
-                                                )
-                                            }
-                                        }
-                                    }
-                                },
                             )
                         },
                     )
@@ -320,7 +287,14 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
             }
         }
         if (state.sessionsOpen) {
-            SessionsSheet(state = state, viewModel = viewModel)
+            SessionsSheet(
+                state = state,
+                viewModel = viewModel,
+                onOpenSessionInfo = {
+                    viewModel.closeSessions()
+                    sessionInfoOpen = true
+                },
+            )
         }
         if (sessionInfoOpen) {
             SessionInfoSheet(
@@ -342,29 +316,8 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                 onDismiss = { modelPickerOpen = false },
             )
         }
+        }
     }
-}
-
-@Composable
-private fun AgentMenuItem(
-    text: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-) {
-    DropdownMenuItem(
-        text = { Text(text = text) },
-        onClick = onClick,
-        enabled = enabled,
-        leadingIcon = {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-            )
-        },
-        modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
-    )
 }
 
 @Composable
@@ -410,6 +363,7 @@ private fun ChatContent(
     state: AgentChatUiState,
     viewModel: AgentChatViewModel,
     menuActions: MessageMenuActions,
+    onOpenSidebar: () -> Unit,
     statusBar: @Composable () -> Unit,
 ) {
     val listState = rememberLazyListState()
@@ -443,8 +397,8 @@ private fun ChatContent(
                 actionLabel = retryLabel,
                 onAction = viewModel::reconnect,
                 modifier = Modifier.padding(
-                    horizontal = AragentSpacingTokens.md,
-                    vertical = AragentSpacingTokens.xs,
+                    horizontal = 12.dp,
+                    vertical = 6.dp,
                 ),
             )
         } else if (error != null) {
@@ -452,8 +406,8 @@ private fun ChatContent(
                 errorText = error,
                 onDismiss = viewModel::dismissError,
                 modifier = Modifier.padding(
-                    horizontal = AragentSpacingTokens.md,
-                    vertical = AragentSpacingTokens.xxs,
+                    horizontal = 12.dp,
+                    vertical = 4.dp,
                 ),
             )
         }
@@ -464,43 +418,60 @@ private fun ChatContent(
                     .semantics { contentDescription = progressDescription },
             )
         }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(
-                horizontal = 4.dp,
-                vertical = 4.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            if (turnRows.isEmpty()) {
-                item(key = "empty-state") {
-                    Text(
-                        text = emptyLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(
-                            horizontal = AragentSpacingTokens.xs,
-                            vertical = 4.dp,
-                        ),
-                    )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = 64.dp,
+                    bottom = 12.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (turnRows.isEmpty()) {
+                    item(key = "empty-state") {
+                        Text(
+                            text = emptyLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(
+                                horizontal = 4.dp,
+                                vertical = 4.dp,
+                            ),
+                        )
+                    }
+                }
+                items(turnRows, key = { it.key }) { row ->
+                    when (row) {
+                        is TimelineRow.Entry -> when (val entry = row.entry) {
+                            is ChatTimelineItem.Message -> TimelineMessage(
+                                message = entry.message,
+                                menuActions = menuActions,
+                            )
+                            is ChatTimelineItem.Tool -> ToolExecutionCard(
+                                tool = entry.tool,
+                                showTimestamp = false,
+                            )
+                            is ChatTimelineItem.BashResult -> Unit
+                        }
+                        is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)
+                    }
                 }
             }
-            items(turnRows, key = { it.key }) { row ->
-                when (row) {
-                    is TimelineRow.Entry -> when (val entry = row.entry) {
-                        is ChatTimelineItem.Message -> TimelineMessage(
-                            message = entry.message,
-                            menuActions = menuActions,
-                        )
-                        is ChatTimelineItem.Tool -> ToolExecutionCard(
-                            tool = entry.tool,
-                            showTimestamp = false,
-                        )
-                        is ChatTimelineItem.BashResult -> Unit
-                    }
-                    is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)
-                }
+            SmallFloatingActionButton(
+                onClick = onOpenSidebar,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Menu,
+                    contentDescription = stringResource(R.string.open_menu),
+                )
             }
         }
         val approval = state.approval
@@ -515,7 +486,7 @@ private fun ChatContent(
             currentChatActivity(state)?.let { activity ->
                 ChatActivityBar(
                     activity = activity,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
             }
         }
@@ -777,35 +748,6 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>): ChatTurnSummary? {
 private fun ChatMessage.isAssistantTurnMessage(): Boolean =
     role != "user" && role != "status" && role != "cancel"
 
-private data class TimelineTokenTotals(
-    val tokensIn: Long?,
-    val tokensOut: Long?,
-    val cacheRead: Long?,
-    val cacheWrite: Long?,
-)
-
-private fun aggregateTimelineTokens(timeline: List<ChatTimelineItem>): TimelineTokenTotals {
-    var tokensIn: Long? = null
-    var tokensOut: Long? = null
-    var cacheRead: Long? = null
-    var cacheWrite: Long? = null
-    for (entry in timeline) {
-        if (entry !is ChatTimelineItem.Message) continue
-        val message = entry.message
-        if (!message.isAssistantTurnMessage()) continue
-        message.tokensIn?.let { tokensIn = (tokensIn ?: 0L) + it }
-        message.tokensOut?.let { tokensOut = (tokensOut ?: 0L) + it }
-        message.cacheRead?.let { cacheRead = (cacheRead ?: 0L) + it }
-        message.cacheWrite?.let { cacheWrite = (cacheWrite ?: 0L) + it }
-    }
-    return TimelineTokenTotals(
-        tokensIn = tokensIn,
-        tokensOut = tokensOut,
-        cacheRead = cacheRead,
-        cacheWrite = cacheWrite,
-    )
-}
-
 internal fun shortSessionId(id: String): String =
     if (id.length <= 8) id else id.take(8)
 
@@ -825,4 +767,17 @@ internal fun formatSessionTime(createdAt: Long?): String? {
         java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
             .format(java.util.Date(createdAt))
     }.getOrDefault(createdAt.toString())
+}
+
+internal fun formatSessionSize(bytes: Long?): String? {
+    if (bytes == null || bytes < 0L) return null
+    if (bytes < 1024L) return "$bytes B"
+    val units = arrayOf("KB", "MB", "GB")
+    var value = bytes.toDouble()
+    var unitIndex = 0
+    while (value >= 1024.0 && unitIndex < units.lastIndex) {
+        value /= 1024.0
+        unitIndex++
+    }
+    return String.format(java.util.Locale.getDefault(), "%.1f %s", value, units[unitIndex])
 }

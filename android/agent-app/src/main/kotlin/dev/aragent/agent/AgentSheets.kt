@@ -20,12 +20,15 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,7 +61,6 @@ import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentPill
 import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
-import dev.aragent.core.ui.ListRowItem
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.LocalStatusColors
 
@@ -77,14 +79,14 @@ internal fun ApprovalCard(
         tonalElevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 280.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
@@ -246,9 +248,12 @@ internal fun ApprovalCard(
 internal fun SessionsSheet(
     state: AgentChatUiState,
     viewModel: AgentChatViewModel,
+    onOpenSessionInfo: () -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    var currentFolderOnly by rememberSaveable { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<UiSession?>(null) }
+    var renameTarget by remember { mutableStateOf<UiSession?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val canMutate = state.connected &&
         !state.connecting &&
@@ -256,14 +261,23 @@ internal fun SessionsSheet(
         !state.sessionBusy &&
         !state.sessionsLoading
     val canRefresh = canMutate
-    val filteredSessions = remember(state.sessions, query) {
+    val currentWorkspace = state.sessionInfo.workspace.trim()
+    val canFilterCurrentFolder = currentWorkspace.isNotEmpty()
+    val useCurrentFolder = currentFolderOnly && canFilterCurrentFolder
+    val filteredSessions = remember(state.sessions, query, useCurrentFolder, currentWorkspace) {
+        val scoped = if (useCurrentFolder) {
+            state.sessions.filter { sameWorkspacePath(it.workspace, currentWorkspace) }
+        } else {
+            state.sessions
+        }
         val needle = query.trim()
         if (needle.isEmpty()) {
-            state.sessions
+            scoped
         } else {
-            state.sessions.filter { session ->
+            scoped.filter { session ->
                 session.id.contains(needle, ignoreCase = true) ||
-                    session.workspace.contains(needle, ignoreCase = true)
+                    session.workspace.contains(needle, ignoreCase = true) ||
+                    session.title.contains(needle, ignoreCase = true)
             }
         }
     }
@@ -311,6 +325,15 @@ internal fun SessionsSheet(
                                 contentDescription = stringResource(R.string.sessions_refresh_description),
                             )
                         }
+                    }
+                    IconButton(
+                        onClick = onOpenSessionInfo,
+                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = stringResource(R.string.session_info_title),
+                        )
                     }
                     TextButton(
                         onClick = viewModel::newSession,
@@ -360,6 +383,27 @@ internal fun SessionsSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            item(key = "sessions-filter") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+                ) {
+                    FilterChip(
+                        selected = !useCurrentFolder,
+                        onClick = { currentFolderOnly = false },
+                        label = { Text(stringResource(R.string.sessions_filter_all)) },
+                        modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                    )
+                    FilterChip(
+                        selected = useCurrentFolder,
+                        onClick = { currentFolderOnly = true },
+                        enabled = canFilterCurrentFolder,
+                        label = { Text(stringResource(R.string.sessions_filter_current)) },
+                        modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                    )
+                }
+            }
             if (error != null) {
                 item(key = "sessions-error") {
                     ErrorBannerCard(
@@ -390,7 +434,10 @@ internal fun SessionsSheet(
                                 body = stringResource(R.string.sessions_no_match_body),
                             )
                             TextButton(
-                                onClick = { query = "" },
+                                onClick = {
+                                    query = ""
+                                    currentFolderOnly = false
+                                },
                                 modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
                             ) {
                                 Text(stringResource(R.string.sessions_clear_search))
@@ -404,7 +451,9 @@ internal fun SessionsSheet(
                         SessionRow(
                             session = session,
                             isCurrent = isCurrent,
+                            currentModel = state.model,
                             canOpen = isCurrent || canMutate,
+                            canRename = canMutate,
                             canDelete = canMutate,
                             onOpen = {
                                 if (isCurrent) {
@@ -413,6 +462,7 @@ internal fun SessionsSheet(
                                     viewModel.openSession(session.id)
                                 }
                             },
+                            onRename = { renameTarget = session },
                             onDelete = { deleteTarget = session },
                         )
                     }
@@ -437,55 +487,209 @@ internal fun SessionsSheet(
             onDismiss = { deleteTarget = null },
         )
     }
+    val rename = renameTarget
+    if (rename != null) {
+        val initialTitle = rename.title.trim().ifBlank {
+            workspaceDisplayName(rename.workspace).ifBlank { shortSessionId(rename.id) }
+        }
+        RenameSessionDialog(
+            session = rename,
+            initialTitle = initialTitle,
+            onConfirm = { newTitle ->
+                renameTarget = null
+                viewModel.renameSessionLocally(rename.id, newTitle)
+            },
+            onDismiss = { renameTarget = null },
+        )
+    }
 }
 
 @Composable
 private fun SessionRow(
     session: UiSession,
     isCurrent: Boolean,
+    currentModel: String,
     canOpen: Boolean,
+    canRename: Boolean,
     canDelete: Boolean,
     onOpen: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val workspace = session.workspace.trim()
-    val workspaceValue = if (workspace.isNotEmpty()) {
-        workspace
-    } else {
-        stringResource(R.string.sessions_workspace_unknown)
+    val title = session.title.trim().ifBlank {
+        workspaceDisplayName(workspace).ifBlank { shortSessionId(session.id) }
     }
-    val created = formatSessionTime(session.createdAt)
+    val path = workspace.ifBlank { stringResource(R.string.sessions_workspace_unknown) }
+    val lastActivity = formatSessionTime(session.lastActivityAt ?: session.createdAt)
         ?: stringResource(R.string.sessions_unknown_time)
-    val deleteDescription = stringResource(R.string.sessions_delete_description, session.id)
-    ListRowItem(
-        title = session.id,
-        subtitle = stringResource(R.string.workspace_meta, workspaceValue),
-        meta = stringResource(R.string.sessions_created_meta, created),
-        selected = isCurrent,
-        enabled = canOpen,
-        onClick = onOpen,
-        trailing = {
-            if (isCurrent) {
-                AragentPill(text = stringResource(R.string.sessions_current))
-            }
-            IconButton(
-                onClick = onDelete,
-                enabled = canDelete,
-                modifier = Modifier.size(AragentDimensTokens.touchTarget),
+    val size = formatSessionSize(session.fileSizeBytes)
+        ?: stringResource(R.string.sessions_value_unknown)
+    val model = session.model.trim().ifBlank {
+        if (isCurrent && currentModel.isNotBlank()) {
+            currentModel
+        } else {
+            stringResource(R.string.sessions_value_unknown)
+        }
+    }
+    val openDescription = stringResource(R.string.sessions_open_description, title)
+    val renameDescription = stringResource(R.string.sessions_rename_description, title)
+    val deleteDescription = stringResource(R.string.sessions_delete_description, title)
+    Surface(
+        color = if (isCurrent) {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Delete,
-                    contentDescription = deleteDescription,
-                    tint = if (canDelete) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.size(20.dp),
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isCurrent) {
+                    AragentPill(text = stringResource(R.string.sessions_current))
+                }
+            }
+            Text(
+                text = path,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = stringResource(R.string.sessions_meta_activity_size, lastActivity, size),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.sessions_meta_model, model),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = onOpen,
+                    enabled = canOpen,
+                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                        contentDescription = openDescription,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onRename,
+                    enabled = canRename,
+                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = renameDescription,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    enabled = canDelete,
+                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = deleteDescription,
+                        tint = if (canDelete) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenameSessionDialog(
+    session: UiSession,
+    initialTitle: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var title by rememberSaveable(session.id) { mutableStateOf(initialTitle) }
+    val trimmed = title.trim()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.sessions_rename_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.sessions_rename_hint)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = stringResource(R.string.sessions_rename_local_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(trimmed) },
+                enabled = trimmed.isNotEmpty(),
+                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+            ) {
+                Text(stringResource(R.string.sessions_rename_save))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+            ) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
     )
+}
+
+private fun sameWorkspacePath(left: String, right: String): Boolean {
+    val normalizedLeft = left.trim().trimEnd('/', '\\')
+    val normalizedRight = right.trim().trimEnd('/', '\\')
+    return normalizedLeft.isNotEmpty() && normalizedLeft == normalizedRight
 }
 
 @Composable

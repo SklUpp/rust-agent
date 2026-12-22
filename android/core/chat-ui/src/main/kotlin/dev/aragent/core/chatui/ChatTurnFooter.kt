@@ -67,7 +67,7 @@ fun ChatTurnFooter(
     durationMs?.takeIf { it > 0L }?.let { elapsed ->
         timeParts += if (elapsed < 1000L) "${elapsed}ms" else formatElapsed(elapsed)
     }
-    val timeLabel = timeParts.joinToString(" · ")
+    val timeLabel = timeParts.joinToString(" | ")
     val metrics = turnMetricsText(summary)
     val showOutcome = summary.hasAssistant || summary.outcome != ChatTurnOutcome.Completed
     if (timeLabel.isEmpty() && metrics.isEmpty() && !showOutcome) return
@@ -85,9 +85,8 @@ fun ChatTurnFooter(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp)
-            .padding(top = 4.dp, bottom = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(top = 6.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         Row(
@@ -155,5 +154,5 @@ private fun turnMetricsText(summary: ChatTurnSummary): String {
         cacheRead?.let { parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(it)) }
         cacheWrite?.let { parts += stringResource(R.string.chat_metrics_cache_write, formatTokens(it)) }
     }
-    return parts.joinToString(" · ")
+    return parts.joinToString(" | ")
 }

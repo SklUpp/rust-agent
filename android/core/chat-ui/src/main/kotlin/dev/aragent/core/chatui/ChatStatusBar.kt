@@ -1,17 +1,21 @@
 package dev.aragent.core.chatui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -21,14 +25,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentDimensTokens
-import dev.aragent.core.ui.formatTokens
+import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.LocalStatusColors
+
+/** Three-state indicator shown instead of a status text label. */
+enum class ChatStatusKind {
+    Ready,
+    Working,
+    Paused,
+}
 
 /**
- * Compact under-composer status bar: status accent, clickable model pill,
- * truncated session label, aggregate token totals and a trailing slot.
+ * Two-line under-composer status bar.
+ *
+ * Line 1: status icon, current folder/repo (or session fallback), vertical
+ * separator, context percentage (or placeholder when the backend does not
+ * expose a context window yet).
+ * Line 2: clickable model pill, vertical separator, short session label,
+ * trailing slot.
+ *
+ * Legacy `status`/`active`/token parameters remain for source compatibility;
+ * the compact bar renders icons and context percent instead of token totals.
  */
 @Composable
 fun ChatStatusBar(
@@ -43,93 +64,136 @@ fun ChatStatusBar(
     onModelClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     trailing: @Composable () -> Unit = {},
+    statusKind: ChatStatusKind = if (active) ChatStatusKind.Working else ChatStatusKind.Ready,
+    workspace: String = "",
+    contextPercent: Int? = null,
 ) {
-    val statusColor = if (active) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+    val statusColors = LocalStatusColors.current
+    val statusIcon = when (statusKind) {
+        ChatStatusKind.Ready -> Icons.Outlined.CheckCircle
+        ChatStatusKind.Working -> Icons.Outlined.PlayArrow
+        ChatStatusKind.Paused -> AragentIcons.Outlined.Pause
     }
+    val statusTint = when (statusKind) {
+        ChatStatusKind.Ready -> statusColors.success
+        ChatStatusKind.Working -> MaterialTheme.colorScheme.primary
+        ChatStatusKind.Paused -> statusColors.warning
+    }
+    val statusDescription = stringResource(
+        when (statusKind) {
+            ChatStatusKind.Ready -> R.string.chat_status_ready
+            ChatStatusKind.Working -> R.string.chat_status_working
+            ChatStatusKind.Paused -> R.string.chat_status_paused
+        },
+    )
+    val contextLabel = contextPercent?.let {
+        stringResource(R.string.chat_status_context, it.coerceAtLeast(0))
+    } ?: stringResource(R.string.chat_status_context_unknown)
+    val topLabel = workspace.trim().ifBlank {
+        session.trim().ifBlank { stringResource(R.string.chat_status_no_session) }
+    }
+    val showSessionOnSecondLine = workspace.isNotBlank() && session.isNotBlank()
     val modelDescription = stringResource(R.string.chat_status_model_description, model)
-    Row(
+    val separatorColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .background(statusColor, CircleShape),
-        )
-        Text(
-            text = status,
-            style = MaterialTheme.typography.labelSmall,
-            color = statusColor,
-            maxLines = 1,
-        )
-        if (model.isNotBlank()) {
-            Box(
-                modifier = Modifier
-                    .heightIn(min = AragentDimensTokens.touchTarget)
-                    .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
-                    .semantics { contentDescription = modelDescription },
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    shape = RoundedCornerShape(50),
-                ) {
-                    Text(
-                        text = model,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .widthIn(max = 180.dp)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = statusIcon,
+                contentDescription = statusDescription,
+                tint = statusTint,
+                modifier = Modifier.size(18.dp),
+            )
+            if (workspace.isNotBlank()) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                )
             }
-        }
-        if (session.isNotBlank()) {
             Text(
-                text = session,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = topLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-        } else {
-            Box(modifier = Modifier.weight(1f))
-        }
-        val tokens = statusTokensText(tokensIn, tokensOut, cacheRead, cacheWrite)
-        if (tokens.isNotEmpty()) {
+            StatusSeparator(color = separatorColor)
             Text(
-                text = tokens,
+                text = contextLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
-        trailing()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (model.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = AragentDimensTokens.touchTarget)
+                        .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
+                        .semantics { contentDescription = modelDescription },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Text(
+                            text = model,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .widthIn(max = 200.dp)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+            if (model.isNotBlank() && showSessionOnSecondLine) {
+                StatusSeparator(color = separatorColor)
+            }
+            if (showSessionOnSecondLine) {
+                Text(
+                    text = session,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+            trailing()
+        }
     }
 }
 
 @Composable
-private fun statusTokensText(
-    tokensIn: Long?,
-    tokensOut: Long?,
-    cacheRead: Long?,
-    cacheWrite: Long?,
-): String {
-    val parts = ArrayList<String>(4)
-    tokensIn?.let { parts += stringResource(R.string.chat_metrics_in, formatTokens(it)) }
-    tokensOut?.let { parts += stringResource(R.string.chat_metrics_out, formatTokens(it)) }
-    cacheRead?.let { parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(it)) }
-    cacheWrite?.let { parts += stringResource(R.string.chat_metrics_cache_write, formatTokens(it)) }
-    return parts.joinToString(" · ")
+private fun StatusSeparator(color: androidx.compose.ui.graphics.Color) {
+    Text(
+        text = "|",
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        maxLines = 1,
+    )
 }

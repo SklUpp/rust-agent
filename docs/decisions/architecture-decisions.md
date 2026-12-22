@@ -677,3 +677,18 @@ LSP не планируется. Нужны встроенные замены/с
 - **Граница backend:** todo/steps checklist, scoped approval (`Allow for conversation`),
   changed-files summary, per-turn model metadata и fork/rewind требуют backend-данных/команд
   и не имитируются; UI-заглушки Fork/Roll back остаются явными.
+- **Компоновка навигации и статуса (2026-12-22):** нижний `ChatStatusBar` двухстрочный:
+  статус — три иконки (`Ready`/`Working`/`Paused`, Paused на время inline approval), затем
+  текущая папка/репозиторий, `|` и контекст `ctx N%`; вторая строка — model pill, `|` и
+  короткий id сессии. Старые `in/out` токены в баре не выводятся (они остаются в per-turn
+  footer), но legacy-параметры функции сохранены. Верхний top bar отсутствует: слева вверху
+  ленты плавающая кнопка открывает боковое меню (`ModalNavigationDrawer`/`AgentSidebar`) с
+  Sessions/Providers/Cancel turn; `Refresh models`/`New session`/`Session info` из меню
+  убраны, New session и Session info встроены в header `SessionsSheet`, Refresh models — в
+  `ModelPickerSheet`. `SessionsSheet` показывает название/путь/last activity/size/model и
+  иконочные кнопки Open/Rename/Delete (все иконки доступны без текстовых фолбэков), фильтр
+  All projects/Current folder. Backend-пробелы: в `models.list` нет context window (бар
+  показывает `ctx —`, API принимает `contextPercent`), `session.list` не отдаёт
+  title/last_activity/size/model (парсятся опционально с fallback), `session.rename`
+  отсутствует (Rename локальный в памяти приложения). Все пробелы явно отражены в UI и
+  документации; после появления backend-полей UI подключается без смены контрактов.

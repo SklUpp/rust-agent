@@ -112,4 +112,16 @@
     <string name="approval_mutation_warning">Allowing a mutating tool may change files in this workspace. Deny if you did not expect this action.</string>
     <string name="approval_allow">Allow</string>
     <string name="approval_deny">Deny</string>
+    <string name="open_menu">Open menu</string>
+    <string name="sessions_filter_all">All projects</string>
+    <string name="sessions_filter_current">Current folder</string>
+    <string name="sessions_value_unknown">—</string>
+    <string name="sessions_meta_activity_size">Last activity %1$s | Size %2$s</string>
+    <string name="sessions_meta_model">Model %1$s</string>
+    <string name="sessions_open_description">Open session %1$s</string>
+    <string name="sessions_rename_description">Rename session %1$s</string>
+    <string name="sessions_rename_title">Rename session</string>
+    <string name="sessions_rename_hint">Session name</string>
+    <string name="sessions_rename_save">Save</string>
+    <string name="sessions_rename_local_note">Backend rename is not available yet; this name is kept locally for the current app session.</string>
 </resources>

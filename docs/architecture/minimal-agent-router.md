@@ -347,9 +347,9 @@ brush-shell выполняется с cwd в workspace; при отмене/time
 
 - в APK уже есть loopback `/management.html` с OAuth/API-key управлением из `router-android`;
 - общий `:core:router-ui` (`RouterScreen`, `RouterUrlGuard`, `RouterStatusParser`) вынесен из
-  legacy `feature:router`; `agent-app` открывает его из overflow-меню нижней status bar (под
-  composer), передавая management secret из Keystore только в HTTP-заголовок загрузки (роутер
-  меняет его на HttpOnly cookie; секрет не попадает в JS/DOM/логи/UI state);
+  legacy `feature:router`; `agent-app` открывает его из бокового меню (FAB слева вверху ленты),
+  передавая management secret из Keystore только в HTTP-заголовок загрузки (роутер меняет его
+  на HttpOnly cookie; секрет не попадает в JS/DOM/логи/UI state);
 - WebView разрешён только для точного loopback `/management.html` и hash-навигации SPA;
   внешние `https://` OAuth-ссылки уходят в системный браузер; redirect/popup на сторонние
   адреса блокируются; JavaScript/domStorage включены только локально, file/content access
@@ -419,23 +419,34 @@ brush-shell выполняется с cwd в workspace; при отмене/time
   состояние «роутер недоступен»; открытие/удаление сессий продолжает работать.
 - Единственный основной экран `AgentChatScreen` (Material 3) построен на общих компонентах
   `:core:chat-ui` (`UserMessageBubble`, `AssistantMessageCard`, `ToolExecutionCard`,
-  `ChatTurnFooter`, `ChatStatusBar`, `ModelPickerSheet`, `ChatComposerCore`) и примитивах
-  `:core:ui`: без верхнего top bar — компактная `ChatStatusBar` под composer содержит статус,
-  model pill, сессию/workspace, суммарные токены и overflow-меню (Sessions/New session/Session
-  info/Providers/Refresh models/Cancel turn). Лента группирует сообщения по turn: сообщения
-  full-width на одной стороне, различаются фоном/весом; long-press открывает anchored меню
-  Copy/Fork/Roll back (Fork/Roll back — UI-заглушки до появления backend-команд), а время и
-  агрегированные токены показываются один раз в turn footer под каждым завершённым turn.
-  Thinking сворачивается и внутренне скроллится с автоскроллом при стриме; tool-карточки
-  показывают OMP-подобный заголовок действия и встроенный preview аргументов/вывода ~30/70 с
-  разворотом деталей. Approval dialog, баннер ошибки, Sessions/SessionInfo sheets (единый
-  прокручиваемый `LazyColumn` с поиском и IME-padding), Send/Stop и выбор модели через
-  `ModelPickerSheet` строго из `models.list` (router `/v1/models`, порядок сохраняется), без
-  hardcoded chips и free-text поля. ViewModel хранит только UI-проекцию; после
-  create/open/delete список перечитывается из `session.list`, а не правится локальной
-  эвристикой. Providers открывает `RouterScreen` из `:core:router-ui` (management
-  WebView/OAuth/API-ключи) с inline Back и router status/lifecycle через runtime-адаптер
-  (`routerStatus`/`startRouter`/`stopRouter`), не храня management secret в UI state.
+  `ChatTurnFooter`, `ChatStatusBar`, `ChatActivityBar`, `ModelPickerSheet`, `ChatComposerCore`)
+  и примитивах `:core:ui`: без верхнего top bar; слева вверху ленты — плавающая кнопка меню
+  (`SmallFloatingActionButton`), открывающая `ModalNavigationDrawer`/`AgentSidebar` с Sessions,
+  Providers и Cancel turn (во время running). New session и Session info встроены в header
+  `SessionsSheet`, Refresh models остался только в `ModelPickerSheet`. Под composer —
+  **двухстрочный** `ChatStatusBar`: строка 1 — иконка статуса Ready/Working/Paused, текущая
+  папка/репозиторий, `|`, контекст `ctx N%` (до backend-поддержки `ctx —`); строка 2 —
+  кликабельный model pill, `|`, короткий id сессии. Текстовые статусы и `in/out` токены в баре
+  не выводятся. Лента группирует сообщения по turn: сообщения full-width на одной стороне,
+  различаются фоном/весом; long-press открывает anchored меню Copy/Quote/Fork/Roll back
+  (Fork/Roll back — UI-заглушки до появления backend-команд), а время, длительность, outcome и
+  агрегированные токены показываются один раз в `ChatTurnFooter` под каждым завершённым turn;
+  разделители — вертикальные `|`. Thinking сворачивается и внутренне скроллится с автоскроллом
+  при стриме; tool-карточки показывают OMP-подобный заголовок действия и встроенный preview
+  аргументов/вывода ~30/70 с разворотом деталей, error-оформлением и пульсацией running-title.
+  Над composer — `ChatActivityBar` (Thinking/Responding/Using tool/Cancelling) либо inline
+  `ApprovalCard` с args-copy и Allow/Deny. `SessionsSheet` — единый прокручиваемый `LazyColumn`
+  с header (refresh, Session info, New session), поиском, фильтром All projects/Current folder
+  и строками сессий: название, путь workspace, `Last activity | Size`, модель, три иконочные
+  кнопки Open/Rename/Delete (48dp; иконки есть в core/AragentIcons). Rename пока локальный в
+  памяти (backend `session.rename` отсутствует); title/activity/size/model в `session.list`
+  парсятся опционально с fallback. Send/Stop и выбор модели через `ModelPickerSheet` строго из
+  `models.list` (router `/v1/models`, порядок сохраняется), без hardcoded chips и free-text
+  поля. ViewModel хранит только UI-проекцию; после create/open/delete список перечитывается из
+  `session.list`, а не правится локальной эвристикой. Providers открывает `RouterScreen` из
+  `:core:router-ui` (management WebView/OAuth/API-ключи) с inline Back и router
+  status/lifecycle через runtime-адаптер (`routerStatus`/`startRouter`/`stopRouter`), не храня
+  management secret в UI state.
 - **Ориентиры UI (2026-12-22):** заимствуются только interaction-паттерны: у Antigravity
   Mobile — activity/approval-строка над composer, inline approval и Quote; у Hermes Android —
   единый current-activity bar и семантика завершения только по `turn.finished`; у opencode web —
