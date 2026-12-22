@@ -654,8 +654,18 @@ func enforceConfig(cfg *sdkconfig.Config, stateDir string) error {
 	if strings.TrimSpace(cfg.Plugins.Dir) == "" || !filepath.IsAbs(cfg.Plugins.Dir) {
 		cfg.Plugins.Dir = filepath.Join(stateDir, "plugins")
 	}
-	if openCodeGoPluginEnabled(cfg) {
-		extracted, err := extractOpenCodeGoPlugin(stateDir)
+	// The cpa-opencode-go gate is instance-level: an explicit "0" disables
+	// the instance and removes any previously extracted binary so upstream
+	// discovery cannot find it, while the global Plugins.Enabled is left
+	// untouched. A live gate forces an existing instance on in memory.
+	if on, explicit := openCodeGoPluginEnvEnabled(); explicit && !on {
+		setOpenCodeGoPluginInstanceEnabled(cfg, false)
+		if err := os.Remove(openCodeGoPluginPath(cfg.Plugins.Dir)); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove opencode-go plugin: %w", err)
+		}
+	} else if openCodeGoPluginEnabled(cfg) {
+		setOpenCodeGoPluginInstanceEnabled(cfg, true)
+		extracted, err := extractOpenCodeGoPlugin(cfg.Plugins.Dir)
 		if err != nil {
 			return fmt.Errorf("extract opencode-go plugin: %w", err)
 		}
@@ -786,7 +796,10 @@ func mergeExistingConfig(stateDir string, incoming *sdkconfig.Config) *sdkconfig
 	if len(bytes.TrimSpace(rawDisk)) == 0 {
 		return incoming
 	}
-	existing, err := sdkconfig.ParseConfigBytes(rawDisk)
+	// Inject the plugin entry into the on-disk config before parsing so it
+	// survives the merge (and the later persist) instead of only appearing
+	// in configs that arrive with this start.
+	existing, err := sdkconfig.ParseConfigBytes(injectOpenCodeGoPluginConfig(rawDisk))
 	if err != nil || existing == nil {
 		routerWarn("parse existing config %s failed: %v; using fresh config", configPath, err)
 		return incoming

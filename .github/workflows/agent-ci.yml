@@ -325,18 +325,20 @@ jobs:
           export CGO_ENABLED=1
           export GOOS=android
           export GOARCH=arm64
+          "$GITHUB_WORKSPACE/router-android/scripts/build-opencode-plugin.sh"
           mkdir -p dist-native
           cd router-android
           go build -trimpath -buildmode=c-shared -ldflags="-s -w -checklinkname=0" \
             -o "$GITHUB_WORKSPACE/dist-native/librouter.so" .
-      - name: Assert librouter.so and plugin shim PT_LOAD alignment (16 KB)
+      - name: Assert librouter.so, plugin shim, and cpa-opencode-go.so PT_LOAD alignment (16 KB)
         env:
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           .github/scripts/check-16kb-elf.sh \
             "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
             dist-native/librouter.so \
-            router-android/.cpa-src/internal/pluginhost/plugin_shim_android_arm64
+            router-android/.cpa-src/internal/pluginhost/plugin_shim_android_arm64 \
+            router-android/embed/cpa-opencode-go.so
       - name: Upload librouter.so
         uses: actions/upload-artifact@v7
         with:

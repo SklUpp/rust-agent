@@ -827,8 +827,9 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
   `replace` на patched `.cpa-src` v8.1.17, android/arm64 c-shared, 16 KB gate) и встраивает
   `.so` в `librouter.so` через android-only `go:embed` (`opencode_plugin_embed_android.go`;
   host-сборка — nil-stub). При включённом гейте router извлекает плагин в
-  `<stateDir>/plugins/android/arm64/cpa-opencode-go.so` (0700, atomic) и ставит
-  `Plugins.Enabled=true`. Гейт: явный env `ARAGENT_OPENCODE_GO_PLUGIN` (`1`/`0`) решает всё;
+  `<cfg.Plugins.Dir>/android/arm64/cpa-opencode-go.so` (при дефолтном Dir это
+  `<stateDir>/plugins/android/arm64/...`; 0700, atomic) и ставит
+  `Plugins.Enabled=true`. Гейт: явный env `ARAGENT_OPENCODE_GO_PLUGIN` (`1`/`0`) решает всё
   без него — наличие `OPENCODE_GO_API_KEY` в env процесса router или включённого
   `plugins.configs.cpa-opencode-go` в конфиге; при env-ключе без готовой записи в конфиг
   router сам добавляет `plugins.configs.cpa-opencode-go` с `api-keys: [{value: "${OPENCODE_GO_API_KEY}"}]`.

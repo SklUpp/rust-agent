@@ -66,19 +66,37 @@ func openCodeGoPluginEnabled(cfg *sdkconfig.Config) bool {
 	return on || openCodeGoPluginConfigEnabled(cfg)
 }
 
-// openCodeGoPluginPath is where the embedded plugin binary is extracted.
-func openCodeGoPluginPath(stateDir string) string {
-	return filepath.Join(stateDir, "plugins", "android", "arm64", openCodeGoPluginFile)
+// openCodeGoPluginPath is where the embedded plugin binary is extracted,
+// under the enforced plugins directory.
+func openCodeGoPluginPath(pluginsDir string) string {
+	return filepath.Join(pluginsDir, "android", "arm64", openCodeGoPluginFile)
+}
+
+// setOpenCodeGoPluginInstanceEnabled sets the enabled flag of an existing
+// cpa-opencode-go instance in place (copy-mutate; the internal config type
+// is not named here). The instance Raw node may lag behind Enabled until
+// the YAML stage rewrites it on a later start; the in-memory value is
+// authoritative for this run.
+func setOpenCodeGoPluginInstanceEnabled(cfg *sdkconfig.Config, enabled bool) {
+	if cfg == nil {
+		return
+	}
+	inst, ok := cfg.Plugins.Configs[openCodeGoPluginID]
+	if !ok {
+		return
+	}
+	inst.Enabled = &enabled
+	cfg.Plugins.Configs[openCodeGoPluginID] = inst
 }
 
 // extractOpenCodeGoPlugin writes the embedded plugin binary under
-// <stateDir>/plugins/android/arm64/ and reports whether a binary is present
+// <pluginsDir>/android/arm64/ and reports whether a binary is present
 // there afterwards. A missing embedded binary (non-Android builds) is a no-op.
-func extractOpenCodeGoPlugin(stateDir string) (bool, error) {
+func extractOpenCodeGoPlugin(pluginsDir string) (bool, error) {
 	if len(opencodePluginBinary) == 0 {
 		return false, nil
 	}
-	dir := filepath.Dir(openCodeGoPluginPath(stateDir))
+	dir := filepath.Dir(openCodeGoPluginPath(pluginsDir))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false, fmt.Errorf("create plugin dir: %w", err)
 	}
@@ -115,13 +133,23 @@ func extractOpenCodeGoPlugin(stateDir string) (bool, error) {
 	return true, nil
 }
 
-// injectOpenCodeGoPluginConfig adds a cpa-opencode-go plugin config entry
-// referencing ${OPENCODE_GO_API_KEY} when the environment gate is on. Any
-// parse or marshal failure (or an existing entry) leaves the input untouched,
-// so a bad config still fails later in the regular parser instead of here.
+// injectOpenCodeGoPluginConfig reconciles the cpa-opencode-go entry with
+// the environment gate at the YAML level:
+//   - explicit "1": an existing entry's enabled is rewritten to true, a
+//     missing entry is added referencing ${OPENCODE_GO_API_KEY};
+//   - explicit "0": an existing entry's enabled is rewritten to false (the
+//     entry is kept); without an entry the input is untouched;
+//   - unset with an API key: a missing entry is added, an existing entry is
+//     left alone.
+//
+// Any parse or marshal failure leaves the input untouched, so a bad config
+// still fails later in the regular parser instead of here.
 func injectOpenCodeGoPluginConfig(configBytes []byte) []byte {
 	on, _ := openCodeGoPluginEnvEnabled()
-	if !on {
+	gate := strings.TrimSpace(os.Getenv(envOpenCodeGoPluginGate))
+	forcedOn := gate == "1"
+	forcedOff := gate == "0"
+	if !forcedOn && !forcedOff && !on {
 		return configBytes
 	}
 
@@ -135,6 +163,23 @@ func injectOpenCodeGoPluginConfig(configBytes []byte) []byte {
 	root := doc.Content[0]
 	if root == nil || root.Kind != yaml.MappingNode {
 		return configBytes
+	}
+	marshalDoc := func() []byte {
+		out, err := yaml.Marshal(&doc)
+		if err != nil || len(bytes.TrimSpace(out)) == 0 {
+			return configBytes
+		}
+		return out
+	}
+
+	if forcedOff {
+		plugins := findYAMLMapValue(root, "plugins")
+		configs := findYAMLMapValue(plugins, "configs")
+		entry := findYAMLMapValue(configs, openCodeGoPluginID)
+		if entry == nil || !setYAMLBoolValue(entry, "enabled", false) {
+			return configBytes
+		}
+		return marshalDoc()
 	}
 
 	plugins := findYAMLMapValue(root, "plugins")
@@ -167,8 +212,14 @@ func injectOpenCodeGoPluginConfig(configBytes []byte) []byte {
 		configs.Content = nil
 	}
 
-	if findYAMLMapValue(configs, openCodeGoPluginID) != nil {
-		return configBytes
+	if existing := findYAMLMapValue(configs, openCodeGoPluginID); existing != nil {
+		if !forcedOn {
+			return configBytes
+		}
+		if !setYAMLBoolValue(existing, "enabled", true) {
+			return configBytes
+		}
+		return marshalDoc()
 	}
 
 	apiKey := &yaml.Node{
@@ -192,11 +243,32 @@ func injectOpenCodeGoPluginConfig(configBytes []byte) []byte {
 	configs.Content = append(configs.Content,
 		scalarYAMLNode(openCodeGoPluginID, "!!str"), entry)
 
-	out, err := yaml.Marshal(&doc)
-	if err != nil || len(bytes.TrimSpace(out)) == 0 {
-		return configBytes
+	return marshalDoc()
+}
+
+// setYAMLBoolValue sets mapping[key] to a !!bool scalar, updating the
+// existing scalar node in place or appending a new key. It reports false
+// when the mapping or an existing value has an unexpected shape.
+func setYAMLBoolValue(mapping *yaml.Node, key string, value bool) bool {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return false
 	}
-	return out
+	text := "false"
+	if value {
+		text = "true"
+	}
+	if v := findYAMLMapValue(mapping, key); v != nil {
+		if v.Kind != yaml.ScalarNode {
+			return false
+		}
+		v.Value = text
+		v.Tag = "!!bool"
+		v.Style = 0
+		return true
+	}
+	mapping.Content = append(mapping.Content,
+		scalarYAMLNode(key, "!!str"), scalarYAMLNode(text, "!!bool"))
+	return true
 }
 
 // findYAMLMapValue returns the value node for key in a mapping node, or nil.

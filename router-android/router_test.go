@@ -801,19 +801,26 @@ func TestOpenCodeGoPluginGate(t *testing.T) {
 		gate           *string
 		apiKey         string
 		configYAML     string
+		customDir      bool
+		preseedFile    bool
 		initialEnabled bool
 		wantEnabled    bool
+		wantInstance   *bool
 		wantFile       bool
 	}{
 		{name: "unset no key absent", configYAML: "", wantEnabled: false, wantFile: false},
-		{name: "unset no key config disabled", configYAML: disabledYAML, wantEnabled: false, wantFile: false},
-		{name: "unset no key config enabled", configYAML: enabledYAML, wantEnabled: true, wantFile: true},
+		{name: "unset no key config disabled", configYAML: disabledYAML, wantEnabled: false, wantInstance: new(false), wantFile: false},
+		{name: "unset no key config enabled", configYAML: enabledYAML, wantEnabled: true, wantInstance: new(true), wantFile: true},
 		{name: "unset key absent", apiKey: "k", configYAML: "", wantEnabled: true, wantFile: true},
-		{name: "unset key config disabled", apiKey: "k", configYAML: disabledYAML, wantEnabled: true, wantFile: true},
+		{name: "unset key config disabled", apiKey: "k", configYAML: disabledYAML, wantEnabled: true, wantInstance: new(true), wantFile: true},
 		{name: "gate on no key absent", gate: new("1"), configYAML: "", wantEnabled: true, wantFile: true},
-		{name: "gate on no key config disabled", gate: new("1"), configYAML: disabledYAML, wantEnabled: true, wantFile: true},
-		{name: "gate off key config enabled", gate: new("0"), apiKey: "k", configYAML: enabledYAML, wantEnabled: false, wantFile: false},
-		{name: "gate off keeps existing enabled", gate: new("0"), apiKey: "k", configYAML: enabledYAML, initialEnabled: true, wantEnabled: true, wantFile: false},
+		{name: "gate on no key config disabled", gate: new("1"), configYAML: disabledYAML, wantEnabled: true, wantInstance: new(true), wantFile: true},
+		{name: "gate on custom plugins dir", gate: new("1"), configYAML: disabledYAML, customDir: true, wantEnabled: true, wantInstance: new(true), wantFile: true},
+		{name: "gate off key config enabled", gate: new("0"), apiKey: "k", configYAML: enabledYAML, wantEnabled: false, wantInstance: new(false), wantFile: false},
+		// An explicit "0" is instance-level: the instance is disabled while
+		// the global Plugins.Enabled is left untouched.
+		{name: "gate off disables instance keeps global enabled", gate: new("0"), apiKey: "k", configYAML: enabledYAML, initialEnabled: true, wantEnabled: true, wantInstance: new(false), wantFile: false},
+		{name: "gate off removes preseeded file", gate: new("0"), apiKey: "k", configYAML: enabledYAML, preseedFile: true, wantInstance: new(false), wantFile: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setOpenCodeGoGateEnv(t, tc.gate, tc.apiKey)
@@ -824,13 +831,36 @@ func TestOpenCodeGoPluginGate(t *testing.T) {
 			stateDir := t.TempDir()
 			cfg := openCodeGoGateConfig(t, tc.configYAML)
 			cfg.Plugins.Enabled = tc.initialEnabled
+			pluginsDir := filepath.Join(stateDir, "plugins")
+			if tc.customDir {
+				pluginsDir = filepath.Join(stateDir, "custom-plugins")
+				cfg.Plugins.Dir = pluginsDir
+			}
+			seedPath := filepath.Join(pluginsDir, "android", "arm64", openCodeGoPluginFile)
+			if tc.preseedFile {
+				if err := os.MkdirAll(filepath.Dir(seedPath), 0o700); err != nil {
+					t.Fatalf("seed plugin dir: %v", err)
+				}
+				if err := os.WriteFile(seedPath, []byte("fake-so"), 0o700); err != nil {
+					t.Fatalf("seed plugin file: %v", err)
+				}
+			}
 			if err := enforceConfig(cfg, stateDir); err != nil {
 				t.Fatalf("enforceConfig: %v", err)
 			}
 			if cfg.Plugins.Enabled != tc.wantEnabled {
 				t.Fatalf("Plugins.Enabled = %v, want %v", cfg.Plugins.Enabled, tc.wantEnabled)
 			}
-			path := filepath.Join(stateDir, "plugins", "android", "arm64", openCodeGoPluginFile)
+			if tc.wantInstance != nil {
+				inst, ok := cfg.Plugins.Configs[openCodeGoPluginID]
+				if !ok {
+					t.Fatalf("missing %q instance", openCodeGoPluginID)
+				}
+				if inst.Enabled == nil || *inst.Enabled != *tc.wantInstance {
+					t.Fatalf("instance Enabled = %v, want %v", inst.Enabled, *tc.wantInstance)
+				}
+			}
+			path := filepath.Join(cfg.Plugins.Dir, "android", "arm64", openCodeGoPluginFile)
 			data, err := os.ReadFile(path)
 			if tc.wantFile {
 				if err != nil {
@@ -853,12 +883,12 @@ func TestExtractOpenCodeGoPlugin(t *testing.T) {
 	opencodePluginBinary = []byte("fake-so")
 	defer func() { opencodePluginBinary = origBinary }()
 
-	stateDir := t.TempDir()
-	ok, err := extractOpenCodeGoPlugin(stateDir)
+	pluginsDir := filepath.Join(t.TempDir(), "custom-plugins")
+	ok, err := extractOpenCodeGoPlugin(pluginsDir)
 	if err != nil || !ok {
 		t.Fatalf("extractOpenCodeGoPlugin = (%v, %v), want (true, nil)", ok, err)
 	}
-	path := filepath.Join(stateDir, "plugins", "android", "arm64", openCodeGoPluginFile)
+	path := filepath.Join(pluginsDir, "android", "arm64", openCodeGoPluginFile)
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("stat extracted plugin: %v", err)
@@ -872,14 +902,14 @@ func TestExtractOpenCodeGoPlugin(t *testing.T) {
 	}
 
 	// Idempotent second call, and a stale destination is replaced.
-	ok, err = extractOpenCodeGoPlugin(stateDir)
+	ok, err = extractOpenCodeGoPlugin(pluginsDir)
 	if err != nil || !ok {
 		t.Fatalf("second extract = (%v, %v), want (true, nil)", ok, err)
 	}
 	if err := os.WriteFile(path, []byte("stale"), 0o600); err != nil {
 		t.Fatalf("corrupt extracted plugin: %v", err)
 	}
-	ok, err = extractOpenCodeGoPlugin(stateDir)
+	ok, err = extractOpenCodeGoPlugin(pluginsDir)
 	if err != nil || !ok {
 		t.Fatalf("re-extract = (%v, %v), want (true, nil)", ok, err)
 	}
@@ -895,9 +925,35 @@ func TestExtractOpenCodeGoPlugin(t *testing.T) {
 	}
 }
 
+func injectedPluginEntry(t *testing.T, out []byte) (enabled bool, apiKey string) {
+	t.Helper()
+	var parsed struct {
+		Plugins struct {
+			Configs map[string]struct {
+				Enabled bool `yaml:"enabled"`
+				APIKeys []struct {
+					Value string `yaml:"value"`
+				} `yaml:"api-keys"`
+			} `yaml:"configs"`
+		} `yaml:"plugins"`
+	}
+	if err := yaml.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("unmarshal injected config: %v\n%s", err, out)
+	}
+	entry, ok := parsed.Plugins.Configs[openCodeGoPluginID]
+	if !ok {
+		t.Fatalf("injected config missing %q entry:\n%s", openCodeGoPluginID, out)
+	}
+	if len(entry.APIKeys) > 0 {
+		apiKey = entry.APIKeys[0].Value
+	}
+	return entry.Enabled, apiKey
+}
+
 func TestInjectOpenCodeGoPluginConfig(t *testing.T) {
 	plain := []byte("port: 8317\nremote-management:\n  secret-key: inject-secret\n")
 	withEntry := []byte("port: 8317\nplugins:\n  configs:\n    cpa-opencode-go:\n      enabled: true\n      api-keys:\n        - value: keep-me\n")
+	withDisabledEntry := []byte("port: 8317\nplugins:\n  configs:\n    cpa-opencode-go:\n      enabled: false\n      api-keys:\n        - value: keep-me\n")
 
 	t.Run("gate on adds entry", func(t *testing.T) {
 		setOpenCodeGoGateEnv(t, new("1"), "")
@@ -945,8 +1001,32 @@ func TestInjectOpenCodeGoPluginConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("existing entry unchanged", func(t *testing.T) {
+	t.Run("gate on rewrites disabled entry", func(t *testing.T) {
 		setOpenCodeGoGateEnv(t, new("1"), "")
+		out := injectOpenCodeGoPluginConfig(withDisabledEntry)
+		enabled, apiKey := injectedPluginEntry(t, out)
+		if !enabled {
+			t.Fatalf("explicit 1 entry enabled = false, want true:\n%s", out)
+		}
+		if apiKey != "keep-me" {
+			t.Fatalf("explicit 1 rewrote api-keys value = %q, want keep-me", apiKey)
+		}
+	})
+
+	t.Run("gate off rewrites enabled entry", func(t *testing.T) {
+		setOpenCodeGoGateEnv(t, new("0"), "k")
+		out := injectOpenCodeGoPluginConfig(withEntry)
+		enabled, apiKey := injectedPluginEntry(t, out)
+		if enabled {
+			t.Fatalf("explicit 0 entry enabled = true, want false:\n%s", out)
+		}
+		if apiKey != "keep-me" {
+			t.Fatalf("explicit 0 rewrote api-keys value = %q, want keep-me", apiKey)
+		}
+	})
+
+	t.Run("unset with key existing entry unchanged", func(t *testing.T) {
+		setOpenCodeGoGateEnv(t, nil, "k")
 		if out := injectOpenCodeGoPluginConfig(withEntry); !bytes.Equal(out, withEntry) {
 			t.Fatalf("inject with existing entry changed config:\n%s", out)
 		}
@@ -965,6 +1045,35 @@ func TestInjectOpenCodeGoPluginConfig(t *testing.T) {
 			t.Fatalf("inject without env changed config:\n%s", out)
 		}
 	})
+}
+
+func TestMergeExistingConfigInjectsOpenCodeGoPlugin(t *testing.T) {
+	setOpenCodeGoGateEnv(t, nil, "k")
+	origBinary := opencodePluginBinary
+	opencodePluginBinary = []byte("fake-so")
+	defer func() { opencodePluginBinary = origBinary }()
+
+	stateDir := t.TempDir()
+	existingYAML := "host: 0.0.0.0\n" +
+		"port: 9999\n" +
+		"remote-management:\n  secret-key: old-secret\n"
+	if err := os.WriteFile(filepath.Join(stateDir, "config.yaml"), []byte(existingYAML), 0o600); err != nil {
+		t.Fatalf("write existing config: %v", err)
+	}
+	incoming := &sdkconfig.Config{Port: freePort(t)}
+	incoming.Host = "127.0.0.1"
+	incoming.RemoteManagement.SecretKey = "fresh-secret"
+	merged := mergeExistingConfig(stateDir, incoming)
+	inst, ok := merged.Plugins.Configs[openCodeGoPluginID]
+	if !ok {
+		t.Fatalf("merged config missing %q entry", openCodeGoPluginID)
+	}
+	if inst.Enabled == nil || !*inst.Enabled {
+		t.Fatalf("merged %q Enabled = %v, want true", openCodeGoPluginID, inst.Enabled)
+	}
+	if !merged.Plugins.Enabled {
+		t.Fatal("merged Plugins.Enabled = false, want true after extraction")
+	}
 }
 
 func TestMergeExistingConfigPreservesPluginsEnabled(t *testing.T) {
