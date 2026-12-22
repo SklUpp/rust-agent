@@ -26,6 +26,7 @@
     <string name="chat_thinking_expand">Expand thinking</string>
     <string name="chat_expand_more">Show more</string>
     <string name="chat_metrics_throughput">⚡ %1$s/s</string>
+    <string name="attach_image">Attach image</string>
     <string name="clear">Clear</string>
     <string name="clear_search">Clear search</string>
     <string name="completed">Completed</string>

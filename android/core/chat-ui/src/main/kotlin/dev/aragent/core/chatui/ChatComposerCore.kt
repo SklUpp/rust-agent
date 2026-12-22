@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
 
+import androidx.compose.foundation.layout.Column
 @Composable
 fun ChatComposerCore(
     draft: String,
@@ -48,8 +49,11 @@ fun ChatComposerCore(
     aborting: Boolean = false,
     maxLines: Int = 6,
     applyImePadding: Boolean = true,
+    onAttachClick: (() -> Unit)? = null,
+    hasAttachments: Boolean = false,
+    attachmentStrip: @Composable () -> Unit = {},
 ) {
-    val canSend = enabled && sendEnabled && draft.isNotBlank()
+    val canSend = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments)
     val cancellingDescription = stringResource(R.string.cancelling_turn)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -58,13 +62,28 @@ fun ChatComposerCore(
             .fillMaxWidth()
             .then(if (applyImePadding) Modifier.imePadding() else Modifier),
     ) {
-        Row(
+        Column {
+            attachmentStrip()
+            Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (onAttachClick != null) {
+                IconButton(
+                    onClick = onAttachClick,
+                    enabled = enabled,
+                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.AddPhotoAlternate,
+                        contentDescription = stringResource(R.string.attach_image),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
             OutlinedTextField(
                 value = draft,
                 onValueChange = onDraftChange,
@@ -141,11 +160,12 @@ fun ChatComposerCore(
             } else {
                 FilledIconButton(
                     onClick = onSend,
-                    enabled = enabled && sendEnabled && draft.isNotBlank(),
+                    enabled = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments),
                     modifier = Modifier.size(AragentDimensTokens.touchTarget),
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.send))
                 }
+            }
             }
         }
     }

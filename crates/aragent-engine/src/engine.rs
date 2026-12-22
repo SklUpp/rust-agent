@@ -156,6 +156,7 @@ struct QueuedPromptView {
 	prompt_id: String,
 	text: String,
 	turn_id: String,
+	attachments: Vec<crate::domain::Attachment>,
 }
 
 fn snapshot_queue(
@@ -169,6 +170,7 @@ fn snapshot_queue(
 			prompt_id: queued.input.prompt_id.clone(),
 			text: queued.input.text.clone(),
 			turn_id: queued.turn_id.clone(),
+			attachments: queued.input.attachments.clone(),
 		})
 		.collect()
 }
@@ -215,6 +217,7 @@ struct TurnPromptInput {
 	prompt_id: String,
 	text: String,
 	model: String,
+	attachments: Vec<crate::domain::Attachment>,
 }
 
 /// A prompt accepted while a turn is running (steer) or while an idle
@@ -465,10 +468,10 @@ impl SessionActor {
 				},
 				ActorCommand::Prompt { input, reply } => {
 					let existing = self.prompt_records.get(&input.prompt_id).map(|record| {
-						if record.text == input.text {
+						if record.text == input.text && record.attachments == input.attachments {
 							Ok((record.turn_id.clone(), record.seq))
 						} else {
-							Err(ApiError::conflict("prompt_id already used with different text"))
+							Err(ApiError::conflict("prompt_id already used with different text or attachments"))
 						}
 					});
 					if let Some(result) = existing {
@@ -492,6 +495,7 @@ impl SessionActor {
 							PromptRecord {
 								text: input.text.clone(),
 								turn_id: queued_turn_id.clone(),
+								attachments: input.attachments.clone(),
 								seq: None,
 							},
 						);
@@ -510,6 +514,7 @@ impl SessionActor {
 							data: UserMessageData {
 								text: input.text.clone(),
 								prompt_id: Some(input.prompt_id.clone()),
+								attachments: input.attachments.clone(),
 							},
 						})
 						.await;
@@ -637,6 +642,7 @@ impl SessionActor {
 				data: UserMessageData {
 					text: input.text.clone(),
 					prompt_id: Some(input.prompt_id.clone()),
+					attachments: input.attachments.clone(),
 				},
 			})
 			.await
@@ -708,10 +714,10 @@ impl SessionActor {
 									.lock()
 									.unwrap_or_else(std::sync::PoisonError::into_inner);
 								locked.get(&input.prompt_id).map(|record| {
-									if record.text == input.text {
+									if record.text == input.text && record.attachments == input.attachments {
 										Ok((record.turn_id.clone(), record.seq))
 									} else {
-										Err(ApiError::conflict("prompt_id already used with different text"))
+										Err(ApiError::conflict("prompt_id already used with different text or attachments"))
 									}
 								})
 							};
@@ -743,6 +749,7 @@ impl SessionActor {
 									PromptRecord {
 										text: input.text.clone(),
 										turn_id: turn_id.to_string(),
+										attachments: input.attachments.clone(),
 										seq: None,
 									},
 								);
@@ -1315,6 +1322,7 @@ impl SessionActor {
 					data: UserMessageData {
 						text: steer.input.text.clone(),
 						prompt_id: Some(steer.input.prompt_id.clone()),
+						attachments: steer.input.attachments.clone(),
 					},
 				})
 				.await;
@@ -1328,6 +1336,7 @@ impl SessionActor {
 							PromptRecord {
 								text: steer.input.text.clone(),
 								turn_id: turn_id.to_string(),
+								attachments: steer.input.attachments.clone(),
 								seq: Some(event.seq),
 							},
 						);
@@ -2998,7 +3007,7 @@ fn validate_prompt(input: &TurnPromptInput, max_text_bytes: usize) -> Result<()>
 	if input.prompt_id.len() > max_text_bytes {
 		return Err(ApiError::invalid_request("prompt_id exceeds maximum size"));
 	}
-	if input.text.trim().is_empty() {
+	if input.text.trim().is_empty() && input.attachments.is_empty() {
 		return Err(ApiError::invalid_request("prompt text must not be empty"));
 	}
 	if input.text.len() > max_text_bytes {
@@ -3009,6 +3018,16 @@ fn validate_prompt(input: &TurnPromptInput, max_text_bytes: usize) -> Result<()>
 	}
 	if input.model.len() > max_text_bytes {
 		return Err(ApiError::invalid_request("model exceeds maximum size"));
+	}
+	if input.attachments.len() > crate::domain::MAX_ATTACHMENTS {
+		return Err(ApiError::invalid_request(format!(
+			"too many attachments: {} (maximum {})",
+			input.attachments.len(),
+			crate::domain::MAX_ATTACHMENTS
+		)));
+	}
+	for attachment in &input.attachments {
+		attachment.validate()?;
 	}
 	Ok(())
 }
@@ -3520,11 +3539,18 @@ impl AppHost {
 				let queue = self.queue_list(params.session_id.as_deref()).await?;
 				Ok(json!({"queue": queue
 					.iter()
-					.map(|entry| json!({
-						"prompt_id": entry.prompt_id,
-						"text": entry.text,
-						"turn_id": entry.turn_id,
-					}))
+					.map(|entry| {
+						let mut view = json!({
+							"prompt_id": entry.prompt_id,
+							"text": entry.text,
+							"turn_id": entry.turn_id,
+						});
+						if !entry.attachments.is_empty() {
+							view["attachments"] = serde_json::to_value(&entry.attachments)
+								.unwrap_or(Value::Null);
+						}
+						view
+					})
 					.collect::<Vec<_>>()}))
 			},
 			"queue.drop" => {
@@ -3578,6 +3604,7 @@ impl AppHost {
 					prompt_id: params.prompt_id,
 					text: params.text,
 					model: params.model,
+					attachments: params.attachments,
 				},
 				reply: reply_tx,
 			})
@@ -3927,6 +3954,7 @@ fn project_journal_event(
 			turn_id: turn_id.clone(),
 			text: data.text.clone(),
 			prompt_id: data.prompt_id.clone(),
+			attachments: data.attachments.clone(),
 		}),
 		EventKind::AssistantMessage { turn_id, data } => Some(AgentEvent::AssistantMessage {
 			session_id: session_id.to_string(),

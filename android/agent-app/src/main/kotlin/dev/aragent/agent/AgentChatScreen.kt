@@ -1,6 +1,16 @@
 package dev.aragent.agent
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import dev.aragent.core.chatui.decodeChatAttachmentBitmap
+import android.provider.OpenableColumns
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -440,6 +450,22 @@ private fun ChatContent(
 ) {
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
+    val context = LocalContext.current
+    val attachScope = rememberCoroutineScope()
+    val pickImage = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            attachScope.launch {
+                val picked = withContext(Dispatchers.IO) { readPickedImage(context, uri) }
+                if (picked != null) {
+                    viewModel.addPendingAttachment(picked.first, picked.second, picked.third)
+                } else {
+                    viewModel.reportAttachmentError("could not read the selected image")
+                }
+            }
+        }
+    }
     val turnRows = remember(state.timeline, state.running, state.turnSummaries) {
         buildTimelineRows(state.timeline, state.running, state.turnSummaries)
     }
@@ -634,8 +660,102 @@ private fun ChatContent(
             onAbort = viewModel::cancelTurn,
             aborting = state.cancelling,
             applyImePadding = false,
+            onAttachClick = if (state.connected && state.sessionId != null) {
+                { pickImage.launch("image/*") }
+            } else {
+                null
+            },
+            hasAttachments = state.pendingAttachments.isNotEmpty(),
+            attachmentStrip = {
+                PendingAttachmentStrip(
+                    attachments = state.pendingAttachments,
+                    onRemove = viewModel::removePendingAttachment,
+                )
+            },
         )
         statusBar()
+    }
+}
+
+/** Read a picked image off the main thread: display name and mime from
+ *  the resolver, bytes bounded by the VM gate (a read failure surfaces
+ *  through the same VM error path instead of vanishing). */
+private fun readPickedImage(
+    context: android.content.Context,
+    uri: android.net.Uri,
+): Triple<String, String, ByteArray>? {
+    val resolver = context.contentResolver
+    var name = ""
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (column >= 0) name = cursor.getString(column).orEmpty()
+        }
+    }
+    val mime = resolver.getType(uri).orEmpty()
+    val bytes = runCatching {
+        resolver.openInputStream(uri)?.use { input -> input.readBytes() }
+    }.getOrNull() ?: return null
+    return Triple(name, mime, bytes)
+}
+
+/** Thumbnail strip of staged attachments above the composer, each with
+ *  a remove affordance (OMP TS composer chips, adapted). */
+@Composable
+private fun PendingAttachmentStrip(
+    attachments: List<UiAttachment>,
+    onRemove: (Int) -> Unit,
+) {
+    if (attachments.isEmpty()) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        attachments.forEachIndexed { index, attachment ->
+            Box {
+                val bitmap = remember(index, attachment.dataBase64.length, attachment.dataBase64.hashCode()) {
+                    decodeChatAttachmentBitmap(attachment.dataBase64, maxPx = 256)
+                }
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = attachment.name.ifBlank { "Attached image" },
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(8.dp)),
+                    )
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.size(56.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = attachment.name.take(8).ifBlank { "?" },
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = { onRemove(index) },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(20.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.attachment_remove_description),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
     }
 }
 

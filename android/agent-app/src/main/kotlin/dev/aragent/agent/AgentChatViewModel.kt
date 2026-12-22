@@ -2,10 +2,12 @@ package dev.aragent.agent
 
 import android.content.Context
 import android.util.Log
+import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatAttachment
 import dev.aragent.core.chatui.ChatModelCost
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatTimelineItem
@@ -150,6 +152,7 @@ data class AgentChatUiState(
     val queuedPrompts: List<UiQueuedPrompt> = emptyList(),
     val sessionInfo: UiSessionInfo = UiSessionInfo(),
     val cancelling: Boolean = false,
+    val pendingAttachments: List<UiAttachment> = emptyList(),
 )
 
 /** A prompt accepted by the engine while a turn runs (steer) or behind a
@@ -161,7 +164,26 @@ data class UiQueuedPrompt(
     val promptId: String,
     val text: String,
     val turnId: String = "",
+    val attachments: List<UiAttachment> = emptyList(),
 )
+
+/** One composer attachment before send (engine wire/journal mirror:
+ *  `Attachment{kind, mime, name, data_base64}`, at most 4, at most
+ *  2 MiB decoded each — enforced here for a clear VM error and again
+ *  in the engine). Bytes live only in this state, never as a content
+ *  URI, whose grant does not survive the picker round-trip. */
+data class UiAttachment(
+    val kind: String,
+    val mime: String,
+    val name: String = "",
+    val dataBase64: String = "",
+) {
+    fun toChatAttachment(): ChatAttachment = ChatAttachment(kind, mime, name, dataBase64)
+}
+
+const val MAX_PENDING_ATTACHMENTS = 4
+const val MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
+private val SUPPORTED_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 
 class AgentChatViewModel(
     private val runtime: AgentRuntime,
@@ -594,6 +616,58 @@ class AgentChatViewModel(
 
     fun updateInput(text: String) {
         _state.update { it.copy(input = text) }
+    }
+
+    /** Stage one picked image (bytes already read by the caller on IO).
+     *  Rejections surface as a clear VM error and stage nothing. */
+    fun addPendingAttachment(name: String, mime: String, bytes: ByteArray) {
+        val cleanMime = mime.trim().lowercase()
+        val error = when {
+            cleanMime !in SUPPORTED_IMAGE_MIMES ->
+                "unsupported image type '$mime': use PNG, JPEG, WebP or GIF"
+            bytes.isEmpty() -> "selected image is empty"
+            bytes.size > MAX_ATTACHMENT_BYTES ->
+                "image is ${bytes.size / 1024} KiB; the limit is ${MAX_ATTACHMENT_BYTES / 1024} KiB per attachment"
+            _state.value.pendingAttachments.size >= MAX_PENDING_ATTACHMENTS ->
+                "at most $MAX_PENDING_ATTACHMENTS attachments per message"
+            else -> null
+        }
+        if (error != null) {
+            _state.update { it.copy(error = error) }
+            return
+        }
+        val attachment = UiAttachment(
+            kind = "image",
+            mime = cleanMime,
+            name = name.trim().take(255),
+            dataBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+        )
+        _state.update { state ->
+            if (state.pendingAttachments.size >= MAX_PENDING_ATTACHMENTS) {
+                state.copy(error = "at most $MAX_PENDING_ATTACHMENTS attachments per message")
+            } else {
+                state.copy(
+                    pendingAttachments = state.pendingAttachments + attachment,
+                    error = null,
+                )
+            }
+        }
+    }
+
+    fun removePendingAttachment(index: Int) {
+        _state.update { state ->
+            if (index !in state.pendingAttachments.indices) {
+                state
+            } else {
+                state.copy(
+                    pendingAttachments = state.pendingAttachments.filterIndexed { i, _ -> i != index },
+                )
+            }
+        }
+    }
+
+    fun reportAttachmentError(message: String) {
+        _state.update { it.copy(error = message) }
     }
 
     fun dismissError() {
@@ -1089,6 +1163,8 @@ class AgentChatViewModel(
                             createdAt = eventTs ?: lastEventTs ?: nowMs(),
                             seq = eventSeq,
                             turnId = event.stringOrNull("turn_id").orEmpty(),
+                            attachments = parseAttachments(data?.get("attachments"))
+                                .map { it.toChatAttachment() },
                         ),
                     )
                     if (eventSeq != null) messageSeqById["event-$seq-$index"] = eventSeq
@@ -1297,6 +1373,8 @@ class AgentChatViewModel(
                             createdAt = ts ?: nowMs(),
                             seq = seqValue,
                             turnId = item.stringOrNull("turn_id").orEmpty(),
+                            attachments = parseAttachments(item["attachments"])
+                                .map { it.toChatAttachment() },
                         ),
                     )
                     if (seqValue != null) messageSeqById[id] = seqValue
@@ -1495,7 +1573,8 @@ class AgentChatViewModel(
             return
         }
         val text = snapshot.input.trim()
-        if (text.isEmpty()) return
+        val attachments = snapshot.pendingAttachments
+        if (text.isEmpty() && attachments.isEmpty()) return
         if (snapshot.model.isBlank()) {
             _state.update { it.copy(error = "select a model first") }
             return
@@ -1514,6 +1593,7 @@ class AgentChatViewModel(
                 state.copy(
                     input = "",
                     error = null,
+                    pendingAttachments = emptyList(),
                 )
             }
         } else {
@@ -1525,6 +1605,7 @@ class AgentChatViewModel(
                     cancelling = false,
                     approval = null,
                     error = null,
+                    pendingAttachments = emptyList(),
                     phase = UiPhase.Thinking,
                     sessionStats = state.sessionStats?.copy(
                         userMessages = state.sessionStats.userMessages + 1,
@@ -1535,6 +1616,7 @@ class AgentChatViewModel(
                             role = "user",
                             text = text,
                             createdAt = nowMs(),
+                            attachments = attachments.map { it.toChatAttachment() },
                         ),
                     ),
                 )
@@ -1549,6 +1631,23 @@ class AgentChatViewModel(
                         put("prompt_id", promptId)
                         put("text", text)
                         put("model", model)
+                        if (attachments.isNotEmpty()) {
+                            put(
+                                "attachments",
+                                JsonArray(
+                                    attachments.map { attachment ->
+                                        buildJsonObject {
+                                            put("kind", attachment.kind)
+                                            put("mime", attachment.mime)
+                                            if (attachment.name.isNotBlank()) {
+                                                put("name", attachment.name)
+                                            }
+                                            put("data_base64", attachment.dataBase64)
+                                        }
+                                    },
+                                ),
+                            )
+                        }
                     },
                 )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -1594,6 +1693,7 @@ class AgentChatViewModel(
                                     promptId = promptId,
                                     text = text,
                                     turnId = queuedTurnId,
+                                    attachments = attachments,
                                 ),
                             )
                         }
@@ -1626,10 +1726,18 @@ class AgentChatViewModel(
                             userMessages = (state.sessionStats.userMessages - 1).coerceAtLeast(0),
                         )
                     }
+                    val restoredAttachments = (attachments + state.pendingAttachments)
+                        .take(MAX_PENDING_ATTACHMENTS)
+                    val restoreError = if (attachments.size + state.pendingAttachments.size > MAX_PENDING_ATTACHMENTS) {
+                        "${responseError(response)} (some attachments could not be restored: limit $MAX_PENDING_ATTACHMENTS)"
+                    } else {
+                        responseError(response)
+                    }
                     if (queuedWhileRunning) {
                         state.copy(
                             input = restoredInput,
-                            error = responseError(response),
+                            error = restoreError,
+                            pendingAttachments = restoredAttachments,
                             sessionStats = restoredStats,
                         )
                     } else {
@@ -1638,7 +1746,8 @@ class AgentChatViewModel(
                             running = false,
                             cancelling = false,
                             phase = UiPhase.Ready,
-                            error = responseError(response),
+                            error = restoreError,
+                            pendingAttachments = restoredAttachments,
                             sessionStats = restoredStats,
                             timeline = state.timeline.filterNot {
                                 it is ChatTimelineItem.Message && it.message.id == optimisticId
@@ -1681,6 +1790,28 @@ class AgentChatViewModel(
             else -> "$block\n\n$current"
         }
     }
+
+    /** Attachments from a timeline item, journal event, live
+     *  `user.message`, or `queue.list` entry (`attachments` additive
+     *  engine field; absent decodes to empty). Entries without a
+     *  usable kind/mime/data are skipped rather than rendered blank. */
+    private fun parseAttachments(element: JsonElement?): List<UiAttachment> {
+        val array = element as? JsonArray ?: return emptyList()
+        return array.mapNotNull { entry ->
+            val obj = entry as? JsonObject ?: return@mapNotNull null
+            val kind = obj.stringOrNull("kind")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val mime = obj.stringOrNull("mime")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val data = obj.stringOrNull("data_base64").orEmpty()
+            if (data.isEmpty()) return@mapNotNull null
+            UiAttachment(
+                kind = kind,
+                mime = mime,
+                name = obj.stringOrNull("name").orEmpty(),
+                dataBase64 = data,
+            )
+        }.take(MAX_PENDING_ATTACHMENTS)
+    }
+
 
     /** Remove one queued prompt (chip X): asks the engine to drop it via
      * `queue.drop`. Only a `dropped: true` ack removes the chip and
@@ -1726,6 +1857,8 @@ class AgentChatViewModel(
                                     it.promptId == promptId
                                 },
                                 input = restoredDraft(state.input, listOf(chip.text)),
+                                pendingAttachments = (chip.attachments + state.pendingAttachments)
+                                    .take(MAX_PENDING_ATTACHMENTS),
                             )
                         }
                     }
@@ -1796,6 +1929,7 @@ class AgentChatViewModel(
                             promptId = pid,
                             text = entry.stringOrNull("text").orEmpty(),
                             turnId = entry.stringOrNull("turn_id").orEmpty(),
+                            attachments = parseAttachments(entry["attachments"]),
                         )
                     }
                     .orEmpty()
@@ -1812,6 +1946,8 @@ class AgentChatViewModel(
                                 state.input,
                                 vanished.map { it.text },
                             ),
+                            pendingAttachments = (vanished.flatMap { it.attachments } +
+                                state.pendingAttachments).take(MAX_PENDING_ATTACHMENTS),
                         )
                     }
                 }
@@ -2335,6 +2471,8 @@ class AgentChatViewModel(
                 val optimisticId = promptId?.let { "user-$it" }
                 val seq = event.longOrNull("seq")
                 val turnId = event.stringOrNull("turn_id").orEmpty()
+                val liveAttachments = parseAttachments(event["attachments"])
+                    .map { it.toChatAttachment() }
                 if (seq != null && optimisticId != null) {
                     messageSeqById[optimisticId] = seq
                 }
@@ -2365,6 +2503,11 @@ class AgentChatViewModel(
                                     message = entry.message.copy(
                                         seq = seq ?: entry.message.seq,
                                         turnId = turnId.ifBlank { entry.message.turnId },
+                                        attachments = if (entry.message.attachments.isEmpty()) {
+                                            liveAttachments
+                                        } else {
+                                            entry.message.attachments
+                                        },
                                     ),
                                 )
                             },
@@ -2388,6 +2531,7 @@ class AgentChatViewModel(
                                     createdAt = eventTimestamp(event),
                                     seq = seq,
                                     turnId = turnId,
+                                    attachments = liveAttachments,
                                 ),
                             ),
                         )

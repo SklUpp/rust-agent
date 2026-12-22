@@ -281,6 +281,7 @@ pub struct PromptRecord {
 	pub text: String,
 	pub turn_id: String,
 	pub seq: Option<u64>,
+	pub attachments: Vec<crate::domain::Attachment>,
 }
 
 /// Pure journal-to-actor-state projection: history plus the prompt
@@ -335,7 +336,7 @@ pub fn apply_history_event(
 ) {
 	match &event.kind {
 		EventKind::UserMessage { turn_id, data } => {
-			messages.push(Message::user(data.text.clone()));
+			messages.push(Message::user_with_attachments(data.text.clone(), data.attachments.clone()));
 			history_seqs.push(event.seq);
 			if let Some(prompt_id) = &data.prompt_id {
 				prompt_records.insert(
@@ -343,6 +344,7 @@ pub fn apply_history_event(
 					PromptRecord {
 						text: data.text.clone(),
 						turn_id: turn_id.clone(),
+						attachments: data.attachments.clone(),
 						seq: Some(event.seq),
 					},
 				);
@@ -686,6 +688,7 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 					tool_calls: Vec::new(),
 					usage: None,
 					model: None,
+					attachments: data.attachments.clone(),
 				});
 			},
 			EventKind::AssistantMessage { turn_id, data } => {
@@ -699,6 +702,7 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 					tool_calls: data.tool_calls.clone(),
 					usage: data.usage.clone(),
 					model: data.model.clone(),
+					attachments: Vec::new(),
 				});
 				for call in &data.tool_calls {
 					tool_index.insert(call.id.clone(), items.len());
@@ -1036,7 +1040,7 @@ mod tests {
 				1,
 				EventKind::UserMessage {
 					turn_id: "t1".to_string(),
-					data: UserMessageData { text: "a".to_string(), prompt_id: None },
+					data: UserMessageData { text: "a".to_string(), prompt_id: None, attachments: Vec::new() },
 				},
 			),
 			event(
@@ -1050,14 +1054,14 @@ mod tests {
 				3,
 				EventKind::UserMessage {
 					turn_id: "t2".to_string(),
-					data: UserMessageData { text: "b".to_string(), prompt_id: None },
+					data: UserMessageData { text: "b".to_string(), prompt_id: None, attachments: Vec::new() },
 				},
 			),
 			event(
 				4,
 				EventKind::UserMessage {
 					turn_id: "t3".to_string(),
-					data: UserMessageData { text: "c".to_string(), prompt_id: None },
+					data: UserMessageData { text: "c".to_string(), prompt_id: None, attachments: Vec::new() },
 				},
 			),
 		];
@@ -1071,7 +1075,7 @@ mod tests {
 				1,
 				EventKind::UserMessage {
 					turn_id: "t1".to_string(),
-					data: UserMessageData { text: "hello".to_string(), prompt_id: None },
+					data: UserMessageData { text: "hello".to_string(), prompt_id: None, attachments: Vec::new() },
 				},
 			),
 			event(2, EventKind::SessionRenamed { title: "Pretty name".to_string() }),
@@ -1105,6 +1109,7 @@ mod tests {
 					data: UserMessageData {
 						text: "hello".to_string(),
 						prompt_id: Some("p1".to_string()),
+						attachments: Vec::new(),
 					},
 				},
 			),
@@ -1171,6 +1176,7 @@ mod tests {
 					data: UserMessageData {
 						text: "hello v2".to_string(),
 						prompt_id: Some("p1".to_string()),
+						attachments: Vec::new(),
 					},
 				},
 			),
@@ -1347,7 +1353,7 @@ mod tests {
 				1,
 				EventKind::UserMessage {
 					turn_id: "t1".to_string(),
-					data: UserMessageData { text: "a".to_string(), prompt_id: None },
+					data: UserMessageData { text: "a".to_string(), prompt_id: None, attachments: Vec::new() },
 				},
 			),
 			event(
@@ -1405,7 +1411,7 @@ mod tests {
 				5,
 				EventKind::UserMessage {
 					turn_id: "t2".to_string(),
-					data: UserMessageData { text: "b".to_string(), prompt_id: None },
+					data: UserMessageData { text: "b".to_string(), prompt_id: None, attachments: Vec::new() },
 				},
 			),
 			event(
@@ -1479,7 +1485,7 @@ mod tests {
 				1,
 				EventKind::UserMessage {
 					turn_id: "t1".to_string(),
-					data: UserMessageData { text: "a".to_string(), prompt_id: None },
+					data: UserMessageData { text: "a".to_string(), prompt_id: None, attachments: Vec::new() },
 				},
 			),
 			event(
