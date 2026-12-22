@@ -37,6 +37,7 @@ pub struct OpenedSession {
 	pub header: SessionHeader,
 	pub events: Vec<JournalEvent>,
 	pub writer: Box<dyn SessionWriter>,
+	pub corrupt: bool,
 }
 
 #[async_trait]

@@ -2651,7 +2651,7 @@ impl AppHost {
 
 	async fn open_session(&self, session_id: &str) -> Result<SessionSnapshot> {
 		let opened = self.store.open_writer(session_id).await?;
-		let OpenedSession { header, events, writer } = opened;
+		let OpenedSession { header, events, writer, corrupt } = opened;
 		let folded = history_snapshot_from_events(&events);
 		let history = folded.messages;
 		let prompt_records = folded.prompt_records;
@@ -2736,7 +2736,15 @@ impl AppHost {
 			stats: Some(stats),
 			timeline,
 			last_model,
+			corrupt,
 		};
+		if corrupt {
+			// Degraded read-only open: the snapshot folds from the valid
+			// journal prefix; no actor is spawned (prompts find no active
+			// session), the previous active session is closed.
+			self.close_active().await;
+			return Ok(snapshot);
+		}
 		let (tx, rx) = mpsc::channel(16);
 		let running = Arc::new(AtomicBool::new(false));
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
@@ -3027,6 +3035,7 @@ mod tests {
 				header,
 				events: snapshot,
 				writer: Box::new(MemoryWriter { events, seq }),
+				corrupt: false,
 			})
 		}
 

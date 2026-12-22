@@ -77,6 +77,7 @@ data class UiSessionInfo(
     val lastSeq: Long = -1L,
     val interruptedCalls: Int = 0,
     val interruptedTurns: Int = 0,
+    val corrupt: Boolean = false,
 )
 
 /** Session counters folded by the engine into the snapshot; live events increment them. */
@@ -679,6 +680,7 @@ class AgentChatViewModel(
                     lastSeq = replay.maxSeq,
                     interruptedCalls = interrupted.size,
                     interruptedTurns = interruptedTurns.size,
+                    corrupt = session.boolOrNull("corrupt") == true,
                 ),
                 error = null,
                 contextPercent = session.objectOrNull("context")?.longOrNull("percent")?.toInt(),
@@ -1262,6 +1264,7 @@ class AgentChatViewModel(
 
     fun sendMessage() {
         val snapshot = _state.value
+        if (snapshot.sessionInfo.corrupt) return
         if (!snapshot.connected) return
         val sessionId = snapshot.sessionId
         if (sessionId == null) {

@@ -352,6 +352,8 @@ pub struct SessionSnapshot {
 	pub timeline: Vec<TimelineItem>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub last_model: Option<String>,
+	#[serde(default)]
+	pub corrupt: bool,
 }
 
 /// Per-turn rollup folded from the journal by the engine (`ports::turn_summaries`),

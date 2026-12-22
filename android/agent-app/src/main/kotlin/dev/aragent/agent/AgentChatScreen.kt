@@ -468,6 +468,7 @@ private fun ChatContent(
             )
         }
         InterruptedBanner(state)
+        CorruptBanner(state)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 state = listState,
@@ -815,6 +816,24 @@ private fun InterruptedBanner(state: AgentChatUiState) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CorruptBanner(state: AgentChatUiState) {
+    if (state.sessionInfo.corrupt) {
+        Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth(),
+        ) {
+            Text(
+                text = stringResource(R.string.chat_corrupt_readonly),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
         }
     }
 }
