@@ -380,21 +380,15 @@ internal fun agentStatusLabel(state: AgentChatUiState): String {
         state.running -> stringResource(R.string.status_running)
         state.connecting -> stringResource(R.string.status_connecting)
         !state.connected -> stringResource(R.string.status_disconnected)
-        else -> when (state.status.lowercase()) {
-            "starting" -> stringResource(R.string.status_starting)
-            "ready" -> stringResource(R.string.status_ready)
-            "thinking" -> stringResource(R.string.status_thinking)
-            "completed" -> stringResource(R.string.status_completed)
-            "cancelled", "canceled" -> stringResource(R.string.status_cancelled)
-            "stopped" -> stringResource(R.string.status_stopped)
-            "failed", "error" -> stringResource(R.string.status_error)
-            else -> {
-                if (state.status.isBlank()) {
-                    stringResource(R.string.status_ready)
-                } else {
-                    state.status
-                }
-            }
+        else -> when (state.phase) {
+            UiPhase.Starting -> stringResource(R.string.status_starting)
+            UiPhase.Ready -> stringResource(R.string.status_ready)
+            UiPhase.Thinking -> stringResource(R.string.status_thinking)
+            UiPhase.Completed -> stringResource(R.string.status_completed)
+            UiPhase.Cancelled -> stringResource(R.string.status_cancelled)
+            UiPhase.Error -> stringResource(R.string.status_error)
+            UiPhase.Connecting -> stringResource(R.string.status_connecting)
+            UiPhase.Disconnected -> stringResource(R.string.status_disconnected)
         }
     }
 }

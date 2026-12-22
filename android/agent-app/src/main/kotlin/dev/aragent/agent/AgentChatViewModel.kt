@@ -59,6 +59,18 @@ data class UiApproval(
     val args: String = "",
 )
 
+/** Typed chat phase replacing the former free-form status string. */
+enum class UiPhase {
+    Starting,
+    Connecting,
+    Ready,
+    Thinking,
+    Completed,
+    Cancelled,
+    Error,
+    Disconnected,
+}
+
 data class UiSessionInfo(
     val workspace: String = "",
     val createdAt: Long? = null,
@@ -89,7 +101,7 @@ data class AgentChatUiState(
     val providerOpen: Boolean = false,
     val router: RouterUiState = RouterUiState(expectedPort = RouterConfig.DEFAULT_PORT),
     val error: String? = null,
-    val status: String = "starting",
+    val phase: UiPhase = UiPhase.Starting,
     val sessionInfo: UiSessionInfo = UiSessionInfo(),
     val cancelling: Boolean = false,
 )
@@ -619,7 +631,7 @@ class AgentChatViewModel(
                     interruptedTurns = interruptedTurns.size,
                 ),
                 error = null,
-                status = "ready",
+                phase = UiPhase.Ready,
             )
         }
         fetchSessions()
@@ -744,7 +756,7 @@ class AgentChatViewModel(
                 cancelling = false,
                 sessionInfo = UiSessionInfo(),
                 error = null,
-                status = "ready",
+                phase = UiPhase.Ready,
             )
         }
     }
@@ -1061,7 +1073,7 @@ class AgentChatViewModel(
                 cancelling = false,
                 approval = null,
                 error = null,
-                status = "thinking",
+                phase = UiPhase.Thinking,
                 timeline = state.timeline + ChatTimelineItem.Message(
                     ChatMessage(
                         id = "user-$promptId",
@@ -1178,7 +1190,7 @@ class AgentChatViewModel(
                 approval = null,
                 approvalSubmitting = false,
                 sessionInfo = UiSessionInfo(),
-                status = "connecting",
+                phase = UiPhase.Connecting,
                 error = null,
             )
         }
@@ -1188,7 +1200,7 @@ class AgentChatViewModel(
                 it.copy(
                     connected = false,
                     connecting = false,
-                    status = "error",
+                    phase = UiPhase.Error,
                     error = connected.exceptionOrNull()?.message ?: "connection failed",
                 )
             }
@@ -1217,13 +1229,13 @@ class AgentChatViewModel(
                 it.copy(
                     connected = false,
                     connecting = false,
-                    status = "error",
+                    phase = UiPhase.Error,
                     error = it.error ?: "session creation failed",
                 )
             }
             return
         }
-        _state.update { it.copy(connecting = false, status = "ready") }
+        _state.update { it.copy(connecting = false, phase = UiPhase.Ready) }
         startPolling()
     }
 
@@ -1292,7 +1304,7 @@ class AgentChatViewModel(
                     interruptedTurns = 0,
                 ),
                 error = if (it.models.isEmpty()) it.error else null,
-                status = "ready",
+                phase = UiPhase.Ready,
             )
         }
         fetchSessions()
@@ -1361,7 +1373,7 @@ class AgentChatViewModel(
                     interruptedCalls = 0,
                     interruptedTurns = 0,
                 ),
-                status = "disconnected",
+                phase = UiPhase.Disconnected,
                 error = "server connection lost",
                 timeline = finishStreaming(it.timeline),
             )
@@ -1529,7 +1541,7 @@ class AgentChatViewModel(
                 activeTurnStarted = true
                 // A cancel can be requested after sendMessage but before this event
                 // is polled; keep `cancelling` until turn.finished or cancel failure.
-                _state.update { it.copy(running = true, status = "thinking", error = null) }
+                _state.update { it.copy(running = true, phase = UiPhase.Thinking, error = null) }
             }
             "assistant.delta" -> {
                 if (canAcceptAssistantDelta(event)) {
@@ -1769,7 +1781,12 @@ class AgentChatViewModel(
                     state.copy(
                         running = false,
                         cancelling = false,
-                        status = status,
+                        phase = when (status.lowercase()) {
+                            "completed" -> UiPhase.Completed
+                            "cancelled", "canceled", "interrupted" -> UiPhase.Cancelled
+                            "failed" -> UiPhase.Error
+                            else -> UiPhase.Ready
+                        },
                         approval = null,
                         approvalSubmitting = false,
                         timeline = nextTimeline,
