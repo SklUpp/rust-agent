@@ -112,7 +112,7 @@ fun ToolExecutionCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = AragentDimensTokens.touchTarget)
-                        .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                        .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -211,7 +211,7 @@ private fun CollapsedToolPreview(
         shape = MaterialTheme.shapes.small,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+            .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
     ) {
         if (diffLines != null) {
             Box(
@@ -273,7 +273,7 @@ private fun ExpandedToolPreview(
         shape = MaterialTheme.shapes.small,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+            .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
     ) {
         if (diffLines != null) {
             Box(

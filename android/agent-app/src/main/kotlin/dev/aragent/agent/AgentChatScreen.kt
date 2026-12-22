@@ -23,7 +23,6 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
@@ -44,7 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -367,6 +366,7 @@ private fun ChatContent(
     statusBar: @Composable () -> Unit,
 ) {
     val listState = rememberLazyListState()
+    val keyboardController = LocalSoftwareKeyboardController.current
     val turnRows = remember(state.timeline, state.running) {
         buildTimelineRows(state.timeline, state.running)
     }
@@ -380,9 +380,6 @@ private fun ChatContent(
     val connectionLostTitle = stringResource(R.string.connection_lost_title)
     val serverUnreachable = stringResource(R.string.server_unreachable)
     val retryLabel = stringResource(R.string.retry)
-    val progressDescription = stringResource(
-        if (state.cancelling) R.string.cancelling_indicator else R.string.assistant_responding,
-    )
     val placeholder = if (state.model.isBlank()) {
         stringResource(R.string.composer_placeholder_no_model)
     } else {
@@ -397,7 +394,7 @@ private fun ChatContent(
                 actionLabel = retryLabel,
                 onAction = viewModel::reconnect,
                 modifier = Modifier.padding(
-                    horizontal = 12.dp,
+                    horizontal = 8.dp,
                     vertical = 6.dp,
                 ),
             )
@@ -406,16 +403,9 @@ private fun ChatContent(
                 errorText = error,
                 onDismiss = viewModel::dismissError,
                 modifier = Modifier.padding(
-                    horizontal = 12.dp,
+                    horizontal = 8.dp,
                     vertical = 4.dp,
                 ),
-            )
-        }
-        if (state.running) {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics { contentDescription = progressDescription },
             )
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -423,10 +413,10 @@ private fun ChatContent(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    start = 12.dp,
-                    end = 12.dp,
-                    top = 64.dp,
-                    bottom = 12.dp,
+                    start = 8.dp,
+                    end = 8.dp,
+                    top = 56.dp,
+                    bottom = 8.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -461,10 +451,13 @@ private fun ChatContent(
                 }
             }
             SmallFloatingActionButton(
-                onClick = onOpenSidebar,
+                onClick = {
+                    keyboardController?.hide()
+                    onOpenSidebar()
+                },
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
@@ -486,7 +479,7 @@ private fun ChatContent(
             currentChatActivity(state)?.let { activity ->
                 ChatActivityBar(
                     activity = activity,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
         }
@@ -598,8 +591,8 @@ private fun TimelineNotice(message: ChatMessage) {
     ) {
         Row(
             modifier = Modifier.padding(
-                horizontal = AragentSpacingTokens.md,
-                vertical = AragentSpacingTokens.sm,
+                horizontal = 10.dp,
+                vertical = 6.dp,
             ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),

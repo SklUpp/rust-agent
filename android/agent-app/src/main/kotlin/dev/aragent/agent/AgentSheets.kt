@@ -79,7 +79,7 @@ internal fun ApprovalCard(
         tonalElevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
         Column(
             modifier = Modifier
@@ -291,9 +291,9 @@ internal fun SessionsSheet(
                 .fillMaxWidth()
                 .imePadding(),
             contentPadding = PaddingValues(
-                start = AragentSpacingTokens.lg,
+                start = 12.dp,
                 top = AragentSpacingTokens.sm,
-                end = AragentSpacingTokens.lg,
+                end = 12.dp,
                 bottom = AragentSpacingTokens.xl,
             ),
             verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),

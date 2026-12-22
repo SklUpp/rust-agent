@@ -95,7 +95,7 @@ fun UserMessageBubble(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (!compact) {
@@ -210,7 +210,7 @@ fun AssistantMessageCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (compact) {
@@ -380,7 +380,7 @@ private fun ThinkingBlock(
         .fillMaxWidth()
         .heightIn(max = maxHeight)
         .verticalScroll(scrollState)
-        .padding(horizontal = 12.dp)
+        .padding(horizontal = 10.dp)
         .padding(bottom = 8.dp)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -393,7 +393,7 @@ private fun ThinkingBlock(
                     .fillMaxWidth()
                     .heightIn(min = AragentDimensTokens.touchTarget)
                     .clickable { expanded = !expanded }
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
