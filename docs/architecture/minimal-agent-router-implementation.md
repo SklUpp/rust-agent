@@ -1429,6 +1429,16 @@ python3 .github/scripts/check-docs.py
   пользователя); debug-сборка agent-app и весь job полного `:app`
   удалены из `android-apk.yml`. Юнит-тесты и остальные job'ы без
   изменений.
+- Вложенность инструментов OMP TS изучена (2026-12-22): generic
+  `session.executeTool` нет — инструменты захватывают `ToolSession`
+  с registry и напрямую вызывают `.execute()` внутреннего; loop
+  событий вложенных вызовов не эмитит (один внешний ряд, рендер
+  внутренним рендерером, результат в `details.xdev.inner`).
+  `read` grep/sed не запускает (селекторы строк — по байтам в памяти);
+  видимая вложенность — read self-recursion multi-path
+  (`displayReadTargets`) и `xd://` dispatch из `write`.
+  Решение пользователя: шов вложенности (ToolInvoker + generic
+  `xd://`) — позже, в батче D; `read` multi-path части туда же.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
