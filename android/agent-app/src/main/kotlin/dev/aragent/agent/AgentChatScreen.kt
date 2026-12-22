@@ -89,6 +89,7 @@ import dev.aragent.core.chatui.ChatTurnSummary
 import dev.aragent.core.chatui.MessageMenuActions
 import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.ToolExecutionCard
+import dev.aragent.core.chatui.GroupedToolExecutionCard
 import dev.aragent.core.chatui.UserMessageBubble
 import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.routerui.RouterScreen
@@ -510,6 +511,7 @@ private fun ChatContent(
                             is ChatTimelineItem.BashResult -> Unit
                         }
                         is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)
+                        is TimelineRow.ToolGroup -> GroupedToolExecutionCard(tools = row.tools.map { it.tool })
                     }
                 }
             }
@@ -705,6 +707,11 @@ private sealed interface TimelineRow {
         val summary: ChatTurnSummary,
     ) : TimelineRow {
         override val key: String get() = "turn-meta-$lastEntryKey"
+    }
+
+    /** Consecutive same-name tool calls merged into one `Name (N)` row. */
+    data class ToolGroup(val tools: List<ChatTimelineItem.Tool>) : TimelineRow {
+        override val key: String get() = "toolgroup-${tools.first().key}"
     }
 }
 
@@ -1113,7 +1120,28 @@ private fun buildTimelineRows(
     if (current.isNotEmpty()) turns += current
     val rows = ArrayList<TimelineRow>(timeline.size + turns.size)
     turns.forEachIndexed { index, turn ->
-        for (entry in turn) rows += TimelineRow.Entry(entry)
+        var i = 0
+        while (i < turn.size) {
+            val entry = turn[i]
+            if (entry is ChatTimelineItem.Tool) {
+                var j = i + 1
+                while (j < turn.size) {
+                    val next = turn[j] as? ChatTimelineItem.Tool ?: break
+                    if (!next.tool.name.equals(entry.tool.name, ignoreCase = true)) break
+                    j++
+                }
+                if (j - i >= 2) {
+                    rows += TimelineRow.ToolGroup(turn.subList(i, j).filterIsInstance<ChatTimelineItem.Tool>())
+                    i = j
+                } else {
+                    rows += TimelineRow.Entry(entry)
+                    i++
+                }
+            } else {
+                rows += TimelineRow.Entry(entry)
+                i++
+            }
+        }
         val active = running && index == turns.lastIndex
         if (!active) {
             val backend = turn.firstOrNull {

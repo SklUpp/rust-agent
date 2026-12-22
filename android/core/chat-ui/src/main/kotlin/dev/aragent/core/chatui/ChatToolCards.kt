@@ -7,6 +7,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -219,6 +220,80 @@ fun ToolExecutionCard(
                 enabled = presentation.outputText.isNotEmpty(),
                 modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
             )
+        }
+    }
+}
+
+/** Consecutive same-name calls merged into one `Name (N)` card (OMP style):
+ *  collapsed shows each call's target as tree branches; expanded stacks the
+ *  individual cards (each keeps its own toggle and long-press menu). */
+@Composable
+fun GroupedToolExecutionCard(tools: List<ToolRun>) {
+    if (tools.isEmpty()) return
+    val first = tools.first()
+    var expanded by rememberSaveable(first.id) { mutableStateOf(false) }
+    val presentations = remember(tools.map { it.id }) { tools.map { buildToolPresentation(it) } }
+    val anyFailed = tools.any { it.isError && !it.isBenignSkip() }
+    val titleColor = if (anyFailed) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val runningAlpha = rememberRunningTitleAlpha(tools.any { it.running })
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 2.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = toolIconFor(first.name),
+                contentDescription = null,
+                tint = titleColor.copy(alpha = runningAlpha),
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = "${presentations.first().header} (${tools.size})",
+                style = MaterialTheme.typography.labelLarge,
+                color = titleColor.copy(alpha = runningAlpha),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Icon(
+                imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
+                contentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        if (expanded) {
+            Column(modifier = Modifier.fillMaxWidth().padding(start = 8.dp)) {
+                tools.forEach { tool ->
+                    ToolExecutionCard(tool = tool, showTimestamp = false)
+                }
+            }
+        } else {
+            val targets = presentations.map { it.targetLine }.filter { it.isNotBlank() }
+            if (targets.isNotEmpty()) {
+                Column(modifier = Modifier.fillMaxWidth().padding(start = 18.dp)) {
+                    targets.forEachIndexed { index, target ->
+                        val branch = if (index < targets.lastIndex) "├─" else "└─"
+                        Text(
+                            text = "$branch $target",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -634,6 +709,7 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
     val primaryText = when {
         todoText != null -> todoText
         failedEdit -> inputText
+        toolName == "grep" -> grepTreeText(outputText) ?: outputText
         else -> outputText
     }
     val (argsInline, argsText) = toolArgsPresentation(toolName, args, tool.args, isDiffEdit)
@@ -755,6 +831,45 @@ private fun structuredTodoText(detailsJson: String): String? {
         }
     }
     return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+}
+
+private data class GrepLineParts(val file: String, val no: String, val marker: String, val text: String)
+
+private val GREP_LINE_REGEX = Regex("""^(.+):(\d+)([:\-])\s?(.*)$""")
+
+private fun parseGrepLine(line: String): GrepLineParts? {
+    val match = GREP_LINE_REGEX.find(line) ?: return null
+    val (file, no, marker, text) = match.destructured
+    if (file.isBlank()) return null
+    return GrepLineParts(file, no, marker, text)
+}
+
+/** Grep output grouped by file as a tree (OMP style): file headers with
+ *  `├─`/`└─`, matches indented under their file, host trailer lines
+ *  (`[...]`, notices) kept verbatim after the groups. Presentation only;
+ *  returns null when no line parses as a match so callers show raw output. */
+private fun grepTreeText(text: String): String? {
+    val byFile = LinkedHashMap<String, MutableList<String>>()
+    val trailer = ArrayList<String>()
+    for (line in text.lineSequence()) {
+        val parts = parseGrepLine(line)
+        if (parts == null) {
+            if (line.isNotBlank()) trailer += line
+        } else {
+            byFile.getOrPut(parts.file) { ArrayList() } += "${parts.no}${parts.marker} ${parts.text}"
+        }
+    }
+    if (byFile.isEmpty()) return null
+    val lines = ArrayList<String>()
+    val files = byFile.entries.toList()
+    files.forEachIndexed { fileIndex, (file, matches) ->
+        val lastFile = fileIndex == files.lastIndex
+        lines += "${if (lastFile) "└─" else "├─"} $file"
+        val prefix = if (lastFile) "   " else "│  "
+        matches.forEach { lines += "$prefix$it" }
+    }
+    lines += trailer
+    return lines.joinToString("\n")
 }
 
 /** Args presentation in OMP style: collapsed gets one inline
