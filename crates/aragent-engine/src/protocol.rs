@@ -220,6 +220,8 @@ mod tests {
 			content: None,
 			error: None,
 			truncated: false,
+			edit_context_before: None,
+			edit_context_after: None,
 		};
 		let value: Value = serde_json::from_str(&encode_event(&tool)).expect("parse event");
 		assert_eq!(value["type"], "tool.result");

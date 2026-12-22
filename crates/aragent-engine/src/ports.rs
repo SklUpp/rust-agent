@@ -226,6 +226,11 @@ pub fn sanitize_history(history: &[Message]) -> Vec<Message> {
 				}
 			}
 			index = cursor;
+		} else if message.role == MessageRole::Assistant
+			&& message.tool_calls.is_empty()
+			&& message.text.trim().is_empty()
+		{
+			index += 1;
 		} else {
 			out.push(message.clone());
 			index += 1;
@@ -341,5 +346,37 @@ mod tests {
 			),
 		];
 		assert_eq!(interrupted_turns(&events), vec!["t2".to_string(), "t3".to_string()]);
+	}
+
+	#[test]
+	fn sanitize_history_drops_blank_assistant_without_tool_calls() {
+		use crate::domain::{MessageRole, ToolCall};
+
+		let call = ToolCall {
+			id: "c1".to_string(),
+			name: "read".to_string(),
+			arguments: serde_json::json!({}),
+		};
+		let history = vec![
+			Message::user("hello".to_string()),
+			Message::assistant(String::new(), Vec::new()),
+			Message::assistant(String::new(), vec![call]),
+			Message::tool("c1".to_string(), "content".to_string()),
+			Message::assistant("answer".to_string(), Vec::new()),
+		];
+		let sanitized = sanitize_history(&history);
+		assert_eq!(sanitized.len(), 4);
+		assert_eq!(sanitized[0].role, MessageRole::User);
+		assert_eq!(sanitized[1].role, MessageRole::Assistant);
+		assert_eq!(sanitized[1].tool_calls.len(), 1);
+		assert_eq!(sanitized[2].role, MessageRole::Tool);
+		assert_eq!(sanitized[3].text, "answer");
+		assert!(
+			sanitized
+				.iter()
+				.all(|message| !(message.role == MessageRole::Assistant
+					&& message.tool_calls.is_empty()
+					&& message.text.trim().is_empty()))
+		);
 	}
 }

@@ -1189,6 +1189,17 @@ impl StreamAccumulator {
 		calls.sort_by_key(|(order, _)| *order);
 		let tool_calls = calls.into_iter().map(|(_, call)| call).collect::<Vec<_>>();
 		if self.text.trim().is_empty() && tool_calls.is_empty() {
+			let benign_stop = self.finish_reason.as_deref().is_some_and(|reason| {
+				reason.eq_ignore_ascii_case("stop") || reason.eq_ignore_ascii_case("end")
+			});
+			if benign_stop && !self.had_refusal {
+				return Ok(ModelResponse {
+					text: self.text,
+					tool_calls,
+					reasoning: self.reasoning,
+					usage: self.usage,
+				});
+			}
 			let finish_reason = self.finish_reason.clone();
 			let suffix = finish_reason.as_deref().map_or_else(
 				|| " (finish_reason absent)".to_string(),
@@ -1727,7 +1738,7 @@ mod tests {
 	}
 
 	#[test]
-	fn accumulator_reports_empty_reasoning_refusal_and_length_diagnostics() {
+	fn accumulator_allows_benign_empty_stop_and_errors_on_refusal_length_and_absent() {
 		let delta = delta_sink();
 		let mut length = StreamAccumulator::default();
 		length
@@ -1749,12 +1760,23 @@ mod tests {
 				),
 				&delta,
 			)
-			.expect("push");
-		let err = reasoning.finish().expect_err("reasoning only");
-		assert_eq!(err.code, ErrorCode::Protocol);
-		assert!(err.message.contains("reasoning"));
-		assert!(err.message.contains("finish_reason=stop"));
-		assert_eq!(err.details.expect("details")["has_reasoning"].as_bool(), Some(true));
+			.expect("push reasoning");
+		reasoning
+			.push(parse(r#"data: {"usage":{"prompt_tokens":3,"completion_tokens":2}}"#), &delta)
+			.expect("push usage");
+		let response = reasoning.finish().expect("reasoning-only stop");
+		assert!(response.text.is_empty());
+		assert!(response.tool_calls.is_empty());
+		assert_eq!(response.reasoning, "thinking");
+		assert_eq!(
+			response.usage,
+			Some(ModelUsage {
+				input_tokens: Some(3),
+				output_tokens: Some(2),
+				cache_read_tokens: None,
+				cache_write_tokens: None,
+			})
+		);
 
 		let mut refusal = StreamAccumulator::default();
 		refusal
@@ -1782,6 +1804,44 @@ mod tests {
 			)
 			.expect_err("error finish reason");
 		assert_eq!(err.details.expect("details")["finish_reason"].as_str(), Some("content_filter"));
+	}
+
+	#[test]
+	fn accumulator_allows_totally_empty_stop_end_and_non_stream_empty_stop() {
+		let delta = delta_sink();
+		let mut empty_stop = StreamAccumulator::default();
+		empty_stop
+			.push(parse(r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#), &delta)
+			.expect("push empty stop");
+		let response = empty_stop.finish().expect("totally empty stop");
+		assert!(response.text.is_empty());
+		assert!(response.tool_calls.is_empty());
+		assert!(response.reasoning.is_empty());
+		assert!(response.usage.is_none());
+
+		let mut empty_end = StreamAccumulator::default();
+		empty_end
+			.push(parse(r#"data: {"choices":[{"delta":{},"finish_reason":"END"}]}"#), &delta)
+			.expect("push empty end");
+		assert!(
+			empty_end
+				.finish()
+				.expect("totally empty end")
+				.text
+				.is_empty()
+		);
+
+		let chunk = parse_completion_json(
+			br#"{"choices":[{"message":{"role":"assistant","content":null},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":0}}"#,
+		)
+		.expect("non-stream empty stop chunk");
+		let mut non_stream = StreamAccumulator::default();
+		non_stream
+			.push(chunk, &delta)
+			.expect("push non-stream empty stop");
+		let response = non_stream.finish().expect("non-stream empty stop");
+		assert!(response.text.is_empty());
+		assert_eq!(response.usage.expect("usage").input_tokens, Some(4));
 	}
 
 	#[test]

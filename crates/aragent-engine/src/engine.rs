@@ -403,6 +403,14 @@ impl SessionActor {
 				reasoning: response.reasoning,
 				usage: response.usage,
 			};
+			if assistant_data.text.trim().is_empty()
+				&& assistant_data.reasoning.trim().is_empty()
+				&& assistant_data.tool_calls.is_empty()
+			{
+				return self
+					.finish_turn(turn_id, TurnStatus::Completed, None, None)
+					.await;
+			}
 			self
 				.append_event(EventKind::AssistantMessage {
 					turn_id: turn_id.to_string(),
@@ -453,6 +461,8 @@ impl SessionActor {
 					content: execution.content.clone(),
 					error: execution.error.clone(),
 					truncated: execution.truncated,
+					edit_context_before: execution.edit_context_before.clone(),
+					edit_context_after: execution.edit_context_after.clone(),
 				},
 			})
 			.await
@@ -555,8 +565,11 @@ impl SessionActor {
 				let path = required_nonempty_str(args, "path")?;
 				let old = required_nonempty_str(args, "old")?;
 				let new = required_str(args, "new")?;
+				let pre_edit = self.workspace.read_text(path, None, None).await?;
 				self.workspace.edit_text(path, old, new).await?;
-				Ok(ToolExecution::success("ok".to_string(), false))
+				let (edit_context_before, edit_context_after) = edit_context(&pre_edit, old);
+				Ok(ToolExecution::success("ok".to_string(), false)
+					.with_edit_context(edit_context_before, edit_context_after))
 			},
 			"bash" => {
 				let command = required_nonempty_str(args, "command")?;
@@ -566,8 +579,14 @@ impl SessionActor {
 				}
 				let combined = combine_output(&output);
 				let (content, truncated) = truncate_text(&combined, max);
-				let mut execution =
-					ToolExecution { ok: true, content: Some(content), error: None, truncated };
+				let mut execution = ToolExecution {
+					ok: true,
+					content: Some(content),
+					error: None,
+					truncated,
+					edit_context_before: None,
+					edit_context_after: None,
+				};
 				execution.truncated = execution.truncated || output.truncated;
 				if output.timed_out {
 					execution.ok = false;
@@ -591,16 +610,78 @@ struct ToolExecution {
 	content: Option<String>,
 	error: Option<ApiError>,
 	truncated: bool,
+	edit_context_before: Option<String>,
+	edit_context_after: Option<String>,
 }
 
 impl ToolExecution {
 	fn success(content: String, truncated: bool) -> Self {
-		Self { ok: true, content: Some(content), error: None, truncated }
+		Self {
+			ok: true,
+			content: Some(content),
+			error: None,
+			truncated,
+			edit_context_before: None,
+			edit_context_after: None,
+		}
+	}
+
+	fn with_edit_context(mut self, before: Option<String>, after: Option<String>) -> Self {
+		self.edit_context_before = before;
+		self.edit_context_after = after;
+		self
 	}
 
 	fn failed(error: ApiError) -> Self {
-		Self { ok: false, content: None, error: Some(error), truncated: false }
+		Self {
+			ok: false,
+			content: None,
+			error: Some(error),
+			truncated: false,
+			edit_context_before: None,
+			edit_context_after: None,
+		}
 	}
+}
+
+fn edit_context(text: &str, old: &str) -> (Option<String>, Option<String>) {
+	let Some(start) = text.find(old) else {
+		return (None, None);
+	};
+	let end = start + old.len();
+	let mut lines: Vec<&str> = text.split('\n').collect();
+	if text.ends_with('\n') {
+		lines.pop();
+	}
+	let start_line = text[..start].bytes().filter(|byte| *byte == b'\n').count();
+	let before_start = start_line.saturating_sub(3);
+	let before = lines.get(before_start..start_line).unwrap_or(&[]);
+	let mut after_line = text[..end].bytes().filter(|byte| *byte == b'\n').count();
+	if !old.ends_with('\n') {
+		after_line += 1;
+	}
+	let mut after_end = after_line.saturating_add(3).min(lines.len());
+	let mut extra = 0;
+	while extra < 4 && after_end < lines.len() && is_closing_only_line(lines[after_end]) {
+		after_end += 1;
+		extra += 1;
+	}
+	let after = if after_line < lines.len() {
+		&lines[after_line..after_end]
+	} else {
+		&[]
+	};
+	let context_before = (!before.is_empty()).then(|| before.join("\n"));
+	let context_after = (!after.is_empty()).then(|| after.join("\n"));
+	(context_before, context_after)
+}
+
+fn is_closing_only_line(line: &str) -> bool {
+	let trimmed = line.trim();
+	!trimmed.is_empty()
+		&& trimmed
+			.chars()
+			.all(|character| matches!(character, '}' | ']' | ')' | ';' | ','))
 }
 
 fn validate_prompt(input: &TurnPromptInput, max_text_bytes: usize) -> Result<()> {
@@ -996,6 +1077,8 @@ fn project_journal_event(session_id: &str, event: &JournalEvent) -> Option<Agent
 			content: data.content.clone(),
 			error: data.error.clone(),
 			truncated: data.truncated,
+			edit_context_before: data.edit_context_before.clone(),
+			edit_context_after: data.edit_context_after.clone(),
 		}),
 		EventKind::TurnFinished { turn_id, data } => Some(AgentEvent::TurnFinished {
 			session_id: session_id.to_string(),
@@ -1059,6 +1142,368 @@ mod tests {
 	}
 
 	#[test]
+	fn edit_context_extracts_three_lines_and_extends_closing_brackets() {
+		let text = "zero\none\ntwo\nthree\nOLD\nfive\nsix\nseven\neight";
+		let (before, after) = edit_context(text, "OLD");
+		assert_eq!(before.as_deref(), Some("one\ntwo\nthree"));
+		assert_eq!(after.as_deref(), Some("five\nsix\nseven"));
+
+		let closing =
+			"head1\nhead2\nhead3\nOLD\nafter1\nafter2\nafter3\n}\n]\n);\n;\n,\nafter_extra_stop\n}";
+		let (before, after) = edit_context(closing, "OLD");
+		assert_eq!(before.as_deref(), Some("head1\nhead2\nhead3"));
+		assert_eq!(after.as_deref(), Some("after1\nafter2\nafter3\n}\n]\n);\n;"));
+
+		let stopped = "first\nOLD\na\nb\nc\nnot-closing\n}";
+		let (before, after) = edit_context(stopped, "OLD");
+		assert_eq!(before.as_deref(), Some("first"));
+		assert_eq!(after.as_deref(), Some("a\nb\nc"));
+
+		let crlf = "one\r\nOLD\r\ntwo\r\n";
+		let (before, after) = edit_context(crlf, "OLD");
+		assert_eq!(before.as_deref(), Some("one\r"));
+		assert_eq!(after.as_deref(), Some("two\r"));
+
+		let multiline = "a\nold1\nold2\nb\n";
+		let (before, after) = edit_context(multiline, "old1\nold2\n");
+		assert_eq!(before.as_deref(), Some("a"));
+		assert_eq!(after.as_deref(), Some("b"));
+
+		let (before, after) = edit_context("OLD\nlast", "OLD");
+		assert!(before.is_none());
+		assert_eq!(after.as_deref(), Some("last"));
+
+		let (before, after) = edit_context("first\nOLD", "OLD");
+		assert_eq!(before.as_deref(), Some("first"));
+		assert!(after.is_none());
+	}
+
+	use crate::domain::{MessageRole, ModelInfo, ModelResponse, SessionHeader, SessionSummary};
+	use crate::ports::ShellOutput;
+
+	struct MemoryWriter {
+		events: Arc<Mutex<Vec<JournalEvent>>>,
+		seq: u64,
+	}
+
+	#[async_trait::async_trait]
+	impl SessionWriter for MemoryWriter {
+		async fn append(&mut self, kind: EventKind) -> Result<JournalEvent> {
+			self.seq += 1;
+			let event = JournalEvent {
+				seq: self.seq,
+				event_id: unique_id("ev"),
+				ts: crate::domain::now_ms(),
+				kind,
+			};
+			self.events.lock().expect("events").push(event.clone());
+			Ok(event)
+		}
+
+		async fn flush(&mut self) -> Result<()> {
+			Ok(())
+		}
+	}
+
+	#[derive(Default)]
+	struct MemorySessionLog {
+		sessions: Arc<Mutex<HashMap<String, (SessionHeader, Arc<Mutex<Vec<JournalEvent>>>)>>>,
+	}
+
+	#[async_trait::async_trait]
+	impl SessionLog for MemorySessionLog {
+		async fn list(&self) -> Result<Vec<SessionSummary>> {
+			Ok(self
+				.sessions
+				.lock()
+				.expect("sessions")
+				.values()
+				.map(|(header, _)| SessionSummary {
+					id: header.session_id.clone(),
+					created_at: header.created_at,
+					workspace: header.workspace.clone(),
+				})
+				.collect())
+		}
+
+		async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
+			let header = SessionHeader::new(session_id, workspace);
+			self
+				.sessions
+				.lock()
+				.expect("sessions")
+				.insert(session_id.to_string(), (header.clone(), Arc::new(Mutex::new(Vec::new()))));
+			Ok(header)
+		}
+
+		async fn open_writer(&self, session_id: &str) -> Result<OpenedSession> {
+			let (header, events) = {
+				let sessions = self.sessions.lock().expect("sessions");
+				let (header, events) = sessions
+					.get(session_id)
+					.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "session not found"))?;
+				(header.clone(), Arc::clone(events))
+			};
+			let snapshot = events.lock().expect("events").clone();
+			let seq = snapshot.len() as u64;
+			Ok(OpenedSession {
+				header,
+				events: snapshot,
+				writer: Box::new(MemoryWriter { events, seq }),
+			})
+		}
+
+		async fn delete(&self, session_id: &str) -> Result<()> {
+			self
+				.sessions
+				.lock()
+				.expect("sessions")
+				.remove(session_id)
+				.map(|_| ())
+				.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "session not found"))
+		}
+	}
+
+	struct ScriptedModel {
+		responses: Mutex<std::collections::VecDeque<ModelResponse>>,
+		requests: Arc<Mutex<Vec<ModelRequest>>>,
+	}
+
+	#[async_trait::async_trait]
+	impl ModelGateway for ScriptedModel {
+		async fn stream(
+			&self,
+			request: ModelRequest,
+			_cancel: CancelSignal,
+			_on_delta: DeltaCallback,
+		) -> Result<ModelResponse> {
+			self.requests.lock().expect("requests").push(request);
+			Ok(self
+				.responses
+				.lock()
+				.expect("responses")
+				.pop_front()
+				.unwrap_or(ModelResponse {
+					text: String::new(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+				}))
+		}
+
+		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+			Ok(Vec::new())
+		}
+	}
+
+	#[derive(Default)]
+	struct MemoryWorkspace {
+		files: Mutex<HashMap<String, String>>,
+	}
+
+	#[async_trait::async_trait]
+	impl Workspace for MemoryWorkspace {
+		async fn read_text(
+			&self,
+			path: &str,
+			offset: Option<usize>,
+			limit: Option<usize>,
+		) -> Result<String> {
+			let text = self
+				.files
+				.lock()
+				.expect("files")
+				.get(path)
+				.cloned()
+				.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "file not found"))?;
+			if offset.is_none() && limit.is_none() {
+				return Ok(text);
+			}
+			Ok(text
+				.lines()
+				.skip(offset.unwrap_or(0))
+				.take(limit.unwrap_or(usize::MAX))
+				.collect::<Vec<_>>()
+				.join("\n"))
+		}
+
+		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
+			self
+				.files
+				.lock()
+				.expect("files")
+				.insert(path.to_string(), content.to_string());
+			Ok(())
+		}
+
+		async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()> {
+			let mut text = {
+				self
+					.files
+					.lock()
+					.expect("files")
+					.get(path)
+					.cloned()
+					.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "file not found"))?
+			};
+			if text.matches(old).count() != 1 {
+				return Err(ApiError::invalid_request("expected exactly one match"));
+			}
+			text = text.replacen(old, new, 1);
+			self
+				.files
+				.lock()
+				.expect("files")
+				.insert(path.to_string(), text);
+			Ok(())
+		}
+	}
+
+	struct MemoryShell;
+
+	#[async_trait::async_trait]
+	impl Shell for MemoryShell {
+		async fn exec(&self, _command: &str, _cancel: CancelSignal) -> Result<ShellOutput> {
+			Ok(ShellOutput {
+				stdout: String::new(),
+				stderr: String::new(),
+				exit_code: Some(0),
+				truncated: false,
+				timed_out: false,
+			})
+		}
+	}
+
+	struct AllowPolicy;
+
+	impl Policy for AllowPolicy {
+		fn evaluate(&self, _tool: &str, _args: &serde_json::Value) -> crate::policy::PolicyAction {
+			crate::policy::PolicyAction::Allow
+		}
+	}
+
+	struct AllowApproval;
+
+	#[async_trait::async_trait]
+	impl ApprovalPort for AllowApproval {
+		async fn request(&self, _prompt: ApprovalPrompt, _cancel: CancelSignal) -> ApprovalDecision {
+			ApprovalDecision::Allow
+		}
+
+		fn respond(&self, _request_id: &str, _allow: bool) -> Result<()> {
+			Ok(())
+		}
+
+		fn set_foreground(&self, _active: bool) {}
+	}
+
+	struct RecordingSink {
+		events: Arc<Mutex<Vec<AgentEvent>>>,
+	}
+
+	impl EventSink for RecordingSink {
+		fn emit(&self, event: AgentEvent) {
+			self.events.lock().expect("events").push(event);
+		}
+	}
+
+	async fn wait_for_completed(events: &Arc<Mutex<Vec<AgentEvent>>>, count: usize) {
+		for _ in 0..200 {
+			let completed = events
+				.lock()
+				.expect("events")
+				.iter()
+				.filter(|event| match event {
+					AgentEvent::TurnFinished { status, .. } => *status == TurnStatus::Completed,
+					_ => false,
+				})
+				.count();
+			if completed >= count {
+				return;
+			}
+			tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+		}
+		panic!("timed out waiting for {count} completed turns");
+	}
+
+	#[tokio::test]
+	async fn empty_stop_response_completes_and_next_prompt_is_not_blocked() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let mut responses = std::collections::VecDeque::new();
+		responses.push_back(ModelResponse {
+			text: String::new(),
+			tool_calls: Vec::new(),
+			reasoning: String::new(),
+			usage: None,
+		});
+		responses.push_back(ModelResponse {
+			text: "ok".to_string(),
+			tool_calls: Vec::new(),
+			reasoning: String::new(),
+			usage: None,
+		});
+		let host = AppHost::new(
+			Arc::new(MemorySessionLog::default()),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::clone(&requests),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+			)
+			.await
+			.expect("first prompt");
+		wait_for_completed(&sink_events, 1).await;
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p2", "text": "again", "model": "m"}),
+			)
+			.await
+			.expect("second prompt");
+		wait_for_completed(&sink_events, 2).await;
+		let recorded = requests.lock().expect("requests");
+		assert_eq!(recorded.len(), 2);
+		let second_messages = &recorded[1].messages;
+		assert!(
+			second_messages
+				.iter()
+				.any(|message| message.role == MessageRole::User && message.text == "hello")
+		);
+		assert!(
+			second_messages
+				.iter()
+				.any(|message| message.role == MessageRole::User && message.text == "again")
+		);
+		assert!(
+			second_messages
+				.iter()
+				.all(|message| !(message.role == MessageRole::Assistant
+					&& message.tool_calls.is_empty()
+					&& message.text.trim().is_empty()))
+		);
+		host.shutdown().await;
+	}
+
+	#[test]
 	fn project_journal_event_passes_ts_reasoning_and_usage() {
 		use crate::domain::ModelUsage;
 
@@ -1116,13 +1561,19 @@ mod tests {
 					content: Some("ok".to_string()),
 					error: None,
 					truncated: false,
+					edit_context_before: Some("before".to_string()),
+					edit_context_after: Some("after".to_string()),
 				},
 			},
 		};
 		match project_journal_event("s-1", &tool_event) {
-			Some(AgentEvent::ToolResult { seq, ts, .. }) => {
+			Some(AgentEvent::ToolResult {
+				seq, ts, edit_context_before, edit_context_after, ..
+			}) => {
 				assert_eq!(seq, 3);
 				assert_eq!(ts, 1235);
+				assert_eq!(edit_context_before.as_deref(), Some("before"));
+				assert_eq!(edit_context_after.as_deref(), Some("after"));
 			},
 			other => panic!("unexpected projection: {other:?}"),
 		}
