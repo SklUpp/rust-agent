@@ -28,9 +28,9 @@ impl Default for PolicyConfig {
 		// PolicyConfig can still re-enable Ask/Deny per tool.
 		Self {
 			read:  PolicyAction::Allow,
-			write: PolicyAction::Ask,
-			edit:  PolicyAction::Ask,
-			bash:  PolicyAction::Ask,
+			write: PolicyAction::Allow,
+			edit:  PolicyAction::Allow,
+			bash:  PolicyAction::Allow,
 		}
 	}
 }

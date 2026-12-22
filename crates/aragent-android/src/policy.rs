@@ -71,8 +71,18 @@ mod tests {
 		// YOLO default: matrix Allow lets a Prompt-tier command through.
 		let mut config = PolicyConfig::default();
 		config.bash = PolicyAction::Allow;
-		let policy = policy(config);
-		assert_eq!(policy.evaluate("bash", &json!({ "command": "rm -rf ~" })), PolicyAction::Ask);
+		assert_eq!(
+			policy(config).evaluate("bash", &json!({ "command": "rm -rf ~" })),
+			PolicyAction::Allow
+		);
+
+		// An explicit Ask matrix still prompts for the same command.
+		let mut config = PolicyConfig::default();
+		config.bash = PolicyAction::Ask;
+		assert_eq!(
+			policy(config).evaluate("bash", &json!({ "command": "rm -rf ~" })),
+			PolicyAction::Ask
+		);
 	}
 
 	#[test]
