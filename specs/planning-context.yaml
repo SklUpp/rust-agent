@@ -1,0 +1,40 @@
+# specs/planning-context.yaml — written by elaborate-spec; consumed by scope-work and slice-tasks
+feature_name: "Sessions: metadata, durable rename, fork/fork-from-message"
+problem_statement: >-
+  UI сессий готов (SessionsSheet, меню сообщения с Fork/Roll back), но backend
+  отдаёт только id/created_at/workspace: title, last activity, file size и
+  model в списке всегда пустые. Rename сейчас только локальный в ViewModel и
+  теряется при смерти процесса. Fork/Roll back — честные заглушки-снэкбары,
+  wire-методов fork/branch в движке нет.
+constraints:
+  - "Только additive wire: Option-поля с serde(default, skip_serializing_if), новые варианты EventKind в конец enum; старые журналы v1 читаются без миграций"
+  - "Мутации сессии запрещены во время running turn (как сейчас для delete)"
+  - "Без логирования содержимого сообщений/title в логи (только id/размеры)"
+  - "Legacy crates/aragent*, pi-agent*, старые android-модули не трогать; референсы только читать"
+  - "Ошибки инструмента не превращаются в ошибки turn; отсутствие метода у старого backend обрабатывается UI как локальный fallback rename"
+out_scope:
+  - "Approvals policy tiers (явное решение пользователя 2026-12-22: не делаем; дефолт yolo уже включён)"
+  - "Rewind-in-place (truncate журнала) — позже, L effort"
+  - "Поиск по содержимому сессий и pins"
+  - "Multi-workspace (несколько корней)"
+  - "Абстракция storage-бэкендов OMP (file/indexed/SQL/Redis) — остаётся JSONL-store"
+  - "Compaction, Settings, Providers-секции"
+key_decisions:
+  - decision: "session.list отдаёт title/last_activity_at/file_size_bytes/message_count/model через scan header+tail журнала (как OMP suffix-scan), без полного чтения файла"
+    rationale: "UI уже парсит эти поля оппортунистически; backend-отдача разблокирует готовый SessionsSheet без его переделки"
+  - decision: "Rename — отдельная журналируемая запись SessionRenamed{title} + live session.renamed; заголовок файла не переписывается, history_from_events запись игнорирует, список берёт последнее значение"
+    rationale: "Паттерн OMP setSessionName/TitleChangeEntry и legacy set_session_name; append-only совместим с writer"
+  - decision: "Fork = копия журнала в новую сессию с additive parent-полями в header (parent_session_id, forked_from_seq); Fork-from-message = префикс seq <= at_seq"
+    rationale: "Паттерн OMP fork() и legacy branch-at-seq; entry ids (event_id/seq) уже есть в журнале, дерево entries строить не нужно"
+  - decision: "Семантику rewind смотреть также в omp2 (crates/session: fold.rs, projection.rs, rewind.rs; crates/journal .oms) — port observable behavior, not TS shape"
+    rationale: "OMP2 — актуальная Rust-перепись OMP в ~/tmp/omp2-blyzer (HEAD 2026-12-20); fold/projection — готовый референс для replay поверх renamed/fork записей"
+references:
+  - "OMP TS: session/session-manager.ts (fork :1483, setSessionName :2199), session/session-listing.ts (SessionInfo :27)"
+  - "Legacy: crates/aragent/src/rpc/types.rs:555-608, session_store.rs (атомарный форк :1670), SessionTreeModels.kt"
+  - "OMP2: ~/tmp/omp2-blyzer/crates/session/{fold,projection,rewind}.rs, crates/journal (.oms journal + blob CAS), crates/dom (session tree)"
+  - "Текущий минимум: crates/aragent-engine/src/{domain.rs:295 SessionSummary, engine.rs:873-937 wire}, android/agent-app SessionsSheet + VM local rename (AgentChatViewModel.kt:517)"
+success_criteria:
+  - "Rename переживает перезапуск приложения и виден в session.list как title"
+  - "Fork создаёт открываемую копию; Fork-from-message содержит только префикс истории до at_seq; оригинал не изменён"
+  - "Метаданные в SessionsSheet непустые (title/activity/size/model/message_count по мере наличия данных)"
+  - "Старые журналы без новых полей открываются; host-тесты engine/store зелёные в CI"
