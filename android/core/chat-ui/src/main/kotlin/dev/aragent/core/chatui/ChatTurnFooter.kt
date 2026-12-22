@@ -2,6 +2,7 @@ package dev.aragent.core.chatui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -16,6 +17,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.InlineTextContent
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.appendInlineContent
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
@@ -143,10 +151,12 @@ fun ChatTurnFooter(
 private fun formatCost(cost: Double): String =
     String.format(Locale.US, "%.4f", cost).trimEnd('0').trimEnd('.')
 
-/** One footer metric: an optional leading vector icon plus its value text. */
+/** One footer metric: optional leading vector icon, value text, and a
+ *  labeled accessibility description (icon segments default to their text). */
 private data class TurnMetricSegment(
     val icon: ImageVector?,
     val text: String,
+    val description: String = text,
 )
 
 @Composable
@@ -166,15 +176,19 @@ private fun TurnMetricsRow(
     segments += TurnMetricSegment(
         AragentIcons.Outlined.ArrowDownRight,
         promptTokens?.let { formatTokens(it) } ?: placeholder,
+        stringResource(R.string.chat_metrics_in, promptTokens?.let { formatTokens(it) } ?: placeholder),
     )
     segments += TurnMetricSegment(
         AragentIcons.Outlined.ArrowDownCurvedRight,
         summary.tokensOut?.let { formatTokens(it) } ?: placeholder,
+        stringResource(R.string.chat_metrics_out, summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
     )
     summary.cacheRead?.takeIf { it > 0L }?.let { cacheRead ->
+        val cacheText = formatTokens(cacheRead)
         segments += TurnMetricSegment(
             AragentIcons.Outlined.FloppyDisk,
-            formatTokens(cacheRead),
+            cacheText,
+            stringResource(R.string.chat_metrics_cache_read, cacheText),
         )
     }
     summary.ttftMs?.takeIf { it > 0L }?.let { ttft ->
@@ -184,9 +198,11 @@ private fun TurnMetricsRow(
         )
     }
     durationMs?.takeIf { it > 0L }?.let { elapsed ->
+        val elapsedText = formatDuration(elapsed)
         segments += TurnMetricSegment(
             AragentIcons.Outlined.Clock,
-            formatDuration(elapsed),
+            elapsedText,
+            stringResource(R.string.chat_metrics_duration, elapsedText),
         )
     }
     // Throughput over summed per-request durations (OMP usage-row.ts:64-69:
@@ -197,9 +213,11 @@ private fun TurnMetricsRow(
     val tokensOut = summary.tokensOut
     if (requestDurationMs != null && requestDurationMs > 100L && tokensOut != null && tokensOut > 0L) {
         val rate = tokensOut * 1000.0 / requestDurationMs.toDouble()
+        val rateText = String.format(Locale.US, "%.1f", rate)
         segments += TurnMetricSegment(
             AragentIcons.Outlined.Bolt,
-            stringResource(R.string.chat_metrics_throughput, String.format(Locale.US, "%.1f", rate)),
+            stringResource(R.string.chat_metrics_throughput, rateText),
+            stringResource(R.string.chat_metrics_rate, rateText),
         )
     }
     summary.cost?.takeIf { it > 0.0 }?.let { cost ->
@@ -214,33 +232,46 @@ private fun TurnMetricsRow(
             stringResource(R.string.chat_metrics_premium, formatTokens(premium)),
         )
     }
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-    ) {
-        segments.forEach { segment ->
-            Row(
-                modifier = Modifier.semantics(mergeDescendants = true) {},
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+    // One Text with inline icon placeholders: single-line end ellipsis is
+    // guaranteed by the text layout (segment Rows could measure later
+    // segments to zero width instead), and one semantics node carries
+    // labeled descriptions (in/out/cache/duration/rate) for TalkBack.
+    val tint = MaterialTheme.colorScheme.onSurfaceVariant
+    val inlineContent = segments.mapIndexedNotNull { index, segment ->
+        segment.icon?.let { icon ->
+            "icon-$index" to InlineTextContent(
+                Placeholder(14.dp, 14.dp, PlaceholderVerticalAlign.Center),
             ) {
-                segment.icon?.let { icon ->
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-                Text(
-                    text = segment.text,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(14.dp),
                 )
             }
         }
+    }.toMap()
+    val annotated = buildAnnotatedString {
+        segments.forEachIndexed { index, segment ->
+            if (index > 0) append(" ")
+            if (segment.icon != null) {
+                appendInlineContent("icon-$index")
+                append("\u2009")
+            }
+            append(segment.text)
+        }
     }
+    val description = segments.joinToString(", ") { it.description }
+    Text(
+        text = annotated,
+        inlineContent = inlineContent,
+        style = MaterialTheme.typography.labelSmall,
+        color = tint,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = TextAlign.End,
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = description
+        },
+    )
 }

@@ -15,6 +15,8 @@
     <string name="chat_metrics_in">in %1$s</string>
     <string name="chat_metrics_out">out %1$s</string>
     <string name="chat_metrics_placeholder">—</string>
+    <string name="chat_metrics_duration">dur %1$s</string>
+    <string name="chat_metrics_rate">rate %1$s/s</string>
     <string name="chat_status_context">ctx %1$d%%</string>
     <string name="chat_status_context_unknown">ctx —</string>
     <string name="chat_status_model_description">Model: %1$s</string>
