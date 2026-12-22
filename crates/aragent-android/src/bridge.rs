@@ -1,5 +1,5 @@
 use std::{
-	path::PathBuf,
+	path::{Path, PathBuf},
 	sync::{Arc, Mutex, mpsc},
 };
 
@@ -49,8 +49,13 @@ impl Bridge {
 		let sink: Arc<dyn EventSink> = Arc::new(ChannelSink { sender });
 		let store: Arc<dyn SessionLog> =
 			Arc::new(JsonlSessionStore::new(PathBuf::from(&sessions_dir))?);
-		let workspace: Arc<dyn Workspace> =
-			Arc::new(AppPrivateWorkspace::new(PathBuf::from(&workspace_dir))?);
+		// User-level context files resolve from the host support dir: the
+		// sessions dir's parent (Kotlin passes `configDir/sessions`, see
+		// AgentConnection.kt:195-196), never a hardcoded home path.
+		let user_context_dir = PathBuf::from(&sessions_dir).parent().map(Path::to_path_buf);
+		let workspace: Arc<dyn Workspace> = Arc::new(
+			AppPrivateWorkspace::with_user_context_dir(PathBuf::from(&workspace_dir), user_context_dir)?,
+		);
 		let shell: Arc<dyn Shell> = Arc::new(PiShellAdapter::new(
 			PathBuf::from(&workspace_dir),
 			300_000,

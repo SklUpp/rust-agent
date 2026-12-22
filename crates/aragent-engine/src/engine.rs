@@ -866,9 +866,19 @@ impl SessionActor {
 	/// model, context files and the append prompt. A non-blank config
 	/// prompt wins and the workspace `.omp/SYSTEM.md` is added as a
 	/// customization block after it; a blank config prompt falls through to
-	/// base block (existing host/test semantics). Ancestor AGENTS.md walk
-	/// above the workspace root and user-level files are deferred: the
-	/// workspace port only resolves paths inside the workspace.
+	/// base block (existing host/test semantics). Out-of-workspace context
+	/// files come from the host adapter (`external_context_files` port):
+	/// user-level files first (least authoritative), then ancestor
+	/// AGENTS.md-family files farthest → nearest, then this workspace's own
+	/// files — cumulative per OMP depth semantics
+	/// (`system-prompt.ts:451-490` depth sort, closer last; legacy ancestor
+	/// walk `crates/aragent/src/prompts.rs:572-601`), with paragraph
+	/// containment dedupe below keeping the nearest restatement. Skills
+	/// listing (OMP `loadSkills`, `system-prompt.ts:786-806,956` filter) is
+	/// omitted: no skills source exists in the engine host crates
+	/// (`aragent-engine`/`aragent-android` have no skills discovery); legacy
+	/// `crates/aragent` skills code is not wired to this host — documented
+	/// gap, no listing invented here.
 	async fn build_context_blocks(
 		workspace: Arc<dyn Workspace>,
 		config: &EngineConfig,
@@ -902,6 +912,13 @@ impl SessionActor {
 		}
 		let mut files: Vec<(String, String)> = Vec::new();
 		if context_files {
+			// Host-resolved external chain (user-level, then ancestors
+			// far → near); blank contents render as absent.
+			for (path, content) in workspace.external_context_files().await {
+				if !content.trim().is_empty() {
+					files.push((path, content));
+				}
+			}
 			let pairs =
 				[(".aragent/RULES.md", ".omp/RULES.md"), (".aragent/AGENTS.md", ".omp/AGENTS.md")];
 			for (first, second) in pairs {
@@ -938,16 +955,25 @@ impl SessionActor {
 					kept.push((path, content));
 				}
 			}
+			// Caps keep the most authoritative tail (list order is
+			// least → most authoritative): drop from the front to fit the
+			// file count, then spend the byte budget from the tail back.
+			// When caps do not bind (the common case) output is unchanged.
+			if kept.len() > MAX_CONTEXT_FILES {
+				kept.drain(..kept.len() - MAX_CONTEXT_FILES);
+			}
 			let mut total = 0usize;
-			files = Vec::new();
-			for (path, content) in kept.into_iter().take(MAX_CONTEXT_FILES) {
+			let mut chosen: Vec<(String, String)> = Vec::new();
+			for (path, content) in kept.into_iter().rev() {
 				let text = truncate_context_bytes(&content, MAX_CONTEXT_FILE_BYTES);
 				if total + text.len() > MAX_CONTEXT_TOTAL_BYTES {
 					break;
 				}
 				total += text.len();
-				files.push((path, text));
+				chosen.push((path, text));
 			}
+			chosen.reverse();
+			files = chosen;
 		}
 		let mut append = match &append_config {
 			Some(value) if !value.trim().is_empty() => Some(value.clone()),
@@ -1108,9 +1134,10 @@ impl SessionActor {
 				.map(|block| Message::system(block.clone()))
 				.collect();
 			let mut history = sanitize_history(&self.history);
-			if !context_blocks.is_empty() {
-				prepend_date_cwd(&mut history, &self.workspace_name);
-			}
+			// Date/cwd reminder is unconditional (OMP `date-cwd-reminder.ts`
+			// behavior via `prepend_date_cwd`): it must not depend on any
+			// context block existing.
+			prepend_date_cwd(&mut history, &self.workspace_name);
 			messages.extend(history);
 			let request =
 				ModelRequest { model: input.model.clone(), messages, tools: tool_definitions() };
@@ -3818,6 +3845,7 @@ mod tests {
 	#[derive(Default)]
 	struct MemoryWorkspace {
 		files: Mutex<HashMap<String, String>>,
+		external: Vec<(String, String)>,
 	}
 
 	#[async_trait::async_trait]
@@ -3875,6 +3903,10 @@ mod tests {
 				.expect("files")
 				.insert(path.to_string(), text);
 			Ok(())
+		}
+
+		async fn external_context_files(&self) -> Vec<(String, String)> {
+			self.external.clone()
 		}
 	}
 
@@ -4241,9 +4273,10 @@ mod tests {
 		assert_eq!(recorded.len(), 6);
 		let second_messages = &recorded[3].messages;
 		assert!(
-			second_messages
-				.iter()
-				.any(|message| message.role == MessageRole::User && message.text == "hello")
+			second_messages.iter().any(|message| message.role == MessageRole::User
+				&& message.text.starts_with("Date (UTC): ")
+				&& message.text.ends_with("hello")),
+			"first user copy carries unconditional date/cwd prefix: {second_messages:?}"
 		);
 		assert!(
 			second_messages
@@ -5568,6 +5601,13 @@ mod tests {
 	}
 
 	fn test_actor(files: &[(&str, &str)]) -> SessionActor {
+		test_actor_with_external(files, Vec::new())
+	}
+
+	fn test_actor_with_external(
+		files: &[(&str, &str)],
+		external: Vec<(String, String)>,
+	) -> SessionActor {
 		let mut map = HashMap::new();
 		for (path, content) in files {
 			map.insert((*path).to_string(), (*content).to_string());
@@ -5582,7 +5622,7 @@ mod tests {
 				responses: Mutex::new(std::collections::VecDeque::new()),
 				requests: Arc::new(Mutex::new(Vec::new())),
 			}),
-			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryWorkspace { files: Mutex::new(HashMap::new()), external }),
 			"test".to_string(),
 			Arc::new(MemoryShell),
 			Arc::new(MemoryFileSearch { files: Mutex::new(map) }),
@@ -5643,6 +5683,53 @@ mod tests {
 		let blocks = SessionActor::build_context_blocks(Arc::clone(&actor.workspace), &actor.config, &actor.workspace_name, "m").await;
 		let block = blocks.last().expect("workspace block");
 		assert!(block.contains("[...truncated]"), "oversize file truncated: {block:.80}");
+	}
+
+	#[tokio::test]
+	async fn context_blocks_include_external_user_and_ancestor_files_in_depth_order() {
+		let actor = test_actor_with_external(
+			&[],
+			vec![
+				("/user/RULES.md".to_string(), "user-rules".to_string()),
+				("/blank".to_string(), "  ".to_string()),
+				("/ancestor/AGENTS.md".to_string(), "shared-para".to_string()),
+				("/near/AGENTS.md".to_string(), "near-para".to_string()),
+			],
+		);
+		actor
+			.workspace
+			.write_text("AGENTS.md", "shared-para\n\nroot-more")
+			.await
+			.expect("write root agents");
+		let blocks = SessionActor::build_context_blocks(Arc::clone(&actor.workspace), &actor.config, &actor.workspace_name, "m").await;
+		let block = blocks.last().expect("workspace block");
+		let user_at = block.find("user-rules").expect("user file present");
+		let near_at = block.find("near-para").expect("near ancestor present");
+		let root_at = block.find("root-more").expect("root file present");
+		assert!(user_at < near_at && near_at < root_at, "depth order user→ancestor→root: {block}");
+		assert!(
+			!block.contains("/ancestor/AGENTS.md"),
+			"ancestor restated by closer root file deduped: {block}"
+		);
+		assert!(!block.contains("/blank"), "blank external renders as absent: {block}");
+	}
+
+	#[tokio::test]
+	async fn context_blocks_caps_keep_most_authoritative_tail() {
+		let external: Vec<(String, String)> =
+			(0..10).map(|index| (format!("/ext-{index}.md"), format!("ext-body-{index}"))).collect();
+		let actor = test_actor_with_external(&[], external);
+		actor
+			.workspace
+			.write_text("AGENTS.md", "root-body")
+			.await
+			.expect("write root agents");
+		let blocks = SessionActor::build_context_blocks(Arc::clone(&actor.workspace), &actor.config, &actor.workspace_name, "m").await;
+		let block = blocks.last().expect("workspace block");
+		assert_eq!(block.matches("<file path=").count(), MAX_CONTEXT_FILES, "file cap: {block}");
+		assert!(block.contains("ext-body-9"), "nearest external kept: {block}");
+		assert!(block.contains("root-body"), "root file kept over externals: {block}");
+		assert!(!block.contains("ext-body-0"), "least authoritative dropped: {block}");
 	}
 
 	#[test]

@@ -70,6 +70,18 @@ pub trait Workspace: Send + Sync {
 	) -> Result<String>;
 	async fn write_text(&self, path: &str, content: &str) -> Result<()>;
 	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()>;
+	/// Out-of-workspace context files for system-prompt assembly, ordered
+	/// least to most authoritative: user-level files first (no depth), then
+	/// ancestor context files from the farthest ancestor to the nearest
+	/// (closer files later / more prominent). Semantics adapted from OMP TS
+	/// `system-prompt.ts:451-490` (`loadProjectContextFiles` depth sort) and
+	/// legacy `discover_agents_md` (crates/aragent/src/prompts.rs:572-601,
+	/// root → cwd). Host adapters with a real filesystem root implement the
+	/// bounded ancestor walk + user-dir reads and dedupe by canonical path;
+	/// the default keeps in-memory/test workspaces byte-identical to before.
+	async fn external_context_files(&self) -> Vec<(String, String)> {
+		Vec::new()
+	}
 }
 
 /// Parameters for a text search, adapted from the legacy `grep` tool

@@ -1,4 +1,5 @@
 use std::{
+	collections::HashSet,
 	fs,
 	io::{Read, Write},
 	path::{Component, Path, PathBuf},
@@ -14,16 +15,57 @@ use async_trait::async_trait;
 const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
 const FILE_MODE: u32 = 0o600;
 
+/// External context-file bounds: walk at most 16 ancestor dirs above the
+/// workspace root (stopping at the filesystem root) and collect at most 24
+/// out-of-workspace files; the engine's prompt caps still apply on top.
+const MAX_ANCESTOR_DIRS: usize = 16;
+const MAX_EXTERNAL_CONTEXT_FILES: usize = 24;
+/// Filenames harvested per ancestor dir, in engine root-file order.
+/// Ancestor-walk principle from legacy `discover_agents_md`
+/// (crates/aragent/src/prompts.rs:572-601, AGENTS.md root → cwd), extended
+/// to the CLAUDE.md/GEMINI.md names the engine already loads at the root.
+const ANCESTOR_CONTEXT_NAMES: [&str; 3] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
+/// User-level names from the host support dir, legacy order
+/// (crates/aragent/src/prompts.rs:525-536: project first, user RULES/AGENTS).
+const USER_CONTEXT_NAMES: [&str; 2] = ["RULES.md", "AGENTS.md"];
+
 pub struct AppPrivateWorkspace {
 	root: PathBuf,
+	/// Host support/config dir for user-level context files (bridge passes
+	/// the sessions dir's parent, Kotlin `configDir`); `None` disables
+	/// user-level harvesting.
+	user_context_dir: Option<PathBuf>,
 }
 
 impl AppPrivateWorkspace {
 	pub fn new(root: PathBuf) -> Result<Self> {
+		Self::with_user_context_dir(root, None)
+	}
+
+	pub fn with_user_context_dir(root: PathBuf, user_context_dir: Option<PathBuf>) -> Result<Self> {
 		fs::create_dir_all(&root).map_err(io_error)?;
 		set_dir_mode(&root);
 		let root = fs::canonicalize(&root).map_err(io_error)?;
-		Ok(Self { root })
+		Ok(Self { root, user_context_dir })
+	}
+
+	/// Read one external candidate: canonical-path dedupe, regular-file and
+	/// bounded read (oversize/unreadable renders as absent), blank skipped.
+	fn push_external(
+		candidate: &Path,
+		seen: &mut HashSet<PathBuf>,
+		out: &mut Vec<(String, String)>,
+	) {
+		let Ok(canonical) = fs::canonicalize(candidate) else { return };
+		if !canonical.is_file() || !seen.insert(canonical.clone()) {
+			return;
+		}
+		let Ok(content) = read_bounded(&canonical, "context file is too large to read") else {
+			return;
+		};
+		if !content.trim().is_empty() {
+			out.push((canonical.to_string_lossy().into_owned(), content));
+		}
 	}
 
 	#[must_use]
@@ -214,6 +256,44 @@ impl Workspace for AppPrivateWorkspace {
 		let restored = if crlf { replaced.replace('\n', "\r\n") } else { replaced };
 		let out = if bom { format!("\u{feff}{restored}") } else { restored };
 		write_atomic(&self.root, &target, out.as_bytes()).await
+	}
+
+	/// Ordered least → most authoritative: user-level files from the host
+	/// support dir first, then ancestor files far → near (root's own files
+	/// are read by the engine via `read_text` and excluded here). Bounded
+	/// ancestor walk stopping at the filesystem root; dedupe by canonical
+	/// path (also covers user dir aliasing an ancestor dir). Adapted from
+	/// OMP TS `system-prompt.ts:451-490` depth order and legacy
+	/// `discover_agents_md` (crates/aragent/src/prompts.rs:572-601).
+	async fn external_context_files(&self) -> Vec<(String, String)> {
+		let mut seen: HashSet<PathBuf> = HashSet::new();
+		let mut out: Vec<(String, String)> = Vec::new();
+		if let Some(dir) = &self.user_context_dir {
+			for name in USER_CONTEXT_NAMES {
+				Self::push_external(&dir.join(name), &mut seen, &mut out);
+			}
+		}
+		let mut ancestors: Vec<PathBuf> = Vec::new();
+		let mut current = self.root.parent().map(Path::to_path_buf);
+		while let Some(dir) = current {
+			let parent = dir.parent().map(Path::to_path_buf);
+			let at_fs_root = parent.is_none() || parent.as_deref() == Some(dir.as_path());
+			ancestors.push(dir);
+			if ancestors.len() >= MAX_ANCESTOR_DIRS || at_fs_root {
+				break;
+			}
+			current = parent;
+		}
+		ancestors.reverse();
+		for dir in ancestors {
+			for name in ANCESTOR_CONTEXT_NAMES {
+				if out.len() >= MAX_EXTERNAL_CONTEXT_FILES {
+					return out;
+				}
+				Self::push_external(&dir.join(name), &mut seen, &mut out);
+			}
+		}
+		out
 	}
 }
 
@@ -504,6 +584,55 @@ mod tests {
 		assert!(AppPrivateWorkspace::relative("../secret").is_err());
 		assert!(AppPrivateWorkspace::relative("/etc/passwd").is_err());
 		assert!(AppPrivateWorkspace::relative("a/./b").is_ok());
+	}
+
+	#[tokio::test]
+	async fn external_context_files_walk_user_then_ancestors_far_to_near() {
+		let base = temp_root();
+		let proj = base.join("workspaces").join("proj");
+		let user = base.join("user");
+		for (path, content) in [
+			(base.join("AGENTS.md"), "far-ancestor"),
+			(base.join("workspaces").join("AGENTS.md"), "near-ancestor"),
+			(base.join("workspaces").join("CLAUDE.md"), "near-claude"),
+			(proj.join("AGENTS.md"), "root-own"),
+			(user.join("RULES.md"), "user-rules"),
+			(user.join("AGENTS.md"), "user-agents"),
+		] {
+			fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+			fs::write(&path, content).expect("write");
+		}
+		let workspace =
+			AppPrivateWorkspace::with_user_context_dir(proj, Some(user)).expect("workspace");
+		let files = workspace.external_context_files().await;
+		let contents: Vec<&str> = files.iter().map(|(_, content)| content.as_str()).collect();
+		let at = |marker: &str| {
+			contents.iter().position(|content| *content == marker).unwrap_or_else(|| {
+				panic!("{marker} missing from external files: {contents:?}")
+			})
+		};
+		assert!(
+			at("user-rules") < at("user-agents") && at("user-agents") < at("far-ancestor"),
+			"user files first: {contents:?}"
+		);
+		assert!(
+			at("far-ancestor") < at("near-ancestor") && at("near-ancestor") < at("near-claude"),
+			"ancestors far → near: {contents:?}"
+		);
+		assert!(!contents.contains(&"root-own"), "root file excluded: {contents:?}");
+	}
+
+	#[tokio::test]
+	async fn external_context_files_dedupe_user_dir_aliasing_ancestor() {
+		let base = temp_root();
+		let proj = base.join("proj");
+		fs::create_dir_all(&proj).expect("mkdir proj");
+		fs::write(base.join("AGENTS.md"), "shared-ancestor").expect("write");
+		let workspace =
+			AppPrivateWorkspace::with_user_context_dir(proj, Some(base.clone())).expect("workspace");
+		let files = workspace.external_context_files().await;
+		let hits = files.iter().filter(|(_, content)| content == "shared-ancestor").count();
+		assert_eq!(hits, 1, "canonical dedupe across user/ancestor: {files:?}");
 	}
 
 	#[tokio::test]
