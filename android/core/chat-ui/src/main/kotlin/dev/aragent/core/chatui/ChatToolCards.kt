@@ -1,5 +1,10 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -208,13 +213,13 @@ fun ToolExecutionCard(
 @Composable
 private fun rememberRunningTitleAlpha(running: Boolean): Float {
     if (!running) return 1f
-    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "tool-running-title")
+    val transition = rememberInfiniteTransition(label = "tool-running-title")
     val alpha by transition.animateFloat(
         initialValue = 0.55f,
         targetValue = 1f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(durationMillis = 750),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 750),
+            repeatMode = RepeatMode.Reverse,
         ),
         label = "tool-running-title-alpha",
     )
