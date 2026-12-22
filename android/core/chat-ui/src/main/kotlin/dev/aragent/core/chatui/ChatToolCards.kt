@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,10 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -53,7 +49,8 @@ import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.LocalStatusColors
 
-private val COLLAPSED_TOTAL_HEIGHT = 113.dp
+private val COLLAPSED_SECTION_MAX_HEIGHT = 56.dp
+private val COLLAPSED_DIFF_MAX_HEIGHT = COLLAPSED_SECTION_MAX_HEIGHT * 2
 private val EXPANDED_SECTION_MAX_HEIGHT = 280.dp
 private val EXPANDED_DIFF_MAX_HEIGHT = 320.dp
 
@@ -65,7 +62,6 @@ fun ToolExecutionCard(
 ) {
     var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var menuExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
-    val statusColors = LocalStatusColors.current
     val icon = toolIconFor(tool.name)
     val benign = tool.isBenignSkip()
     val failed = tool.isError && !benign
@@ -81,7 +77,8 @@ fun ToolExecutionCard(
     val toolNameColor = when {
         failed -> MaterialTheme.colorScheme.error
         benign -> MaterialTheme.colorScheme.onSurfaceVariant
-        else -> MaterialTheme.colorScheme.primary
+        tool.running -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface
     }
     val runningAlpha = rememberRunningTitleAlpha(tool.running)
     val titleColor = toolNameColor.copy(alpha = runningAlpha)
@@ -134,30 +131,6 @@ fun ToolExecutionCard(
                             .weight(1f)
                             .padding(horizontal = 8.dp),
                     )
-                    when {
-                        tool.running -> CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        failed -> Icon(
-                            imageVector = AragentIcons.Outlined.ErrorOutline,
-                            contentDescription = stringResource(R.string.failed),
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        benign -> Icon(
-                            imageVector = Icons.Outlined.Info,
-                            contentDescription = stringResource(R.string.interrupted),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        else -> Icon(
-                            imageVector = Icons.Outlined.CheckCircle,
-                            contentDescription = stringResource(R.string.completed),
-                            tint = statusColors.success,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
                 }
 
                 if (expanded) {
@@ -200,10 +173,10 @@ fun ToolExecutionCard(
                     )
                 },
                 onClick = {
-                    clipboard.setText(AnnotatedString(tool.output))
+                    clipboard.setText(AnnotatedString(presentation.outputText))
                     menuExpanded = false
                 },
-                enabled = tool.output.isNotEmpty(),
+                enabled = presentation.outputText.isNotEmpty(),
                 modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
             )
         }
@@ -244,37 +217,45 @@ private fun CollapsedToolPreview(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(COLLAPSED_TOTAL_HEIGHT)
+                    .heightIn(max = COLLAPSED_DIFF_MAX_HEIGHT)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 DiffLinesView(lines = diffLines)
             }
         } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(COLLAPSED_TOTAL_HEIGHT),
-            ) {
-                VerbatimSection(
-                    text = presentation.inputText,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                VerbatimSection(
-                    text = presentation.outputText,
-                    color = outputColor,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (presentation.inputText.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = COLLAPSED_SECTION_MAX_HEIGHT)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        VerbatimSection(
+                            text = presentation.inputText,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (presentation.inputText.isNotEmpty() && presentation.outputText.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                }
+                if (presentation.outputText.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = COLLAPSED_SECTION_MAX_HEIGHT)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        VerbatimSection(
+                            text = presentation.outputText,
+                            color = outputColor,
+                        )
+                    }
+                }
             }
         }
     }
@@ -306,30 +287,36 @@ private fun ExpandedToolPreview(
             }
         } else {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = EXPANDED_SECTION_MAX_HEIGHT)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    VerbatimSection(
-                        text = presentation.inputText,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (presentation.inputText.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = EXPANDED_SECTION_MAX_HEIGHT)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        VerbatimSection(
+                            text = presentation.inputText,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = EXPANDED_SECTION_MAX_HEIGHT)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    VerbatimSection(
-                        text = presentation.outputText,
-                        color = outputColor,
-                    )
+                if (presentation.inputText.isNotEmpty() && presentation.outputText.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                }
+                if (presentation.outputText.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = EXPANDED_SECTION_MAX_HEIGHT)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        VerbatimSection(
+                            text = presentation.outputText,
+                            color = outputColor,
+                        )
+                    }
                 }
             }
         }
@@ -584,6 +571,14 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         }
         else -> tool.args
     }
+    val outputText = if (
+        (toolName == "write" || toolName == "edit") &&
+            tool.output.trim().equals("ok", ignoreCase = true)
+    ) {
+        ""
+    } else {
+        tool.output
+    }
     val header = if (toolName == "edit") {
         val path = editPath(args, tool.args)
         if (path.isNullOrBlank()) "edit [diff]" else "edit:$path [diff]"
@@ -593,7 +588,7 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
     return ToolPresentation(
         header = header,
         inputText = inputText,
-        outputText = tool.output,
+        outputText = outputText,
         diffLines = diffLines,
     )
 }

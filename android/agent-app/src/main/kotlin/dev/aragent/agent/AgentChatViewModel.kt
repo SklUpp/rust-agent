@@ -1,6 +1,7 @@
 package dev.aragent.agent
 
 import android.content.Context
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -1397,7 +1398,7 @@ class AgentChatViewModel(
                     ?.takeIf { it.isNotEmpty() }
                 val usage = parseAssistantUsage(event["usage"] ?: data?.get("usage"))
                 val ts = eventTimestamp(event)
-                parseToolCalls(event["tool_calls"]).forEach { (callId, info) ->
+                parseToolCalls(event["tool_calls"] ?: data?.get("tool_calls")).forEach { (callId, info) ->
                     rememberToolCall(callId, info.name, info.args)
                 }
                 val messageId = currentAssistantMessageId
@@ -1406,7 +1407,25 @@ class AgentChatViewModel(
                         val index = state.timeline.indexOfFirst {
                             it is ChatTimelineItem.Message && it.message.id == messageId
                         }
-                        if (index < 0) return@update state
+                        if (index < 0) {
+                            if (text.isEmpty() && reasoning.isNullOrEmpty()) return@update state
+                            return@update state.copy(
+                                timeline = state.timeline + ChatTimelineItem.Message(
+                                    ChatMessage(
+                                        id = UUID.randomUUID().toString(),
+                                        role = "assistant",
+                                        text = text,
+                                        thinking = reasoning.orEmpty(),
+                                        streaming = false,
+                                        tokensIn = usage?.inputTokens,
+                                        tokensOut = usage?.outputTokens,
+                                        cacheRead = usage?.cacheReadTokens,
+                                        cacheWrite = usage?.cacheWriteTokens,
+                                        createdAt = ts ?: nowMs(),
+                                    ),
+                                ),
+                            )
+                        }
                         val updated = state.timeline.toMutableList()
                         val entry = updated[index] as ChatTimelineItem.Message
                         updated[index] = entry.copy(
@@ -1476,6 +1495,9 @@ class AgentChatViewModel(
                 val text = toolResultText(ok, content, error)
                 val ts = eventTimestamp(event)
                 val known = knownToolCalls[callId]
+                if (!ok) {
+                    Log.w(TAG, "tool.result failed tool=${known?.name.orEmpty()} call_id=$callId")
+                }
                 _state.update { state ->
                     val existing = state.timeline
                         .filterIsInstance<ChatTimelineItem.Tool>()
@@ -1549,6 +1571,12 @@ class AgentChatViewModel(
                 val status = event.stringOrNull("status") ?: "completed"
                 val error = event.objectOrNull("error")
                 val reason = event.stringOrNull("reason")
+                if (status == "failed") {
+                    val errorMessage = error?.stringOrNull("message") ?: error?.stringOrNull("code")
+                    Log.e(TAG, "turn.finished failed status=$status error=${errorMessage.orEmpty()} reason=${reason.orEmpty()}")
+                } else if (status == "cancelled" || status == "interrupted") {
+                    Log.w(TAG, "turn.finished $status status=$status reason=${reason.orEmpty()}")
+                }
                 activeTurnStarted = false
                 currentAssistantMessageId = null
                 val noticeCreatedAt = eventTimestamp(event) ?: nowMs()
@@ -1654,10 +1682,14 @@ class AgentChatViewModel(
     }
 
     private fun responseError(response: JsonObject): String {
-        val error = response.objectOrNull("error") ?: return "request failed"
+        val error = response.objectOrNull("error") ?: return "request failed".also {
+            Log.e(TAG, "request failed: $it")
+        }
         val code = error.stringOrNull("code")
         val message = error.stringOrNull("message")
-        return listOfNotNull(code, message).joinToString(": ").ifBlank { "request failed" }
+        val result = listOfNotNull(code, message).joinToString(": ").ifBlank { "request failed" }
+        Log.e(TAG, "request failed: $result")
+        return result
     }
 
     private fun responseErrorCode(response: JsonObject): String? =
@@ -1677,6 +1709,7 @@ class AgentChatViewModel(
         private const val NO_MODELS_ERROR = "router returned no models"
         private const val MAX_ARGS_SUMMARY_CHARS = 80
         private const val MAX_QUOTE_CHARS = 2000
+        private const val TAG = "AragentAgent"
 
         fun factory(context: Context): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
