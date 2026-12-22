@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::domain::{
 	ApiError, EventKind, JournalEvent, Message, ModelDelta, ModelInfo, ModelRequest, ModelResponse,
-	Result, SessionHeader, SessionSummary,
+	ModelUsage, Result, SessionHeader, SessionStats, SessionSummary, TurnStatus, TurnSummary,
 };
 
 pub type CancelSignal = tokio::sync::watch::Receiver<bool>;
@@ -311,6 +311,136 @@ pub fn interrupted_tool_calls(events: &[JournalEvent]) -> Vec<String> {
 		}
 	}
 	interrupted
+}
+
+fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
+	let slot = into.get_or_insert_with(ModelUsage::default);
+	let mut add = |field: &mut Option<u64>, value: Option<u64>| {
+		if let Some(value) = value {
+			*field = Some(field.unwrap_or(0).saturating_add(value));
+		}
+	};
+	add(&mut slot.input_tokens, usage.input_tokens);
+	add(&mut slot.output_tokens, usage.output_tokens);
+	add(&mut slot.cache_read_tokens, usage.cache_read_tokens);
+	add(&mut slot.cache_write_tokens, usage.cache_write_tokens);
+}
+
+/// Per-turn rollups folded from durable journal events in journal order.
+/// A turn with no `turn.finished` is `interrupted` when its user message
+/// never finished (see [`interrupted_turns`]), else `open`.
+#[must_use]
+pub fn turn_summaries(events: &[JournalEvent]) -> Vec<TurnSummary> {
+	let interrupted: std::collections::HashSet<&str> = interrupted_turns(events)
+		.iter()
+		.map(String::as_str)
+		.collect();
+	let mut turns: Vec<TurnSummary> = Vec::new();
+	let mut index_by_id: HashMap<String, usize> = HashMap::new();
+	for event in events {
+		let turn_id = match &event.kind {
+			EventKind::UserMessage { turn_id, .. }
+			| EventKind::AssistantMessage { turn_id, .. }
+			| EventKind::ToolResult { turn_id, .. }
+			| EventKind::TurnFinished { turn_id, .. } => turn_id,
+			EventKind::SessionRenamed { .. } => continue,
+		};
+		let index = match index_by_id.get(turn_id) {
+			Some(&index) => index,
+			None => {
+				index_by_id.insert(turn_id.clone(), turns.len());
+				turns.push(TurnSummary {
+					turn_id: turn_id.clone(),
+					started_at: event.ts,
+					finished_at: None,
+					status: "open".to_string(),
+					usage: None,
+					seq_start: event.seq,
+					seq_end: None,
+					tool_calls: 0,
+					tool_errors: 0,
+					model: None,
+				});
+				turns.len() - 1
+			},
+		};
+		let summary = &mut turns[index];
+		summary.seq_end = Some(event.seq);
+		match &event.kind {
+			EventKind::AssistantMessage { data, .. } => {
+				if let Some(usage) = &data.usage {
+					add_usage(&mut summary.usage, usage);
+				}
+				if data.model.is_some() {
+					summary.model = data.model.clone();
+				}
+			},
+			EventKind::ToolResult { data, .. } => {
+				summary.tool_calls += 1;
+				if !data.ok {
+					summary.tool_errors += 1;
+				}
+			},
+			EventKind::TurnFinished { data, .. } => {
+				summary.finished_at = Some(event.ts);
+				summary.status = match data.status {
+					TurnStatus::Completed => "completed",
+					TurnStatus::Cancelled => "cancelled",
+					TurnStatus::Failed => "failed",
+				}
+				.to_string();
+			},
+			_ => {},
+		}
+	}
+	for summary in &mut turns {
+		if summary.status == "open" && interrupted.contains(summary.turn_id.as_str()) {
+			summary.status = "interrupted".to_string();
+		}
+	}
+	turns
+}
+
+/// Whole-session counters folded from durable journal events.
+#[must_use]
+pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
+	let mut stats = SessionStats::default();
+	let mut seen_turns = std::collections::HashSet::new();
+	let mut usage_total: Option<ModelUsage> = None;
+	for event in events {
+		match &event.kind {
+			EventKind::UserMessage { turn_id, .. } => {
+				seen_turns.insert(turn_id.clone());
+				stats.user_messages += 1;
+			},
+			EventKind::AssistantMessage { turn_id, data, .. } => {
+				seen_turns.insert(turn_id.clone());
+				stats.assistant_messages += 1;
+				if let Some(usage) = &data.usage {
+					add_usage(&mut usage_total, usage);
+				}
+			},
+			EventKind::ToolResult { turn_id, data, .. } => {
+				seen_turns.insert(turn_id.clone());
+				stats.tool_results += 1;
+				if !data.ok {
+					stats.tool_errors += 1;
+				}
+			},
+			EventKind::TurnFinished { turn_id, .. } => {
+				seen_turns.insert(turn_id.clone());
+			},
+			EventKind::SessionRenamed { .. } => {},
+		}
+	}
+	stats.turns = seen_turns.len() as u64;
+	if let Some(total) = usage_total {
+		stats.tokens_in = total.input_tokens;
+		stats.tokens_out = total.output_tokens;
+		stats.cache_read_tokens = total.cache_read_tokens;
+		stats.cache_write_tokens = total.cache_write_tokens;
+	}
+	stats
 }
 
 /// Ensures every assistant tool_call has a tool result before a new model request.
@@ -768,5 +898,110 @@ mod tests {
 			assert!(ensure_known_tool(expected).is_ok(), "tool must be known: {expected}");
 		}
 		assert!(ensure_known_tool("ast_edit").is_err());
+	}
+
+	#[test]
+	fn turn_summaries_and_stats_fold_journal() {
+		use crate::domain::{AssistantMessageData, ModelUsage, ToolResultData};
+
+		let events = vec![
+			event(
+				1,
+				EventKind::UserMessage {
+					turn_id: "t1".to_string(),
+					data: UserMessageData { text: "a".to_string(), prompt_id: None },
+				},
+			),
+			event(
+				2,
+				EventKind::AssistantMessage {
+					turn_id: "t1".to_string(),
+					data: AssistantMessageData {
+						text: "ok".to_string(),
+						tool_calls: vec![],
+						reasoning: String::new(),
+						usage: Some(ModelUsage {
+							input_tokens: Some(10),
+							output_tokens: Some(5),
+							cache_read_tokens: Some(2),
+							cache_write_tokens: Some(1),
+						}),
+						model: Some("m1".to_string()),
+					},
+				},
+			),
+			event(
+				3,
+				EventKind::ToolResult {
+					turn_id: "t1".to_string(),
+					data: ToolResultData {
+						call_id: "c1".to_string(),
+						ok: false,
+						content: Some("boom".to_string()),
+						error: None,
+						truncated: false,
+						edit_context_before: None,
+						edit_context_after: None,
+						details: None,
+					},
+				},
+			),
+			event(
+				4,
+				EventKind::TurnFinished {
+					turn_id: "t1".to_string(),
+					data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+				},
+			),
+			event(
+				5,
+				EventKind::UserMessage {
+					turn_id: "t2".to_string(),
+					data: UserMessageData { text: "b".to_string(), prompt_id: None },
+				},
+			),
+			event(
+				6,
+				EventKind::AssistantMessage {
+					turn_id: "t2".to_string(),
+					data: AssistantMessageData {
+						text: "partial".to_string(),
+						tool_calls: vec![],
+						reasoning: String::new(),
+						usage: Some(ModelUsage {
+							input_tokens: Some(3),
+							output_tokens: None,
+							cache_read_tokens: None,
+							cache_write_tokens: None,
+						}),
+						model: None,
+					},
+				},
+			),
+		];
+		let turns = turn_summaries(&events);
+		assert_eq!(turns.len(), 2);
+		assert_eq!(turns[0].status, "completed");
+		assert_eq!(turns[0].seq_start, 1);
+		assert_eq!(turns[0].seq_end, Some(4));
+		assert!(turns[0].finished_at.is_some());
+		assert_eq!(turns[0].tool_calls, 1);
+		assert_eq!(turns[0].tool_errors, 1);
+		assert_eq!(turns[0].model.as_deref(), Some("m1"));
+		let usage0 = turns[0].usage.as_ref().expect("usage");
+		assert_eq!(usage0.input_tokens, Some(10));
+		assert_eq!(usage0.cache_write_tokens, Some(1));
+		assert_eq!(turns[1].status, "interrupted");
+		assert_eq!(turns[1].finished_at, None);
+		let stats = session_stats(&events);
+		assert_eq!(stats.turns, 2);
+		assert_eq!(stats.user_messages, 2);
+		assert_eq!(stats.assistant_messages, 2);
+		assert_eq!(stats.tool_results, 1);
+		assert_eq!(stats.tool_errors, 1);
+		assert_eq!(stats.tokens_in, Some(13));
+		assert_eq!(stats.tokens_out, Some(5));
+		assert_eq!(stats.cache_read_tokens, Some(2));
+		assert_eq!(stats.cache_write_tokens, Some(1));
 	}
 }

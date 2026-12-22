@@ -2286,8 +2286,17 @@ impl AppHost {
 			},
 			None => None,
 		};
-		let snapshot =
-			SessionSnapshot { header, events, interrupted_calls, interrupted_turns, context };
+		let turns = crate::ports::turn_summaries(&events);
+		let stats = crate::ports::session_stats(&events);
+		let snapshot = SessionSnapshot {
+			header,
+			events,
+			interrupted_calls,
+			interrupted_turns,
+			context,
+			turns,
+			stats: Some(stats),
+		};
 		let (tx, rx) = mpsc::channel(16);
 		let running = Arc::new(AtomicBool::new(false));
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));

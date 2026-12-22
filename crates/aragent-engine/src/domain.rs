@@ -342,6 +342,49 @@ pub struct SessionSnapshot {
 	pub interrupted_turns: Vec<TurnId>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub context: Option<ContextUsage>,
+	#[serde(default)]
+	pub turns: Vec<TurnSummary>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub stats: Option<SessionStats>,
+}
+
+/// Per-turn rollup folded from the journal by the engine (`ports::turn_summaries`),
+/// so every UI renders identical turn footers instead of re-deriving them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TurnSummary {
+	pub turn_id: String,
+	pub started_at: u64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub finished_at: Option<u64>,
+	/// `completed` | `failed` | `cancelled` | `interrupted` | `open`.
+	pub status: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub usage: Option<ModelUsage>,
+	pub seq_start: u64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub seq_end: Option<u64>,
+	pub tool_calls: u64,
+	pub tool_errors: u64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub model: Option<String>,
+}
+
+/// Whole-session counters folded from the journal (`ports::session_stats`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SessionStats {
+	pub turns: u64,
+	pub user_messages: u64,
+	pub assistant_messages: u64,
+	pub tool_results: u64,
+	pub tool_errors: u64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub tokens_in: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub tokens_out: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub cache_read_tokens: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub cache_write_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
