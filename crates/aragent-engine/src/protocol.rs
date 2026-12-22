@@ -176,7 +176,7 @@ mod tests {
 
 	#[test]
 	fn encodes_reasoning_usage_and_live_event_timestamps() {
-		use crate::domain::{ModelUsage, TurnStatus};
+		use crate::domain::{ContextUsage, ModelUsage, TurnStatus};
 
 		let event = AgentEvent::AssistantMessage {
 			session_id: "s-1".to_string(),
@@ -193,6 +193,7 @@ mod tests {
 				cache_write_tokens: None,
 			}),
 			model: Some("m-1".to_string()),
+			context: Some(ContextUsage { used_tokens: 12, window: Some(1000), percent: Some(1) }),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&event)).expect("parse event");
 		assert_eq!(value["type"], "assistant.message");
@@ -202,6 +203,7 @@ mod tests {
 		assert_eq!(value["usage"]["cache_read_tokens"], 2);
 		assert!(value.get("tool_calls").is_none());
 		assert_eq!(value["model"], "m-1");
+		assert_eq!(value["context"]["percent"], 1);
 
 		let minimal = AgentEvent::AssistantMessage {
 			session_id: "s-1".to_string(),
@@ -213,6 +215,7 @@ mod tests {
 			reasoning: String::new(),
 			usage: None,
 			model: None,
+			context: None,
 		};
 		let value: Value = serde_json::from_str(&encode_event(&minimal)).expect("parse event");
 		assert!(value.get("reasoning").is_none());

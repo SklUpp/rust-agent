@@ -13,9 +13,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
 	domain::{
-		AgentEvent, ApiError, AssistantMessageData, ErrorCode, EventKind, JournalEvent, Message,
-		MessageRole, ModelDelta, ModelRequest, Result, SessionSnapshot, ToolCall, ToolResultData,
-		TurnFinishedData, TurnStatus, UserMessageData, unique_id, validate_session_id,
+		AgentEvent, ApiError, AssistantMessageData, ContextUsage, ErrorCode, EventKind, JournalEvent,
+		Message, MessageRole, ModelDelta, ModelRequest, Result, SessionSnapshot, ToolCall,
+		ToolResultData, TurnFinishedData, TurnStatus, UserMessageData, unique_id,
+		validate_session_id,
 	},
 	policy::PolicyAction,
 	ports::{
@@ -126,6 +127,7 @@ struct SessionActor {
 	/// adapted): starts empty per actor and is lost on resume in this slice —
 	/// no journaling yet, by design.
 	todo_phases: Vec<TodoPhase>,
+	model_windows: HashMap<String, Option<u64>>,
 	running: Arc<AtomicBool>,
 	cancel_slot: CancelSlot,
 }
@@ -218,6 +220,7 @@ impl SessionActor {
 			shell,
 			file_search,
 			todo_phases: Vec::new(),
+			model_windows: HashMap::new(),
 			policy,
 			approval,
 			sink,
@@ -365,10 +368,39 @@ impl SessionActor {
 		self.sink.emit(event);
 	}
 
+	async fn model_window(&mut self, model_id: &str) -> Option<u64> {
+		if let Some(cached) = self.model_windows.get(model_id) {
+			return *cached;
+		}
+		let window = match self.model.list_models().await {
+			Ok(models) => models
+				.into_iter()
+				.find(|m| m.id == model_id)
+				.and_then(|m| m.context_window)
+				.filter(|w| *w > 0),
+			Err(_) => None,
+		};
+		self.model_windows.insert(model_id.to_string(), window);
+		window
+	}
+
+	async fn context_for(&mut self, data: &AssistantMessageData) -> Option<ContextUsage> {
+		let usage = data.usage.as_ref()?;
+		let window = match data.model.as_deref() {
+			Some(model_id) if !model_id.is_empty() => self.model_window(model_id).await,
+			_ => None,
+		};
+		Some(ContextUsage::from_usage(usage, window))
+	}
+
 	async fn append_event(&mut self, kind: EventKind) -> Result<JournalEvent> {
+		let context = match &kind {
+			EventKind::AssistantMessage { data, .. } => self.context_for(data).await,
+			_ => None,
+		};
 		let event = self.writer.append(kind).await?;
 		self.apply_history(&event);
-		self.emit_journal_event(&event);
+		self.emit_journal_event(&event, context);
 		Ok(event)
 	}
 
@@ -378,8 +410,8 @@ impl SessionActor {
 		apply_history_event(&mut self.history, &mut self.prompt_records, event);
 	}
 
-	fn emit_journal_event(&self, event: &JournalEvent) {
-		if let Some(live) = project_journal_event(&self.session_id, event) {
+	fn emit_journal_event(&self, event: &JournalEvent, context: Option<ContextUsage>) {
+		if let Some(live) = project_journal_event(&self.session_id, event, context) {
 			self.emit(live);
 		}
 	}
@@ -2136,7 +2168,7 @@ impl AppHost {
 				.writer
 				.append(EventKind::SessionRenamed { title: title.clone() })
 				.await?;
-			if let Some(live) = project_journal_event(session_id, &event) {
+			if let Some(live) = project_journal_event(session_id, &event, None) {
 				self.sink.emit(live);
 			}
 		}
@@ -2233,7 +2265,31 @@ impl AppHost {
 			},
 			None => (interrupted_calls, interrupted_turns),
 		};
-		let snapshot = SessionSnapshot { header, events, interrupted_calls, interrupted_turns };
+		let context = match events.iter().rev().find_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } => data
+				.usage
+				.as_ref()
+				.map(|usage| (usage.clone(), data.model.clone())),
+			_ => None,
+		}) {
+			Some((usage, model_id)) => {
+				let window = match model_id.as_deref() {
+					Some(id) if !id.is_empty() => match self.model.list_models().await {
+						Ok(models) => models
+							.into_iter()
+							.find(|m| m.id == id)
+							.and_then(|m| m.context_window)
+							.filter(|w| *w > 0),
+						Err(_) => None,
+					},
+					_ => None,
+				};
+				Some(ContextUsage::from_usage(&usage, window))
+			},
+			None => None,
+		};
+		let snapshot =
+			SessionSnapshot { header, events, interrupted_calls, interrupted_turns, context };
 		let (tx, rx) = mpsc::channel(16);
 		let running = Arc::new(AtomicBool::new(false));
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
@@ -2261,7 +2317,11 @@ impl AppHost {
 	}
 }
 
-fn project_journal_event(session_id: &str, event: &JournalEvent) -> Option<AgentEvent> {
+fn project_journal_event(
+	session_id: &str,
+	event: &JournalEvent,
+	context: Option<ContextUsage>,
+) -> Option<AgentEvent> {
 	match &event.kind {
 		EventKind::UserMessage { .. } => None,
 		EventKind::AssistantMessage { turn_id, data } => Some(AgentEvent::AssistantMessage {
@@ -2274,6 +2334,7 @@ fn project_journal_event(session_id: &str, event: &JournalEvent) -> Option<Agent
 			reasoning: data.reasoning.clone(),
 			usage: data.usage.clone(),
 			model: data.model.clone(),
+			context,
 		}),
 		EventKind::ToolResult { data, .. } => Some(AgentEvent::ToolResult {
 			session_id: session_id.to_string(),
@@ -2996,7 +3057,7 @@ mod tests {
 				},
 			},
 		};
-		match project_journal_event("s-1", &event) {
+		match project_journal_event("s-1", &event, None) {
 			Some(AgentEvent::AssistantMessage {
 				session_id,
 				seq,
@@ -3038,7 +3099,7 @@ mod tests {
 				},
 			},
 		};
-		match project_journal_event("s-1", &tool_event) {
+		match project_journal_event("s-1", &tool_event, None) {
 			Some(AgentEvent::ToolResult {
 				seq,
 				ts,
@@ -3065,7 +3126,7 @@ mod tests {
 				data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
 			},
 		};
-		match project_journal_event("s-1", &finished_event) {
+		match project_journal_event("s-1", &finished_event, None) {
 			Some(AgentEvent::TurnFinished { seq, ts, .. }) => {
 				assert_eq!(seq, 4);
 				assert_eq!(ts, 1236);

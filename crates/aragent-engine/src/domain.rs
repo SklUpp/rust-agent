@@ -340,6 +340,8 @@ pub struct SessionSnapshot {
 	pub interrupted_calls: Vec<String>,
 	#[serde(default)]
 	pub interrupted_turns: Vec<TurnId>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub context: Option<ContextUsage>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -372,6 +374,33 @@ pub struct ModelUsage {
 	pub cache_read_tokens: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub cache_write_tokens: Option<u64>,
+}
+
+/// Prompt-token load of the latest assistant reply against the model's
+/// context window, computed by the engine so every UI renders the same
+/// percent. `used_tokens` is input + cache-read + cache-write of that
+/// reply's usage (post-normalization, disjoint counters).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+	pub used_tokens: u64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub window: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub percent: Option<u32>,
+}
+
+impl ContextUsage {
+	pub fn from_usage(usage: &ModelUsage, window: Option<u64>) -> Self {
+		let used_tokens = usage
+			.input_tokens
+			.unwrap_or(0)
+			.saturating_add(usage.cache_read_tokens.unwrap_or(0))
+			.saturating_add(usage.cache_write_tokens.unwrap_or(0));
+		let window = window.filter(|w| *w > 0);
+		let percent = window
+			.map(|w| u32::try_from((used_tokens.saturating_mul(100) / w).min(100)).unwrap_or(100));
+		Self { used_tokens, window, percent }
+	}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,6 +441,8 @@ pub enum AgentEvent {
 		usage: Option<ModelUsage>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		model: Option<String>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		context: Option<ContextUsage>,
 	},
 	#[serde(rename = "tool.started")]
 	ToolStarted {
@@ -620,5 +651,23 @@ mod tests {
 		assert_ne!(first, second);
 		assert!(!first.contains(':'));
 		assert!(validate_session_id(&first).is_ok());
+	}
+
+	#[test]
+	fn context_usage_sums_prompt_counters_and_clamps_percent() {
+		let usage = ModelUsage {
+			input_tokens: Some(8),
+			output_tokens: Some(100),
+			cache_read_tokens: Some(2),
+			cache_write_tokens: Some(1),
+		};
+		let windowed = ContextUsage::from_usage(&usage, Some(1000));
+		assert_eq!(windowed.used_tokens, 11);
+		assert_eq!(windowed.percent, Some(1));
+		let unwindowed = ContextUsage::from_usage(&usage, None);
+		assert_eq!(unwindowed.window, None);
+		assert_eq!(unwindowed.percent, None);
+		let over = ContextUsage::from_usage(&usage, Some(5));
+		assert_eq!(over.percent, Some(100));
 	}
 }

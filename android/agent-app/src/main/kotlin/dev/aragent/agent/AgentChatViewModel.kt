@@ -84,7 +84,7 @@ data class AgentChatUiState(
     val connected: Boolean = false,
     val sessionId: String? = null,
     val models: List<String> = emptyList(),
-    val modelWindows: Map<String, Long> = emptyMap(),
+    val contextPercent: Int? = null,
     val modelProviders: Map<String, String> = emptyMap(),
     val modelDisplayNames: Map<String, String> = emptyMap(),
     val model: String = "",
@@ -631,6 +631,7 @@ class AgentChatViewModel(
                     interruptedTurns = interruptedTurns.size,
                 ),
                 error = null,
+                contextPercent = session.objectOrNull("context")?.longOrNull("percent")?.toInt(),
                 phase = UiPhase.Ready,
             )
         }
@@ -757,6 +758,7 @@ class AgentChatViewModel(
                 sessionInfo = UiSessionInfo(),
                 error = null,
                 phase = UiPhase.Ready,
+                contextPercent = null,
             )
         }
     }
@@ -1246,23 +1248,17 @@ class AgentChatViewModel(
         }
         val array = response.objectOrNull("result")?.get("models") as? JsonArray
             ?: return Result.success(emptyList())
-        val windows = mutableMapOf<String, Long>()
         val providers = mutableMapOf<String, String>()
         val displayNames = mutableMapOf<String, String>()
         val models = array.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
             val id = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val window = obj.longOrNull("context_window")?.takeIf { it > 0 }
-            if (window != null) {
-                windows[id] = window
-            }
             obj.stringOrNull("owned_by")?.takeIf { it.isNotBlank() }?.let { providers[id] = it }
             obj.stringOrNull("display_name")?.takeIf { it.isNotBlank() }?.let { displayNames[id] = it }
             id
         }
         _state.update {
             it.copy(
-                modelWindows = windows,
                 modelProviders = providers,
                 modelDisplayNames = displayNames,
             )
@@ -1305,6 +1301,7 @@ class AgentChatViewModel(
                 ),
                 error = if (it.models.isEmpty()) it.error else null,
                 phase = UiPhase.Ready,
+                contextPercent = null,
             )
         }
         fetchSessions()
@@ -1636,6 +1633,10 @@ class AgentChatViewModel(
                     // timeline; record both candidates (an unused key is inert).
                     messageSeqById[fallbackMessageId] = assistantSeq
                     messageId?.let { messageSeqById[it] = assistantSeq }
+                }
+                val percent = event.objectOrNull("context")?.longOrNull("percent")?.toInt()
+                if (percent != null) {
+                    _state.update { it.copy(contextPercent = percent) }
                 }
                 currentAssistantMessageId = null
             }

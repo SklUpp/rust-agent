@@ -281,20 +281,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                         },
                         statusBar = {
                             val activity = currentChatActivity(state)
-                            val lastUsage = state.timeline
-                                .filterIsInstance<ChatTimelineItem.Message>()
-                                .lastOrNull { it.message.role == "assistant" }
-                            val usedTokens = lastUsage?.let {
-                                (it.message.tokensIn ?: 0L) +
-                                    (it.message.cacheRead ?: 0L) +
-                                    (it.message.cacheWrite ?: 0L)
-                            } ?: 0L
-                            val windowSize = state.modelWindows[state.model]
-                            val contextPercent = if (windowSize != null && windowSize > 0 && usedTokens > 0) {
-                                ((usedTokens * 100) / windowSize).toInt().coerceIn(0, 100)
-                            } else {
-                                null
-                            }
+                            val contextPercent = state.contextPercent
                             ChatStatusBar(
                                 status = statusLabel,
                                 active = state.running,
