@@ -257,51 +257,57 @@ fn read_line_into<R: BufRead>(
 /// Async twin of [`read_line_into`] for the tokio reader in
 /// `truncate_before`: chunked reads, at most `cap` bytes stored, the
 /// rest of an over-cap line discarded without unbounded growth.
-async fn read_line_capped_async<R: tokio::io::AsyncRead + Unpin>(
+async fn read_line_capped_async<R: tokio::io::AsyncBufRead + Unpin>(
 	reader: &mut R,
 	cap: usize,
 	out: &mut Vec<u8>,
 ) -> std::io::Result<Option<CappedLine>> {
+	use tokio::io::AsyncBufReadExt;
+
 	out.clear();
 	let mut consumed: u64 = 0;
 	let mut too_long = false;
-	let mut chunk = [0u8; 8 * 1024];
 	loop {
-		let read = reader.read(&mut chunk).await?;
-		if read == 0 {
-			return Ok(if consumed == 0 && !too_long {
-				None
-			} else if too_long {
-				out.clear();
-				Some(CappedLine::TooLong { consumed, terminated: false })
-			} else {
-				Some(CappedLine::Line { consumed, terminated: false })
-			});
-		}
-		let data = &chunk[..read];
-		match data.iter().position(|byte| *byte == b'\n') {
-			Some(pos) => {
-				consumed += (pos + 1) as u64;
-				if !too_long && out.len() + pos + 1 <= cap {
-					out.extend_from_slice(&data[..pos + 1]);
-				} else {
-					too_long = true;
-				}
-				return Ok(Some(if too_long {
+		let (take, found_newline) = {
+			let buf = reader.fill_buf().await?;
+			if buf.is_empty() {
+				return Ok(if consumed == 0 && !too_long {
+					None
+				} else if too_long {
 					out.clear();
-					CappedLine::TooLong { consumed, terminated: true }
+					Some(CappedLine::TooLong { consumed, terminated: false })
 				} else {
-					CappedLine::Line { consumed, terminated: true }
-				}));
-			},
-			None => {
-				consumed += read as u64;
-				if !too_long && out.len() + read <= cap {
-					out.extend_from_slice(data);
-				} else {
-					too_long = true;
-				}
-			},
+					Some(CappedLine::Line { consumed, terminated: false })
+				});
+			}
+			match buf.iter().position(|byte| *byte == b'\n') {
+				Some(pos) => {
+					if !too_long && out.len() + pos + 1 <= cap {
+						out.extend_from_slice(&buf[..pos + 1]);
+					} else {
+						too_long = true;
+					}
+					(pos + 1, true)
+				},
+				None => {
+					if !too_long && out.len() + buf.len() <= cap {
+						out.extend_from_slice(buf);
+					} else {
+						too_long = true;
+					}
+					(buf.len(), false)
+				},
+			}
+		};
+		consumed += take as u64;
+		reader.consume(take);
+		if found_newline {
+			return Ok(Some(if too_long {
+				out.clear();
+				CappedLine::TooLong { consumed, terminated: true }
+			} else {
+				CappedLine::Line { consumed, terminated: true }
+			}));
 		}
 	}
 }
