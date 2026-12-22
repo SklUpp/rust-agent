@@ -311,6 +311,11 @@ class AgentChatViewModel(
         _state.update {
             it.copy(router = it.router.copy(openCodeKeyPresent = runtime.openCodeKeyPresent()))
         }
+        // Go side compares the env-key fingerprint with the running
+        // instance's (router.go startRouterPayload) and restarts on
+        // mismatch, so re-running start here applies the new key now
+        // instead of waiting for a manual restart.
+        if (_state.value.router.running) startRouter()
     }
 
     fun clearOpenCodeKey() {

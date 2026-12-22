@@ -85,6 +85,7 @@ internal class AndroidAgentRuntime(
                 val baseUrl = try {
                     val status = newClient.start(
                         RouterConfig.build(stateDir, apiKey, managementSecret),
+                        credentials.openCodeKey,
                     )
                     val startedBaseUrl = RouterConfig.baseUrl(status)
                     if (startedBaseUrl != null) {

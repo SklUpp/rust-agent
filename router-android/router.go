@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -164,23 +165,52 @@ type routerRuntime struct {
 	// orphanDone tracks a timed-out instance whose Run goroutine is still
 	// alive; Start refuses to overlap it until it closes.
 	orphanDone chan struct{}
+	// openCodeKeyFp is the fingerprint of OPENCODE_GO_API_KEY captured when
+	// this instance reached running; "" means the key was absent. It lets a
+	// later Start with identical config but a changed env key restart
+	// instead of early-returning on a stale key. Never holds key material.
+	openCodeKeyFp string
 }
 
 var router = &routerRuntime{state: stateStopped}
+
+// openCodeKeyFingerprint returns a short sha256 hex prefix of the current
+// OPENCODE_GO_API_KEY, or "" when absent. Safe to log (present/absent plus
+// this prefix only); the key itself never enters logs or status payloads.
+func openCodeKeyFingerprint() string {
+	key := os.Getenv(envOpenCodeGoAPIKey)
+	if key == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:4])
+}
 
 // startRouterPayload is the whole StartRouter implementation. It always returns
 // a JSON object (never panics, never returns nil) so the C ABI and JNI layers
 // only need to copy a string.
 func startRouterPayload(rawConfig string) string {
 	installRouterLogcat()
-	routerInfo("startRouterPayload requested (bytes=%d)", len(rawConfig))
+	currentFp := openCodeKeyFingerprint()
+	routerInfo("startRouterPayload requested (bytes=%d, opencodeKeyFp=%q)", len(rawConfig), currentFp)
 	router.mu.Lock()
 	switch router.state {
 	case stateRunning:
 		if router.rawInput == rawConfig {
-			payload := router.statusLocked()
+			if router.openCodeKeyFp == currentFp {
+				payload := router.statusLocked()
+				router.mu.Unlock()
+				return payload
+			}
+			// Identical config but the env key changed since this
+			// instance started: stop it, then re-enter so the fresh
+			// start (and its orphan/starting checks) runs with the
+			// new env. Must not hold router.mu across Stop.
+			runningFp := router.openCodeKeyFp
 			router.mu.Unlock()
-			return payload
+			routerInfo("router running with stale opencode key (fp=%q), restarting for fp=%q", runningFp, currentFp)
+			stopRouterPayload()
+			return startRouterPayload(rawConfig)
 		}
 		router.mu.Unlock()
 		return errorPayload(fmt.Errorf("router already running with a different configuration"))
@@ -317,6 +347,7 @@ func startRouterPayload(rawConfig string) string {
 	router.fwd = forwarders
 	router.cbStatus = cbStatus
 	router.started = time.Now()
+	router.openCodeKeyFp = openCodeKeyFingerprint()
 	payload := router.statusLocked()
 	router.mu.Unlock()
 	routerInfo("router running port=%d stateDir=%s callbackPorts=%d", cfg.Port, stateDir, len(cbStatus))
@@ -383,6 +414,7 @@ func (r *routerRuntime) resetStoppedLocked() {
 	restoreRouterTMPDIR()
 	r.state = stateStopped
 	r.rawInput = ""
+	r.openCodeKeyFp = ""
 	r.cancel = nil
 	r.done = nil
 	r.result = nil
