@@ -137,4 +137,5 @@
     <string name="sessions_rename_title">Rename session</string>
     <string name="sessions_rename_hint">Session name</string>
     <string name="sessions_rename_save">Save</string>
+    <string name="sessions_action_open">Open</string>
 </resources>

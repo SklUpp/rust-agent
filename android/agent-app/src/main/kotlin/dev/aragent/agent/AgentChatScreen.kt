@@ -1129,3 +1129,21 @@ internal fun formatSessionSize(bytes: Long?): String? {
     }
     return String.format(java.util.Locale.getDefault(), "%.1f %s", value, units[unitIndex])
 }
+
+/** Compact relative age in the OMP resume-list style: now, 2m, 1h, 5d, 1w. */
+internal fun formatRelativeAge(timestampMs: Long?, nowMs: Long = System.currentTimeMillis()): String? {
+    if (timestampMs == null || timestampMs <= 0L) return null
+    val diffMs = (nowMs - timestampMs).coerceAtLeast(0L)
+    val minutes = diffMs / 60_000L
+    val hours = minutes / 60L
+    val days = hours / 24L
+    val weeks = days / 7L
+    return when {
+        minutes < 1L -> "now"
+        minutes < 60L -> "${minutes}m"
+        hours < 24L -> "${hours}h"
+        days < 7L -> "${days}d"
+        weeks < 10L -> "${weeks}w"
+        else -> formatSessionTime(timestampMs) ?: "${days}d"
+    }
+}
