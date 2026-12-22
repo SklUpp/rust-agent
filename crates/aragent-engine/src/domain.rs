@@ -450,6 +450,8 @@ pub enum AgentEvent {
 		call_id: String,
 		tool: String,
 		summary: String,
+		#[serde(default)]
+		arguments: Value,
 	},
 	#[serde(rename = "turn.finished")]
 	TurnFinished {

@@ -1635,8 +1635,8 @@ class AgentChatViewModel(
             "tool.started" -> {
                 val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
                 val name = event.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
-                rememberToolCall(callId, name)
                 val eventArgs = event.objectOrNull("arguments")?.toString().orEmpty()
+                rememberToolCall(callId, name, eventArgs.takeIf { it.isNotBlank() })
                 val args = eventArgs.ifBlank { knownToolCalls[callId]?.args.orEmpty() }
                 val eventSummary = event.stringOrNull("args_summary").orEmpty()
                 _state.update { state ->
@@ -1729,7 +1729,8 @@ class AgentChatViewModel(
                 val callId = event.stringOrNull("call_id").orEmpty()
                 val tool = event.stringOrNull("tool") ?: "tool"
                 val summary = event.stringOrNull("summary") ?: ""
-                val args = knownToolCalls[callId]?.args.orEmpty()
+                val eventArgs = event.objectOrNull("arguments")?.toString().orEmpty()
+                val args = eventArgs.ifBlank { knownToolCalls[callId]?.args.orEmpty() }
                 _state.update {
                     it.copy(
                         approval = UiApproval(

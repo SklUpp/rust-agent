@@ -72,6 +72,7 @@ impl ApprovalPort for ApprovalQueue {
 				call_id: prompt.call_id,
 				tool: prompt.tool,
 				summary: prompt.summary,
+				arguments: prompt.arguments,
 			});
 		}
 		let mut cancel = cancel;
@@ -147,6 +148,7 @@ mod tests {
 			call_id: "c".to_string(),
 			tool: "write".to_string(),
 			summary: "write a".to_string(),
+			arguments: serde_json::json!({"path": "a"}),
 		}
 	}
 

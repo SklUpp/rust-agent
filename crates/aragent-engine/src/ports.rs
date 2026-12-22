@@ -163,6 +163,7 @@ pub struct ApprovalPrompt {
 	pub call_id: String,
 	pub tool: String,
 	pub summary: String,
+	pub arguments: Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -684,6 +684,7 @@ impl SessionActor {
 					call_id: call.id.clone(),
 					tool: call.name.clone(),
 					summary: summarize_tool(&call.name, &call.arguments),
+					arguments: call.arguments.clone(),
 				};
 				match self.approval.request(prompt, cancel.clone()).await {
 					ApprovalDecision::Allow => {},
