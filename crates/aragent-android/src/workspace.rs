@@ -330,61 +330,101 @@ fn read_bounded(target: &Path, too_large_message: &str) -> Result<String> {
 /// Streaming windowed read for files past `MAX_READ_BYTES`: skip `offset`
 /// lines without materializing them, collect up to `limit` lines bounded
 /// by ~`MAX_READ_BYTES` collected (joining with `\n`, matching the
-/// in-memory ranged path), and append a truncation marker when the byte
-/// cap stops collection. A line straddling the cap is cut at a char
-/// boundary. Invalid UTF-8 inside the window is an error; bytes past the
-/// window are never read.
+/// in-memory ranged path, blank lines included), and append a truncation
+/// marker when the byte cap stops collection. Lines are pulled in
+/// bounded chunks so a single huge line never materializes whole; the
+/// remainder of an oversized line is discarded by chunk. Invalid UTF-8
+/// inside the collected window is an error; bytes past the window are
+/// never materialized.
 fn read_windowed(target: &Path, offset: usize, limit: Option<usize>) -> Result<String> {
+	use std::io::BufRead as _;
+	/// Pull one line collecting at most `budget` bytes; returns `None`
+	/// only at clean EOF, plus whether the line overflowed `budget`
+	/// (remainder discarded). The `\n` terminator (and a `\r` before it
+	/// on untruncated lines) is stripped, matching `BufRead::lines`.
+	fn next_line_bounded(
+		reader: &mut BufReader<fs::File>,
+		budget: usize,
+	) -> std::io::Result<Option<(Vec<u8>, bool)>> {
+		let mut buf: Vec<u8> = Vec::new();
+		let mut overflow = false;
+		let mut saw_any = false;
+		loop {
+			let avail = reader.fill_buf()?;
+			if avail.is_empty() {
+				break;
+			}
+			saw_any = true;
+			match avail.iter().position(|byte| *byte == b'\n') {
+				Some(pos) => {
+					let room = budget.saturating_sub(buf.len());
+					let take = pos.min(room);
+					buf.extend_from_slice(&avail[..take]);
+					overflow |= pos > room;
+					reader.consume(pos + 1);
+					break;
+				},
+				None => {
+					let room = budget.saturating_sub(buf.len());
+					let take = avail.len().min(room);
+					buf.extend_from_slice(&avail[..take]);
+					overflow |= avail.len() > room;
+					let consumed = avail.len();
+					reader.consume(consumed);
+				},
+			}
+		}
+		if !saw_any {
+			return Ok(None);
+		}
+		if !overflow && buf.last() == Some(&b'\r') {
+			buf.pop();
+		}
+		Ok(Some((buf, overflow)))
+	}
+
 	let cap = MAX_READ_BYTES as usize;
 	let file = fs::File::open(target).map_err(io_error)?;
-	let reader = BufReader::new(file);
+	let mut reader = BufReader::new(file);
+	for _ in 0..offset {
+		if next_line_bounded(&mut reader, 0).map_err(io_error)?.is_none() {
+			return Ok(String::new());
+		}
+	}
 	let mut out = String::new();
 	let mut collected = 0usize;
-	let mut kept = 0usize;
+	let mut emitted = 0usize;
+	let mut first = true;
 	let mut truncated = false;
-	for line in reader.lines() {
-		let line = line.map_err(|error| {
-			if error.kind() == std::io::ErrorKind::InvalidData {
-				ApiError::invalid_request("file is not valid UTF-8")
-			} else {
-				io_error(error)
-			}
-		})?;
-		if kept < offset {
-			kept += 1;
-			continue;
-		}
-		if limit.is_some_and(|limit| kept - offset >= limit) {
+	loop {
+		if limit.is_some_and(|limit| emitted >= limit) {
 			break;
 		}
-		let separator = usize::from(!out.is_empty());
-		if collected + separator + line.len() > cap {
-			let remaining = cap.saturating_sub(collected + separator);
-			if remaining > 0 {
-				if separator == 1 {
-					out.push('\n');
-				}
-				let mut end = remaining.min(line.len());
-				while end > 0 && !line.is_char_boundary(end) {
-					end -= 1;
-				}
-				out.push_str(&line[..end]);
-			}
+		let separator = usize::from(!first);
+		let budget = cap.saturating_sub(collected + separator);
+		let Some((bytes, overflow)) = next_line_bounded(&mut reader, budget).map_err(io_error)? else {
+			break;
+		};
+		if budget == 0 {
 			truncated = true;
 			break;
 		}
-		if separator == 1 {
+		let line = String::from_utf8(bytes)
+			.map_err(|_| ApiError::invalid_request("file is not valid UTF-8"))?;
+		if !first {
 			out.push('\n');
 		}
+		first = false;
 		out.push_str(&line);
 		collected += separator + line.len();
-		kept += 1;
-		if limit.is_some_and(|limit| kept - offset >= limit) {
+		emitted += 1;
+		if overflow {
+			truncated = true;
 			break;
 		}
 	}
 	if truncated {
-		if !out.is_empty() {
+		if !first {
 			out.push('\n');
 		}
 		out.push_str(&format!("[truncated: {} MiB read cap reached]", MAX_READ_BYTES / (1024 * 1024)));

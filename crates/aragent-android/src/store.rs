@@ -688,7 +688,12 @@ struct ParsedJournal {
 	corrupt: bool,
 }
 
-const MAX_EVENT_LINE_BYTES: usize = 16 * 1024 * 1024;
+// Heal-scan line bound: covers the worst validation-legal event line
+// (4 attachments ≈ 11.2 MiB base64 + text/prompt_id/model JSON-escaped
+// bounded by max_text_bytes); larger configured text bounds could still
+// exceed it — then only meta heals incompletely, the journal stays
+// authoritative.
+const MAX_EVENT_LINE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Bounded streaming recomputation of list aggregates (self-heal path when
 /// the sidecar cache is missing or stale): header and every event line are

@@ -4159,7 +4159,9 @@ fn ensure_bash_pty_async_supported(args: &Value) -> Result<()> {
 }
 
 /// Wrap `command` in a subshell that `cd`s first (OMP bash.ts `cwd`):
-/// `(cd -- <quoted> && <command>)`. The subshell keeps the persistent
+/// `(cd -- <quoted> && <command>\n)`. The newline before the closing
+/// paren keeps heredoc terminator lines and trailing `#` comments from
+/// absorbing it. The subshell keeps the persistent
 /// shell's cwd unchanged after the call. Resolution: an absolute `cwd`
 /// is used as-is; a relative one resolves against the workspace root
 /// when the host workspace exposes it, otherwise against the shell's
@@ -4176,7 +4178,7 @@ fn bash_command_with_cwd(
 	} else {
 		cwd.to_string()
 	};
-	format!("(cd -- {} && {command})", shell_single_quote(&resolved))
+	format!("(cd -- {} && {command}\n)", shell_single_quote(&resolved))
 }
 
 /// Eval timeout (OMP eval.ts:97): absent = default, 0 = no deadline
@@ -5907,11 +5909,11 @@ mod tests {
 	async fn bash_cwd_wraps_subshell_and_pty_async_rejected() {
 		assert_eq!(
 			bash_command_with_cwd("pwd", "sub", Some(std::path::Path::new("/ws"))),
-			"(cd -- '/ws/sub' && pwd)"
+			"(cd -- '/ws/sub' && pwd\n)"
 		);
 		assert_eq!(
 			bash_command_with_cwd("pwd", "/abs/dir", Some(std::path::Path::new("/ws"))),
-			"(cd -- '/abs/dir' && pwd)"
+			"(cd -- '/abs/dir' && pwd\n)"
 		);
 		let commands = Arc::new(Mutex::new(Vec::new()));
 		let shell: Arc<dyn Shell> = Arc::new(RecordingShell { commands: Arc::clone(&commands) });
