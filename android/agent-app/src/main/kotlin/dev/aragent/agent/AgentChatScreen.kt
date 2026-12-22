@@ -739,6 +739,9 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
         ?: items.firstOrNull { it.status == "pending" }
         ?: items.firstOrNull { it.status == "blocked" }
     val doneCount = items.count { it.status == "completed" }
+    val barDescription = stringResource(
+        if (expanded) R.string.chat_todo_collapse else R.string.chat_todo_expand,
+    )
     Column(modifier = modifier.fillMaxWidth()) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -747,9 +750,7 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
                 .fillMaxWidth()
                 .clickable { expanded = !expanded }
                 .semantics {
-                    contentDescription = stringResource(
-                        if (expanded) R.string.chat_todo_collapse else R.string.chat_todo_expand,
-                    )
+                    contentDescription = barDescription
                 },
         ) {
             Row(
