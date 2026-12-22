@@ -25,7 +25,7 @@ pub(crate) const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_SSE_ACCUMULATED_BYTES: usize = 4 * 1024 * 1024;
 
 /// Delta chunk emitted by streaming completions.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StreamChunk {
 	pub content: Option<String>,
 	pub reasoning: Option<String>,
