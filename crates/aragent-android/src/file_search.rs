@@ -29,7 +29,7 @@
 //! tree-sitter work per call — a deliberate slice limit, like grep's).
 
 use std::{
-	collections::{BTreeMap, HashMap, HashSet},
+	collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
 	fs,
 	io::Read,
 	path::{Component, Path, PathBuf},
@@ -452,7 +452,8 @@ impl FileSearch for WalkerFileSearch {
 		let mut compiled: HashMap<&'static str, std::result::Result<Vec<Pattern>, String>> =
 			HashMap::new();
 		let mut parse_errors: Vec<String> = Vec::new();
-		let mut retained: Vec<RetainedAstMatch> = Vec::new();
+		let capacity = skip.saturating_add(DEFAULT_AST_LIMIT).saturating_add(1);
+		let mut retained_heap: BinaryHeap<RetainedAstMatch> = BinaryHeap::new();
 		let mut total_matches = 0usize;
 		let mut parsed_files = 0usize;
 
@@ -515,13 +516,23 @@ impl FileSearch for WalkerFileSearch {
 					continue;
 				}
 				total_matches = total_matches.saturating_add(1);
-				retained.push(RetainedAstMatch {
-					key,
-					text: matched.text,
-					meta: matched.meta_variables,
-				});
+				if capacity == 0 {
+					continue;
+				}
+				let candidate_match =
+					RetainedAstMatch { key, text: matched.text, meta: matched.meta_variables };
+				if retained_heap.len() < capacity {
+					retained_heap.push(candidate_match);
+				} else if retained_heap
+					.peek()
+					.is_some_and(|worst| candidate_match.key < worst.key)
+				{
+					retained_heap.pop();
+					retained_heap.push(candidate_match);
+				}
 			}
 		}
+		let mut retained: Vec<RetainedAstMatch> = retained_heap.into_iter().collect();
 
 		retained.sort_by(|left, right| left.key.cmp(&right.key));
 		retained.dedup_by(|next, kept| next.key == kept.key);
@@ -663,6 +674,26 @@ struct RetainedAstMatch {
 	text: String,
 	meta: BTreeMap<String, String>,
 }
+
+impl Ord for RetainedAstMatch {
+	fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+		self.key.cmp(&other.key)
+	}
+}
+
+impl PartialOrd for RetainedAstMatch {
+	fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+		Some(self.cmp(other))
+	}
+}
+
+impl PartialEq for RetainedAstMatch {
+	fn eq(&self, other: &Self) -> bool {
+		self.key == other.key
+	}
+}
+
+impl Eq for RetainedAstMatch {}
 
 /// Primary-pattern-first dedupe (legacy `collect_deduped_matches` in
 /// crates/pi-agent/src/tools/ast_grep.rs): later patterns (the Rust
