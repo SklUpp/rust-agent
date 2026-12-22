@@ -346,6 +346,8 @@ pub struct SessionSnapshot {
 	pub turns: Vec<TurnSummary>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub stats: Option<SessionStats>,
+	#[serde(default)]
+	pub timeline: Vec<TimelineItem>,
 }
 
 /// Per-turn rollup folded from the journal by the engine (`ports::turn_summaries`),
@@ -385,6 +387,65 @@ pub struct SessionStats {
 	pub cache_read_tokens: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub cache_write_tokens: Option<u64>,
+}
+
+/// One display row of the folded timeline projection (`ports::project_timeline`).
+/// Tool rows are created at their call site and merged with the result in place;
+/// `finished: false` marks a call with no durable result yet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum TimelineItem {
+	#[serde(rename = "message")]
+	Message {
+		seq: u64,
+		ts: u64,
+		turn_id: String,
+		role: String,
+		text: String,
+		#[serde(default, skip_serializing_if = "String::is_empty")]
+		thinking: String,
+		#[serde(default, skip_serializing_if = "Vec::is_empty")]
+		tool_calls: Vec<ToolCall>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		usage: Option<ModelUsage>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		model: Option<String>,
+	},
+	#[serde(rename = "tool")]
+	Tool {
+		seq: u64,
+		ts: u64,
+		turn_id: String,
+		call_id: String,
+		name: String,
+		#[serde(default)]
+		arguments: Value,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		content: Option<String>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		error: Option<ApiError>,
+		ok: bool,
+		#[serde(default)]
+		truncated: bool,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		details: Option<Value>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		edit_context_before: Option<String>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		edit_context_after: Option<String>,
+		finished: bool,
+	},
+	#[serde(rename = "notice")]
+	Notice {
+		seq: u64,
+		ts: u64,
+		turn_id: String,
+		status: String,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		error: Option<ApiError>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		reason: Option<String>,
+	},
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

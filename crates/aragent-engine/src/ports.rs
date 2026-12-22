@@ -5,7 +5,8 @@ use serde_json::Value;
 
 use crate::domain::{
 	ApiError, EventKind, JournalEvent, Message, ModelDelta, ModelInfo, ModelRequest, ModelResponse,
-	ModelUsage, Result, SessionHeader, SessionStats, SessionSummary, TurnStatus, TurnSummary,
+	ModelUsage, Result, SessionHeader, SessionStats, SessionSummary, TimelineItem, TurnStatus,
+	TurnSummary,
 };
 
 pub type CancelSignal = tokio::sync::watch::Receiver<bool>;
@@ -448,6 +449,127 @@ pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
 		stats.cache_write_tokens = total.cache_write_tokens;
 	}
 	stats
+}
+
+/// Timeline projection folded from durable journal events in journal order:
+/// messages and turn notices in event order, tool rows at their call site
+/// merged in place with the matching result (`finished` marks resolution).
+/// Unresolved calls keep `finished: false` for the UI to render as
+/// interrupted placeholders. `SessionRenamed` produces no row.
+#[must_use]
+pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
+	let mut items: Vec<TimelineItem> = Vec::new();
+	let mut tool_index: HashMap<String, usize> = HashMap::new();
+	for event in events {
+		match &event.kind {
+			EventKind::UserMessage { turn_id, data } => {
+				items.push(TimelineItem::Message {
+					seq: event.seq,
+					ts: event.ts,
+					turn_id: turn_id.clone(),
+					role: "user".to_string(),
+					text: data.text.clone(),
+					thinking: String::new(),
+					tool_calls: Vec::new(),
+					usage: None,
+					model: None,
+				});
+			},
+			EventKind::AssistantMessage { turn_id, data } => {
+				items.push(TimelineItem::Message {
+					seq: event.seq,
+					ts: event.ts,
+					turn_id: turn_id.clone(),
+					role: "assistant".to_string(),
+					text: data.text.clone(),
+					thinking: data.reasoning.clone(),
+					tool_calls: data.tool_calls.clone(),
+					usage: data.usage.clone(),
+					model: data.model.clone(),
+				});
+				for call in &data.tool_calls {
+					tool_index.insert(call.id.clone(), items.len());
+					items.push(TimelineItem::Tool {
+						seq: event.seq,
+						ts: event.ts,
+						turn_id: turn_id.clone(),
+						call_id: call.id.clone(),
+						name: call.name.clone(),
+						arguments: call.arguments.clone(),
+						content: None,
+						error: None,
+						ok: true,
+						truncated: false,
+						details: None,
+						edit_context_before: None,
+						edit_context_after: None,
+						finished: false,
+					});
+				}
+			},
+			EventKind::ToolResult { turn_id, data } => match tool_index.get(&data.call_id).copied() {
+				Some(index) => {
+					if let TimelineItem::Tool {
+						content,
+						error,
+						ok,
+						truncated,
+						details,
+						edit_context_before,
+						edit_context_after,
+						finished,
+						..
+					} = &mut items[index]
+					{
+						*content = data.content.clone();
+						*error = data.error.clone();
+						*ok = data.ok;
+						*truncated = data.truncated;
+						*details = data.details.clone();
+						*edit_context_before = data.edit_context_before.clone();
+						*edit_context_after = data.edit_context_after.clone();
+						*finished = true;
+					}
+				},
+				None => {
+					tool_index.insert(data.call_id.clone(), items.len());
+					items.push(TimelineItem::Tool {
+						seq: event.seq,
+						ts: event.ts,
+						turn_id: turn_id.clone(),
+						call_id: data.call_id.clone(),
+						name: String::new(),
+						arguments: Value::Null,
+						content: data.content.clone(),
+						error: data.error.clone(),
+						ok: data.ok,
+						truncated: data.truncated,
+						details: data.details.clone(),
+						edit_context_before: data.edit_context_before.clone(),
+						edit_context_after: data.edit_context_after.clone(),
+						finished: true,
+					});
+				},
+			},
+			EventKind::TurnFinished { turn_id, data } => {
+				items.push(TimelineItem::Notice {
+					seq: event.seq,
+					ts: event.ts,
+					turn_id: turn_id.clone(),
+					status: match data.status {
+						TurnStatus::Completed => "completed",
+						TurnStatus::Cancelled => "cancelled",
+						TurnStatus::Failed => "failed",
+					}
+					.to_string(),
+					error: data.error.clone(),
+					reason: data.reason.clone(),
+				});
+			},
+			EventKind::SessionRenamed { .. } => {},
+		}
+	}
+	items
 }
 
 /// Ensures every assistant tool_call has a tool result before a new model request.
@@ -1010,5 +1132,90 @@ mod tests {
 		assert_eq!(stats.tokens_out, Some(5));
 		assert_eq!(stats.cache_read_tokens, Some(2));
 		assert_eq!(stats.cache_write_tokens, Some(1));
+	}
+
+	#[test]
+	fn project_timeline_merges_tool_results_and_keeps_unresolved() {
+		use crate::domain::{AssistantMessageData, ToolCall, ToolResultData};
+
+		let events = vec![
+			event(
+				1,
+				EventKind::UserMessage {
+					turn_id: "t1".to_string(),
+					data: UserMessageData { text: "a".to_string(), prompt_id: None },
+				},
+			),
+			event(
+				2,
+				EventKind::AssistantMessage {
+					turn_id: "t1".to_string(),
+					data: AssistantMessageData {
+						text: String::new(),
+						tool_calls: vec![
+							ToolCall {
+								id: "c1".to_string(),
+								name: "read".to_string(),
+								arguments: serde_json::json!({"path": "a.txt"}),
+							},
+							ToolCall {
+								id: "c2".to_string(),
+								name: "bash".to_string(),
+								arguments: serde_json::json!({"command": "ls"}),
+							},
+						],
+						reasoning: "plan".to_string(),
+						usage: None,
+						model: None,
+					},
+				},
+			),
+			event(
+				3,
+				EventKind::ToolResult {
+					turn_id: "t1".to_string(),
+					data: ToolResultData {
+						call_id: "c1".to_string(),
+						ok: true,
+						content: Some("file body".to_string()),
+						error: None,
+						truncated: false,
+						edit_context_before: None,
+						edit_context_after: None,
+						details: None,
+					},
+				},
+			),
+			event(
+				4,
+				EventKind::TurnFinished {
+					turn_id: "t1".to_string(),
+					data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+				},
+			),
+		];
+		let items = project_timeline(&events);
+		assert_eq!(items.len(), 5);
+		assert!(matches!(&items[0], TimelineItem::Message { role, .. } if role == "user"));
+		assert!(
+			matches!(&items[1], TimelineItem::Message { role, thinking, .. } if role == "assistant" && thinking == "plan")
+		);
+		match &items[2] {
+			TimelineItem::Tool { call_id, name, content, finished, .. } => {
+				assert_eq!(call_id, "c1");
+				assert_eq!(name, "read");
+				assert_eq!(content.as_deref(), Some("file body"));
+				assert!(*finished);
+			},
+			other => panic!("expected merged tool row, got {other:?}"),
+		}
+		match &items[3] {
+			TimelineItem::Tool { call_id, finished, .. } => {
+				assert_eq!(call_id, "c2");
+				assert!(!*finished);
+			},
+			other => panic!("expected unresolved tool row, got {other:?}"),
+		}
+		assert!(matches!(&items[4], TimelineItem::Notice { status, .. } if status == "completed"));
 	}
 }

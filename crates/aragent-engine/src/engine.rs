@@ -2288,6 +2288,7 @@ impl AppHost {
 		};
 		let turns = crate::ports::turn_summaries(&events);
 		let stats = crate::ports::session_stats(&events);
+		let timeline = crate::ports::project_timeline(&events);
 		let snapshot = SessionSnapshot {
 			header,
 			events,
@@ -2296,6 +2297,7 @@ impl AppHost {
 			context,
 			turns,
 			stats: Some(stats),
+			timeline,
 		};
 		let (tx, rx) = mpsc::channel(16);
 		let running = Arc::new(AtomicBool::new(false));
