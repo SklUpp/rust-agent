@@ -706,6 +706,8 @@ impl SessionActor {
 			session_id: self.session_id.clone(),
 			call_id: call.id.clone(),
 			name: call.name.clone(),
+			arguments: call.arguments.clone(),
+			args_summary: summarize_tool(&call.name, &call.arguments),
 		});
 		let execution = match self.execute_tool(&call.name, &call.arguments, cancel).await {
 			Ok(execution) => execution,

@@ -246,6 +246,18 @@ mod tests {
 		assert_eq!(value["ts"], 1235);
 		assert_eq!(value["details"]["phases"][0]["name"], "P");
 
+		let started = AgentEvent::ToolStarted {
+			session_id: "s-1".to_string(),
+			call_id: "call-9".to_string(),
+			name: "bash".to_string(),
+			arguments: serde_json::json!({"command": "ls"}),
+			args_summary: "bash ls".to_string(),
+		};
+		let value: Value = serde_json::from_str(&encode_event(&started)).expect("parse event");
+		assert_eq!(value["type"], "tool.started");
+		assert_eq!(value["arguments"]["command"], "ls");
+		assert_eq!(value["args_summary"], "bash ls");
+
 		let finished = AgentEvent::TurnFinished {
 			session_id: "s-1".to_string(),
 			seq: 4,

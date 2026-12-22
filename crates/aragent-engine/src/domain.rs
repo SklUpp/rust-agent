@@ -414,7 +414,15 @@ pub enum AgentEvent {
 		model: Option<String>,
 	},
 	#[serde(rename = "tool.started")]
-	ToolStarted { session_id: String, call_id: String, name: String },
+	ToolStarted {
+		session_id: String,
+		call_id: String,
+		name: String,
+		#[serde(default)]
+		arguments: Value,
+		#[serde(default, skip_serializing_if = "String::is_empty")]
+		args_summary: String,
+	},
 	#[serde(rename = "tool.result")]
 	ToolResult {
 		session_id: String,

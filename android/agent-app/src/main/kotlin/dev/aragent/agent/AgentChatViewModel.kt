@@ -712,11 +712,12 @@ class AgentChatViewModel(
     }
 
     /**
-     * Forks the active session at [message]. ChatMessage carries no journal
-     * seq, so the seq is resolved from VM-side bookkeeping populated during
-     * replay (and when a live assistant.message is finalized). Messages
-     * without a known seq — e.g. a just-sent optimistic user message, whose
-     * journal seq the UI never sees — fork the whole journal (atSeq = null).
+     * Forks the active session at [message]. The journal seq rides on the
+     * model (`ChatMessage.seq`, populated during replay and on live
+     * assistant.message finalization); the side map remains a fallback for
+     * messages created without one (turn notices, optimistic user messages
+     * whose seq arrives with the `turn.prompt` response). Messages without
+     * a known seq fork the whole journal (atSeq = null).
      */
     fun forkFromMessage(message: ChatMessage, onFailure: () -> Unit = {}) {
         val sessionId = _state.value.sessionId?.takeIf { it.isNotBlank() }
@@ -1580,6 +1581,7 @@ class AgentChatViewModel(
                                         cacheRead = usage?.cacheReadTokens,
                                         cacheWrite = usage?.cacheWriteTokens,
                                         createdAt = ts ?: nowMs(),
+                                        seq = assistantSeq,
                                     ),
                                 ),
                             )
@@ -1634,13 +1636,15 @@ class AgentChatViewModel(
                 val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
                 val name = event.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
                 rememberToolCall(callId, name)
-                val args = knownToolCalls[callId]?.args.orEmpty()
+                val eventArgs = event.objectOrNull("arguments")?.toString().orEmpty()
+                val args = eventArgs.ifBlank { knownToolCalls[callId]?.args.orEmpty() }
+                val eventSummary = event.stringOrNull("args_summary").orEmpty()
                 _state.update { state ->
                     val tool = ToolRun(
                         id = callId,
                         name = name,
                         args = args,
-                        argsSummary = toolArgsSummary(args, name),
+                        argsSummary = eventSummary.ifBlank { toolArgsSummary(args, name) },
                         output = "",
                         running = true,
                         isError = false,
