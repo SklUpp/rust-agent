@@ -869,7 +869,7 @@ impl SessionActor {
 				let offset = optional_usize(args, "offset")?;
 				let limit = optional_usize(args, "limit")?.map(|limit| limit.max(1));
 				let text = self.workspace.read_text(path, offset, limit).await?;
-				let (content, truncated) = truncate_text(&text, max);
+				let (content, truncated) = truncate_head(&text, max);
 				Ok(ToolExecution::success(content, truncated))
 			},
 			"write" => {
@@ -890,7 +890,16 @@ impl SessionActor {
 			},
 			"bash" => {
 				let command = required_nonempty_str(args, "command")?;
-				let output = self.shell.exec(command, cancel.clone()).await?;
+				// OMP parity: model-settable timeout in seconds, clamped
+				// 1..=3600 (TOOL_TIMEOUTS.bash); 0 disables; absent = host default.
+				let timeout = optional_usize(args, "timeout")?.map(|seconds| {
+					if seconds == 0 {
+						std::time::Duration::ZERO
+					} else {
+						std::time::Duration::from_secs(u64::try_from(seconds.min(3600)).unwrap_or(3600))
+					}
+				});
+				let output = self.shell.exec(command, timeout, cancel.clone()).await?;
 				if is_cancelled(cancel) {
 					return Err(ApiError::cancelled());
 				}
@@ -942,7 +951,7 @@ impl SessionActor {
 				} else {
 					files.join("\n")
 				};
-				let (content, truncated) = truncate_text(&joined, max);
+				let (content, truncated) = truncate_head(&joined, max);
 				Ok(ToolExecution::success(content, truncated))
 			},
 			// grep: defaults adapted from crates/pi-agent/src/tools/mod.rs:4410-4417
@@ -968,7 +977,7 @@ impl SessionActor {
 				if is_cancelled(cancel) {
 					return Err(ApiError::cancelled());
 				}
-				let (content, truncated) = truncate_text(&text, max);
+				let (content, truncated) = truncate_head(&text, max);
 				Ok(ToolExecution::success(content, truncated))
 			},
 			// ast_grep: plain path adapted from crates/pi-agent/src/tools/ast_grep.rs
@@ -985,7 +994,7 @@ impl SessionActor {
 				if is_cancelled(cancel) {
 					return Err(ApiError::cancelled());
 				}
-				let (content, truncated) = truncate_text(&text, max);
+				let (content, truncated) = truncate_head(&text, max);
 				Ok(ToolExecution::success(content, truncated))
 			},
 			// todo: state machine adapted from crates/pi-agent/src/tools/todo.rs
@@ -1857,8 +1866,9 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 			}
 		},
 		"bash" => {
-			ensure_only_keys(args, &["command"])?;
+			ensure_only_keys(args, &["command", "timeout"])?;
 			let _ = required_nonempty_str(args, "command")?;
+			let _ = optional_usize(args, "timeout")?;
 		},
 		// Argument shapes follow the legacy schemas (see tool_definitions in
 		// ports.rs); malformed shapes fail as InvalidRequest before policy,
@@ -2027,6 +2037,86 @@ fn truncate_text(text: &str, max: usize) -> (String, bool) {
 	output.push_str(&text[..end]);
 	output.push_str("\n… [truncated]");
 	(output, true)
+}
+
+/// Head truncation for read-side tools (OMP parity: line-boundary cut with
+/// counts, `DEFAULT_MAX_BYTES` 50 KiB / `DEFAULT_MAX_LINES` 3000 head room).
+/// Bash keeps [`truncate_text`] — the shell host adapter already tail-caps
+/// raw output before this second-stage bound.
+fn truncate_head(text: &str, max: usize) -> (String, bool) {
+	const HEAD_MAX_BYTES: usize = 50 * 1024;
+	const HEAD_MAX_LINES: usize = 3000;
+	let budget = max.min(HEAD_MAX_BYTES);
+	let total_lines = text.lines().count();
+	if text.len() <= budget && total_lines <= HEAD_MAX_LINES {
+		return (text.to_string(), false);
+	}
+	let total_bytes = text.len();
+	let mut out = String::new();
+	let mut shown_lines = 0usize;
+	let mut wrote_any = false;
+	for line in text.lines() {
+		if shown_lines >= HEAD_MAX_LINES {
+			break;
+		}
+		let extra = line.len() + usize::from(wrote_any);
+		if out.len() + extra > budget {
+			break;
+		}
+		if wrote_any {
+			out.push('\n');
+		}
+		out.push_str(line);
+		wrote_any = true;
+		shown_lines += 1;
+	}
+	if !wrote_any {
+		// Single over-budget line: show its char-boundary prefix.
+		let first = text.lines().next().unwrap_or("");
+		let mut cut = budget;
+		while cut > 0 && !first.is_char_boundary(cut) {
+			cut -= 1;
+		}
+		out.push_str(&first[..cut.min(first.len())]);
+		shown_lines = 1;
+	}
+	out.push_str(&format!(
+		"\n… [truncated: showing {shown_lines} of {total_lines} lines ({total_bytes} bytes); use offset/limit or a narrower path]"
+	));
+	(out, true)
+}
+
+#[cfg(test)]
+mod truncate_head_tests {
+	use super::truncate_head;
+
+	#[test]
+	fn head_truncation_is_line_bounded_with_counts() {
+		let (text, truncated) = truncate_head("a\nb", 100);
+		assert_eq!(text, "a\nb");
+		assert!(!truncated);
+
+		let many = (0..100).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n");
+		let (text, truncated) = truncate_head(&many, 50);
+		assert!(truncated);
+		assert!(text.starts_with("line0\n"), "head kept: {text:.60}");
+		assert!(text.contains("showing 8 of 100 lines"), "counts: {text:.120}");
+
+		let long_line = "x".repeat(100);
+		let (text, truncated) = truncate_head(&long_line, 10);
+		assert!(truncated);
+		assert!(text.starts_with("xxxxxxxxxx"), "prefix kept: {text:.40}");
+		assert!(text.contains("showing 1 of 1 lines"), "counts: {text:.120}");
+
+		let tall = vec!["a"; 3001].join("\n");
+		let (text, truncated) = truncate_head(&tall, usize::MAX);
+		assert!(truncated);
+		assert!(text.contains("showing 3000 of 3001 lines"), "line cap: {text:.120}");
+		let blank_head = "\n\nabc";
+		let (text, truncated) = truncate_head(blank_head, 2);
+		assert!(truncated);
+		assert!(text.starts_with("\n\n"), "blank lines preserved: {text:.40}");
+	}
 }
 
 fn combine_output(output: &crate::ports::ShellOutput) -> String {
@@ -2852,7 +2942,7 @@ mod tests {
 
 	#[async_trait::async_trait]
 	impl Shell for MemoryShell {
-		async fn exec(&self, _command: &str, _cancel: CancelSignal) -> Result<ShellOutput> {
+		async fn exec(&self, _command: &str, _timeout: Option<std::time::Duration>, _cancel: CancelSignal) -> Result<ShellOutput> {
 			Ok(ShellOutput {
 				stdout: String::new(),
 				stderr: String::new(),
@@ -3294,14 +3384,14 @@ mod tests {
 		assert!(
 			events.iter().any(|event| matches!(
 				event,
-				AgentEvent::ToolResult { data, .. }
-					if !data.ok && data.content.as_deref().is_some_and(|c| c.contains("skipped"))
+				AgentEvent::ToolResult { ok, content, .. }
+					if !*ok && content.as_deref().is_some_and(|c| c.contains("skipped"))
 			)),
 			"skipped tool result journaled: {events:?}"
 		);
 		drop(events);
 		assert!(
-			workspace.read_text("a.txt", 0, None).await.is_err(),
+			workspace.read_text("a.txt", None, None).await.is_err(),
 			"truncated write must not execute"
 		);
 		host.shutdown().await;

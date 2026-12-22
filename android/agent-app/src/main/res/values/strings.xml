@@ -42,6 +42,8 @@
     <string name="chat_stats_reasoning">Reasoning tokens</string>
     <string name="chat_stats_size">Session size</string>
     <string name="chat_stats_updated">Updated</string>
+    <string name="chat_interrupted_banner">Recovered interrupted work: %1$d unfinished tool call(s), %2$d interrupted turn(s).</string>
+    <string name="chat_interrupted_dismiss">Dismiss</string>
     <string name="model_none">none</string>
     <string name="model_pill_description">Model: %1$s</string>
     <string name="menu_sessions">Sessions</string>

@@ -53,7 +53,7 @@ impl Bridge {
 			Arc::new(AppPrivateWorkspace::new(PathBuf::from(&workspace_dir))?);
 		let shell: Arc<dyn Shell> = Arc::new(PiShellAdapter::new(
 			PathBuf::from(&workspace_dir),
-			30_000,
+			300_000,
 			config.max_output_bytes,
 		)?);
 		let file_search: Arc<dyn FileSearch> =

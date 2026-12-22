@@ -144,7 +144,7 @@ pub struct ShellOutput {
 
 #[async_trait]
 pub trait Shell: Send + Sync {
-	async fn exec(&self, command: &str, cancel: CancelSignal) -> Result<ShellOutput>;
+	async fn exec(&self, command: &str, timeout: Option<std::time::Duration>, cancel: CancelSignal) -> Result<ShellOutput>;
 }
 
 #[async_trait]
@@ -697,7 +697,7 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 			description: "Run a shell command in the workspace with output limits.".to_string(),
 			parameters: json!({
 				"type": "object",
-				"properties": {"command": {"type": "string"}},
+				"properties": {"command": {"type": "string"}, "timeout": {"type": "number", "description": "seconds; 0 disables the timeout (clamped 1..=3600), default 300"}},
 				"required": ["command"]
 			}),
 		},
@@ -706,7 +706,7 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 		// crates/pi-agent/src/tools/ast_grep.rs schema(); todo:
 		// crates/pi-agent/src/tools/todo.rs schema(); think:
 		// crates/pi-agent/src/tools/think.rs:37-49), minus the hashline/
-		// gitignore/timeout knobs this slice does not wire.
+		// gitignore knobs this slice does not wire.
 		crate::domain::ToolDefinition {
 			name: "glob".to_string(),
 			description: "Find files matching a glob pattern".to_string(),

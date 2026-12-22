@@ -62,7 +62,7 @@ impl PiShellAdapter {
 
 #[async_trait]
 impl Shell for PiShellAdapter {
-	async fn exec(&self, command: &str, cancel: CancelSignal) -> Result<ShellOutput> {
+	async fn exec(&self, command: &str, timeout: Option<std::time::Duration>, cancel: CancelSignal) -> Result<ShellOutput> {
 		if is_cancelled(&cancel) {
 			return Err(ApiError::cancelled());
 		}
@@ -86,7 +86,14 @@ impl Shell for PiShellAdapter {
 			sink
 		});
 
-		let mut cancel_token = CancelToken::new(Some(self.timeout_ms));
+		let timeout_ms = match timeout {
+			None => self.timeout_ms,
+			Some(duration) if duration.is_zero() => u32::MAX,
+			Some(duration) => {
+				u32::try_from(duration.as_millis()).unwrap_or(u32::MAX).max(MIN_TIMEOUT_MS as u32)
+			},
+		};
+		let mut cancel_token = CancelToken::new(Some(timeout_ms));
 		let abort_token = cancel_token.emplace_abort_token();
 		let mut cancel_watch = cancel;
 		let watcher = tokio::spawn(async move {
@@ -98,7 +105,7 @@ impl Shell for PiShellAdapter {
 			command: command.to_string(),
 			cwd,
 			env: None,
-			timeout_ms: Some(self.timeout_ms),
+			timeout_ms: Some(timeout_ms),
 		};
 		let outcome = self.shell.run(options, Some(tx), cancel_token).await;
 		watcher.abort();
@@ -309,13 +316,13 @@ mod tests {
 		let (_tx, rx) = watch::channel(false);
 
 		let first = shell
-			.exec("cd sub && export ARAGENT_SHELL_VALUE=persisted", rx.clone())
+			.exec("cd sub && export ARAGENT_SHELL_VALUE=persisted", None, rx.clone())
 			.await
 			.expect("first");
 		assert_eq!(first.exit_code, Some(0));
 
 		let second = shell
-			.exec("pwd; printf '%s' \"$ARAGENT_SHELL_VALUE\"", rx)
+			.exec("pwd; printf '%s' \"$ARAGENT_SHELL_VALUE\"", None, rx)
 			.await
 			.expect("second");
 		assert_eq!(second.exit_code, Some(0));
@@ -329,9 +336,22 @@ mod tests {
 		let workspace = temp_workspace();
 		let shell = PiShellAdapter::new(workspace.clone(), 200, 1024).expect("shell");
 		let (_tx, rx) = watch::channel(false);
-		let output = shell.exec("sleep 30", rx).await.expect("output");
+		let output = shell.exec("sleep 30", None, rx).await.expect("output");
 		assert!(output.timed_out);
 		assert_eq!(output.exit_code, None);
+		let _ = std::fs::remove_dir_all(workspace);
+	}
+
+	#[tokio::test]
+	async fn per_call_timeout_overrides_adapter_default() {
+		let workspace = temp_workspace();
+		let shell = PiShellAdapter::new(workspace.clone(), 30_000, 1024).expect("shell");
+		let (_tx, rx) = watch::channel(false);
+		let output = shell
+			.exec("sleep 30", Some(Duration::from_millis(200)), rx)
+			.await
+			.expect("output");
+		assert!(output.timed_out);
 		let _ = std::fs::remove_dir_all(workspace);
 	}
 
@@ -340,7 +360,7 @@ mod tests {
 		let workspace = temp_workspace();
 		let shell = PiShellAdapter::new(workspace.clone(), 30_000, 1024).expect("shell");
 		let (tx, rx) = watch::channel(false);
-		let handle = tokio::spawn(async move { shell.exec("sleep 30", rx).await });
+		let handle = tokio::spawn(async move { shell.exec("sleep 30", None, rx).await });
 		tokio::time::sleep(Duration::from_millis(50)).await;
 		let _ = tx.send(true);
 		let result = handle.await.expect("join");
@@ -356,13 +376,13 @@ mod tests {
 		let expected = canonical.to_string_lossy().into_owned();
 		let (_tx, rx) = watch::channel(false);
 
-		let first = shell.exec("pwd", rx.clone()).await.expect("pwd");
+		let first = shell.exec("pwd", None, rx.clone()).await.expect("pwd");
 		assert_eq!(first.stdout.trim(), expected);
 
-		let timed_out = shell.exec("sleep 30", rx.clone()).await.expect("timeout");
+		let timed_out = shell.exec("sleep 30", None, rx.clone()).await.expect("timeout");
 		assert!(timed_out.timed_out);
 
-		let after = shell.exec("pwd", rx).await.expect("pwd after timeout");
+		let after = shell.exec("pwd", None, rx).await.expect("pwd after timeout");
 		assert_eq!(after.stdout.trim(), expected);
 		let _ = std::fs::remove_dir_all(workspace);
 	}
@@ -447,7 +467,7 @@ mod tests {
 		let shell = PiShellAdapter::new(workspace.clone(), 10_000, 16).expect("shell");
 		let (_tx, rx) = watch::channel(false);
 		let output = shell
-			.exec("printf '0123456789abcdefghij'", rx)
+			.exec("printf '0123456789abcdefghij'", None, rx)
 			.await
 			.expect("output");
 		assert_eq!(output.exit_code, Some(0));
