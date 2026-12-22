@@ -115,16 +115,42 @@ fn has_usage(usage: &ModelUsage) -> bool {
 
 fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	let usage = value?.as_object()?;
-	// OpenAI-style `prompt_tokens` already includes cached tokens, while
-	// Anthropic-style `input_tokens` excludes cache reads/writes. Normalize
-	// the OpenAI shape (prompt total minus cached detail) so downstream
-	// sums of input+cache describe the full prompt exactly once.
+	// Normalize usage into disjoint counters so downstream sums of
+	// input+cache describe the full prompt exactly once. OpenAI-style
+	// `prompt_tokens` already includes cache reads/writes (legacy
+	// `normalize_usage`, crates/pi-agent/src/provider.rs:1072-1129, port of
+	// TS `calculateOpenAIUsageAccounting`): subtract the detail counters.
+	// DeepSeek-style hit/miss pairs subtract only the hit (the miss is
+	// already the uncached remainder). Anthropic-style `input_tokens`
+	// excludes caches and is kept as-is.
 	let prompt_tokens = usage_count(usage, "prompt_tokens");
 	let cached_detail = nested_usage_count(usage, "prompt_tokens_details", "cached_tokens")
-		.or_else(|| nested_usage_count(usage, "input_tokens_details", "cached_tokens"));
-	let input_tokens = match (prompt_tokens, cached_detail) {
-		(Some(prompt), Some(cached)) => Some(prompt.saturating_sub(cached)),
-		_ => usage_count_any(usage, &["prompt_tokens", "input_tokens"]),
+		.or_else(|| nested_usage_count(usage, "input_tokens_details", "cached_tokens"))
+		.or_else(|| usage_count(usage, "prompt_cache_hit_tokens"));
+	let write_detail = nested_usage_count(usage, "prompt_tokens_details", "cache_write_tokens");
+	let cache_write_top =
+		usage_count_any(usage, &["cache_creation_input_tokens", "cache_write_tokens"]);
+	let deepseek_miss = usage_count(usage, "prompt_cache_miss_tokens");
+	let deepseek_style = usage_count(usage, "prompt_cache_hit_tokens").is_some()
+		&& deepseek_miss.is_some_and(|miss| miss > 0)
+		&& write_detail.is_none();
+	let cache_write_tokens = if deepseek_style {
+		None
+	} else {
+		write_detail.or(cache_write_top)
+	};
+	let has_openai_details = usage
+		.get("prompt_tokens_details")
+		.is_some_and(Value::is_object);
+	let input_tokens = match prompt_tokens {
+		Some(prompt) if deepseek_style => Some(prompt.saturating_sub(cached_detail.unwrap_or(0))),
+		Some(prompt) if has_openai_details => Some(
+			prompt
+				.saturating_sub(cached_detail.unwrap_or(0))
+				.saturating_sub(cache_write_tokens.unwrap_or(0)),
+		),
+		Some(prompt) => Some(prompt),
+		None => usage_count(usage, "input_tokens"),
 	};
 	let parsed = ModelUsage {
 		input_tokens,
@@ -132,10 +158,7 @@ fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		cache_read_tokens: cached_detail
 			.or_else(|| usage_count(usage, "cache_read_input_tokens"))
 			.or_else(|| usage_count(usage, "cache_read_tokens")),
-		cache_write_tokens: usage_count_any(
-			usage,
-			&["cache_creation_input_tokens", "cache_write_tokens"],
-		),
+		cache_write_tokens,
 	};
 	has_usage(&parsed).then_some(parsed)
 }
@@ -1954,7 +1977,7 @@ mod tests {
 		assert_eq!(
 			usage,
 			ModelUsage {
-				input_tokens: Some(9),
+				input_tokens: Some(8),
 				output_tokens: Some(7),
 				cache_read_tokens: Some(2),
 				cache_write_tokens: Some(1),
