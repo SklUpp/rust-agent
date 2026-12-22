@@ -191,6 +191,7 @@ mod tests {
 				output_tokens: Some(5),
 				cache_read_tokens: Some(2),
 				cache_write_tokens: None,
+				reasoning_tokens: None,
 			}),
 			model: Some("m-1".to_string()),
 			context: Some(ContextUsage { used_tokens: 12, window: Some(1000), percent: Some(1) }),

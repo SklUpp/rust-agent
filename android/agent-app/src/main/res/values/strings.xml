@@ -38,6 +38,8 @@
     <string name="chat_stats_turns">Turns</string>
     <string name="chat_stats_tokens_in">Input tokens</string>
     <string name="chat_stats_tokens_out">Output tokens</string>
+    <string name="chat_stats_tool_calls">Tool calls</string>
+    <string name="chat_stats_reasoning">Reasoning tokens</string>
     <string name="chat_stats_size">Session size</string>
     <string name="chat_stats_updated">Updated</string>
     <string name="model_none">none</string>

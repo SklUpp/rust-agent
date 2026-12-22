@@ -24,7 +24,7 @@ use crate::{
 		FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog,
 		SessionWriter, Shell, Workspace, apply_history_event, ensure_known_tool,
 		history_snapshot_from_events, interrupted_tool_calls, interrupted_turns, is_cancelled,
-		sanitize_history, tool_definitions,
+		sanitize_history, tool_definitions, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, SessionCreateParams, SessionDeleteParams, SessionForkParams,
@@ -37,6 +37,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
 	pub max_steps: usize,
+	pub stream_retries: u32,
 	pub max_output_bytes: usize,
 	pub max_text_bytes: usize,
 	pub default_workspace: String,
@@ -49,6 +50,7 @@ impl Default for EngineConfig {
 	fn default() -> Self {
 		Self {
 			max_steps:         50,
+			stream_retries:   2,
 			max_output_bytes:  262_144,
 			max_text_bytes:    1_048_576,
 			default_workspace: "default".to_string(),
@@ -626,29 +628,61 @@ impl SessionActor {
 					},
 				})
 			};
-			let response = match self.model.stream(request, cancel.clone(), on_delta).await {
-				Ok(response) => response,
-				Err(error) => {
-					if is_cancelled(&cancel) || error.code == ErrorCode::Cancelled {
-						return self
-							.finish_turn(
-								turn_id,
-								TurnStatus::Cancelled,
-								None,
-								Some("cancelled".to_string()),
-							)
-							.await;
-					}
-					return self
-						.finish_turn(turn_id, TurnStatus::Failed, Some(error), None)
-						.await;
-				},
+			let mut attempt = 0u32;
+			let response = loop {
+				match self.model.stream(request.clone(), cancel.clone(), on_delta.clone()).await {
+					Ok(response) => break response,
+					Err(error) => {
+						if is_cancelled(&cancel) || error.code == ErrorCode::Cancelled {
+							return self
+								.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
+								.await;
+						}
+						// OMP parity (narrower): retry transient provider errors
+						// before anything is journaled, with exponential
+						// backoff; auth/protocol failures surface immediately.
+						// Deltas emitted by a failed attempt are replaced for
+						// the UI by the finalized assistant message.
+						let retryable = matches!(
+							error.code,
+							ErrorCode::Network
+								| ErrorCode::RateLimited
+								| ErrorCode::Timeout
+								| ErrorCode::Unavailable
+						);
+						if !retryable || attempt >= self.config.stream_retries {
+							return self
+								.finish_turn(turn_id, TurnStatus::Failed, Some(error), None)
+								.await;
+						}
+						attempt += 1;
+						let backoff =
+							std::time::Duration::from_millis(500u64 << (attempt - 1).min(4));
+						let mut cancel_wait = cancel.clone();
+						tokio::select! {
+							_ = tokio::time::sleep(backoff) => {},
+							_ = wait_cancelled(&mut cancel_wait) => {
+								return self
+									.finish_turn(
+										turn_id,
+										TurnStatus::Cancelled,
+										None,
+										Some("cancelled".to_string()),
+									)
+									.await;
+							},
+						}
+					},
+				}
 			};
 			if is_cancelled(&cancel) {
 				return self
 					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 					.await;
 			}
+			let truncated = response.finish_reason.as_deref().is_some_and(|reason| {
+				reason.eq_ignore_ascii_case("length") || reason.eq_ignore_ascii_case("max_tokens")
+			});
 
 			let assistant_data = AssistantMessageData {
 				text: response.text,
@@ -685,6 +719,21 @@ impl SessionActor {
 				return self
 					.finish_turn(turn_id, TurnStatus::Completed, None, None)
 					.await;
+			}
+			if truncated {
+				// OMP parity: a length-truncated response may carry partial
+				// tool calls — never execute them; journal skipped results
+				// with guidance and let the model continue with smaller pieces.
+				let guidance = "tool call skipped: response truncated (finish_reason=length); do not re-emit the same large payload — split it into smaller pieces";
+				for call in &assistant_data.tool_calls {
+					self.append_tool_result(
+						turn_id,
+						call,
+						&ToolExecution::failed(ApiError::invalid_request(guidance)),
+					)
+					.await?;
+				}
+				continue;
 			}
 
 			let mut cancelled = false;
@@ -2727,6 +2776,7 @@ mod tests {
 					tool_calls: Vec::new(),
 					reasoning: String::new(),
 					usage: None,
+					finish_reason: None,
 				}))
 		}
 
@@ -3046,6 +3096,7 @@ mod tests {
 			tool_calls: Vec::new(),
 			reasoning: String::new(),
 			usage: None,
+			finish_reason: None,
 		};
 		let mut responses = std::collections::VecDeque::new();
 		// Turn 1: two empty stops are retried, the third response answers.
@@ -3056,6 +3107,7 @@ mod tests {
 			tool_calls: Vec::new(),
 			reasoning: String::new(),
 			usage: None,
+			finish_reason: None,
 		});
 		// Turn 2: three empty stops exhaust the retry budget and the turn
 		// completes without an assistant message.
@@ -3124,6 +3176,137 @@ mod tests {
 		host.shutdown().await;
 	}
 
+	#[tokio::test]
+	async fn transient_stream_error_is_retried_before_journaling() {
+		struct FlakyModel {
+			calls: Arc<Mutex<usize>>,
+		}
+		#[async_trait::async_trait]
+		impl ModelGateway for FlakyModel {
+			async fn stream(
+				&self,
+				_request: ModelRequest,
+				_cancel: CancelSignal,
+				_on_delta: DeltaCallback,
+			) -> Result<ModelResponse> {
+				let call = {
+					let mut locked = self.calls.lock().expect("calls");
+					*locked += 1;
+					*locked
+				};
+				if call == 1 {
+					return Err(ApiError::new(ErrorCode::Network, "down"));
+				}
+				Ok(ModelResponse {
+					text: "ok".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: Some("stop".to_string()),
+				})
+			}
+
+			async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+				Ok(Vec::new())
+			}
+		}
+
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let calls = Arc::new(Mutex::new(0usize));
+		let host = AppHost::new(
+			Arc::new(MemorySessionLog::default()),
+			Arc::new(FlakyModel { calls: Arc::clone(&calls) }),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+		wait_for_completed(&sink_events, 1).await;
+		assert_eq!(*calls.lock().expect("calls"), 2);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn length_truncated_tool_calls_are_skipped_not_executed() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let mut responses = std::collections::VecDeque::new();
+		responses.push_back(ModelResponse {
+			text: String::new(),
+			tool_calls: vec![ToolCall {
+				id: "c1".to_string(),
+				name: "write".to_string(),
+				arguments: json!({"path": "a.txt", "content": "x"}),
+			}],
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("length".to_string()),
+		});
+		responses.push_back(ModelResponse {
+			text: "ok".to_string(),
+			tool_calls: Vec::new(),
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("stop".to_string()),
+		});
+		let workspace: Arc<dyn Workspace> = Arc::new(MemoryWorkspace::default());
+		let host = AppHost::new(
+			Arc::new(MemorySessionLog::default()),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::clone(&requests),
+			}),
+			Arc::clone(&workspace),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+		wait_for_completed(&sink_events, 1).await;
+		let events = sink_events.lock().expect("events");
+		assert!(
+			events.iter().any(|event| matches!(
+				event,
+				AgentEvent::ToolResult { data, .. }
+					if !data.ok && data.content.as_deref().is_some_and(|c| c.contains("skipped"))
+			)),
+			"skipped tool result journaled: {events:?}"
+		);
+		drop(events);
+		assert!(
+			workspace.read_text("a.txt", 0, None).await.is_err(),
+			"truncated write must not execute"
+		);
+		host.shutdown().await;
+	}
+
 	#[test]
 	fn project_journal_event_passes_ts_reasoning_and_usage() {
 		use crate::domain::ModelUsage;
@@ -3133,6 +3316,7 @@ mod tests {
 			output_tokens: Some(5),
 			cache_read_tokens: Some(2),
 			cache_write_tokens: Some(1),
+			reasoning_tokens: None,
 		};
 		let event = JournalEvent {
 			seq: 2,
@@ -3240,6 +3424,7 @@ mod tests {
 				tool_calls: Vec::new(),
 				reasoning: String::new(),
 				usage: None,
+				finish_reason: None,
 			});
 		}
 		AppHost::new(

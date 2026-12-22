@@ -861,6 +861,18 @@ private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifi
                         label = stringResource(R.string.chat_stats_tokens_out),
                         value = tokensOut.toString(),
                     )
+                    backendStats?.let { stats ->
+                        SessionStatRow(
+                            label = stringResource(R.string.chat_stats_tool_calls),
+                            value = stats.toolCalls.toString(),
+                        )
+                        stats.reasoningTokens?.let { reasoning ->
+                            SessionStatRow(
+                                label = stringResource(R.string.chat_stats_reasoning),
+                                value = reasoning.toString(),
+                            )
+                        }
+                    }
                     session?.fileSizeBytes?.let { size ->
                         SessionStatRow(
                             label = stringResource(R.string.chat_stats_size),

@@ -349,6 +349,7 @@ fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 		&& usage.output_tokens.is_none()
 		&& usage.cache_read_tokens.is_none()
 		&& usage.cache_write_tokens.is_none()
+		&& usage.reasoning_tokens.is_none()
 	{
 		return;
 	}
@@ -362,6 +363,7 @@ fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 	add(&mut slot.output_tokens, usage.output_tokens);
 	add(&mut slot.cache_read_tokens, usage.cache_read_tokens);
 	add(&mut slot.cache_write_tokens, usage.cache_write_tokens);
+	add(&mut slot.reasoning_tokens, usage.reasoning_tokens);
 }
 
 /// Per-turn rollups folded from durable journal events in journal order.
@@ -411,9 +413,9 @@ pub fn turn_summaries(events: &[JournalEvent]) -> Vec<TurnSummary> {
 				if data.model.is_some() {
 					summary.model = data.model.clone();
 				}
+				summary.tool_calls += data.tool_calls.len() as u64;
 			},
 			EventKind::ToolResult { data, .. } => {
-				summary.tool_calls += 1;
 				if !data.ok {
 					summary.tool_errors += 1;
 				}
@@ -453,6 +455,7 @@ pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
 			EventKind::AssistantMessage { turn_id, data, .. } => {
 				seen_turns.insert(turn_id.clone());
 				stats.assistant_messages += 1;
+				stats.tool_calls += data.tool_calls.len() as u64;
 				if let Some(usage) = &data.usage {
 					add_usage(&mut usage_total, usage);
 				}
@@ -476,6 +479,7 @@ pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
 		stats.tokens_out = total.output_tokens;
 		stats.cache_read_tokens = total.cache_read_tokens;
 		stats.cache_write_tokens = total.cache_write_tokens;
+		stats.reasoning_tokens = total.reasoning_tokens;
 	}
 	stats
 }
@@ -1078,13 +1082,18 @@ mod tests {
 					turn_id: "t1".to_string(),
 					data: AssistantMessageData {
 						text: "ok".to_string(),
-						tool_calls: vec![],
+						tool_calls: vec![crate::domain::ToolCall {
+							id: "c1".to_string(),
+							name: "read".to_string(),
+							arguments: serde_json::json!({"path": "a.txt"}),
+						}],
 						reasoning: String::new(),
 						usage: Some(ModelUsage {
 							input_tokens: Some(10),
 							output_tokens: Some(5),
 							cache_read_tokens: Some(2),
 							cache_write_tokens: Some(1),
+							reasoning_tokens: None,
 						}),
 						model: Some("m1".to_string()),
 					},
@@ -1134,6 +1143,7 @@ mod tests {
 							output_tokens: None,
 							cache_read_tokens: None,
 							cache_write_tokens: None,
+							reasoning_tokens: None,
 						}),
 						model: None,
 					},
@@ -1160,6 +1170,7 @@ mod tests {
 		assert_eq!(stats.assistant_messages, 2);
 		assert_eq!(stats.tool_results, 1);
 		assert_eq!(stats.tool_errors, 1);
+		assert_eq!(stats.tool_calls, 1);
 		assert_eq!(stats.tokens_in, Some(13));
 		assert_eq!(stats.tokens_out, Some(5));
 		assert_eq!(stats.cache_read_tokens, Some(2));

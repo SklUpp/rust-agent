@@ -383,6 +383,8 @@ pub struct SessionStats {
 	pub assistant_messages: u64,
 	pub tool_results: u64,
 	pub tool_errors: u64,
+	#[serde(default)]
+	pub tool_calls: u64,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub tokens_in: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -391,6 +393,8 @@ pub struct SessionStats {
 	pub cache_read_tokens: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub cache_write_tokens: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reasoning_tokens: Option<u64>,
 }
 
 /// One display row of the folded timeline projection (`ports::project_timeline`).
@@ -482,6 +486,8 @@ pub struct ModelUsage {
 	pub cache_read_tokens: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub cache_write_tokens: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reasoning_tokens: Option<u64>,
 }
 
 /// Prompt-token load of the latest assistant reply against the model's
@@ -523,6 +529,7 @@ pub struct ModelResponse {
 	pub tool_calls: Vec<ToolCall>,
 	pub reasoning: String,
 	pub usage: Option<ModelUsage>,
+	pub finish_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -670,6 +677,7 @@ mod tests {
 				output_tokens: Some(5),
 				cache_read_tokens: Some(2),
 				cache_write_tokens: None,
+				reasoning_tokens: None,
 			}),
 			model: Some("m-1".to_string()),
 		};
@@ -768,6 +776,7 @@ mod tests {
 			output_tokens: Some(100),
 			cache_read_tokens: Some(2),
 			cache_write_tokens: Some(1),
+			reasoning_tokens: None,
 		};
 		let windowed = ContextUsage::from_usage(&usage, Some(1000));
 		assert_eq!(windowed.used_tokens, 11);

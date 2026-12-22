@@ -86,10 +86,12 @@ data class UiSessionStats(
     val assistantMessages: Long = 0,
     val toolResults: Long = 0,
     val toolErrors: Long = 0,
+    val toolCalls: Long = 0,
     val tokensIn: Long? = null,
     val tokensOut: Long? = null,
     val cacheReadTokens: Long? = null,
     val cacheWriteTokens: Long? = null,
+    val reasoningTokens: Long? = null,
 )
 
 /** Per-turn summary folded by the engine into the snapshot (snapshot.turns). */
@@ -687,10 +689,12 @@ class AgentChatViewModel(
                         assistantMessages = stats.longOrNull("assistant_messages") ?: 0L,
                         toolResults = stats.longOrNull("tool_results") ?: 0L,
                         toolErrors = stats.longOrNull("tool_errors") ?: 0L,
+                        toolCalls = stats.longOrNull("tool_calls") ?: 0L,
                         tokensIn = stats.longOrNull("tokens_in"),
                         tokensOut = stats.longOrNull("tokens_out"),
                         cacheReadTokens = stats.longOrNull("cache_read_tokens"),
                         cacheWriteTokens = stats.longOrNull("cache_write_tokens"),
+                        reasoningTokens = stats.longOrNull("reasoning_tokens"),
                     )
                 },
                 turnSummaries = (session["turns"] as? JsonArray)?.mapNotNull { elem ->
@@ -1863,7 +1867,10 @@ class AgentChatViewModel(
                 }
                 _state.update { state ->
                     state.sessionStats?.let { stats ->
-                        var next = stats.copy(assistantMessages = stats.assistantMessages + 1)
+                        var next = stats.copy(
+                            assistantMessages = stats.assistantMessages + 1,
+                            toolCalls = stats.toolCalls + parseToolCalls(event["tool_calls"] ?: data?.get("tool_calls")).size,
+                        )
                         if (usage != null) {
                             next = next.copy(
                                 tokensIn = addOptionalTokens(next.tokensIn, usage.inputTokens),
@@ -1876,6 +1883,7 @@ class AgentChatViewModel(
                                     next.cacheWriteTokens,
                                     usage.cacheWriteTokens,
                                 ),
+                                reasoningTokens = addOptionalTokens(next.reasoningTokens, usage.reasoningTokens),
                             )
                         }
                         state.copy(sessionStats = next)
@@ -2031,7 +2039,11 @@ class AgentChatViewModel(
                         id = UUID.randomUUID().toString(),
                         createdAt = noticeCreatedAt,
                     )
-                    val finalized = finishStreaming(state.timeline)
+                    // A still-streaming bubble was never finalized (failed,
+                    // cancelled, or empty turn after retries): drop the
+                    // unjournaled partial instead of freezing it on screen.
+                    val withoutPartial = dropUnfinalizedStreaming(state.timeline)
+                    val finalized = finishStreaming(withoutPartial)
                     val nextTimeline = if (notice != null) {
                         finalized + ChatTimelineItem.Message(notice)
                     } else {
@@ -2124,6 +2136,11 @@ class AgentChatViewModel(
             }
         }
 
+    private fun dropUnfinalizedStreaming(timeline: List<ChatTimelineItem>): List<ChatTimelineItem> =
+        timeline.filterNot { entry ->
+            entry is ChatTimelineItem.Message && entry.message.streaming
+        }
+
     private suspend fun sendRequest(method: String, params: JsonObject): JsonObject {
         val id = UUID.randomUUID().toString()
         val raw = buildJsonObject {
@@ -2213,6 +2230,7 @@ private data class AssistantUsage(
     val outputTokens: Long? = null,
     val cacheReadTokens: Long? = null,
     val cacheWriteTokens: Long? = null,
+    val reasoningTokens: Long? = null,
 )
 
 private fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
@@ -2222,6 +2240,7 @@ private fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
         outputTokens = usage.longOrNull("output_tokens"),
         cacheReadTokens = usage.longOrNull("cache_read_tokens"),
         cacheWriteTokens = usage.longOrNull("cache_write_tokens"),
+        reasoningTokens = usage.longOrNull("reasoning_tokens"),
     )
 }
 

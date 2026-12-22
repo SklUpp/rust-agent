@@ -111,6 +111,7 @@ fn has_usage(usage: &ModelUsage) -> bool {
 		|| usage.output_tokens.is_some()
 		|| usage.cache_read_tokens.is_some()
 		|| usage.cache_write_tokens.is_some()
+		|| usage.reasoning_tokens.is_some()
 }
 
 fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
@@ -159,6 +160,8 @@ fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		output_tokens: usage_count_any(usage, &["completion_tokens", "output_tokens"]),
 		cache_read_tokens,
 		cache_write_tokens,
+		reasoning_tokens: nested_usage_count(usage, "completion_tokens_details", "reasoning_tokens")
+			.or_else(|| usage_count(usage, "reasoning_tokens")),
 	};
 	has_usage(&parsed).then_some(parsed)
 }
@@ -1186,6 +1189,9 @@ impl StreamAccumulator {
 	pub(crate) fn finish(self) -> Result<ModelResponse> {
 		let mut calls = Vec::with_capacity(self.tool_calls.len());
 		let mut seen = HashSet::new();
+		let truncated = self.finish_reason.as_deref().is_some_and(|reason| {
+			reason.eq_ignore_ascii_case("length") || reason.eq_ignore_ascii_case("max_tokens")
+		});
 		for (ordinal, mut accumulator) in self.tool_calls.into_iter().enumerate() {
 			if accumulator.id.trim().is_empty() || accumulator.name.trim().is_empty() {
 				return Err(ApiError::new(
@@ -1196,18 +1202,29 @@ impl StreamAccumulator {
 			if !seen.insert(accumulator.id.clone()) {
 				return Err(ApiError::new(ErrorCode::Protocol, "duplicate tool call id"));
 			}
-			let arguments: Value = if accumulator.arguments.trim().is_empty() {
+			let mut arguments: Value = if accumulator.arguments.trim().is_empty() {
 				Value::Object(serde_json::Map::new())
 			} else {
-				serde_json::from_str(&accumulator.arguments).map_err(|_| {
-					ApiError::new(ErrorCode::Protocol, "invalid tool call arguments JSON")
-				})?
+				match serde_json::from_str(&accumulator.arguments) {
+					Ok(parsed) => parsed,
+					Err(_) if truncated => Value::Object(serde_json::Map::new()),
+					Err(_) => {
+						return Err(ApiError::new(
+							ErrorCode::Protocol,
+							"invalid tool call arguments JSON",
+						));
+					},
+				}
 			};
 			if !arguments.is_object() {
-				return Err(ApiError::new(
-					ErrorCode::Protocol,
-					"tool call arguments must be an object",
-				));
+				if truncated {
+					arguments = Value::Object(serde_json::Map::new());
+				} else {
+					return Err(ApiError::new(
+						ErrorCode::Protocol,
+						"tool call arguments must be an object",
+					));
+				}
 			}
 			// Providers may interleave indexed tool-call deltas in any arrival
 			// order; emit explicit/fallback indexes in index order and keep
@@ -1231,6 +1248,7 @@ impl StreamAccumulator {
 					tool_calls,
 					reasoning: self.reasoning,
 					usage: self.usage,
+					finish_reason: self.finish_reason.clone(),
 				});
 			}
 			let finish_reason = self.finish_reason.clone();
@@ -1266,6 +1284,7 @@ impl StreamAccumulator {
 			tool_calls,
 			reasoning: self.reasoning,
 			usage: self.usage,
+			finish_reason: self.finish_reason.clone(),
 		})
 	}
 }
@@ -1808,6 +1827,7 @@ mod tests {
 				output_tokens: Some(2),
 				cache_read_tokens: None,
 				cache_write_tokens: None,
+				reasoning_tokens: None,
 			})
 		);
 
@@ -1921,6 +1941,7 @@ mod tests {
 				output_tokens: Some(6),
 				cache_read_tokens: Some(4),
 				cache_write_tokens: Some(7),
+				reasoning_tokens: None,
 			})
 		);
 		let deltas = deltas.lock().expect("deltas").clone();
@@ -1946,6 +1967,7 @@ mod tests {
 				output_tokens: Some(2),
 				cache_read_tokens: Some(9),
 				cache_write_tokens: Some(3),
+				reasoning_tokens: None,
 			}
 		);
 		let aliases = parse_usage(Some(&json!({
@@ -1962,6 +1984,7 @@ mod tests {
 				output_tokens: Some(5),
 				cache_read_tokens: Some(8),
 				cache_write_tokens: Some(6),
+				reasoning_tokens: None,
 			}
 		);
 		let top_cached = parse_usage(Some(&json!({
@@ -1978,8 +2001,19 @@ mod tests {
 				output_tokens: Some(2),
 				cache_read_tokens: Some(5),
 				cache_write_tokens: Some(3),
+				reasoning_tokens: None,
 			}
 		);
+		let reasoning = parse_usage(Some(&json!({
+			"input_tokens": 4,
+			"output_tokens": 9,
+			"completion_tokens_details": {"reasoning_tokens": 6},
+		})))
+		.expect("reasoning usage");
+		assert_eq!(reasoning.reasoning_tokens, Some(6));
+		let reasoning_only =
+			parse_usage(Some(&json!({"reasoning_tokens": 7}))).expect("reasoning-only usage");
+		assert_eq!(reasoning_only.reasoning_tokens, Some(7));
 		assert!(parse_usage(Some(&json!({"total_tokens": 3}))).is_none());
 		assert!(parse_usage(Some(&json!("bad"))).is_none());
 	}
@@ -1997,6 +2031,7 @@ mod tests {
 				output_tokens: Some(7),
 				cache_read_tokens: Some(2),
 				cache_write_tokens: Some(1),
+				reasoning_tokens: None,
 			}
 		);
 		let delta = delta_sink();
