@@ -559,6 +559,16 @@ pub enum AgentEvent {
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		context: Option<ContextUsage>,
 	},
+	#[serde(rename = "user.message")]
+	UserMessage {
+		session_id: String,
+		seq: u64,
+		ts: u64,
+		turn_id: String,
+		text: String,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		prompt_id: Option<String>,
+	},
 	#[serde(rename = "tool.started")]
 	ToolStarted {
 		session_id: String,

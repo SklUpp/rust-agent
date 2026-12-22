@@ -266,7 +266,13 @@ impl SessionActor {
 	}
 
 	async fn run(mut self, mut rx: mpsc::Receiver<ActorCommand>) {
-		while let Some(command) = rx.recv().await {
+		loop {
+			while let Some(queued) = self.pop_followup() {
+				if matches!(self.run_queued(&queued, &mut rx).await, TurnInterrupt::Shutdown) {
+					return;
+				}
+			}
+			let Some(command) = rx.recv().await else { break; };
 			match command {
 				ActorCommand::Shutdown { reply } => {
 					let _ = reply.send(());
@@ -347,9 +353,10 @@ impl SessionActor {
 						session_id: self.session_id.clone(),
 						turn_id: turn_id.clone(),
 					});
-					let outcome = self
+					let (outcome, shared_records) = self
 						.run_turn_interactive(&input, &turn_id, cancel_rx, &mut rx)
 						.await;
+					self.merge_prompt_records(&shared_records);
 					match outcome {
 						TurnInterrupt::Finished(result) => {
 							if let Err(error) = result {
@@ -367,11 +374,6 @@ impl SessionActor {
 						},
 					}
 				},
-			}
-			while let Some(queued) = self.pop_followup() {
-				if matches!(self.run_queued(&queued, &mut rx).await, TurnInterrupt::Shutdown) {
-					return;
-				}
 			}
 		}
 	}
@@ -404,6 +406,9 @@ impl SessionActor {
 		{
 			// Mirror the idle prompt path: nothing was started, the
 			// queued prompt is dropped with the journal error.
+			if self.prompt_records.get(&input.prompt_id).is_some_and(|record| record.seq.is_none()) {
+				self.prompt_records.remove(&input.prompt_id);
+			}
 			self.running.store(false, Ordering::SeqCst);
 			return TurnInterrupt::Finished(Ok(()));
 		}
@@ -413,9 +418,10 @@ impl SessionActor {
 			session_id: self.session_id.clone(),
 			turn_id: turn_id.clone(),
 		});
-		let outcome = self.run_turn_interactive(input, &turn_id, cancel_rx, rx).await;
+		let (outcome, shared_records) = self.run_turn_interactive(input, &turn_id, cancel_rx, rx).await;
 		*self.lock_cancel_slot() = None;
 		self.running.store(false, Ordering::SeqCst);
+		self.merge_prompt_records(&shared_records);
 		match outcome {
 			TurnInterrupt::Finished(Err(error)) => {
 				let _ = self
@@ -433,7 +439,7 @@ impl SessionActor {
 		turn_id: &str,
 		cancel: CancelSignal,
 		rx: &mut mpsc::Receiver<ActorCommand>,
-	) -> TurnInterrupt {
+	) -> (TurnInterrupt, Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>) {
 		let records = Arc::new(std::sync::Mutex::new(self.prompt_records.clone()));
 		let followups = Arc::clone(&self.pending_followups);
 		let max_text_bytes = self.config.max_text_bytes;
@@ -443,14 +449,7 @@ impl SessionActor {
 		loop {
 			tokio::select! {
 				result = &mut turn => {
-					if let Ok(shared) = records.lock() {
-						for (prompt_id, record) in shared.iter() {
-							self.prompt_records
-								.entry(prompt_id.clone())
-								.or_insert_with(|| record.clone());
-						}
-					}
-					return TurnInterrupt::Finished(result);
+					return (TurnInterrupt::Finished(result), records);
 				},
 				command = rx.recv() => {
 					match command {
@@ -503,16 +502,28 @@ impl SessionActor {
 							signal_cancel(&cancel_slot);
 							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
 							let _ = reply.send(());
-							return TurnInterrupt::Shutdown;
+							return (TurnInterrupt::Shutdown, records);
 						},
 						None => {
 							signal_cancel(&cancel_slot);
 							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
-							return TurnInterrupt::Shutdown;
+							return (TurnInterrupt::Shutdown, records);
 						},
 					}
 				},
 			}
+		}
+	}
+
+	fn merge_prompt_records(
+		&mut self,
+		shared: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
+	) {
+		let locked = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		for (prompt_id, record) in locked.iter() {
+			self.prompt_records
+				.entry(prompt_id.clone())
+				.or_insert_with(|| record.clone());
 		}
 	}
 
@@ -2679,7 +2690,14 @@ fn project_journal_event(
 	context: Option<ContextUsage>,
 ) -> Option<AgentEvent> {
 	match &event.kind {
-		EventKind::UserMessage { .. } => None,
+		EventKind::UserMessage { turn_id, data } => Some(AgentEvent::UserMessage {
+			session_id: session_id.to_string(),
+			seq: event.seq,
+			ts: event.ts,
+			turn_id: turn_id.clone(),
+			text: data.text.clone(),
+			prompt_id: data.prompt_id.clone(),
+		}),
 		EventKind::AssistantMessage { turn_id, data } => Some(AgentEvent::AssistantMessage {
 			session_id: session_id.to_string(),
 			seq: event.seq,

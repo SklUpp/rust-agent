@@ -1276,6 +1276,7 @@ class AgentChatViewModel(
         }
         val promptId = UUID.randomUUID().toString()
         val model = snapshot.model.trim()
+        val queuedWhileRunning = snapshot.running
         if (snapshot.running) {
             // Follow-up queued in the engine: no optimistic bubble yet —
             // the journaled UserMessage arrives live when the queued
@@ -1331,12 +1332,25 @@ class AgentChatViewModel(
                 }
             }
             if (response.boolOrNull("ok") != true) {
-                _state.update {
-                    it.copy(
-                        running = false,
-                        cancelling = false,
-                        error = responseError(response),
-                    )
+                _state.update { state ->
+                    if (queuedWhileRunning) {
+                        // The running turn is unaffected by a rejected
+                        // follow-up: restore the draft, undo the queued
+                        // stat increment, surface only the error.
+                        state.copy(
+                            input = text,
+                            error = responseError(response),
+                            sessionStats = state.sessionStats?.copy(
+                                userMessages = (state.sessionStats.userMessages - 1).coerceAtLeast(0),
+                            ),
+                        )
+                    } else {
+                        state.copy(
+                            running = false,
+                            cancelling = false,
+                            error = responseError(response),
+                        )
+                    }
                 }
             }
         }
@@ -1651,7 +1665,7 @@ class AgentChatViewModel(
     }
 
     private fun isDurableEventType(type: String): Boolean = when (type) {
-        "assistant.message", "tool.result", "turn.finished" -> true
+        "assistant.message", "tool.result", "turn.finished", "user.message" -> true
         // Everything else - including future durable kinds - is not
         // watermarked on the live path, so an unhandled durable event is
         // not silently marked seen. Add a new durable kind here together
@@ -1789,6 +1803,52 @@ class AgentChatViewModel(
                 if (canAcceptAssistantDelta(event)) {
                     val delta = event.stringOrNull("text").orEmpty()
                     if (delta.isNotEmpty()) appendAssistantReasoning(delta)
+                }
+            }
+            "user.message" -> {
+                val promptId = event.stringOrNull("prompt_id")
+                val optimisticId = promptId?.let { "user-$it" }
+                val seq = event.longOrNull("seq")
+                val turnId = event.stringOrNull("turn_id").orEmpty()
+                if (seq != null && optimisticId != null) {
+                    messageSeqById[optimisticId] = seq
+                }
+                _state.update { state ->
+                    val existingIndex = if (optimisticId == null) {
+                        -1
+                    } else {
+                        state.timeline.indexOfFirst {
+                            it is ChatTimelineItem.Message && it.message.id == optimisticId
+                        }
+                    }
+                    if (existingIndex >= 0) {
+                        val entry = state.timeline[existingIndex] as ChatTimelineItem.Message
+                        state.copy(
+                            timeline = state.timeline.toMutableList().apply {
+                                this[existingIndex] = entry.copy(
+                                    message = entry.message.copy(
+                                        seq = seq ?: entry.message.seq,
+                                        turnId = turnId.ifBlank { entry.message.turnId },
+                                    ),
+                                )
+                            },
+                        )
+                    } else {
+                        val messageId = optimisticId ?: "user-seq-$seq"
+                        if (seq != null) messageSeqById[messageId] = seq
+                        state.copy(
+                            timeline = state.timeline + ChatTimelineItem.Message(
+                                ChatMessage(
+                                    id = messageId,
+                                    role = "user",
+                                    text = event.stringOrNull("text").orEmpty(),
+                                    createdAt = eventTimestamp(event),
+                                    seq = seq,
+                                    turnId = turnId,
+                                ),
+                            ),
+                        )
+                    }
                 }
             }
             "assistant.message" -> {
