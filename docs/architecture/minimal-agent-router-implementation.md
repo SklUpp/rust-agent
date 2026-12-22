@@ -287,8 +287,13 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
   Non-stream JSON completion разбирает те же поля `message.content`/`reasoning`/`refusal`/
   `tool_calls` и `usage`, а также errors/tool calls, если роутер проигнорировал `stream: true`.
   Битые/неизвестные строки, non-object frame, дубли id tool call, невалидные JSON/не-object
-  аргументы, пустой финальный ответ → `Protocol`; пустой ответ различает `finish_reason`,
-  reasoning-only, refusal и `length`/`max_tokens` диагностикой. Non-stream JSON-ошибки получают
+  аргументы → `Protocol`. Терминальный `finish_reason=stop`/`end` без текста/tool calls не
+  ошибка (как в pi-agent `StreamAssembler`): reasoning-only и полностью пустой stop дают
+  успешный `ModelResponse` с сохранением reasoning/usage; пустой поток без benign stop,
+  refusal, error и `length`/`max_tokens` по-прежнему диагностируются как ошибка. Полностью
+  пустой stop engine завершает Completed без assistant-сообщения, reasoning-only stop пишет
+  assistant с reasoning, а `sanitize_history` выбрасывает пустые assistant без tool calls из
+  следующего запроса, поэтому дальнейшие сообщения не блокируются. Non-stream JSON-ошибки получают
   ограниченный body snippet, который редактируется до обрезки. Лимиты: строка/накопление/тело
   ответа 4 MiB, длина provider error ограничивается после redaction. Framing читает полные
   строки индексами из буфера и дренирует префикс один раз за chunk; delta-content передаётся
@@ -346,7 +351,11 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
 
 Durable-события (`assistant.message`, `tool.result`, `turn.finished`) дополнительно несут
 `seq` и `ts`; `assistant.message` также несёт optional `reasoning` и `usage`
-(`input_tokens`/`output_tokens`/`cache_read_tokens`/`cache_write_tokens`). Transient события
+(`input_tokens`/`output_tokens`/`cache_read_tokens`/`cache_write_tokens`). `tool.result` для
+успешного `edit` дополнительно несёт optional `edit_context_before`/`edit_context_after`:
+до 3 строк вокруг заменённого блока из pre-edit файла; after-context расширяется по следующим
+closing-bracket-only строкам (упрощённая лексическая замена OMP TS `findBlockContextLines`:
+без tree-sitter enclosing-opener границ и без gap-rows). Transient события
 (`assistant.delta`, `assistant.reasoning_delta`, `tool.started`, `approval.requested`) — без
 `seq` и `ts`.
 Методы/ошибки — строго из дизайна (`session.list/create/open/delete`, `turn.prompt/cancel`,
@@ -418,16 +427,20 @@ Durable-события (`assistant.message`, `tool.result`, `turn.finished`) д�
   ввод остаётся доступным, блокируется только отправка; IME Send и кнопка Stop сохраняются.
   `ModelPickerSheet` сохраняет порядок переданных моделей и фильтрует только по
   пользовательскому поиску; при `onOpenRouter=null` router-кнопки скрыты.
-- `ToolExecutionCard` использует OMP-подобный заголовок действия (`Read …`, `Edit …`,
-  `Run …`, `Search …`, `Write …`), а в свёрнутом виде — встроенный preview сырых аргументов/
-  команды и вывода примерно в пропорции 30/70 (bounded height, tail для shell, head для файлов,
-  вертикальный/horizontal scroll, `Truncated` маркер, ошибки цветом). Разворот открывает
-  структурированные `Args` (без дублирования `content`/`patch`/`code`/`cells`/сырого JSON),
-  `Changes`/`Content`/`Code` (added/removed/контекст, bounded preview, Show all/Show less),
-  `Output` и отдельный `Details` с сырыми аргументами; копирование доступно из заголовка,
-  изменений и вывода; тривиальный `ok` mutating-tool скрыт. Время инструмента показывается
-  по умолчанию (`showTimestamp = true`) для legacy `feature:chat`; `agent-app` передаёт
-  `showTimestamp = false`, потому что время входит в turn footer.
+- `ToolExecutionCard` — OMP-стиль без нормализации текста: заголовок только название
+  инструмента (иконка/тон допустимы, текстов статуса/времени/`Truncated` нет); для `edit`
+  заголовок `edit:<path> [diff]` (fallback `edit [diff]`). Секции ввода/вывода в свёрнутом
+  виде занимают равные высоты (50/50), разделены только divider без текстовых labels;
+  `Details`, видимых copy-кнопок и структурированных Args/Changes/Code/Output подписей нет.
+  Тап по блоку разворачивает полные verbatim секции с независимым вертикальным скроллом,
+  long-press открывает меню с раздельным Copy input / Copy output. Отображение: `bash` —
+  точная команда, `write` — точный `content`, `edit` — одна diff-секция (context-before,
+  `-old`, `+new`, context-after; failed edit дополнительно показывает output-секцию с
+  ошибкой), остальные инструменты — сырые args JSON и сырой output. Backend v0 отдаёт только
+  `read`/`write`/`edit`/`bash`; рендереры прочих OMP/brush-имён (grep/glob/fetch/web_search/
+  eval/task/todo/lsp/github/browser/ask/ast_grep/ast_edit/goal/hub/job/notebook/inspect_image/
+  recall/retain/reflect/yield) — generic-заглушки до появления backend-событий. Параметр
+  `showTimestamp` сохранён для совместимости вызовов, но в новом стиле время не рисуется.
 - `ChatMessage`/`ToolRun` получили optional `createdAt` (в конце конструктора, default `null`
   для совместимости), а `ChatTimelineItem` — без изменения sealed-иерархии. `UserMessageBubble`
   и `AssistantMessageCard` при переданных `MessageMenuActions` работают в компактном режиме:
@@ -492,9 +505,11 @@ Hermes Android (chat-presentation/Talaria), opencode web (`sst/opencode` `packag
    (`Completed`/`Cancelled`/`Interrupted`/`Failed`), выведенный в `AgentChatScreen` из
    `role=status/cancel` и `assistant.errorMessage/stopReason`; tool failures сами по себе не
    переводят turn в Failed.
-4. `ToolExecutionCard` в `ChatToolCards.kt`: пульсирующий alpha заголовка при `running`,
-   error-акцент/рамка/подпись `Error` и `Error output` для неуспешных tools; `rememberSaveable`
-   раскрытие сохраняется.
+4. `ToolExecutionCard` в `ChatToolCards.kt` по OMP TS (`modes/components/tool-execution.ts`,
+   `edit/renderer.ts`, `tools/bash.ts`): title-only заголовок, running pulse/error-рамка без
+   служебного текста, две равные секции без labels, tap-to-expand и long-press Copy input/
+   Copy output; `edit` — diff-секция с backend context (3 строки + closing-bracket-only
+   расширение), failed edit показывает ошибку в output-секции.
 5. `MessageMenuActions.onQuote` (optional, default `null` для совместимости): пункт **Quote** в
    long-press меню вызывает `AgentChatViewModel.quoteMessage()` и вставляет `> …` цитату
    (cap 2000 символов) в draft composer; range selection в compact-сообщениях не возвращается,
@@ -578,9 +593,9 @@ APK попадают только эти минимальные классы и 
   - лента хранится как общий `List<ChatTimelineItem>` из `:core:chat-ui` (не локальный
     дубликат); `tool.started`/`tool.result` заполняют `ToolRun.args`/`argsSummary` из
     `assistant.message.tool_calls` и сохраняют их между live-событием и replay;
-    `ToolRun.truncated` переносится из `tool.result` (backend cap), `UiApproval.args`
-    заполняется аргументами соответствующего call из `knownToolCalls` для inline
-    approval-карточки;
+    `ToolRun.truncated` и `editContextBefore`/`editContextAfter` переносятся из
+    `tool.result`, `UiApproval.args` заполняется аргументами соответствующего call из
+    `knownToolCalls` для inline approval-карточки;
   - действия: `newSession`, `openSession`, `deleteSession`, `renameSessionLocally`, `reconnect`,
     `sendMessage`, `cancelTurn`, `respondApproval`, `quoteMessage`, `setForeground`, `disconnect`,
     `refreshModels`, `openProviders`/`closeProviders`; после create/open/delete список сессий

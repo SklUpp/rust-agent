@@ -327,8 +327,10 @@ brush-shell выполняется с cwd в workspace; при отмене/time
 - TLS-клиент (`router/tls.rs`) и SSE-парсер/аккумулятор (`router/sse.rs`) адаптированы из
   существующего `pi-agent` (`tls.rs`, `provider.rs`): rustls + webpki roots; разбор
   `choices[].delta.content`/`reasoning` и `delta.tool_calls` по `index`; `[DONE]` или
-  `finish_reason` закрывает поток; битые/неизвестные кадры, дубли id tool call, невалидные
-  аргументы и пустой финальный ответ → `Protocol`; лимиты строки/накопления/ответа — 4 MiB;
+  `finish_reason` закрывает поток; битые/неизвестные кадры, дубли id tool call и невалидные
+  аргументы → `Protocol`, но benign `finish_reason=stop`/`end` без текста/tool calls не
+  ошибка (reasoning-only/пустой stop завершается успешно и не блокирует следующие сообщения);
+  лимиты строки/накопления/ответа — 4 MiB;
 - ошибки: 401/403 → `AuthRejected`, 404 → `NotFound`, 409 → `Conflict`, 408/504/таймаут →
   `Timeout`, 429 → `RateLimited`, 4xx → `InvalidRequest`, 5xx/network →
   `Unavailable`/`Network`; тело ошибки обрезается после redaction;
@@ -390,7 +392,7 @@ brush-shell выполняется с cwd в workspace; при отмене/time
 - `assistant.reasoning_delta` — transient `{session_id, turn_id, text}`;
 - `assistant.message` — durable `{session_id, seq, ts, turn_id, text, tool_calls?, reasoning?, usage?}`;
 - `tool.started` — transient `{session_id, call_id, name}`;
-- `tool.result` — durable `{session_id, seq, ts, call_id, ok, content?, error?, truncated}`;
+- `tool.result` — durable `{session_id, seq, ts, call_id, ok, content?, error?, truncated, edit_context_before?, edit_context_after?}` (`edit_context_*` — только успешный `edit`: до 3 строк контекста вокруг замены из pre-edit файла, after-context с closing-bracket-only расширением);
 - `approval.requested` — `{request_id, session_id, call_id, tool, summary}`;
 - `turn.finished` — durable `{session_id, seq, ts, turn_id, status, error?, reason?}`.
 
@@ -432,8 +434,10 @@ brush-shell выполняется с cwd в workspace; при отмене/time
   (Fork/Roll back — UI-заглушки до появления backend-команд), а время, длительность, outcome и
   агрегированные токены показываются один раз в `ChatTurnFooter` под каждым завершённым turn;
   разделители — вертикальные `|`. Thinking сворачивается и внутренне скроллится с автоскроллом
-  при стриме; tool-карточки показывают OMP-подобный заголовок действия и встроенный preview
-  аргументов/вывода ~30/70 с разворотом деталей, error-оформлением и пульсацией running-title.
+  при стриме; tool-карточки — OMP-стиль: заголовок только название инструмента (`edit:<path> [diff]`
+  для edit), входная/выходная секции 50/50 без текстовых разделителей и без нормализации
+  команд/вывода, тап разворачивает, long-press копирует input/output раздельно; прочие
+  OMP/brush-инструменты пока generic-рендер сырых args/output до backend-событий.
   Над composer — `ChatActivityBar` (Thinking/Responding/Using tool/Cancelling) либо inline
   `ApprovalCard` с args-copy и Allow/Deny. `SessionsSheet` — единый прокручиваемый `LazyColumn`
   с header (refresh, Session info, New session), поиском, фильтром All projects/Current folder

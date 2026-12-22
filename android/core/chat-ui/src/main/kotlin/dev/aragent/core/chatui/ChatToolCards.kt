@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
@@ -341,16 +340,14 @@ private fun VerbatimSection(
     Box(modifier = modifier) {
         if (text.isNotEmpty()) {
             val lines = remember(text) { splitVerbatimLines(text) }
-            SelectionContainer {
-                Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    lines.forEach { line ->
-                        Text(
-                            text = line.ifEmpty { " " },
-                            style = AragentMono.label.copy(lineHeight = 16.sp),
-                            color = color,
-                            softWrap = false,
-                        )
-                    }
+            Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                lines.forEach { line ->
+                    Text(
+                        text = line.ifEmpty { " " },
+                        style = AragentMono.label.copy(lineHeight = 16.sp),
+                        color = color,
+                        softWrap = false,
+                    )
                 }
             }
         }
@@ -363,26 +360,24 @@ private fun DiffLinesView(
 ) {
     if (lines.isEmpty()) return
     val statusColors = LocalStatusColors.current
-    SelectionContainer {
-        Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            lines.forEach { line ->
-                val text = when (line.kind) {
-                    DiffKind.Added -> "+ ${line.text}"
-                    DiffKind.Removed -> "- ${line.text}"
-                    DiffKind.Context -> line.text
-                }
-                val color = when (line.kind) {
-                    DiffKind.Added -> statusColors.success
-                    DiffKind.Removed -> MaterialTheme.colorScheme.error
-                    DiffKind.Context -> MaterialTheme.colorScheme.onSurface
-                }
-                Text(
-                    text = text.ifEmpty { " " },
-                    style = AragentMono.label.copy(lineHeight = 16.sp),
-                    color = color,
-                    softWrap = false,
-                )
+    Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        lines.forEach { line ->
+            val text = when (line.kind) {
+                DiffKind.Added -> "+${line.text}"
+                DiffKind.Removed -> "-${line.text}"
+                DiffKind.Context -> line.text
             }
+            val color = when (line.kind) {
+                DiffKind.Added -> statusColors.success
+                DiffKind.Removed -> MaterialTheme.colorScheme.error
+                DiffKind.Context -> MaterialTheme.colorScheme.onSurface
+            }
+            Text(
+                text = text.ifEmpty { " " },
+                style = AragentMono.label.copy(lineHeight = 16.sp),
+                color = color,
+                softWrap = false,
+            )
         }
     }
 }
@@ -563,20 +558,28 @@ private data class ToolPresentation(
 private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
     val toolName = tool.name.lowercase()
     val args = parseToolArgs(tool.args)
-    val diffLines = if (toolName == "edit") buildEditDiffLines(tool, args) else null
-    val inputText = when (toolName) {
-        "bash" -> verbatimStringArg(args, "command") ?: tool.args
-        "write" -> verbatimStringArg(args, "content") ?: tool.args
-        "edit" -> diffLines.orEmpty().joinToString("\n") { line ->
+    val hasDiffArgs = args?.let { parsed ->
+        listOf("oldText", "old_string", "old_text", "old", "oldStr", "newText", "new_string", "new_text", "new", "newStr")
+            .any { key -> parsed.containsKey(key) }
+    } == true
+    val isDiffEdit = toolName == "edit" &&
+        (hasDiffArgs || tool.editContextBefore.isNotBlank() || tool.editContextAfter.isNotBlank())
+    val allDiffLines = if (isDiffEdit) buildEditDiffLines(tool, args) else null
+    val failedEdit = isDiffEdit && tool.isError && !tool.isBenignSkip()
+    val diffLines = if (failedEdit) null else allDiffLines
+    val inputText = when {
+        toolName == "bash" -> verbatimStringArg(args, "command") ?: tool.args
+        toolName == "write" -> verbatimStringArg(args, "content") ?: tool.args
+        isDiffEdit -> allDiffLines.orEmpty().joinToString("\n") { line ->
             when (line.kind) {
-                DiffKind.Added -> "+ ${line.text}"
-                DiffKind.Removed -> "- ${line.text}"
+                DiffKind.Added -> "+${line.text}"
+                DiffKind.Removed -> "-${line.text}"
                 DiffKind.Context -> line.text
             }
         }
         else -> tool.args
     }
-    val header = if (toolName == "edit") {
+    val header = if (isDiffEdit) {
         val path = editPath(args, tool.args)
         if (path.isNullOrBlank()) "edit [diff]" else "edit:$path [diff]"
     } else {
