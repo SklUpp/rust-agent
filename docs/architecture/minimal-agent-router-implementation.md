@@ -1439,6 +1439,54 @@ python3 .github/scripts/check-docs.py
   (`displayReadTargets`) и `xd://` dispatch из `write`.
   Решение пользователя: шов вложенности (ToolInvoker + generic
   `xd://`) — позже, в батче D; `read` multi-path части туда же.
+- Пакет фиксов глубокого аудита корректности (2026-12-23, 6 аудитов
+  областей, P1 не найдено): loop — retry вето после эмиссии дельт,
+  empty-stop теперь Failed-терминал (reasoning-only считается пустым),
+  учёт usage провальных попыток, steer посреди batch пропускает
+  непрошедшие инструменты, завершённый инструмент не перезаписывается
+  cancel'ом, dismiss ask прерывает ход, Retry-After уважается,
+  `ToolStarted` до валидации; контекст — `Message.reasoning` с
+  replay в wire (`reasoning_content`), sanitize вырезает orphan/
+  duplicate tool-results и дедуплицирует call-id по всей истории,
+  summary обёрнут в `<summary>`-fence, оценка токенов считает
+  reasoning и вложения, пустой summary даёт маркер; wire — post-finish
+  grace 2.5 c вместо discard по idle-timeout, `[DONE]`-only benign,
+  in-band ошибки мапятся в retryable-классы, кап ответа 64 MiB,
+  object-аргументы deep-merge, usage из `choices[0]`, SSE-фрейминг
+  по событиям (multi-`data:`, ping-frames), кумулятивный reasoning,
+  толерантный `parse_models`, кэш image-gate на модель; инструменты —
+  `read` offset 1-based и байт-точная выдача (CRLF/финальный newline),
+  EOF-сигналы, eval timeout по умолчанию 30 c, OMP-тексты notice
+  (`Command exited with code`/`[Command timed out after …]`),
+  whitespace-only `edit.old`/`grep.pattern`, кап grep внутри файла,
+  glob с `/`-суффиксом каталогов и абсолютными путями без silent
+  brace-repair, `web_search.temperature`, ask без капов,
+  `ast_edit` recheck хеша per-file перед записью, mode-маска `0o7777`,
+  todo с пустой фазой; журнал — torn-хвост восстанавливается и
+  пишется дальше, header-salvage возвращает body-события и лечит
+  заголовок, rename применяется на shutdown/loop-top, пустые сессии
+  сортируются по `created_at`, `corrupt` в списке точен (seq-gap,
+  oversize), fsync каталога после create/fork/delete/meta, стриминговый
+  разбор без загрузки журнала целиком, fork-boundary fold в
+  summaries/timeline, `fork at_seq=0` ошибка; UI/VM — compaction-note
+  не считается Failed, черновики per-session, cold-start открывает
+  последнюю сессию, rewind-epoch против гонки поллинга, steer не
+  дробит футер хода, локальная длительность футера, `restoredDraft`
+  без ведущих переводов строк, rewind не затирает новый ввод,
+  `sendEnabled` учитывает `sessionBusy`, очистка `pendingPartialArgs`,
+  restore-модели вне списка, идемпотентный close, resync при битом
+  durable-payload, пустой ask сразу cancelled. Ревью UI: найденный при
+  ревью P2 в epoch-гарде (гард не срабатывал после unsuppress) и P3
+  закрыты отдельными микро-фиксами с пере-ревью того же ревьюера. Принятые остатки:
+  `rewindTargetSessionId`
+  один слот (второй rewind по другой сессии до возобновления stale-batch
+  перетирает цель; нужен парс-suspend через два полных rewind-цикла) и
+  пропуск resync во время живого хода (битый durable-payload теряется до
+  ручного reopen — сознательный трейдофф против разрушения живого хода).
+  НЕ сделано по-прежнему:
+  глубина компакции (батч B), форматы/режимы и шов вложенности
+  (батч D), скрытые хвосты аудитов (ask timeout, wire-буфер bridge,
+  статистика post-compaction и др. — см. выше).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

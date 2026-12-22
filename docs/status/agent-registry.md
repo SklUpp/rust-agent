@@ -67,6 +67,15 @@ IRC — те мерджатся вручную).
 | VitalTiglon | Батч A (корректность инструментов) | `fdeb0c3` |
 | MarxistFinch | Батч C (хранилище: журнал/meta/prompt-records) | `e0ad1d4` |
 | StraightTurtle | Векторизация глифов (footer/иконки/шевроны) | `5042db2` |
+| NarrowFirefly | Фиксы loop/context аудита (retry veto, empty terminal, steer skip, cancel, ask abort, reasoning replay, sanitize) | `75e4198`+`ca6ebf0` (merge `36b9eff`, конфликты разрешены родителем) |
+| DueGull | Фиксы wire/SSE аудита (grace, DONE-only, error classes, object args, image gate, Go F10) | `73c8dc5965` |
+| IntellectualCrow | Фиксы инструментов аудита (read 1-based, eval 30s, notices OMP, glob/grep/ask/ast/todo) | `6741f3bbb5` |
+| YawningBobolink | Фиксы журнала аудита (torn tail, salvage heal, rename, corrupt list, fsync, streaming) | `55a7d877c6` |
+| SaltyCaterpillar | Фиксы UI/VM аудита (compaction role, drafts, cold-start, rewind epoch, ask empty) | `fb5773ca44` |
+| UnhappyScorpion | Фиксы UI-ревью (stale-batch epoch target, rewind attachments, resync guard) | `a36b964cfa` |
+| ArmedAnglerfish | Остаток №1: non-delta drop в stale-batch | `36794b42e1` |
+| GrotesqueBoa | Чистка: снят delta-exemption (phantom preview) | `17914f1ad0` |
+| GeneralHawk | Фиксы backend-ревью (compile test, corrupt flip, cancel arms, synthetic usage row, windowed CRLF/EOF, sanitize collision) | `f009e72`+`a8ab0ee` |
 
 ## Ревьюеры (по областям, переиспользуются до сильных изменений зоны)
 
@@ -77,3 +86,5 @@ IRC — те мерджатся вручную).
 | BatchReviewer013 | Большой аудит-ба́тч (свежий) | approve |
 | BackendReviewerA | `crates/**` + `router-android` | approve ×4 (секции → фиксы → A/C → чисто) |
 | UiReviewerA | `android/**` Kotlin | approve ×2 (секции; глифы — блокеры импорта + 2×P2 футера, в работе) |
+| BroadAlligator | `android/**` аудит-фиксы (свежий) | blockers→approve (P2 epoch-гард; +2 микро-фикса, пере-ревью approve ×2) |
+| MightyCarp | `crates/**`+`router-android` аудит-фиксы (свежий) | blockers (compile test, 2×P2, 2×P3) → фиксы `f009e72` → блокер порядка параметров → `5f8bad2` → approve |
