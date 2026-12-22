@@ -262,6 +262,17 @@ mod tests {
 		assert_eq!(value["arguments"]["command"], "ls");
 		assert_eq!(value["args_summary"], "bash ls");
 
+		let update = AgentEvent::ToolUpdate {
+			session_id: "s-1".to_string(),
+			call_id: "call-9".to_string(),
+			text: "partial".to_string(),
+		};
+		let value: Value = serde_json::from_str(&encode_event(&update)).expect("parse event");
+		assert_eq!(value["type"], "tool.update");
+		assert_eq!(value["session_id"], "s-1");
+		assert_eq!(value["call_id"], "call-9");
+		assert_eq!(value["text"], "partial");
+
 		let user = AgentEvent::UserMessage {
 			session_id: "s-1".to_string(),
 			seq: 1,

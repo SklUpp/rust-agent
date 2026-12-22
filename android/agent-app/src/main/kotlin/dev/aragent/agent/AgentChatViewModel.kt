@@ -2063,6 +2063,49 @@ class AgentChatViewModel(
                     state.copy(timeline = upsertTool(state.timeline, tool))
                 }
             }
+            "tool.update" -> {
+                // Live delta chunk from a still-running tool (engine
+                // `tool.update`, emitted between tool.started and the
+                // durable tool.result): append keyed by call_id onto
+                // the running row. Updates for unknown/finished calls
+                // are dropped — final output on tool.result supersedes
+                // and clears partialOutput. The row lookup (not arrival
+                // order) is what makes this safe if updates for
+                // concurrent calls interleave.
+                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
+                val text = event.stringOrNull("text").orEmpty()
+                if (text.isEmpty()) return
+                _state.update { state ->
+                    val index = state.timeline.indexOfFirst {
+                        it is ChatTimelineItem.Tool && it.tool.id == callId
+                    }
+                    if (index < 0) {
+                        state
+                    } else {
+                        val tool = (state.timeline[index] as ChatTimelineItem.Tool).tool
+                        if (!tool.running) {
+                            state
+                        } else {
+                            val combined = tool.partialOutput + text
+                            val capped = if (combined.length <= MAX_PARTIAL_OUTPUT_CHARS) {
+                                combined
+                            } else {
+                                val tail = combined.takeLast(MAX_PARTIAL_OUTPUT_CHARS)
+                                if (tail.isNotEmpty() && tail[0].code in 0xDC00..0xDFFF) tail.substring(1) else tail
+                            }
+                            state.copy(
+                                timeline = state.timeline.mapIndexed { i, entry ->
+                                    if (i == index) {
+                                        ChatTimelineItem.Tool(tool.copy(partialOutput = capped))
+                                    } else {
+                                        entry
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
             "tool.result" -> {
                 val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
                 val ok = event.boolOrNull("ok") == true
@@ -2107,6 +2150,7 @@ class AgentChatViewModel(
                             args = args,
                             argsSummary = argsSummary,
                             output = text,
+                            partialOutput = "",
                             running = false,
                             isError = !ok,
                             truncated = truncated,
@@ -2354,6 +2398,7 @@ class AgentChatViewModel(
         private const val NO_MODELS_ERROR = "router returned no models"
         private const val MAX_ARGS_SUMMARY_CHARS = 80
         private const val MAX_QUOTE_CHARS = 2000
+        private const val MAX_PARTIAL_OUTPUT_CHARS = 32_768
         private const val TAG = "AragentAgent"
 
         fun factory(context: Context): ViewModelProvider.Factory =

@@ -45,6 +45,11 @@ data class ToolRun(
     val editContextAfter: String = "",
     val detailsJson: String = "",
     val errorCode: String = "",
+    /** Live output accumulated from engine `tool.update` delta chunks
+     *  while [running]; cleared when the final [output] lands (the
+     *  durable tool result stays authoritative). Empty for tools or
+     *  ports that never stream. */
+    val partialOutput: String = "",
 )
 
 data class ChatModelOption(

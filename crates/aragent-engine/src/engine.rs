@@ -4,7 +4,7 @@ use std::{
 		Arc, Mutex,
 		atomic::{AtomicBool, Ordering},
 	},
-	time::Duration,
+	time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,8 @@ use crate::{
 	ports::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, DeltaCallback, EventSink,
 		FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog,
-		SessionWriter, Shell, Workspace, apply_history_event, ensure_known_tool,
+		SessionWriter, Shell, ShellProgressCallback, Workspace, apply_history_event,
+		ensure_known_tool,
 		history_snapshot_from_events, interrupted_tool_calls, interrupted_turns, is_cancelled,
 		sanitize_history, tool_definitions, wait_cancelled,
 	},
@@ -64,6 +65,25 @@ impl Default for EngineConfig {
 type CancelSlot = Arc<Mutex<Option<watch::Sender<bool>>>>;
 
 const SHUTDOWN_TURN_GRACE: Duration = Duration::from_secs(1);
+
+/// Minimum spacing between live `tool.update` events for one running
+/// tool. OMP TS coalesces live tool-block repaints to its spinner-glyph
+/// cadence (80ms, `tool-execution.ts:266` `SPINNER_RENDER_INTERVAL_MS`);
+/// 100ms here matches the Android poll interval. Chunks inside the
+/// window coalesce into the next update instead of flooding the event
+/// channel (and recomposing the card) per pipe read.
+const TOOL_UPDATE_MIN_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Buffered live-progress state for one bash call. The progress
+/// callback appends chunks and emits at most once per
+/// [`TOOL_UPDATE_MIN_INTERVAL`]; the engine flushes the tail after
+/// exec returns, so an update always precedes its `tool.result` on
+/// the same ordered sink queue (pi-agent `report_progress` ordering
+/// guarantee, crates/pi-agent/src/state.rs:1813-1819).
+struct ToolProgressBuffer {
+	pending: String,
+	last_emit: Option<Instant>,
+}
 
 /// Legacy search limits (crates/pi-agent/src/tools/mod.rs:112-122):
 /// glob default/max 200, grep max matches 100, grep context clamp 20.
@@ -616,6 +636,71 @@ impl SessionActor {
 
 	fn emit(&self, event: AgentEvent) {
 		self.sink.emit(event);
+	}
+
+	/// Builds the `Shell` progress callback for one running call: each
+	/// chunk appends to the shared buffer and, once the coalescing
+	/// window has passed, emits one delta `tool.update`. The returned
+	/// buffer is flushed by [`Self::flush_tool_progress`] after exec.
+	fn tool_progress_callback(
+		&self,
+		call_id: &str,
+	) -> (ShellProgressCallback, Arc<Mutex<ToolProgressBuffer>>) {
+		let buffer = Arc::new(Mutex::new(ToolProgressBuffer {
+			pending: String::new(),
+			last_emit: None,
+		}));
+		let sink = Arc::clone(&self.sink);
+		let session_id = self.session_id.clone();
+		let call_id = call_id.to_string();
+		let callback_buffer = Arc::clone(&buffer);
+		let callback: ShellProgressCallback = Arc::new(move |chunk: String| {
+			if chunk.is_empty() {
+				return;
+			}
+			let text = {
+				let mut buffer = callback_buffer
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+				buffer.pending.push_str(&chunk);
+				match buffer.last_emit {
+					Some(at) if at.elapsed() < TOOL_UPDATE_MIN_INTERVAL => None,
+					_ => {
+						buffer.last_emit = Some(Instant::now());
+						Some(std::mem::take(&mut buffer.pending))
+					},
+				}
+			};
+			if let Some(text) = text {
+				sink.emit(AgentEvent::ToolUpdate {
+					session_id: session_id.clone(),
+					call_id: call_id.clone(),
+					text,
+				});
+			}
+		});
+		(callback, buffer)
+	}
+
+	/// Emits any coalesced tail as the final `tool.update` for a call.
+	/// Called before the durable `tool.result` is journaled, so the
+	/// update/result order on the sink queue is always start, updates,
+	/// result — and each update is keyed by `call_id`, which keeps
+	/// ordering safe even if a future producer runs tools concurrently.
+	fn flush_tool_progress(&self, buffer: &Arc<Mutex<ToolProgressBuffer>>, call_id: &str) {
+		let text = {
+			let mut buffer = buffer
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			std::mem::take(&mut buffer.pending)
+		};
+		if !text.is_empty() {
+			self.emit(AgentEvent::ToolUpdate {
+				session_id: self.session_id.clone(),
+				call_id: call_id.to_string(),
+				text,
+			});
+		}
 	}
 
 	fn cached_window(&self, model_id: &str) -> Option<u64> {
@@ -1258,7 +1343,7 @@ impl SessionActor {
 			arguments: call.arguments.clone(),
 			args_summary: summarize_tool(&call.name, &call.arguments),
 		});
-		let execution = match self.execute_tool(&call.name, &call.arguments, cancel).await {
+		let execution = match self.execute_tool_inner(&call.name, &call.arguments, cancel, &call.id).await {
 			Ok(execution) => execution,
 			Err(error) => {
 				if is_cancelled(cancel) || error.code == ErrorCode::Cancelled {
@@ -1363,6 +1448,19 @@ impl SessionActor {
 		args: &Value,
 		cancel: &CancelSignal,
 	) -> Result<ToolExecution> {
+		self.execute_tool_inner(name, args, cancel, "").await
+	}
+
+	/// A non-empty `call_id` (the live `execute_call` path) wires shell
+	/// progress to `tool.update` events in the bash branch; direct
+	/// callers pass "" and keep the buffered path.
+	async fn execute_tool_inner(
+		&mut self,
+		name: &str,
+		args: &Value,
+		cancel: &CancelSignal,
+		call_id: &str,
+	) -> Result<ToolExecution> {
 		if is_cancelled(cancel) {
 			return Err(ApiError::cancelled());
 		}
@@ -1403,7 +1501,20 @@ impl SessionActor {
 						std::time::Duration::from_secs(u64::try_from(seconds.min(3600)).unwrap_or(3600))
 					}
 				});
-				let output = self.shell.exec(command, timeout, cancel.clone()).await?;
+				let (progress, progress_buffer) = if call_id.is_empty() {
+					(None, None)
+				} else {
+					let (callback, buffer) = self.tool_progress_callback(call_id);
+					(Some(callback), Some(buffer))
+				};
+				let outcome = self
+					.shell
+					.exec_with_progress(command, timeout, cancel.clone(), progress)
+					.await;
+				if let Some(buffer) = &progress_buffer {
+					self.flush_tool_progress(buffer, call_id);
+				}
+				let output = outcome?;
 				if is_cancelled(cancel) {
 					return Err(ApiError::cancelled());
 				}
@@ -3620,6 +3731,43 @@ mod tests {
 		}
 	}
 
+	/// Shell double that reports two progress chunks through the
+	/// streaming port and returns the same text as final output.
+	struct ProgressShell;
+
+	#[async_trait::async_trait]
+	impl Shell for ProgressShell {
+		async fn exec(&self, _command: &str, _timeout: Option<std::time::Duration>, _cancel: CancelSignal) -> Result<ShellOutput> {
+			Ok(ShellOutput {
+				stdout: "hello".to_string(),
+				stderr: String::new(),
+				exit_code: Some(0),
+				truncated: false,
+				timed_out: false,
+			})
+		}
+
+		async fn exec_with_progress(
+			&self,
+			_command: &str,
+			_timeout: Option<std::time::Duration>,
+			_cancel: CancelSignal,
+			on_progress: Option<ShellProgressCallback>,
+		) -> Result<ShellOutput> {
+			if let Some(on_progress) = on_progress {
+				on_progress("hel".to_string());
+				on_progress("lo".to_string());
+			}
+			Ok(ShellOutput {
+				stdout: "hello".to_string(),
+				stderr: String::new(),
+				exit_code: Some(0),
+				truncated: false,
+				timed_out: false,
+			})
+		}
+	}
+
 	/// In-memory [`FileSearch`] double for execute tests: a deliberately tiny
 	/// glob/substring matcher over a fixed file map (the real walker, regex
 	/// and tree-sitter semantics live in the android adapter).
@@ -4459,6 +4607,92 @@ mod tests {
 			workspace.read_text("a.txt", None, None).await.is_err(),
 			"truncated write must not execute"
 		);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn bash_progress_emits_tool_update_before_tool_result() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let mut responses = std::collections::VecDeque::new();
+		responses.push_back(ModelResponse {
+			text: String::new(),
+			tool_calls: vec![ToolCall {
+				id: "c1".to_string(),
+				name: "bash".to_string(),
+				arguments: json!({"command": "printf hello"}),
+			}],
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("tool_calls".to_string()),
+		});
+		responses.push_back(ModelResponse {
+			text: "done".to_string(),
+			tool_calls: Vec::new(),
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("stop".to_string()),
+		});
+		let host = AppHost::new(
+			Arc::new(MemorySessionLog::default()),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::clone(&requests),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(ProgressShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+		wait_for_completed(&sink_events, 1).await;
+		let events = sink_events.lock().expect("events");
+		let started = events
+			.iter()
+			.position(|event| matches!(event, AgentEvent::ToolStarted { call_id, .. } if call_id == "c1"))
+			.expect("tool.started");
+		let result = events
+			.iter()
+			.position(|event| matches!(event, AgentEvent::ToolResult { call_id, .. } if call_id == "c1"))
+			.expect("tool.result");
+		let updates: Vec<(usize, &str)> = events
+			.iter()
+			.enumerate()
+			.filter_map(|(index, event)| match event {
+				AgentEvent::ToolUpdate { call_id, text, .. } if call_id == "c1" => {
+					Some((index, text.as_str()))
+				},
+				_ => None,
+			})
+			.collect();
+		assert!(!updates.is_empty(), "tool.update emitted: {events:?}");
+		assert_eq!(updates.iter().map(|(_, text)| *text).collect::<String>(), "hello");
+		assert!(
+			updates.iter().all(|(index, _)| *index > started && *index < result),
+			"updates ordered between start and result: {events:?}"
+		);
+		assert!(
+			events.iter().any(|event| matches!(
+				event,
+				AgentEvent::ToolResult { call_id, ok, content: Some(content), .. }
+					if call_id == "c1" && *ok && content.contains("hello")
+			)),
+			"final result authoritative: {events:?}"
+		);
+		drop(events);
 		host.shutdown().await;
 	}
 

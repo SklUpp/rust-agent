@@ -8,7 +8,8 @@ use std::{
 };
 
 use aragent_engine::{
-	ApiError, CancelSignal, ErrorCode, Result, Shell, ShellOutput, is_cancelled, wait_cancelled,
+	ApiError, CancelSignal, ErrorCode, Result, Shell, ShellOutput, ShellProgressCallback,
+	is_cancelled, wait_cancelled,
 };
 use async_trait::async_trait;
 use pi_shell::{
@@ -63,6 +64,25 @@ impl PiShellAdapter {
 #[async_trait]
 impl Shell for PiShellAdapter {
 	async fn exec(&self, command: &str, timeout: Option<std::time::Duration>, cancel: CancelSignal) -> Result<ShellOutput> {
+		self.exec_with_progress(command, timeout, cancel, None).await
+	}
+
+	/// pi-shell already streams every chunk to the drain task below via
+	/// its `on_chunk` sender (crates/pi-shell/src/shell.rs:277; live
+	/// delivery proven by crates/pi-shell/tests/streaming_smoke.rs) —
+	/// the previous buffered `exec` drained those chunks into the
+	/// bounded tail but never forwarded them, so no live update could
+	/// reach the host. Forwarding each chunk here (the engine
+	/// coalesces before emitting `tool.update`) closes that gap with
+	/// no buffering change: final output still comes from the same
+	/// capped tail.
+	async fn exec_with_progress(
+		&self,
+		command: &str,
+		timeout: Option<std::time::Duration>,
+		cancel: CancelSignal,
+		on_progress: Option<ShellProgressCallback>,
+	) -> Result<ShellOutput> {
 		if is_cancelled(&cancel) {
 			return Err(ApiError::cancelled());
 		}
@@ -82,6 +102,9 @@ impl Shell for PiShellAdapter {
 			let mut sink = BoundedText::new(cap);
 			while let Ok(chunk) = rx.recv_async().await {
 				sink.push(&chunk);
+				if let Some(on_progress) = &on_progress {
+					on_progress(chunk);
+				}
 			}
 			sink
 		});
@@ -365,6 +388,28 @@ mod tests {
 		let _ = tx.send(true);
 		let result = handle.await.expect("join");
 		assert_eq!(result.expect_err("cancelled").code, ErrorCode::Cancelled);
+		let _ = std::fs::remove_dir_all(workspace);
+	}
+
+	#[tokio::test]
+	async fn progress_callback_receives_live_chunks() {
+		let workspace = temp_workspace();
+		let shell = PiShellAdapter::new(workspace.clone(), 30_000, 65_536).expect("shell");
+		let (_tx, rx) = watch::channel(false);
+		let chunks = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+		let progress: ShellProgressCallback = {
+			let chunks = std::sync::Arc::clone(&chunks);
+			std::sync::Arc::new(move |chunk: String| {
+				chunks.lock().expect("chunks").push(chunk);
+			})
+		};
+		let output = shell
+			.exec_with_progress("printf 'hel'; printf 'lo'", None, rx, Some(progress))
+			.await
+			.expect("output");
+		let collected = chunks.lock().expect("chunks").join("");
+		assert_eq!(collected, "hello", "progress chunks carry the produced output");
+		assert_eq!(output.stdout, "hello", "final output stays authoritative");
 		let _ = std::fs::remove_dir_all(workspace);
 	}
 

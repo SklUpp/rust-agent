@@ -585,6 +585,15 @@ pub enum AgentEvent {
 		#[serde(default, skip_serializing_if = "String::is_empty")]
 		args_summary: String,
 	},
+	/// Incremental output chunk from a still-running tool (bash via the
+	/// `Shell::exec_with_progress` port): delta semantics like
+	/// `assistant.delta` — consumers append `text` to the running tool
+	/// keyed by `call_id`. Ephemeral (no `seq`, never journaled); the
+	/// durable `tool.result` that follows supersedes it and stays
+	/// authoritative. Adapted from pi-agent `ToolUpdate`
+	/// (crates/pi-agent/src/loop.rs:328-332), narrowed to a text delta.
+	#[serde(rename = "tool.update")]
+	ToolUpdate { session_id: String, call_id: String, text: String },
 	#[serde(rename = "tool.result")]
 	ToolResult {
 		session_id: String,

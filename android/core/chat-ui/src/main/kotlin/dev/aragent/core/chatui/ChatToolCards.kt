@@ -116,6 +116,8 @@ fun ToolExecutionCard(
         tool.name,
         tool.args,
         tool.output,
+        tool.partialOutput,
+        tool.running,
         tool.detailsJson,
         tool.isError,
         tool.errorCode,
@@ -255,7 +257,7 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
     if (tools.isEmpty()) return
     val first = tools.first()
     var expanded by rememberSaveable(first.id) { mutableStateOf(false) }
-    val presentations = remember(tools.map { listOf(it.id, it.name, it.args, it.detailsJson, it.output) }) { tools.map { buildToolPresentation(it) } }
+    val presentations = remember(tools.map { listOf(it.id, it.name, it.args, it.detailsJson, it.output, it.partialOutput, it.running) }) { tools.map { buildToolPresentation(it) } }
     val anyFailed = tools.any { it.isError && !it.isBenignSkip() }
     val titleColor = if (anyFailed) {
         MaterialTheme.colorScheme.error
@@ -720,7 +722,14 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         }
         else -> tool.args
     }
-    val outputText = if (
+    val hasPartialOutput = tool.running && tool.partialOutput.isNotEmpty()
+    val outputText = if (hasPartialOutput) {
+        // Live partial output while the tool runs (engine `tool.update`
+        // deltas accumulated by the VM): the collapsed (and expanded)
+        // preview shows it, tail-scrolled, until the final output
+        // lands and supersedes it.
+        tool.partialOutput
+    } else if (
         (toolName == "write" || toolName == "edit") &&
             tool.output.trim().equals("ok", ignoreCase = true)
     ) {

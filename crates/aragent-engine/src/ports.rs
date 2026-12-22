@@ -145,9 +145,31 @@ pub struct ShellOutput {
 	pub timed_out: bool,
 }
 
+/// Incremental shell output chunk, invoked as the shell produces it
+/// (mirrors pi-shell's `on_chunk: Option<Sender<String>>` drain,
+/// crates/pi-shell/src/shell.rs:277, and the shape of [`DeltaCallback`]).
+/// The `String` is one produced delta chunk, not a cumulative
+/// snapshot: consumers append.
+pub type ShellProgressCallback = Arc<dyn Fn(String) + Send + Sync>;
+
 #[async_trait]
 pub trait Shell: Send + Sync {
 	async fn exec(&self, command: &str, timeout: Option<std::time::Duration>, cancel: CancelSignal) -> Result<ShellOutput>;
+	/// Streaming exec: `on_progress` receives each output chunk while
+	/// the command still runs. The default keeps every existing port
+	/// working by ignoring the callback (buffered exec, no live
+	/// updates); hosts whose shell streams — the Android adapter over
+	/// `pi-shell` — override it.
+	async fn exec_with_progress(
+		&self,
+		command: &str,
+		timeout: Option<std::time::Duration>,
+		cancel: CancelSignal,
+		on_progress: Option<ShellProgressCallback>,
+	) -> Result<ShellOutput> {
+		let _ = on_progress;
+		self.exec(command, timeout, cancel).await
+	}
 }
 
 #[async_trait]
