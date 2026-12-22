@@ -262,6 +262,21 @@ mod tests {
 		assert_eq!(value["arguments"]["command"], "ls");
 		assert_eq!(value["args_summary"], "bash ls");
 
+		let user = AgentEvent::UserMessage {
+			session_id: "s-1".to_string(),
+			seq: 1,
+			ts: 1230,
+			turn_id: "t-1".to_string(),
+			text: "hello".to_string(),
+			prompt_id: Some("p-1".to_string()),
+		};
+		let value: Value = serde_json::from_str(&encode_event(&user)).expect("parse event");
+		assert_eq!(value["type"], "user.message");
+		assert_eq!(value["seq"], 1);
+		assert_eq!(value["turn_id"], "t-1");
+		assert_eq!(value["text"], "hello");
+		assert_eq!(value["prompt_id"], "p-1");
+
 		let finished = AgentEvent::TurnFinished {
 			session_id: "s-1".to_string(),
 			seq: 4,

@@ -1338,7 +1338,7 @@ class AgentChatViewModel(
                         // follow-up: restore the draft, undo the queued
                         // stat increment, surface only the error.
                         state.copy(
-                            input = text,
+                            input = state.input.takeIf { it.isNotBlank() } ?: text,
                             error = responseError(response),
                             sessionStats = state.sessionStats?.copy(
                                 userMessages = (state.sessionStats.userMessages - 1).coerceAtLeast(0),
@@ -1813,6 +1813,10 @@ class AgentChatViewModel(
                 if (seq != null && optimisticId != null) {
                     messageSeqById[optimisticId] = seq
                 }
+                val fallbackId = "user-seq-$seq"
+                if (seq != null && optimisticId == null) {
+                    messageSeqById[fallbackId] = seq
+                }
                 _state.update { state ->
                     val existingIndex = if (optimisticId == null) {
                         -1
@@ -1834,8 +1838,7 @@ class AgentChatViewModel(
                             },
                         )
                     } else {
-                        val messageId = optimisticId ?: "user-seq-$seq"
-                        if (seq != null) messageSeqById[messageId] = seq
+                        val messageId = optimisticId ?: fallbackId
                         state.copy(
                             timeline = state.timeline + ChatTimelineItem.Message(
                                 ChatMessage(
