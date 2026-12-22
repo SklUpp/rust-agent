@@ -903,6 +903,30 @@ fn normalize_path_segment(segment: &str) -> String {
 fn merge_path_values(_existing: &str, incoming: &str) -> String {
 	incoming.to_string()
 }
+/// Termux: the app process PATH usually lacks `$PREFIX/bin`, so `python3`
+/// installed via `pkg install python` is invisible to shell/eval. Prepend
+/// `$PREFIX/bin` when `PREFIX` is set and it is not already a PATH segment.
+/// No-op (verbatim PATH) when `PREFIX` is unset/empty or already present.
+fn prepend_prefix_bin_to_path(path: Option<&str>, prefix: Option<&str>) -> Option<String> {
+	let prefix = prefix.filter(|value| !value.is_empty())?;
+	let bin = std::path::Path::new(prefix).join("bin");
+	let Some(path) = path else {
+		return Some(bin.to_string_lossy().into_owned());
+	};
+	if std::env::split_paths(path).any(|segment| segment == bin) {
+		return Some(path.to_string());
+	}
+	if path.is_empty() {
+		return Some(bin.to_string_lossy().into_owned());
+	}
+	let mut segments = vec![bin];
+	segments.extend(std::env::split_paths(path));
+	Some(
+		std::env::join_paths(&segments)
+			.map_or_else(|_| path.to_string(), |joined| joined.to_string_lossy().into_owned()),
+	)
+}
+
 
 #[cfg(test)]
 async fn create_session(config: &ShellConfig) -> Result<ShellSessionCore> {
@@ -971,6 +995,7 @@ fn copy_env_into_shell(
 	env: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> Result<()> {
 	let mut merged_path: Option<String> = None;
+	let mut prefix: Option<String> = None;
 	for (key, value) in env {
 		// A key or value that cannot be decoded as Unicode is unusable; drop
 		// it rather than panicking startup for a corrupt host environment.
@@ -980,6 +1005,9 @@ fn copy_env_into_shell(
 		let normalized_key = normalize_env_key(key);
 		if should_skip_env_var(normalized_key) {
 			continue;
+		}
+		if normalized_key == "PREFIX" {
+			prefix = Some(value.to_string());
 		}
 		if normalized_key == "PATH" {
 			merged_path = Some(match merged_path {
@@ -1002,6 +1030,7 @@ fn copy_env_into_shell(
 	{
 		merged_path = Some(value.to_string_lossy().into_owned());
 	}
+	merged_path = prepend_prefix_bin_to_path(merged_path.as_deref(), prefix.as_deref()).or(merged_path);
 
 	if let Some(path_value) = &merged_path {
 		let mut var = ShellVariable::new(ShellValue::String(path_value.clone()));
@@ -2426,6 +2455,34 @@ mod tests {
 		assert_eq!(value("HOME").as_deref(), Some("/home/tester"), "valid entry copied");
 		assert!(value("GHOSTTY_BIN_DIR").is_none(), "non-UTF-8 value must be skipped");
 		assert!(value("BAD").is_none(), "non-UTF-8 key must be skipped");
+	}
+
+	#[test]
+	fn prepend_prefix_bin_to_path_cases() {
+		let sep = std::path::MAIN_SEPARATOR;
+		let prefix = format!("{sep}data{sep}com.termux{sep}files{sep}usr");
+		let bin = format!("{prefix}{sep}bin");
+		let usr_bin = format!("{sep}usr{sep}bin");
+		let joined = |parts: &[&str]| {
+			std::env::join_paths(parts.iter().map(std::path::Path::new))
+				.expect("join paths")
+				.to_string_lossy()
+				.into_owned()
+		};
+		// PREFIX set, bin absent: prepended.
+		assert_eq!(
+			prepend_prefix_bin_to_path(Some(&usr_bin), Some(&prefix)).as_deref(),
+			Some(joined(&[&bin, &usr_bin]).as_str())
+		);
+		// PREFIX absent/empty: verbatim PATH, and no PATH invented.
+		assert_eq!(prepend_prefix_bin_to_path(Some(&usr_bin), None).as_deref(), Some(usr_bin.as_str()));
+		assert_eq!(prepend_prefix_bin_to_path(None, None), None);
+		assert_eq!(prepend_prefix_bin_to_path(Some(&usr_bin), Some("")).as_deref(), Some(usr_bin.as_str()));
+		// Already present: verbatim, not duplicated.
+		let present = joined(&[&bin, &usr_bin]);
+		assert_eq!(prepend_prefix_bin_to_path(Some(&present), Some(&prefix)).as_deref(), Some(present.as_str()));
+		// No PATH at all but PREFIX set: PATH is just $PREFIX/bin.
+		assert_eq!(prepend_prefix_bin_to_path(None, Some(&prefix)).as_deref(), Some(bin.as_str()));
 	}
 
 	#[cfg(unix)]

@@ -2237,6 +2237,9 @@ impl SessionActor {
 				} else if let Some(code) = output.exit_code {
 					if code != 0 {
 						content.push_str(&format!("\n[Exit code: {code}]"));
+						if code == 127 {
+							content.push_str("\npython3 not found on PATH (in Termux: pkg install python)");
+						}
 					}
 				} else {
 					content.push_str("\n[Exit code: unknown]");
