@@ -407,7 +407,7 @@ private fun ThinkingBlock(
             val bodyModifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = THINKING_EXPANDED_MAX_HEIGHT)
-                .nestedScroll(blockParentScrollConnection)
+                .nestedScroll(blockParentScrollConnectionFor(scrollState))
                 .verticalScroll(scrollState)
                 .padding(start = 2.dp, end = 2.dp, bottom = 8.dp)
             if (selectable) {

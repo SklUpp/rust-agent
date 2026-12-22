@@ -45,6 +45,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,14 +68,15 @@ private val EXPANDED_DIFF_MAX_HEIGHT = 320.dp
 
 /** Consumes leftover scroll/fling so inner previews never drag the outer
  *  timeline once they reach their own ends. */
-internal val blockParentScrollConnection = object : NestedScrollConnection {
+internal fun blockParentScrollConnectionFor(state: ScrollState) = object : NestedScrollConnection {
     override fun onPostScroll(
         consumed: Offset,
         available: Offset,
         source: NestedScrollSource,
-    ): Offset = available
+    ): Offset = if (state.maxValue > 0) available else Offset.Zero
 
-    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = available
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+        if (state.maxValue > 0) available else Velocity.Zero
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -91,6 +93,9 @@ fun ToolExecutionCard(
         tool.name,
         tool.args,
         tool.output,
+        tool.detailsJson,
+        tool.isError,
+        tool.errorCode,
         tool.editContextBefore,
         tool.editContextAfter,
     ) {
@@ -247,32 +252,46 @@ private fun CollapsedToolPreview(
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val diffLines = presentation.diffLines
-        Column(modifier = Modifier.fillMaxWidth()) {
+    val diffScrollState = rememberTailScrollState()
+    val outputScrollState = rememberTailScrollState()
+    Column(modifier = Modifier.fillMaxWidth()) {
         if (diffLines != null) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = COLLAPSED_DIFF_MAX_HEIGHT)
-                    .nestedScroll(blockParentScrollConnection)
-                    .verticalScroll(rememberTailScrollState())
+                    .nestedScroll(blockParentScrollConnectionFor(diffScrollState))
+                    .verticalScroll(diffScrollState)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 DiffLinesView(lines = diffLines)
             }
         } else {
-            if (presentation.primaryText.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = COLLAPSED_SECTION_MAX_HEIGHT)
-                        .nestedScroll(blockParentScrollConnection)
-                        .verticalScroll(rememberTailScrollState())
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    VerbatimSection(
-                        text = presentation.primaryText,
-                        color = outputColor,
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (presentation.argsInline.isNotBlank()) {
+                    Text(
+                        text = "└─ ${presentation.argsInline}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
+                }
+                if (presentation.primaryText.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = COLLAPSED_SECTION_MAX_HEIGHT)
+                            .nestedScroll(blockParentScrollConnectionFor(outputScrollState))
+                            .verticalScroll(outputScrollState)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        VerbatimSection(
+                            text = presentation.primaryText,
+                            color = outputColor,
+                        )
+                    }
                 }
             }
         }
@@ -286,32 +305,61 @@ private fun ExpandedToolPreview(
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val diffLines = presentation.diffLines
-        Column(modifier = Modifier.fillMaxWidth()) {
+    val diffScrollState = rememberTailScrollState()
+    val argsScrollState = rememberScrollState()
+    val outputScrollState = rememberTailScrollState()
+    Column(modifier = Modifier.fillMaxWidth()) {
         if (diffLines != null) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = EXPANDED_DIFF_MAX_HEIGHT)
-                    .nestedScroll(blockParentScrollConnection)
-                    .verticalScroll(rememberTailScrollState())
+                    .nestedScroll(blockParentScrollConnectionFor(diffScrollState))
+                    .verticalScroll(diffScrollState)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 DiffLinesView(lines = diffLines)
             }
         } else {
-            if (presentation.primaryText.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = EXPANDED_SECTION_MAX_HEIGHT)
-                        .nestedScroll(blockParentScrollConnection)
-                        .verticalScroll(rememberTailScrollState())
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    VerbatimSection(
-                        text = presentation.primaryText,
-                        color = outputColor,
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (presentation.argsText.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.tool_args),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = EXPANDED_SECTION_MAX_HEIGHT)
+                            .nestedScroll(blockParentScrollConnectionFor(argsScrollState))
+                            .verticalScroll(argsScrollState)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        VerbatimSection(
+                            text = presentation.argsText,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (presentation.argsText.isNotBlank() && presentation.primaryText.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                }
+                if (presentation.primaryText.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = EXPANDED_SECTION_MAX_HEIGHT)
+                            .nestedScroll(blockParentScrollConnectionFor(outputScrollState))
+                            .verticalScroll(outputScrollState)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        VerbatimSection(
+                            text = presentation.primaryText,
+                            color = outputColor,
+                        )
+                    }
                 }
             }
         }
@@ -542,6 +590,8 @@ private data class ToolPresentation(
     val outputText: String,
     val diffLines: List<DiffLine>?,
     val primaryText: String,
+    val argsInline: String,
+    val argsText: String,
 )
 
 private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
@@ -582,6 +632,7 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         failedEdit -> inputText
         else -> outputText
     }
+    val (argsInline, argsText) = toolArgsPresentation(toolName, args, tool.args, isDiffEdit)
     val header = when {
         toolName == "edit" -> {
             val path = editPath(args, tool.args)
@@ -597,6 +648,8 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         inputText = inputText,
         outputText = outputText,
         primaryText = primaryText,
+        argsInline = argsInline,
+        argsText = argsText,
         diffLines = diffLines,
     )
 }
@@ -666,7 +719,9 @@ private fun structuredTodoText(detailsJson: String): String? {
     if (detailsJson.isBlank()) return null
     val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return null
     val phases = (root.entries["phases"] as? JsonValue.Arr)?.items ?: return null
+    val errorText = (root.entries["error"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() }
     val lines = ArrayList<String>()
+    if (errorText != null) lines += "error: $errorText"
     for (phaseValue in phases) {
         val phase = phaseValue as? JsonValue.Obj ?: continue
         val name = (phase.entries["name"] as? JsonValue.Str)?.value.orEmpty()
@@ -695,6 +750,58 @@ private fun structuredTodoText(detailsJson: String): String? {
         }
     }
     return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+}
+
+/** Args presentation in OMP style: collapsed gets one inline
+ *  `└─ key=value, …` summary line; expanded gets readable lines.
+ *  bash/write/think show their verbatim payload (command/content/
+ *  thoughts); diff edits and todo render their structured bodies
+ *  instead (empty here). */
+private fun toolArgsPresentation(
+    toolName: String,
+    args: Map<String, JsonValue>?,
+    rawArgs: String,
+    isDiffEdit: Boolean,
+): Pair<String, String> {
+    if (isDiffEdit || toolName == "todo") return "" to ""
+    val verbatim = when (toolName) {
+        "bash", "shell" -> verbatimStringArg(args, "command")
+        "write" -> verbatimStringArg(args, "content")
+        "think" -> verbatimStringArg(args, "thoughts", "thought")
+        else -> null
+    }
+    if (verbatim != null) {
+        val inline = verbatim.lineSequence().firstOrNull()?.trim().orEmpty()
+        return inline to verbatim
+    }
+    if (args.isNullOrEmpty()) return "" to rawArgs.trim()
+    val shownKeys = setOf("path", "file_path", "file", "filename", "pattern", "pat")
+    val inlineParts = ArrayList<String>()
+    var extra = 0
+    for ((key, value) in args) {
+        if (key in shownKeys) continue
+        if (inlineParts.size < 3) {
+            inlineParts += "$key=${inlineValue(value)}"
+        } else {
+            extra++
+        }
+    }
+    val inline = inlineParts.joinToString(", ") + if (extra > 0) ", …" else ""
+    val text = args.entries.joinToString("\n") { (key, value) ->
+        "$key: ${inlineValue(value, multiline = true)}"
+    }
+    return inline to text
+}
+
+private fun inlineValue(value: JsonValue, multiline: Boolean = false): String = when (value) {
+    is JsonValue.Str -> if (multiline) value.value else value.value.replace('\n', ' ').take(60)
+    is JsonValue.Scalar -> value.value
+    is JsonValue.Arr -> value.items.joinToString(prefix = "[", postfix = "]", limit = 4) {
+        inlineValue(it)
+    }
+    is JsonValue.Obj -> value.entries.entries.joinToString(prefix = "{", postfix = "}", limit = 3) {
+            (key, inner) -> "$key=${inlineValue(inner)}"
+    }
 }
 
 private fun parseToolArgs(raw: String): Map<String, JsonValue>? {

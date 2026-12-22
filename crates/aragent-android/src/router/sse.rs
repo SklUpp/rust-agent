@@ -86,9 +86,11 @@ fn nonempty_string(value: Option<&Value>) -> Option<String> {
 }
 
 fn first_reasoning_text(object: &Map<String, Value>) -> Option<String> {
+	// Array-of-parts reasoning (some gateways) is joined like content
+	// parts; dropping it would glue the surrounding chunks together.
 	["reasoning_content", "reasoning", "reasoning_text"]
 		.into_iter()
-		.find_map(|key| nonempty_string(object.get(key)))
+		.find_map(|key| extract_content(object.get(key)).or_else(|| nonempty_string(object.get(key))))
 }
 
 fn usage_count(object: &Map<String, Value>, key: &str) -> Option<u64> {
@@ -1611,6 +1613,11 @@ mod tests {
 		assert_eq!(chunk.refusal.as_deref(), Some("no"));
 		assert_eq!(chunk.tool_call_deltas[0].index, Some(1));
 		assert_eq!(chunk.tool_call_deltas[0].arguments_delta.as_deref(), Some(r#"{"command":"ls"}"#));
+
+		let chunk = parse(
+			r#"data: {"choices":[{"delta":{"reasoning_content":[{"type":"thinking","text":"deep "},{"type":"thinking","text":"thought"}]}}]}"#,
+		);
+		assert_eq!(chunk.reasoning.as_deref(), Some("deep thought"));
 	}
 
 	#[test]

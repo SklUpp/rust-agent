@@ -729,13 +729,14 @@ private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> 
     val phases = root["phases"] as? JsonArray ?: return emptyList()
     val result = ArrayList<TodoUiItem>()
     for (phase in phases) {
-        val phaseName = phase.jsonObject["name"]?.jsonPrimitive?.contentOrNull ?: ""
-        val tasks = phase.jsonObject["tasks"]?.jsonArray ?: continue
+        val phaseObject = phase as? JsonObject ?: continue
+        val phaseName = (phaseObject["name"] as? JsonPrimitive)?.contentOrNull ?: ""
+        val tasks = phaseObject["tasks"] as? JsonArray ?: continue
         for (task in tasks) {
-            val obj = task.jsonObject
-            val content = obj["content"]?.jsonPrimitive?.contentOrNull
+            val obj = task as? JsonObject ?: continue
+            val content = (obj["content"] as? JsonPrimitive)?.contentOrNull
                 ?.takeIf { it.isNotBlank() } ?: continue
-            val status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "pending"
+            val status = (obj["status"] as? JsonPrimitive)?.contentOrNull ?: "pending"
             result += TodoUiItem(content = content, status = status, phase = phaseName)
         }
     }
