@@ -1262,7 +1262,7 @@ class AgentChatViewModel(
 
     fun sendMessage() {
         val snapshot = _state.value
-        if (snapshot.running || !snapshot.connected) return
+        if (!snapshot.connected) return
         val sessionId = snapshot.sessionId
         if (sessionId == null) {
             _state.update { it.copy(error = "no active session") }
@@ -1276,27 +1276,42 @@ class AgentChatViewModel(
         }
         val promptId = UUID.randomUUID().toString()
         val model = snapshot.model.trim()
-        activeTurnStarted = false
-        _state.update { state ->
-            state.copy(
-                input = "",
-                running = true,
-                cancelling = false,
-                approval = null,
-                error = null,
-                phase = UiPhase.Thinking,
-                sessionStats = state.sessionStats?.copy(
-                    userMessages = state.sessionStats.userMessages + 1,
-                ),
-                timeline = state.timeline + ChatTimelineItem.Message(
-                    ChatMessage(
-                        id = "user-$promptId",
-                        role = "user",
-                        text = text,
-                        createdAt = nowMs(),
+        if (snapshot.running) {
+            // Follow-up queued in the engine: no optimistic bubble yet —
+            // the journaled UserMessage arrives live when the queued
+            // turn drains after the current one.
+            _state.update { state ->
+                state.copy(
+                    input = "",
+                    error = null,
+                    sessionStats = state.sessionStats?.copy(
+                        userMessages = state.sessionStats.userMessages + 1,
                     ),
-                ),
-            )
+                )
+            }
+        } else {
+            activeTurnStarted = false
+            _state.update { state ->
+                state.copy(
+                    input = "",
+                    running = true,
+                    cancelling = false,
+                    approval = null,
+                    error = null,
+                    phase = UiPhase.Thinking,
+                    sessionStats = state.sessionStats?.copy(
+                        userMessages = state.sessionStats.userMessages + 1,
+                    ),
+                    timeline = state.timeline + ChatTimelineItem.Message(
+                        ChatMessage(
+                            id = "user-$promptId",
+                            role = "user",
+                            text = text,
+                            createdAt = nowMs(),
+                        ),
+                    ),
+                )
+            }
         }
         viewModelScope.launch {
             val response = sendRequest(

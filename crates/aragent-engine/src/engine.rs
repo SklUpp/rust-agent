@@ -99,6 +99,14 @@ struct TurnPromptInput {
 	model: String,
 }
 
+/// A follow-up prompt accepted while a turn is running: journaled only
+/// when drained after the current turn, so it is session-local (lost on
+/// shutdown/reopen, kept across cancel).
+struct QueuedPrompt {
+	input: TurnPromptInput,
+	turn_id: String,
+}
+
 // PromptRecord is defined in ports.rs next to the fold that rebuilds it.
 
 struct ActiveSession {
@@ -132,6 +140,7 @@ struct SessionActor {
 	model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
 	running: Arc<AtomicBool>,
 	cancel_slot: CancelSlot,
+	pending_followups: Arc<std::sync::Mutex<std::collections::VecDeque<QueuedPrompt>>>,
 }
 
 /// Context-file assembly caps (minimal-adapter decisions, no TS equivalent
@@ -252,6 +261,7 @@ impl SessionActor {
 			config,
 			running,
 			cancel_slot,
+			pending_followups: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
 		}
 	}
 
@@ -284,6 +294,29 @@ impl SessionActor {
 					}
 					if let Err(error) = validate_prompt(&input, self.config.max_text_bytes) {
 						let _ = reply.send(Err(error));
+						continue;
+					}
+					if !self
+						.pending_followups
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner)
+						.is_empty()
+					{
+						// Follow-ups are already queued: keep FIFO order.
+						let queued_turn_id = unique_id("t");
+						self.prompt_records.insert(
+							input.prompt_id.clone(),
+							PromptRecord {
+								text: input.text.clone(),
+								turn_id: queued_turn_id.clone(),
+								seq: None,
+							},
+						);
+						self.pending_followups
+							.lock()
+							.unwrap_or_else(std::sync::PoisonError::into_inner)
+							.push_back(QueuedPrompt { input, turn_id: queued_turn_id.clone() });
+						let _ = reply.send(Ok((queued_turn_id, None)));
 						continue;
 					}
 					let turn_id = unique_id("t");
@@ -335,6 +368,62 @@ impl SessionActor {
 					}
 				},
 			}
+			while let Some(queued) = self.pop_followup() {
+				if matches!(self.run_queued(&queued, &mut rx).await, TurnInterrupt::Shutdown) {
+					return;
+				}
+			}
+		}
+	}
+
+	fn pop_followup(&self) -> Option<QueuedPrompt> {
+		self.pending_followups
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.pop_front()
+	}
+
+	async fn run_queued(
+		&mut self,
+		queued: &QueuedPrompt,
+		rx: &mut mpsc::Receiver<ActorCommand>,
+	) -> TurnInterrupt {
+		let input = &queued.input;
+		let turn_id = queued.turn_id.clone();
+		self.running.store(true, Ordering::SeqCst);
+		if self
+			.append_event(EventKind::UserMessage {
+				turn_id: turn_id.clone(),
+				data: UserMessageData {
+					text: input.text.clone(),
+					prompt_id: Some(input.prompt_id.clone()),
+				},
+			})
+			.await
+			.is_err()
+		{
+			// Mirror the idle prompt path: nothing was started, the
+			// queued prompt is dropped with the journal error.
+			self.running.store(false, Ordering::SeqCst);
+			return TurnInterrupt::Finished(Ok(()));
+		}
+		let (cancel_tx, cancel_rx) = watch::channel(false);
+		*self.lock_cancel_slot() = Some(cancel_tx);
+		self.emit(AgentEvent::TurnStarted {
+			session_id: self.session_id.clone(),
+			turn_id: turn_id.clone(),
+		});
+		let outcome = self.run_turn_interactive(input, &turn_id, cancel_rx, rx).await;
+		*self.lock_cancel_slot() = None;
+		self.running.store(false, Ordering::SeqCst);
+		match outcome {
+			TurnInterrupt::Finished(Err(error)) => {
+				let _ = self
+					.finish_turn(&turn_id, TurnStatus::Failed, Some(error), None)
+					.await;
+				TurnInterrupt::Finished(Ok(()))
+			},
+			other => other,
 		}
 	}
 
@@ -345,22 +434,67 @@ impl SessionActor {
 		cancel: CancelSignal,
 		rx: &mut mpsc::Receiver<ActorCommand>,
 	) -> TurnInterrupt {
-		let records = self.prompt_records.clone();
+		let records = Arc::new(std::sync::Mutex::new(self.prompt_records.clone()));
+		let followups = Arc::clone(&self.pending_followups);
+		let max_text_bytes = self.config.max_text_bytes;
 		let cancel_slot = self.cancel_slot.clone();
 		let turn = self.run_turn(input, turn_id, cancel);
 		tokio::pin!(turn);
 		loop {
 			tokio::select! {
-				result = &mut turn => return TurnInterrupt::Finished(result),
+				result = &mut turn => {
+					if let Ok(shared) = records.lock() {
+						for (prompt_id, record) in shared.iter() {
+							self.prompt_records
+								.entry(prompt_id.clone())
+								.or_insert_with(|| record.clone());
+						}
+					}
+					return TurnInterrupt::Finished(result);
+				},
 				command = rx.recv() => {
 					match command {
 						Some(ActorCommand::Prompt { input, reply }) => {
-							let response = match records.get(&input.prompt_id) {
-								Some(record) if record.text == input.text => Ok((record.turn_id.clone(), record.seq)),
-								Some(_) => Err(ApiError::conflict("prompt_id already used with different text")),
-								None => Err(ApiError::conflict("a turn is already running")),
+							let existing = {
+								let locked = records
+									.lock()
+									.unwrap_or_else(std::sync::PoisonError::into_inner);
+								locked.get(&input.prompt_id).map(|record| {
+									if record.text == input.text {
+										Ok((record.turn_id.clone(), record.seq))
+									} else {
+										Err(ApiError::conflict("prompt_id already used with different text"))
+									}
+								})
 							};
-							let _ = reply.send(response);
+							if let Some(response) = existing {
+								let _ = reply.send(response);
+								continue;
+							}
+							if let Err(error) = validate_prompt(&input, max_text_bytes) {
+								let _ = reply.send(Err(error));
+								continue;
+							}
+							// Follow-up queue: accepted now (idempotency
+							// record with seq=None), journaled when drained
+							// after this turn; cancel keeps it, shutdown drops it.
+							let queued_turn_id = unique_id("t");
+							records
+								.lock()
+								.unwrap_or_else(std::sync::PoisonError::into_inner)
+								.insert(
+									input.prompt_id.clone(),
+									PromptRecord {
+										text: input.text.clone(),
+										turn_id: queued_turn_id.clone(),
+										seq: None,
+									},
+								);
+							followups
+								.lock()
+								.unwrap_or_else(std::sync::PoisonError::into_inner)
+								.push_back(QueuedPrompt { input, turn_id: queued_turn_id.clone() });
+							let _ = reply.send(Ok((queued_turn_id, None)));
 						},
 						Some(ActorCommand::Rename { reply, .. }) => {
 							let _ = reply.send(Err(ApiError::conflict("a turn is already running")));
@@ -3267,6 +3401,85 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn prompt_during_turn_is_queued_and_runs_after() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let mut responses = std::collections::VecDeque::new();
+		for text in ["one", "ok"] {
+			responses.push_back(ModelResponse {
+				text: text.to_string(),
+				tool_calls: Vec::new(),
+				reasoning: String::new(),
+				usage: None,
+				finish_reason: Some("stop".to_string()),
+			});
+		}
+		let host = AppHost::new(
+			Arc::new(MemorySessionLog::default()),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::clone(&requests),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
+		)
+		.await
+		.expect("first prompt");
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+		while !sink_events
+			.lock()
+			.expect("events")
+			.iter()
+			.any(|event| matches!(event, AgentEvent::TurnStarted { .. }))
+		{
+			assert!(std::time::Instant::now() < deadline, "turn did not start");
+			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+		}
+		// Second prompt while running: queued, accepted immediately.
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+		)
+		.await
+		.expect("queued prompt accepted");
+		// Duplicate of the queued prompt resolves idempotently.
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+		)
+		.await
+		.expect("duplicate queued prompt accepted");
+		wait_for_completed(&sink_events, 2).await;
+		let recorded = requests.lock().expect("requests");
+		assert_eq!(recorded.len(), 2, "queued prompt ran exactly one extra turn");
+		assert!(
+			format!("{:?}", recorded[1].messages).contains("second"),
+			"second turn sees queued text: {:?}",
+			recorded[1].messages
+		);
+		assert!(
+			format!("{:?}", recorded[1].messages).contains("one"),
+			"second turn sees first answer: {:?}",
+			recorded[1].messages
+		);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
 	async fn transient_stream_error_is_retried_before_journaling() {
 		struct FlakyModel {
 			calls: Arc<Mutex<usize>>,
@@ -3384,8 +3597,8 @@ mod tests {
 		assert!(
 			events.iter().any(|event| matches!(
 				event,
-				AgentEvent::ToolResult { ok, content, .. }
-					if !*ok && content.as_deref().is_some_and(|c| c.contains("skipped"))
+				AgentEvent::ToolResult { ok, error, .. }
+					if !*ok && error.as_ref().is_some_and(|e| e.message.contains("skipped"))
 			)),
 			"skipped tool result journaled: {events:?}"
 		);

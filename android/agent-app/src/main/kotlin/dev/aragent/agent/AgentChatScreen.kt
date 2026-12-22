@@ -788,8 +788,8 @@ private fun SessionStatRow(label: String, value: String) {
 
 @Composable
 private fun InterruptedBanner(state: AgentChatUiState) {
-    val calls = state.interruptedCalls
-    val turns = state.interruptedTurns
+    val calls = state.sessionInfo.interruptedCalls
+    val turns = state.sessionInfo.interruptedTurns
     var dismissed by remember(state.sessionId, calls, turns) { mutableStateOf(false) }
     if ((calls > 0 || turns > 0) && !dismissed) {
         Surface(

@@ -49,7 +49,7 @@ fun ChatComposerCore(
     maxLines: Int = 6,
     applyImePadding: Boolean = true,
 ) {
-    val canSend = enabled && sendEnabled && draft.isNotBlank() && !streaming
+    val canSend = enabled && sendEnabled && draft.isNotBlank()
     val cancellingDescription = stringResource(R.string.cancelling_turn)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
