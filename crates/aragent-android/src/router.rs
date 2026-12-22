@@ -574,10 +574,25 @@ impl RouterModelGateway {
 fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 	let parsed: ModelsResponse = serde_json::from_slice(body)
 		.map_err(|_| ApiError::new(ErrorCode::Protocol, "invalid router model list JSON"))?;
+	fn positive(value: Option<serde_json::Value>) -> Option<u64> {
+		value.and_then(|v| v.as_u64()).filter(|n| *n > 0)
+	}
+	fn text(value: Option<serde_json::Value>) -> Option<String> {
+		value.and_then(|v| v.as_str().map(str::to_string))
+	}
 	Ok(parsed
 		.data
 		.into_iter()
-		.map(|entry| ModelInfo { id: entry.id })
+		.map(|entry| ModelInfo {
+			id: entry.id,
+			context_window: positive(entry.context_window)
+				.or_else(|| positive(entry.context_length))
+				.or_else(|| positive(entry.max_model_len)),
+			max_output_tokens: positive(entry.max_output_tokens)
+				.or_else(|| positive(entry.max_tokens)),
+			display_name: text(entry.display_name).or_else(|| text(entry.name)),
+			owned_by: text(entry.owned_by),
+		})
 		.collect())
 }
 
@@ -589,6 +604,22 @@ struct ModelsResponse {
 #[derive(Debug, Deserialize)]
 struct ModelEntry {
 	id: String,
+	#[serde(default)]
+	context_window: Option<serde_json::Value>,
+	#[serde(default)]
+	context_length: Option<serde_json::Value>,
+	#[serde(default)]
+	max_model_len: Option<serde_json::Value>,
+	#[serde(default)]
+	max_output_tokens: Option<serde_json::Value>,
+	#[serde(default)]
+	max_tokens: Option<serde_json::Value>,
+	#[serde(default)]
+	display_name: Option<serde_json::Value>,
+	#[serde(default)]
+	name: Option<serde_json::Value>,
+	#[serde(default)]
+	owned_by: Option<serde_json::Value>,
 }
 
 fn status_error(status: reqwest::StatusCode) -> ApiError {
@@ -724,6 +755,26 @@ mod tests {
 			parse_models(br#"{"data":[{"id":"b"},{"id":"a"},{"id":"b"},{"id":""}]}"#).expect("models");
 		let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
 		assert_eq!(ids, vec!["b", "a", "b", ""]);
+	}
+
+	#[test]
+	fn model_list_parses_metadata_aliases_and_skips_garbage() {
+		let models = parse_models(
+			br#"{"data":[
+				{"id":"a","context_length":200000,"max_tokens":8192,"display_name":"A","owned_by":"opencode-go"},
+				{"id":"b","context_window":"128k","max_output_tokens":-1},
+				{"id":"c","max_model_len":64000,"name":"C"}
+			]}"#,
+		)
+		.expect("models");
+		assert_eq!(models[0].context_window, Some(200000));
+		assert_eq!(models[0].max_output_tokens, Some(8192));
+		assert_eq!(models[0].display_name.as_deref(), Some("A"));
+		assert_eq!(models[0].owned_by.as_deref(), Some("opencode-go"));
+		assert_eq!(models[1].context_window, None);
+		assert_eq!(models[1].max_output_tokens, None);
+		assert_eq!(models[2].context_window, Some(64000));
+		assert_eq!(models[2].display_name.as_deref(), Some("C"));
 	}
 
 	#[test]

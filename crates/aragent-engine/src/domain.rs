@@ -340,9 +340,17 @@ pub struct SessionSnapshot {
 	pub interrupted_turns: Vec<TurnId>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelInfo {
 	pub id: String,
+	#[serde(default, skip_serializing_if = "Option::is_none", alias = "context_length")]
+	pub context_window: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none", alias = "max_tokens")]
+	pub max_output_tokens: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub display_name: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub owned_by: Option<String>,
 }
 
 #[derive(Debug, Clone)]
