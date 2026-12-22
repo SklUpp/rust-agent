@@ -468,14 +468,15 @@ class AgentChatViewModel(
     }
 
     private fun applyModels(models: List<String>) {
+        val sorted = models.sortedWith { x, y -> naturalModelCompare(x, y) }
         _state.update { state ->
-            val selected = if (models.isEmpty()) {
+            val selected = if (sorted.isEmpty()) {
                 ""
             } else {
-                models.firstOrNull { it == state.model } ?: models.first()
+                sorted.firstOrNull { it == state.model } ?: sorted.first()
             }
             state.copy(
-                models = models,
+                models = sorted,
                 model = selected,
                 modelsLoading = false,
                 error = when {
@@ -654,6 +655,8 @@ class AgentChatViewModel(
             ?.mapNotNull { it as? JsonObject }
         val replay = timelineItems?.let { mapTimelineItems(it, interruptedTurns, events) }
             ?: replayTimeline(events, interrupted, interruptedTurns)
+        val restoredModel = session.stringOrNull("last_model")
+            ?.takeIf { candidate -> _state.value.models.any { it == candidate } }
         activeTurnStarted = false
         currentAssistantMessageId = null
         knownToolCalls.clear()
@@ -661,6 +664,7 @@ class AgentChatViewModel(
         _state.update {
             it.copy(
                 sessionId = header.id,
+                model = restoredModel ?: it.model,
                 timeline = replay.timeline,
                 approval = null,
                 approvalSubmitting = false,
@@ -751,14 +755,13 @@ class AgentChatViewModel(
      * Forks [sessionId] on the backend and opens the new session through the
      * regular open flow. [atSeq] limits the copy to journal entries with
      * seq <= atSeq; null copies the whole journal. [onFailure] runs when the
-     * fork cannot be performed (busy/running turn or a backend error) so the
+     * fork cannot be performed (busy or a backend error) so the
      * UI can surface a snackbar.
      */
     fun forkFromMessage(sessionId: String, atSeq: Long?, onFailure: () -> Unit = {}) {
         val snapshot = _state.value
         if (
             sessionId.isBlank() ||
-            snapshot.running ||
             snapshot.connecting ||
             snapshot.sessionBusy ||
             !snapshot.connected
@@ -2239,4 +2242,42 @@ private fun parseSessionHeader(session: JsonObject?): SessionHeaderFields? {
         workspace = header.stringOrNull("workspace").orEmpty(),
         createdAt = header.longOrNull("created_at"),
     )
+}
+
+/**
+ * Natural (numeric-aware) model-id ordering for the picker: digit runs
+ * compare by value, letters case-insensitively, so `model-2` sorts before
+ * `model-10`. Equal numeric runs with different zero padding order by raw
+ * run length; the final tiebreak is plain string order.
+ */
+internal fun naturalModelCompare(a: String, b: String): Int {
+    var i = 0
+    var j = 0
+    while (i < a.length && j < b.length) {
+        val ca = a[i]
+        val cb = b[j]
+        if ((ca in '0'..'9') && (cb in '0'..'9')) {
+            var iEnd = i
+            while (iEnd < a.length && a[iEnd] in '0'..'9') iEnd++
+            var jEnd = j
+            while (jEnd < b.length && b[jEnd] in '0'..'9') jEnd++
+            val numA = a.substring(i, iEnd).trimStart('0')
+            val numB = b.substring(j, jEnd).trimStart('0')
+            if (numA.length != numB.length) return numA.length - numB.length
+            val cmp = numA.compareTo(numB)
+            if (cmp != 0) return cmp
+            val lenCmp = (iEnd - i) - (jEnd - j)
+            if (lenCmp != 0) return lenCmp
+            i = iEnd
+            j = jEnd
+        } else {
+            val cmp = ca.lowercaseChar().compareTo(cb.lowercaseChar())
+            if (cmp != 0) return cmp
+            i++
+            j++
+        }
+    }
+    if (i < a.length) return 1
+    if (j < b.length) return -1
+    return a.compareTo(b)
 }

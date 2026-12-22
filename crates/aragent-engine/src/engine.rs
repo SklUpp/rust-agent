@@ -124,8 +124,8 @@ struct SessionActor {
 	sink: Arc<dyn EventSink>,
 	config: EngineConfig,
 	/// In-memory todo phases (crates/pi-agent/src/tools/todo.rs state machine,
-	/// adapted): starts empty per actor and is lost on resume in this slice —
-	/// no journaling yet, by design.
+	/// adapted): restored from durable todo tool results on open
+	/// (`ports::todo_phases_from_events`), then kept in memory.
 	todo_phases: Vec<TodoPhase>,
 	model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
 	running: Arc<AtomicBool>,
@@ -184,10 +184,31 @@ fn truncate_context_bytes(text: &str, max: usize) -> String {
 }
 
 fn context_paragraphs(text: &str) -> Vec<String> {
-	text
-		.split("\n\n")
-		.map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
-		.filter(|p| !p.is_empty())
+	// Fence-aware block split (OMP parity): blank lines inside ``` fences
+	// do not split blocks; blocks compare trim-only, not whitespace-joined.
+	let mut blocks: Vec<String> = Vec::new();
+	let mut current: Vec<&str> = Vec::new();
+	let mut in_fence = false;
+	for line in text.lines() {
+		if line.trim_start().starts_with("```") {
+			in_fence = !in_fence;
+		}
+		if line.trim().is_empty() && !in_fence {
+			if !current.is_empty() {
+				blocks.push(current.join("\n"));
+				current.clear();
+			}
+		} else {
+			current.push(line);
+		}
+	}
+	if !current.is_empty() {
+		blocks.push(current.join("\n"));
+	}
+	blocks
+		.into_iter()
+		.map(|block| block.trim().to_string())
+		.filter(|block| !block.is_empty())
 		.collect()
 }
 
@@ -197,6 +218,7 @@ impl SessionActor {
 		writer: Box<dyn SessionWriter>,
 		history: Vec<Message>,
 		prompt_records: HashMap<String, PromptRecord>,
+		todo_phases: Vec<TodoPhase>,
 		model: Arc<dyn ModelGateway>,
 		workspace: Arc<dyn Workspace>,
 		workspace_name: String,
@@ -220,7 +242,7 @@ impl SessionActor {
 			workspace_name,
 			shell,
 			file_search,
-			todo_phases: Vec::new(),
+			todo_phases,
 			model_windows,
 			policy,
 			approval,
@@ -433,8 +455,8 @@ impl SessionActor {
 	/// behavior from OMP TS `system-prompt.ts` build order, narrowed to the
 	/// workspace port): base block, then one workspace block holding cwd,
 	/// model, context files and the append prompt. A non-blank config
-	/// prompt wins and suppresses workspace SYSTEM.md; a blank config
-	/// prompt falls through to `.omp/SYSTEM.md`, and still-blank means no
+	/// prompt wins and the workspace `.omp/SYSTEM.md` is added as a
+	/// customization block after it; a blank config prompt falls through to
 	/// base block (existing host/test semantics). Ancestor AGENTS.md walk
 	/// above the workspace root and user-level files are deferred: the
 	/// workspace port only resolves paths inside the workspace.
@@ -449,13 +471,25 @@ impl SessionActor {
 		let append_config = config.append_system_prompt.clone();
 		let workspace_name = workspace_name.to_string();
 		let mut blocks = Vec::new();
-		let base = if !system_prompt.trim().is_empty() {
+		let config_blank = system_prompt.trim().is_empty();
+		let base = if !config_blank {
 			Some(system_prompt)
 		} else {
 			Self::read_context_file(&workspace, ".omp/SYSTEM.md").await
 		};
 		if let Some(base) = base {
 			blocks.push(base);
+		}
+		// OMP parity: a workspace SYSTEM.md customizes the base prompt
+		// rather than replacing it, so it is added as its own block when
+		// the config prompt is in use (blank-config fallback keeps the
+		// existing host/test semantics above).
+		if !config_blank {
+			if let Some(custom) = Self::read_context_file(&workspace, ".omp/SYSTEM.md").await {
+				if !custom.trim().is_empty() {
+					blocks.push(custom);
+				}
+			}
 		}
 		let mut files: Vec<(String, String)> = Vec::new();
 		if context_files {
@@ -471,6 +505,11 @@ impl SessionActor {
 			if let Some(content) = Self::read_context_file(&workspace, "AGENTS.md").await {
 				files.push(("AGENTS.md".to_string(), content));
 			}
+			for extra in ["CLAUDE.md", "GEMINI.md"] {
+				if let Some(content) = Self::read_context_file(&workspace, extra).await {
+					files.push((extra.to_string(), content));
+				}
+			}
 			// Dedupe by paragraph containment: an earlier (less
 			// authoritative) file whose paragraphs all reappear in a
 			// later file is dropped (legacy `dedupe_context_files`).
@@ -482,10 +521,10 @@ impl SessionActor {
 			for (index, (path, content)) in files.into_iter().enumerate() {
 				let mine = &paragraphs[index];
 				let contained = !mine.is_empty()
-					&& paragraphs
-						.iter()
-						.skip(index + 1)
-						.any(|later| mine.iter().all(|p| later.contains(p)));
+					&& paragraphs.iter().skip(index + 1).any(|later| {
+						later.len() >= mine.len()
+							&& later.windows(mine.len()).any(|window| window == mine.as_slice())
+					});
 				if !contained {
 					kept.push((path, content));
 				}
@@ -512,7 +551,7 @@ impl SessionActor {
 			append = Self::read_context_file(&workspace, ".omp/APPEND_SYSTEM.md").await;
 		}
 		if !blocks.is_empty() || !files.is_empty() || append.is_some() {
-			let mut block = format!("## Workspace\n- workspace: {}", workspace_name);
+			let mut block = format!("## Workspace\n- workspace: {}\n\nThe following project context files are part of the workspace instructions and MUST be followed:", workspace_name);
 			if !model.trim().is_empty() {
 				block.push_str(&format!("\n- Model: {}", model.trim()));
 			}
@@ -536,6 +575,7 @@ impl SessionActor {
 	) -> Result<()> {
 		let max_steps = self.config.max_steps.max(1);
 		let mut steps = 0usize;
+		let mut empty_stops = 0usize;
 		let context_blocks = Self::build_context_blocks(Arc::clone(&self.workspace), &self.config, &self.workspace_name, &input.model).await;
 		loop {
 			if is_cancelled(&cancel) {
@@ -621,10 +661,19 @@ impl SessionActor {
 				&& assistant_data.reasoning.trim().is_empty()
 				&& assistant_data.tool_calls.is_empty()
 			{
+				// OMP parity: empty stops retry a few times before completing
+				// without an assistant message (nothing was journaled for an
+				// empty response, so re-requesting is safe).
+				// Retries consume the step budget like any other request.
+				empty_stops += 1;
+				if empty_stops < 3 {
+					continue;
+				}
 				return self
 					.finish_turn(turn_id, TurnStatus::Completed, None, None)
 					.await;
 			}
+			empty_stops = 0;
 			self
 				.append_event(EventKind::AssistantMessage {
 					turn_id: turn_id.to_string(),
@@ -671,6 +720,7 @@ impl SessionActor {
 				turn_id: turn_id.to_string(),
 				data: ToolResultData {
 					call_id: call.id.clone(),
+					name: Some(call.name.clone()),
 					ok: execution.ok,
 					content: execution.content.clone(),
 					error: execution.error.clone(),
@@ -768,7 +818,7 @@ impl SessionActor {
 			"read" => {
 				let path = required_nonempty_str(args, "path")?;
 				let offset = optional_usize(args, "offset")?;
-				let limit = optional_usize(args, "limit")?;
+				let limit = optional_usize(args, "limit")?.map(|limit| limit.max(1));
 				let text = self.workspace.read_text(path, offset, limit).await?;
 				let (content, truncated) = truncate_text(&text, max);
 				Ok(ToolExecution::success(content, truncated))
@@ -1738,9 +1788,7 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 			ensure_only_keys(args, &["path", "offset", "limit"])?;
 			let _ = required_nonempty_str(args, "path")?;
 			let _ = optional_usize(args, "offset")?;
-			if optional_usize(args, "limit")? == Some(0) {
-				return Err(ApiError::invalid_request("limit must be at least 1"));
-			}
+			let _ = optional_usize(args, "limit")?;
 		},
 		"write" => {
 			ensure_only_keys(args, &["path", "content"])?;
@@ -1772,9 +1820,7 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 			let _ = required_nonempty_str(args, "pattern")?;
 			let _ = optional_str(args, "path")?;
 			let _ = optional_bool(args, "hidden")?;
-			if optional_usize(args, "limit")? == Some(0) {
-				return Err(ApiError::invalid_request("limit must be at least 1"));
-			}
+			let _ = optional_usize(args, "limit")?;
 		},
 		"grep" => {
 			ensure_only_keys(
@@ -1787,9 +1833,7 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 			let _ = optional_bool(args, "multiline")?;
 			let _ = optional_usize(args, "context")?;
 			let _ = optional_usize(args, "skip")?;
-			if optional_usize(args, "limit")? == Some(0) {
-				return Err(ApiError::invalid_request("limit must be at least 1"));
-			}
+			let _ = optional_usize(args, "limit")?;
 		},
 		"ast_grep" => {
 			ensure_only_keys(args, &["pat", "path", "skip"])?;
@@ -1879,12 +1923,25 @@ fn optional_usize(args: &Value, key: &str) -> Result<Option<usize>> {
 	match args.get(key) {
 		None | Some(Value::Null) => Ok(None),
 		Some(value) => {
-			let number = value.as_u64().ok_or_else(|| {
-				ApiError::invalid_request(format!("{key} must be a non-negative integer"))
-			})?;
-			usize::try_from(number)
-				.map(Some)
-				.map_err(|_| ApiError::invalid_request(format!("{key} is out of range")))
+			if let Some(number) = value.as_u64() {
+				usize::try_from(number)
+					.map(Some)
+					.map_err(|_| ApiError::invalid_request(format!("{key} is out of range")))
+			} else if let Some(number) =
+				value.as_f64().filter(|n| n.is_finite() && *n >= 0.0)
+			{
+				// Providers sometimes emit integral floats (10.0); OMP floors.
+				let floored = number.floor();
+				if floored > usize::MAX as f64 {
+					Err(ApiError::invalid_request(format!("{key} is out of range")))
+				} else {
+					Ok(Some(floored as usize))
+				}
+			} else {
+				Err(ApiError::invalid_request(format!(
+					"{key} must be a non-negative integer"
+				)))
+			}
 		},
 	}
 }
@@ -2293,6 +2350,16 @@ impl AppHost {
 		let turns = crate::ports::turn_summaries(&events);
 		let stats = crate::ports::session_stats(&events);
 		let timeline = crate::ports::project_timeline(&events);
+		let todo_phases: Vec<TodoPhase> = crate::ports::todo_phases_from_events(&events)
+			.into_iter()
+			.filter_map(|value| serde_json::from_value(value).ok())
+			.collect();
+		let last_model = events.iter().rev().find_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } => {
+				data.model.clone().filter(|model| !model.is_empty())
+			},
+			_ => None,
+		});
 		let snapshot = SessionSnapshot {
 			header,
 			events,
@@ -2302,6 +2369,7 @@ impl AppHost {
 			turns,
 			stats: Some(stats),
 			timeline,
+			last_model,
 		};
 		let (tx, rx) = mpsc::channel(16);
 		let running = Arc::new(AtomicBool::new(false));
@@ -2311,6 +2379,7 @@ impl AppHost {
 			writer,
 			history,
 			prompt_records,
+			todo_phases,
 			self.model.clone(),
 			self.workspace.clone(),
 			snapshot.header.workspace.clone(),
@@ -2409,7 +2478,8 @@ mod tests {
 		assert!(
 			validate_tool_arguments("read", &json!({"path": "a", "unknown": true}), &config).is_err()
 		);
-		assert!(validate_tool_arguments("read", &json!({"path": "a", "limit": 0}), &config).is_err());
+		assert!(validate_tool_arguments("read", &json!({"path": "a", "limit": 0}), &config).is_ok());
+		assert!(validate_tool_arguments("read", &json!({"path": "a", "limit": 2.0}), &config).is_ok());
 		assert!(validate_tool_arguments("write", &json!({"path": "a"}), &config).is_err());
 		assert!(validate_tool_arguments("bash", &json!({"command": "printf hi"}), &config).is_ok());
 		assert!(validate_tool_arguments("unknown", &json!({}), &config).is_err());
@@ -2432,7 +2502,7 @@ mod tests {
 			.is_ok()
 		);
 		assert!(
-			validate_tool_arguments("grep", &json!({"pattern": "foo", "limit": 0}), &config).is_err()
+			validate_tool_arguments("grep", &json!({"pattern": "foo", "limit": 0}), &config).is_ok()
 		);
 		assert!(
 			validate_tool_arguments("grep", &json!({"pattern": "foo", "bogus": 1}), &config).is_err()
@@ -2971,19 +3041,27 @@ mod tests {
 	async fn empty_stop_response_completes_and_next_prompt_is_not_blocked() {
 		let sink_events = Arc::new(Mutex::new(Vec::new()));
 		let requests = Arc::new(Mutex::new(Vec::new()));
-		let mut responses = std::collections::VecDeque::new();
-		responses.push_back(ModelResponse {
+		let empty = || ModelResponse {
 			text: String::new(),
 			tool_calls: Vec::new(),
 			reasoning: String::new(),
 			usage: None,
-		});
+		};
+		let mut responses = std::collections::VecDeque::new();
+		// Turn 1: two empty stops are retried, the third response answers.
+		responses.push_back(empty());
+		responses.push_back(empty());
 		responses.push_back(ModelResponse {
 			text: "ok".to_string(),
 			tool_calls: Vec::new(),
 			reasoning: String::new(),
 			usage: None,
 		});
+		// Turn 2: three empty stops exhaust the retry budget and the turn
+		// completes without an assistant message.
+		responses.push_back(empty());
+		responses.push_back(empty());
+		responses.push_back(empty());
 		let host = AppHost::new(
 			Arc::new(MemorySessionLog::default()),
 			Arc::new(ScriptedModel {
@@ -3024,8 +3102,8 @@ mod tests {
 			.expect("second prompt");
 		wait_for_completed(&sink_events, 2).await;
 		let recorded = requests.lock().expect("requests");
-		assert_eq!(recorded.len(), 2);
-		let second_messages = &recorded[1].messages;
+		assert_eq!(recorded.len(), 6);
+		let second_messages = &recorded[3].messages;
 		assert!(
 			second_messages
 				.iter()
@@ -3103,6 +3181,7 @@ mod tests {
 				turn_id: "t-1".to_string(),
 				data: ToolResultData {
 					call_id: "call-1".to_string(),
+					name: None,
 					ok: true,
 					content: Some("ok".to_string()),
 					error: None,
@@ -3353,6 +3432,7 @@ mod tests {
 			Box::new(MemoryWriter { events: Arc::new(Mutex::new(Vec::new())), seq: 0 }),
 			Vec::new(),
 			HashMap::new(),
+			Vec::new(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(std::collections::VecDeque::new()),
 				requests: Arc::new(Mutex::new(Vec::new())),

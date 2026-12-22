@@ -4,6 +4,7 @@ import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.chatui.isBenignSkip
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ChatModelsTest {
@@ -77,5 +78,14 @@ class ChatModelsTest {
             errorCode = "Cancelled",
         )
         assertFalse(ok.isBenignSkip())
+    }
+
+    @Test
+    fun naturalModelCompareSortsNumbersNaturally() {
+        val input = listOf("model-10", "Model-2", "model-1", "alpha", "model-02")
+        assertEquals(
+            listOf("alpha", "model-1", "Model-2", "model-02", "model-10"),
+            input.sortedWith { a, b -> naturalModelCompare(a, b) },
+        )
     }
 }

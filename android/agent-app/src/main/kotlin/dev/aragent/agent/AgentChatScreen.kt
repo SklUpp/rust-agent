@@ -113,14 +113,12 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
     val copiedMessage = stringResource(R.string.message_copied)
     val quotedMessage = stringResource(R.string.message_quoted)
     val forkFailed = stringResource(R.string.message_fork_failed)
-    val rollbackUnavailable = stringResource(R.string.message_rollback_unavailable)
     val menuActions = remember(
         scope,
         clipboard,
         copiedMessage,
         quotedMessage,
         forkFailed,
-        rollbackUnavailable,
     ) {
         MessageMenuActions(
             onCopy = { message ->
@@ -135,11 +133,6 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                         snackbarHostState.showSnackbar(forkFailed)
                     }
                 })
-            },
-            onRollback = {
-                scope.launch {
-                    snackbarHostState.showSnackbar(rollbackUnavailable)
-                }
             },
             onQuote = { message ->
                 viewModel.quoteMessage(message)

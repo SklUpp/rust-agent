@@ -572,26 +572,47 @@ impl RouterModelGateway {
 }
 
 fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
-	let parsed: ModelsResponse = serde_json::from_slice(body)
-		.map_err(|_| ApiError::new(ErrorCode::Protocol, "invalid router model list JSON"))?;
 	fn positive(value: Option<serde_json::Value>) -> Option<u64> {
 		value.and_then(|v| v.as_u64()).filter(|n| *n > 0)
 	}
 	fn text(value: Option<serde_json::Value>) -> Option<String> {
 		value.and_then(|v| v.as_str().map(str::to_string))
 	}
-	Ok(parsed
-		.data
+	fn nested_value(parent: &Option<serde_json::Value>, key: &str) -> Option<serde_json::Value> {
+		parent.as_ref().and_then(|v| v.get(key)).cloned()
+	}
+	let invalid = || ApiError::new(ErrorCode::Protocol, "invalid router model list JSON");
+	let entries: Vec<ModelEntry> = match serde_json::from_slice::<ModelsResponse>(body) {
+		Ok(parsed) => parsed.data,
+		Err(_) => serde_json::from_slice(body).map_err(|_| invalid())?,
+	};
+	Ok(entries
 		.into_iter()
-		.map(|entry| ModelInfo {
-			id: entry.id,
-			context_window: positive(entry.context_window)
+		.filter_map(|entry| {
+			let id = entry.id.as_ref().and_then(serde_json::Value::as_str)?.to_string();
+			let limit_context = nested_value(&entry.limit, "context");
+			let limit_output = nested_value(&entry.limit, "output");
+			let model_info_context = nested_value(&entry.model_info, "max_input_tokens");
+			let context_window = positive(entry.context_window)
 				.or_else(|| positive(entry.context_length))
-				.or_else(|| positive(entry.max_model_len)),
-			max_output_tokens: positive(entry.max_output_tokens)
-				.or_else(|| positive(entry.max_tokens)),
-			display_name: text(entry.display_name).or_else(|| text(entry.name)),
-			owned_by: text(entry.owned_by),
+				.or_else(|| positive(entry.max_model_len))
+				.or_else(|| positive(entry.max_context_length))
+				.or_else(|| positive(entry.context_window_camel))
+				.or_else(|| positive(entry.max_input_tokens))
+				.or_else(|| positive(limit_context))
+				.or_else(|| positive(model_info_context));
+			let max_output_tokens = positive(entry.max_output_tokens)
+				.or_else(|| positive(entry.max_tokens))
+				.or_else(|| positive(entry.max_completion_tokens))
+				.or_else(|| positive(limit_output))
+				.map(|output| context_window.map_or(output, |window| output.min(window)));
+			Some(ModelInfo {
+				id,
+				context_window,
+				max_output_tokens,
+				display_name: text(entry.display_name).or_else(|| text(entry.name)),
+				owned_by: text(entry.owned_by),
+			})
 		})
 		.collect())
 }
@@ -603,7 +624,7 @@ struct ModelsResponse {
 
 #[derive(Debug, Deserialize)]
 struct ModelEntry {
-	id: String,
+	id: Option<serde_json::Value>,
 	#[serde(default)]
 	context_window: Option<serde_json::Value>,
 	#[serde(default)]
@@ -611,15 +632,27 @@ struct ModelEntry {
 	#[serde(default)]
 	max_model_len: Option<serde_json::Value>,
 	#[serde(default)]
+	max_context_length: Option<serde_json::Value>,
+	#[serde(default, rename = "contextWindow")]
+	context_window_camel: Option<serde_json::Value>,
+	#[serde(default)]
+	max_input_tokens: Option<serde_json::Value>,
+	#[serde(default)]
 	max_output_tokens: Option<serde_json::Value>,
 	#[serde(default)]
 	max_tokens: Option<serde_json::Value>,
+	#[serde(default)]
+	max_completion_tokens: Option<serde_json::Value>,
 	#[serde(default)]
 	display_name: Option<serde_json::Value>,
 	#[serde(default)]
 	name: Option<serde_json::Value>,
 	#[serde(default)]
 	owned_by: Option<serde_json::Value>,
+	#[serde(default)]
+	limit: Option<serde_json::Value>,
+	#[serde(default)]
+	model_info: Option<serde_json::Value>,
 }
 
 fn status_error(status: reqwest::StatusCode) -> ApiError {
@@ -775,6 +808,20 @@ mod tests {
 		assert_eq!(models[1].max_output_tokens, None);
 		assert_eq!(models[2].context_window, Some(64000));
 		assert_eq!(models[2].display_name.as_deref(), Some("C"));
+	}
+
+	#[test]
+	fn model_list_skips_idless_entries_and_accepts_bare_arrays() {
+		let models = parse_models(
+			br#"{"data":[{"context_length":100},{"id":"ok","max_completion_tokens":50,"limit":{"context":1000,"output":2000}}]}"#,
+		)
+		.expect("models");
+		assert_eq!(models.len(), 1);
+		assert_eq!(models[0].id, "ok");
+		assert_eq!(models[0].context_window, Some(1000));
+		assert_eq!(models[0].max_output_tokens, Some(50));
+		let bare = parse_models(br#"[{"id":"x","contextWindow":32000}]"#).expect("bare");
+		assert_eq!(bare[0].context_window, Some(32000));
 	}
 
 	#[test]

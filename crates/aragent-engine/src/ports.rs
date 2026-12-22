@@ -255,6 +255,36 @@ pub fn history_from_events(events: &[JournalEvent]) -> Vec<Message> {
 	history_snapshot_from_events(events).messages
 }
 
+/// Last successful todo phases from durable tool results, for actor restore
+/// on session reopen. New journals carry the tool `name`; older journals are
+/// recognized by a details object holding both `phases` and `op` (the todo
+/// details shape written by execute_todo).
+#[must_use]
+pub fn todo_phases_from_events(events: &[JournalEvent]) -> Vec<Value> {
+	let mut phases: Vec<Value> = Vec::new();
+	for event in events {
+		if let EventKind::ToolResult { data, .. } = &event.kind {
+			if !data.ok {
+				continue;
+			}
+			let is_todo = data.name.as_deref() == Some("todo")
+				|| (data.name.is_none()
+					&& data
+						.details
+						.as_ref()
+						.is_some_and(|details| details.get("phases").is_some() && details.get("op").is_some()));
+			if is_todo {
+				if let Some(array) =
+					data.details.as_ref().and_then(|details| details.get("phases")).and_then(Value::as_array)
+				{
+					phases = array.clone();
+				}
+			}
+		}
+	}
+	phases
+}
+
 #[must_use]
 pub fn tool_result_text(data: &crate::domain::ToolResultData) -> String {
 	if data.ok {
@@ -898,6 +928,7 @@ mod tests {
 					turn_id: "t1".to_string(),
 					data: ToolResultData {
 						call_id: "c1".to_string(),
+						name: None,
 						ok: true,
 						content: Some("file content".to_string()),
 						error: None,
@@ -914,6 +945,7 @@ mod tests {
 					turn_id: "t1".to_string(),
 					data: ToolResultData {
 						call_id: "c2".to_string(),
+						name: None,
 						ok: false,
 						content: Some("boom".to_string()),
 						error: None,
@@ -1064,6 +1096,7 @@ mod tests {
 					turn_id: "t1".to_string(),
 					data: ToolResultData {
 						call_id: "c1".to_string(),
+						name: None,
 						ok: false,
 						content: Some("boom".to_string()),
 						error: None,
@@ -1175,6 +1208,7 @@ mod tests {
 					turn_id: "t1".to_string(),
 					data: ToolResultData {
 						call_id: "c1".to_string(),
+						name: None,
 						ok: true,
 						content: Some("file body".to_string()),
 						error: None,
@@ -1216,5 +1250,62 @@ mod tests {
 			other => panic!("expected unresolved tool row, got {other:?}"),
 		}
 		assert!(matches!(&items[4], TimelineItem::Notice { status, .. } if status == "completed"));
+	}
+
+	#[test]
+	fn todo_phases_restore_prefers_last_success_and_legacy_fallback() {
+		use crate::domain::ToolResultData;
+
+		fn todo_event(
+			seq: u64,
+			name: Option<&str>,
+			ok: bool,
+			details: Option<serde_json::Value>,
+		) -> JournalEvent {
+			event(
+				seq,
+				EventKind::ToolResult {
+					turn_id: "t1".to_string(),
+					data: ToolResultData {
+						call_id: format!("c{seq}"),
+						name: name.map(str::to_string),
+						ok,
+						content: None,
+						error: None,
+						truncated: false,
+						edit_context_before: None,
+						edit_context_after: None,
+						details,
+					},
+				},
+			)
+		}
+
+		let events = vec![
+			// Legacy journal: no name recorded, details carry phases + op.
+			todo_event(
+				1,
+				None,
+				true,
+				Some(serde_json::json!({"op": "init", "phases": [{"name": "P1", "status": "pending"}]})),
+			),
+			// Failed results never restore.
+			todo_event(
+				2,
+				Some("todo"),
+				false,
+				Some(serde_json::json!({"op": "init", "phases": [{"name": "BAD", "status": "pending"}]})),
+			),
+			todo_event(
+				3,
+				Some("todo"),
+				true,
+				Some(serde_json::json!({"op": "done", "phases": [{"name": "P1", "status": "done"}]})),
+			),
+		];
+		let phases = todo_phases_from_events(&events);
+		assert_eq!(phases.len(), 1);
+		assert_eq!(phases[0]["name"], "P1");
+		assert_eq!(phases[0]["status"], "done");
 	}
 }

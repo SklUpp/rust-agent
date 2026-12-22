@@ -442,14 +442,6 @@ private fun MessageDropdownMenu(
                 },
                 modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
             )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.message_menu_rollback), style = MaterialTheme.typography.labelLarge) },
-                onClick = {
-                    onDismiss()
-                    actions.onRollback(message)
-                },
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
-            )
         }
     }
 }

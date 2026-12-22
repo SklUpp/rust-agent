@@ -268,6 +268,8 @@ pub struct AssistantMessageData {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResultData {
 	pub call_id: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub name: Option<String>,
 	pub ok: bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub content: Option<String>,
@@ -348,6 +350,8 @@ pub struct SessionSnapshot {
 	pub stats: Option<SessionStats>,
 	#[serde(default)]
 	pub timeline: Vec<TimelineItem>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub last_model: Option<String>,
 }
 
 /// Per-turn rollup folded from the journal by the engine (`ports::turn_summaries`),

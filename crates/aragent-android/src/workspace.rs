@@ -181,14 +181,39 @@ impl Workspace for AppPrivateWorkspace {
 		}
 		let target = self.resolve_existing(path)?;
 		let text = read_bounded(&target, "file is too large to edit")?;
-		let matches = text.matches(old).count();
+		// OMP parity (edit/modes/replace.ts): search in LF-normalized space,
+		// restore the file's dominant ending and BOM on write.
+		let (bom, body) = match text.strip_prefix('\u{feff}') {
+			Some(rest) => (true, rest),
+			None => (false, text.as_str()),
+		};
+		let crlf = body.contains("\r\n");
+		let lf_text = body.replace("\r\n", "\n");
+		let lf_old = old.replace("\r\n", "\n");
+		let lf_new = new.replace("\r\n", "\n");
+		if lf_old == lf_new {
+			return Err(ApiError::invalid_request("edit does not change the file"));
+		}
+		let matches = lf_text.matches(lf_old.as_str()).count();
 		if matches != 1 {
+			let mut lines: Vec<String> = Vec::new();
+			for (index, _) in lf_text.match_indices(lf_old.as_str()) {
+				let line = 1 + lf_text[..index].bytes().filter(|b| *b == b'\n').count();
+				lines.push(line.to_string());
+				if lines.len() >= 5 {
+					break;
+				}
+			}
+			let hint =
+				if lines.is_empty() { String::new() } else { format!(" at lines {}", lines.join(", ")) };
 			return Err(ApiError::invalid_request(format!(
-				"expected exactly one match, found {matches}"
+				"expected exactly one match, found {matches}{hint}"
 			)));
 		}
-		let replaced = text.replacen(old, new, 1);
-		write_atomic(&self.root, &target, replaced.as_bytes()).await
+		let replaced = lf_text.replacen(lf_old.as_str(), lf_new.as_str(), 1);
+		let restored = if crlf { replaced.replace('\n', "\r\n") } else { replaced };
+		let out = if bom { format!("\u{feff}{restored}") } else { restored };
+		write_atomic(&self.root, &target, out.as_bytes()).await
 	}
 }
 
@@ -561,6 +586,25 @@ mod tests {
 		}
 		let _ = fs::remove_dir_all(root);
 		let _ = fs::remove_dir_all(outside);
+	}
+
+	#[tokio::test]
+	async fn edit_normalizes_crlf_and_rejects_noop() {
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		workspace.write_text("crlf.txt", "one\r\ntwo\r\n").await.expect("write");
+		workspace
+			.edit_text("crlf.txt", "one\ntwo", "one\n2")
+			.await
+			.expect("edit lf against crlf");
+		assert_eq!(fs::read_to_string(root.join("crlf.txt")).expect("read"), "one\r\n2\r\n");
+		assert!(
+			workspace.edit_text("crlf.txt", "one", "one").await.is_err(),
+			"no-op edit rejected"
+		);
+		workspace.write_text("dup.txt", "x\nx\n").await.expect("write dup");
+		let err = workspace.edit_text("dup.txt", "x", "y").await.expect_err("multi");
+		assert!(err.message.contains("found 2 at lines 1, 2"), "hint: {err:?}");
 	}
 
 	#[tokio::test]

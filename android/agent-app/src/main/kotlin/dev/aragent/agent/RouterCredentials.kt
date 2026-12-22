@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -30,11 +31,13 @@ internal class RouterCredentials private constructor(
             val trimmed = value.trim()
             if (trimmed.isEmpty()) {
                 memory.remove(KEY_OPENCODE_GO)
-                preferences.edit().remove(KEY_OPENCODE_GO).commit()
+                if (!preferences.edit().remove(KEY_OPENCODE_GO).commit()) {
+                    Log.w(TAG, "credential clear persist failed")
+                }
             } else {
                 memory[KEY_OPENCODE_GO] = trimmed
                 runCatching { encrypt(trimmed) }.onSuccess { encrypted ->
-                    preferences.edit().putString(KEY_OPENCODE_GO, encrypted).commit()
+                    persist(KEY_OPENCODE_GO, encrypted)
                 }
             }
         }
@@ -51,9 +54,15 @@ internal class RouterCredentials private constructor(
         val generated = newKey()
         memory[key] = generated
         runCatching { encrypt(generated) }.onSuccess { encrypted ->
-            preferences.edit().putString(key, encrypted).commit()
+            persist(key, encrypted)
         }
         return generated
+    }
+
+    private fun persist(key: String, encrypted: String) {
+        if (!preferences.edit().putString(key, encrypted).commit()) {
+            Log.w(TAG, "credential persist failed for $key")
+        }
     }
     private fun readStored(key: String): String {
         memory[key]?.let { return it }
@@ -69,6 +78,7 @@ internal class RouterCredentials private constructor(
         private const val KEY_API = "api_key"
         private const val KEY_MANAGEMENT = "management_secret"
         private const val KEY_OPENCODE_GO = "opencode_go_key"
+        private const val TAG = "RouterCredentials"
         private const val KEYSTORE = "AndroidKeyStore"
         private const val ALIAS = "aragent_router_keys"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

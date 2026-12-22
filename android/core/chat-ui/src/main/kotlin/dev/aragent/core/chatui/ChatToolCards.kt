@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
@@ -113,6 +115,7 @@ fun ToolExecutionCard(
                     )
                     .padding(horizontal = 2.dp, vertical = 10.dp),
             ) {
+                Column {
                 if (expanded) {
                     ExpandedToolPreview(
                         presentation = presentation,
@@ -123,6 +126,15 @@ fun ToolExecutionCard(
                         presentation = presentation,
                         isError = failed,
                     )
+                }
+                if (tool.truncated) {
+                    Text(
+                        text = stringResource(R.string.tool_output_truncated),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
                 }
             }
         }
@@ -203,6 +215,15 @@ private fun rememberRunningTitleAlpha(running: Boolean): Float {
 }
 
 @Composable
+private fun rememberTailScrollState(): ScrollState {
+    val state = rememberScrollState()
+    LaunchedEffect(state.maxValue) {
+        if (state.maxValue > 0) state.scrollTo(state.maxValue)
+    }
+    return state
+}
+
+@Composable
 private fun CollapsedToolPreview(
     presentation: ToolPresentation,
     isError: Boolean,
@@ -215,7 +236,7 @@ private fun CollapsedToolPreview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = COLLAPSED_DIFF_MAX_HEIGHT)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(rememberTailScrollState())
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 DiffLinesView(lines = diffLines)
@@ -244,7 +265,7 @@ private fun CollapsedToolPreview(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = COLLAPSED_SECTION_MAX_HEIGHT)
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(rememberTailScrollState())
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
                         VerbatimSection(
@@ -271,7 +292,7 @@ private fun ExpandedToolPreview(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = EXPANDED_DIFF_MAX_HEIGHT)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(rememberTailScrollState())
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 DiffLinesView(lines = diffLines)
@@ -300,7 +321,7 @@ private fun ExpandedToolPreview(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = EXPANDED_SECTION_MAX_HEIGHT)
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(rememberTailScrollState())
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
                         VerbatimSection(

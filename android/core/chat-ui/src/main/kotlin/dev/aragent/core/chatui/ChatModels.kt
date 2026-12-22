@@ -24,7 +24,6 @@ data class ChatMessage(
 data class MessageMenuActions(
     val onCopy: (ChatMessage) -> Unit,
     val onFork: (ChatMessage) -> Unit,
-    val onRollback: (ChatMessage) -> Unit,
     val onQuote: ((ChatMessage) -> Unit)? = null,
 )
 

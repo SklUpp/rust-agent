@@ -124,10 +124,13 @@ fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	// already the uncached remainder). Anthropic-style `input_tokens`
 	// excludes caches and is kept as-is.
 	let prompt_tokens = usage_count(usage, "prompt_tokens");
-	let cached_detail = nested_usage_count(usage, "prompt_tokens_details", "cached_tokens")
+	let cached_detail = usage_count(usage, "cached_tokens")
+		.or_else(|| usage_count(usage, "prompt_cache_hit_tokens"))
+		.or_else(|| nested_usage_count(usage, "prompt_tokens_details", "cached_tokens"))
 		.or_else(|| nested_usage_count(usage, "input_tokens_details", "cached_tokens"))
-		.or_else(|| usage_count(usage, "prompt_cache_hit_tokens"));
-	let write_detail = nested_usage_count(usage, "prompt_tokens_details", "cache_write_tokens");
+		.or_else(|| usage_count(usage, "cachedContentTokenCount"));
+	let write_detail = nested_usage_count(usage, "prompt_tokens_details", "cache_write_tokens")
+		.or_else(|| nested_usage_count(usage, "input_tokens_details", "cache_write_tokens"));
 	let cache_write_top =
 		usage_count_any(usage, &["cache_creation_input_tokens", "cache_write_tokens"]);
 	let deepseek_miss = usage_count(usage, "prompt_cache_miss_tokens");
@@ -139,25 +142,22 @@ fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	} else {
 		write_detail.or(cache_write_top)
 	};
-	let has_openai_details = usage
-		.get("prompt_tokens_details")
-		.is_some_and(Value::is_object);
+	let cache_read_tokens = cached_detail
+		.or_else(|| usage_count(usage, "cache_read_input_tokens"))
+		.or_else(|| usage_count(usage, "cache_read_tokens"));
 	let input_tokens = match prompt_tokens {
-		Some(prompt) if deepseek_style => Some(prompt.saturating_sub(cached_detail.unwrap_or(0))),
-		Some(prompt) if has_openai_details => Some(
+		Some(prompt) if deepseek_style => Some(prompt.saturating_sub(cache_read_tokens.unwrap_or(0))),
+		Some(prompt) => Some(
 			prompt
-				.saturating_sub(cached_detail.unwrap_or(0))
+				.saturating_sub(cache_read_tokens.unwrap_or(0))
 				.saturating_sub(cache_write_tokens.unwrap_or(0)),
 		),
-		Some(prompt) => Some(prompt),
 		None => usage_count(usage, "input_tokens"),
 	};
 	let parsed = ModelUsage {
 		input_tokens,
 		output_tokens: usage_count_any(usage, &["completion_tokens", "output_tokens"]),
-		cache_read_tokens: cached_detail
-			.or_else(|| usage_count(usage, "cache_read_input_tokens"))
-			.or_else(|| usage_count(usage, "cache_read_tokens")),
+		cache_read_tokens,
 		cache_write_tokens,
 	};
 	has_usage(&parsed).then_some(parsed)
@@ -1933,7 +1933,7 @@ mod tests {
 	#[test]
 	fn parse_usage_maps_all_supported_aliases() {
 		let anthropic = parse_usage(Some(&json!({
-			"prompt_tokens": 1,
+			"prompt_tokens": 20,
 			"completion_tokens": 2,
 			"cache_read_input_tokens": 9,
 			"cache_creation_input_tokens": 3,
@@ -1942,7 +1942,7 @@ mod tests {
 		assert_eq!(
 			anthropic,
 			ModelUsage {
-				input_tokens: Some(1),
+				input_tokens: Some(8),
 				output_tokens: Some(2),
 				cache_read_tokens: Some(9),
 				cache_write_tokens: Some(3),
@@ -1962,6 +1962,22 @@ mod tests {
 				output_tokens: Some(5),
 				cache_read_tokens: Some(8),
 				cache_write_tokens: Some(6),
+			}
+		);
+		let top_cached = parse_usage(Some(&json!({
+			"prompt_tokens": 20,
+			"completion_tokens": 2,
+			"cached_tokens": 5,
+			"cache_creation_input_tokens": 3,
+		})))
+		.expect("top-level cached usage");
+		assert_eq!(
+			top_cached,
+			ModelUsage {
+				input_tokens: Some(12),
+				output_tokens: Some(2),
+				cache_read_tokens: Some(5),
+				cache_write_tokens: Some(3),
 			}
 		);
 		assert!(parse_usage(Some(&json!({"total_tokens": 3}))).is_none());
