@@ -826,16 +826,22 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
   (`dillonzq/cpa-opencode-go` v0.4.3, MIT; pinned source, `scripts/build-opencode-plugin.sh`,
   `replace` на patched `.cpa-src` v8.1.17, android/arm64 c-shared, 16 KB gate) и встраивает
   `.so` в `librouter.so` через android-only `go:embed` (`opencode_plugin_embed_android.go`;
-  host-сборка — nil-stub). При включённом гейте router извлекает плагин в
+  host-сборка — nil-stub). Router при каждом старте извлекает плагин в
   `<cfg.Plugins.Dir>/android/arm64/cpa-opencode-go.so` (при дефолтном Dir это
-  `<stateDir>/plugins/android/arm64/...`; 0700, atomic) и ставит
-  `Plugins.Enabled=true`. Гейт: явный env `ARAGENT_OPENCODE_GO_PLUGIN` (`1`/`0`) решает всё
-  без него — наличие `OPENCODE_GO_API_KEY` в env процесса router или включённого
-  `plugins.configs.cpa-opencode-go` в конфиге; при env-ключе без готовой записи в конфиг
-  router сам добавляет `plugins.configs.cpa-opencode-go` с `api-keys: [{value: "${OPENCODE_GO_API_KEY}"}]`.
+  `<stateDir>/plugins/android/arm64/...`; 0700, atomic), кроме явного
+  `ARAGENT_OPENCODE_GO_PLUGIN=0` (тогда instance отключается и `.so` удаляется).
+  Безусловное извлечение нужно, чтобы management-панель видела плагин в списке
+  (`ListPlugins`) и могла сохранить ключ как у провайдеров: CPA management API
+  (`PutPluginConfig`/`PatchPluginConfig`) сам пишет `plugins.configs.cpa-opencode-go`
+  в `config.yaml`. Гейт загрузки: явный env `ARAGENT_OPENCODE_GO_PLUGIN` (`1`/`0`) решает
+  всё; без него — наличие `OPENCODE_GO_API_KEY` в env процесса router или включённого
+  `plugins.configs.cpa-opencode-go` в конфиге; при живом гейте router ставит
+  `Plugins.Enabled=true` и форсит instance в `enabled`. При env-ключе без готовой записи
+  в конфиг router сам добавляет `plugins.configs.cpa-opencode-go` с
+  `api-keys: [{value: "${OPENCODE_GO_API_KEY}"}]` (в том числе в существующий `config.yaml`).
   Лицензии плагина и `dillonzq/apix` v0.4.0 (MIT) лежат в `router-android/plugin-licenses/`
   и попадают в APK-notices через audit-job. App-side инжекция ключа в env процесса router
-  пока не реализована (follow-up): сегодня ключ задаётся через конфиг router вручную.
+  пока не реализована (follow-up): основной путь сегодня — ключ через management-панель.
 - `android-unit-tests` запускает только новые модули:
   `:agent-app:testDebugUnitTest`, `:core:router-ui:testDebugUnitTest`,
   `:core:ui:testDebugUnitTest`;

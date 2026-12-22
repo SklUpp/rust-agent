@@ -808,8 +808,10 @@ func TestOpenCodeGoPluginGate(t *testing.T) {
 		wantInstance   *bool
 		wantFile       bool
 	}{
-		{name: "unset no key absent", configYAML: "", wantEnabled: false, wantFile: false},
-		{name: "unset no key config disabled", configYAML: disabledYAML, wantEnabled: false, wantInstance: new(false), wantFile: false},
+		// Gate off without an explicit "0" still extracts the binary for
+		// panel discovery; Plugins.Enabled and the instance stay untouched.
+		{name: "unset no key absent", configYAML: "", wantEnabled: false, wantFile: true},
+		{name: "unset no key config disabled", configYAML: disabledYAML, wantEnabled: false, wantInstance: new(false), wantFile: true},
 		{name: "unset no key config enabled", configYAML: enabledYAML, wantEnabled: true, wantInstance: new(true), wantFile: true},
 		{name: "unset key absent", apiKey: "k", configYAML: "", wantEnabled: true, wantFile: true},
 		{name: "unset key config disabled", apiKey: "k", configYAML: disabledYAML, wantEnabled: true, wantInstance: new(true), wantFile: true},

@@ -654,23 +654,29 @@ func enforceConfig(cfg *sdkconfig.Config, stateDir string) error {
 	if strings.TrimSpace(cfg.Plugins.Dir) == "" || !filepath.IsAbs(cfg.Plugins.Dir) {
 		cfg.Plugins.Dir = filepath.Join(stateDir, "plugins")
 	}
-	// The cpa-opencode-go gate is instance-level: an explicit "0" disables
-	// the instance and removes any previously extracted binary so upstream
-	// discovery cannot find it, while the global Plugins.Enabled is left
-	// untouched. A live gate forces an existing instance on in memory.
+	// The gate controls only enablement, not extraction: except for an
+	// explicit "0", the embedded binary is always extracted so the
+	// management panel can discover the plugin (ListPlugins) and persist
+	// its api-keys via PutPluginConfig even before the gate turns it on.
+	// An explicit "0" disables the instance and removes any previously
+	// extracted binary so upstream discovery cannot find it, while the
+	// global Plugins.Enabled is left untouched. A live gate additionally
+	// forces an existing instance on in memory and enables plugins.
 	if on, explicit := openCodeGoPluginEnvEnabled(); explicit && !on {
 		setOpenCodeGoPluginInstanceEnabled(cfg, false)
 		if err := os.Remove(openCodeGoPluginPath(cfg.Plugins.Dir)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove opencode-go plugin: %w", err)
 		}
-	} else if openCodeGoPluginEnabled(cfg) {
-		setOpenCodeGoPluginInstanceEnabled(cfg, true)
+	} else {
 		extracted, err := extractOpenCodeGoPlugin(cfg.Plugins.Dir)
 		if err != nil {
 			return fmt.Errorf("extract opencode-go plugin: %w", err)
 		}
-		if extracted {
-			cfg.Plugins.Enabled = true
+		if openCodeGoPluginEnabled(cfg) {
+			setOpenCodeGoPluginInstanceEnabled(cfg, true)
+			if extracted {
+				cfg.Plugins.Enabled = true
+			}
 		}
 	}
 	if cfg.LogsMaxTotalSizeMB <= 0 || cfg.LogsMaxTotalSizeMB > 5 {
