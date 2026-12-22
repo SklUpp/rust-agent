@@ -578,7 +578,7 @@ class AgentChatViewModel(
         val trimmed = title.trim()
         if (sessionId.isBlank() || trimmed.isEmpty()) return
         val snapshot = _state.value
-        if (snapshot.running || snapshot.connecting || snapshot.sessionBusy) return
+        if (snapshot.connecting || snapshot.sessionBusy) return
         _state.update { it.copy(sessionBusy = true) }
         viewModelScope.launch {
             try {
@@ -2146,10 +2146,24 @@ class AgentChatViewModel(
                 }
             }
             "session.renamed" -> {
-                // Durable rename: title already refreshed via the
-                // session.rename response + session.list
-                // (renameSessionInternal); nothing to render here. Not in
-                // isDurableEventType, so the live watermark is unaffected.
+                // Durable rename: refresh the sessions-list title from the
+                // event (queued mid-turn renames land here after the turn;
+                // idle renames already set it optimistically — same value).
+                val renamedSessionId = eventSession
+                val newTitle = event.stringOrNull("title")
+                if (renamedSessionId != null && newTitle != null) {
+                    _state.update { state ->
+                        state.copy(
+                            sessions = state.sessions.map { session ->
+                                if (session.id == renamedSessionId) {
+                                    session.copy(title = newTitle)
+                                } else {
+                                    session
+                                }
+                            },
+                        )
+                    }
+                }
             }
             else -> {
                 // Unknown/future event type: ignore rendering. A durable

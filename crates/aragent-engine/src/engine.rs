@@ -141,6 +141,9 @@ struct SessionActor {
 	running: Arc<AtomicBool>,
 	cancel_slot: CancelSlot,
 	pending_followups: Arc<std::sync::Mutex<std::collections::VecDeque<QueuedPrompt>>>,
+	/// Rename requested mid-turn (last wins); answered immediately,
+	/// journaled at the loop top after the turn finishes.
+	pending_rename: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// Context-file assembly caps (minimal-adapter decisions, no TS equivalent
@@ -262,11 +265,17 @@ impl SessionActor {
 			running,
 			cancel_slot,
 			pending_followups: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+			pending_rename: Arc::new(std::sync::Mutex::new(None)),
 		}
 	}
 
 	async fn run(mut self, mut rx: mpsc::Receiver<ActorCommand>) {
 		loop {
+			if let Some(title) = self.take_pending_rename() {
+				if self.append_event(EventKind::SessionRenamed { title: title.clone() }).await.is_err() {
+					self.stash_pending_rename(title);
+				}
+			}
 			while let Some(queued) = self.pop_followup() {
 				if matches!(self.run_queued(&queued, &mut rx).await, TurnInterrupt::Shutdown) {
 					return;
@@ -442,6 +451,7 @@ impl SessionActor {
 	) -> (TurnInterrupt, Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>) {
 		let records = Arc::new(std::sync::Mutex::new(self.prompt_records.clone()));
 		let followups = Arc::clone(&self.pending_followups);
+		let pending_rename = Arc::clone(&self.pending_rename);
 		let max_text_bytes = self.config.max_text_bytes;
 		let cancel_slot = self.cancel_slot.clone();
 		let turn = self.run_turn(input, turn_id, cancel);
@@ -495,8 +505,13 @@ impl SessionActor {
 								.push_back(QueuedPrompt { input, turn_id: queued_turn_id.clone() });
 							let _ = reply.send(Ok((queued_turn_id, None)));
 						},
-						Some(ActorCommand::Rename { reply, .. }) => {
-							let _ = reply.send(Err(ApiError::conflict("a turn is already running")));
+						Some(ActorCommand::Rename { title, reply }) => {
+							// Queued like follow-ups: answered now, journaled
+							// at the loop top after this turn (last wins).
+							*pending_rename
+								.lock()
+								.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(title);
+							let _ = reply.send(Ok(()));
 						},
 						Some(ActorCommand::Shutdown { reply }) => {
 							signal_cancel(&cancel_slot);
@@ -513,6 +528,19 @@ impl SessionActor {
 				},
 			}
 		}
+	}
+
+	fn take_pending_rename(&self) -> Option<String> {
+		self.pending_rename
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.take()
+	}
+
+	fn stash_pending_rename(&self, title: String) {
+		*self.pending_rename
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(title);
 	}
 
 	fn merge_prompt_records(
@@ -2575,7 +2603,7 @@ impl AppHost {
 				.map(|active| active.tx.clone())
 		};
 		if let Some(tx) = tx {
-			// The actor owns the writer of the active session; it rejects the rename while a turn is running.
+			// The actor owns the writer of the active session; a mid-turn rename is queued by the actor and answered immediately (applied after the turn).
 			let (reply_tx, reply_rx) = oneshot::channel();
 			if tx
 				.send(ActorCommand::Rename { title: title.clone(), reply: reply_tx })
@@ -3585,6 +3613,99 @@ mod tests {
 			"second turn sees first answer: {:?}",
 			recorded[1].messages
 		);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn rename_during_turn_is_queued_and_applied_after() {
+		struct GatedModel {
+			release: Arc<tokio::sync::Notify>,
+		}
+		#[async_trait::async_trait]
+		impl ModelGateway for GatedModel {
+			async fn stream(
+				&self,
+				_request: ModelRequest,
+				_cancel: CancelSignal,
+				_on_delta: DeltaCallback,
+			) -> Result<ModelResponse> {
+				self.release.notified().await;
+				Ok(ModelResponse {
+					text: "ok".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: Some("stop".to_string()),
+				})
+			}
+
+			async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+				Ok(Vec::new())
+			}
+		}
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let release = Arc::new(tokio::sync::Notify::new());
+		let store = Arc::new(MemorySessionLog::default());
+		let host = AppHost::new(
+			Arc::clone(&store),
+			Arc::new(GatedModel { release: Arc::clone(&release) }),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id =
+			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+		// Rename twice while the turn is gated: both answered immediately
+		// (before release), last wins.
+		for title in ["First", "Second"] {
+			let reply = host
+				.execute("session.rename", json!({"session_id": session_id, "title": title}))
+				.await
+				.expect("rename queued");
+			assert_eq!(reply["title"], title);
+		}
+		release.notify_one();
+		wait_for_completed(&sink_events, 1).await;
+		// Loop-top apply runs after TurnFinished; poll the journal.
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+		loop {
+			let events = stored_events(&store, &session_id);
+			let titles: Vec<&str> = events
+				.iter()
+				.filter_map(|event| match &event.kind {
+					EventKind::SessionRenamed { title } => Some(title.as_str()),
+					_ => None,
+				})
+				.collect();
+			if !titles.is_empty() {
+				assert_eq!(titles, vec!["Second"]);
+				let renamed_seq = events
+					.iter()
+					.find(|event| matches!(event.kind, EventKind::SessionRenamed { .. }))
+					.expect("renamed")
+					.seq;
+				let finished_seq = events
+					.iter()
+					.find(|event| matches!(event.kind, EventKind::TurnFinished { .. }))
+					.expect("finished")
+					.seq;
+				assert!(renamed_seq > finished_seq, "rename applied after the turn finished");
+				break;
+			}
+			assert!(std::time::Instant::now() < deadline, "queued rename was not applied");
+			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+		}
 		host.shutdown().await;
 	}
 
