@@ -2207,17 +2207,21 @@ impl SessionActor {
 					.shell
 					.exec(&command, Some(Duration::from_secs(u64::try_from(timeout_secs).unwrap_or(120))), cancel.clone())
 					.await;
+				// Cleanup runs on a fresh uncancelled token: with the
+				// turn's token the shell would refuse to start after a
+				// cancel and the temp cell would survive.
+				let cleanup_cancel = watch::channel(false).1;
 				if outcome.is_err() {
 					let _ = self
 						.shell
-						.exec(&format!("rm -f {quoted}"), Some(Duration::from_secs(10)), cancel.clone())
+						.exec(&format!("rm -f {quoted}"), Some(Duration::from_secs(10)), cleanup_cancel.clone())
 						.await;
 				}
 				let output = outcome?;
 				if output.timed_out || is_cancelled(cancel) {
 					let _ = self
 						.shell
-						.exec(&format!("rm -f {quoted}"), Some(Duration::from_secs(10)), cancel.clone())
+						.exec(&format!("rm -f {quoted}"), Some(Duration::from_secs(10)), cleanup_cancel.clone())
 						.await;
 				}
 				if is_cancelled(cancel) {

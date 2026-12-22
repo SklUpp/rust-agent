@@ -14,7 +14,7 @@ use aragent_engine::{
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncSeekExt, AsyncWriteExt, BufReader as TokioBufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
 
 const MAX_JOURNAL_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
@@ -291,7 +291,7 @@ impl SessionWriter for JsonlSessionWriter {
 			));
 		}
 		self.file.sync_data().await.map_err(io_error)?;
-		let mut reader_file = tokio::fs::File::open(&self.path).await.map_err(io_error)?;
+		let reader_file = tokio::fs::File::open(&self.path).await.map_err(io_error)?;
 		let mut reader = TokioBufReader::new(reader_file);
 		let mut offset: u64 = 0;
 		let mut prefix: Vec<JournalEvent> = Vec::new();

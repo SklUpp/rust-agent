@@ -1628,6 +1628,9 @@ class AgentChatViewModel(
         val snapshot = _state.value
         if (snapshot.sessionInfo.corrupt) return
         if (!snapshot.connected) return
+        // No sends during session ops (rewind/open): live events are
+        // suppressed or the snapshot is mid-reload in those windows.
+        if (snapshot.sessionBusy) return
         val sessionId = snapshot.sessionId
         if (sessionId == null) {
             _state.update { it.copy(error = "no active session") }
