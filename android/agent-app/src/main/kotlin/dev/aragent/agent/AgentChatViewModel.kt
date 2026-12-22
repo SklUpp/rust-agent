@@ -112,7 +112,6 @@ class AgentChatViewModel(
     private var activeTurnStarted = false
     private var lastReplayedSessionId: String? = null
     private var lastReplayedSeq: Long = -1L
-    private val localSessionTitles = mutableMapOf<String, String>()
     private val messageSeqById = mutableMapOf<String, Long>()
 
     @Volatile
@@ -540,10 +539,11 @@ class AgentChatViewModel(
             },
         )
         if (response.boolOrNull("ok") == true) {
-            // Backend persisted the rename: drop any local-only override so
-            // session.list stays authoritative, show the title right away,
-            // then refresh the list from the backend.
-            localSessionTitles.remove(sessionId)
+            // Backend persisted the rename and session.list is authoritative:
+            // show the title right away, then refresh the list from the backend.
+            // No local fallback: the engine shipping with this APK implements
+            // session.rename, so any error (e.g. empty title validation) is a
+            // real error surfaced in state.error (user decision 2026-12-22).
             _state.update { state ->
                 state.copy(
                     sessions = state.sessions.map { session ->
@@ -554,25 +554,7 @@ class AgentChatViewModel(
             fetchSessions()
             return
         }
-        if (responseErrorCode(response) == "InvalidRequest") {
-            // Old backend without session.rename: unknown methods surface as
-            // InvalidRequest, so keep the previous local-only behaviour (the
-            // rename dialog note explains this fallback to the user).
-            applyLocalRename(sessionId, title)
-            return
-        }
         _state.update { it.copy(error = responseError(response)) }
-    }
-
-    private fun applyLocalRename(sessionId: String, title: String) {
-        localSessionTitles[sessionId] = title
-        _state.update { state ->
-            state.copy(
-                sessions = state.sessions.map { session ->
-                    if (session.id == sessionId) session.copy(title = title) else session
-                },
-            )
-        }
     }
 
     fun openSession(id: String) {
@@ -786,7 +768,7 @@ class AgentChatViewModel(
                                 id = id,
                                 createdAt = obj.longOrNull("created_at") ?: 0L,
                                 workspace = obj.stringOrNull("workspace").orEmpty(),
-                                title = localSessionTitles[id] ?: obj.stringOrNull("title").orEmpty(),
+                                title = obj.stringOrNull("title").orEmpty(),
                                 lastActivityAt = obj.longOrNull("last_activity_at")
                                     ?: obj.longOrNull("updated_at")
                                     ?: obj.longOrNull("lastActivityAt"),

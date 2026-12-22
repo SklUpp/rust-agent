@@ -659,11 +659,6 @@ private fun RenameSessionDialog(
                     placeholder = { Text(stringResource(R.string.sessions_rename_hint)) },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(
-                    text = stringResource(R.string.sessions_rename_local_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         },
         confirmButton = {

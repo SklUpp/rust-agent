@@ -124,5 +124,4 @@
     <string name="sessions_rename_title">Rename session</string>
     <string name="sessions_rename_hint">Session name</string>
     <string name="sessions_rename_save">Save</string>
-    <string name="sessions_rename_local_note">If the backend does not support rename yet, this name is kept only on this device for the current app session.</string>
 </resources>
