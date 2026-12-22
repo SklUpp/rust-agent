@@ -11,8 +11,10 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -23,11 +25,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Search
@@ -47,7 +46,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.runtime.setValue
@@ -67,18 +65,16 @@ import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentIcons
-import dev.aragent.core.ui.formatElapsed
-import java.util.Locale
+import dev.aragent.core.ui.formatDuration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 
 /**
- * Elapsed label for a finished, non-error tool (`1.2s`, `12s`, `3m 04s`),
- * mirroring OMP's tool-execution header suffix semantics
- * (tool-execution.ts:1035-1043); >=10s delegates to the shared
- * [formatElapsed] used by the turn footer. Null while running/failed or
- * when either instant is missing/non-positive.
+ * Elapsed label for a finished, non-error tool, in the shared OMP
+ * `formatDuration` scale (Formatters.kt; OMP packages/utils/src/format.ts:10-27)
+ * also used by the turn footer. Null while running/failed or when either
+ * instant is missing/non-positive.
  */
 internal fun toolElapsedLabel(tool: ToolRun): String? {
     if (tool.running || tool.isError) return null
@@ -86,16 +82,37 @@ internal fun toolElapsedLabel(tool: ToolRun): String? {
     val finish = tool.finishedAt ?: return null
     val elapsedMs = finish - start
     if (elapsedMs <= 0) return null
-    return if (elapsedMs < 10_000) {
-        String.format(Locale.US, "%.1fs", elapsedMs / 1_000.0)
-    } else {
-        formatElapsed(elapsedMs)
-    }
+    return formatDuration(elapsedMs)
 }
-private val COLLAPSED_SECTION_MAX_HEIGHT = 56.dp
-private val COLLAPSED_DIFF_MAX_HEIGHT = COLLAPSED_SECTION_MAX_HEIGHT * 2
-private val EXPANDED_SECTION_MAX_HEIGHT = 280.dp
-private val EXPANDED_DIFF_MAX_HEIGHT = 320.dp
+
+/** Char budget for the single collapsed input line (variant A). */
+internal const val COLLAPSED_INPUT_MAX_CHARS = 52
+
+/**
+ * Middle-truncate [text] to at most [maxChars]: head ~60% + `…` + tail ~40%
+ * (OMP middle-truncation principle, edit/renderer.ts:243-256). For
+ * path-like text the tail is extended (head shrunk) so the file extension
+ * (`.ext` after the last `/`) survives whole. No-op when already short.
+ */
+internal fun middleTruncate(text: String, maxChars: Int = COLLAPSED_INPUT_MAX_CHARS): String {
+    if (maxChars < 4 || text.length <= maxChars) return text
+    val budget = maxChars - 1 // reserve the ellipsis
+    var headLen = (budget * 0.6).toInt()
+    var tailLen = budget - headLen
+    val lastSlash = text.lastIndexOf('/')
+    val lastDot = text.lastIndexOf('.')
+    val extStart = if (lastDot > lastSlash && lastDot > 0 && lastDot < text.length - 1 &&
+        text.substring(lastDot + 1).none { it.isWhitespace() || it == '/' }
+    ) lastDot else -1
+    if (extStart >= 0) {
+        val extLen = text.length - extStart
+        if (extLen > tailLen) {
+            tailLen = extLen.coerceAtMost(budget - 1)
+            headLen = budget - tailLen
+        }
+    }
+    return text.substring(0, headLen) + "…" + text.substring(text.length - tailLen)
+}
 
 /** Consumes leftover scroll/fling so inner previews never drag the outer
  *  timeline once they reach their own ends. */
@@ -159,11 +176,15 @@ fun ToolExecutionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                 .combinedClickable(
                     onClick = { expanded = !expanded },
                     onLongClick = { menuExpanded = true },
                 )
-                .padding(horizontal = 2.dp, vertical = 4.dp),
+                .heightIn(min = 40.dp)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(
@@ -194,33 +215,21 @@ fun ToolExecutionCard(
             }
             Box(modifier = Modifier.padding(start = 18.dp)) {
                 Column {
-                    if (presentation.targetLine.isNotBlank()) {
-                        Text(
-                            text = presentation.targetLine,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = titleColor,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                     if (expanded) {
                         ExpandedToolPreview(
                             presentation = presentation,
                             isError = failed,
                         )
+                        if (tool.truncated) {
+                            Text(
+                                text = stringResource(R.string.tool_output_truncated),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 2.dp),
+                            )
+                        }
                     } else {
-                        CollapsedToolPreview(
-                            presentation = presentation,
-                            isError = failed,
-                        )
-                    }
-                    if (tool.truncated) {
-                        Text(
-                            text = stringResource(R.string.tool_output_truncated),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 2.dp),
-                        )
+                        CollapsedToolPreview(presentation = presentation)
                     }
                 }
             }
@@ -270,6 +279,7 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
     if (tools.isEmpty()) return
     val first = tools.first()
     var expanded by rememberSaveable(first.id) { mutableStateOf(false) }
+    var expandedChildren by remember(first.id) { mutableStateOf<Set<String>>(emptySet()) }
     val presentations = remember(tools.map { listOf(it.id, it.name, it.args, it.detailsJson, it.output, it.partialOutput, it.argsPreview, it.running) }) { tools.map { buildToolPresentation(it) } }
     val anyFailed = tools.any { it.isError && !it.isBenignSkip() }
     val titleColor = if (anyFailed) {
@@ -281,8 +291,12 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
             .clickable { expanded = !expanded }
-            .padding(horizontal = 2.dp, vertical = 4.dp),
+            .heightIn(min = 40.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
@@ -310,24 +324,45 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
                 modifier = Modifier.size(18.dp),
             )
         }
-        if (expanded) {
-            Column(modifier = Modifier.fillMaxWidth().padding(start = 8.dp)) {
-                tools.forEach { tool ->
-                    ToolExecutionCard(tool = tool, showTimestamp = false)
+        Column(modifier = Modifier.fillMaxWidth().padding(start = 18.dp)) {
+            tools.forEachIndexed { index, tool ->
+                val presentation = presentations[index]
+                val branch = if (index < tools.lastIndex) "├─" else "└─"
+                val label = middleTruncate(
+                    presentation.collapsedInput.ifBlank { presentation.header },
+                )
+                val childOpen = tool.id in expandedChildren
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 32.dp)
+                        .clickable {
+                            expandedChildren = if (childOpen) expandedChildren - tool.id else expandedChildren + tool.id
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "$branch $label",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (expanded) {
+                        Icon(
+                            imageVector = if (childOpen) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
-            }
-        } else {
-            val targets = presentations.map { it.targetLine }.filter { it.isNotBlank() }
-            if (targets.isNotEmpty()) {
-                Column(modifier = Modifier.fillMaxWidth().padding(start = 18.dp)) {
-                    targets.forEachIndexed { index, target ->
-                        val branch = if (index < targets.lastIndex) "├─" else "└─"
-                        Text(
-                            text = "$branch $target",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                if (expanded && childOpen) {
+                    Box(modifier = Modifier.padding(start = 18.dp, bottom = 2.dp)) {
+                        ExpandedToolPreview(
+                            presentation = presentation,
+                            isError = tool.isError && !tool.isBenignSkip(),
                         )
                     }
                 }
@@ -352,68 +387,31 @@ private fun rememberRunningTitleAlpha(running: Boolean): Float {
     return alpha
 }
 
-@Composable
-private fun rememberTailScrollState(): ScrollState {
-    val state = rememberScrollState()
-    LaunchedEffect(state.maxValue) {
-        if (state.maxValue > 0) state.scrollTo(state.maxValue)
-    }
-    return state
-}
-
+/** Variant A collapsed body: exactly ONE input line (semantic per tool),
+ *  middle-truncated in code; [TextOverflow.Ellipsis] is only a backstop.
+ *  No output preview, no args-inline line, no separate target row. */
 @Composable
 private fun CollapsedToolPreview(
     presentation: ToolPresentation,
-    isError: Boolean,
 ) {
-    val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-    val diffLines = presentation.diffLines
-    val diffScrollState = rememberTailScrollState()
-    val outputScrollState = rememberTailScrollState()
-    Column(modifier = Modifier.fillMaxWidth()) {
-        if (diffLines != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = COLLAPSED_DIFF_MAX_HEIGHT)
-                    .nestedScroll(rememberBlockParentScrollConnection(diffScrollState))
-                    .verticalScroll(diffScrollState)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                DiffLinesView(lines = diffLines)
-            }
-        } else {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                if (presentation.argsInline.isNotBlank()) {
-                    Text(
-                        text = "└─ ${presentation.argsInline}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
-                if (presentation.primaryText.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = COLLAPSED_SECTION_MAX_HEIGHT)
-                            .nestedScroll(rememberBlockParentScrollConnection(outputScrollState))
-                            .verticalScroll(outputScrollState)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        VerbatimSection(
-                            text = presentation.primaryText,
-                            color = outputColor,
-                        )
-                    }
-                }
-            }
-        }
-    }
+    val input = presentation.collapsedInput
+    if (input.isBlank()) return
+    Text(
+        text = middleTruncate(input),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        softWrap = false,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
+/** Variant A expanded body: input fields once (semantic `k: v` lines via
+ *  `argsText`, no "Args" heading — the `k:` prefixes speak for themselves),
+ *  then output. Everything wraps at natural height: no horizontal scroll,
+ *  no fixed-height vertical-scroll caps. Diff edits render [DiffLinesView]
+ *  (details.diff preferred upstream in [buildToolPresentation]). */
 @Composable
 private fun ExpandedToolPreview(
     presentation: ToolPresentation,
@@ -421,63 +419,25 @@ private fun ExpandedToolPreview(
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val diffLines = presentation.diffLines
-    val diffScrollState = rememberTailScrollState()
-    val argsScrollState = rememberScrollState()
-    val outputScrollState = rememberTailScrollState()
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (presentation.argsText.isNotBlank()) {
+            VerbatimSection(
+                text = presentation.argsText,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         if (diffLines != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = EXPANDED_DIFF_MAX_HEIGHT)
-                    .nestedScroll(rememberBlockParentScrollConnection(diffScrollState))
-                    .verticalScroll(diffScrollState)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                DiffLinesView(lines = diffLines)
+            DiffLinesView(lines = diffLines)
+        } else if (presentation.primaryText.isNotEmpty()) {
+            if (presentation.argsText.isNotBlank()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             }
-        } else {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                if (presentation.argsText.isNotBlank()) {
-                    Text(
-                        text = stringResource(R.string.tool_args),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = EXPANDED_SECTION_MAX_HEIGHT)
-                            .nestedScroll(rememberBlockParentScrollConnection(argsScrollState))
-                            .verticalScroll(argsScrollState)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        VerbatimSection(
-                            text = presentation.argsText,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (presentation.argsText.isNotBlank() && presentation.primaryText.isNotEmpty()) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                }
-                if (presentation.primaryText.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = EXPANDED_SECTION_MAX_HEIGHT)
-                            .nestedScroll(rememberBlockParentScrollConnection(outputScrollState))
-                            .verticalScroll(outputScrollState)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        VerbatimSection(
-                            text = presentation.primaryText,
-                            color = outputColor,
-                        )
-                    }
-                }
-            }
+            VerbatimSection(
+                text = presentation.primaryText,
+                color = outputColor,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         ToolResultImages(presentation.images)
     }
@@ -610,13 +570,14 @@ private fun VerbatimSection(
     Box(modifier = modifier) {
         if (text.isNotEmpty()) {
             val lines = remember(text) { splitVerbatimLines(text) }
-            Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 lines.forEach { line ->
                     Text(
                         text = line.ifEmpty { " " },
                         style = AragentMono.label.copy(lineHeight = 16.sp),
                         color = color,
-                        softWrap = false,
+                        softWrap = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
@@ -630,24 +591,35 @@ private fun DiffLinesView(
 ) {
     if (lines.isEmpty()) return
     val statusColors = LocalStatusColors.current
-    Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+    val numbered = lines.any { it.number != null }
+    Column(modifier = Modifier.fillMaxWidth()) {
         lines.forEach { line ->
-            val text = when (line.kind) {
-                DiffKind.Added -> "+${line.text}"
-                DiffKind.Removed -> "-${line.text}"
-                DiffKind.Context -> line.text
-            }
+            val gutter = when (line.kind) {
+                DiffKind.Added -> "+"
+                DiffKind.Removed -> "-"
+                DiffKind.Context -> " "
+            } + (line.number?.let { "$it|" } ?: "")
             val color = when (line.kind) {
                 DiffKind.Added -> statusColors.success
                 DiffKind.Removed -> MaterialTheme.colorScheme.error
                 DiffKind.Context -> MaterialTheme.colorScheme.onSurface
             }
-            Text(
-                text = text.ifEmpty { " " },
-                style = AragentMono.label.copy(lineHeight = 16.sp),
-                color = color,
-                softWrap = false,
-            )
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = gutter,
+                    style = AragentMono.label.copy(lineHeight = 16.sp),
+                    color = color,
+                    softWrap = false,
+                    modifier = Modifier.width(if (numbered) 44.dp else 12.dp),
+                )
+                Text(
+                    text = line.text.ifEmpty { " " },
+                    style = AragentMono.label.copy(lineHeight = 16.sp),
+                    color = color,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
@@ -818,7 +790,7 @@ private class ToolJsonParser(private val source: String) {
 
 private enum class DiffKind { Added, Removed, Context }
 
-private data class DiffLine(val text: String, val kind: DiffKind)
+private data class DiffLine(val text: String, val kind: DiffKind, val number: String? = null)
 
 private data class ToolPresentation(
     val header: String,
@@ -826,9 +798,9 @@ private data class ToolPresentation(
     val outputText: String,
     val diffLines: List<DiffLine>?,
     val primaryText: String,
-    val argsInline: String,
+    /** Variant A single semantic input line for the collapsed card. */
+    val collapsedInput: String,
     val argsText: String,
-    val targetLine: String,
     val images: List<ToolImageBlock> = emptyList(),
 )
 
@@ -841,19 +813,24 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
     } == true
     val isDiffEdit = toolName == "edit" &&
         (hasDiffArgs || tool.editContextBefore.isNotBlank() || tool.editContextAfter.isNotBlank())
-    val allDiffLines = if (isDiffEdit) buildEditDiffLines(tool, args) else null
+    // Engine details.diff (numbered `-12|old`/`+13|new`/` 12|ctx` lines)
+    // wins over the args-synthesized diff when present.
+    val detailsDiff = detailsDiffLines(tool.detailsJson)
+    val synthesizeDiff = isDiffEdit || detailsDiff == null && toolName in setOf("apply_patch", "ast_edit") &&
+        (hasDiffArgs || tool.editContextBefore.isNotBlank() || tool.editContextAfter.isNotBlank())
+    val allDiffLines = detailsDiff ?: if (synthesizeDiff) buildEditDiffLines(tool, args) else null
     val failedEdit = isDiffEdit && tool.isError && !tool.isBenignSkip()
-    val diffLines = if (failedEdit) null else allDiffLines
     val partialPreview = partialArgsPreviewText(tool)
     val inputText = when {
         partialPreview != null -> partialPreview
         toolName == "bash" -> verbatimStringArg(args, "command") ?: tool.args
         toolName == "write" -> verbatimStringArg(args, "content") ?: tool.args
-        isDiffEdit -> allDiffLines.orEmpty().joinToString("\n") { line ->
+        isDiffEdit || allDiffLines != null -> allDiffLines.orEmpty().joinToString("\n") { line ->
+            val num = line.number?.let { "$it|" } ?: ""
             when (line.kind) {
-                DiffKind.Added -> "+${line.text}"
-                DiffKind.Removed -> "-${line.text}"
-                DiffKind.Context -> line.text
+                DiffKind.Added -> "+$num${line.text}"
+                DiffKind.Removed -> "-$num${line.text}"
+                DiffKind.Context -> " $num${line.text}"
             }
         }
         else -> tool.args
@@ -873,7 +850,7 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
     } else {
         tool.output
     }
-    val todoText = if (toolName == "todo") structuredTodoText(tool.detailsJson) else null
+    val todoText = if (toolName == "todo") todoExpandedText(tool.detailsJson, args, tool.args) else null
     val primaryText = when {
         todoText != null -> todoText
         failedEdit -> inputText
@@ -881,26 +858,30 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         toolName == "grep" -> grepTreeText(outputText) ?: outputText
         else -> outputText
     }
-    val (argsInline, argsText) = toolArgsPresentation(toolName, args, tool.args, isDiffEdit)
+    var argsText = toolArgsPresentation(toolName, args, tool.args, isDiffEdit || allDiffLines != null)
     val displayName = toolName.replaceFirstChar { it.uppercase() }
     val header = if (toolName == "edit" && isDiffEdit) "$displayName [diff]" else displayName
-    val targetLine = when {
-        toolName == "edit" -> (editPath(args, tool.args)
-            ?: partialStringField(tool.argsPreview, "path", "file_path", "file", "filename")).orEmpty()
-        toolName == "bash" || toolName == "shell" ->
-            verbatimStringArg(args, "command")?.lineSequence()?.firstOrNull()?.trim().orEmpty()
-        toolName == "write" -> (toolTargetSummary(toolName, args)
-            ?: partialStringField(tool.argsPreview, "path", "file_path", "file", "filename")).orEmpty()
-        else -> toolTargetSummary(toolName, args).orEmpty()
+    val detailsPath = detailsStringField(tool.detailsJson, "path", "file_path", "file", "filename")
+    if ((isDiffEdit || allDiffLines != null) && argsText.isBlank()) {
+        val editFilePath = detailsPath ?: editPath(args, tool.args)
+            ?: partialStringField(tool.argsPreview, "path", "file_path", "file", "filename")
+        if (!editFilePath.isNullOrBlank()) argsText = "path: $editFilePath"
     }
+    val collapsedInput = collapsedInputLine(
+        toolName = toolName,
+        args = args,
+        tool = tool,
+        detailsPath = detailsPath,
+        todoText = todoText,
+        outputText = outputText,
+    )
     return ToolPresentation(
         header = header,
         inputText = inputText,
         outputText = outputText,
         primaryText = primaryText,
-        argsInline = argsInline,
+        collapsedInput = collapsedInput,
         argsText = argsText,
-        targetLine = targetLine,
         diffLines = diffLines,
         images = if ("\"images\"" in tool.detailsJson) toolImagesFromDetails(tool.detailsJson) else emptyList(),
     )
@@ -946,13 +927,219 @@ private fun editPath(
     return pathFromPatch(rawArgs.trim().removePrefix("\""))
 }
 
+/** First non-blank string field of a details object (`path` etc.). */
+private fun detailsStringField(detailsJson: String, vararg keys: String): String? {
+    if (detailsJson.isBlank()) return null
+    val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return null
+    for (key in keys) {
+        val value = (root.entries[key] as? JsonValue.Str)?.value?.trim()
+        if (!value.isNullOrEmpty()) return value
+    }
+    return null
+}
+
+/** Engine `details.diff`: numbered lines `-12|old` / `+13|new` / ` 12|ctx`
+ *  (contract S1+S2). Null when absent/blank/unparseable. */
+private fun detailsDiffLines(detailsJson: String): List<DiffLine>? {
+    if (detailsJson.isBlank()) return null
+    val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return null
+    val diff = (root.entries["diff"] as? JsonValue.Str)?.value ?: return null
+    if (diff.isBlank()) return null
+    val rawLines = splitVerbatimLines(diff)
+    if (rawLines.isEmpty()) return null
+    return rawLines.map { line ->
+        val kind = when (line.firstOrNull()) {
+            '+' -> DiffKind.Added
+            '-' -> DiffKind.Removed
+            else -> DiffKind.Context
+        }
+        val pipe = if (line.isNotEmpty() && (line[0] == '+' || line[0] == '-' || line[0] == ' ')) line.indexOf('|', 1) else -1
+        val number = if (pipe > 1) line.substring(1, pipe).trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) } else null
+        if (number != null) {
+            DiffLine(text = line.substring(pipe + 1), kind = kind, number = number)
+        } else if (line.isNotEmpty() && (line[0] == '+' || line[0] == '-' || line[0] == ' ')) {
+            DiffLine(text = line.substring(1), kind = kind)
+        } else {
+            DiffLine(text = line, kind = DiffKind.Context)
+        }
+    }
+}
+
+/** Variant A collapsed input line: semantic per tool, never raw JSON.
+ *  read/glob/grep/ast_grep/write/edit(+apply_patch/ast_edit) → path or
+ *  pattern; bash → whitespace-collapsed command; web_search → query;
+ *  ask → first question; todo/think → existing structured mini-text. */
+private fun collapsedInputLine(
+    toolName: String,
+    args: Map<String, JsonValue>?,
+    tool: ToolRun,
+    detailsPath: String?,
+    todoText: String?,
+    outputText: String,
+): String {
+    val pathKeys = arrayOf("path", "file_path", "file", "filename")
+    val raw: String? = when (toolName) {
+        "todo" -> todoCollapsedLine(args)
+            ?: todoText?.lineSequence()?.firstOrNull()
+            ?: outputText.lineSequence().firstOrNull()
+        "think" -> (verbatimStringArg(args, "thoughts", "thought")
+            ?: partialStringField(tool.args, "thoughts", "thought")
+            ?: partialStringField(tool.argsPreview, "thoughts", "thought"))
+            ?.lineSequence()?.firstOrNull()?.trim()
+        "bash", "shell" -> (verbatimStringArg(args, "command")
+            ?: partialStringField(tool.args, "command")
+            ?: partialStringField(tool.argsPreview, "command"))
+            ?.replace(Regex("\\s+"), " ")?.trim()
+        "web_search" -> verbatimStringArg(args, "query")
+            ?: partialStringField(tool.args, "query")
+            ?: partialStringField(tool.argsPreview, "query")
+        "ask" -> toolTargetSummary(toolName, args)
+            ?: partialStringField(tool.args, "question")
+            ?: partialStringField(tool.argsPreview, "question")
+        "edit", "apply_patch", "ast_edit" -> detailsPath
+            ?: editPath(args, tool.args)
+            ?: partialStringField(tool.argsPreview, *pathKeys, "pat", "pattern", "query")
+            ?: partialStringField(tool.args, *pathKeys, "pat", "pattern", "query")
+            ?: toolTargetSummary(toolName, args)
+        "read", "write", "glob", "grep", "ast_grep" -> toolTargetSummary(toolName, args)
+            ?: partialStringField(tool.argsPreview, *pathKeys, "pattern", "pat", "query")
+            ?: partialStringField(tool.args, *pathKeys, "pattern", "pat", "query")
+        else -> toolTargetSummary(toolName, args)
+            ?: args?.entries?.firstOrNull()?.let { "${it.key}: ${inlineValue(it.value)}" }
+            ?: partialStringField(tool.args, "path", "pattern", "query", "pat")
+    }
+    return raw?.replace('\n', ' ')?.trim().orEmpty()
+}
+
+/** Todo collapsed mini-text from call args (`op`/`task`/`items`/`list`). */
+private fun todoCollapsedLine(args: Map<String, JsonValue>?): String? {
+    if (args == null) return null
+    val op = verbatimStringArg(args, "op")?.trim()
+    val task = verbatimStringArg(args, "task")?.trim()?.takeIf { it.isNotEmpty() }
+    val phase = verbatimStringArg(args, "phase")?.trim()?.takeIf { it.isNotEmpty() }
+    val firstItem = ((args["items"] as? JsonValue.Arr)?.items?.firstOrNull() as? JsonValue.Str)?.value?.trim()?.takeIf { it.isNotEmpty() }
+    val listFirst = (args["list"] as? JsonValue.Arr)?.items?.firstOrNull() as? JsonValue.Obj
+    val listPhase = (listFirst?.entries?.get("phase") as? JsonValue.Str)?.value?.trim()?.takeIf { it.isNotEmpty() }
+    val listItem = (((listFirst?.entries?.get("items") as? JsonValue.Arr)?.items?.firstOrNull()) as? JsonValue.Str)?.value?.trim()?.takeIf { it.isNotEmpty() }
+    return when (op) {
+        "init" -> listPhase ?: listItem ?: firstItem ?: task
+        "append" -> firstItem ?: task ?: phase
+        "start", "done", "block", "unblock", "rm", "drop" -> task ?: phase
+        else -> task ?: firstItem ?: listPhase ?: listItem
+    }
+}
+
+private data class TodoTaskView(val content: String, val status: String, val blocker: String?)
+private data class TodoPhaseView(val name: String, val tasks: List<TodoTaskView>)
+
+/**
+ * Expanded todo: ONLY the target edit zone of this call fully expanded —
+ * every phase header (`IX. Name · n/m`) always shows; under a phase, only
+ * changed items show; unaffected leaf items are hidden.
+ *
+ * Derivation (prior list state is not carried on [ToolRun], so the zone is
+ * derived from this call's args + the post-state in `details.phases`):
+ * engine `details.completedTasks` (phase+content transitions, todo.rs:789)
+ * plus args targets — init: every `list`/`items` entry (all new);
+ * append: `items`; start/done/block/unblock/rm/drop: `task` (and its
+ * `phase`); plus post-state active items (`in_progress`/`blocked`, which
+ * covers engine auto-start normalization after done/block/rm).
+ */
+private fun todoExpandedText(detailsJson: String, args: Map<String, JsonValue>?, rawArgs: String): String? {
+    if (detailsJson.isBlank()) return structuredTodoText(detailsJson)
+    val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return structuredTodoText(detailsJson)
+    val phaseValues = (root.entries["phases"] as? JsonValue.Arr)?.items ?: return structuredTodoText(detailsJson)
+    val phases = phaseValues.mapNotNull { phaseValue ->
+        val phase = phaseValue as? JsonValue.Obj ?: return@mapNotNull null
+        val name = (phase.entries["name"] as? JsonValue.Str)?.value.orEmpty()
+        val tasks = ((phase.entries["tasks"] as? JsonValue.Arr)?.items.orEmpty()).mapNotNull { taskValue ->
+            val task = taskValue as? JsonValue.Obj ?: return@mapNotNull null
+            val content = (task.entries["content"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            TodoTaskView(
+                content = content,
+                status = (task.entries["status"] as? JsonValue.Str)?.value ?: "pending",
+                blocker = (task.entries["blocker"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() },
+            )
+        }
+        TodoPhaseView(name, tasks)
+    }
+    val parsedArgs = args ?: parseToolArgs(rawArgs)
+    val changedContents = HashSet<String>()
+    val changedPhases = HashSet<String>()
+    (root.entries["completedTasks"] as? JsonValue.Arr)?.items?.forEach { entry ->
+        val obj = entry as? JsonValue.Obj ?: return@forEach
+        (obj.entries["content"] as? JsonValue.Str)?.value?.let { changedContents += it }
+        (obj.entries["phase"] as? JsonValue.Str)?.value?.let { changedPhases += it }
+    }
+    val op = parsedArgs?.let { verbatimStringArg(it, "op")?.trim() }
+    val argPhase = parsedArgs?.let { verbatimStringArg(it, "phase")?.trim()?.takeIf { p -> p.isNotEmpty() } }
+    when (op) {
+        "init" -> {
+            ((parsedArgs?.get("list") as? JsonValue.Arr)?.items.orEmpty()).forEach { entry ->
+                val obj = entry as? JsonValue.Obj ?: return@forEach
+                (obj.entries["phase"] as? JsonValue.Str)?.value?.let { changedPhases += it }
+                ((obj.entries["items"] as? JsonValue.Arr)?.items.orEmpty()).forEach { item ->
+                    (item as? JsonValue.Str)?.value?.let { changedContents += it }
+                }
+            }
+            ((parsedArgs?.get("items") as? JsonValue.Arr)?.items.orEmpty()).forEach { item ->
+                (item as? JsonValue.Str)?.value?.let { changedContents += it }
+            }
+            argPhase?.let { changedPhases += it }
+        }
+        "append" -> {
+            ((parsedArgs?.get("items") as? JsonValue.Arr)?.items.orEmpty()).forEach { item ->
+                (item as? JsonValue.Str)?.value?.let { changedContents += it }
+            }
+            argPhase?.let { changedPhases += it }
+        }
+        "start", "done", "block", "unblock", "rm", "drop" -> {
+            parsedArgs?.let { verbatimStringArg(it, "task") }?.let { changedContents += it }
+            argPhase?.let { changedPhases += it }
+        }
+        else -> Unit
+    }
+    phases.forEach { phase ->
+        phase.tasks.forEach { task ->
+            if (task.status == "in_progress" || task.status == "blocked") {
+                changedContents += task.content
+                changedPhases += phase.name
+            }
+        }
+    }
+    val errorText = (root.entries["error"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() }
+    val lines = ArrayList<String>()
+    if (errorText != null) lines += "error: $errorText"
+    phases.forEachIndexed { phaseIndex, phase ->
+        val done = phase.tasks.count { it.status == "completed" || it.status == "abandoned" }
+        if (phase.name.isNotBlank()) {
+            lines += "${romanPhaseLabel(phaseIndex + 1)}. ${phase.name} · $done/${phase.tasks.size}"
+        }
+        val shown = phase.tasks.filter { it.content in changedContents }
+        shown.forEachIndexed { taskIndex, task ->
+            val glyph = when (task.status) {
+                "completed" -> "✓"
+                "in_progress" -> "●"
+                "blocked" -> "!"
+                "abandoned" -> "—"
+                else -> "○"
+            }
+            val branch = if (taskIndex < shown.lastIndex) "├─" else "└─"
+            lines += if (task.blocker != null) "$branch $glyph ${task.content} — ${task.blocker}" else "$branch $glyph ${task.content}"
+        }
+    }
+    return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+}
+
 /** One-line target shown next to the tool name (path/pattern); null when
  *  the tool has no meaningful target (bash/think/todo render the name
  *  only — model input arguments are not echoed). */
 private fun toolTargetSummary(toolName: String, args: Map<String, JsonValue>?): String? {
     if (args == null) return null
     return when (toolName) {
-        "read", "write" -> verbatimStringArg(args, "path", "file_path", "file", "filename")
+        "read", "write", "edit", "apply_patch" -> verbatimStringArg(args, "path", "file_path", "file", "filename")
+        "ast_edit" -> verbatimStringArg(args, "path", "file_path", "file", "filename")
+            ?: verbatimStringArg(args, "pat", "pattern", "query")
         "glob" -> verbatimStringArg(args, "pattern")
         "grep" -> {
             val pattern = verbatimStringArg(args, "pattern") ?: return null
@@ -1048,50 +1235,33 @@ private fun grepTreeText(text: String): String? {
     return lines.joinToString("\n")
 }
 
-/** Args presentation in OMP style: collapsed gets one inline
- *  `└─ key=value, …` summary line; expanded gets readable lines.
- *  bash/write/think show their verbatim payload (command/content/
- *  thoughts); diff edits and todo render their structured bodies
- *  instead (empty here). */
+/** Expanded input fields, once: semantic `k: v` lines. bash/write/think
+ *  show their verbatim payload (command/content/thoughts); diff edits and
+ *  todo render their structured bodies instead (empty here). Unparseable
+ *  args never fall back to raw JSON — only extracted semantic fields. */
 private fun toolArgsPresentation(
     toolName: String,
     args: Map<String, JsonValue>?,
     rawArgs: String,
     isDiffEdit: Boolean,
-): Pair<String, String> {
-    if (isDiffEdit || toolName == "todo") return "" to ""
+): String {
+    if (isDiffEdit || toolName == "todo") return ""
     val verbatim = when (toolName) {
         "bash", "shell" -> verbatimStringArg(args, "command")
         "write" -> verbatimStringArg(args, "content")
         "think" -> verbatimStringArg(args, "thoughts", "thought")
         else -> null
     }
-    if (verbatim != null) {
-        val inline = if (toolName == "bash" || toolName == "shell") {
-            ""
-        } else {
-            verbatim.lineSequence().firstOrNull()?.trim().orEmpty()
-        }
-        return inline to verbatim
+    if (verbatim != null) return verbatim
+    if (args.isNullOrEmpty()) {
+        val keys = listOf("path", "file_path", "file", "filename", "pattern", "pat", "query", "command")
+        return keys.mapNotNull { key ->
+            partialStringField(rawArgs, key)?.takeIf { it.isNotBlank() }?.let { "$key: ${it.replace('\n', ' ')}" }
+        }.joinToString("\n")
     }
-    if (args != null && args.isEmpty()) return "" to ""
-    if (args.isNullOrEmpty()) return "" to rawArgs.trim()
-    val shownKeys = setOf("path", "file_path", "file", "filename", "pattern", "pat")
-    val inlineParts = ArrayList<String>()
-    var extra = 0
-    for ((key, value) in args) {
-        if (key in shownKeys) continue
-        if (inlineParts.size < 3) {
-            inlineParts += "$key=${inlineValue(value)}"
-        } else {
-            extra++
-        }
-    }
-    val inline = inlineParts.joinToString(", ") + if (extra > 0) ", …" else ""
-    val text = args.entries.joinToString("\n") { (key, value) ->
+    return args.entries.joinToString("\n") { (key, value) ->
         "$key: ${inlineValue(value, multiline = true)}"
     }
-    return inline to text
 }
 
 private fun inlineValue(value: JsonValue, multiline: Boolean = false): String = when (value) {

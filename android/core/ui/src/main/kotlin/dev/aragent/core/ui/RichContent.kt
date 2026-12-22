@@ -705,7 +705,7 @@ private fun renderInlineMarkdown(
                             color = codeFg,
                         ),
                     ) {
-                        append(" ${text.substring(i + 1, end)} ")
+                        append(text.substring(i + 1, end))
                     }
                     i = end + 1
                 } else {

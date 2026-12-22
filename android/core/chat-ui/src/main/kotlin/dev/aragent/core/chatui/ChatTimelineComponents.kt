@@ -2,7 +2,11 @@ package dev.aragent.core.chatui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.Image
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -15,7 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -50,7 +54,7 @@ import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
-import dev.aragent.core.ui.formatElapsed
+import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatTokens
 import java.time.Instant
 import java.time.ZoneId
@@ -142,7 +146,11 @@ fun UserMessageBubble(
     Box(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .align(Alignment.CenterEnd)
+                .widthIn(max = 360.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                 .combinedClickable(
                     onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
                     onLongClick = {
@@ -152,17 +160,15 @@ fun UserMessageBubble(
                             onContextRequest(message)
                         }
                     },
-                ),
+                )
+                .heightIn(min = 40.dp)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (!compact) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -170,8 +176,8 @@ fun UserMessageBubble(
                             text = message.role.replaceFirstChar { it.uppercase() },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         IconButton(
                             onClick = { onContextRequest(message) },
@@ -192,7 +198,6 @@ fun UserMessageBubble(
                         Text(
                             text = message.text,
                             style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.fillMaxWidth(),
                             maxLines = if (textExpanded) Int.MAX_VALUE else 4,
                             onTextLayout = { if (!textExpanded) textOverflow = it.hasVisualOverflow },
                         )
@@ -212,7 +217,6 @@ fun UserMessageBubble(
                             Text(
                                 text = message.text,
                                 style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
@@ -240,9 +244,8 @@ fun AssistantMessageCard(
     menuActions: MessageMenuActions? = null,
 ) {
     var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
-    var errorExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
-    var textExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
-    var textTruncated by remember(message.id) { mutableStateOf(false) }
+    // Assistant text and error bodies are always fully expanded (variant A);
+    // only ThinkingBlock stays collapsible.
     val compact = menuActions != null
     val isAdvisor = message.customType == "advisor"
     val accent = if (isAdvisor) {
@@ -363,8 +366,6 @@ fun AssistantMessageCard(
                         MarkdownText(
                             text = message.text,
                             modifier = Modifier.fillMaxWidth(),
-                            blockLimit = if (textExpanded || message.streaming) Int.MAX_VALUE else 3,
-                            onTruncated = { if (!textExpanded) textTruncated = it },
                         )
                     }
                     if (compact) {
@@ -372,58 +373,15 @@ fun AssistantMessageCard(
                     } else {
                         SelectionContainer { markdown() }
                     }
-                    if ((textExpanded || textTruncated) && !message.streaming) {
-                        Icon(
-                            imageVector = if (textExpanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-                            contentDescription = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .clickable(role = Role.Button) { textExpanded = !textExpanded }
-                                .padding(14.dp)
-                                .size(20.dp),
-                        )
-                    }
                 }
 
                 if (message.errorMessage != null && !message.streaming) {
-                    // Cap provider error bodies (OMP TS
-                    // MAX_TRANSCRIPT_ERROR_LINES = 8, blank lines dropped);
-                    // tap expands the full text.
-                    val errorText = message.errorMessage
-                    val errorLines = remember(errorText) {
-                        errorText.lineSequence()
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
-                            .toList()
-                    }
-                    val visibleError = if (errorExpanded) {
-                        errorText
-                    } else {
-                        errorLines.take(8).joinToString("\n")
-                    }
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = visibleError,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (errorLines.size > 8) {
-                            Icon(
-                                imageVector = if (errorExpanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-                                contentDescription = if (errorExpanded) {
-                                    stringResource(R.string.tool_show_less)
-                                } else {
-                                    stringResource(R.string.tool_more_lines, errorLines.size - 8)
-                                },
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .clickable(role = Role.Button) { errorExpanded = !errorExpanded }
-                                    .padding(15.dp)
-                                    .size(18.dp),
-                            )
-                        }
-                    }
+                    Text(
+                        text = message.errorMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
 
                 if (!compact) {
@@ -472,12 +430,20 @@ private fun ThinkingBlock(
             scrollState.scrollTo(scrollState.maxValue)
         }
     }
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+            .heightIn(min = 40.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { expanded = !expanded }
-                .padding(horizontal = 2.dp, vertical = 2.dp),
+                .heightIn(min = 32.dp)
+                .clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -500,7 +466,7 @@ private fun ThinkingBlock(
                 .heightIn(max = THINKING_EXPANDED_MAX_HEIGHT)
                 .nestedScroll(rememberBlockParentScrollConnection(scrollState))
                 .verticalScroll(scrollState)
-                .padding(start = 2.dp, end = 2.dp, bottom = 8.dp)
+                .padding(start = 2.dp, end = 2.dp, bottom = 4.dp)
             if (selectable) {
                 SelectionContainer {
                     Box(modifier = bodyModifier) {
@@ -585,7 +551,6 @@ private fun LegacyMessageFooter(message: ChatMessage) {
     val metrics = legacyMessageFooterMetrics(message)
     if (time == null && metrics.isEmpty()) return
     Row(
-        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -595,6 +560,7 @@ private fun LegacyMessageFooter(message: ChatMessage) {
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (metrics.isNotEmpty()) {
@@ -602,9 +568,9 @@ private fun LegacyMessageFooter(message: ChatMessage) {
                 text = metrics,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                softWrap = false,
             )
         }
     }
@@ -640,13 +606,13 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
     }
     if (isAssistant) {
         message.durationMs?.takeIf { it > 0L }?.let {
-            parts += if (it < 1000L) "${it}ms" else formatElapsed(it)
+            parts += formatDuration(it)
         }
         message.tokensPerSecond?.takeIf { it > 0.0 }?.let { parts += "%.1f tok/s".format(it) }
         message.ttftMs?.takeIf { it > 0L }?.let {
             parts += stringResource(
                 R.string.chat_metrics_ttft,
-                if (it < 1000L) "${it}ms" else formatElapsed(it),
+                formatDuration(it),
             )
         }
         message.cost?.takeIf { it > 0.0 }?.let {

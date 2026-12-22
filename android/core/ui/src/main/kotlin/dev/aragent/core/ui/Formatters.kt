@@ -19,19 +19,38 @@ fun formatCost(cost: Double): String = when {
     else -> String.format(Locale.US, "$%.2f", cost)
 }
 
-/** Elapsed milliseconds as `12s`, `4m 05s`, `1h 20m`. */
-fun formatElapsed(millis: Long): String {
-    if (millis <= 0) return "0s"
-    val totalSeconds = millis / 1_000
-    val hours = totalSeconds / 3_600
-    val minutes = (totalSeconds % 3_600) / 60
-    val seconds = totalSeconds % 60
+/** Duration in OMP `formatDuration` shape (packages/utils/src/format.ts:10-27):
+ *  `123ms`, `1.5s` (1dp, trailing `.0` trimmed), `30m15s`/`30m`, `2h30m`, `3d2h`. */
+fun formatDuration(millis: Long): String {
+    if (millis <= 0) return "0ms"
+    val sec = 1_000L
+    val min = 60 * sec
+    val hour = 60 * min
+    val day = 24 * hour
     return when {
-        hours > 0 -> String.format(Locale.US, "%dh %02dm", hours, minutes)
-        minutes > 0 -> String.format(Locale.US, "%dm %02ds", minutes, seconds)
-        else -> "${seconds}s"
+        millis < sec -> "${millis}ms"
+        millis < min -> String.format(Locale.US, "%.1f", millis / 1_000.0).removeSuffix(".0") + "s"
+        millis < hour -> {
+            val mins = millis / min
+            val secs = (millis % min) / sec
+            if (secs > 0) "${mins}m${secs}s" else "${mins}m"
+        }
+        millis < day -> {
+            val hours = millis / hour
+            val mins = (millis % hour) / min
+            if (mins > 0) "${hours}h${mins}m" else "${hours}h"
+        }
+        else -> {
+            val days = millis / day
+            val hours = (millis % day) / hour
+            if (hours > 0) "${days}d${hours}h" else "${days}d"
+        }
     }
 }
+
+/** Elapsed milliseconds; delegates to [formatDuration] so tool headers and
+ *  turn footers share one scale (was `12s`/`4m 05s`/`1h 20m`). */
+fun formatElapsed(millis: Long): String = formatDuration(millis)
 
 /** Percentage in `0..100`, clamped and rounded for meter labels. */
 fun formatPercent(fraction: Double): String {

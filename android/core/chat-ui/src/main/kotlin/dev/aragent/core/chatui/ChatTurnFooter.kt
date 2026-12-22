@@ -17,7 +17,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
-import dev.aragent.core.ui.formatElapsed
+import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatTokens
 
 enum class ChatTurnOutcome {
@@ -74,7 +74,7 @@ fun ChatTurnFooter(
         if (!summary.hasAssistant) {
             durationMs?.takeIf { it > 0L }?.let { elapsed ->
                 if (isNotEmpty()) append(" | ")
-                append(if (elapsed < 1000L) "${elapsed}ms" else formatElapsed(elapsed))
+                append(formatDuration(elapsed))
             }
         }
     }
@@ -133,7 +133,7 @@ fun ChatTurnFooter(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.End,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1.2f),
                 )
@@ -163,11 +163,11 @@ private fun turnMetricsText(summary: ChatTurnSummary, durationMs: Long?): String
     summary.ttftMs?.takeIf { it > 0L }?.let { ttft ->
         parts += stringResource(
             R.string.chat_metrics_ttft,
-            if (ttft < 1000L) "${ttft}ms" else formatElapsed(ttft),
+            formatDuration(ttft),
         )
     }
     durationMs?.takeIf { it > 0L }?.let { elapsed ->
-        parts += "⏱ ${if (elapsed < 1000L) "${elapsed}ms" else formatElapsed(elapsed)}"
+        parts += "⏱ ${formatDuration(elapsed)}"
     }
     // Throughput over summed per-request durations (OMP usage-row.ts:64-69:
     // rate only when duration > 100ms), never over the whole multi-step
