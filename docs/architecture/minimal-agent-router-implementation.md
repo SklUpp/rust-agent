@@ -1250,6 +1250,28 @@ python3 .github/scripts/check-docs.py
   не подключённое (pi-agent ToolUpdate/held-steering, legacy ModelInfo/
   PromptAssembly/RPC-статистика, `:app` chat-wiring, approval machinery при
   безусловном YOLO) сохранено как есть и помечено здесь, не вырезано.
+- Частичный вывод инструментов (`tool.update`): pi-shell стримит чанки —
+  адаптер хоста пробрасывает их в движок (`Shell::exec_with_progress`),
+  коалесцирование 100 мс, событие `tool.update` (delta-append, без журнала)
+  в VM копит `ToolRun.partialOutput` (кап 32 КиБ), карточка показывает его
+  у running-инструментов; финальный `tool.result` авторитарен и чистит
+  partial. Реализованное-в-pi-agent `ToolUpdate` подключено, не вырезано.
+- Видимая очередь: провод `queue.list`/`queue.drop(prompt_id)` (FIFO,
+  drop только не-журналированных, prompt_id снова пригоден), чипы над
+  композером с удалением и restore текста в черновик; после abort
+  `queue.list` — источник правды, исчезнувшие чипы восстанавливают тексты
+  в черновик (OMP `clearQueue` restore). `followUpMode` one-at-a-time не
+  сделан: absorb дренирует всё, фолбэк-ход идёт своим turn'ом.
+- Header-corrupt сессии не исчезают: `session.list` включает их с
+  `corrupt=true` (метаданные — из имени файла и метаданных ФС, журнал
+  целиком не читается), бейдж Corrupt в списке, rename запрещён, delete
+  работает; открытие — read-only снапшот с баннером при salvageable
+  заголовке, иначе ясная ошибка `Corrupt`. Legacy JNI-путь списка флаг не
+  отдаёт (помечено, не вырезано).
+- Elapsed инструментов: `ToolRun.startedAt/finishedAt`, провод
+  `TimelineItem::Tool.finished_at`, заголовок завершённой карточки с
+  длительностью (`Read · 1.2s`); replay-старт — ts сообщения с вызовами
+  (durability tool.started в журнале нет), live-ticking нет.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
