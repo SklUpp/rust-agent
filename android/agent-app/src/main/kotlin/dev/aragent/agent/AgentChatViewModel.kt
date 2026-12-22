@@ -49,6 +49,7 @@ data class UiSession(
     val fileSizeBytes: Long? = null,
     val messageCount: Long? = null,
     val model: String = "",
+    val corrupt: Boolean = false,
 )
 
 data class UiApproval(
@@ -650,8 +651,24 @@ class AgentChatViewModel(
             buildJsonObject { put("session_id", id) },
         )
         if (response.boolOrNull("ok") != true) {
-            _state.update { it.copy(error = responseError(response)) }
-            if (responseErrorCode(response) == "NotFound") {
+            // Corrupt (unrecoverable header): backend message is banner-ready;
+            // flag the row corrupt so the badge shows without a refresh.
+            // Salvageable corrupt sessions never reach here: they open
+            // read-only with corrupt=true and show CorruptBanner.
+            val code = responseErrorCode(response)
+            _state.update { state ->
+                state.copy(
+                    error = responseError(response),
+                    sessions = if (code == "Corrupt") {
+                        state.sessions.map { session ->
+                            if (session.id == id) session.copy(corrupt = true) else session
+                        }
+                    } else {
+                        state.sessions
+                    },
+                )
+            }
+            if (code == "NotFound") {
                 fetchSessions()
             }
             return
@@ -894,6 +911,7 @@ class AgentChatViewModel(
                                 fileSizeBytes = obj.longOrNull("file_size_bytes"),
                                 messageCount = obj.longOrNull("message_count"),
                                 model = obj.stringOrNull("model").orEmpty(),
+                                corrupt = obj.boolOrNull("corrupt") == true,
                             )
                         }
                     }

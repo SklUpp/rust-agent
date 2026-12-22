@@ -311,19 +311,24 @@ impl SessionLog for JsonlSessionStore {
 			// Metadata via bounded header + sidecar cache (recomputed with a
 			// bounded streaming scan only when the cache is missing/stale):
 			// list never loads a whole journal into memory.
-			if let Some((header, meta, file_size_bytes)) =
-				load_meta_parts(&self.sessions_dir, &path, session_id)
-			{
-				sessions.push(SessionSummary {
-					id: header.session_id.clone(),
-					created_at: header.created_at,
-					workspace: header.workspace.clone(),
-					title: meta.summary_title(),
-					last_activity_at: meta.last_activity_at,
-					file_size_bytes,
-					message_count: Some(meta.message_count),
-					model: meta.model.clone(),
-				});
+			match load_meta_parts(&self.sessions_dir, &path, session_id) {
+				Some((header, meta, file_size_bytes)) => {
+					sessions.push(SessionSummary {
+						id: header.session_id.clone(),
+						created_at: header.created_at,
+						workspace: header.workspace.clone(),
+						title: meta.summary_title(),
+						last_activity_at: meta.last_activity_at,
+						file_size_bytes,
+						message_count: Some(meta.message_count),
+						model: meta.model.clone(),
+						corrupt: false,
+					});
+				},
+				// Header-corrupt journal (bad/oversized/unparseable first
+				// line): keep it visible and deletable instead of vanishing
+				// (OMP session-manager.ts:2948 invalid-file enumeration).
+				None => sessions.push(corrupt_summary(&self.sessions_dir, &path, session_id)),
 			}
 		}
 		sessions.sort_by(|left, right| {
@@ -366,7 +371,37 @@ impl SessionLog for JsonlSessionStore {
 			return Err(ApiError::new(ErrorCode::NotFound, "session not found"));
 		}
 		let lock = self.acquire_lock(session_id)?;
-		let parsed = read_journal(&path, session_id)?;
+		let parsed = match read_journal(&path, session_id) {
+			Ok(parsed) => parsed,
+			Err(error) if error.code == ErrorCode::Corrupt => {
+				// Header-corrupt journal: where a header is salvageable
+				// (workspace present, session_id not contradicting the
+				// request), open read-only with no events instead of
+				// failing generically; bytes are never touched. Oversized
+				// journals keep the original Corrupt error.
+				let too_large =
+					fs::metadata(&path).map_or(false, |meta| meta.len() > MAX_JOURNAL_BYTES);
+				if !too_large {
+					if let Some(header) = salvage_header(&path, session_id) {
+						let writer = ReadOnlyWriter { _lock: lock };
+						return Ok(OpenedSession {
+							header,
+							events: Vec::new(),
+							writer: Box::new(writer),
+							corrupt: true,
+						});
+					}
+				}
+				return Err(ApiError::new(
+					ErrorCode::Corrupt,
+					format!(
+						"session journal header is corrupt and cannot be recovered ({}) — open read-only unavailable; delete the session from the session list if unwanted",
+						error.message
+					),
+				));
+			},
+			Err(error) => return Err(error),
+		};
 		if parsed.corrupt {
 			// Degraded read-only open: valid prefix only, no truncation,
 			// no append handle; the writer rejects every append and the
@@ -577,6 +612,100 @@ fn load_meta_parts(
 	Some((header, meta, file_size_bytes))
 }
 
+fn file_modified_ms(path: &Path) -> u64 {
+	fs::metadata(path)
+		.and_then(|metadata| metadata.modified())
+		.ok()
+		.and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+		.map_or(0, |duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Lenient first-line parse for corrupt journals: extracts header fields
+/// without validation. Bounded by MAX_HEADER_BYTES; an oversized/unterminated
+/// first line yields nothing.
+fn salvage_header_value(path: &Path) -> Option<serde_json::Value> {
+	let file = File::open(path).ok()?;
+	let mut reader = BufReader::with_capacity(8 * 1024, file);
+	let line = read_line_capped(&mut reader, MAX_HEADER_BYTES as usize)??;
+	serde_json::from_slice(&line).ok()
+}
+
+/// Summary for a header-corrupt journal: identity from the (validated)
+/// filename, timestamps/size from file metadata, title/activity/model
+/// best-effort from the sidecar cache. Never reads the whole journal.
+fn corrupt_summary(sessions_dir: &Path, path: &Path, session_id: &str) -> SessionSummary {
+	let metadata = fs::metadata(path).ok();
+	let file_size_bytes = metadata.as_ref().map(|metadata| metadata.len());
+	let modified_ms = file_modified_ms(path);
+	let salvaged = salvage_header_value(path);
+	let workspace = salvaged
+		.as_ref()
+		.and_then(|value| value.get("workspace"))
+		.and_then(serde_json::Value::as_str)
+		.unwrap_or_default()
+		.to_string();
+	let created_at = salvaged
+		.as_ref()
+		.and_then(|value| value.get("created_at"))
+		.and_then(serde_json::Value::as_u64)
+		.filter(|created_at| *created_at > 0)
+		.unwrap_or(modified_ms);
+	let meta = read_meta(&meta_path_for(sessions_dir, session_id));
+	SessionSummary {
+		id: session_id.to_string(),
+		created_at,
+		workspace,
+		title: meta.as_ref().and_then(SessionMeta::summary_title),
+		last_activity_at: meta
+			.as_ref()
+			.and_then(|meta| meta.last_activity_at)
+			.filter(|ts| *ts > 0)
+			.or_else(|| (modified_ms > 0).then_some(modified_ms)),
+		file_size_bytes,
+		message_count: meta.as_ref().map(|meta| meta.message_count),
+		model: meta.and_then(|meta| meta.model),
+		corrupt: true,
+	}
+}
+
+/// Header recoverable enough for a read-only open: a workspace is present
+/// and any session_id in the file matches the requested id. Version/type
+/// mismatches are tolerated (the caller marks the session corrupt);
+/// identity is taken from the requested id, which delete/list also use.
+fn salvage_header(path: &Path, session_id: &str) -> Option<SessionHeader> {
+	let value = salvage_header_value(path)?;
+	let workspace = value.get("workspace")?.as_str()?.trim();
+	if workspace.is_empty() {
+		return None;
+	}
+	if let Some(file_id) = value.get("session_id").and_then(serde_json::Value::as_str) {
+		if file_id != session_id {
+			return None;
+		}
+	}
+	let created_at = value
+		.get("created_at")
+		.and_then(serde_json::Value::as_u64)
+		.filter(|created_at| *created_at > 0)
+		.unwrap_or_else(|| file_modified_ms(path));
+	Some(SessionHeader {
+		kind: "session.header".to_string(),
+		v: value
+			.get("v")
+			.and_then(serde_json::Value::as_u64)
+			.and_then(|v| u32::try_from(v).ok())
+			.unwrap_or(1),
+		session_id: session_id.to_string(),
+		created_at,
+		workspace: workspace.to_string(),
+		parent_session_id: value
+			.get("parent_session_id")
+			.and_then(serde_json::Value::as_str)
+			.map(str::to_string),
+		forked_from_seq: value.get("forked_from_seq").and_then(serde_json::Value::as_u64),
+	})
+}
+
 fn title_from_user_text(text: &str) -> Option<String> {
 	let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
 	Some(line.chars().take(80).collect())
@@ -732,13 +861,25 @@ mod tests {
 		let path = dir.join("bad.jsonl");
 		let bytes = b"{\"type\":\"session.header\",\"v\":2,\"session_id\":\"bad\",\"created_at\":0,\"workspace\":\"default\"}\n{\"seq\":1";
 		fs::write(&path, bytes).expect("write");
-		let error = store
-			.open_writer("bad")
+		// v=2 header is validate-corrupt but salvageable (workspace +
+		// matching session_id): read-only open, empty events, no truncation.
+		let mut opened = store.open_writer("bad").await.expect("read-only open");
+		assert!(opened.corrupt);
+		assert!(opened.events.is_empty());
+		assert_eq!(opened.header.session_id, "bad");
+		assert_eq!(opened.header.workspace, "default");
+		let error = opened
+			.writer
+			.append(user("x"))
 			.await
 			.err()
-			.expect("corrupt header");
+			.expect("read-only append");
 		assert_eq!(error.code, ErrorCode::Corrupt);
 		assert_eq!(fs::read(&path).expect("read"), bytes.to_vec());
+		let listed = store.list().await.expect("list");
+		let bad = listed.iter().find(|s| s.id == "bad").expect("corrupt listed");
+		assert!(bad.corrupt);
+		assert_eq!(bad.workspace, "default");
 		let _ = fs::remove_dir_all(&dir);
 	}
 
@@ -843,10 +984,39 @@ mod tests {
 		let huge = vec![b'x'; 8_192];
 		fs::write(&huge_path, &huge).expect("huge header");
 		let sessions = store.list().await.expect("list");
-		assert_eq!(sessions.len(), 1);
-		assert_eq!(sessions[0].id, "s-one");
+		// Healthy session plus the unparseable-header file, listed corrupt.
+		assert_eq!(sessions.len(), 2);
+		assert!(
+			!sessions.iter().find(|s| s.id == "s-one").expect("healthy").corrupt
+		);
+		let bad = sessions.iter().find(|s| s.id == "bad").expect("corrupt listed");
+		assert!(bad.corrupt);
+		assert_eq!(bad.file_size_bytes, Some(8_192));
 		assert_eq!(fs::read(&path).expect("read"), partial_before);
 		assert_eq!(fs::read(&huge_path).expect("read"), huge);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn unrecoverable_header_lists_deletable_and_open_fails_corrupt() {
+		let dir = temp_dir("aragent-store");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		let path = dir.join("junk.jsonl");
+		fs::write(&path, b"this is not json\n{\"seq\":1}\n").expect("write");
+		let sessions = store.list().await.expect("list");
+		let junk = sessions.iter().find(|s| s.id == "junk").expect("corrupt listed");
+		assert!(junk.corrupt);
+		assert!(junk.created_at > 0, "created_at falls back to file mtime");
+		let error = store.open_writer("junk").await.err().expect("unsalvageable open");
+		assert_eq!(error.code, ErrorCode::Corrupt);
+		assert!(
+			error.message.contains("cannot be recovered"),
+			"clear message: {}",
+			error.message
+		);
+		store.delete("junk").await.expect("delete corrupt");
+		assert!(!path.exists());
+		assert!(store.list().await.expect("list").is_empty());
 		let _ = fs::remove_dir_all(&dir);
 	}
 

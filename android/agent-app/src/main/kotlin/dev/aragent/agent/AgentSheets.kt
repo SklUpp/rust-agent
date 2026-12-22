@@ -456,7 +456,7 @@ internal fun SessionsSheet(
                             isCurrent = isCurrent,
                             currentModel = state.model,
                             canOpen = isCurrent || canMutate,
-                            canRename = canMutate,
+                            canRename = canMutate && !session.corrupt,
                             canDelete = canMutate,
                             onOpen = {
                                 if (isCurrent) {
@@ -585,6 +585,14 @@ private fun SessionRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (session.corrupt) {
+                        Text(
+                            text = stringResource(R.string.sessions_corrupt),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                        )
+                    }
                     if (isCurrent) {
                         Text(
                             text = stringResource(R.string.sessions_current),

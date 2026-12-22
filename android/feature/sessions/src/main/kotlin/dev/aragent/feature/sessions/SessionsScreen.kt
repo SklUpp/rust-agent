@@ -416,6 +416,12 @@ fun SessionsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 val pinned = session.path in state.pinnedPaths
+                                if (session.corrupt) {
+                                    StatusPill(
+                                        label = stringResource(R.string.sessions_corrupt),
+                                        tone = StatusTone.Error,
+                                    )
+                                }
                                 if (pinned) {
                                     StatusPill(
                                         label = stringResource(R.string.sessions_pinned),

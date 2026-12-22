@@ -11,6 +11,7 @@
     <string name="sessions_active">Active</string>
     <string name="sessions_selected">Selected</string>
     <string name="sessions_pinned">Pinned</string>
+    <string name="sessions_corrupt">Corrupt</string>
     <string name="sessions_actions">Session actions</string>
     <string name="sessions_saved_count">Saved sessions (%1$d)</string>
     <string name="sessions_filter_all">All</string>

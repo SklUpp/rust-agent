@@ -35,6 +35,7 @@ data class SessionEntry(
     val sessionName: String? = null,
     val cwd: String? = null,
     val canonicalCwd: String? = null,
+    val corrupt: Boolean = false,
 )
 
 /** One user message on the active branch (`get_branch_messages`). */
@@ -312,6 +313,7 @@ class SessionsViewModel(
                 sessionName = title,
                 cwd = cwd,
                 canonicalCwd = canonicalCwd,
+                corrupt = obj["corrupt"].asBooleanOrNull() == true,
             )
         }
     }

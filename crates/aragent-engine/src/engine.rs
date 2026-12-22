@@ -3700,6 +3700,7 @@ mod tests {
 					file_size_bytes: None,
 					message_count: None,
 					model: None,
+					corrupt: false,
 				})
 				.collect())
 		}
