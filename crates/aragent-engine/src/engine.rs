@@ -28,9 +28,9 @@ use crate::{
 		sanitize_history, tool_definitions, wait_cancelled,
 	},
 	protocol::{
-		ApprovalRespondParams, SessionCreateParams, SessionDeleteParams, SessionForkParams,
-		SessionOpenParams, SessionRenameParams, TurnCancelParams, TurnPromptParams, invalid_method,
-		parse_params,
+		ApprovalRespondParams, QueueDropParams, QueueListParams, SessionCreateParams,
+		SessionDeleteParams, SessionForkParams, SessionOpenParams, SessionRenameParams,
+		TurnCancelParams, TurnPromptParams, invalid_method, parse_params,
 	},
 };
 
@@ -110,7 +110,63 @@ fn signal_cancel(cancel_slot: &CancelSlot) {
 enum ActorCommand {
 	Prompt { input: TurnPromptInput, reply: oneshot::Sender<Result<(String, Option<u64>)>> },
 	Rename { title: String, reply: oneshot::Sender<Result<()>> },
+	QueueList { reply: oneshot::Sender<Vec<QueuedPromptView>> },
+	QueueDrop { prompt_id: String, reply: oneshot::Sender<bool> },
 	Shutdown { reply: oneshot::Sender<()> },
+}
+
+/// Wire view of one queued prompt (`queue.list`): the pre-generated
+/// follow-up turn id — a steer absorbed mid-turn is journaled under the
+/// running turn instead, so `turn_id` here is delivery-pending, not final.
+#[derive(Debug, Clone)]
+struct QueuedPromptView {
+	prompt_id: String,
+	text: String,
+	turn_id: String,
+}
+
+fn snapshot_queue(
+	queue: &Mutex<std::collections::VecDeque<QueuedPrompt>>,
+) -> Vec<QueuedPromptView> {
+	queue
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner)
+		.iter()
+		.map(|queued| QueuedPromptView {
+			prompt_id: queued.input.prompt_id.clone(),
+			text: queued.input.text.clone(),
+			turn_id: queued.turn_id.clone(),
+		})
+		.collect()
+}
+
+/// Removes the queued prompt with `prompt_id`, if still queued, and drops
+/// its seq-None idempotency record (from `shared` when given — the
+/// mid-turn steer map — and from `own` when given) so the prompt_id is
+/// retryable. FIFO of the others is preserved. Returns whether a queued
+/// prompt was removed; journaled/absorbed prompts never match because
+/// absorption removes them from the queue (a steer already drained into
+/// `absorb_steers`' local batch is likewise missed and journals normally).
+fn drop_queued(
+	queue: &Mutex<std::collections::VecDeque<QueuedPrompt>>,
+	prompt_id: &str,
+) -> bool {
+	let mut locked = queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+	let Some(position) = locked.iter().position(|q| q.input.prompt_id == prompt_id) else {
+		return false;
+	};
+	locked.remove(position);
+	true
+}
+
+fn drop_seq_none_record(
+	records: &Mutex<HashMap<String, PromptRecord>>,
+	prompt_id: &str,
+) {
+	let mut locked = records.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+	if locked.get(prompt_id).is_some_and(|record| record.seq.is_none()) {
+		locked.remove(prompt_id);
+	}
 }
 
 enum TurnInterrupt {
@@ -320,6 +376,26 @@ impl SessionActor {
 					let _ = reply.send(());
 					break;
 				},
+				ActorCommand::QueueList { reply } => {
+					let _ = reply.send(snapshot_queue(&self.pending_followups));
+				},
+				ActorCommand::QueueDrop { prompt_id, reply } => {
+					// Idle-side queue (follow-ups queued behind a pending
+					// one): same drop semantics as mid-turn, OMP TS
+					// `agent-session.ts:6861-6866` getQueuedMessages /
+					// `6873-6907` popLastQueuedMessage read/remove the
+					// not-yet-delivered queues.
+					let dropped = drop_queued(&self.pending_followups, &prompt_id);
+					if dropped
+						&& self
+							.prompt_records
+							.get(&prompt_id)
+							.is_some_and(|record| record.seq.is_none())
+					{
+						self.prompt_records.remove(&prompt_id);
+					}
+					let _ = reply.send(dropped);
+				},
 				ActorCommand::Rename { title, reply } => {
 					// Adapted from legacy title_change append (crates/aragent/src/rpc/session.rs:4015-4038, kept in place): the durable entry replays in order, so the latest rename wins in listings.
 					let result = self
@@ -433,8 +509,9 @@ impl SessionActor {
 
 	/// User abort (OMP `clearQueue({forInterrupt})`, agent-session.ts:6834-6848):
 	/// queued prompts are dropped, not executed as follow-ups, and their
-	/// prompt_ids become retryable. UI draft restore on abort-drop is not
-	/// wired yet (no drop notification) — see architecture §14.
+	/// prompt_ids become retryable. Clients reconcile from `queue.list`
+	/// after the cancelled finish (prompt_ids absent from the list were
+	/// dropped) and restore those texts to the draft.
 	fn drop_pending_followups(&mut self) {
 		let dropped: Vec<QueuedPrompt> = self
 			.pending_followups
@@ -576,6 +653,23 @@ impl SessionActor {
 								.unwrap_or_else(std::sync::PoisonError::into_inner)
 								.push_back(QueuedPrompt { input, turn_id: queued_turn_id });
 							let _ = reply.send(Ok((turn_id.to_string(), None)));
+						},
+						Some(ActorCommand::QueueList { reply }) => {
+							let _ = reply.send(snapshot_queue(&followups));
+						},
+						Some(ActorCommand::QueueDrop { prompt_id, reply }) => {
+							// Mid-turn steer drop: remove from the shared
+							// queue and its seq-None record from the shared
+							// map merged back after the turn (OMP TS
+							// `agent-session.ts:6873-6907`
+							// popLastQueuedMessage removes the queued user
+							// message). Already-absorbed steers are out of
+							// the queue and unaffected.
+							let dropped = drop_queued(&followups, &prompt_id);
+							if dropped {
+								drop_seq_none_record(&records, &prompt_id);
+							}
+							let _ = reply.send(dropped);
 						},
 						Some(ActorCommand::Rename { title, reply }) => {
 							// Queued like follow-ups: answered now, journaled
@@ -3042,6 +3136,25 @@ impl AppHost {
 				self.cancel_active(params.session_id.as_deref()).await?;
 				Ok(json!({}))
 			},
+			"queue.list" => {
+				let params: QueueListParams = parse_params(params)?;
+				let queue = self.queue_list(params.session_id.as_deref()).await?;
+				Ok(json!({"queue": queue
+					.iter()
+					.map(|entry| json!({
+						"prompt_id": entry.prompt_id,
+						"text": entry.text,
+						"turn_id": entry.turn_id,
+					}))
+					.collect::<Vec<_>>()}))
+			},
+			"queue.drop" => {
+				let params: QueueDropParams = parse_params(params)?;
+				let dropped = self
+					.queue_drop(params.session_id.as_deref(), &params.prompt_id)
+					.await?;
+				Ok(json!({"prompt_id": params.prompt_id, "dropped": dropped}))
+			},
 			"approval.respond" => {
 				let params: ApprovalRespondParams = parse_params(params)?;
 				self.approval.respond(&params.request_id, params.allow)?;
@@ -3155,6 +3268,51 @@ impl AppHost {
 			let _ = cancel.send(true);
 		}
 		Ok(())
+	}
+
+	/// Active-session tx for queue ops: `None` session means the active
+	/// session (like cancel); a mismatched id conflicts, no active
+	/// session yields `None` (list reads empty, drop reads not-dropped).
+	async fn queue_tx(&self, session_id: Option<&str>) -> Result<Option<mpsc::Sender<ActorCommand>>> {
+		let guard = self.active.lock().await;
+		let Some(active) = guard.as_ref() else {
+			return Ok(None);
+		};
+		if let Some(requested) = session_id
+			&& requested != active.session_id
+		{
+			return Err(ApiError::conflict("session is not active"));
+		}
+		Ok(Some(active.tx.clone()))
+	}
+
+	async fn queue_list(&self, session_id: Option<&str>) -> Result<Vec<QueuedPromptView>> {
+		let Some(tx) = self.queue_tx(session_id).await? else {
+			return Ok(Vec::new());
+		};
+		let (reply_tx, reply_rx) = oneshot::channel();
+		if tx.send(ActorCommand::QueueList { reply: reply_tx }).await.is_err() {
+			return Ok(Vec::new());
+		}
+		Ok(reply_rx.await.unwrap_or_default())
+	}
+
+	async fn queue_drop(&self, session_id: Option<&str>, prompt_id: &str) -> Result<bool> {
+		let Some(tx) = self.queue_tx(session_id).await? else {
+			return Ok(false);
+		};
+		let (reply_tx, reply_rx) = oneshot::channel();
+		if tx
+			.send(ActorCommand::QueueDrop {
+				prompt_id: prompt_id.to_string(),
+				reply: reply_tx,
+			})
+			.await
+			.is_err()
+		{
+			return Ok(false);
+		}
+		Ok(reply_rx.await.unwrap_or(false))
 	}
 
 	async fn close_active(&self) {
@@ -4382,6 +4540,156 @@ mod tests {
 			})
 			.collect();
 		assert_eq!(statuses, vec![TurnStatus::Cancelled, TurnStatus::Completed]);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn queue_list_and_drop_remove_queued_steer_and_keep_fifo() {
+		struct GateFirstModel {
+			release: Arc<tokio::sync::Notify>,
+			calls: Arc<Mutex<usize>>,
+			requests: Arc<Mutex<Vec<ModelRequest>>>,
+		}
+		#[async_trait::async_trait]
+		impl ModelGateway for GateFirstModel {
+			async fn stream(
+				&self,
+				request: ModelRequest,
+				_cancel: CancelSignal,
+				_on_delta: DeltaCallback,
+			) -> Result<ModelResponse> {
+				let call = {
+					let mut calls = self.calls.lock().expect("calls");
+					let call = *calls;
+					*calls += 1;
+					call
+				};
+				self.requests.lock().expect("requests").push(request);
+				if call == 0 {
+					self.release.notified().await;
+				}
+				Ok(ModelResponse {
+					text: if call == 0 { "one".to_string() } else { "ok".to_string() },
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: Some("stop".to_string()),
+				})
+			}
+
+			async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+				Ok(Vec::new())
+			}
+		}
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let release = Arc::new(tokio::sync::Notify::new());
+		let store = Arc::new(MemorySessionLog::default());
+		let store_dyn: Arc<dyn SessionLog> = store.clone();
+		let host = AppHost::new(
+			store_dyn,
+			Arc::new(GateFirstModel {
+				release: Arc::clone(&release),
+				calls: Arc::new(Mutex::new(0)),
+				requests: Arc::clone(&requests),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id =
+			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
+		)
+		.await
+		.expect("first prompt");
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+		while requests.lock().expect("requests").is_empty() {
+			assert!(std::time::Instant::now() < deadline, "first model call did not start");
+			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+		}
+		for (prompt_id, text) in [("p2", "drop-me"), ("p3", "keep-me")] {
+			host.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": prompt_id, "text": text, "model": "m"}),
+			)
+			.await
+			.expect("steer prompt accepted");
+		}
+		let listed = host
+			.execute("queue.list", json!({"session_id": session_id}))
+			.await
+			.expect("queue.list");
+		let ids: Vec<&str> = listed["queue"]
+			.as_array()
+			.expect("queue array")
+			.iter()
+			.map(|entry| entry["prompt_id"].as_str().expect("prompt_id"))
+			.collect();
+		assert_eq!(ids, vec!["p2", "p3"], "queue.list is FIFO: {listed}");
+		assert_eq!(listed["queue"][0]["text"], "drop-me");
+		assert!(listed["queue"][0]["turn_id"].as_str().is_some_and(|id| !id.is_empty()));
+
+		let dropped = host
+			.execute("queue.drop", json!({"session_id": session_id, "prompt_id": "p2"}))
+			.await
+			.expect("queue.drop");
+		assert_eq!(dropped["dropped"], true, "queued steer dropped: {dropped}");
+		let dropped_again = host
+			.execute("queue.drop", json!({"session_id": session_id, "prompt_id": "p2"}))
+			.await
+			.expect("queue.drop again");
+		assert_eq!(dropped_again["dropped"], false, "second drop is a no-op: {dropped_again}");
+		// prompt_id p2 is retryable after the drop (seq-None record gone):
+		// it re-queues behind p3.
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p2", "text": "drop-me", "model": "m"}),
+		)
+		.await
+		.expect("resend after drop accepted");
+		let listed = host
+			.execute("queue.list", json!({"session_id": session_id}))
+			.await
+			.expect("queue.list");
+		let ids: Vec<&str> = listed["queue"]
+			.as_array()
+			.expect("queue array")
+			.iter()
+			.map(|entry| entry["prompt_id"].as_str().expect("prompt_id"))
+			.collect();
+		assert_eq!(ids, vec!["p3", "p2"], "retry queued behind survivors: {listed}");
+
+		release.notify_one();
+		wait_for_completed(&sink_events, 1).await;
+		// Absorbed prompts are out of the queue: drop is a no-op now.
+		let late = host
+			.execute("queue.drop", json!({"session_id": session_id, "prompt_id": "p3"}))
+			.await
+			.expect("queue.drop after absorption");
+		assert_eq!(late["dropped"], false, "absorbed steer unaffected: {late}");
+		let listed = host
+			.execute("queue.list", json!({"session_id": session_id}))
+			.await
+			.expect("queue.list");
+		assert_eq!(listed["queue"].as_array().expect("queue array").len(), 0, "{listed}");
+		let events = stored_events(&store, &session_id);
+		for prompt_id in ["p2", "p3"] {
+			let journaled = events.iter().filter(|event| {
+				matches!(
+					&event.kind,
+					EventKind::UserMessage { data, .. } if data.prompt_id.as_deref() == Some(prompt_id)
+				)
+			});
+			assert_eq!(journaled.count(), 1, "{prompt_id} journaled exactly once");
+		}
 		host.shutdown().await;
 	}
 

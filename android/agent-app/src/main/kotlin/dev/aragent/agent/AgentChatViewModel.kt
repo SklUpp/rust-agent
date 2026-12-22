@@ -132,8 +132,20 @@ data class AgentChatUiState(
     val router: RouterUiState = RouterUiState(expectedPort = RouterConfig.DEFAULT_PORT),
     val error: String? = null,
     val phase: UiPhase = UiPhase.Starting,
+    val queuedPrompts: List<UiQueuedPrompt> = emptyList(),
     val sessionInfo: UiSessionInfo = UiSessionInfo(),
     val cancelling: Boolean = false,
+)
+
+/** A prompt accepted by the engine while a turn runs (steer) or behind a
+ * pending follow-up, not yet journaled. Keyed by `prompt_id`; removed when
+ * the live `user.message` journals it, when dropped via `queue.drop`, or
+ * when a `queue.list` reconciliation after a cancelled finish no longer
+ * lists it (abort-drop). */
+data class UiQueuedPrompt(
+    val promptId: String,
+    val text: String,
+    val turnId: String = "",
 )
 
 class AgentChatViewModel(
@@ -672,6 +684,7 @@ class AgentChatViewModel(
                 sessionId = header.id,
                 model = restoredModel ?: it.model,
                 timeline = replay.timeline,
+                queuedPrompts = emptyList(),
                 approval = null,
                 approvalSubmitting = false,
                 running = false,
@@ -839,6 +852,7 @@ class AgentChatViewModel(
             it.copy(
                 sessionId = null,
                 timeline = emptyList(),
+                queuedPrompts = emptyList(),
                 approval = null,
                 approvalSubmitting = false,
                 running = false,
@@ -1367,6 +1381,33 @@ class AgentChatViewModel(
                 response.objectOrNull("result")?.longOrNull("seq")?.let { seq ->
                     messageSeqById["user-$promptId"] = seq
                 }
+                // Send-while-running ack without a seq: the engine queued
+                // the steer (seq=None reply) instead of journaling it.
+                // Show a removable chip keyed by prompt_id until the live
+                // user.message journals it (or queue.list reconciliation
+                // after a cancelled finish drops it). A seq-bearing ack
+                // means the prompt already journaled — no chip.
+                if (queuedWhileRunning &&
+                    response.objectOrNull("result")?.longOrNull("seq") == null
+                ) {
+                    val queuedTurnId = response.objectOrNull("result")
+                        ?.stringOrNull("turn_id").orEmpty()
+                    _state.update { state ->
+                        if (state.sessionId != sessionId ||
+                            state.queuedPrompts.any { it.promptId == promptId }
+                        ) {
+                            state
+                        } else {
+                            state.copy(
+                                queuedPrompts = state.queuedPrompts + UiQueuedPrompt(
+                                    promptId = promptId,
+                                    text = text,
+                                    turnId = queuedTurnId,
+                                ),
+                            )
+                        }
+                    }
+                }
             }
             if (response.boolOrNull("ok") != true &&
                 !messageSeqById.containsKey("user-$promptId")
@@ -1436,6 +1477,142 @@ class AgentChatViewModel(
         }
     }
 
+    /** Rebuilds the draft with restored queued texts prepended (mirrors
+     * the failed-send restore in [sendMessage]): blank draft takes the
+     * texts as-is, an already-identical draft is kept, otherwise the
+     * restored block (FIFO order) goes on top. */
+    private fun restoredDraft(current: String, restoredTexts: List<String>): String {
+        if (restoredTexts.isEmpty()) return current
+        val block = restoredTexts.joinToString("\n\n")
+        return when {
+            current.isBlank() -> block
+            current.trim() == block -> current
+            else -> "$block\n\n$current"
+        }
+    }
+
+    /** Remove one queued prompt (chip X): asks the engine to drop it via
+     * `queue.drop`. Only a `dropped: true` ack removes the chip and
+     * restores its text to the draft — `dropped: false` means the prompt
+     * already journaled (its live `user.message` removes the chip) or was
+     * abort-dropped (the cancelled-finish reconciliation settles it), so
+     * restoring here would duplicate a journaled message. */
+    fun dropQueuedPrompt(promptId: String) {
+        val snapshot = _state.value
+        val chip = snapshot.queuedPrompts.firstOrNull { it.promptId == promptId } ?: return
+        val sessionId = snapshot.sessionId ?: return
+        viewModelScope.launch {
+            val response = try {
+                sendRequest(
+                    "queue.drop",
+                    buildJsonObject {
+                        put("session_id", sessionId)
+                        put("prompt_id", promptId)
+                    },
+                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                buildJsonObject {
+                    put("ok", false)
+                    putJsonObject("error") {
+                        put("code", "Internal")
+                        put("message", failure.message ?: "drop failed")
+                    }
+                }
+            }
+            val result = response.objectOrNull("result")
+            if (response.boolOrNull("ok") == true) {
+                if (result?.boolOrNull("dropped") == true) {
+                    _state.update { state ->
+                        if (state.sessionId != sessionId ||
+                            state.queuedPrompts.none { it.promptId == promptId }
+                        ) {
+                            state
+                        } else {
+                            state.copy(
+                                queuedPrompts = state.queuedPrompts.filterNot {
+                                    it.promptId == promptId
+                                },
+                                input = restoredDraft(state.input, listOf(chip.text)),
+                            )
+                        }
+                    }
+                }
+            } else {
+                _state.update { state ->
+                    if (state.sessionId == sessionId &&
+                        state.queuedPrompts.any { it.promptId == promptId }
+                    ) {
+                        state.copy(error = responseError(response))
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+    }
+
+    /** Abort-drop reconciliation (OMP `clearQueue({forInterrupt})`
+     * restores the dropped user messages to the editor, agent-session.ts:
+     * 6834-6848): the cancel path drops the engine queue server-side, so
+     * after a cancelled `turn.finished` the `queue.list` snapshot is the
+     * source of truth — chips it no longer lists were dropped and their
+     * texts return to the draft. Two passes: `turn.finished` is journaled
+     * just before the actor drops the queue, so an immediate list can
+     * race the drop; the second pass after a beat settles it. */
+    private fun reconcileQueuedPromptsAfterCancel() {
+        if (_state.value.queuedPrompts.isEmpty()) return
+        val sessionId = _state.value.sessionId ?: return
+        viewModelScope.launch {
+            repeat(2) { pass ->
+                if (pass > 0) delay(500)
+                if (_state.value.sessionId != sessionId) return@launch
+                if (_state.value.queuedPrompts.isEmpty()) return@launch
+                val response = try {
+                    sendRequest(
+                        "queue.list",
+                        buildJsonObject { put("session_id", sessionId) },
+                    )
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w(TAG, "queue.list reconciliation failed: ${failure.message}")
+                    null
+                }
+                if (response?.boolOrNull("ok") != true) return@repeat
+                val serverQueue = (response.objectOrNull("result")?.get("queue") as? JsonArray)
+                    ?.mapNotNull { it as? JsonObject }
+                    ?.mapNotNull { entry ->
+                        val pid = entry.stringOrNull("prompt_id")?.takeIf { it.isNotBlank() }
+                            ?: return@mapNotNull null
+                        UiQueuedPrompt(
+                            promptId = pid,
+                            text = entry.stringOrNull("text").orEmpty(),
+                            turnId = entry.stringOrNull("turn_id").orEmpty(),
+                        )
+                    }
+                    .orEmpty()
+                _state.update { state ->
+                    if (state.sessionId != sessionId) {
+                        state
+                    } else {
+                        val vanished = state.queuedPrompts.filter { chip ->
+                            serverQueue.none { it.promptId == chip.promptId }
+                        }
+                        state.copy(
+                            queuedPrompts = serverQueue,
+                            input = restoredDraft(
+                                state.input,
+                                vanished.map { it.text },
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun respondApproval(allow: Boolean) {
         val snapshot = _state.value
         val approval = snapshot.approval ?: return
@@ -1486,6 +1663,7 @@ class AgentChatViewModel(
                 connected = false,
                 sessionId = null,
                 timeline = emptyList(),
+                queuedPrompts = emptyList(),
                 sessions = emptyList(),
                 sessionsOpen = false,
                 sessionsLoading = false,
@@ -1593,6 +1771,7 @@ class AgentChatViewModel(
             it.copy(
                 sessionId = sessionId,
                 timeline = emptyList(),
+                queuedPrompts = emptyList(),
                 approval = null,
                 approvalSubmitting = false,
                 running = false,
@@ -1890,6 +2069,13 @@ class AgentChatViewModel(
                     if (existingIndex >= 0) {
                         val entry = state.timeline[existingIndex] as ChatTimelineItem.Message
                         state.copy(
+                            // Journaled now: any queued chip for this
+                            // prompt_id is delivered, not pending.
+                            queuedPrompts = if (promptId == null) {
+                                state.queuedPrompts
+                            } else {
+                                state.queuedPrompts.filterNot { it.promptId == promptId }
+                            },
                             timeline = state.timeline.toMutableList().apply {
                                 this[existingIndex] = entry.copy(
                                     message = entry.message.copy(
@@ -1902,6 +2088,11 @@ class AgentChatViewModel(
                     } else {
                         val messageId = optimisticId ?: fallbackId
                         state.copy(
+                            queuedPrompts = if (promptId == null) {
+                                state.queuedPrompts
+                            } else {
+                                state.queuedPrompts.filterNot { it.promptId == promptId }
+                            },
                             sessionStats = state.sessionStats?.copy(
                                 userMessages = state.sessionStats.userMessages + 1,
                             ),
@@ -2257,6 +2448,15 @@ class AgentChatViewModel(
                         approvalSubmitting = false,
                         timeline = nextTimeline,
                     )
+                }
+                // Cancel clears the engine queue server-side (abort-drop):
+                // reconcile chips against queue.list (source of truth) and
+                // restore dropped texts to the draft.
+                if (status.equals("cancelled", ignoreCase = true) ||
+                    status.equals("canceled", ignoreCase = true) ||
+                    status.equals("interrupted", ignoreCase = true)
+                ) {
+                    reconcileQueuedPromptsAfterCancel()
                 }
             }
             "session.renamed" -> {

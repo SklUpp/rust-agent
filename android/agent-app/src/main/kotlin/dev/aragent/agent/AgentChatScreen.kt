@@ -557,6 +557,22 @@ private fun ChatContent(
                 onRespond = viewModel::respondApproval,
             )
         }
+        if (state.queuedPrompts.isNotEmpty()) {
+            Column(
+                modifier = Modifier.padding(
+                    horizontal = 8.dp,
+                    vertical = 4.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                state.queuedPrompts.forEach { queued ->
+                    QueuedPromptChip(
+                        text = queued.text,
+                        onRemove = { viewModel.dropQueuedPrompt(queued.promptId) },
+                    )
+                }
+            }
+        }
         ChatComposerCore(
             draft = state.input,
             streaming = state.running,
@@ -570,6 +586,42 @@ private fun ChatContent(
             applyImePadding = false,
         )
         statusBar()
+    }
+}
+
+/** Compact chip for one not-yet-journaled queued prompt (steer sent
+ * while a turn runs): text plus a remove X that drops it via
+ * `queue.drop` and restores its text to the draft. */
+@Composable
+private fun QueuedPromptChip(text: String, onRemove: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(AragentDimensTokens.touchTarget),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = stringResource(R.string.queued_remove_description),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
     }
 }
 

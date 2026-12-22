@@ -63,6 +63,7 @@
     <string name="chat_empty_state">No messages yet — type below to start</string>
     <string name="composer_placeholder_no_model">Select a model to send</string>
     <string name="composer_placeholder_message">Message</string>
+    <string name="queued_remove_description">Remove queued message</string>
 
     <string name="message_actions_title">Message actions</string>
     <string name="message_copied">Message copied</string>

@@ -136,6 +136,24 @@ pub struct TurnCancelParams {
 	pub session_id: Option<String>,
 }
 
+/// `queue.list`: snapshot of not-yet-journaled prompts (steers /
+/// follow-ups) of the active session, FIFO order. `session_id` absent
+/// targets the active session, like `turn.cancel`.
+#[derive(Debug, Deserialize)]
+pub struct QueueListParams {
+	#[serde(default)]
+	pub session_id: Option<String>,
+}
+
+/// `queue.drop`: remove one queued (not yet journaled) prompt by id.
+/// Absorbed/journaled prompts are unaffected (`dropped: false`).
+#[derive(Debug, Deserialize)]
+pub struct QueueDropParams {
+	#[serde(default)]
+	pub session_id: Option<String>,
+	pub prompt_id: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ApprovalRespondParams {
 	pub request_id: String,
