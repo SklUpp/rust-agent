@@ -1272,6 +1272,35 @@ python3 .github/scripts/check-docs.py
   `TimelineItem::Tool.finished_at`, заголовок завершённой карточки с
   длительностью (`Read · 1.2s`); replay-старт — ts сообщения с вызовами
   (durability tool.started в журнале нет), live-ticking нет.
+- Картинки инструментов: `details.images` хоста (read/MCP, base64
+  `{data,mimeType}`) рендерятся миниатюрами в раскрытых карточках
+  (bounded decode вне main-потока, ≤512px; битый ввод прячется молча);
+  collapsed остаётся текстом. Producer'ы не вырезаны — путь-based формы
+  не выдумывались (в хосте их нет).
+- Глубина сборки контекста: порт `external_context_files` (user-level
+  `RULES.md`/`AGENTS.md` + подъём по предкам `AGENTS.md`/`CLAUDE.md`/
+  `GEMINI.md`, far→near, nearest-wins дедуп containment'ом, капы
+  tail-priority); date/cwd без гейта на непустой контекст. Skills в
+  engine-хосте нет — пробел помечен в коде, legacy skills не подключён
+  и не вырезан.
+- Метаданные моделей сквозняком: `ModelInfo.reasoning/input/cost`
+  (аддитивно, tolerant-парсер роутера: OMP + OpenRouter pricing формы),
+  бейджи `◆`/`vision`/`ctx` в пикере только при наличии данных; cost
+  несётся, но без бейджа (единицы апстрима неоднозначны). CPA-патч
+  `0006` расширен пробросом `reasoning/input/cost/pricing/capabilities`.
+- Usage-глубина: TTFT/duration по попыткам в движке, cache-read отдельно
+  от cache-write в футере и статистике, `total_tokens`, throughput по
+  сумме per-request длительностей (гейт >100мс). Cost/premium_requests
+  проброшены провод→UI, но скрыты без источника у провайдера — таблица
+  цен не выдумывалась.
+- Streaming tool args: SSE-аккумулятор уже резолвил слоты — теперь эмитит
+  `ModelDelta::ToolArguments` → эфемерное `tool.arguments_delta` (без
+  журнала) → VM-превью аргументов running edit/write до завершения
+  (OMP unbalanced-removal stripping); финал авторитарен, превью-строки
+  без финала дропаются на `turn.finished`.
+- Фикс ревью (P2): `merge_prompt_records` ре-консилит in-turn удаления
+  seq-None записей — mid-turn `queue.drop` follow-up'а из прошлого хода
+  оставляет prompt_id retryable (раньше оставалась stale-запись).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
