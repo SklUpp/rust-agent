@@ -67,7 +67,7 @@ fn signal_cancel(cancel_slot: &CancelSlot) {
 }
 
 enum ActorCommand {
-	Prompt { input: TurnPromptInput, reply: oneshot::Sender<Result<String>> },
+	Prompt { input: TurnPromptInput, reply: oneshot::Sender<Result<(String, Option<u64>)>> },
 	Rename { title: String, reply: oneshot::Sender<Result<()>> },
 	Shutdown { reply: oneshot::Sender<()> },
 }
@@ -87,6 +87,7 @@ struct TurnPromptInput {
 struct PromptRecord {
 	text: String,
 	turn_id: String,
+	seq: Option<u64>,
 }
 
 struct ActiveSession {
@@ -166,7 +167,7 @@ impl SessionActor {
 				ActorCommand::Prompt { input, reply } => {
 					let existing = self.prompt_records.get(&input.prompt_id).map(|record| {
 						if record.text == input.text {
-							Ok(record.turn_id.clone())
+							Ok((record.turn_id.clone(), record.seq))
 						} else {
 							Err(ApiError::conflict("prompt_id already used with different text"))
 						}
@@ -190,18 +191,25 @@ impl SessionActor {
 							},
 						})
 						.await;
-					if let Err(error) = append {
-						self.running.store(false, Ordering::SeqCst);
-						let _ = reply.send(Err(error));
-						continue;
-					}
+					let user_seq = match append {
+						Ok(event) => Some(event.seq),
+						Err(error) => {
+							self.running.store(false, Ordering::SeqCst);
+							let _ = reply.send(Err(error));
+							continue;
+						},
+					};
 					self.prompt_records.insert(
 						input.prompt_id.clone(),
-						PromptRecord { text: input.text.clone(), turn_id: turn_id.clone() },
+						PromptRecord {
+							text: input.text.clone(),
+							turn_id: turn_id.clone(),
+							seq: user_seq,
+						},
 					);
 					let (cancel_tx, cancel_rx) = watch::channel(false);
 					*self.lock_cancel_slot() = Some(cancel_tx);
-					let _ = reply.send(Ok(turn_id.clone()));
+					let _ = reply.send(Ok((turn_id.clone(), user_seq)));
 					self.emit(AgentEvent::TurnStarted {
 						session_id: self.session_id.clone(),
 						turn_id: turn_id.clone(),
@@ -248,7 +256,7 @@ impl SessionActor {
 					match command {
 						Some(ActorCommand::Prompt { input, reply }) => {
 							let response = match records.get(&input.prompt_id) {
-								Some(record) if record.text == input.text => Ok(record.turn_id.clone()),
+								Some(record) if record.text == input.text => Ok((record.turn_id.clone(), record.seq)),
 								Some(_) => Err(ApiError::conflict("prompt_id already used with different text")),
 								None => Err(ApiError::conflict("a turn is already running")),
 							};
@@ -962,8 +970,11 @@ impl AppHost {
 			"turn.prompt" => {
 				let params: TurnPromptParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
-				let turn_id = self.prompt(params).await?;
-				Ok(json!({"turn_id": turn_id}))
+				let (turn_id, user_seq) = self.prompt(params).await?;
+				Ok(match user_seq {
+					Some(seq) => json!({"turn_id": turn_id, "seq": seq}),
+					None => json!({"turn_id": turn_id}),
+				})
 			},
 			"turn.cancel" => {
 				let params: TurnCancelParams = parse_params(params)?;
@@ -988,7 +999,7 @@ impl AppHost {
 		self.close_active().await;
 	}
 
-	async fn prompt(&self, params: TurnPromptParams) -> Result<String> {
+	async fn prompt(&self, params: TurnPromptParams) -> Result<(String, Option<u64>)> {
 		let _gate = self.prompt_gate.lock().await;
 		let tx = {
 			let guard = self.active.lock().await;
@@ -1112,6 +1123,40 @@ impl AppHost {
 		let prompt_records = prompt_records_from_events(&events);
 		let interrupted_calls = interrupted_tool_calls(&events);
 		let interrupted_turns = interrupted_turns(&events);
+		// A fork prefix cut at `forked_from_seq` leaves its last turn/tool
+		// call unfinished by construction, not by interruption. Suppress those
+		// markers in forked sessions (initiating event seq <= boundary);
+		// genuinely interrupted markers in non-forked sessions are unchanged.
+		let (interrupted_calls, interrupted_turns) = match header.forked_from_seq {
+			Some(boundary) => {
+				let mut turn_seq: HashMap<&str, u64> = HashMap::new();
+				let mut call_seq: HashMap<&str, u64> = HashMap::new();
+				for event in &events {
+					match &event.kind {
+						EventKind::UserMessage { turn_id, .. } => {
+							turn_seq.entry(turn_id.as_str()).or_insert(event.seq);
+						},
+						EventKind::AssistantMessage { data, .. } => {
+							for call in &data.tool_calls {
+								call_seq.entry(call.id.as_str()).or_insert(event.seq);
+							}
+						},
+						_ => {},
+					}
+				}
+				(
+					interrupted_calls
+						.into_iter()
+						.filter(|id| call_seq.get(id.as_str()).is_none_or(|seq| *seq > boundary))
+						.collect(),
+					interrupted_turns
+						.into_iter()
+						.filter(|id| turn_seq.get(id.as_str()).is_none_or(|seq| *seq > boundary))
+						.collect(),
+				)
+			},
+			None => (interrupted_calls, interrupted_turns),
+		};
 		let snapshot = SessionSnapshot { header, events, interrupted_calls, interrupted_turns };
 		let (tx, rx) = mpsc::channel(16);
 		let running = Arc::new(AtomicBool::new(false));
@@ -1204,7 +1249,11 @@ fn prompt_records_from_events(events: &[JournalEvent]) -> HashMap<String, Prompt
 		{
 			records.insert(
 				prompt_id.clone(),
-				PromptRecord { text: data.text.clone(), turn_id: turn_id.clone() },
+				PromptRecord {
+					text: data.text.clone(),
+					turn_id: turn_id.clone(),
+					seq: Some(event.seq),
+				},
 			);
 		}
 	}
@@ -1594,13 +1643,14 @@ mod tests {
 			.as_str()
 			.expect("session id")
 			.to_string();
-		host
+		let first_prompt = host
 			.execute(
 				"turn.prompt",
 				json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
 			)
 			.await
 			.expect("first prompt");
+		assert_eq!(first_prompt["seq"], json!(1));
 		wait_for_completed(&sink_events, 1).await;
 		host
 			.execute(
@@ -1889,6 +1939,20 @@ mod tests {
 				.expect("events")
 				.len(),
 			1
+		);
+		assert_eq!(
+			forked["session"]["interrupted_turns"]
+				.as_array()
+				.expect("interrupted turns")
+				.len(),
+			0
+		);
+		assert_eq!(
+			forked["session"]["interrupted_calls"]
+				.as_array()
+				.expect("interrupted calls")
+				.len(),
+			0
 		);
 
 		let forked_all = host

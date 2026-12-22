@@ -1,6 +1,6 @@
 use std::{
 	fs::{self, File, OpenOptions},
-	io::{Read, Write},
+	io::{BufRead, BufReader, Read, Write},
 	os::unix::io::AsRawFd,
 	path::{Path, PathBuf},
 };
@@ -13,9 +13,11 @@ use aragent_engine::{
 	SessionSummary, SessionWriter, now_ms, unique_id, validate_session_id,
 };
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
 const MAX_JOURNAL_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_HEADER_BYTES: u64 = 64 * 1024;
 const FILE_MODE: u32 = 0o600;
 const DIR_MODE: u32 = 0o700;
 
@@ -61,12 +63,150 @@ impl JsonlSessionStore {
 	}
 }
 
+/// Aggregated list metadata cached next to the journal (`<id>.meta.json`).
+/// Updated on every append; `session.list` trusts it only when its
+/// `journal_len` matches the journal file size, otherwise the aggregates are
+/// recomputed with a bounded streaming scan and the cache is rewritten.
+#[derive(Clone, Serialize, Deserialize)]
+struct SessionMeta {
+	journal_len: u64,
+	title: Option<String>,
+	first_user_title: Option<String>,
+	last_activity_at: Option<u64>,
+	message_count: u64,
+	model: Option<String>,
+}
+
+impl SessionMeta {
+	fn empty(journal_len: u64) -> Self {
+		Self {
+			journal_len,
+			title: None,
+			first_user_title: None,
+			last_activity_at: None,
+			message_count: 0,
+			model: None,
+		}
+	}
+
+	fn apply(&mut self, kind: &EventKind, ts: u64) {
+		self.last_activity_at = Some(ts);
+		match kind {
+			EventKind::UserMessage { data, .. } => {
+				self.message_count += 1;
+				if self.first_user_title.is_none() {
+					self.first_user_title = title_from_user_text(&data.text);
+				}
+			},
+			EventKind::AssistantMessage { data, .. } => {
+				self.message_count += 1;
+				if data.model.is_some() {
+					self.model = data.model.clone();
+				}
+			},
+			EventKind::SessionRenamed { title } => {
+				let title = title.trim();
+				if !title.is_empty() {
+					self.title = Some(title.to_string());
+				}
+			},
+			EventKind::ToolResult { .. } | EventKind::TurnFinished { .. } => {},
+		}
+	}
+
+	fn summary_title(&self) -> Option<String> {
+		self.title.clone().or_else(|| self.first_user_title.clone())
+	}
+}
+
+fn meta_from_events(events: &[JournalEvent], journal_len: u64) -> SessionMeta {
+	let mut meta = SessionMeta::empty(journal_len);
+	for event in events {
+		meta.apply(&event.kind, event.ts);
+	}
+	meta
+}
+
+fn meta_path_for(sessions_dir: &Path, session_id: &str) -> PathBuf {
+	sessions_dir.join(format!("{session_id}.meta.json"))
+}
+
+fn read_meta(path: &Path) -> Option<SessionMeta> {
+	let data = fs::read(path).ok()?;
+	serde_json::from_slice(&data).ok()
+}
+
+fn write_meta(path: &Path, meta: &SessionMeta) -> std::io::Result<()> {
+	let tmp_path = path.with_extension("meta.tmp");
+	let data = serde_json::to_string(meta)
+		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+	fs::write(&tmp_path, data.as_bytes())?;
+	set_file_mode(&tmp_path);
+	fs::rename(&tmp_path, path)?;
+	set_file_mode(path);
+	Ok(())
+}
+
+/// Reads one `\n`-terminated line without ever buffering more than `cap`
+/// bytes: `None` = EOF with nothing read, `Some(None)` = line exceeded the
+/// cap (discarded up to the newline), `Some(Some(bytes))` = the line.
+fn read_line_capped(reader: &mut BufReader<File>, cap: usize) -> Option<Option<Vec<u8>>> {
+	let mut out: Vec<u8> = Vec::new();
+	let mut too_long = false;
+	loop {
+		let (take, found_newline) = {
+			let buf = reader.fill_buf().ok()?;
+			if buf.is_empty() {
+				return if out.is_empty() && !too_long {
+					None
+				} else if too_long {
+					Some(None)
+				} else {
+					Some(Some(out))
+				};
+			}
+			match buf.iter().position(|byte| *byte == b'\n') {
+				Some(pos) => {
+					if !too_long && out.len() + pos + 1 <= cap {
+						out.extend_from_slice(&buf[..pos + 1]);
+					} else {
+						too_long = true;
+					}
+					(pos + 1, true)
+				},
+				None => {
+					if !too_long && out.len() + buf.len() <= cap {
+						out.extend_from_slice(buf);
+					} else {
+						too_long = true;
+					}
+					(buf.len(), false)
+				},
+			}
+		};
+		reader.consume(take);
+		if found_newline {
+			return Some(if too_long { None } else { Some(out) });
+		}
+	}
+}
+
+fn read_header_bounded(path: &Path, session_id: &str) -> Option<SessionHeader> {
+	let file = File::open(path).ok()?;
+	let mut reader = BufReader::with_capacity(8 * 1024, file);
+	let line = read_line_capped(&mut reader, MAX_HEADER_BYTES as usize)??;
+	let header: SessionHeader = serde_json::from_slice(&line).ok()?;
+	header.validate(session_id).ok()?;
+	Some(header)
+}
 struct JsonlSessionWriter {
 	file: tokio::fs::File,
 	_lock: File,
 	next_seq: u64,
 	size: u64,
 	poisoned: Option<String>,
+	meta_path: PathBuf,
+	meta: SessionMeta,
 }
 
 impl JsonlSessionWriter {
@@ -117,6 +257,9 @@ impl SessionWriter for JsonlSessionWriter {
 		}
 		self.size = self.size.saturating_add(line_len);
 		self.next_seq += 1;
+		self.meta.apply(&event.kind, event.ts);
+		self.meta.journal_len = self.size;
+		let _ = write_meta(&self.meta_path, &self.meta);
 		Ok(event)
 	}
 
@@ -145,12 +288,23 @@ impl SessionLog for JsonlSessionStore {
 				continue;
 			}
 			let path = entry.path();
-			// Full bounded scan (read_journal caps at MAX_JOURNAL_BYTES and drops a torn final line); only aggregates reach the response.
-			let Ok(parsed) = read_journal(&path, session_id) else {
-				continue;
-			};
-			let file_size_bytes = fs::metadata(&path).map(|metadata| metadata.len()).ok();
-			sessions.push(summarize(&parsed.header, &parsed.events, file_size_bytes));
+			// Metadata via bounded header + sidecar cache (recomputed with a
+			// bounded streaming scan only when the cache is missing/stale):
+			// list never loads a whole journal into memory.
+			if let Some((header, meta, file_size_bytes)) =
+				load_meta_parts(&self.sessions_dir, &path, session_id)
+			{
+				sessions.push(SessionSummary {
+					id: header.session_id.clone(),
+					created_at: header.created_at,
+					workspace: header.workspace.clone(),
+					title: meta.summary_title(),
+					last_activity_at: meta.last_activity_at,
+					file_size_bytes,
+					message_count: Some(meta.message_count),
+					model: meta.model.clone(),
+				});
+			}
 		}
 		sessions.sort_by(|left, right| {
 			right
@@ -180,6 +334,8 @@ impl SessionLog for JsonlSessionStore {
 		file.write_all(line.as_bytes()).map_err(io_error)?;
 		file.sync_all().map_err(io_error)?;
 		set_file_mode(&path);
+		let meta_path = meta_path_for(&self.sessions_dir, session_id);
+		let _ = write_meta(&meta_path, &SessionMeta::empty(line.len() as u64));
 		Ok(header)
 	}
 
@@ -204,13 +360,18 @@ impl SessionLog for JsonlSessionStore {
 			.map_err(io_error)?;
 		let size = std_file.metadata().map_err(io_error)?.len();
 		let next_seq = parsed.events.last().map_or(1, |event| event.seq + 1);
+		let meta_path = meta_path_for(&self.sessions_dir, session_id);
+		let meta = meta_from_events(&parsed.events, size);
 		let writer = JsonlSessionWriter {
 			file: tokio::fs::File::from_std(std_file),
 			_lock: lock,
 			next_seq,
 			size,
 			poisoned: None,
+			meta_path: meta_path.clone(),
+			meta,
 		};
+		let _ = write_meta(&meta_path, &writer.meta);
 		Ok(OpenedSession { header: parsed.header, events: parsed.events, writer: Box::new(writer) })
 	}
 
@@ -228,6 +389,12 @@ impl SessionLog for JsonlSessionStore {
 			Err(error) => return Err(io_error(error)),
 		}
 		match fs::remove_file(&lock_path) {
+			Ok(()) => {},
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+			Err(error) => return Err(io_error(error)),
+		}
+		let meta_path = meta_path_for(&self.sessions_dir, session_id);
+		match fs::remove_file(&meta_path) {
 			Ok(()) => {},
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
 			Err(error) => return Err(io_error(error)),
@@ -253,6 +420,17 @@ impl SessionLog for JsonlSessionStore {
 			.iter()
 			.filter(|event| at_seq.is_none_or(|seq| event.seq <= seq))
 			.collect();
+		// Unknown entry fails before any write (legacy fork semantics for an
+		// unknown entry id: crates/aragent/src/rpc/session.rs fork validation).
+		if let Some(seq) = at_seq {
+			let max_seq = parsed.events.last().map_or(0, |event| event.seq);
+			if seq > max_seq {
+				return Err(ApiError::new(
+					ErrorCode::InvalidRequest,
+					format!("at_seq {seq} is beyond last event seq {max_seq}"),
+				));
+			}
+		}
 		let last_seq = prefix.last().map_or(0, |event| event.seq);
 		// Forked header: fresh id and timestamp, parent provenance (adapted from legacy fork header rewrite: crates/aragent/src/session.rs:5507-5512, kept in place).
 		let header = SessionHeader::forked(
@@ -288,6 +466,14 @@ impl SessionLog for JsonlSessionStore {
 			return Err(error);
 		}
 		set_file_mode(&new_path);
+		let journal_len = fs::metadata(&new_path)
+			.map(|metadata| metadata.len())
+			.unwrap_or(0);
+		let mut meta = SessionMeta::empty(journal_len);
+		for event in &prefix {
+			meta.apply(&event.kind, event.ts);
+		}
+		let _ = write_meta(&meta_path_for(&self.sessions_dir, new_session_id), &meta);
 		Ok(header)
 	}
 }
@@ -298,50 +484,57 @@ struct ParsedJournal {
 	recover_len: Option<u64>,
 }
 
-fn summarize(
-	header: &SessionHeader,
-	events: &[JournalEvent],
-	file_size_bytes: Option<u64>,
-) -> SessionSummary {
-	// The latest SessionRenamed wins (entries replay in order; adapted from legacy title_change replay: crates/aragent/src/rpc/session.rs:4015-4017, kept in place).
-	let mut title: Option<String> = None;
-	let mut first_user_text: Option<&str> = None;
-	let mut model: Option<String> = None;
-	let mut message_count: u64 = 0;
-	for event in events {
-		match &event.kind {
-			EventKind::UserMessage { data, .. } => {
-				message_count += 1;
-				if first_user_text.is_none() {
-					first_user_text = Some(&data.text);
+const MAX_EVENT_LINE_BYTES: usize = 1024 * 1024;
+
+/// Bounded streaming recomputation of list aggregates (self-heal path when
+/// the sidecar cache is missing or stale): header and every event line are
+/// read through caps, unparsable/oversized lines are skipped instead of
+/// hiding the whole session. Aggregate semantics: latest rename wins, else
+/// first user line as title, model of the last assistant that carries one;
+/// latest-rename replay adapted from legacy title_change handling
+/// (crates/aragent/src/rpc/session.rs:4015-4017).
+fn compute_meta_parts(path: &Path, session_id: &str) -> Option<(SessionHeader, SessionMeta)> {
+	let journal_len = fs::metadata(path).map(|metadata| metadata.len()).ok()?;
+	let file = File::open(path).ok()?;
+	let mut reader = BufReader::with_capacity(64 * 1024, file);
+	let header_line = read_line_capped(&mut reader, MAX_HEADER_BYTES as usize)??;
+	let header: SessionHeader = serde_json::from_slice(&header_line).ok()?;
+	header.validate(session_id).ok()?;
+	let mut meta = SessionMeta::empty(journal_len);
+	loop {
+		match read_line_capped(&mut reader, MAX_EVENT_LINE_BYTES) {
+			None => break,
+			Some(None) => continue,
+			Some(Some(bytes)) => {
+				if let Ok(event) = serde_json::from_slice::<JournalEvent>(&bytes) {
+					meta.apply(&event.kind, event.ts);
 				}
 			},
-			EventKind::AssistantMessage { data, .. } => {
-				message_count += 1;
-				model = data.model.clone();
-			},
-			EventKind::SessionRenamed { title: renamed } => {
-				let renamed = renamed.trim();
-				if !renamed.is_empty() {
-					title = Some(renamed.to_string());
-				}
-			},
-			EventKind::ToolResult { .. } | EventKind::TurnFinished { .. } => {},
 		}
 	}
-	if title.is_none() {
-		title = first_user_text.and_then(title_from_user_text);
+	Some((header, meta))
+}
+
+/// Fast path for `session.list`: bounded header read + sidecar aggregates
+/// when the sidecar journal length matches the file size; otherwise the
+/// bounded streaming recomputation above (and the sidecar is rewritten).
+fn load_meta_parts(
+	sessions_dir: &Path,
+	path: &Path,
+	session_id: &str,
+) -> Option<(SessionHeader, SessionMeta, Option<u64>)> {
+	let file_size_bytes = fs::metadata(path).map(|metadata| metadata.len()).ok();
+	let meta_path = meta_path_for(sessions_dir, session_id);
+	if let (Some(size), Some(meta)) = (file_size_bytes, read_meta(&meta_path)) {
+		if meta.journal_len == size {
+			if let Some(header) = read_header_bounded(path, session_id) {
+				return Some((header, meta, file_size_bytes));
+			}
+		}
 	}
-	SessionSummary {
-		id: header.session_id.clone(),
-		created_at: header.created_at,
-		workspace: header.workspace.clone(),
-		title,
-		last_activity_at: events.last().map(|event| event.ts),
-		file_size_bytes,
-		message_count: Some(message_count),
-		model,
-	}
+	let (header, meta) = compute_meta_parts(path, session_id)?;
+	let _ = write_meta(&meta_path, &meta);
+	Some((header, meta, file_size_bytes))
 }
 
 fn title_from_user_text(text: &str) -> Option<String> {
@@ -657,6 +850,46 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn list_survives_corrupt_middle_line() {
+		let dir = temp_dir("aragent-store");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-corrupt", "default").await.expect("create");
+		let mut opened = store.open_writer("s-corrupt").await.expect("open");
+		opened
+			.writer
+			.append(user("hello corrupt world"))
+			.await
+			.expect("user");
+		opened
+			.writer
+			.append(assistant("answer", Some("m-1")))
+			.await
+			.expect("assistant");
+		drop(opened);
+		let mut file = OpenOptions::new()
+			.append(true)
+			.open(dir.join("s-corrupt.jsonl"))
+			.expect("open raw");
+		file
+			.write_all(b"this is not json\n")
+			.expect("append garbage");
+		drop(file);
+		let meta_path = meta_path_for(&dir, "s-corrupt");
+		fs::remove_file(&meta_path).expect("remove sidecar");
+
+		let sessions = store.list().await.expect("list");
+		let corrupt = sessions
+			.iter()
+			.find(|s| s.id == "s-corrupt")
+			.expect("corrupt-middle session still listed");
+		assert_eq!(corrupt.title.as_deref(), Some("hello corrupt world"));
+		assert_eq!(corrupt.model.as_deref(), Some("m-1"));
+		assert_eq!(corrupt.message_count, Some(2));
+		assert!(meta_path.exists(), "list recomputes and rewrites the sidecar");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
 	async fn repeated_rename_last_wins_in_list() {
 		let dir = temp_dir("aragent-store");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
@@ -738,6 +971,19 @@ mod tests {
 		let source = store.open_writer("s-src").await.expect("open source again");
 		assert_eq!(source.events.len(), 3);
 		drop(source);
+		let error = store
+			.fork("s-src", "s-fork-overflow", Some(99))
+			.await
+			.expect_err("at_seq beyond last event");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert!(
+			!store
+				.list()
+				.await
+				.expect("list")
+				.iter()
+				.any(|session| session.id == "s-fork-overflow")
+		);
 
 		let error = store
 			.fork("s-missing", "s-fork-x", None)

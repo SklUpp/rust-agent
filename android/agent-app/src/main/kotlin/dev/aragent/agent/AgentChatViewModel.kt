@@ -1064,6 +1064,13 @@ class AgentChatViewModel(
                     put("model", model)
                 },
             )
+            if (response.boolOrNull("ok") == true) {
+                // Fork-from-message needs this message's journal seq; the
+                // engine returns it on turn.prompt (additive `seq` field).
+                response.objectOrNull("result")?.longOrNull("seq")?.let { seq ->
+                    messageSeqById["user-$promptId"] = seq
+                }
+            }
             if (response.boolOrNull("ok") != true) {
                 _state.update {
                     it.copy(

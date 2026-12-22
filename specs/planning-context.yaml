@@ -20,8 +20,8 @@ out_scope:
   - "Абстракция storage-бэкендов OMP (file/indexed/SQL/Redis) — остаётся JSONL-store"
   - "Compaction, Settings, Providers-секции"
 key_decisions:
-  - decision: "session.list отдаёт title/last_activity_at/file_size_bytes/message_count/model через scan header+tail журнала (как OMP suffix-scan), без полного чтения файла"
-    rationale: "UI уже парсит эти поля оппортунистически; backend-отдача разблокирует готовый SessionsSheet без его переделки"
+  - decision: "session.list отдаёт title/last_activity_at/file_size_bytes/message_count/model через bounded header + sidecar-кэш агрегатов (<id>.meta.json, обновление при append, валидация по journal_len, bounded streaming пересчёт при отсутствии/протухании кэша)"
+    rationale: "UI уже парсит эти поля оппортунистически; backend-отдача разблокирует готовый SessionsSheet без его переделки. Sidecar взамен исходного header+tail scan — по итогам review 2026-12-22 (message_count из tail не восстановить)"
   - decision: "Rename — отдельная журналируемая запись SessionRenamed{title} + live session.renamed; заголовок файла не переписывается, history_from_events запись игнорирует, список берёт последнее значение"
     rationale: "Паттерн OMP setSessionName/TitleChangeEntry и legacy set_session_name; append-only совместим с writer"
   - decision: "Fork = копия журнала в новую сессию с additive parent-полями в header (parent_session_id, forked_from_seq); Fork-from-message = префикс seq <= at_seq"
