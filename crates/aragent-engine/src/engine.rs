@@ -1533,6 +1533,7 @@ impl SessionActor {
 					reasoning: reasoning.to_string(),
 					usage: usage.clone(),
 					model: Some(model.to_string()),
+					synthetic: true,
 				},
 			})
 			.await
@@ -1815,6 +1816,7 @@ impl SessionActor {
 				},
 				usage: response.usage,
 				model: Some(input.model.clone()),
+				synthetic: false,
 			};
 			// Actionable = visible text or tool calls (OMP TS
 			// `turn-recovery.ts:666-674`): reasoning alone is an empty
@@ -2176,8 +2178,8 @@ impl SessionActor {
 				join_set.spawn(async move {
 					let result = tokio::select! {
 						biased;
-						_ = wait_cancelled(&mut cancel_wait) => Err(ApiError::cancelled()),
 						result = ports.execute_read_only_tool(&name, &args, &tool_cancel) => result,
+						_ = wait_cancelled(&mut cancel_wait) => Err(ApiError::cancelled()),
 					};
 					let execution = match result {
 						Ok(execution) => execution,
@@ -2522,9 +2524,6 @@ impl SessionActor {
 							cleanup_cancel.clone(),
 						)
 						.await;
-				}
-				if is_cancelled(cancel) {
-					return Err(ApiError::cancelled());
 				}
 				let combined = combine_output(&output);
 				let (mut content, truncated) = truncate_text(&combined, max);
@@ -2925,9 +2924,6 @@ impl ReadOnlyPorts {
 					}
 				}
 				files.truncate(limit);
-				if is_cancelled(cancel) {
-					return Err(ApiError::cancelled());
-				}
 				let joined = if files.is_empty() {
 					"No files found matching pattern".to_string()
 				} else {
@@ -2969,9 +2965,6 @@ impl ReadOnlyPorts {
 						sections.push(text);
 					}
 				}
-				if is_cancelled(cancel) {
-					return Err(ApiError::cancelled());
-				}
 				let text = if sections.is_empty() {
 					"No matches found".to_string()
 				} else {
@@ -2995,9 +2988,6 @@ impl ReadOnlyPorts {
 					if text != "No matches found" {
 						sections.push(text);
 					}
-				}
-				if is_cancelled(cancel) {
-					return Err(ApiError::cancelled());
 				}
 				let text = if sections.is_empty() {
 					"No matches found".to_string()
@@ -7780,6 +7770,7 @@ mod tests {
 				&self,
 				_request: ModelRequest,
 				_on_delta: DeltaCallback,
+				_cancel: CancelSignal,
 			) -> Result<ModelResponse> {
 				self.release.notified().await;
 				Ok(ModelResponse {
@@ -8345,6 +8336,7 @@ mod tests {
 					reasoning: "thinking".to_string(),
 					usage: Some(usage.clone()),
 					model: Some("m-1".to_string()),
+					synthetic: false,
 				},
 			},
 		};

@@ -546,12 +546,17 @@ pub fn apply_history_event(
 			}
 		},
 		EventKind::AssistantMessage { data, .. } => {
-			messages.push(Message::assistant_with_reasoning(
-				data.text.clone(),
-				data.tool_calls.clone(),
-				data.reasoning.clone(),
-			));
-			history_seqs.push(event.seq);
+			// Synthetic rows are accounting-only (billed usage from a
+			// failed empty turn): never replayed as conversation, while
+			// `turn_summaries` / `session_stats` still fold their usage.
+			if !data.synthetic {
+				messages.push(Message::assistant_with_reasoning(
+					data.text.clone(),
+					data.tool_calls.clone(),
+					data.reasoning.clone(),
+				));
+				history_seqs.push(event.seq);
+			}
 		},
 		EventKind::ToolResult { data, .. } => {
 			let text = tool_result_text(data);
@@ -1067,7 +1072,8 @@ pub fn project_timeline_forked(events: &[JournalEvent], boundary: u64) -> Vec<Ti
 /// - missing results are synthesized (`interrupted before execution`);
 /// - tool-call ids repeat across a whole history (providers reuse
 ///   slots), so the n-th occurrence of an id is rewritten `id#n` on
-///   both the call and its paired result;
+///   both the call and its paired result, bumping `n` past any id
+///   present literally in the history or already generated;
 /// - a blank assistant with no calls is dropped unless it carries
 ///   reasoning (reasoning-only replies replay, cf.
 ///   `transform-messages.ts:972-976`).
@@ -1077,6 +1083,11 @@ pub fn sanitize_history(history: &[Message]) -> Vec<Message> {
 
 	let mut out = Vec::new();
 	let mut call_counts: HashMap<String, usize> = HashMap::new();
+	let original_ids: std::collections::HashSet<String> = history
+		.iter()
+		.flat_map(|message| message.tool_calls.iter().map(|call| call.id.clone()))
+		.collect();
+	let mut generated_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 	let mut index = 0;
 	while index < history.len() {
 		let message = &history[index];
@@ -1092,8 +1103,15 @@ pub fn sanitize_history(history: &[Message]) -> Vec<Message> {
 				let replay_id = if count == 1 {
 					call.id.clone()
 				} else {
-					format!("{}#{count}", call.id)
+					let mut suffix = count;
+					let mut candidate = format!("{}#{suffix}", call.id);
+					while original_ids.contains(&candidate) || generated_ids.contains(&candidate) {
+						suffix += 1;
+						candidate = format!("{}#{suffix}", call.id);
+					}
+					candidate
 				};
+				generated_ids.insert(replay_id.clone());
 				pending.push((call.id.clone(), replay_id));
 			}
 			let mut assistant = message.clone();
@@ -1550,6 +1568,7 @@ mod tests {
 						reasoning: "thinking".to_string(),
 						usage: None,
 						model: None,
+						synthetic: false,
 					},
 				},
 			),
@@ -1653,6 +1672,71 @@ mod tests {
 	}
 
 	#[test]
+	fn synthetic_assistant_skips_replay_but_folds_usage() {
+		use crate::domain::{AssistantMessageData, ModelUsage};
+
+		let events = vec![
+			event(
+				1,
+				EventKind::UserMessage {
+					turn_id: "t1".to_string(),
+					data: UserMessageData {
+						text: "ask".to_string(),
+						prompt_id: None,
+						attachments: Vec::new(),
+					},
+				},
+			),
+			event(
+				2,
+				EventKind::AssistantMessage {
+					turn_id: "t1".to_string(),
+					data: AssistantMessageData {
+						text: String::new(),
+						tool_calls: Vec::new(),
+						reasoning: "thinking".to_string(),
+						usage: Some(ModelUsage {
+							input_tokens: Some(10),
+							output_tokens: Some(5),
+							..Default::default()
+						}),
+						model: Some("m1".to_string()),
+						synthetic: true,
+					},
+				},
+			),
+			event(
+				3,
+				EventKind::AssistantMessage {
+					turn_id: "t2".to_string(),
+					data: AssistantMessageData {
+						text: "answer".to_string(),
+						tool_calls: Vec::new(),
+						reasoning: String::new(),
+						usage: Some(ModelUsage {
+							input_tokens: Some(3),
+							output_tokens: Some(2),
+							..Default::default()
+						}),
+						model: Some("m1".to_string()),
+						synthetic: false,
+					},
+				},
+			),
+		];
+		let snapshot = history_snapshot_from_events(&events);
+		assert_eq!(snapshot.messages.len(), 2, "synthetic row not replayed: {:?}", snapshot.messages);
+		assert_eq!(snapshot.messages[1].text, "answer");
+		let turns = turn_summaries(&events);
+		let synthetic_usage = turns[0].usage.as_ref().expect("synthetic turn usage");
+		assert_eq!(synthetic_usage.input_tokens, Some(10));
+		assert_eq!(synthetic_usage.output_tokens, Some(5));
+		let stats = session_stats(&events);
+		assert_eq!(stats.tokens_in, Some(13), "stats still fold synthetic usage");
+		assert_eq!(stats.tokens_out, Some(7));
+	}
+
+	#[test]
 	fn compaction_fold_drops_prefix_keeps_tail_and_records() {
 		use crate::domain::{AssistantMessageData, MessageRole};
 		let events = vec![
@@ -1677,6 +1761,7 @@ mod tests {
 						reasoning: String::new(),
 						usage: None,
 						model: None,
+						synthetic: false,
 					},
 				},
 			),
@@ -1711,6 +1796,7 @@ mod tests {
 						reasoning: String::new(),
 						usage: None,
 						model: None,
+						synthetic: false,
 					},
 				},
 			),
@@ -1811,6 +1897,7 @@ mod tests {
 						reasoning: String::new(),
 						usage: None,
 						model: None,
+						synthetic: false,
 					},
 				},
 			)
@@ -1920,6 +2007,48 @@ mod tests {
 				"orphan0" | "dup" | "orphan-in-window" | "late-orphan"
 			)),
 			"orphans and duplicates dropped: {sanitized:?}"
+		);
+	}
+
+	#[test]
+	fn sanitize_rewritten_ids_skip_literal_and_generated_collisions() {
+		use crate::domain::ToolCall;
+
+		let call = |id: &str| ToolCall {
+			id: id.to_string(),
+			name: "read".to_string(),
+			arguments: serde_json::json!({}),
+		};
+		let pair = |id: &str, result: &str| {
+			vec![
+				Message::assistant(String::new(), vec![call(id)]),
+				Message::tool(id.to_string(), result.to_string()),
+			]
+		};
+		let mut history = vec![Message::user("hi".to_string())];
+		// Literal `c1#2` already present when the second `c1` is rewritten.
+		history.extend(pair("c1", "first"));
+		history.extend(pair("c1#2", "literal"));
+		history.extend(pair("c1", "dup-after-literal"));
+		// Second `d1` is rewritten before the literal `d1#2` appears.
+		history.extend(pair("d1", "first-d"));
+		history.extend(pair("d1", "dup-before-literal"));
+		history.extend(pair("d1#2", "literal-d"));
+		let sanitized = sanitize_history(&history);
+		let call_ids: Vec<&str> = sanitized
+			.iter()
+			.flat_map(|message| message.tool_calls.iter().map(|call| call.id.as_str()))
+			.collect();
+		assert_eq!(call_ids, vec!["c1", "c1#2", "c1#3", "d1", "d1#3", "d1#2"]);
+		let result_ids: Vec<Option<&str>> = sanitized
+			.iter()
+			.filter(|message| message.tool_call_id.is_some())
+			.map(|message| message.tool_call_id.as_deref())
+			.collect();
+		assert_eq!(
+			result_ids,
+			call_ids.iter().map(|id| Some(*id)).collect::<Vec<_>>(),
+			"results rewritten with their calls: {sanitized:?}"
 		);
 	}
 
@@ -2047,6 +2176,7 @@ mod tests {
 							premium_requests: Some(1),
 						}),
 						model: Some("m1".to_string()),
+						synthetic: false,
 					},
 				},
 			),
@@ -2105,6 +2235,7 @@ mod tests {
 							premium_requests: None,
 						}),
 						model: None,
+						synthetic: false,
 					},
 				},
 			),
@@ -2184,6 +2315,7 @@ mod tests {
 						reasoning: "plan".to_string(),
 						usage: None,
 						model: None,
+						synthetic: false,
 					},
 				},
 			),
@@ -2264,6 +2396,7 @@ mod tests {
 						reasoning: String::new(),
 						usage: None,
 						model: None,
+						synthetic: false,
 					},
 				},
 			),

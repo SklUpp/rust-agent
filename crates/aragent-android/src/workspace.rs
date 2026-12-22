@@ -339,20 +339,22 @@ fn read_bounded(target: &Path, too_large_message: &str) -> Result<String> {
 }
 
 /// Streaming windowed read for files past `MAX_READ_BYTES`: skip `offset`
-/// lines without materializing them, collect up to `limit` lines bounded
-/// by ~`MAX_READ_BYTES` collected (joining with `\n`, matching the
-/// in-memory ranged path, blank lines included), and append a truncation
-/// marker when the byte cap stops collection. Lines are pulled in
-/// bounded chunks so a single huge line never materializes whole; the
-/// remainder of an oversized line is discarded by chunk. Invalid UTF-8
-/// inside the collected window is an error; bytes past the window are
-/// never materialized.
+/// lines without materializing them, collect up to `limit` raw lines
+/// (terminators included, matching the in-memory ranged path's
+/// `split_inclusive('\n')` segments, blank lines included) bounded by
+/// ~`MAX_READ_BYTES` collected, and append a truncation marker when
+/// the byte cap stops collection. Lines are pulled in bounded chunks
+/// so a single huge line never materializes whole; the remainder of
+/// an oversized line is discarded by chunk. Invalid UTF-8 inside the
+/// collected window is an error; bytes past the window are never
+/// materialized.
 fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<String> {
 	use std::io::BufRead as _;
-	/// Pull one line collecting at most `budget` bytes; returns `None`
-	/// only at clean EOF, plus whether the line overflowed `budget`
-	/// (remainder discarded). The `\n` terminator (and a `\r` before it
-	/// on untruncated lines) is stripped, matching `BufRead::lines`.
+	/// Pull one raw line collecting at most `budget` bytes; returns
+	/// `None` only at clean EOF, plus whether the line overflowed
+	/// `budget` (remainder discarded). The raw line keeps its `\r\n` /
+	/// `\n` terminator when one is present within budget, matching
+	/// `split_inclusive('\n')` segments.
 	fn next_line_bounded(
 		reader: &mut BufReader<fs::File>,
 		budget: usize,
@@ -369,9 +371,9 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 			match avail.iter().position(|byte| *byte == b'\n') {
 				Some(pos) => {
 					let room = budget.saturating_sub(buf.len());
-					let take = pos.min(room);
+					let take = (pos + 1).min(room);
 					buf.extend_from_slice(&avail[..take]);
-					overflow |= pos > room;
+					overflow |= pos + 1 > room;
 					reader.consume(pos + 1);
 					break;
 				},
@@ -387,9 +389,6 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 		}
 		if !saw_any {
 			return Ok(None);
-		}
-		if !overflow && buf.last() == Some(&b'\r') {
-			buf.pop();
 		}
 		Ok(Some((buf, overflow)))
 	}
@@ -407,15 +406,15 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 	let mut out = String::new();
 	let mut collected = 0usize;
 	let mut emitted = 0usize;
-	let mut first = true;
+	let mut at_eof = false;
 	let mut truncated = false;
 	loop {
 		if limit.is_some_and(|limit| emitted >= limit) {
 			break;
 		}
-		let separator = usize::from(!first);
-		let budget = cap.saturating_sub(collected + separator);
+		let budget = cap.saturating_sub(collected);
 		let Some((bytes, overflow)) = next_line_bounded(&mut reader, budget).map_err(io_error)? else {
+			at_eof = emitted == 0;
 			break;
 		};
 		if budget == 0 {
@@ -433,20 +432,22 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 			},
 			Err(_) => return Err(ApiError::invalid_request("file is not valid UTF-8")),
 		};
-		if !first {
-			out.push('\n');
-		}
-		first = false;
 		out.push_str(&line);
-		collected += separator + line.len();
+		collected += line.len();
 		emitted += 1;
 		if overflow {
 			truncated = true;
 			break;
 		}
 	}
+	if at_eof {
+		// Offset landed exactly at EOF (skip consumed the final line):
+		// mirror the small-file beyond-EOF signal so the model can tell
+		// "past EOF" from an empty window.
+		return Ok(format!("Line {} is beyond end of file.", skip.saturating_add(1)));
+	}
 	if truncated {
-		if !first {
+		if !out.is_empty() && !out.ends_with('\n') {
 			out.push('\n');
 		}
 		out.push_str(&format!("[truncated: {} MiB read cap reached]", MAX_READ_BYTES / (1024 * 1024)));
@@ -1007,7 +1008,7 @@ mod tests {
 			.read_text("big.txt", Some(10), Some(3))
 			.await
 			.expect("windowed read past offset");
-		assert_eq!(windowed, "line\nline\nline");
+		assert_eq!(windowed, "line\nline\nline\n");
 		let whole_capped = workspace
 			.read_text("big.txt", None, None)
 			.await
@@ -1019,7 +1020,7 @@ mod tests {
 			.read_text("big.txt", None, Some(2))
 			.await
 			.expect("first-lines read");
-		assert_eq!(head, "line\nline");
+		assert_eq!(head, "line\nline\n");
 		let beyond = workspace
 			.read_text("big.txt", Some(1_100_001), None)
 			.await
@@ -1033,9 +1034,9 @@ mod tests {
 		let root = temp_root();
 		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
 		let cap = MAX_READ_BYTES as usize;
-		// First line leaves exactly 1 byte of budget (after the separator)
-		// for the next line, whose first char is the 3-byte '€' — the cap
-		// cut lands inside the character.
+		// First line leaves exactly 1 byte of budget for the next
+		// line, whose first char is the 3-byte '€' — the cap cut lands
+		// inside the character.
 		let mut content = "a".repeat(cap - 2);
 		content.push('\n');
 		content.push_str(&"€".repeat(64));
@@ -1049,6 +1050,30 @@ mod tests {
 			.expect("multibyte boundary truncates cleanly");
 		assert!(out.contains("[truncated: 4 MiB read cap reached]"), "marker present");
 		assert_eq!(out.bytes().filter(|byte| *byte == 0xE2).count(), 0, "incomplete sequence dropped");
+		let _ = fs::remove_dir_all(root);
+	}
+
+	#[tokio::test]
+	async fn oversized_read_preserves_crlf_trailing_newline_and_eof_signal() {
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		// ~4.2 MiB of CRLF lines: past the 4 MiB cap, window-readable.
+		fs::write(root.join("crlf.txt"), "x\r\n".repeat(1_400_000)).expect("write crlf");
+		let windowed = workspace
+			.read_text("crlf.txt", Some(2), Some(2))
+			.await
+			.expect("windowed CRLF read");
+		assert_eq!(windowed, "x\r\nx\r\n", "CRLF terminators preserved");
+		let last = workspace
+			.read_text("crlf.txt", Some(1_400_000), Some(1))
+			.await
+			.expect("last CRLF line");
+		assert_eq!(last, "x\r\n", "trailing terminator preserved");
+		let beyond = workspace
+			.read_text("crlf.txt", Some(1_400_001), None)
+			.await
+			.expect("windowed read past EOF");
+		assert_eq!(beyond, "Line 1400001 is beyond end of file.", "exact-EOF windowed signal");
 		let _ = fs::remove_dir_all(root);
 	}
 

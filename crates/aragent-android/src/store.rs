@@ -968,7 +968,8 @@ fn load_meta_parts(
 	if let (Some(size), Some(meta)) = (file_size_bytes, read_meta(&meta_path)) {
 		if meta.journal_len == size {
 			if let Some(header) = read_header_bounded(path, session_id) {
-				return Some((header, meta, file_size_bytes, oversized));
+				let corrupt = meta.corrupt || oversized;
+				return Some((header, meta, file_size_bytes, corrupt));
 			}
 		}
 	}
@@ -1549,6 +1550,7 @@ mod tests {
 				reasoning: String::new(),
 				usage: None,
 				model: model.map(str::to_string),
+				synthetic: false,
 			},
 		}
 	}

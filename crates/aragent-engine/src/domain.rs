@@ -459,6 +459,8 @@ pub struct AssistantMessageData {
 	pub usage: Option<ModelUsage>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub model: Option<String>,
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub synthetic: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1213,6 +1215,7 @@ mod tests {
 				..Default::default()
 			}),
 			model: Some("m-1".to_string()),
+			synthetic: false,
 		};
 		let value = serde_json::to_value(&data).expect("serialize");
 		assert_eq!(value["text"], "hi");
@@ -1226,12 +1229,14 @@ mod tests {
 		assert!(value["usage"].get("cost").is_none());
 		assert!(value["usage"].get("premium_requests").is_none());
 		assert_eq!(value["model"], "m-1");
+		assert!(value.get("synthetic").is_none(), "non-synthetic rows omit the flag");
 
 		let minimal: AssistantMessageData =
 			serde_json::from_str(r#"{"text":"legacy"}"#).expect("legacy data");
 		assert_eq!(minimal.reasoning, "");
 		assert!(minimal.usage.is_none());
 		assert!(minimal.model.is_none());
+		assert!(!minimal.synthetic, "legacy rows default to non-synthetic");
 
 		let empty = AssistantMessageData {
 			text: "legacy".to_string(),
@@ -1239,10 +1244,12 @@ mod tests {
 			reasoning: String::new(),
 			usage: None,
 			model: None,
+			synthetic: true,
 		};
 		let value = serde_json::to_value(&empty).expect("serialize");
 		assert!(value.get("reasoning").is_none());
 		assert!(value.get("usage").is_none());
+		assert_eq!(value["synthetic"], true, "synthetic rows serialize the flag");
 	}
 
 	#[test]
