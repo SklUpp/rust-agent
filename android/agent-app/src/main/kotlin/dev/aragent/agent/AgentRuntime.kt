@@ -28,4 +28,10 @@ interface AgentRuntime {
      * only. Callers must never persist it in UI state, logs, or chat payloads.
      */
     fun managementSecret(): String
+
+    /** Whether the user-entered OpenCode Go plugin key is set (value never exposed). */
+    fun openCodeKeyPresent(): Boolean
+
+    /** Persists (or clears, when blank) the OpenCode Go plugin key. */
+    fun setOpenCodeKey(value: String)
 }

@@ -15,6 +15,7 @@ data class RouterUiState(
     val callbackPorts: List<OAuthCallbackPort> = emptyList(),
     val busy: Boolean = false,
     val error: String? = null,
+    val openCodeKeyPresent: Boolean = false,
 ) {
     val running: Boolean get() = status == "running"
 }

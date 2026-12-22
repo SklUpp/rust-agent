@@ -22,6 +22,24 @@ internal class RouterCredentials private constructor(
 
     val managementSecret: String get() = synchronized(lock) { readOrCreate(KEY_MANAGEMENT) }
 
+    /** User-entered OpenCode Go plugin key; empty when unset (never auto-generated). */
+    val openCodeKey: String get() = synchronized(lock) { readStored(KEY_OPENCODE_GO) }
+
+    fun setOpenCodeKey(value: String) {
+        synchronized(lock) {
+            val trimmed = value.trim()
+            if (trimmed.isEmpty()) {
+                memory.remove(KEY_OPENCODE_GO)
+                preferences.edit().remove(KEY_OPENCODE_GO).commit()
+            } else {
+                memory[KEY_OPENCODE_GO] = trimmed
+                runCatching { encrypt(trimmed) }.onSuccess { encrypted ->
+                    preferences.edit().putString(KEY_OPENCODE_GO, encrypted).commit()
+                }
+            }
+        }
+    }
+
     private fun readOrCreate(key: String): String {
         memory[key]?.let { return it }
         preferences.getString(key, null)?.let { stored ->
@@ -37,11 +55,20 @@ internal class RouterCredentials private constructor(
         }
         return generated
     }
+    private fun readStored(key: String): String {
+        memory[key]?.let { return it }
+        val stored = preferences.getString(key, null) ?: return ""
+        val plain = decrypt(stored)?.takeIf { it.isNotBlank() } ?: return ""
+        memory[key] = plain
+        return plain
+    }
+
 
     companion object {
         private const val PREFERENCES = "agent_router_keys"
         private const val KEY_API = "api_key"
         private const val KEY_MANAGEMENT = "management_secret"
+        private const val KEY_OPENCODE_GO = "opencode_go_key"
         private const val KEYSTORE = "AndroidKeyStore"
         private const val ALIAS = "aragent_router_keys"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

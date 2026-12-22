@@ -48,6 +48,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -98,6 +100,8 @@ fun RouterScreen(
     onStop: () -> Unit,
     onRefresh: () -> Unit,
     onDismissError: () -> Unit,
+    onOpenCodeKeySave: (String) -> Unit = {},
+    onOpenCodeKeyClear: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -115,6 +119,7 @@ fun RouterScreen(
     var renderEpoch by remember(panelUrl) { mutableIntStateOf(0) }
     var copiedUrl by remember(state.baseUrl) { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
+    var openCodeKeyInput by remember { mutableStateOf("") }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
@@ -339,6 +344,62 @@ fun RouterScreen(
                         }
                     }
                 }
+            }
+        }
+
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = spacing.md, vertical = spacing.md),
+                verticalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                Text(
+                    text = stringResource(R.string.router_opencode_key_title),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = stringResource(
+                        if (state.openCodeKeyPresent) {
+                            R.string.router_opencode_key_present
+                        } else {
+                            R.string.router_opencode_key_absent
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = openCodeKeyInput,
+                    onValueChange = { openCodeKeyInput = it },
+                    label = { Text(stringResource(R.string.router_opencode_key_label)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
+                    Button(
+                        onClick = {
+                            onOpenCodeKeySave(openCodeKeyInput)
+                            openCodeKeyInput = ""
+                        },
+                        enabled = openCodeKeyInput.isNotBlank(),
+                    ) {
+                        Text(stringResource(R.string.router_opencode_key_save))
+                    }
+                    if (state.openCodeKeyPresent) {
+                        FilledTonalButton(onClick = onOpenCodeKeyClear) {
+                            Text(stringResource(R.string.router_opencode_key_clear))
+                        }
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.router_opencode_key_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

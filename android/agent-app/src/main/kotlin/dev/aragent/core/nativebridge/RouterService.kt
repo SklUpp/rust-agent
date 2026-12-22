@@ -9,6 +9,8 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
+import android.system.Os
+import dev.aragent.agent.RouterCredentials
 import java.io.File
 
 /**
@@ -78,6 +80,15 @@ class RouterService : Service() {
         if (configJson.isBlank()) {
             NativeLog.w("RouterService startRouter rejected empty config")
             return """{"status":"error","error":"router config is empty"}"""
+        }
+        val openCodeKey = runCatching { RouterCredentials.from(applicationContext).openCodeKey }
+            .getOrDefault("")
+        if (openCodeKey.isBlank()) {
+            runCatching { Os.unsetenv("OPENCODE_GO_API_KEY") }
+            NativeLog.i("RouterService startRouter opencode key absent")
+        } else {
+            Os.setenv("OPENCODE_GO_API_KEY", openCodeKey, true)
+            NativeLog.i("RouterService startRouter opencode key present")
         }
         return runCatching { RouterJni.start(configJson) }
             .getOrElse {

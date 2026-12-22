@@ -321,6 +321,13 @@ internal class AndroidAgentRuntime(
         }
     }
 
+    override fun openCodeKeyPresent(): Boolean =
+        RouterCredentials.from(appContext).openCodeKey.isNotBlank()
+
+    override fun setOpenCodeKey(value: String) {
+        RouterCredentials.from(appContext).setOpenCodeKey(value)
+    }
+
     private fun isRouterFailurePayload(raw: String): Boolean {
         val root = runCatching {
             Json.parseToJsonElement(raw) as? JsonObject

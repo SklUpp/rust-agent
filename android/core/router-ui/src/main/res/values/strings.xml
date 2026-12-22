@@ -42,4 +42,11 @@
     <string name="router_error_start_failed">The router failed to start.</string>
     <string name="router_error_stop_failed">The router failed to stop.</string>
     <string name="router_error_not_ready">The router did not report a running base URL.</string>
+    <string name="router_opencode_key_title">OpenCode Go API key</string>
+    <string name="router_opencode_key_present">Key is set; it applies on the next router start.</string>
+    <string name="router_opencode_key_absent">No key set; the OpenCode Go plugin stays off.</string>
+    <string name="router_opencode_key_label">oc_sk-… key</string>
+    <string name="router_opencode_key_save">Save key</string>
+    <string name="router_opencode_key_clear">Clear key</string>
+    <string name="router_opencode_key_hint">Stored sealed on this device and passed to the router process env on start. Changing it takes effect after a router restart.</string>
 </resources>

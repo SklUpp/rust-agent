@@ -842,8 +842,12 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
   в конфиг router сам добавляет `plugins.configs.cpa-opencode-go` с
   `api-keys: [{value: "${OPENCODE_GO_API_KEY}"}]` (в том числе в существующий `config.yaml`).
   Лицензии плагина и `dillonzq/apix` v0.4.0 (MIT) лежат в `router-android/plugin-licenses/`
-  и попадают в APK-notices через audit-job. App-side инжекция ключа в env процесса router
-  пока не реализована (follow-up): основной путь сегодня — ключ через management-панель.
+  и попадают в APK-notices через audit-job. App-side инжекция реализована: пользовательский
+  ключ хранится в запечатанном `RouterCredentials` (слот `opencode_go_key`, только ввод
+  пользователем — без автогенерации), поле ввода — в экране провайдеров; при старте роутера
+  `RouterService` (процесс `:router`) ставит `Os.setenv("OPENCODE_GO_API_KEY", …)`, пустой
+  ключ — `unsetenv`; значение нигде не логируется, применяется со следующего старта роутера.
+  Путь через management-панель остаётся фолбэком.
 - `android-unit-tests` запускает только новые модули:
   `:agent-app:testDebugUnitTest`, `:core:router-ui:testDebugUnitTest`,
   `:core:ui:testDebugUnitTest`;
@@ -975,8 +979,10 @@ python3 .github/scripts/check-docs.py
 - Причина падения процесса роутера под нагрузкой **не установлена** (нет дампа/лога с устройства).
   Исправлены только долговечность секретов (`RouterCredentials`: единственный экземпляр на процесс,
   синхронный `commit()`) и устаревший кэш management-ключа в панели. Для корня нужен `logcat`.
-- Впрыск `OPENCODE_GO_API_KEY` из приложения в процесс роутера по-прежнему не реализован: ключ
-  вводится вручную через панель управления или `config.yaml`.
+- Впрыск `OPENCODE_GO_API_KEY` из приложения в процесс роутера реализован (см. выше):
+  ключ вводится в экране провайдеров, хранится запечатанным, ставится в env процесса
+  `:router` при старте; пустой ключ снимает переменную, явный `ARAGENT_OPENCODE_GO_PLUGIN=0`
+  по-прежнему перекрывает всё.
 
 ### Context assembly
 

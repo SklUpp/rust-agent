@@ -194,7 +194,7 @@ class AgentChatViewModel(
         _state.update {
             it.copy(
                 providerOpen = true,
-                router = RouterUiState(expectedPort = RouterConfig.DEFAULT_PORT),
+                router = RouterUiState(expectedPort = RouterConfig.DEFAULT_PORT, openCodeKeyPresent = runtime.openCodeKeyPresent()),
             )
         }
         refreshRouterStatus()
@@ -210,6 +210,20 @@ class AgentChatViewModel(
 
     fun providerManagementSecret(): String {
         return runtime.managementSecret().also { cachedManagementSecret = it }
+    }
+
+    fun saveOpenCodeKey(value: String) {
+        runtime.setOpenCodeKey(value)
+        _state.update {
+            it.copy(router = it.router.copy(openCodeKeyPresent = runtime.openCodeKeyPresent()))
+        }
+    }
+
+    fun clearOpenCodeKey() {
+        runtime.setOpenCodeKey("")
+        _state.update {
+            it.copy(router = it.router.copy(openCodeKeyPresent = false))
+        }
     }
 
     fun refreshRouterStatus() {
