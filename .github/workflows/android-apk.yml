@@ -956,7 +956,7 @@ jobs:
         with:
           name: android-router-lib
           path: native-libs
-      - name: Assemble debug and release APKs
+      - name: Assemble release APK
         run: |
           set -euo pipefail
           jnilibs="android/agent-app/src/main/jniLibs/arm64-v8a"
@@ -967,16 +967,13 @@ jobs:
           chmod +x android/gradlew
           cd android
           ./gradlew --no-daemon --build-cache --stacktrace \
-            :agent-app:assembleDebug \
             :agent-app:assembleRelease
       - name: Verify Aragent APKs
         run: |
           set -euo pipefail
-          DEBUG_APK="$(find android/agent-app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1)"
           RELEASE_APK="$(find android/agent-app/build/outputs/apk/release -name '*.apk' -type f | head -n 1)"
-          test -s "$DEBUG_APK"
           test -s "$RELEASE_APK"
-          for APK in "$DEBUG_APK" "$RELEASE_APK"; do
+          for APK in "$RELEASE_APK"; do
             listing="$(unzip -l "$APK")"
             for entry in \
               lib/arm64-v8a/libaragent_android.so \
@@ -987,169 +984,12 @@ jobs:
             done
             (cd "$(dirname "$APK")" && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256")
           done
-          ls -lh "$DEBUG_APK" "$RELEASE_APK"
+          ls -lh "$RELEASE_APK"
       - name: Upload Aragent APKs
         uses: actions/upload-artifact@v4
         with:
           name: agent-apks
           path: |
-            android/agent-app/build/outputs/apk/debug/*.apk
             android/agent-app/build/outputs/apk/release/*.apk
-            android/agent-app/build/outputs/apk/debug/*.sha256
             android/agent-app/build/outputs/apk/release/*.sha256
-          if-no-files-found: error
-
-  build-android-apk:
-    name: Build debug & release APKs
-    needs: [rust-host-tests, android-unit-tests, router-android, build-aragent-lib, build-native-eval, license-audit]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - name: Cache Android SDK 37.1
-        id: cache-android-sdk
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ env.ANDROID_HOME }}/platforms/android-37.1
-            ${{ env.ANDROID_HOME }}/build-tools/37.0.0
-            ${{ env.ANDROID_HOME }}/licenses
-          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v2
-      - name: Accept SDK licenses and install platform 37.1
-        run: |
-          set -euo pipefail
-          if [ -d "$ANDROID_HOME/platforms/android-37.1" ] && [ -d "$ANDROID_HOME/build-tools/37.0.0" ]; then
-            echo "Android SDK 37.1 and build-tools 37.0.0 already present"
-            exit 0
-          fi
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | sort -V | tail -n 1)"
-          test -n "$SDKMANAGER"
-          yes 2>/dev/null | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platforms;android-37.1" "build-tools;37.0.0"
-          sudo chown -R "$(id -u):$(id -g)" \
-            "$ANDROID_HOME/platforms/android-37.1" \
-            "$ANDROID_HOME/build-tools/37.0.0" \
-            "$ANDROID_HOME/licenses" || true
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-          cache-cleanup: on-success
-      - name: Download libaragent.so
-        uses: actions/download-artifact@v4
-        with:
-          name: android-aragent-lib
-          path: native-libs
-      - name: Download librouter.so
-        uses: actions/download-artifact@v4
-        with:
-          name: android-router-lib
-          path: native-libs
-      - name: Download APK third-party notices
-        uses: actions/download-artifact@v4
-        with:
-          name: android-apk-notices
-          path: apk-notices
-      - name: Download eval native libraries
-        uses: actions/download-artifact@v4
-        with:
-          name: android-native-eval
-          path: native-eval
-      - name: Download Python stdlib zip
-        uses: actions/download-artifact@v4
-        with:
-          name: android-python-stdlib
-          path: python-stdlib
-      - name: Stage JNI libs and notices
-        run: |
-          set -euo pipefail
-          jnilibs="android/core/native/src/main/jniLibs/arm64-v8a"
-          evaljnilibs="android/app/src/main/jniLibs/arm64-v8a"
-          mkdir -p "$jnilibs" "$evaljnilibs" android/app/src/main/assets
-          cp native-libs/libaragent.so "$jnilibs/libaragent.so"
-          cp native-libs/librouter.so "$jnilibs/librouter.so"
-          cp -a native-eval/. "$evaljnilibs"/
-          cp python-stdlib/python314.zip android/app/src/main/assets/python314.zip
-          cp apk-notices/THIRD-PARTY-NOTICES.apk.txt \
-            android/app/src/main/assets/THIRD-PARTY-NOTICES.apk.txt
-          chmod 0755 "$evaljnilibs/libaragent_py.so" "$evaljnilibs/libaragent_qjs.so"
-          test -s android/app/src/main/assets/python314.zip
-          chmod +x android/gradlew
-          ls -l "$jnilibs"
-          ls -l "$evaljnilibs"
-          ls -l android/app/src/main/assets
-      - name: Assemble debug and R8 release APKs
-        run: |
-          set -euo pipefail
-          cd android
-          ./gradlew --no-daemon --build-cache --stacktrace :app:assembleDebug :app:assembleRelease
-      - name: Verify APKs, digests, and size summary
-        run: |
-          set -euo pipefail
-          DEBUG_APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          RELEASE_APK="android/app/build/outputs/apk/release/app-release.apk"
-          for APK in "$DEBUG_APK" "$RELEASE_APK"; do
-            test -s "$APK"
-            listing="$(unzip -l "$APK")"
-            for entry in \
-              lib/arm64-v8a/libaragent.so \
-              lib/arm64-v8a/librouter.so \
-              lib/arm64-v8a/libaragent_py.so \
-              lib/arm64-v8a/libaragent_qjs.so \
-              lib/arm64-v8a/libpython3.14.so \
-              assets/python314.zip \
-              assets/THIRD-PARTY-NOTICES.apk.txt; do
-              grep -qF "$entry" <<<"$listing" \
-                || { echo "FAIL: $APK missing $entry"; exit 1; }
-            done
-            (cd "$(dirname "$APK")" && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256")
-            git rev-parse HEAD > "$(dirname "$APK")/COMMIT_SHA.txt"
-          done
-          python3 - "$DEBUG_APK" "$RELEASE_APK" <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import sys, zipfile
-          from pathlib import Path
-
-          print("### APK Size Summary\n")
-          print("| Variant | Total APK | libaragent.so (comp / raw) | librouter.so (comp / raw) | classes*.dex (comp / raw) |")
-          print("| --- | ---: | ---: | ---: | ---: |")
-          for label, path in [("debug", sys.argv[1]), ("release (R8)", sys.argv[2])]:
-              p = Path(path)
-              total_mb = p.stat().st_size / 1048576
-              with zipfile.ZipFile(p) as zf:
-                  infos = zf.infolist()
-                  def pair(pred):
-                      u = sum(i.file_size for i in infos if pred(i.filename))
-                      c = sum(i.compress_size for i in infos if pred(i.filename))
-                      return f"{c/1048576:.2f} / {u/1048576:.2f} MB"
-                  ar = pair(lambda n: n == "lib/arm64-v8a/libaragent.so")
-                  rt = pair(lambda n: n == "lib/arm64-v8a/librouter.so")
-                  dx = pair(lambda n: n.endswith(".dex"))
-              print(f"| {label} | {total_mb:.2f} MB | {ar} | {rt} | {dx} |")
-          PY
-          ls -lh "$DEBUG_APK" "$RELEASE_APK"
-      - name: Upload debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: aragent-android-debug-apk
-          path: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/build/outputs/apk/debug/app-debug.apk.sha256
-            android/app/build/outputs/apk/debug/COMMIT_SHA.txt
-          if-no-files-found: error
-      - name: Upload release R8 APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: aragent-android-release-apk
-          path: |
-            android/app/build/outputs/apk/release/app-release.apk
-            android/app/build/outputs/apk/release/app-release.apk.sha256
-            android/app/build/outputs/apk/release/COMMIT_SHA.txt
           if-no-files-found: error
