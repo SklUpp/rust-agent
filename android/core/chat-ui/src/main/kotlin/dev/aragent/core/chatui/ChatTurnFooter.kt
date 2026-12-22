@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -237,10 +238,11 @@ private fun TurnMetricsRow(
     // segments to zero width instead), and one semantics node carries
     // labeled descriptions (in/out/cache/duration/rate) for TalkBack.
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
+    val iconSize = with(LocalDensity.current) { 14.dp.toSp() }
     val inlineContent = segments.mapIndexedNotNull { index, segment ->
         segment.icon?.let { icon ->
             "icon-$index" to InlineTextContent(
-                Placeholder(14.dp, 14.dp, PlaceholderVerticalAlign.Center),
+                Placeholder(iconSize, iconSize, PlaceholderVerticalAlign.Center),
             ) {
                 Icon(
                     imageVector = icon,
