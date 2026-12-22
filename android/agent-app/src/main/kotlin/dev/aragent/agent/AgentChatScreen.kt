@@ -742,9 +742,10 @@ private fun PendingAttachmentStrip(
                         decodeChatAttachmentBitmap(attachment.dataBase64, maxPx = 256)
                     }
                 }
-                if (bitmap != null) {
+                val bmp = bitmap
+                if (bmp != null) {
                     Image(
-                        bitmap = bitmap,
+                        bitmap = bmp,
                         contentDescription = attachment.name.ifBlank { "Attached image" },
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
