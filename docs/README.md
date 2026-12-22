@@ -74,6 +74,8 @@ domain: meta
 | `architecture/minimal-agent-router.md` | минимальный агент v0 с роутером: `crates/aragent-engine`+`crates/aragent-android`, `android/agent-app`, JSONL на сессию, tools, router adapter, инварианты (проект, 2026-12-21) |
 | `architecture/minimal-agent-router-implementation.md` | минимальная реализация v0: точечные изменения, новые крейты/модуль, протокол/JNI/UI/CI, тесты и открытые решения (проект, 2026-12-21) |
 | `status/layered-architecture-design-worklog.md` | рабочий журнал и ветви исследования слоистой архитектуры (2026-12-21) |
+| `status/agent-registry.md` | реестр всех субагентов и ревьюеров проекта с коммитами и вердиктами (2026-12-22, обновляется по пакетам) |
+| `status/ui-text-scheme-plan.md` | план текстовой схемы чата UI-пакета 2: решение пользователя, референсы OMP TUI, отклонения в §14 (2026-12-22) |
 
 ## Архив исследований
 
