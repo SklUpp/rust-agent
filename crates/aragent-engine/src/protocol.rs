@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use crate::domain::{AgentEvent, ApiError, ErrorCode, Result};
+use crate::domain::{AgentEvent, ApiError, Attachment, ErrorCode, Result};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -128,6 +128,9 @@ pub struct TurnPromptParams {
 	pub prompt_id: String,
 	pub text: String,
 	pub model: String,
+	/// Additive: absent on legacy frames, decodes to empty.
+	#[serde(default)]
+	pub attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -332,6 +335,7 @@ mod tests {
 			turn_id: "t-1".to_string(),
 			text: "hello".to_string(),
 			prompt_id: Some("p-1".to_string()),
+			attachments: Vec::new(),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&user)).expect("parse event");
 		assert_eq!(value["type"], "user.message");

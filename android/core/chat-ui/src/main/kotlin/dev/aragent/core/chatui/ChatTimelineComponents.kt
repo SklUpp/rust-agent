@@ -3,6 +3,11 @@ package dev.aragent.core.chatui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +64,62 @@ internal fun formatChatTime(createdAt: Long?): String? {
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
             .format(Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault()))
     }.getOrNull()
+}
+
+/** Bounded thumbnail decode for a base64 image attachment: bounds-first
+ *  sampling keeps the decoded bitmap at most [maxPx] on its long edge
+ *  (tool-image precedent), so replaying a 2 MiB journal payload never
+ *  allocates a full-size bitmap. Null when undecodable. */
+fun decodeChatAttachmentBitmap(dataBase64: String, maxPx: Int = 512): androidx.compose.ui.graphics.ImageBitmap? {
+    if (dataBase64.isBlank()) return null
+    val bytes = runCatching { Base64.decode(dataBase64, Base64.NO_WRAP) }.getOrNull() ?: return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= maxPx || bounds.outHeight / (sample * 2) >= maxPx) {
+        sample *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+    return bitmap.asImageBitmap()
+}
+
+@Composable
+internal fun ChatAttachmentThumbnails(attachments: List<ChatAttachment>) {
+    if (attachments.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        attachments.forEachIndexed { index, attachment ->
+            if (attachment.kind == "image") {
+                val bitmap = remember(index, attachment.dataBase64.length, attachment.dataBase64.hashCode()) {
+                    decodeChatAttachmentBitmap(attachment.dataBase64)
+                }
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = attachment.name.ifBlank { "Attached image" },
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp)
+                            .padding(0.dp),
+                    )
+                } else {
+                    Text(
+                        text = attachment.name.ifBlank { "[image]" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                Text(
+                    text = attachment.name.ifBlank { attachment.mime },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -119,6 +180,7 @@ fun UserMessageBubble(
                         }
                     }
                 }
+                ChatAttachmentThumbnails(message.attachments)
                 if (message.text.isNotEmpty()) {
                     if (compact) {
                         Text(

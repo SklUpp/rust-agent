@@ -1036,7 +1036,7 @@ mod tests {
 	fn user(text: &str) -> EventKind {
 		EventKind::UserMessage {
 			turn_id: "t-1".to_string(),
-			data: aragent_engine::UserMessageData { text: text.to_string(), prompt_id: None },
+			data: aragent_engine::UserMessageData { text: text.to_string(), prompt_id: None, attachments: Vec::new() },
 		}
 	}
 

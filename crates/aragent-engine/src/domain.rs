@@ -131,11 +131,160 @@ pub struct ToolDefinition {
 	pub description: String,
 	pub parameters: Value,
 }
+/// One user-prompt attachment (OMP TS `ImageContent` adapted to the
+/// minimal text+parts message model, `packages/ai/src/types.ts:759-782`):
+/// transport and journal shape are the same bounded inline payload —
+/// `kind: "image"` carries an image the provider receives as an
+/// `image_url` data URI, `kind: "file"` carries UTF-8 text inlined as a
+/// fenced block by the router. Content-addressed blob storage (omp2
+/// `crates/journal/src/data.rs:25-37`) is deliberately out of slice 1:
+/// the journal persists the bounded base64 inline so replay needs no
+/// second lookup, and the size caps below keep that honest.
+pub const MAX_ATTACHMENTS: usize = 4;
+pub const MAX_ATTACHMENT_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_ATTACHMENT_NAME_CHARS: usize = 255;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+	pub kind: String,
+	pub mime: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub name: Option<String>,
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub data_base64: String,
+}
+
+impl Attachment {
+	#[must_use]
+	pub fn is_image(&self) -> bool {
+		self.kind == "image"
+	}
+
+	/// Bounds and allowlist for one attachment (legacy picker caps:
+	/// `android/feature/chat/.../ChatComposer.kt:428-461` 2 MiB per image).
+	/// Errors name the violated bound so the UI can surface them verbatim;
+	/// nothing is silently dropped or truncated.
+	pub fn validate(&self) -> Result<()> {
+		let is_image_mime = matches!(
+			self.mime.as_str(),
+			"image/png" | "image/jpeg" | "image/webp" | "image/gif"
+		);
+		let is_text_mime = self.mime.starts_with("text/") || self.mime == "application/json";
+		match self.kind.as_str() {
+			"image" if is_image_mime => {},
+			"image" => {
+				return Err(ApiError::invalid_request(format!(
+					"unsupported image mime '{}': expected image/png, image/jpeg, image/webp or image/gif",
+					self.mime
+				)));
+			},
+			"file" if is_text_mime => {},
+			"file" => {
+				return Err(ApiError::invalid_request(format!(
+					"unsupported file mime '{}': expected a text/* or application/json file",
+					self.mime
+				)));
+			},
+			other => {
+				return Err(ApiError::invalid_request(format!(
+					"unsupported attachment kind '{other}': expected 'image' or 'file'"
+				)));
+			},
+		}
+		if let Some(name) = &self.name {
+			if name.chars().count() > MAX_ATTACHMENT_NAME_CHARS {
+				return Err(ApiError::invalid_request(format!(
+					"attachment name exceeds {MAX_ATTACHMENT_NAME_CHARS} characters"
+				)));
+			}
+			if name.chars().any(char::is_control) {
+				return Err(ApiError::invalid_request("attachment name contains control characters"));
+			}
+		}
+		if self.data_base64.is_empty() {
+			return Err(ApiError::invalid_request("attachment data must not be empty"));
+		}
+		// Encoded-length pre-check bounds the decode allocation.
+		let max_encoded = MAX_ATTACHMENT_BYTES.div_ceil(3) * 4;
+		if self.data_base64.len() > max_encoded {
+			return Err(ApiError::invalid_request(format!(
+				"attachment exceeds the {MAX_ATTACHMENT_BYTES}-byte size limit"
+			)));
+		}
+		let decoded = decode_base64(&self.data_base64)?;
+		if decoded.len() > MAX_ATTACHMENT_BYTES {
+			return Err(ApiError::invalid_request(format!(
+				"attachment exceeds the {MAX_ATTACHMENT_BYTES}-byte size limit"
+			)));
+		}
+		if self.kind == "file" && std::str::from_utf8(&decoded).is_err() {
+			return Err(ApiError::invalid_request(
+				"text file attachment is not valid UTF-8",
+			));
+		}
+		Ok(())
+	}
+}
+
+/// Strict standard-alphabet base64 decode (padding required, no
+/// whitespace) so wire payloads round-trip byte-exact into data URIs.
+/// Output is bounded by the input length check in [`Attachment::validate`]
+/// before this is called on untrusted data.
+pub fn decode_base64(input: &str) -> Result<Vec<u8>> {
+	fn invalid() -> ApiError {
+		ApiError::invalid_request("attachment data is not valid base64")
+	}
+	let bytes = input.as_bytes();
+	if bytes.len() % 4 != 0 {
+		return Err(invalid());
+	}
+	let mut values = [0u8; 256];
+	let mut table = [false; 256];
+	for (value, symbol) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+		.iter()
+		.enumerate()
+	{
+		values[*symbol as usize] = value as u8;
+		table[*symbol as usize] = true;
+	}
+	let padding = bytes.iter().rev().take_while(|byte| **byte == b'=').count();
+	if padding > 2 {
+		return Err(invalid());
+	}
+	for (index, byte) in bytes.iter().enumerate() {
+		if *byte == b'=' {
+			if index < bytes.len() - padding {
+				return Err(invalid());
+			}
+		} else if !table[*byte as usize] {
+			return Err(invalid());
+		}
+	}
+	let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+	for chunk in bytes.chunks(4) {
+		let mut acc: u32 = 0;
+		for byte in chunk {
+			acc <<= 6;
+			if *byte != b'=' {
+				acc |= u32::from(values[*byte as usize]);
+			}
+		}
+		out.push((acc >> 16) as u8);
+		out.push((acc >> 8) as u8);
+		out.push(acc as u8);
+	}
+	for _ in 0..padding {
+		out.pop();
+	}
+	Ok(out)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
 	pub role: MessageRole,
 	pub text: String,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub attachments: Vec<Attachment>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub tool_calls: Vec<ToolCall>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,6 +299,7 @@ impl Message {
 		Self {
 			role: MessageRole::System,
 			text: text.into(),
+			attachments: Vec::new(),
 			tool_calls: Vec::new(),
 			tool_call_id: None,
 			name: None,
@@ -161,6 +311,22 @@ impl Message {
 		Self {
 			role: MessageRole::User,
 			text: text.into(),
+			attachments: Vec::new(),
+			tool_calls: Vec::new(),
+			tool_call_id: None,
+			name: None,
+		}
+	}
+
+	/// User message carrying prompt attachments (OMP TS builds
+	/// `[{type:"text"}, ...images]`, `session/agent-session.ts:5791-5794`;
+	/// here the text stays primary and attachments ride alongside it).
+	#[must_use]
+	pub fn user_with_attachments(text: impl Into<String>, attachments: Vec<Attachment>) -> Self {
+		Self {
+			role: MessageRole::User,
+			text: text.into(),
+			attachments,
 			tool_calls: Vec::new(),
 			tool_call_id: None,
 			name: None,
@@ -172,6 +338,7 @@ impl Message {
 		Self {
 			role: MessageRole::Assistant,
 			text: text.into(),
+			attachments: Vec::new(),
 			tool_calls,
 			tool_call_id: None,
 			name: None,
@@ -183,6 +350,7 @@ impl Message {
 		Self {
 			role: MessageRole::Tool,
 			text: text.into(),
+			attachments: Vec::new(),
 			tool_calls: Vec::new(),
 			tool_call_id: Some(call_id.into()),
 			name: None,
@@ -250,6 +418,8 @@ pub struct UserMessageData {
 	pub text: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub prompt_id: Option<String>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -442,6 +612,8 @@ pub enum TimelineItem {
 		usage: Option<ModelUsage>,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		model: Option<String>,
+		#[serde(default, skip_serializing_if = "Vec::is_empty")]
+		attachments: Vec<Attachment>,
 	},
 	#[serde(rename = "tool")]
 	Tool {
@@ -512,6 +684,20 @@ pub struct ModelInfo {
 	/// config/model-registry.ts:2772). `None` = undeclared.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub cost: Option<ModelCost>,
+}
+
+impl ModelInfo {
+	/// Declared image input (OMP TS `model.input` gate,
+	/// `session/session-provider-boundary.ts:233`): `Some(true)` only when
+	/// the upstream declared an `image` modality. Undeclared (`None` in
+	/// `input`) is not evidence either way — callers decide their own
+	/// fallback instead of reading a fabricated `false` here.
+	#[must_use]
+	pub fn supports_images(&self) -> bool {
+		self.input
+			.as_ref()
+			.is_some_and(|modalities| modalities.iter().any(|m| m.eq_ignore_ascii_case("image")))
+	}
 }
 
 /// Upstream-declared cost rates for one token class, as sent by the
@@ -678,6 +864,8 @@ pub enum AgentEvent {
 		text: String,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		prompt_id: Option<String>,
+		#[serde(default, skip_serializing_if = "Vec::is_empty")]
+		attachments: Vec<Attachment>,
 	},
 	#[serde(rename = "tool.started")]
 	ToolStarted {
@@ -987,5 +1175,49 @@ mod tests {
 		assert_eq!(unwindowed.percent, None);
 		let over = ContextUsage::from_usage(&usage, Some(5));
 		assert_eq!(over.percent, Some(100));
+	}
+
+	#[test]
+	fn attachment_validation_bounds_and_allowlist() {
+		let image = Attachment {
+			kind: "image".to_string(),
+			mime: "image/png".to_string(),
+			name: Some("cat.png".to_string()),
+			data_base64: "aGVsbG8=".to_string(),
+		};
+		assert!(image.validate().is_ok());
+		assert_eq!(decode_base64("aGVsbG8=").expect("decode"), b"hello");
+		assert_eq!(decode_base64("aGk=").expect("decode"), b"hi");
+		assert!(decode_base64("aGk").is_err());
+		let bad_mime = Attachment { mime: "image/tiff".to_string(), ..image.clone() };
+		assert!(bad_mime.validate().is_err());
+		let bad_kind = Attachment { kind: "audio".to_string(), ..image.clone() };
+		assert!(bad_kind.validate().is_err());
+		let bad_b64 = Attachment { data_base64: "not*base64".to_string(), ..image.clone() };
+		assert!(bad_b64.validate().is_err());
+		let text_file = Attachment {
+			kind: "file".to_string(),
+			mime: "text/plain".to_string(),
+			name: Some("notes.txt".to_string()),
+			data_base64: "aGVsbG8=".to_string(),
+		};
+		assert!(text_file.validate().is_ok());
+		let binary_file = Attachment { data_base64: "/w==".to_string(), ..text_file.clone() };
+		assert!(binary_file.validate().is_err());
+		let oversize = Attachment {
+			data_base64: "A".repeat(MAX_ATTACHMENT_BYTES / 3 * 4 + 8),
+			..image.clone()
+		};
+		assert!(oversize.validate().is_err());
+	}
+
+	#[test]
+	fn user_message_without_attachments_serializes_legacy_shape() {
+		let data = UserMessageData { text: "hi".to_string(), prompt_id: None, attachments: Vec::new() };
+		let encoded = serde_json::to_string(&data).expect("encode");
+		assert_eq!(encoded, r#"{"text":"hi"}"#);
+		let decoded: UserMessageData =
+			serde_json::from_str(r#"{"text":"hi","prompt_id":"p1"}"#).expect("legacy journal");
+		assert!(decoded.attachments.is_empty());
 	}
 }

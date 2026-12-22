@@ -1,4 +1,4 @@
-use std::{fmt, pin::Pin, time::Duration};
+use std::{collections::HashMap, fmt, pin::Pin, sync::RwLock, time::Duration};
 
 use aragent_engine::{
 	ApiError, CancelSignal, DeltaCallback, ErrorCode, Message, MessageRole, ModelCost, ModelGateway,
@@ -79,6 +79,10 @@ fn validate_loopback_base_url(base_url: &str) -> Result<()> {
 pub struct RouterModelGateway {
 	config: RouterConfig,
 	client: reqwest::Client,
+	/// Declared input modalities per model id, learned from `models.list`
+	/// so image attachments can be gated per request without a fetch on
+	/// the hot path. `None` value = upstream declared no modalities.
+	model_inputs: RwLock<HashMap<String, Option<Vec<String>>>>,
 }
 
 impl RouterModelGateway {
@@ -90,7 +94,7 @@ impl RouterModelGateway {
 			.connect_timeout(CONNECT_TIMEOUT)
 			.build()
 			.map_err(|error| ApiError::internal(format!("HTTP client build failed: {error}")))?;
-		Ok(Self { config, client })
+		Ok(Self { config, client, model_inputs: RwLock::new(HashMap::new()) })
 	}
 
 	fn endpoint(&self, path: &str) -> String {
@@ -161,7 +165,8 @@ impl RouterModelGateway {
 		cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse> {
-		let body = chat_request_body(&request)?;
+		let supports_images = self.resolve_supports_images(&request).await;
+		let body = chat_request_body(&request, supports_images)?;
 		let request_builder = self
 			.request(reqwest::Method::POST, "/v1/chat/completions")?
 			.json(&body);
@@ -216,6 +221,46 @@ impl RouterModelGateway {
 		let prefix_stream = futures::stream::once(async move { Ok::<Vec<u8>, ApiError>(prefix) });
 		let chunks = sse_stream(Box::pin(prefix_stream.chain(rest)));
 		self.consume_stream_chunks(chunks, &cancel, &on_delta).await
+	}
+
+	/// Image capability for one request (OMP TS `model.input` gate,
+	/// `session/session-provider-boundary.ts:233`): declared modalities
+	/// decide; undeclared models are attempted with `image_url` parts
+	/// (many OpenAI-compatible endpoints declare nothing) and the
+	/// provider's own error surfaces instead of a silent strip. Only a
+	/// model that declared modalities without `image` gets placeholders.
+	async fn resolve_supports_images(&self, request: &ModelRequest) -> bool {
+		let has_image = request
+			.messages
+			.iter()
+			.flat_map(|message| message.attachments.iter())
+			.any(|attachment| attachment.is_image());
+		if !has_image {
+			return false;
+		}
+		let cached = |gateway: &Self| -> Option<Option<Vec<String>>> {
+			gateway
+				.model_inputs
+				.read()
+				.ok()
+				.and_then(|cache| cache.get(&request.model).cloned())
+		};
+		if cached(self).is_none()
+			&& let Ok(models) =
+				tokio::time::timeout(LIST_MODELS_TIMEOUT, self.list_models_inner()).await
+			&& let Ok(models) = models
+			&& let Ok(mut cache) = self.model_inputs.write()
+		{
+			for model in &models {
+				cache.insert(model.id.clone(), model.input.clone());
+			}
+		}
+		match cached(self) {
+			Some(Some(modalities)) => {
+				modalities.iter().any(|m| m.eq_ignore_ascii_case("image"))
+			},
+			_ => true,
+		}
 	}
 
 	async fn consume_stream_chunks(
@@ -291,8 +336,15 @@ impl ModelGateway for RouterModelGateway {
 		let result = tokio::time::timeout(LIST_MODELS_TIMEOUT, self.list_models_inner())
 			.await
 			.unwrap_or_else(|_| Err(ApiError::new(ErrorCode::Timeout, "router model list timed out")));
-		result.map_err(|error| self.redact_error(error))
+		let models = result.map_err(|error| self.redact_error(error))?;
+		if let Ok(mut cache) = self.model_inputs.write() {
+			for model in &models {
+				cache.insert(model.id.clone(), model.input.clone());
+			}
+		}
+		Ok(models)
 	}
+
 
 	async fn stream(
 		&self,
@@ -788,14 +840,14 @@ fn status_error_with_detail(status: reqwest::StatusCode, detail: Option<String>)
 	error
 }
 
-fn chat_request_body(request: &ModelRequest) -> Result<Value> {
+fn chat_request_body(request: &ModelRequest, supports_images: bool) -> Result<Value> {
 	if request.model.trim().is_empty() {
 		return Err(ApiError::invalid_request("model must not be empty"));
 	}
 	let messages = request
 		.messages
 		.iter()
-		.map(wire_message)
+		.map(|message| wire_message(message, supports_images))
 		.collect::<Vec<_>>();
 	let tools = request
 		.tools
@@ -826,7 +878,7 @@ fn chat_request_body(request: &ModelRequest) -> Result<Value> {
 	Ok(body)
 }
 
-fn wire_message(message: &Message) -> Value {
+fn wire_message(message: &Message, supports_images: bool) -> Value {
 	let role = match message.role {
 		MessageRole::System => "system",
 		MessageRole::User => "user",
@@ -835,7 +887,7 @@ fn wire_message(message: &Message) -> Value {
 	};
 	let mut value = json!({
 		"role": role,
-		"content": message.text,
+		"content": wire_content(message, supports_images),
 	});
 	if message.role == MessageRole::Assistant && !message.tool_calls.is_empty() {
 		let calls = message
@@ -860,6 +912,62 @@ fn wire_message(message: &Message) -> Value {
 		value["tool_call_id"] = json!(call_id);
 	}
 	value
+}
+
+/// OpenAI-compatible content for one message (OMP TS provider shape,
+/// `packages/ai/src/providers/openai-shared.ts:2297-2319`): no
+/// attachments keeps the plain string content byte-identical; images
+/// become `image_url` data-URI parts for capable models and a named
+/// placeholder (never a silent drop, cf. TS `vision-guard.ts:14-25`)
+/// otherwise; text files inline as a fenced block.
+fn wire_content(message: &Message, supports_images: bool) -> Value {
+	if message.attachments.is_empty() {
+		return json!(message.text);
+	}
+	let mut text = message.text.clone();
+	let mut parts: Vec<Value> = Vec::new();
+	for (index, attachment) in message.attachments.iter().enumerate() {
+		if attachment.is_image() {
+			if supports_images {
+				parts.push(json!({
+					"type": "image_url",
+					"image_url": {
+						"url": format!("data:{};base64,{}", attachment.mime, attachment.data_base64),
+					},
+				}));
+			} else {
+				let name = attachment.name.as_deref().unwrap_or_default();
+				if name.is_empty() {
+					text.push_str(&format!("\n[Image #{} attached]", index + 1));
+				} else {
+					text.push_str(&format!("\n[Image #{} attached: {}]", index + 1, name));
+				}
+			}
+		} else {
+			let name = attachment
+				.name
+				.as_deref()
+				.unwrap_or("attachment")
+				.replace(['"', '`'], "'");
+			match aragent_engine::decode_base64(&attachment.data_base64) {
+				Ok(bytes) => {
+					let content = String::from_utf8_lossy(&bytes).into_owned();
+					parts.push(json!({
+						"type": "text",
+						"text": format!(
+							"\n\n<file name=\"{}\" mime=\"{}\">\n````\n{}\n````\n</file>",
+							name, attachment.mime, content
+						),
+					}));
+				},
+				Err(_) => text.push_str(&format!("\n[File #{} could not be decoded]", index + 1)),
+			}
+		}
+	}
+	if !text.is_empty() || parts.is_empty() {
+		parts.insert(0, json!({"type": "text", "text": text}));
+	}
+	Value::Array(parts)
 }
 
 #[cfg(test)]
@@ -980,9 +1088,40 @@ mod tests {
 			messages: vec![Message::user("hi")],
 			tools: Vec::new(),
 		};
-		let body = chat_request_body(&request).expect("body");
+		let body = chat_request_body(&request, false).expect("body");
 		assert_eq!(body["stream"], true);
 		assert_eq!(body["stream_options"]["include_usage"], true);
+	}
+
+	#[test]
+	fn attachments_become_parts_or_placeholders() {
+		use aragent_engine::Attachment;
+		let image = Attachment {
+			kind: "image".to_string(),
+			mime: "image/png".to_string(),
+			name: Some("cat.png".to_string()),
+			data_base64: "aGVsbG8=".to_string(),
+		};
+		let file = Attachment {
+			kind: "file".to_string(),
+			mime: "text/plain".to_string(),
+			name: Some("notes.txt".to_string()),
+			data_base64: "aGVsbG8=".to_string(),
+		};
+		let mut message = Message::user_with_attachments("look", vec![image.clone(), file]);
+		let capable = wire_message(&message, true);
+		let content = capable["content"].as_array().expect("parts");
+		assert_eq!(content[0], json!({"type": "text", "text": "look"}));
+		assert_eq!(content[1]["image_url"]["url"], "data:image/png;base64,aGVsbG8=");
+		assert!(content[2]["text"].as_str().expect("file text").contains("hello"));
+
+		let incapable = wire_message(&message, false);
+		let rendered = incapable["content"].to_string();
+		assert!(rendered.contains("[Image #1 attached: cat.png]"), "{rendered}");
+		assert!(!rendered.contains("image_url"), "{rendered}");
+
+		message.attachments.clear();
+		assert_eq!(wire_message(&message, true)["content"], "look");
 	}
 
 	#[test]

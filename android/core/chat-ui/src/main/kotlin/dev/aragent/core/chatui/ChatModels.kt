@@ -21,6 +21,17 @@ data class ChatMessage(
     val createdAt: Long? = null,
     val seq: Long? = null,
     val turnId: String = "",
+    val attachments: List<ChatAttachment> = emptyList(),
+)
+
+/** One prompt attachment on a user bubble (`kind`: "image" renders a
+ *  thumbnail, "file" a name chip). Wire/journal bounds live in the VM
+ *  and the engine (`MAX_ATTACHMENTS`, 2 MiB decoded per file). */
+data class ChatAttachment(
+    val kind: String,
+    val mime: String,
+    val name: String = "",
+    val dataBase64: String = "",
 )
 
 /** Actions exposed by the anchored message menu in redesigned chat surfaces. */
