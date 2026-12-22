@@ -161,6 +161,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
     val statusLabel = agentStatusLabel(state)
     val statusKind = when {
         state.approval != null -> ChatStatusKind.Paused
+        state.ask != null -> ChatStatusKind.Paused
         state.running || state.connecting -> ChatStatusKind.Working
         else -> ChatStatusKind.Ready
     }
@@ -559,6 +560,15 @@ private fun ChatContent(
                 error = state.error,
                 submitting = state.approvalSubmitting,
                 onRespond = viewModel::respondApproval,
+            )
+        }
+        val ask = state.ask
+        if (ask != null) {
+            AskCard(
+                ask = ask,
+                error = state.error,
+                submitting = state.askSubmitting,
+                onRespond = viewModel::respondAsk,
             )
         }
         if (state.queuedPrompts.isNotEmpty()) {

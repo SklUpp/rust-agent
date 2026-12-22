@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 mod sse;
-mod tls;
+pub(crate) mod tls;
 
 use sse::{ChunkStream, StreamAccumulator, parse_completion_json, sse_stream};
 use tls::http_client_builder;

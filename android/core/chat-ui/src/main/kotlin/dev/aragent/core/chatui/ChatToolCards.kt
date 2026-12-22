@@ -143,9 +143,9 @@ fun ToolExecutionCard(
         failed -> MaterialTheme.colorScheme.error
         benign -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> when (tool.name.lowercase()) {
-            "read", "glob", "grep", "ast_grep" -> MaterialTheme.colorScheme.primary
+            "read", "glob", "grep", "ast_grep", "web_search", "ask" -> MaterialTheme.colorScheme.primary
             "write" -> MaterialTheme.colorScheme.tertiary
-            "edit", "apply_patch" -> MaterialTheme.colorScheme.secondary
+            "edit", "apply_patch", "ast_edit" -> MaterialTheme.colorScheme.secondary
             "bash", "shell" -> MaterialTheme.colorScheme.onSurface
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
@@ -656,9 +656,10 @@ private fun DiffLinesView(
 private fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
     "bash", "shell" -> AragentIcons.Outlined.Terminal
     "read" -> AragentIcons.Outlined.Description
-    "write", "edit", "apply_patch" -> AragentIcons.Outlined.EditNote
+    "write", "edit", "apply_patch", "ast_edit" -> AragentIcons.Outlined.EditNote
     "grep", "glob", "web_search" -> Icons.Outlined.Search
     "eval" -> AragentIcons.Outlined.Code
+    "ask" -> AragentIcons.Outlined.Chat
     else -> Icons.Outlined.Build
 }
 
@@ -959,6 +960,9 @@ private fun toolTargetSummary(toolName: String, args: Map<String, JsonValue>?): 
             if (path == null) pattern else "$pattern in $path"
         }
         "ast_grep" -> verbatimStringArg(args, "pat", "pattern")
+        "web_search" -> verbatimStringArg(args, "query")
+        "ask" -> ((args["questions"] as? JsonValue.Arr)?.items?.firstOrNull() as? JsonValue.Obj)
+            ?.entries?.get("question")?.let { it as? JsonValue.Str }?.value?.takeIf { it.isNotBlank() }
         else -> null
     }
 }

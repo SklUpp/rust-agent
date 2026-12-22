@@ -42,6 +42,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import kotlinx.serialization.json.putJsonArray
 
 data class UiSession(
     val id: String,
@@ -61,6 +62,37 @@ data class UiApproval(
     val summary: String,
     val callId: String = "",
     val args: String = "",
+)
+
+/** One selectable option in an `ask` question (engine `ask.requested`). */
+data class UiAskOption(
+    val label: String,
+    val description: String = "",
+    val preview: String = "",
+)
+
+/** One normalized `ask` question from the engine (mirrors domain AskQuestion). */
+data class UiAskQuestion(
+    val id: String,
+    val question: String,
+    val header: String = "",
+    val options: List<UiAskOption> = emptyList(),
+    val multi: Boolean = false,
+    val recommended: Int? = null,
+)
+
+/** Pending interactive `ask` prompt awaiting the user's answer. */
+data class UiAsk(
+    val requestId: String,
+    val callId: String = "",
+    val questions: List<UiAskQuestion> = emptyList(),
+)
+
+/** One answer submitted for an `ask` prompt (selected labels and/or free text). */
+data class UiAskAnswer(
+    val id: String,
+    val selectedOptions: List<String> = emptyList(),
+    val customInput: String = "",
 )
 
 /** Typed chat phase replacing the former free-form status string. */
@@ -139,6 +171,8 @@ data class AgentChatUiState(
     val running: Boolean = false,
     val approval: UiApproval? = null,
     val approvalSubmitting: Boolean = false,
+    val ask: UiAsk? = null,
+    val askSubmitting: Boolean = false,
     val sessions: List<UiSession> = emptyList(),
     val sessionsLoading: Boolean = false,
     val sessionsOpen: Boolean = false,
@@ -542,7 +576,7 @@ class AgentChatViewModel(
         if (active && !wasForeground) {
             pollWake.trySend(Unit)
         } else if (!active) {
-            _state.update { it.copy(approval = null, approvalSubmitting = false) }
+            _state.update { it.copy(approval = null, approvalSubmitting = false, ask = null, askSubmitting = false) }
         }
         viewModelScope.launch { runtime.setForeground(active) }
     }
@@ -736,6 +770,8 @@ class AgentChatViewModel(
                 queuedPrompts = emptyList(),
                 approval = null,
                 approvalSubmitting = false,
+                ask = null,
+                askSubmitting = false,
                 running = false,
                 cancelling = false,
                 sessionsOpen = false,
@@ -913,6 +949,8 @@ class AgentChatViewModel(
                 queuedPrompts = emptyList(),
                 approval = null,
                 approvalSubmitting = false,
+                ask = null,
+                askSubmitting = false,
                 running = false,
                 cancelling = false,
                 sessionInfo = UiSessionInfo(),
@@ -1401,6 +1439,8 @@ class AgentChatViewModel(
                     running = true,
                     cancelling = false,
                     approval = null,
+                    ask = null,
+                    askSubmitting = false,
                     error = null,
                     phase = UiPhase.Thinking,
                     sessionStats = state.sessionStats?.copy(
@@ -1734,6 +1774,53 @@ class AgentChatViewModel(
         }
     }
 
+    /** Answer the pending `ask` prompt (mirrors respondApproval). */
+    fun respondAsk(answers: List<UiAskAnswer>, cancelled: Boolean) {
+        val snapshot = _state.value
+        val ask = snapshot.ask ?: return
+        if (snapshot.askSubmitting) return
+        _state.update { it.copy(askSubmitting = true) }
+        viewModelScope.launch {
+            val response = sendRequest(
+                "ask.respond",
+                buildJsonObject {
+                    put("request_id", ask.requestId)
+                    put("cancelled", cancelled)
+                    putJsonArray("answers") {
+                        answers.forEach { answer ->
+                            add(
+                                buildJsonObject {
+                                    put("id", answer.id)
+                                    putJsonArray("selected_options") {
+                                        answer.selectedOptions.forEach { add(JsonPrimitive(it)) }
+                                    }
+                                    val custom = answer.customInput.trim()
+                                    if (custom.isNotEmpty()) {
+                                        put("custom_input", custom)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                },
+            )
+            val ok = response.boolOrNull("ok") == true
+            if (ok || responseErrorCode(response) == "NotFound") {
+                _state.update { state ->
+                    if (state.ask?.requestId == ask.requestId) {
+                        state.copy(ask = null, askSubmitting = false)
+                    } else {
+                        state.copy(askSubmitting = false)
+                    }
+                }
+            } else {
+                _state.update {
+                    it.copy(askSubmitting = false, error = responseError(response))
+                }
+            }
+        }
+    }
+
     private suspend fun start() {
         activeTurnStarted = false
         currentAssistantMessageId = null
@@ -1755,6 +1842,8 @@ class AgentChatViewModel(
                 cancelling = false,
                 approval = null,
                 approvalSubmitting = false,
+                ask = null,
+                askSubmitting = false,
                 sessionInfo = UiSessionInfo(),
                 phase = UiPhase.Connecting,
                 error = null,
@@ -1932,6 +2021,8 @@ class AgentChatViewModel(
                 queuedPrompts = emptyList(),
                 approval = null,
                 approvalSubmitting = false,
+                ask = null,
+                askSubmitting = false,
                 running = false,
                 cancelling = false,
                 sessionsOpen = false,
@@ -1991,6 +2082,7 @@ class AgentChatViewModel(
         val state = _state.value
         val active = state.running ||
             state.approval != null ||
+            state.ask != null ||
             state.providerOpen ||
             state.sessionBusy
         return if (active) POLL_INTERVAL_MS else POLL_INTERVAL_IDLE_MS
@@ -2008,6 +2100,8 @@ class AgentChatViewModel(
                 cancelling = false,
                 approval = null,
                 approvalSubmitting = false,
+                ask = null,
+                askSubmitting = false,
                 sessionsLoading = false,
                 sessionsOpen = false,
                 sessionInfo = it.sessionInfo.copy(
@@ -2678,6 +2772,8 @@ class AgentChatViewModel(
                         timeline = upsertTool(state.timeline, tool),
                         approval = if (clearApproval) null else state.approval,
                         approvalSubmitting = if (clearApproval) false else state.approvalSubmitting,
+                        ask = if (state.ask?.callId == callId) null else state.ask,
+                        askSubmitting = if (state.ask?.callId == callId) false else state.askSubmitting,
                     )
                 }
             }
@@ -2699,6 +2795,42 @@ class AgentChatViewModel(
                         ),
                         approvalSubmitting = false,
                     )
+                }
+            }
+            "ask.requested" -> {
+                val requestId = event.stringOrNull("request_id") ?: return
+                val callId = event.stringOrNull("call_id").orEmpty()
+                val rawQuestions = event["questions"] as? kotlinx.serialization.json.JsonArray
+                val questions = rawQuestions?.mapNotNull { element ->
+                    val obj = element as? JsonObject ?: return@mapNotNull null
+                    val qid = obj.stringOrNull("id") ?: return@mapNotNull null
+                    val qtext = obj.stringOrNull("question") ?: return@mapNotNull null
+                    val rawOptions = obj["options"] as? kotlinx.serialization.json.JsonArray
+                    val options = rawOptions?.mapNotNull { opt ->
+                        val o = opt as? JsonObject ?: return@mapNotNull null
+                        val label = o.stringOrNull("label") ?: return@mapNotNull null
+                        UiAskOption(
+                            label = label,
+                            description = o.stringOrNull("description").orEmpty(),
+                            preview = o.stringOrNull("preview").orEmpty(),
+                        )
+                    }.orEmpty()
+                    UiAskQuestion(
+                        id = qid,
+                        question = qtext,
+                        header = obj.stringOrNull("header").orEmpty(),
+                        options = options,
+                        multi = obj.boolOrNull("multi") ?: false,
+                        recommended = obj.doubleOrNull("recommended")?.toInt(),
+                    )
+                }.orEmpty()
+                if (questions.isNotEmpty()) {
+                    _state.update {
+                        it.copy(
+                            ask = UiAsk(requestId = requestId, callId = callId, questions = questions),
+                            askSubmitting = false,
+                        )
+                    }
                 }
             }
             "turn.finished" -> {
@@ -2752,6 +2884,8 @@ class AgentChatViewModel(
                         },
                         approval = null,
                         approvalSubmitting = false,
+                        ask = null,
+                        askSubmitting = false,
                         timeline = nextTimeline,
                     )
                 }

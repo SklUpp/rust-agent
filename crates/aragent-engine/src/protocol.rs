@@ -160,6 +160,18 @@ pub struct ApprovalRespondParams {
 	pub allow: bool,
 }
 
+/// `ask.respond`: answer one `ask.requested` prompt. `answers` carries one
+/// entry per question (id + selected labels and/or free text);
+/// `cancelled: true` dismisses instead. Mirrors `approval.respond`.
+#[derive(Debug, Deserialize)]
+pub struct AskRespondParams {
+	pub request_id: String,
+	#[serde(default)]
+	pub answers: Vec<crate::domain::AskAnswer>,
+	#[serde(default)]
+	pub cancelled: bool,
+}
+
 pub fn invalid_method(method: &str) -> ApiError {
 	ApiError::new(ErrorCode::InvalidRequest, format!("unknown method: {method}"))
 }

@@ -4,18 +4,20 @@ use std::{
 };
 
 use aragent_engine::{
-	AgentEvent, ApiError, AppHost, ApprovalPort, EngineConfig, EventSink, FileSearch, ModelGateway,
-	Policy, Result, SessionLog, Shell, Workspace,
+	AgentEvent, ApiError, AppHost, ApprovalPort, AskPort, EngineConfig, EventSink, FileSearch,
+	ModelGateway, Policy, Result, SessionLog, Shell, WebSearchPort, Workspace,
 	protocol::{encode_error, encode_event, encode_response, parse_command, parse_id_only},
 };
 
 use crate::{
 	approval::ApprovalQueue,
+	ask::AskQueue,
 	file_search::WalkerFileSearch,
 	policy::BashAwarePolicy,
 	router::{RouterConfig, RouterModelGateway},
 	shell::PiShellAdapter,
 	store::JsonlSessionStore,
+	web_search::GatewayWebSearch,
 	workspace::AppPrivateWorkspace,
 };
 
@@ -34,6 +36,7 @@ pub struct Bridge {
 	runtime: tokio::runtime::Runtime,
 	host: Arc<AppHost>,
 	approval: Arc<ApprovalQueue>,
+	ask: Arc<AskQueue>,
 	events: Mutex<mpsc::Receiver<String>>,
 }
 
@@ -63,6 +66,11 @@ impl Bridge {
 		)?);
 		let file_search: Arc<dyn FileSearch> =
 			Arc::new(WalkerFileSearch::new(PathBuf::from(&workspace_dir))?);
+		// Web search rides the same loopback gateway as the model router
+		// (POST /v1/search, Bearer key) — one configured endpoint, no new
+		// credentials. Built from clones before the router consumes them.
+		let web_search: Arc<dyn WebSearchPort> =
+			Arc::new(GatewayWebSearch::new(router_url.clone(), router_api_key.clone())?);
 		let router: Arc<dyn ModelGateway> =
 			Arc::new(RouterModelGateway::new(RouterConfig::new(router_url, router_api_key)?)?);
 		let policy: Arc<dyn Policy> = Arc::new(BashAwarePolicy::new(
@@ -70,7 +78,9 @@ impl Bridge {
 		));
 		let approval = ApprovalQueue::new(sink.clone());
 		let approval_port: Arc<dyn ApprovalPort> = approval.clone();
-		let host = AppHost::new(
+		let ask = AskQueue::new(sink.clone());
+		let ask_port: Arc<dyn AskPort> = ask.clone();
+		let host = AppHost::new_with_extra(
 			store,
 			router,
 			workspace,
@@ -78,6 +88,8 @@ impl Bridge {
 			file_search,
 			policy,
 			approval_port,
+			ask_port,
+			web_search,
 			sink.clone(),
 			config,
 		);
@@ -87,7 +99,7 @@ impl Bridge {
 			.thread_name("aragent-engine")
 			.build()
 			.map_err(|error| ApiError::internal(format!("runtime initialization failed: {error}")))?;
-		Ok(Self { runtime, host, approval, events: Mutex::new(receiver) })
+		Ok(Self { runtime, host, approval, ask, events: Mutex::new(receiver) })
 	}
 
 	/// Executes one protocol command frame and returns one response frame.
@@ -118,6 +130,7 @@ impl Bridge {
 
 	pub fn set_foreground(&self, active: bool) {
 		self.approval.set_foreground(active);
+		self.ask.set_foreground(active);
 	}
 
 	pub fn shutdown(&self) {

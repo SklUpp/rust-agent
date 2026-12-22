@@ -23,6 +23,10 @@ pub struct PolicyConfig {
 	pub ast_grep: PolicyAction,
 	pub todo: PolicyAction,
 	pub think: PolicyAction,
+	pub web_search: PolicyAction,
+	pub ask: PolicyAction,
+	pub ast_edit: PolicyAction,
+	pub eval: PolicyAction,
 }
 
 impl Default for PolicyConfig {
@@ -41,6 +45,10 @@ impl Default for PolicyConfig {
 			ast_grep: PolicyAction::Allow,
 			todo:     PolicyAction::Allow,
 			think:    PolicyAction::Allow,
+			web_search: PolicyAction::Allow,
+			ask:        PolicyAction::Allow,
+			ast_edit:   PolicyAction::Allow,
+			eval:       PolicyAction::Allow,
 		}
 	}
 }
@@ -74,6 +82,10 @@ impl Policy for ToolPolicy {
 			"ast_grep" => self.config.ast_grep,
 			"todo" => self.config.todo,
 			"think" => self.config.think,
+			"web_search" => self.config.web_search,
+			"ask" => self.config.ask,
+			"ast_edit" => self.config.ast_edit,
+			"eval" => self.config.eval,
 			_ => PolicyAction::Deny,
 		}
 	}
