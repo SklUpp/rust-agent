@@ -133,15 +133,13 @@ const MAX_GREP_CONTEXT: usize = 20;
 const MAX_CONCURRENT_READ_ONLY_TOOLS: usize = 4;
 
 /// Slice-2 caps (OMP/legacy schemas carry no explicit ceilings; these bound
-/// prompt/answer payloads): ask questions/options, ast_edit ops/paths, and
-/// the default web_search/eval limits (legacy web_search.rs:53-55 defaults).
-const MAX_ASK_QUESTIONS: usize = 8;
-const MAX_ASK_OPTIONS: usize = 8;
+/// prompt/answer payloads): ast_edit ops/paths, and the default
+/// web_search/eval limits (legacy web_search.rs:53-55 defaults).
 const MAX_AST_EDIT_OPS: usize = 16;
 const MAX_AST_EDIT_PATHS: usize = 64;
 const DEFAULT_WEB_SEARCH_LIMIT: usize = 10;
 const MAX_WEB_SEARCH_LIMIT: usize = 20;
-const DEFAULT_EVAL_TIMEOUT_SECS: usize = 120;
+const DEFAULT_EVAL_TIMEOUT_SECS: usize = 30;
 const MAX_EVAL_TIMEOUT_SECS: usize = 3600;
 /// Option labels the ask UI owns itself (OMP TS ask.ts:18-25; legacy
 /// crates/pi-agent/src/tools/ask.rs:18-25).
@@ -2025,7 +2023,7 @@ impl SessionActor {
 			},
 			"edit" => {
 				let path = required_nonempty_str(args, "path")?;
-				let old = required_nonempty_str(args, "old")?;
+				let old = required_present_str(args, "old")?;
 				let new = required_str(args, "new")?;
 				let pre_edit = self.workspace.read_text(path, None, None).await?;
 				self.workspace.edit_text(path, old, new).await?;
@@ -2096,11 +2094,15 @@ impl SessionActor {
 				if content.is_empty() {
 					content = "(no output)".to_string();
 				}
+				// OMP bash.ts append rules: the (possibly "(no output)")
+				// body always gains `\n\nCommand exited with code {n}` on
+				// nonzero exit; timeouts gain the bracketed seconds line.
 				if output.timed_out {
-					content.push_str("\nCommand timed out");
+					content.push_str("\n\n");
+					content.push_str(&command_timeout_notice(timeout));
 				} else if let Some(code) = output.exit_code {
 					if code != 0 {
-						content.push_str(&format!("\n[Exit code: {code}]"));
+						content.push_str(&format!("\n\nCommand exited with code {code}"));
 					}
 				} else {
 					content.push_str("\n[Exit code: unknown]");
@@ -2153,6 +2155,8 @@ impl SessionActor {
 				// gateway has no token knob to forward, and engine output
 				// truncation still bounds the result.
 				let _ = optional_usize(args, "max_tokens")?;
+				// `temperature` likewise: accepted, validated as a number, ignored.
+				let _ = optional_f64(args, "temperature")?;
 				let limit = optional_usize(args, "limit")?
 					.or(optional_usize(args, "num_search_results")?)
 					.map(|value| {
@@ -2270,19 +2274,35 @@ impl SessionActor {
 				}
 				let combined = combine_output(&output);
 				let (mut content, truncated) = truncate_text(&combined, max);
-				if content.is_empty() {
-					content = "(no output)".to_string();
-				}
+				// OMP eval.ts append rules: a nonzero exit appends
+				// `\n\nCommand exited with code {n}` to real output, or
+				// stands alone when there is none (no "(no output)"
+				// placeholder); timeouts append the bracketed line.
 				if output.timed_out {
-					content.push_str("\nCommand timed out");
+					let notice = command_timeout_notice(Some(timeout));
+					if content.is_empty() {
+						content = notice;
+					} else {
+						content.push_str("\n\n");
+						content.push_str(&notice);
+					}
 				} else if let Some(code) = output.exit_code {
 					if code != 0 {
-						content.push_str(&format!("\n[Exit code: {code}]"));
+						if content.is_empty() {
+							content = format!("Command exited with code {code}");
+						} else {
+							content.push_str(&format!("\n\nCommand exited with code {code}"));
+						}
 						if code == 127 {
 							content.push_str("\npython3 not found on PATH (in Termux: pkg install python)");
 						}
+					} else if content.is_empty() {
+						content = "(no output)".to_string();
 					}
 				} else {
+					if content.is_empty() {
+						content = "(no output)".to_string();
+					}
 					content.push_str("\n[Exit code: unknown]");
 				}
 				let mut details = json!({"language": "py", "stateless": true});
@@ -2487,11 +2507,12 @@ impl SessionActor {
 	}
 
 	/// Apply the newest staged preview (legacy pending.rs resolve,
-	/// crates/pi-agent/src/tools/pending.rs:267-295): every file is re-read
-	/// and hash-compared before the first write; a stale file writes
-	/// nothing and the preview stays staged. A failure mid-apply is
-	/// reported as a partial apply (never a transaction) and the failed
-	/// files stay pending for retry or a later reject.
+	/// crates/pi-agent/src/tools/pending.rs:267-295): each file's hash is
+	/// re-verified immediately before that file is written (TOCTOU); a
+	/// stale file is retained as failed while the others proceed. A
+	/// failure mid-apply is reported as a partial apply (never a
+	/// transaction) and the failed files stay pending for retry or a
+	/// later reject.
 	async fn execute_ast_edit_resolve(&mut self, reason: &str) -> Result<ToolExecution> {
 		let Some(staged) = self.ast_pending.last().cloned() else {
 			return Ok(ToolExecution {
@@ -2504,34 +2525,23 @@ impl SessionActor {
 				details: None,
 			});
 		};
-		let mut stale: Vec<String> = Vec::new();
-		for file in &staged.files {
-			match self.workspace.read_text(&file.path, None, None).await {
-				Ok(current) if stable_text_hash(&current) == file.before_hash => {},
-				Ok(_) => stale.push(file.path.clone()),
-				Err(_) => stale.push(file.path.clone()),
-			}
-		}
-		if !stale.is_empty() {
-			let content = format!(
-				"Stale preview — files changed since the ast_edit preview, nothing was written: {}. Re-run ast_edit to stage a fresh preview, or discard it with xd://reject.",
-				stale.join(", ")
-			);
-			return Ok(ToolExecution {
-				ok: false,
-				content: Some(content),
-				error: Some(ApiError::conflict("staged ast_edit preview is stale")),
-				truncated: false,
-				edit_context_before: None,
-				edit_context_after: None,
-				details: Some(json!({"applied": Vec::<String>::new(), "stale": stale, "label": staged.label})),
-			});
-		}
 		let mut applied: Vec<String> = Vec::new();
 		let mut diff_parts: Vec<String> = Vec::new();
 		let mut failed: Vec<String> = Vec::new();
 		let mut failed_files: Vec<StagedAstEditFile> = Vec::new();
 		for file in &staged.files {
+			// Re-verify this file's hash immediately before writing it:
+			// a change since the preview (or an unreadable file) makes
+			// only this file failed/retained; the rest still proceed.
+			let fresh = matches!(
+				self.workspace.read_text(&file.path, None, None).await,
+				Ok(current) if stable_text_hash(&current) == file.before_hash
+			);
+			if !fresh {
+				failed.push(format!("{}: changed since preview (stale)", file.path));
+				failed_files.push(file.clone());
+				continue;
+			}
 			match self.workspace.write_text(&file.path, &file.after).await {
 				Ok(()) => {
 					applied.push(file.path.clone());
@@ -2673,7 +2683,7 @@ impl ReadOnlyPorts {
 			// MAX_GREP_MATCHES = 100, context clamped to 20 at :4415); the
 			// regex walk and 2000-file / 4 MiB caps live in the FileSearch adapter.
 			"grep" => {
-				let pattern = required_nonempty_str(args, "pattern")?;
+				let pattern = required_present_str(args, "pattern")?;
 				let case_sensitive = optional_bool(args, "case")?.unwrap_or(true);
 				let multiline = optional_bool(args, "multiline")?.unwrap_or(false);
 				let gitignore = optional_bool(args, "gitignore")?.unwrap_or(true);
@@ -3529,7 +3539,7 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 		"edit" => {
 			ensure_only_keys(args, &["path", "old", "new"])?;
 			let _ = required_nonempty_str(args, "path")?;
-			let old = required_nonempty_str(args, "old")?;
+			let old = required_present_str(args, "old")?;
 			let new = required_str(args, "new")?;
 			if old.len() > config.max_text_bytes || new.len() > config.max_text_bytes {
 				return Err(ApiError::invalid_request("edit text exceeds maximum size"));
@@ -3563,7 +3573,7 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 				args,
 				&["pattern", "path", "case", "multiline", "context", "limit", "skip", "gitignore"],
 			)?;
-			let _ = required_nonempty_str(args, "pattern")?;
+			let _ = required_present_str(args, "pattern")?;
 			let _ = optional_str(args, "path")?;
 			let _ = optional_bool(args, "case")?;
 			let _ = optional_bool(args, "multiline")?;
@@ -3615,10 +3625,9 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 					.ok_or_else(|| ApiError::invalid_request("\"list\" must be an array of phases"))?;
 				for entry in list {
 					ensure_only_keys(entry, &["phase", "items"])?;
-					let phase = required_str(entry, "phase")?;
-					if phase.trim().is_empty() {
-						return Err(ApiError::invalid_request("\"phase\" must not be empty"));
-					}
+					// An empty phase name is allowed; the per-entry
+					// items rules below still apply.
+					let _ = required_str(entry, "phase")?;
 					let entry_items = entry
 						.get("items")
 						.and_then(Value::as_array)
@@ -3639,7 +3648,7 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 			let _ = required_str(args, "thoughts")?;
 		},
 		"web_search" => {
-			ensure_only_keys(args, &["query", "recency", "limit", "max_tokens", "num_search_results"])?;
+			ensure_only_keys(args, &["query", "recency", "limit", "max_tokens", "num_search_results", "temperature"])?;
 			let query = required_nonempty_str(args, "query")?;
 			if query.len() > config.max_text_bytes {
 				return Err(ApiError::invalid_request("search query exceeds maximum size"));
@@ -3654,6 +3663,8 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 			let _ = optional_usize(args, "limit")?;
 			let _ = optional_usize(args, "max_tokens")?;
 			let _ = optional_usize(args, "num_search_results")?;
+			// `temperature` is accepted for schema parity and ignored.
+			let _ = optional_f64(args, "temperature")?;
 		},
 		"ask" => {
 			ensure_only_keys(args, &["questions"])?;
@@ -3701,28 +3712,23 @@ fn ensure_only_keys(args: &Value, allowed: &[&str]) -> Result<()> {
 
 /// Parse + normalize `ask` arguments (OMP TS ask.ts schema narrowing;
 /// legacy parse_questions/normalize_questions,
-/// crates/pi-agent/src/tools/ask.rs:176-222): 1..=8 questions, 1..=8
-/// options each, reserved runtime labels and duplicate ids/labels are
-/// rejected, blank ids/questions/labels are rejected.
+/// crates/pi-agent/src/tools/ask.rs:176-222): at least one question and
+/// at least one option each, with no upper caps; reserved runtime labels
+/// and duplicate option labels are rejected, blank ids/questions/labels
+/// are rejected. Duplicate question ids are allowed (the UI keys answers
+/// positionally).
 fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 	let raw = args
 		.get("questions")
 		.and_then(Value::as_array)
 		.ok_or_else(|| ApiError::invalid_request("missing questions array"))?;
-	if raw.is_empty() || raw.len() > MAX_ASK_QUESTIONS {
-		return Err(ApiError::invalid_request(format!(
-			"questions must contain 1..={MAX_ASK_QUESTIONS} entries"
-		)));
+	if raw.is_empty() {
+		return Err(ApiError::invalid_request("questions must contain at least one entry"));
 	}
-	let mut seen_ids: Vec<String> = Vec::new();
 	let mut questions = Vec::with_capacity(raw.len());
 	for (index, entry) in raw.iter().enumerate() {
 		ensure_only_keys(entry, &["id", "question", "header", "options", "multi", "recommended"])?;
 		let id = required_nonempty_str(entry, "id")?.trim().to_string();
-		if seen_ids.contains(&id) {
-			return Err(ApiError::invalid_request(format!("duplicate question id: {id}")));
-		}
-		seen_ids.push(id.clone());
 		let question = required_nonempty_str(entry, "question")?.to_string();
 		let header = optional_str(entry, "header")?
 			.map(str::trim)
@@ -3732,9 +3738,9 @@ fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 			.get("options")
 			.and_then(Value::as_array)
 			.ok_or_else(|| ApiError::invalid_request(format!("questions[{index}].options must be an array")))?;
-		if raw_options.is_empty() || raw_options.len() > MAX_ASK_OPTIONS {
+		if raw_options.is_empty() {
 			return Err(ApiError::invalid_request(format!(
-				"questions[{index}].options must contain 1..={MAX_ASK_OPTIONS} entries"
+				"questions[{index}].options must contain at least one entry"
 			)));
 		}
 		let mut seen_labels: Vec<String> = Vec::new();
@@ -4088,6 +4094,17 @@ fn required_nonempty_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
 	Ok(value)
 }
 
+/// Lenient required string: whitespace-only values pass (a single space
+/// is a legitimate edit `old`/grep `pattern`); only a truly empty string
+/// is rejected.
+fn required_present_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+	let value = required_str(args, key)?;
+	if value.is_empty() {
+		return Err(ApiError::invalid_request(format!("argument must not be empty: {key}")));
+	}
+	Ok(value)
+}
+
 fn optional_usize(args: &Value, key: &str) -> Result<Option<usize>> {
 	match args.get(key) {
 		None | Some(Value::Null) => Ok(None),
@@ -4132,6 +4149,17 @@ fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>> {
 			.as_bool()
 			.map(Some)
 			.ok_or_else(|| ApiError::invalid_request(format!("{key} must be a boolean"))),
+	}
+}
+
+fn optional_f64(args: &Value, key: &str) -> Result<Option<f64>> {
+	match args.get(key) {
+		None | Some(Value::Null) => Ok(None),
+		Some(value) => value
+			.as_f64()
+			.filter(|number| number.is_finite())
+			.map(Some)
+			.ok_or_else(|| ApiError::invalid_request(format!("{key} must be a number"))),
 	}
 }
 
@@ -4186,9 +4214,21 @@ fn bash_command_with_cwd(
 /// otherwise clamped to `MAX_EVAL_TIMEOUT_SECS`.
 fn eval_timeout_duration(args: &Value) -> Result<Duration> {
 	match optional_usize(args, "timeout")? {
-		None => Ok(Duration::from_secs(u64::try_from(DEFAULT_EVAL_TIMEOUT_SECS).unwrap_or(120))),
+		None => Ok(Duration::from_secs(u64::try_from(DEFAULT_EVAL_TIMEOUT_SECS).unwrap_or(30))),
 		Some(0) => Ok(Duration::ZERO),
 		Some(seconds) => Ok(Duration::from_secs(u64::try_from(seconds.min(MAX_EVAL_TIMEOUT_SECS)).unwrap_or(3600))),
+	}
+}
+
+/// Bracketed timeout line appended to bash/eval output (OMP bash.ts:
+/// `[Command timed out after {secs} seconds]` when a finite timeout was
+/// requested, plain `[Command timed out]` otherwise).
+fn command_timeout_notice(timeout: Option<Duration>) -> String {
+	match timeout {
+		Some(duration) if !duration.is_zero() => {
+			format!("[Command timed out after {} seconds]", duration.as_secs())
+		},
+		_ => "[Command timed out]".to_string(),
 	}
 }
 
@@ -5777,6 +5817,26 @@ mod tests {
 		}
 	}
 
+	/// Shell double returning one canned outcome (bash/eval notice tests).
+	struct CannedShell {
+		stdout: &'static str,
+		exit_code: Option<i32>,
+		timed_out: bool,
+	}
+
+	#[async_trait::async_trait]
+	impl Shell for CannedShell {
+		async fn exec(&self, _command: &str, _timeout: Option<Duration>, _cancel: CancelSignal) -> Result<ShellOutput> {
+			Ok(ShellOutput {
+				stdout: self.stdout.to_string(),
+				stderr: String::new(),
+				exit_code: self.exit_code,
+				truncated: false,
+				timed_out: self.timed_out,
+			})
+		}
+	}
+
 	struct RecordingWebSearch {
 		limits: Arc<Mutex<Vec<usize>>>,
 	}
@@ -5947,7 +6007,7 @@ mod tests {
 	fn eval_timeout_zero_disables_deadline() {
 		assert_eq!(eval_timeout_duration(&json!({"timeout": 0})).expect("zero"), Duration::ZERO);
 		assert_eq!(eval_timeout_duration(&json!({"timeout": 3})).expect("3s"), Duration::from_secs(3));
-		assert_eq!(eval_timeout_duration(&json!({})).expect("default"), Duration::from_secs(120));
+		assert_eq!(eval_timeout_duration(&json!({})).expect("default"), Duration::from_secs(30));
 		assert_eq!(
 			eval_timeout_duration(&json!({"timeout": 99999})).expect("clamped"),
 			Duration::from_secs(3600)
@@ -5967,7 +6027,7 @@ mod tests {
 		actor
 			.execute_tool_inner(
 				"web_search",
-				&json!({"query": "rust", "num_search_results": 3, "max_tokens": 100}),
+				&json!({"query": "rust", "num_search_results": 3, "max_tokens": 100, "temperature": 0.5}),
 				&cancel,
 				"",
 			)
@@ -6001,6 +6061,177 @@ mod tests {
 		let viewed = actor.execute_todo(&json!({"op": "view", "items": []}));
 		assert!(viewed.ok);
 		assert_eq!(viewed.details.expect("details")["storage"], json!("session"));
+	}
+
+	#[test]
+	fn validate_allows_whitespace_only_edit_old_and_grep_pattern() {
+		let config = EngineConfig::default();
+		assert!(
+			validate_tool_arguments("edit", &json!({"path": "a.txt", "old": " ", "new": "x"}), &config)
+				.is_ok(),
+			"whitespace-only old allowed"
+		);
+		assert!(
+			validate_tool_arguments("edit", &json!({"path": "a.txt", "old": "", "new": "x"}), &config)
+				.is_err(),
+			"truly empty old rejected"
+		);
+		assert!(
+			validate_tool_arguments("grep", &json!({"pattern": " "}), &config).is_ok(),
+			"whitespace-only pattern allowed"
+		);
+		assert!(
+			validate_tool_arguments("grep", &json!({"pattern": ""}), &config).is_err(),
+			"truly empty pattern rejected"
+		);
+	}
+
+	#[test]
+	fn ask_parse_allows_uncapped_counts_and_duplicate_ids() {
+		let question = |options: usize| {
+			json!({
+				"id": "dup",
+				"question": "which?",
+				"options": (0..options).map(|index| json!({"label": format!("opt{index}")})).collect::<Vec<_>>()
+			})
+		};
+		let args = json!({"questions": (0..9).map(|_| question(9)).collect::<Vec<_>>()});
+		let parsed = parse_ask_questions(&args).expect("9 questions x 9 options, duplicate ids");
+		assert_eq!(parsed.len(), 9);
+		assert_eq!(parsed[0].options.len(), 9);
+		assert!(parsed.iter().all(|entry| entry.id == "dup"), "duplicate ids kept: {parsed:?}");
+		assert!(parse_ask_questions(&json!({"questions": []})).is_err(), "zero questions rejected");
+		let no_options = json!({"questions": [{"id": "a", "question": "q?", "options": []}]});
+		assert!(parse_ask_questions(&no_options).is_err(), "zero options rejected");
+	}
+
+	#[test]
+	fn todo_init_allows_empty_phase_name_but_not_empty_items() {
+		let config = EngineConfig::default();
+		assert!(
+			validate_tool_arguments(
+				"todo",
+				&json!({"op": "init", "list": [{"phase": "", "items": ["task one"]}]}),
+				&config
+			)
+			.is_ok(),
+			"empty phase name allowed"
+		);
+		assert!(
+			validate_tool_arguments(
+				"todo",
+				&json!({"op": "init", "list": [{"phase": "", "items": []}]}),
+				&config
+			)
+			.is_err(),
+			"empty items still rejected"
+		);
+		let mut actor = batch_a_actor(
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+		);
+		let result = actor.execute_todo(&json!({"op": "init", "list": [{"phase": "", "items": ["task one"]}]}));
+		assert!(result.ok, "init with empty phase executes: {result:?}");
+		let details = result.details.expect("details");
+		assert_eq!(details["phases"][0]["name"], json!(""), "empty phase name kept: {details}");
+	}
+
+	#[tokio::test]
+	async fn bash_and_eval_notices_follow_omp_text() {
+		let (_tx, cancel) = watch::channel(false);
+		let actor_with = |shell: CannedShell| {
+			batch_a_actor(
+				Arc::new(MemoryWorkspace::default()),
+				Arc::new(shell),
+				Arc::new(MemoryFileSearch::default()),
+			)
+		};
+		// Bash nonzero exit with output: blank line + OMP notice.
+		let mut actor = actor_with(CannedShell { stdout: "oops", exit_code: Some(3), timed_out: false });
+		let execution = actor
+			.execute_tool_inner("bash", &json!({"command": "false"}), &cancel, "")
+			.await
+			.expect("bash nonzero");
+		assert!(!execution.ok, "nonzero bash fails: {execution:?}");
+		assert_eq!(execution.content.expect("content"), "oops\n\nCommand exited with code 3");
+		// Bash nonzero exit without output keeps the "(no output)" body.
+		let mut actor = actor_with(CannedShell { stdout: "", exit_code: Some(3), timed_out: false });
+		let execution = actor
+			.execute_tool_inner("bash", &json!({"command": "false"}), &cancel, "")
+			.await
+			.expect("bash nonzero empty");
+		assert_eq!(execution.content.expect("content"), "(no output)\n\nCommand exited with code 3");
+		// Bash timeout: bracketed seconds line from the requested timeout.
+		let mut actor = actor_with(CannedShell { stdout: "partial", exit_code: None, timed_out: true });
+		let execution = actor
+			.execute_tool_inner("bash", &json!({"command": "sleep 99", "timeout": 5}), &cancel, "")
+			.await
+			.expect("bash timeout");
+		assert!(!execution.ok, "timed-out bash fails: {execution:?}");
+		assert_eq!(execution.content.expect("content"), "partial\n\n[Command timed out after 5 seconds]");
+		// Eval nonzero exit without output: the notice stands alone.
+		let mut actor = actor_with(CannedShell { stdout: "", exit_code: Some(2), timed_out: false });
+		let execution = actor
+			.execute_tool_inner("eval", &json!({"language": "py", "code": "raise SystemExit(2)"}), &cancel, "")
+			.await
+			.expect("eval nonzero");
+		assert!(!execution.ok, "nonzero eval fails: {execution:?}");
+		assert_eq!(execution.content.expect("content"), "Command exited with code 2");
+		// Eval timeout: bracketed line with the eval timeout (default-parsed 7s).
+		let mut actor = actor_with(CannedShell { stdout: "partial", exit_code: None, timed_out: true });
+		let execution = actor
+			.execute_tool_inner(
+				"eval",
+				&json!({"language": "py", "code": "import time; time.sleep(99)", "timeout": 7}),
+				&cancel,
+				"",
+			)
+			.await
+			.expect("eval timeout");
+		assert_eq!(execution.content.expect("content"), "partial\n\n[Command timed out after 7 seconds]");
+	}
+
+	#[tokio::test]
+	async fn ast_edit_resolve_rechecks_hash_per_file_and_applies_the_rest() {
+		let initial: HashMap<String, String> = [
+			("a.txt".to_string(), "foo".to_string()),
+			("b.txt".to_string(), "foo".to_string()),
+		]
+		.into_iter()
+		.collect();
+		let workspace = Arc::new(MemoryWorkspace {
+			files: Mutex::new(initial.clone()),
+			external: Vec::new(),
+			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+		});
+		let file_search = Arc::new(MemoryFileSearch { files: Mutex::new(initial) });
+		let mut actor = batch_a_actor(workspace.clone(), Arc::new(MemoryShell), file_search);
+		let (_tx, cancel) = watch::channel(false);
+		actor
+			.execute_tool_inner(
+				"ast_edit",
+				&json!({"ops": [{"pat": "foo", "out": "bar"}], "paths": ["a.txt", "b.txt"]}),
+				&cancel,
+				"",
+			)
+			.await
+			.expect("stage both");
+		// b.txt changes between preview and resolve (TOCTOU): only b is
+		// retained as failed; a still applies.
+		workspace.files.lock().expect("files").insert("b.txt".to_string(), "changed".to_string());
+		let resolved = actor
+			.execute_tool_inner("write", &json!({"path": "xd://resolve", "content": "why"}), &cancel, "")
+			.await
+			.expect("resolve");
+		assert!(!resolved.ok, "stale file makes apply partial: {resolved:?}");
+		assert_eq!(workspace.files.lock().expect("files")["a.txt"], "bar", "fresh file applied");
+		assert_eq!(workspace.files.lock().expect("files")["b.txt"], "changed", "stale file untouched");
+		assert_eq!(actor.ast_pending.len(), 1, "preview retained");
+		assert_eq!(actor.ast_pending[0].files.len(), 1, "only the stale file retained");
+		assert_eq!(actor.ast_pending[0].files[0].path, "b.txt");
+		let content = resolved.content.expect("content");
+		assert!(content.contains("changed since preview"), "stale reason named: {content}");
 	}
 
 	async fn wait_for_completed(events: &Arc<Mutex<Vec<AgentEvent>>>, count: usize) {

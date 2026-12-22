@@ -1206,6 +1206,7 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 					"recency": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "restrict results by publication window"},
 					"limit": {"type": "number", "description": "maximum number of sources to return (clamped 1-20, default 10)"},
 					"max_tokens": {"type": "number", "description": "OMP alias; accepted, output is still bounded by the engine cap"},
+					"temperature": {"type": "number", "description": "accepted for schema parity; ignored by this gateway"},
 					"num_search_results": {"type": "number", "description": "alias for limit"}
 				},
 				"required": ["query"],

@@ -190,35 +190,46 @@ impl Workspace for AppPrivateWorkspace {
 		limit: Option<usize>,
 	) -> Result<String> {
 		let target = self.resolve_existing(path)?;
+		// `offset` is 1-based (0 ≡ 1): convert once here so both the
+		// windowed dispatch and the in-memory ranged path skip
+		// `offset - 1` lines.
+		let skip = offset.map_or(0, |value| value.saturating_sub(1));
 		// Files past the cap are window-read by streaming (OMP read.ts
-		// streamed windowed collection): skip `offset` lines, collect up
+		// streamed windowed collection): skip `skip` lines, collect up
 		// to `limit` lines bounded by the cap, and mark truncation when
 		// the cap stops collection — never a whole-file rejection.
 		if fs::metadata(&target).map_or(0, |meta| meta.len()) > MAX_READ_BYTES {
-			return read_windowed(&target, offset.unwrap_or(0), limit);
+			return read_windowed(&target, skip, limit);
 		}
 		let text = read_bounded(&target, "file is too large to read")?;
 		if offset.is_none() && limit.is_none() {
 			return Ok(text);
 		}
-		let skip = offset.unwrap_or(0);
 		let take = limit.unwrap_or(usize::MAX);
-		let mut capacity = 0usize;
-		let mut line_count = 0usize;
-		for line in text.lines().skip(skip).take(take) {
-			capacity = capacity.saturating_add(line.len());
-			line_count += 1;
-		}
-		let mut selected =
-			String::with_capacity(capacity.saturating_add(line_count.saturating_sub(1)));
-		let mut first = true;
-		for line in text.lines().skip(skip).take(take) {
-			if first {
-				first = false;
+		// Byte-faithful ranged read: rebuild from `split_inclusive('\n')`
+		// segments so CRLF endings and a trailing newline survive
+		// (the previous `lines().join("\n")` stripped both).
+		let segments: Vec<&str> = text.split_inclusive('\n').collect();
+		if skip >= segments.len() {
+			// OMP read.ts beyond-EOF signal instead of an empty string:
+			// the model must be able to tell "past EOF" from "empty".
+			let line_no = offset.map_or(1, |value| value.max(1));
+			let total = segments.len();
+			return Ok(if total == 0 {
+				format!(
+					"Line {line_no} is beyond end of file (0 lines total). The file is empty."
+				)
 			} else {
-				selected.push('\n');
-			}
-			selected.push_str(line);
+				format!(
+					"Line {line_no} is beyond end of file ({total} lines total). Use :1 to read from the start, or :{total} to read the last line."
+				)
+			});
+		}
+		let capacity: usize =
+			segments.iter().skip(skip).take(take).map(|segment| segment.len()).sum();
+		let mut selected = String::with_capacity(capacity);
+		for segment in segments.iter().skip(skip).take(take) {
+			selected.push_str(segment);
 		}
 		Ok(selected)
 	}
@@ -336,7 +347,7 @@ fn read_bounded(target: &Path, too_large_message: &str) -> Result<String> {
 /// remainder of an oversized line is discarded by chunk. Invalid UTF-8
 /// inside the collected window is an error; bytes past the window are
 /// never materialized.
-fn read_windowed(target: &Path, offset: usize, limit: Option<usize>) -> Result<String> {
+fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<String> {
 	use std::io::BufRead as _;
 	/// Pull one line collecting at most `budget` bytes; returns `None`
 	/// only at clean EOF, plus whether the line overflowed `budget`
@@ -386,9 +397,11 @@ fn read_windowed(target: &Path, offset: usize, limit: Option<usize>) -> Result<S
 	let cap = MAX_READ_BYTES as usize;
 	let file = fs::File::open(target).map_err(io_error)?;
 	let mut reader = BufReader::new(file);
-	for _ in 0..offset {
+	for _ in 0..skip {
 		if next_line_bounded(&mut reader, 0).map_err(io_error)?.is_none() {
-			return Ok(String::new());
+			// Windowed EOF signal without a total (the total is not
+			// known without scanning the whole oversized file).
+			return Ok(format!("Line {} is beyond end of file.", skip.saturating_add(1)));
 		}
 	}
 	let mut out = String::new();
@@ -516,7 +529,7 @@ fn effective_mode(existing: Option<std::fs::Permissions>, bytes: &[u8]) -> Optio
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::PermissionsExt;
-		let mut mode = existing.map_or(FILE_MODE, |perms| perms.mode() & 0o777);
+		let mut mode = existing.map_or(FILE_MODE, |perms| perms.mode() & 0o7777);
 		if bytes.starts_with(b"#!") {
 			mode |= 0o111;
 		}
@@ -542,7 +555,7 @@ fn create_exclusive_temp(
 	let mode = match existing_permissions {
 		Some(perms) => {
 			use std::os::unix::fs::PermissionsExt;
-			perms.mode() & 0o777
+			perms.mode() & 0o7777
 		},
 		None => 0o600,
 	};
@@ -896,9 +909,10 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn ranged_reads_match_lines_join_semantics() {
+	async fn ranged_reads_are_one_based_preserve_bytes_and_signal_eof() {
 		let root = temp_root();
 		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		// Segments: "a\r\n", "\r\n", "b\n", "c\n" (4 lines, CRLF + trailing \n).
 		let content = "a\r\n\r\nb\nc\n";
 		fs::write(root.join("lines.txt"), content).expect("write lines");
 		let whole = workspace
@@ -906,28 +920,47 @@ mod tests {
 			.await
 			.expect("read whole file");
 		assert_eq!(whole.as_str(), content);
-		let lines: Vec<&str> = content.lines().collect();
-		for (offset, limit) in [
-			(Some(0), None),
-			(None, Some(2)),
-			(Some(1), Some(2)),
-			(Some(3), Some(5)),
-			(Some(20), None),
-			(Some(0), Some(0)),
+		// 1-based offset (0 ≡ 1); byte-faithful segments keep CRLF and
+		// the trailing newline.
+		for (offset, limit, expected) in [
+			(Some(0), None, content),
+			(Some(1), None, content),
+			(None, Some(2), "a\r\n\r\n"),
+			(Some(2), Some(2), "\r\nb\n"),
+			(Some(4), None, "c\n"),
+			(Some(3), Some(5), "b\nc\n"),
+			(Some(1), Some(0), ""),
+			(
+				Some(5),
+				None,
+				"Line 5 is beyond end of file (4 lines total). Use :1 to read from the start, or :4 to read the last line.",
+			),
+			(
+				Some(20),
+				None,
+				"Line 20 is beyond end of file (4 lines total). Use :1 to read from the start, or :4 to read the last line.",
+			),
 		] {
-			let expected = lines
-				.iter()
-				.skip(offset.unwrap_or(0))
-				.take(limit.unwrap_or(usize::MAX))
-				.copied()
-				.collect::<Vec<_>>()
-				.join("\n");
 			let actual = workspace
 				.read_text("lines.txt", offset, limit)
 				.await
 				.expect("read range");
 			assert_eq!(actual, expected, "offset={offset:?} limit={limit:?}");
 		}
+		fs::write(root.join("empty.txt"), "").expect("write empty");
+		let empty = workspace
+			.read_text("empty.txt", Some(1), None)
+			.await
+			.expect("read empty ranged");
+		assert_eq!(empty, "Line 1 is beyond end of file (0 lines total). The file is empty.");
+		let beyond_empty = workspace
+			.read_text("empty.txt", Some(3), None)
+			.await
+			.expect("read empty past offset");
+		assert_eq!(
+			beyond_empty,
+			"Line 3 is beyond end of file (0 lines total). The file is empty."
+		);
 		let _ = fs::remove_dir_all(root);
 	}
 
@@ -987,6 +1020,11 @@ mod tests {
 			.await
 			.expect("first-lines read");
 		assert_eq!(head, "line\nline");
+		let beyond = workspace
+			.read_text("big.txt", Some(1_100_001), None)
+			.await
+			.expect("windowed read past EOF");
+		assert_eq!(beyond, "Line 1100001 is beyond end of file.", "windowed EOF (no total)");
 		let _ = fs::remove_dir_all(root);
 	}
 
@@ -1044,6 +1082,14 @@ mod tests {
 			.await
 			.expect("shebang overwrite");
 		assert_eq!(mode_of(&root.join("plain.txt")), 0o755, "0644 | a+x");
+		// Special bits (setuid) survive the 0o7777 mask on edit and overwrite.
+		fs::set_permissions(root.join("plain.txt"), fs::Permissions::from_mode(0o4644)).expect("chmod setuid");
+		workspace.edit_text("plain.txt", "#!/bin/sh\necho x\n", "plain again\n").await.expect("edit setuid");
+		let full_mode = fs::metadata(root.join("plain.txt")).expect("meta").permissions().mode() & 0o7777;
+		assert_eq!(full_mode, 0o4644, "setuid bit preserved across edit");
+		workspace.write_text("plain.txt", "overwritten\n").await.expect("overwrite setuid");
+		let full_mode = fs::metadata(root.join("plain.txt")).expect("meta").permissions().mode() & 0o7777;
+		assert_eq!(full_mode, 0o4644, "setuid bit preserved across overwrite");
 		let _ = fs::remove_dir_all(root);
 	}
 }

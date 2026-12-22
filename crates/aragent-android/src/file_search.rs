@@ -101,10 +101,13 @@ impl WalkerFileSearch {
 		if sub.contains('\0') {
 			return Err(ApiError::invalid_request("invalid workspace path"));
 		}
-		let candidate = Path::new(sub);
-		if candidate.is_absolute() {
+		// Absolute args are accepted as workspace-relative by trimming
+		// leading `/`; only a bare `/` (nothing after the trim) is rejected.
+		let stripped = sub.trim_start_matches('/');
+		if stripped.is_empty() {
 			return Err(ApiError::invalid_request("absolute paths are not allowed"));
 		}
+		let candidate = Path::new(stripped);
 		let mut relative = PathBuf::new();
 		for component in candidate.components() {
 			match component {
@@ -167,8 +170,11 @@ impl WalkerFileSearch {
 			WalkFilter::files_only()
 		};
 		if let Some(pattern) = pattern {
-			let fixed = fix_unclosed_braces(pattern.to_string());
-			let compiled = CompiledWalkGlob::new([fixed]).map_err(|error| {
+			// Absolute patterns are made workspace-relative by trimming
+			// leading `/`; no silent brace repair — an invalid pattern
+			// is an error.
+			let relative = pattern.trim_start_matches('/');
+			let compiled = CompiledWalkGlob::new([relative.to_string()]).map_err(|error| {
 				ApiError::invalid_request(format!("Invalid glob pattern '{pattern}': {error}"))
 			})?;
 			filter = filter
@@ -263,8 +269,8 @@ impl FileSearch for WalkerFileSearch {
 		if base.is_file() {
 			let display = self.display_rel(&base);
 			if let Some(pattern) = pattern {
-				let fixed = fix_unclosed_braces(pattern.to_string());
-				let compiled = CompiledWalkGlob::new([fixed]).map_err(|error| {
+				let relative = pattern.trim_start_matches('/');
+				let compiled = CompiledWalkGlob::new([relative.to_string()]).map_err(|error| {
 					ApiError::invalid_request(format!("Invalid glob pattern '{pattern}': {error}"))
 				})?;
 				let file_name = base
@@ -282,11 +288,15 @@ impl FileSearch for WalkerFileSearch {
 		)?;
 		// Newest first, path ascending on ties (legacy RankedGlobEntry order,
 		// crates/pi-agent/src/tools/mod.rs glob ranking).
-		let mut ranked: Vec<(String, f64)> = entries
+		let mut ranked: Vec<(String, f64, bool)> = entries
 			.into_iter()
 			.map(|entry| {
 				let absolute = entry.absolute_path(&base);
-				(self.display_rel(&absolute), entry.mtime.unwrap_or(f64::NEG_INFINITY))
+				(
+					self.display_rel(&absolute),
+					entry.mtime.unwrap_or(f64::NEG_INFINITY),
+					entry.is_dir(),
+				)
 			})
 			.collect();
 		ranked.sort_by(|left, right| {
@@ -298,9 +308,11 @@ impl FileSearch for WalkerFileSearch {
 		});
 		let mut seen = HashSet::new();
 		let mut paths: Vec<String> = Vec::new();
-		for (path, _) in ranked {
+		for (path, _, is_dir) in ranked {
 			if seen.insert(path.clone()) {
-				paths.push(path);
+				// Directories carry a trailing `/` so callers can tell
+				// entries apart from files without stat-ing each path.
+				paths.push(if is_dir && !path.is_empty() { format!("{path}/") } else { path });
 			}
 			if paths.len() >= limit {
 				break;
@@ -353,6 +365,7 @@ impl FileSearch for WalkerFileSearch {
 		let mut skipped = 0usize;
 		let mut oversized = 0usize;
 		let mut total_matching_files = 0usize;
+		let mut output_truncated = false;
 		for path in &candidates {
 			if *cancel.borrow() {
 				return Err(ApiError::cancelled());
@@ -363,7 +376,7 @@ impl FileSearch for WalkerFileSearch {
 					"grep scan timed out after 30s",
 				));
 			}
-			if matches >= match_limit || output.len() > MAX_GREP_OUTPUT_BYTES {
+			if matches >= match_limit || output_truncated || output.len() > MAX_GREP_OUTPUT_BYTES {
 				break;
 			}
 			if fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_GREP_FILE_BYTES) {
@@ -463,6 +476,13 @@ impl FileSearch for WalkerFileSearch {
 						if is_match && file_appended_matches >= per_file_cap {
 							break;
 						}
+						// In-file 32 KiB cap: stop accumulating the moment
+						// the next line would cross it (previously a whole
+						// file's lines were appended before the check).
+						if output.len() + line.len() > MAX_GREP_OUTPUT_BYTES {
+							output_truncated = true;
+							break;
+						}
 						output.push_str(&line);
 						if is_match {
 							matches += 1;
@@ -517,7 +537,7 @@ impl FileSearch for WalkerFileSearch {
 				"[{capped_files} file(s) capped at {MAX_GREP_MATCHES_PER_FILE} result lines; narrow pattern/path or paginate with skip]\n"
 			));
 		}
-		if output.len() > MAX_GREP_OUTPUT_BYTES {
+		if output_truncated || output.len() > MAX_GREP_OUTPUT_BYTES {
 			output.push_str("[grep output truncated]\n");
 		}
 		Ok(output.trim_end_matches('\n').to_string())
@@ -946,22 +966,6 @@ fn cap_chars(text: &str, max_chars: usize) -> String {
 	text[..end].to_string()
 }
 
-/// Adapted from `fix_unclosed_braces` (crates/pi-agent/src/tools/mod.rs:3790).
-fn fix_unclosed_braces(mut pattern: String) -> String {
-	let mut depth = 0usize;
-	for ch in pattern.chars() {
-		if ch == '{' {
-			depth += 1;
-		} else if ch == '}' && depth > 0 {
-			depth -= 1;
-		}
-	}
-	for _ in 0..depth {
-		pattern.push('}');
-	}
-	pattern
-}
-
 /// Adapted from `walk_depth_bound` (crates/pi-agent/src/tools/mod.rs:3805):
 /// patterns without `**`/`{` only need depth up to their segment count.
 fn walk_depth_bound(pattern: &str) -> usize {
@@ -1087,6 +1091,103 @@ mod tests {
 			}
 		}
 		assert_eq!(numbers, vec![1, 2, 3, 4, 5, 6, 7], "deduped forward context: {out}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn glob_dirs_suffixed_absolute_args_and_invalid_braces() {
+		let dir = std::env::temp_dir().join(format!(
+			"aragent-file-search-test-{}",
+			aragent_engine::unique_id("test")
+		));
+		fs::create_dir_all(dir.join("sub")).expect("sub dir");
+		fs::write(dir.join("file.txt"), "x").expect("file");
+		fs::write(dir.join("sub").join("inner.txt"), "y").expect("inner");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let all = search
+			.list_files(Some("**"), None, true, true, 100, cancel.clone())
+			.await
+			.expect("list all");
+		assert!(all.contains(&"sub/".to_string()), "dir suffixed: {all:?}");
+		assert!(!all.contains(&"sub".to_string()), "no bare dir entry: {all:?}");
+		assert!(all.contains(&"file.txt".to_string()), "file listed: {all:?}");
+		// Absolute pattern is made workspace-relative.
+		let absolute = search
+			.list_files(Some("/file.txt"), None, true, true, 100, cancel.clone())
+			.await
+			.expect("list absolute pattern");
+		assert_eq!(absolute, vec!["file.txt".to_string()], "absolute pattern: {absolute:?}");
+		// Absolute path arg is accepted as workspace-relative...
+		let nested = search
+			.list_files(None, Some("/sub"), true, true, 100, cancel.clone())
+			.await
+			.expect("list absolute path");
+		assert_eq!(nested, vec!["sub/inner.txt".to_string()], "absolute path: {nested:?}");
+		// ...but a bare "/" is rejected.
+		let bare = search
+			.list_files(None, Some("/"), true, true, 100, cancel.clone())
+			.await
+			.expect_err("bare slash rejected");
+		assert_eq!(bare.code, ErrorCode::InvalidRequest, "bare slash: {bare:?}");
+		// Unclosed braces are an error, not silently repaired.
+		let invalid = search
+			.list_files(Some("{a,b"), None, true, true, 100, cancel)
+			.await
+			.expect_err("unclosed brace rejected");
+		assert_eq!(invalid.code, ErrorCode::InvalidRequest, "invalid glob: {invalid:?}");
+		assert!(invalid.message.contains("Invalid glob pattern"), "words the pattern: {invalid:?}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn grep_output_cap_stops_mid_file_with_notice() {
+		let dir = std::env::temp_dir().join(format!(
+			"aragent-file-search-test-{}",
+			aragent_engine::unique_id("test")
+		));
+		fs::create_dir_all(&dir).expect("dir");
+		// 60 units of [200-char ctx, 200-char needle, 200-char ctx];
+		// with context=1 each match emits ~620 bytes, so ~36 KiB total
+		// would cross the 32 KiB in-file cap part-way through the file.
+		let ctx = "c".repeat(200);
+		let needle = format!("needle{}", "n".repeat(194));
+		let mut content = String::new();
+		for _ in 0..60 {
+			content.push_str(&ctx);
+			content.push('\n');
+			content.push_str(&needle);
+			content.push('\n');
+			content.push_str(&ctx);
+			content.push('\n');
+		}
+		fs::write(dir.join("big.txt"), &content).expect("big file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let out = search
+			.grep_text(
+				&GrepRequest {
+					pattern: "needle".to_string(),
+					sub_path: Some("big.txt".to_string()),
+					case_sensitive: true,
+					multiline: false,
+					context: 1,
+					limit: 100,
+					skip: 0,
+					gitignore: true,
+				},
+				cancel,
+			)
+			.await
+			.expect("grep big");
+		assert!(out.contains("[grep output truncated]"), "truncation notice: tail={:.80}", out.len());
+		assert!(
+			out.len() <= MAX_GREP_OUTPUT_BYTES + "[grep output truncated]\n".len(),
+			"body bounded by 32 KiB cap: {}",
+			out.len()
+		);
+		let emitted = out.matches(": needle").count();
+		assert!(emitted < 60, "stopped mid-file, emitted {emitted} of 60 matches");
 		let _ = fs::remove_dir_all(&dir);
 	}
 }
