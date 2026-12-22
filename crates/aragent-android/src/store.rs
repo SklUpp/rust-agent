@@ -81,6 +81,8 @@ struct SessionMeta {
 	last_activity_at: Option<u64>,
 	message_count: u64,
 	model: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	corrupt: Option<bool>,
 }
 
 impl SessionMeta {
@@ -92,6 +94,7 @@ impl SessionMeta {
 			last_activity_at: None,
 			message_count: 0,
 			model: None,
+			corrupt: None,
 		}
 	}
 
@@ -672,44 +675,54 @@ impl SessionLog for JsonlSessionStore {
 				// original Corrupt error.
 				let too_large =
 					fs::metadata(&path).map_or(false, |meta| meta.len() > MAX_JOURNAL_BYTES);
-				if !too_large {
-					if let Some(salvaged) = salvage_journal(&path, session_id) {
-						if salvaged.contiguous_valid {
-							match heal_header_file(
-								&path,
-								&salvaged.header,
-								salvaged.body_start,
-								salvaged.body_valid_len,
-							) {
-								Ok(healed_header) => (healed_header, salvaged.events, None),
-								Err(_) => {
-									let writer = ReadOnlyWriter { _lock: lock };
-									return Ok(OpenedSession {
-										header: salvaged.header,
-										events: salvaged.events,
-										writer: Box::new(writer),
-										corrupt: true,
-									});
-								},
-							}
-						} else {
-							let writer = ReadOnlyWriter { _lock: lock };
-							return Ok(OpenedSession {
-								header: salvaged.header,
-								events: salvaged.events,
-								writer: Box::new(writer),
-								corrupt: true,
-							});
-						}
-					}
+				if too_large {
+					return Err(ApiError::new(
+						ErrorCode::Corrupt,
+						format!(
+							"session journal header is corrupt and cannot be recovered ({}) — open read-only unavailable; delete the session from the session list if unwanted",
+							error.message
+						),
+					));
 				}
-				return Err(ApiError::new(
-					ErrorCode::Corrupt,
-					format!(
-						"session journal header is corrupt and cannot be recovered ({}) — open read-only unavailable; delete the session from the session list if unwanted",
-						error.message
-					),
-				));
+				match salvage_journal(&path, session_id) {
+					Some(salvaged) if salvaged.contiguous_valid => {
+						match heal_header_file(
+							&path,
+							&salvaged.header,
+							salvaged.body_start,
+							salvaged.body_valid_len,
+						) {
+							Ok(healed_header) => (healed_header, salvaged.events, None),
+							Err(_) => {
+								let writer = ReadOnlyWriter { _lock: lock };
+								return Ok(OpenedSession {
+									header: salvaged.header,
+									events: salvaged.events,
+									writer: Box::new(writer),
+									corrupt: true,
+								});
+							},
+						}
+					},
+					Some(salvaged) => {
+						let writer = ReadOnlyWriter { _lock: lock };
+						return Ok(OpenedSession {
+							header: salvaged.header,
+							events: salvaged.events,
+							writer: Box::new(writer),
+							corrupt: true,
+						});
+					},
+					None => {
+						return Err(ApiError::new(
+							ErrorCode::Corrupt,
+							format!(
+								"session journal header is corrupt and cannot be recovered ({}) — open read-only unavailable; delete the session from the session list if unwanted",
+								error.message
+							),
+						));
+					},
+				}
 			},
 			Err(error) => return Err(error),
 		};
@@ -968,12 +981,17 @@ fn load_meta_parts(
 	if let (Some(size), Some(meta)) = (file_size_bytes, read_meta(&meta_path)) {
 		if meta.journal_len == size {
 			if let Some(header) = read_header_bounded(path, session_id) {
-				let corrupt = meta.corrupt || oversized;
-				return Some((header, meta, file_size_bytes, corrupt));
+				// Legacy sidecars (written before the corrupt verdict was
+				// persisted) carry None: fall through to recomputation,
+				// which rewrites the sidecar with the verdict known.
+				if let Some(cached_corrupt) = meta.corrupt {
+					return Some((header, meta, file_size_bytes, cached_corrupt || oversized));
+				}
 			}
 		}
 	}
-	let (header, meta, corrupt) = compute_meta_parts(path, session_id)?;
+	let (header, mut meta, corrupt) = compute_meta_parts(path, session_id)?;
+	meta.corrupt = Some(corrupt);
 	if !oversized {
 		let _ = write_meta(&meta_path, &meta);
 	}

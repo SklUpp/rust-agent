@@ -1,7 +1,7 @@
 use std::{
 	collections::HashSet,
 	fs,
-	io::{BufRead, BufReader, Read, Write},
+	io::{BufReader, Read, Write},
 	path::{Component, Path, PathBuf},
 	sync::{
 		Arc, Mutex,

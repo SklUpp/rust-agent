@@ -465,7 +465,7 @@ fn parse_tool_call_deltas(value: Option<&Value>, streaming: bool) -> Result<Vec<
 			.or_else(|| nonempty_string(call.get("name")));
 		let (arguments_delta, arguments_object) = match function
 			.and_then(|function| function.get("arguments"))
-			.map(arguments_fragment)
+			.map(|value| arguments_fragment(Some(value)))
 			.filter(|(text, object)| text.is_some() || object.is_some())
 		{
 			Some(parts) => parts,
