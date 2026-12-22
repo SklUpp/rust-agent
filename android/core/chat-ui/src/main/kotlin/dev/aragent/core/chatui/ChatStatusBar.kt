@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -67,6 +68,8 @@ fun ChatStatusBar(
     statusKind: ChatStatusKind = if (active) ChatStatusKind.Working else ChatStatusKind.Ready,
     workspace: String = "",
     contextPercent: Int? = null,
+    activityLabel: String? = null,
+    activityDetail: String? = null,
 ) {
     val statusColors = LocalStatusColors.current
     val statusIcon = when (statusKind) {
@@ -89,6 +92,10 @@ fun ChatStatusBar(
     val contextLabel = contextPercent?.let {
         stringResource(R.string.chat_status_context, it.coerceAtLeast(0))
     } ?: stringResource(R.string.chat_status_context_unknown)
+    val activityText = listOfNotNull(activityLabel, activityDetail)
+        .filter { it.isNotBlank() }
+        .joinToString(" · ")
+        .takeIf { it.isNotBlank() }
     val topLabel = workspace.trim().ifBlank {
         session.trim().ifBlank { stringResource(R.string.chat_status_no_session) }
     }
@@ -107,12 +114,20 @@ fun ChatStatusBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                imageVector = statusIcon,
-                contentDescription = statusDescription,
-                tint = statusTint,
-                modifier = Modifier.size(18.dp),
-            )
+            if (statusKind == ChatStatusKind.Working) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = statusTint,
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Icon(
+                    imageVector = statusIcon,
+                    contentDescription = statusDescription,
+                    tint = statusTint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
             if (workspace.isNotBlank()) {
                 Icon(
                     imageVector = AragentIcons.Outlined.Folder,
@@ -130,6 +145,17 @@ fun ChatStatusBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (activityText != null) {
+                StatusSeparator(color = separatorColor)
+                Text(
+                    text = activityText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusTint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 150.dp),
+                )
+            }
             StatusSeparator(color = separatorColor)
             Text(
                 text = contextLabel,

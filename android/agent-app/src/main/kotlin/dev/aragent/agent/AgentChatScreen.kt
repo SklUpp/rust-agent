@@ -57,7 +57,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aragent.core.chatui.AssistantMessageCard
 import dev.aragent.core.chatui.ChatActivity
-import dev.aragent.core.chatui.ChatActivityBar
 import dev.aragent.core.chatui.ChatComposerCore
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
@@ -265,6 +264,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                             scope.launch { drawerState.open() }
                         },
                         statusBar = {
+                            val activity = currentChatActivity(state)
                             ChatStatusBar(
                                 status = statusLabel,
                                 active = state.running,
@@ -278,6 +278,8 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                                 workspace = workspaceLabel,
                                 // Backend does not expose a context window yet; renders "ctx —".
                                 contextPercent = null,
+                                activityLabel = activity?.label,
+                                activityDetail = activity?.detail,
                                 onModelClick = if (state.connected && !state.connecting) {
                                     { modelPickerOpen = true }
                                 } else {
@@ -519,13 +521,6 @@ private fun ChatContent(
                 submitting = state.approvalSubmitting,
                 onRespond = viewModel::respondApproval,
             )
-        } else {
-            currentChatActivity(state)?.let { activity ->
-                ChatActivityBar(
-                    activity = activity,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-            }
         }
         ChatComposerCore(
             draft = state.input,
