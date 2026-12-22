@@ -698,6 +698,7 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 				reasoning,
 				input,
 				cost,
+			}
 		})
 		.collect();
 	// Dedupe by id keeping the last occurrence (catalog dedupe; matches
@@ -949,7 +950,7 @@ mod tests {
 		)
 		.expect("models");
 		assert_eq!(models[0].reasoning, Some(true));
-		assert_eq!(models[0].input.as_deref(), Some(["text", "image"].as_slice()));
+		assert_eq!(models[0].input.as_deref(), Some(["text".to_string(), "image".to_string()].as_slice()));
 		let cost_a = models[0].cost.expect("cost a");
 		assert_eq!(cost_a.input, Some(1.5));
 		assert_eq!(cost_a.output, Some(6.0));
@@ -957,14 +958,14 @@ mod tests {
 		assert_eq!(cost_a.cache_write, Some(2.0));
 
 		assert_eq!(models[1].reasoning, Some(false));
-		assert_eq!(models[1].input.as_deref(), Some(["text", "image"].as_slice()));
+		assert_eq!(models[1].input.as_deref(), Some(["text".to_string(), "image".to_string()].as_slice()));
 		let cost_b = models[1].cost.expect("cost b");
 		assert_eq!(cost_b.input, Some(0.000003));
 		assert_eq!(cost_b.output, Some(0.000015));
 		assert_eq!(cost_b.cache_read, None);
 
 		assert_eq!(models[2].reasoning, Some(true));
-		assert_eq!(models[2].input.as_deref(), Some(["image"].as_slice()));
+		assert_eq!(models[2].input.as_deref(), Some(["image".to_string()].as_slice()));
 		assert_eq!(models[2].cost, None);
 
 		assert_eq!(models[3].reasoning, None);

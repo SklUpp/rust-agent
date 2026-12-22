@@ -504,7 +504,7 @@ private const val TOOL_IMAGE_MAX_DIMENSION = 512
  * Image entries from `details.images`, mirroring OMP's
  * `imageBlocksFromDetails` (tool-execution.ts:87-95): non-object details,
  * a non-array `images`, and entries whose `data`/`mimeType` are present
- * but not strings are dropped. Blank `data`, non-`image/*` mime types,
+ * but not strings are dropped. Blank `data`, non-image mime types,
  * and over-budget payloads are dropped too — absent data renders as
  * absent, never as a fabricated image.
  *

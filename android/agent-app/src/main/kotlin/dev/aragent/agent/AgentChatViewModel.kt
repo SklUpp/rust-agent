@@ -2570,17 +2570,26 @@ class AgentChatViewModel(
                             )
                         }
                     } else {
-                        val now = nowMs()
-                        val tool = ToolRun(
-                            id = callId,
-                            name = name ?: "tool",
-                            args = "",
-                            argsPreview = capTail(seeded + fragment, MAX_ARGS_PREVIEW_CHARS),
-                            running = true,
-                            createdAt = now,
-                            startedAt = now,
-                        )
-                        state.copy(timeline = state.timeline + ChatTimelineItem.Tool(tool))
+                        val preview = capTail(seeded + fragment, MAX_ARGS_PREVIEW_CHARS)
+                        // Identity-only first chunk (empty/blank fragment):
+                        // don't create a row yet — a later fragment creates
+                        // it, and if none arrives no phantom spinner row
+                        // survives a failed/cancelled turn.
+                        if (preview.isBlank()) {
+                            state
+                        } else {
+                            val now = nowMs()
+                            val tool = ToolRun(
+                                id = callId,
+                                name = name ?: "tool",
+                                args = "",
+                                argsPreview = preview,
+                                running = true,
+                                createdAt = now,
+                                startedAt = now,
+                            )
+                            state.copy(timeline = state.timeline + ChatTimelineItem.Tool(tool))
+                        }
                     }
                 }
             }
