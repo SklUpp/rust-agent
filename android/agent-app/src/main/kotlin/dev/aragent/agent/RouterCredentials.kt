@@ -33,7 +33,7 @@ internal class RouterCredentials private constructor(
         val generated = newKey()
         memory[key] = generated
         runCatching { encrypt(generated) }.onSuccess { encrypted ->
-            preferences.edit().putString(key, encrypted).apply()
+            preferences.edit().putString(key, encrypted).commit()
         }
         return generated
     }
@@ -46,9 +46,15 @@ internal class RouterCredentials private constructor(
         private const val ALIAS = "aragent_router_keys"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
-        fun from(context: Context): RouterCredentials = RouterCredentials(
-            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE),
-        )
+        @Volatile
+        private var instance: RouterCredentials? = null
+
+        fun from(context: Context): RouterCredentials =
+            instance ?: synchronized(this) {
+                instance ?: RouterCredentials(
+                    context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE),
+                ).also { instance = it }
+            }
 
         fun newKey(random: SecureRandom = SecureRandom()): String {
             val bytes = ByteArray(32)

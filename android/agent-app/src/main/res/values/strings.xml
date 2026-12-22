@@ -20,6 +20,9 @@
     <string name="status_cancelled">Cancelled</string>
     <string name="status_stopped">Stopped</string>
     <string name="status_error">Error</string>
+    <string name="chat_todo_done">All tasks done</string>
+    <string name="chat_todo_expand">Show task list</string>
+    <string name="chat_todo_collapse">Hide task list</string>
 
     <string name="context_no_session">No session</string>
     <string name="context_session">Session %1$s</string>

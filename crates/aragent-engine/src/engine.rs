@@ -45,7 +45,7 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
 	fn default() -> Self {
 		Self {
-			max_steps:         8,
+			max_steps:         50,
 			max_output_bytes:  262_144,
 			max_text_bytes:    1_048_576,
 			default_workspace: "default".to_string(),

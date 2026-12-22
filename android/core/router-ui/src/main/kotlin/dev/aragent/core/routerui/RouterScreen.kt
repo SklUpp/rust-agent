@@ -21,12 +21,10 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,13 +36,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -80,7 +79,6 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewClientCompat
 import androidx.webkit.WebViewFeature
 import dev.aragent.core.ui.AragentDimensTokens
-import dev.aragent.core.ui.AragentPill
 import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.EmptyStateCard
 import dev.aragent.core.ui.ErrorBannerCard
@@ -116,7 +114,7 @@ fun RouterScreen(
     var panelFailure by remember(panelUrl) { mutableStateOf<RouterPanelFailure?>(null) }
     var renderEpoch by remember(panelUrl) { mutableIntStateOf(0) }
     var copiedUrl by remember(state.baseUrl) { mutableStateOf(false) }
-    var showDetails by rememberSaveable { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
@@ -150,18 +148,6 @@ fun RouterScreen(
         state.error != null -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.outline
     }
-    val statusContainer = when {
-        state.busy -> MaterialTheme.colorScheme.tertiaryContainer
-        state.running -> statusColors.successContainer
-        state.error != null -> MaterialTheme.colorScheme.errorContainer
-        else -> MaterialTheme.colorScheme.surfaceContainerHighest
-    }
-    val statusContent = when {
-        state.busy -> MaterialTheme.colorScheme.onTertiaryContainer
-        state.running -> statusColors.onSuccessContainer
-        state.error != null -> MaterialTheme.colorScheme.onErrorContainer
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
     val mappedError = state.error?.let { routerErrorMessageRes(it) }
     val routerError = when {
         state.error == null -> null
@@ -190,46 +176,24 @@ fun RouterScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                 ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.Router,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(spacing.xl),
+                    StatusDot(
+                        color = statusDotColor,
+                        description = statusDescription,
+                        modifier = Modifier.semantics { stateDescription = statusDescription },
                     )
                     Text(
-                        text = origin,
+                        text = "$origin:${state.expectedPort}",
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clearAndSetSemantics {
+                                contentDescription = portDescription
+                            },
                     )
-                    Text(
-                        text = ":${state.expectedPort}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        modifier = Modifier.clearAndSetSemantics {
-                            contentDescription = portDescription
-                        },
-                    )
-                    AragentPill(
-                        text = statusLabel,
-                        leading = {
-                            StatusDot(color = statusDotColor, description = statusDescription)
-                        },
-                        container = statusContainer,
-                        contentColor = statusContent,
-                        modifier = Modifier.semantics { stateDescription = statusDescription },
-                    )
-                }
-
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
-                ) {
                     if (state.running) {
                         FilledTonalButton(
                             onClick = onStop,
@@ -267,171 +231,110 @@ fun RouterScreen(
                             Text(stringResource(R.string.router_action_start), maxLines = 1)
                         }
                     }
-                    if (panelUrl != null) {
+                    Box {
                         IconButton(
-                            onClick = { openInBrowser(context, panelUrl) },
+                            onClick = { menuOpen = true },
                             modifier = Modifier.size(dimens.touchTarget),
                         ) {
                             Icon(
-                                imageVector = AragentIcons.Outlined.OpenInBrowser,
-                                contentDescription = stringResource(R.string.router_action_open_in_browser),
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = stringResource(R.string.router_action_more),
                                 modifier = Modifier.size(spacing.xl),
                             )
                         }
-                    }
-                    if (panelUrl != null && canGoBack) {
-                        IconButton(
-                            onClick = { webViewRef?.goBack() },
-                            modifier = Modifier.size(dimens.touchTarget),
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = stringResource(R.string.router_action_panel_back),
-                                modifier = Modifier.size(spacing.xl),
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = { showDetails = !showDetails },
-                        modifier = Modifier.size(dimens.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = if (showDetails) {
-                                AragentIcons.Outlined.ExpandLess
-                            } else {
-                                AragentIcons.Outlined.ExpandMore
-                            },
-                            contentDescription = stringResource(
-                                if (showDetails) {
-                                    R.string.router_action_hide_details
-                                } else {
-                                    R.string.router_action_show_details
-                                },
-                            ),
-                            modifier = Modifier.size(spacing.xl),
-                        )
-                    }
-                    if (panelUrl != null && panelFailure == null) {
-                        IconButton(
-                            onClick = {
-                                webViewRef?.let { view ->
-                                    val current = view.url
-                                    if (current != null &&
-                                        RouterUrlGuard.isLocalManagementNavigation(current, state.expectedPort)
-                                    ) {
-                                        view.reload()
-                                    } else if (RouterUrlGuard.isAllowedPanelUrl(panelUrl, state.expectedPort)) {
-                                        view.loadUrl(panelUrl, panelAuthHeaders(managementKey))
-                                    }
-                                }
-                            },
-                            modifier = Modifier.size(dimens.touchTarget),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = stringResource(R.string.router_action_reload_panel),
-                                modifier = Modifier.size(spacing.xl),
-                            )
-                        }
-                    } else if (panelUrl == null) {
-                        IconButton(
-                            onClick = onRefresh,
-                            modifier = Modifier.size(dimens.touchTarget),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = stringResource(R.string.router_action_refresh_status),
-                                modifier = Modifier.size(spacing.xl),
-                            )
-                        }
-                    }
-                }
-
-                AnimatedVisibility(visible = showDetails) {
-                    Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
-                        state.baseUrl?.let { url ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                            ) {
-                                Text(
-                                    text = url,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
+                            if (panelUrl != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = stringResource(R.string.router_action_open_in_browser),
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        openInBrowser(context, panelUrl)
+                                    },
+                                    modifier = Modifier.heightIn(min = dimens.touchTarget),
                                 )
-                                IconButton(
+                            }
+                            if (panelUrl != null && canGoBack) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = stringResource(R.string.router_action_panel_back),
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        webViewRef?.goBack()
+                                    },
+                                    modifier = Modifier.heightIn(min = dimens.touchTarget),
+                                )
+                            }
+                            if (panelUrl != null && panelFailure == null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = stringResource(R.string.router_action_reload_panel),
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        webViewRef?.let { view ->
+                                            val current = view.url
+                                            if (current != null &&
+                                                RouterUrlGuard.isLocalManagementNavigation(current, state.expectedPort)
+                                            ) {
+                                                view.reload()
+                                            } else if (RouterUrlGuard.isAllowedPanelUrl(panelUrl, state.expectedPort)) {
+                                                view.loadUrl(panelUrl, panelAuthHeaders(managementKey))
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = dimens.touchTarget),
+                                )
+                            } else if (panelUrl == null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = stringResource(R.string.router_action_refresh_status),
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        onRefresh()
+                                    },
+                                    modifier = Modifier.heightIn(min = dimens.touchTarget),
+                                )
+                            }
+                            state.baseUrl?.let { url ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = stringResource(
+                                                if (copiedUrl) {
+                                                    R.string.router_action_copied_url
+                                                } else {
+                                                    R.string.router_action_copy_url
+                                                },
+                                            ),
+                                            maxLines = 1,
+                                        )
+                                    },
                                     onClick = {
                                         clipboard.setText(AnnotatedString(url))
                                         copiedUrl = true
+                                        menuOpen = false
                                     },
-                                    modifier = Modifier.size(dimens.touchTarget),
-                                ) {
-                                    Icon(
-                                        imageVector = AragentIcons.Outlined.ContentCopy,
-                                        contentDescription = stringResource(
-                                            if (copiedUrl) {
-                                                R.string.router_action_copied_url
-                                            } else {
-                                                R.string.router_action_copy_url
-                                            },
-                                        ),
-                                        modifier = Modifier.size(spacing.lg),
-                                    )
-                                }
-                            }
-                        }
-
-                        if (state.callbackPorts.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                                verticalArrangement = Arrangement.spacedBy(spacing.xs),
-                            ) {
-                                state.callbackPorts.forEach { cb ->
-                                    val callbackDotColor = when {
-                                        cb.error != null -> MaterialTheme.colorScheme.error
-                                        cb.bound -> statusColors.success
-                                        else -> MaterialTheme.colorScheme.error
-                                    }
-                                    val callbackContainer = when {
-                                        cb.error != null -> MaterialTheme.colorScheme.errorContainer
-                                        cb.bound -> statusColors.successContainer
-                                        else -> MaterialTheme.colorScheme.surfaceContainerHighest
-                                    }
-                                    val callbackContent = when {
-                                        cb.error != null -> MaterialTheme.colorScheme.onErrorContainer
-                                        cb.bound -> statusColors.onSuccessContainer
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                    val callbackDescription = stringResource(
-                                        when {
-                                            cb.error != null -> R.string.router_callback_error
-                                            cb.bound -> R.string.router_callback_bound
-                                            else -> R.string.router_callback_unbound
-                                        },
-                                        cb.provider,
-                                        cb.port,
-                                    )
-                                    AragentPill(
-                                        text = stringResource(
-                                            R.string.router_callback_port,
-                                            cb.provider,
-                                            cb.port,
-                                        ),
-                                        leading = {
-                                            StatusDot(color = callbackDotColor)
-                                        },
-                                        container = callbackContainer,
-                                        contentColor = callbackContent,
-                                        modifier = Modifier.clearAndSetSemantics {
-                                            contentDescription = callbackDescription
-                                        },
-                                    )
-                                }
+                                    modifier = Modifier.heightIn(min = dimens.touchTarget),
+                                )
                             }
                         }
                     }

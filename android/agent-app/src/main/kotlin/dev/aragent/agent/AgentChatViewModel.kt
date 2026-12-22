@@ -167,7 +167,6 @@ class AgentChatViewModel(
     }
 
     fun providerManagementSecret(): String {
-        cachedManagementSecret?.let { return it }
         return runtime.managementSecret().also { cachedManagementSecret = it }
     }
 

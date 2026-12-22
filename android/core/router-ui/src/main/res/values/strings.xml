@@ -16,6 +16,7 @@
     <string name="router_action_copied_url">Copied URL</string>
     <string name="router_action_reload_panel">Reload panel</string>
     <string name="router_action_refresh_status">Refresh status</string>
+    <string name="router_action_more">More actions</string>
     <string name="router_action_retry">Retry</string>
     <string name="router_action_start_router">Start router</string>
 

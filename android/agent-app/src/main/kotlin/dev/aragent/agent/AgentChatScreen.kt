@@ -1,6 +1,7 @@
 package dev.aragent.agent
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,12 +11,14 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -53,6 +56,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDecoration
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aragent.core.chatui.AssistantMessageCard
@@ -512,6 +522,15 @@ private fun ChatContent(
                     contentDescription = stringResource(R.string.open_menu),
                 )
             }
+            val todoItems = remember(state.timeline) { latestTodoItems(state.timeline) }
+            if (todoItems.isNotEmpty()) {
+                TodoFloatingBar(
+                    items = todoItems,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 56.dp, top = 8.dp, end = 8.dp),
+                )
+            }
         }
         val approval = state.approval
         if (approval != null) {
@@ -672,6 +691,150 @@ private sealed interface TimelineRow {
         val summary: ChatTurnSummary,
     ) : TimelineRow {
         override val key: String get() = "turn-meta-$lastEntryKey"
+    }
+}
+
+private data class TodoUiItem(val content: String, val status: String)
+
+private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> {
+    val tool = timeline.lastOrNull {
+        it is ChatTimelineItem.Tool &&
+            it.tool.name.equals("todo", ignoreCase = true) &&
+            !it.tool.running &&
+            it.tool.output.isNotBlank()
+    } as? ChatTimelineItem.Tool ?: return emptyList()
+    val start = tool.tool.output.indexOf('{')
+    val end = tool.tool.output.lastIndexOf('}')
+    if (start < 0 || end <= start) return emptyList()
+    val root = runCatching {
+        Json.parseToJsonElement(tool.tool.output.substring(start, end + 1)) as? JsonObject
+    }.getOrNull() ?: return emptyList()
+    val phases = root["phases"]?.jsonArray ?: return emptyList()
+    val result = ArrayList<TodoUiItem>()
+    for (phase in phases) {
+        val tasks = phase.jsonObject["tasks"]?.jsonArray ?: continue
+        for (task in tasks) {
+            val obj = task.jsonObject
+            val content = obj["content"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() } ?: continue
+            val status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "pending"
+            result += TodoUiItem(content = content, status = status)
+        }
+    }
+    return result
+}
+
+private fun todoStatusGlyph(status: String): String = when (status) {
+    "completed" -> "✓"
+    "in_progress" -> "●"
+    "blocked" -> "!"
+    "abandoned" -> "—"
+    else -> "○"
+}
+
+@Composable
+private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifier) {
+    var expanded by remember { mutableStateOf(false) }
+    val current = items.firstOrNull { it.status == "in_progress" }
+        ?: items.firstOrNull { it.status == "pending" }
+        ?: items.firstOrNull { it.status == "blocked" }
+    val doneCount = items.count { it.status == "completed" }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .semantics {
+                    contentDescription = stringResource(
+                        if (expanded) R.string.chat_todo_collapse else R.string.chat_todo_expand,
+                    )
+                },
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = if (expanded) "▴" else "▾",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = current?.content ?: stringResource(R.string.chat_todo_done),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "$doneCount/${items.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (expanded) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(248.dp)
+                        .padding(vertical = 4.dp),
+                ) {
+                    items(items.size) { index ->
+                        val item = items[index]
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = todoStatusGlyph(item.status),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = when (item.status) {
+                                        "completed" -> MaterialTheme.colorScheme.tertiary
+                                        "in_progress" -> MaterialTheme.colorScheme.primary
+                                        "blocked" -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                                Text(
+                                    text = item.content,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        textDecoration = if (item.status == "completed") {
+                                            TextDecoration.LineThrough
+                                        } else {
+                                            TextDecoration.None
+                                        },
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
