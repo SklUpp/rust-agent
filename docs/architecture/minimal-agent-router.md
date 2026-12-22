@@ -441,6 +441,9 @@ brush-shell выполняется с cwd в workspace; при отмене/time
   разворачивает, long-press копирует input/output раздельно; прочие OMP/brush-инструменты пока
   generic-рендер сырых args/output до backend-событий. Request/turn/tool failures при этом
   пишутся warning/error в logcat (`AragentAgent`) без содержимого prompt/args/output.
+  Верхний анимированный progress-bar удалён (прогресс — activity/status bar), FAB бокового меню
+  прячет клавиатуру при открытии, отступы экрана — минимальная 8/10dp шкала при сохранении
+  48dp touch targets.
   Над composer — `ChatActivityBar` (Thinking/Responding/Using tool/Cancelling) либо inline
   `ApprovalCard` с args-copy и Allow/Deny. `SessionsSheet` — единый прокручиваемый `LazyColumn`
   с header (refresh, Session info, New session), поиском, фильтром All projects/Current folder

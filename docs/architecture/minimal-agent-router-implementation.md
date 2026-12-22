@@ -474,6 +474,13 @@ closing-bracket-only строкам (упрощённая лексическая
   агрегированные `in/out` токены в баре заменены на иконки/контекст; legacy-параметры
   `status`/`active`/`tokensIn`/`tokensOut`/`cacheRead`/`cacheWrite` сохранены в сигнатуре для
   совместимости. Публичные сигнатуры общих компонентов сохранены для legacy.
+- Хром экрана чата в `agent-app`: верхний анимированный progress-bar (`LinearProgressIndicator`
+  при `state.running`) удалён — прогресс показывают `ChatActivityBar` и статус-бар; FAB
+  бокового меню при открытии прячет клавиатуру (`LocalSoftwareKeyboardController.hide()`
+  перед `onOpenSidebar()`). Отступы приведены к минимальной шкале: гаттеры экрана 8dp,
+  внутренности карточек 10dp по горизонтали / 6dp по вертикали, секции инструментов 10dp,
+  футер turn без горизонтального паддинга (выравнивание по гаттеру); touch targets >=48dp и
+  одноразовый `imePadding` колонки сохранены.
 - `android/core/router-ui` (namespace/package `dev.aragent.core.routerui`) выносит из
   `feature:router` в общий модуль: `RouterScreen`, `RouterUiState`, `RouterErrorCodes`,
   `OAuthCallbackPort`, `RouterStatusParser`/`RouterStatusSnapshot`, `RouterUrlGuard` и строки
