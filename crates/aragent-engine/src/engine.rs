@@ -915,6 +915,11 @@ impl SessionActor {
 			// previous tool batch. Cancel/max-steps above leave the queue
 			// intact for the follow-up drain at the actor loop top.
 			self.absorb_steers(turn_id, shared_records, &cancel).await?;
+			if is_cancelled(&cancel) {
+				return self
+					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
+					.await;
+			}
 
 			let mut messages: Vec<Message> = context_blocks
 				.iter()
@@ -1040,6 +1045,11 @@ impl SessionActor {
 				if self.absorb_steers(turn_id, shared_records, &cancel).await? {
 					continue;
 				}
+				if is_cancelled(&cancel) {
+					return self
+						.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
+						.await;
+				}
 				return self
 					.finish_turn(turn_id, TurnStatus::Completed, None, None)
 					.await;
@@ -1060,6 +1070,11 @@ impl SessionActor {
 				// by the actor loop top.
 				if self.absorb_steers(turn_id, shared_records, &cancel).await? {
 					continue;
+				}
+				if is_cancelled(&cancel) {
+					return self
+						.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
+						.await;
 				}
 				return self
 					.finish_turn(turn_id, TurnStatus::Completed, None, None)
