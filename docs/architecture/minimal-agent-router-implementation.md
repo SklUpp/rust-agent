@@ -348,7 +348,7 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
 ```json
 {"v":1,"kind":"event","type":"assistant.delta","session_id":"...","turn_id":"...","text":"..."}
 {"v":1,"kind":"event","type":"assistant.reasoning_delta","session_id":"...","turn_id":"...","text":"..."}
-{"v":1,"kind":"event","type":"approval.requested","request_id":"...","session_id":"...","call_id":"...","tool":"bash","summary":"..."}
+{"v":1,"kind":"event","type":"approval.requested","request_id":"...","session_id":"...","call_id":"...","tool":"bash","summary":"...","arguments":{...}}
 ```
 
 Durable-события (`assistant.message`, `tool.result`, `turn.finished`) дополнительно несут

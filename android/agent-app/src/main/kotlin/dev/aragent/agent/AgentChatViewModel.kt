@@ -772,14 +772,9 @@ class AgentChatViewModel(
                                 createdAt = obj.longOrNull("created_at") ?: 0L,
                                 workspace = obj.stringOrNull("workspace").orEmpty(),
                                 title = obj.stringOrNull("title").orEmpty(),
-                                lastActivityAt = obj.longOrNull("last_activity_at")
-                                    ?: obj.longOrNull("updated_at")
-                                    ?: obj.longOrNull("lastActivityAt"),
-                                fileSizeBytes = obj.longOrNull("file_size_bytes")
-                                    ?: obj.longOrNull("size_bytes")
-                                    ?: obj.longOrNull("fileSizeBytes"),
-                                messageCount = obj.longOrNull("message_count")
-                                    ?: obj.longOrNull("messageCount"),
+                                lastActivityAt = obj.longOrNull("last_activity_at"),
+                                fileSizeBytes = obj.longOrNull("file_size_bytes"),
+                                messageCount = obj.longOrNull("message_count"),
                                 model = obj.stringOrNull("model").orEmpty(),
                             )
                         }
@@ -1947,15 +1942,10 @@ private data class AssistantUsage(
 private fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
     val usage = element as? JsonObject ?: return null
     return AssistantUsage(
-        inputTokens = usage.longOrNull("input_tokens")
-            ?: usage.longOrNull("prompt_tokens"),
-        outputTokens = usage.longOrNull("output_tokens")
-            ?: usage.longOrNull("completion_tokens"),
-        cacheReadTokens = usage.longOrNull("cache_read_tokens")
-            ?: usage.longOrNull("cached_tokens")
-            ?: usage.longOrNull("cache_read_input_tokens"),
-        cacheWriteTokens = usage.longOrNull("cache_write_tokens")
-            ?: usage.longOrNull("cache_creation_input_tokens"),
+        inputTokens = usage.longOrNull("input_tokens"),
+        outputTokens = usage.longOrNull("output_tokens"),
+        cacheReadTokens = usage.longOrNull("cache_read_tokens"),
+        cacheWriteTokens = usage.longOrNull("cache_write_tokens"),
     )
 }
 

@@ -393,9 +393,9 @@ brush-shell выполняется с cwd в workspace; при отмене/time
 - `assistant.delta` — transient `{session_id, turn_id, text}`;
 - `assistant.reasoning_delta` — transient `{session_id, turn_id, text}`;
 - `assistant.message` — durable `{session_id, seq, ts, turn_id, text, tool_calls?, reasoning?, usage?}`;
-- `tool.started` — transient `{session_id, call_id, name}`;
-- `tool.result` — durable `{session_id, seq, ts, call_id, ok, content?, error?, truncated, edit_context_before?, edit_context_after?}` (`edit_context_*` — только успешный `edit`: до 3 строк контекста вокруг замены из pre-edit файла, after-context с closing-bracket-only расширением);
-- `approval.requested` — `{request_id, session_id, call_id, tool, summary}`;
+- `tool.started` — transient `{session_id, call_id, name, arguments, args_summary?}`;
+- `tool.result` — durable `{session_id, seq, ts, call_id, ok, content?, error?, truncated, details?, edit_context_before?, edit_context_after?}` (`details` — структурированный результат инструмента, напр. фазы `todo`; `edit_context_*` — только успешный `edit`: до 3 строк контекста вокруг замены из pre-edit файла, after-context с closing-bracket-only расширением);
+- `approval.requested` — `{request_id, session_id, call_id, tool, summary, arguments}`;
 - `turn.finished` — durable `{session_id, seq, ts, turn_id, status, error?, reason?}`.
 
 `usage` — optional provider-счётчики (`input_tokens`, `output_tokens`, `cache_read_tokens`,
