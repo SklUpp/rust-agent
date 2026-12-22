@@ -409,8 +409,17 @@ fn read_windowed(target: &Path, offset: usize, limit: Option<usize>) -> Result<S
 			truncated = true;
 			break;
 		}
-		let line = String::from_utf8(bytes)
-			.map_err(|_| ApiError::invalid_request("file is not valid UTF-8"))?;
+		let line = match std::str::from_utf8(&bytes) {
+			Ok(text) => text.to_owned(),
+			Err(error) if overflow && error.error_len().is_none() => {
+				// Budget cut inside a multi-byte character: keep the
+				// valid prefix (truncation marker follows).
+				std::str::from_utf8(&bytes[..error.valid_up_to()])
+					.expect("valid prefix")
+					.to_owned()
+			},
+			Err(_) => return Err(ApiError::invalid_request("file is not valid UTF-8")),
+		};
 		if !first {
 			out.push('\n');
 		}
@@ -978,6 +987,30 @@ mod tests {
 			.await
 			.expect("first-lines read");
 		assert_eq!(head, "line\nline");
+		let _ = fs::remove_dir_all(root);
+	}
+
+	#[tokio::test]
+	async fn oversized_read_truncates_inside_multibyte_char() {
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		let cap = MAX_READ_BYTES as usize;
+		// First line leaves exactly 1 byte of budget (after the separator)
+		// for the next line, whose first char is the 3-byte '€' — the cap
+		// cut lands inside the character.
+		let mut content = "a".repeat(cap - 2);
+		content.push('\n');
+		content.push_str(&"€".repeat(64));
+		content.push('\n');
+		content.push_str(&"b".repeat(1024));
+		assert!(content.len() as u64 > MAX_READ_BYTES);
+		fs::write(root.join("mb.txt"), &content).expect("write mb");
+		let out = workspace
+			.read_text("mb.txt", None, None)
+			.await
+			.expect("multibyte boundary truncates cleanly");
+		assert!(out.contains("[truncated: 4 MiB read cap reached]"), "marker present");
+		assert_eq!(out.bytes().filter(|byte| *byte == 0xE2).count(), 0, "incomplete sequence dropped");
 		let _ = fs::remove_dir_all(root);
 	}
 

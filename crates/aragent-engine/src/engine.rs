@@ -5932,8 +5932,8 @@ mod tests {
 			.await
 			.expect("bash abs cwd");
 		let recorded = commands.lock().expect("commands").clone();
-		assert_eq!(recorded[0].0, "(cd -- 'sub' && pwd)", "relative cwd (no workspace root) unchanged");
-		assert_eq!(recorded[1].0, "(cd -- '/abs/dir' && pwd)");
+		assert_eq!(recorded[0].0, "(cd -- 'sub' && pwd\n)", "relative cwd (no workspace root) unchanged");
+		assert_eq!(recorded[1].0, "(cd -- '/abs/dir' && pwd\n)");
 		for key in ["pty", "async"] {
 			let err = actor
 				.execute_tool_inner("bash", &json!({"command": "pwd", key: true}), &cancel, "")
