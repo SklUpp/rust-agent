@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::{
 	domain::{
 		AgentEvent, ApiError, AssistantMessageData, ContextUsage, ErrorCode, EventKind, JournalEvent,
-		Message, MessageRole, ModelDelta, ModelRequest, Result, SessionSnapshot, ToolCall,
+		Message, MessageRole, ModelDelta, ModelRequest, ModelUsage, Result, SessionSnapshot, ToolCall,
 		ToolResultData, TurnFinishedData, TurnStatus, UserMessageData, unique_id,
 		validate_session_id,
 	},
@@ -811,7 +811,7 @@ impl SessionActor {
 	}
 
 	fn context_for(&self, data: &AssistantMessageData) -> Option<ContextUsage> {
-		let usage = data.usage.as_ref()?;
+		let usage = data.usage.as_ref().filter(|usage| usage.has_token_counts())?;
 		let window = data
 			.model
 			.as_deref()
@@ -1152,13 +1152,26 @@ impl SessionActor {
 			// retried stream reuses tool slots, so `tool.arguments_delta`
 			// previews are keyed by attempt as well as slot.
 			let stream_attempt = Arc::new(AtomicU32::new(0));
+			// First-delta stamp for this step's attempts (reset per
+			// attempt below); measured TTFT is attempt-start → first
+			// `on_delta` fire (OMP TS usage-row.ts:61-63).
+			let first_delta_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
 			let on_delta: DeltaCallback = {
 				let sink = self.sink.clone();
 				let session_id = self.session_id.clone();
 				let attempt_reasoning = Arc::clone(&attempt_reasoning);
 				let stream_attempt = Arc::clone(&stream_attempt);
+				let first_delta_at = Arc::clone(&first_delta_at);
 				let turn_id = turn_id.to_string();
-				Arc::new(move |delta: ModelDelta| match delta {
+				Arc::new(move |delta: ModelDelta| {
+					{
+						let mut slot =
+							first_delta_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+						if slot.is_none() {
+							*slot = Some(Instant::now());
+						}
+					}
+					match delta {
 					ModelDelta::Text(text) => {
 						if !text.is_empty() {
 							sink.emit(AgentEvent::AssistantDelta {
@@ -1197,11 +1210,15 @@ impl SessionActor {
 							});
 						}
 					},
+					}
 				})
 			};
 			let mut attempt = 0u32;
-			let response = loop {
+			let mut attempt_started_at = Instant::now();
+			let mut response = loop {
 				attempt_reasoning.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+				*first_delta_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+				attempt_started_at = Instant::now();
 				match self.model.stream(request.clone(), cancel.clone(), on_delta.clone()).await {
 					Ok(response) => break response,
 					Err(error) => {
@@ -1256,6 +1273,23 @@ impl SessionActor {
 			let truncated = response.finish_reason.as_deref().is_some_and(|reason| {
 				reason.eq_ignore_ascii_case("length") || reason.eq_ignore_ascii_case("max_tokens")
 			});
+			// Per-request timing (OMP TS usage-row.ts:61-69): stamp the
+			// successful attempt's TTFT/duration onto its usage so turn
+			// folds can sum durations and footers can show TTFT when
+			// measured. A usage-less response gains a timing-only record
+			// (measured values only — no token counts are invented).
+			let first_delta = *first_delta_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+			let usage = response.usage.get_or_insert_with(ModelUsage::default);
+			if usage.ttft_ms.is_none() {
+				usage.ttft_ms = first_delta.map(|at| {
+					u64::try_from(at.duration_since(attempt_started_at).as_millis()).unwrap_or(u64::MAX)
+				});
+			}
+			if usage.duration_ms.is_none() {
+				usage.duration_ms = Some(
+					u64::try_from(attempt_started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+				);
+			}
 
 			let assistant_data = AssistantMessageData {
 				text: response.text,
@@ -3449,6 +3483,7 @@ impl AppHost {
 			EventKind::AssistantMessage { data, .. } => data
 				.usage
 				.as_ref()
+				.filter(|usage| usage.has_token_counts())
 				.map(|usage| (usage.clone(), data.model.clone())),
 			_ => None,
 		}) {
@@ -5341,6 +5376,7 @@ mod tests {
 			cache_read_tokens: Some(2),
 			cache_write_tokens: Some(1),
 			reasoning_tokens: None,
+			..Default::default()
 		};
 		let event = JournalEvent {
 			seq: 2,

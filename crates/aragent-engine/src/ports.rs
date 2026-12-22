@@ -387,6 +387,10 @@ fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 		&& usage.cache_read_tokens.is_none()
 		&& usage.cache_write_tokens.is_none()
 		&& usage.reasoning_tokens.is_none()
+		&& usage.ttft_ms.is_none()
+		&& usage.duration_ms.is_none()
+		&& usage.cost.is_none()
+		&& usage.premium_requests.is_none()
 	{
 		return;
 	}
@@ -401,6 +405,19 @@ fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 	add(&mut slot.cache_read_tokens, usage.cache_read_tokens);
 	add(&mut slot.cache_write_tokens, usage.cache_write_tokens);
 	add(&mut slot.reasoning_tokens, usage.reasoning_tokens);
+	// TTFT is a latency, not a counter: a turn/session rollup keeps the
+	// first measured request's value (time to the turn's first token).
+	if slot.ttft_ms.is_none() {
+		slot.ttft_ms = usage.ttft_ms;
+	}
+	// Durations sum per-request stream time so footer throughput divides
+	// by model time (OMP TS usage-row.ts:64-69), never by the whole
+	// multi-step turn wall-clock (which includes tool execution).
+	add(&mut slot.duration_ms, usage.duration_ms);
+	if let Some(cost) = usage.cost.filter(|cost| cost.is_finite()) {
+		slot.cost = Some(slot.cost.unwrap_or(0.0) + cost);
+	}
+	add(&mut slot.premium_requests, usage.premium_requests);
 }
 
 /// Per-turn rollups folded from durable journal events in journal order.
@@ -517,6 +534,18 @@ pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
 		stats.cache_read_tokens = total.cache_read_tokens;
 		stats.cache_write_tokens = total.cache_write_tokens;
 		stats.reasoning_tokens = total.reasoning_tokens;
+		// Total excludes cache-read (see `SessionStats::total_tokens`)
+		// and reasoning (already inside output).
+		let total_tokens = [total.input_tokens, total.output_tokens, total.cache_write_tokens]
+			.into_iter()
+			.fold(None, |acc: Option<u64>, value| {
+				value.map(|value| acc.unwrap_or(0).saturating_add(value)).or(acc)
+			});
+		stats.total_tokens = total_tokens;
+		stats.cost = total.cost;
+		stats.premium_requests = total.premium_requests;
+		stats.ttft_ms = total.ttft_ms;
+		stats.duration_ms = total.duration_ms;
 	}
 	stats
 }
@@ -1137,6 +1166,10 @@ mod tests {
 							cache_read_tokens: Some(2),
 							cache_write_tokens: Some(1),
 							reasoning_tokens: None,
+							ttft_ms: Some(120),
+							duration_ms: Some(800),
+							cost: Some(0.25),
+							premium_requests: Some(1),
 						}),
 						model: Some("m1".to_string()),
 					},
@@ -1187,6 +1220,10 @@ mod tests {
 							cache_read_tokens: None,
 							cache_write_tokens: None,
 							reasoning_tokens: None,
+							ttft_ms: Some(50),
+							duration_ms: Some(200),
+							cost: Some(0.1),
+							premium_requests: None,
 						}),
 						model: None,
 					},
@@ -1205,6 +1242,10 @@ mod tests {
 		let usage0 = turns[0].usage.as_ref().expect("usage");
 		assert_eq!(usage0.input_tokens, Some(10));
 		assert_eq!(usage0.cache_write_tokens, Some(1));
+		assert_eq!(usage0.ttft_ms, Some(120));
+		assert_eq!(usage0.duration_ms, Some(800));
+		assert_eq!(usage0.cost, Some(0.25));
+		assert_eq!(usage0.premium_requests, Some(1));
 		assert_eq!(turns[1].status, "interrupted");
 		assert_eq!(turns[1].finished_at, None);
 		let stats = session_stats(&events);
@@ -1218,6 +1259,13 @@ mod tests {
 		assert_eq!(stats.tokens_out, Some(5));
 		assert_eq!(stats.cache_read_tokens, Some(2));
 		assert_eq!(stats.cache_write_tokens, Some(1));
+		// total = in(13) + out(5) + cache-write(1); cache-read(2) excluded.
+		assert_eq!(stats.total_tokens, Some(19));
+		assert_eq!(stats.ttft_ms, Some(120));
+		assert_eq!(stats.duration_ms, Some(1000));
+		assert_eq!(stats.premium_requests, Some(1));
+		let cost = stats.cost.expect("cost");
+		assert!((cost - 0.35).abs() < f64::EPSILON, "cost={cost}");
 	}
 
 	#[test]

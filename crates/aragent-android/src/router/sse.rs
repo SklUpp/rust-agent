@@ -114,6 +114,18 @@ fn has_usage(usage: &ModelUsage) -> bool {
 		|| usage.cache_read_tokens.is_some()
 		|| usage.cache_write_tokens.is_some()
 		|| usage.reasoning_tokens.is_some()
+		|| usage.cost.is_some()
+		|| usage.premium_requests.is_some()
+}
+
+/// Provider-reported total cost: a bare numeric `cost` (OpenRouter-style)
+/// or a `cost.total` object. Absent stays `None` — the router model
+/// listing carries no pricing, so cost is never derived locally.
+fn usage_cost(usage: &Map<String, Value>) -> Option<f64> {
+	let cost = usage.get("cost")?;
+	cost.as_f64()
+		.or_else(|| cost.get("total").and_then(Value::as_f64))
+		.filter(|value| value.is_finite() && *value >= 0.0)
 }
 
 fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
@@ -164,6 +176,10 @@ fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		cache_write_tokens,
 		reasoning_tokens: nested_usage_count(usage, "completion_tokens_details", "reasoning_tokens")
 			.or_else(|| usage_count(usage, "reasoning_tokens")),
+		ttft_ms: None,
+		duration_ms: None,
+		cost: usage_cost(usage),
+		premium_requests: usage_count_any(usage, &["premium_requests", "premiumRequests"]),
 	};
 	has_usage(&parsed).then_some(parsed)
 }
@@ -1887,6 +1903,7 @@ mod tests {
 				cache_read_tokens: None,
 				cache_write_tokens: None,
 				reasoning_tokens: None,
+				..Default::default()
 			})
 		);
 
@@ -2001,6 +2018,7 @@ mod tests {
 				cache_read_tokens: Some(4),
 				cache_write_tokens: Some(7),
 				reasoning_tokens: None,
+				..Default::default()
 			})
 		);
 		let deltas = deltas.lock().expect("deltas").clone();
@@ -2027,6 +2045,7 @@ mod tests {
 				cache_read_tokens: Some(9),
 				cache_write_tokens: Some(3),
 				reasoning_tokens: None,
+				..Default::default()
 			}
 		);
 		let aliases = parse_usage(Some(&json!({
@@ -2044,6 +2063,7 @@ mod tests {
 				cache_read_tokens: Some(8),
 				cache_write_tokens: Some(6),
 				reasoning_tokens: None,
+				..Default::default()
 			}
 		);
 		let top_cached = parse_usage(Some(&json!({
@@ -2061,6 +2081,7 @@ mod tests {
 				cache_read_tokens: Some(5),
 				cache_write_tokens: Some(3),
 				reasoning_tokens: None,
+				..Default::default()
 			}
 		);
 		let reasoning = parse_usage(Some(&json!({
@@ -2073,6 +2094,23 @@ mod tests {
 		let reasoning_only =
 			parse_usage(Some(&json!({"reasoning_tokens": 7}))).expect("reasoning-only usage");
 		assert_eq!(reasoning_only.reasoning_tokens, Some(7));
+		// Provider-reported cost/premium are carried verbatim when present.
+		let billed = parse_usage(Some(&json!({
+			"input_tokens": 1,
+			"output_tokens": 2,
+			"cost": 0.0015,
+			"premiumRequests": 3,
+		})))
+		.expect("billed usage");
+		assert_eq!(billed.cost, Some(0.0015));
+		assert_eq!(billed.premium_requests, Some(3));
+		let billed_total = parse_usage(Some(&json!({
+			"input_tokens": 1,
+			"cost": {"total": 0.25},
+		})))
+		.expect("cost.total usage");
+		assert_eq!(billed_total.cost, Some(0.25));
+		assert_eq!(billed_total.premium_requests, None);
 		assert!(parse_usage(Some(&json!({"total_tokens": 3}))).is_none());
 		assert!(parse_usage(Some(&json!("bad"))).is_none());
 	}
@@ -2091,6 +2129,7 @@ mod tests {
 				cache_read_tokens: Some(2),
 				cache_write_tokens: Some(1),
 				reasoning_tokens: None,
+				..Default::default()
 			}
 		);
 		let delta = delta_sink();

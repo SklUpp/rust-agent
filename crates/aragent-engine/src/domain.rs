@@ -400,6 +400,25 @@ pub struct SessionStats {
 	pub cache_write_tokens: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reasoning_tokens: Option<u64>,
+	/// Input + output + cache-write across the session. Cache-read is
+	/// excluded on purpose (OMP TS status-line `token_total`,
+	/// omp-work/packages/coding-agent/src/modes/components/status-line/segments.ts:424-438):
+	/// it re-reads the full cached context every turn, so counting it would
+	/// inflate the total by N×context. Reasoning is a subset of output.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub total_tokens: Option<u64>,
+	/// Provider-reported cost summed over requests that reported one;
+	/// `None` when no provider reported cost (never priced locally).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub cost: Option<f64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub premium_requests: Option<u64>,
+	/// First measured time-to-first-token of the session's first request.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ttft_ms: Option<u64>,
+	/// Sum of per-request stream durations (successful attempts only).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub duration_ms: Option<u64>,
 }
 
 /// One display row of the folded timeline projection (`ports::project_timeline`).
@@ -516,7 +535,7 @@ pub struct ModelRequest {
 	pub tools: Vec<ToolDefinition>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelUsage {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub input_tokens: Option<u64>,
@@ -528,6 +547,40 @@ pub struct ModelUsage {
 	pub cache_write_tokens: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reasoning_tokens: Option<u64>,
+	/// Engine-measured time from stream start to the first delta of this
+	/// request (milliseconds); `None` when no delta arrived (e.g. a
+	/// non-streaming response) or timing was not measured.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ttft_ms: Option<u64>,
+	/// Engine-measured duration of this request's successful stream
+	/// attempt, in milliseconds. Turn/session folds sum these so footer
+	/// throughput divides by model time, not tool/idle wall-clock.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub duration_ms: Option<u64>,
+	/// Provider-reported total cost for this request, when the provider
+	/// itself reports one in its usage payload. The router model listing
+	/// carries no pricing, so this stays `None` unless reported — it is
+	/// never derived from a local price table.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub cost: Option<f64>,
+	/// Provider-reported premium-request count for this request, when
+	/// reported; `None` otherwise (no local source exists to derive it).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub premium_requests: Option<u64>,
+}
+
+impl ModelUsage {
+	/// True when any token counter is present. Timing-only records
+	/// (engine-measured `ttft_ms`/`duration_ms` on a response whose
+	/// provider reported no usage) return false so context derivation
+	/// never reads them as a zero-token prompt.
+	pub fn has_token_counts(&self) -> bool {
+		self.input_tokens.is_some()
+			|| self.output_tokens.is_some()
+			|| self.cache_read_tokens.is_some()
+			|| self.cache_write_tokens.is_some()
+			|| self.reasoning_tokens.is_some()
+	}
 }
 
 /// Prompt-token load of the latest assistant reply against the model's
@@ -818,6 +871,7 @@ mod tests {
 				cache_read_tokens: Some(2),
 				cache_write_tokens: None,
 				reasoning_tokens: None,
+				..Default::default()
 			}),
 			model: Some("m-1".to_string()),
 		};
@@ -828,6 +882,10 @@ mod tests {
 		assert_eq!(value["usage"]["output_tokens"], 5);
 		assert_eq!(value["usage"]["cache_read_tokens"], 2);
 		assert!(value["usage"].get("cache_write_tokens").is_none());
+		assert!(value["usage"].get("ttft_ms").is_none());
+		assert!(value["usage"].get("duration_ms").is_none());
+		assert!(value["usage"].get("cost").is_none());
+		assert!(value["usage"].get("premium_requests").is_none());
 		assert_eq!(value["model"], "m-1");
 
 		let minimal: AssistantMessageData =
@@ -919,6 +977,7 @@ mod tests {
 			cache_read_tokens: Some(2),
 			cache_write_tokens: Some(1),
 			reasoning_tokens: None,
+			..Default::default()
 		};
 		let windowed = ContextUsage::from_usage(&usage, Some(1000));
 		assert_eq!(windowed.used_tokens, 11);

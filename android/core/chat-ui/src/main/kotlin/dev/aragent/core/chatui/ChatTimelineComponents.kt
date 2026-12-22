@@ -565,6 +565,21 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
             parts += if (it < 1000L) "${it}ms" else formatElapsed(it)
         }
         message.tokensPerSecond?.takeIf { it > 0.0 }?.let { parts += "%.1f tok/s".format(it) }
+        message.ttftMs?.takeIf { it > 0L }?.let {
+            parts += stringResource(
+                R.string.chat_metrics_ttft,
+                if (it < 1000L) "${it}ms" else formatElapsed(it),
+            )
+        }
+        message.cost?.takeIf { it > 0.0 }?.let {
+            parts += stringResource(
+                R.string.chat_metrics_cost,
+                String.format(Locale.US, "%.4f", it).trimEnd('0').trimEnd('.'),
+            )
+        }
+        message.premiumRequests?.takeIf { it > 0L }?.let {
+            parts += stringResource(R.string.chat_metrics_premium, formatTokens(it))
+        }
     }
     return parts.joinToString(" | ")
 }

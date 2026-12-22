@@ -40,6 +40,11 @@
     <string name="chat_stats_tokens_out">Output tokens</string>
     <string name="chat_stats_tool_calls">Tool calls</string>
     <string name="chat_stats_reasoning">Reasoning tokens</string>
+    <string name="chat_stats_total_tokens">Total tokens</string>
+    <string name="chat_stats_cache_read">Cache read tokens</string>
+    <string name="chat_stats_cache_write">Cache write tokens</string>
+    <string name="chat_stats_cost">Cost</string>
+    <string name="chat_stats_premium">Premium requests</string>
     <string name="chat_stats_size">Session size</string>
     <string name="chat_stats_updated">Updated</string>
     <string name="chat_interrupted_banner">Recovered interrupted work: %1$d unfinished tool call(s), %2$d interrupted turn(s).</string>

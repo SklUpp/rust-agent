@@ -97,6 +97,11 @@ data class UiSessionStats(
     val cacheReadTokens: Long? = null,
     val cacheWriteTokens: Long? = null,
     val reasoningTokens: Long? = null,
+    val totalTokens: Long? = null,
+    val cost: Double? = null,
+    val premiumRequests: Long? = null,
+    val ttftMs: Long? = null,
+    val durationMs: Long? = null,
 )
 
 /** Per-turn summary folded by the engine into the snapshot (snapshot.turns). */
@@ -109,6 +114,10 @@ data class UiTurnSummary(
     val tokensOut: Long? = null,
     val cacheReadTokens: Long? = null,
     val cacheWriteTokens: Long? = null,
+    val ttftMs: Long? = null,
+    val durationMs: Long? = null,
+    val cost: Double? = null,
+    val premiumRequests: Long? = null,
 )
 
 data class AgentChatUiState(
@@ -753,6 +762,11 @@ class AgentChatViewModel(
                         cacheReadTokens = stats.longOrNull("cache_read_tokens"),
                         cacheWriteTokens = stats.longOrNull("cache_write_tokens"),
                         reasoningTokens = stats.longOrNull("reasoning_tokens"),
+                        totalTokens = stats.longOrNull("total_tokens"),
+                        cost = stats.doubleOrNull("cost"),
+                        premiumRequests = stats.longOrNull("premium_requests"),
+                        ttftMs = stats.longOrNull("ttft_ms"),
+                        durationMs = stats.longOrNull("duration_ms"),
                     )
                 },
                 turnSummaries = (session["turns"] as? JsonArray)?.mapNotNull { elem ->
@@ -767,6 +781,10 @@ class AgentChatViewModel(
                         tokensOut = usage?.longOrNull("output_tokens"),
                         cacheReadTokens = usage?.longOrNull("cache_read_tokens"),
                         cacheWriteTokens = usage?.longOrNull("cache_write_tokens"),
+                        ttftMs = usage?.longOrNull("ttft_ms"),
+                        durationMs = usage?.longOrNull("duration_ms"),
+                        cost = usage?.doubleOrNull("cost"),
+                        premiumRequests = usage?.longOrNull("premium_requests"),
                     )
                 }.orEmpty(),
                 phase = UiPhase.Ready,
@@ -1011,6 +1029,10 @@ class AgentChatViewModel(
                                 tokensOut = usage?.outputTokens,
                                 cacheRead = usage?.cacheReadTokens,
                                 cacheWrite = usage?.cacheWriteTokens,
+                                ttftMs = usage?.ttftMs,
+                                durationMs = usage?.durationMs,
+                                cost = usage?.cost,
+                                premiumRequests = usage?.premiumRequests,
                                 createdAt = eventTs ?: nowMs(),
                                 seq = eventSeq,
                                 turnId = event.stringOrNull("turn_id").orEmpty(),
@@ -1178,6 +1200,10 @@ class AgentChatViewModel(
                             tokensOut = usage?.outputTokens,
                             cacheRead = usage?.cacheReadTokens,
                             cacheWrite = usage?.cacheWriteTokens,
+                            ttftMs = usage?.ttftMs,
+                            durationMs = usage?.durationMs,
+                            cost = usage?.cost,
+                            premiumRequests = usage?.premiumRequests,
                             createdAt = ts ?: nowMs(),
                             seq = seqValue,
                             turnId = item.stringOrNull("turn_id").orEmpty(),
@@ -2314,6 +2340,10 @@ class AgentChatViewModel(
                                         tokensOut = usage?.outputTokens,
                                         cacheRead = usage?.cacheReadTokens,
                                         cacheWrite = usage?.cacheWriteTokens,
+                                        ttftMs = usage?.ttftMs,
+                                        durationMs = usage?.durationMs,
+                                        cost = usage?.cost,
+                                        premiumRequests = usage?.premiumRequests,
                                         createdAt = ts ?: nowMs(),
                                         seq = assistantSeq,
                                         turnId = event.stringOrNull("turn_id").orEmpty(),
@@ -2332,6 +2362,10 @@ class AgentChatViewModel(
                                 tokensOut = usage?.outputTokens ?: entry.message.tokensOut,
                                 cacheRead = usage?.cacheReadTokens ?: entry.message.cacheRead,
                                 cacheWrite = usage?.cacheWriteTokens ?: entry.message.cacheWrite,
+                                ttftMs = usage?.ttftMs ?: entry.message.ttftMs,
+                                durationMs = usage?.durationMs ?: entry.message.durationMs,
+                                cost = usage?.cost ?: entry.message.cost,
+                                premiumRequests = usage?.premiumRequests ?: entry.message.premiumRequests,
                                 createdAt = ts ?: entry.message.createdAt ?: nowMs(),
                                 seq = assistantSeq ?: entry.message.seq,
                                 turnId = entry.message.turnId.ifBlank { event.stringOrNull("turn_id").orEmpty() },
@@ -2353,6 +2387,10 @@ class AgentChatViewModel(
                                     tokensOut = usage?.outputTokens,
                                     cacheRead = usage?.cacheReadTokens,
                                     cacheWrite = usage?.cacheWriteTokens,
+                                    ttftMs = usage?.ttftMs,
+                                    durationMs = usage?.durationMs,
+                                    cost = usage?.cost,
+                                    premiumRequests = usage?.premiumRequests,
                                     createdAt = ts ?: nowMs(),
                                     seq = assistantSeq,
                                     turnId = event.stringOrNull("turn_id").orEmpty(),
@@ -2892,6 +2930,11 @@ private fun JsonObject.longOrNull(key: String): Long? {
     return primitive.longOrNull ?: primitive.contentOrNull?.toLongOrNull()
 }
 
+private fun JsonObject.doubleOrNull(key: String): Double? {
+    val primitive = this[key] as? JsonPrimitive ?: return null
+    return primitive.doubleOrNull ?: primitive.contentOrNull?.toDoubleOrNull()
+}
+
 private fun JsonObject.objectOrNull(key: String): JsonObject? = this[key] as? JsonObject
 
 private fun JsonObject.validTimestampOrNull(key: String = "ts"): Long? =
@@ -2909,6 +2952,10 @@ private data class AssistantUsage(
     val cacheReadTokens: Long? = null,
     val cacheWriteTokens: Long? = null,
     val reasoningTokens: Long? = null,
+    val ttftMs: Long? = null,
+    val durationMs: Long? = null,
+    val cost: Double? = null,
+    val premiumRequests: Long? = null,
 )
 
 private fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
@@ -2919,6 +2966,10 @@ private fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
         cacheReadTokens = usage.longOrNull("cache_read_tokens"),
         cacheWriteTokens = usage.longOrNull("cache_write_tokens"),
         reasoningTokens = usage.longOrNull("reasoning_tokens"),
+        ttftMs = usage.longOrNull("ttft_ms") ?: usage.longOrNull("ttftMs"),
+        durationMs = usage.longOrNull("duration_ms") ?: usage.longOrNull("durationMs"),
+        cost = usage.doubleOrNull("cost"),
+        premiumRequests = usage.longOrNull("premium_requests") ?: usage.longOrNull("premiumRequests"),
     )
 }
 

@@ -2542,6 +2542,9 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val cacheWrite: Long? = null,
         val durationMs: Long? = null,
         val tokensPerSecond: Double? = null,
+        val ttftMs: Long? = null,
+        val cost: Double? = null,
+        val premiumRequests: Long? = null,
         val stopReason: String? = null,
         val errorMessage: String? = null,
     ) {
@@ -2558,6 +2561,9 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             cacheWrite = cacheWrite,
             durationMs = durationMs,
             tokensPerSecond = tokensPerSecond,
+            ttftMs = ttftMs,
+            cost = cost,
+            premiumRequests = premiumRequests,
             stopReason = stopReason,
             errorMessage = errorMessage,
         )
@@ -2581,10 +2587,15 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         val cacheRead = usage?.long("cacheRead", "cache_read", "cacheReadTokens")
         val cacheWrite = usage?.long("cacheWrite", "cache_write", "cacheWriteTokens")
         val durationMs = objectValue.long("durationMs", "elapsedMs", "duration")
-            ?: usage?.long("durationMs", "elapsedMs", "duration")
+            ?: usage?.long("durationMs", "duration_ms", "elapsedMs", "duration")
+        val ttftMs = usage?.long("ttftMs", "ttft_ms", "ttft")
+            ?: objectValue.long("ttftMs", "ttft_ms", "ttft")
+        val cost = usage?.double("cost") ?: objectValue.double("cost")
+        val premiumRequests = usage?.long("premiumRequests", "premium_requests")
+            ?: objectValue.long("premiumRequests", "premium_requests")
         val tokensPerSecond = objectValue.double("tokensPerSecond")
             ?: usage?.double("tokensPerSecond", "tps")
-            ?: if (tokensOut != null && durationMs != null && durationMs > 0L) {
+            ?: if (tokensOut != null && durationMs != null && durationMs > 100L) {
                 tokensOut * 1000.0 / durationMs
             } else {
                 null
@@ -2616,6 +2627,9 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
             cacheWrite = cacheWrite,
             durationMs = durationMs,
             tokensPerSecond = tokensPerSecond,
+            ttftMs = ttftMs,
+            cost = cost,
+            premiumRequests = premiumRequests,
             stopReason = stopReason,
             errorMessage = errorMessage,
         )
