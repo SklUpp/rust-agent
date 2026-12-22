@@ -1,6 +1,6 @@
 use std::{
 	fs::{self, File, OpenOptions},
-	io::{BufRead, BufReader, Read, Write},
+	io::{Read, Write},
 	os::unix::io::AsRawFd,
 	path::{Path, PathBuf},
 };
@@ -16,7 +16,6 @@ use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 
 const MAX_JOURNAL_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_HEADER_BYTES: u64 = 4096;
 const FILE_MODE: u32 = 0o600;
 const DIR_MODE: u32 = 0o700;
 
@@ -146,26 +145,12 @@ impl SessionLog for JsonlSessionStore {
 				continue;
 			}
 			let path = entry.path();
-			let Ok(file) = File::open(&path) else {
+			// Full bounded scan (read_journal caps at MAX_JOURNAL_BYTES and drops a torn final line); only aggregates reach the response.
+			let Ok(parsed) = read_journal(&path, session_id) else {
 				continue;
 			};
-			let mut reader = BufReader::new(file.take(MAX_HEADER_BYTES));
-			let mut line = String::new();
-			match reader.read_line(&mut line) {
-				Ok(0) | Err(_) => continue,
-				Ok(_) => {},
-			}
-			let Ok(header) = serde_json::from_str::<SessionHeader>(line.trim_end()) else {
-				continue;
-			};
-			if header.validate(session_id).is_err() {
-				continue;
-			}
-			sessions.push(SessionSummary {
-				id: header.session_id,
-				created_at: header.created_at,
-				workspace: header.workspace,
-			});
+			let file_size_bytes = fs::metadata(&path).map(|metadata| metadata.len()).ok();
+			sessions.push(summarize(&parsed.header, &parsed.events, file_size_bytes));
 		}
 		sessions.sort_by(|left, right| {
 			right
@@ -249,12 +234,119 @@ impl SessionLog for JsonlSessionStore {
 		}
 		Ok(())
 	}
+
+	async fn fork(
+		&self,
+		source_session_id: &str,
+		new_session_id: &str,
+		at_seq: Option<u64>,
+	) -> Result<SessionHeader> {
+		let source_path = self.session_path(source_session_id)?;
+		let new_path = self.session_path(new_session_id)?;
+		if !source_path.exists() {
+			return Err(ApiError::new(ErrorCode::NotFound, "session not found"));
+		}
+		// Snapshot copy without the writer lock: forking the active (even running) session is allowed because fork never mutates the source (legacy fork settles writes, copies, then switches: crates/aragent/src/rpc/session.rs:1828-1830,1900). read_journal drops a torn final line left by a concurrent append (partial-tail recovery in parse_journal), so the copy is a consistent prefix.
+		let parsed = read_journal(&source_path, source_session_id)?;
+		let prefix: Vec<&JournalEvent> = parsed
+			.events
+			.iter()
+			.filter(|event| at_seq.is_none_or(|seq| event.seq <= seq))
+			.collect();
+		let last_seq = prefix.last().map_or(0, |event| event.seq);
+		// Forked header: fresh id and timestamp, parent provenance (adapted from legacy fork header rewrite: crates/aragent/src/session.rs:5507-5512, kept in place).
+		let header = SessionHeader::forked(
+			new_session_id,
+			parsed.header.workspace.clone(),
+			source_session_id,
+			last_seq,
+		);
+		let mut options = OpenOptions::new();
+		options.write(true).create_new(true);
+		#[cfg(unix)]
+		options.mode(FILE_MODE);
+		let mut file = match options.open(&new_path) {
+			Ok(file) => file,
+			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+				return Err(ApiError::conflict("session already exists"));
+			},
+			Err(error) => return Err(io_error(error)),
+		};
+		let result = (|file: &mut File| -> Result<()> {
+			let mut line = serde_json::to_string(&header).map_err(serialize_error)?;
+			line.push('\n');
+			file.write_all(line.as_bytes()).map_err(io_error)?;
+			for event in &prefix {
+				let mut line = serde_json::to_string(event).map_err(serialize_error)?;
+				line.push('\n');
+				file.write_all(line.as_bytes()).map_err(io_error)?;
+			}
+			file.sync_all().map_err(io_error)
+		})(&mut file);
+		if let Err(error) = result {
+			let _ = fs::remove_file(&new_path);
+			return Err(error);
+		}
+		set_file_mode(&new_path);
+		Ok(header)
+	}
 }
 
 struct ParsedJournal {
 	header: SessionHeader,
 	events: Vec<JournalEvent>,
 	recover_len: Option<u64>,
+}
+
+fn summarize(
+	header: &SessionHeader,
+	events: &[JournalEvent],
+	file_size_bytes: Option<u64>,
+) -> SessionSummary {
+	// The latest SessionRenamed wins (entries replay in order; adapted from legacy title_change replay: crates/aragent/src/rpc/session.rs:4015-4017, kept in place).
+	let mut title: Option<String> = None;
+	let mut first_user_text: Option<&str> = None;
+	let mut model: Option<String> = None;
+	let mut message_count: u64 = 0;
+	for event in events {
+		match &event.kind {
+			EventKind::UserMessage { data, .. } => {
+				message_count += 1;
+				if first_user_text.is_none() {
+					first_user_text = Some(&data.text);
+				}
+			},
+			EventKind::AssistantMessage { data, .. } => {
+				message_count += 1;
+				model = data.model.clone();
+			},
+			EventKind::SessionRenamed { title: renamed } => {
+				let renamed = renamed.trim();
+				if !renamed.is_empty() {
+					title = Some(renamed.to_string());
+				}
+			},
+			EventKind::ToolResult { .. } | EventKind::TurnFinished { .. } => {},
+		}
+	}
+	if title.is_none() {
+		title = first_user_text.and_then(title_from_user_text);
+	}
+	SessionSummary {
+		id: header.session_id.clone(),
+		created_at: header.created_at,
+		workspace: header.workspace.clone(),
+		title,
+		last_activity_at: events.last().map(|event| event.ts),
+		file_size_bytes,
+		message_count: Some(message_count),
+		model,
+	}
+}
+
+fn title_from_user_text(text: &str) -> Option<String> {
+	let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+	Some(line.chars().take(80).collect())
 }
 
 fn read_journal(path: &Path, session_id: &str) -> Result<ParsedJournal> {
@@ -467,6 +559,245 @@ mod tests {
 		assert_eq!(sessions[0].id, "s-one");
 		assert_eq!(fs::read(&path).expect("read"), partial_before);
 		assert_eq!(fs::read(&huge_path).expect("read"), huge);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	fn assistant(text: &str, model: Option<&str>) -> EventKind {
+		EventKind::AssistantMessage {
+			turn_id: "t-1".to_string(),
+			data: aragent_engine::AssistantMessageData {
+				text: text.to_string(),
+				tool_calls: Vec::new(),
+				reasoning: String::new(),
+				usage: None,
+				model: model.map(str::to_string),
+			},
+		}
+	}
+
+	fn user(text: &str) -> EventKind {
+		EventKind::UserMessage {
+			turn_id: "t-1".to_string(),
+			data: aragent_engine::UserMessageData { text: text.to_string(), prompt_id: None },
+		}
+	}
+
+	#[tokio::test]
+	async fn list_reports_metadata_from_journal_scan() {
+		let dir = temp_dir("aragent-store");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store
+			.create("s-renamed", "default")
+			.await
+			.expect("create renamed");
+		let mut opened = store.open_writer("s-renamed").await.expect("open renamed");
+		opened
+			.writer
+			.append(user("first user line\nsecond line"))
+			.await
+			.expect("user");
+		opened
+			.writer
+			.append(assistant("answer one", Some("m-old")))
+			.await
+			.expect("a1");
+		opened
+			.writer
+			.append(EventKind::SessionRenamed { title: "Pretty name".to_string() })
+			.await
+			.expect("rename");
+		let last = opened
+			.writer
+			.append(assistant("answer two", Some("m-new")))
+			.await
+			.expect("a2");
+		drop(opened);
+
+		store
+			.create("s-plain", "default")
+			.await
+			.expect("create plain");
+		let mut opened = store.open_writer("s-plain").await.expect("open plain");
+		let long_line = "x".repeat(120);
+		opened
+			.writer
+			.append(user(&format!("{long_line}\nrest")))
+			.await
+			.expect("user");
+		opened
+			.writer
+			.append(assistant("answer", None))
+			.await
+			.expect("assistant");
+		drop(opened);
+
+		let sessions = store.list().await.expect("list");
+		let renamed = sessions
+			.iter()
+			.find(|s| s.id == "s-renamed")
+			.expect("renamed summary");
+		assert_eq!(renamed.title.as_deref(), Some("Pretty name"));
+		assert_eq!(renamed.model.as_deref(), Some("m-new"));
+		assert_eq!(renamed.message_count, Some(3));
+		assert_eq!(renamed.last_activity_at, Some(last.ts));
+		assert!(renamed.file_size_bytes.is_some_and(|size| size > 0));
+
+		let plain = sessions
+			.iter()
+			.find(|s| s.id == "s-plain")
+			.expect("plain summary");
+		assert_eq!(plain.title.as_ref().map(|title| title.chars().count()), Some(80));
+		assert_eq!(
+			plain.title.as_deref(),
+			Some(long_line.chars().take(80).collect::<String>().as_str())
+		);
+		assert!(plain.model.is_none());
+		assert_eq!(plain.message_count, Some(2));
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn repeated_rename_last_wins_in_list() {
+		let dir = temp_dir("aragent-store");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-one", "default").await.expect("create");
+		let mut opened = store.open_writer("s-one").await.expect("open");
+		opened.writer.append(user("hello")).await.expect("user");
+		opened
+			.writer
+			.append(EventKind::SessionRenamed { title: "First".to_string() })
+			.await
+			.expect("rename 1");
+		opened
+			.writer
+			.append(EventKind::SessionRenamed { title: "Second".to_string() })
+			.await
+			.expect("rename 2");
+		drop(opened);
+		let reopened = store.open_writer("s-one").await.expect("reopen");
+		assert_eq!(reopened.events.len(), 3);
+		drop(reopened);
+		let sessions = store.list().await.expect("list");
+		assert_eq!(sessions[0].title.as_deref(), Some("Second"));
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn fork_copies_all_or_prefix_with_parent_header() {
+		let dir = temp_dir("aragent-store");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-src", "default").await.expect("create");
+		let mut opened = store.open_writer("s-src").await.expect("open");
+		opened.writer.append(user("hello")).await.expect("user");
+		opened
+			.writer
+			.append(assistant("answer", Some("m-1")))
+			.await
+			.expect("assistant");
+		opened
+			.writer
+			.append(EventKind::TurnFinished {
+				turn_id: "t-1".to_string(),
+				data: aragent_engine::TurnFinishedData {
+					status: aragent_engine::TurnStatus::Completed,
+					error: None,
+					reason: None,
+				},
+			})
+			.await
+			.expect("finished");
+		drop(opened);
+
+		let header = store
+			.fork("s-src", "s-fork-all", None)
+			.await
+			.expect("fork all");
+		assert_eq!(header.parent_session_id.as_deref(), Some("s-src"));
+		assert_eq!(header.forked_from_seq, Some(3));
+		let forked = store
+			.open_writer("s-fork-all")
+			.await
+			.expect("open fork all");
+		assert_eq!(forked.events.len(), 3);
+		assert_eq!(forked.header.parent_session_id.as_deref(), Some("s-src"));
+		drop(forked);
+
+		let header = store
+			.fork("s-src", "s-fork-prefix", Some(1))
+			.await
+			.expect("fork prefix");
+		assert_eq!(header.forked_from_seq, Some(1));
+		let forked = store
+			.open_writer("s-fork-prefix")
+			.await
+			.expect("open fork prefix");
+		assert_eq!(forked.events.len(), 1);
+		assert!(matches!(forked.events[0].kind, EventKind::UserMessage { .. }));
+		drop(forked);
+
+		let source = store.open_writer("s-src").await.expect("open source again");
+		assert_eq!(source.events.len(), 3);
+		drop(source);
+
+		let error = store
+			.fork("s-missing", "s-fork-x", None)
+			.await
+			.expect_err("missing source");
+		assert_eq!(error.code, ErrorCode::NotFound);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn fork_of_open_writer_and_torn_tail_succeeds() {
+		let dir = temp_dir("aragent-store");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-live", "default").await.expect("create");
+		let mut opened = store.open_writer("s-live").await.expect("open");
+		opened.writer.append(user("hello")).await.expect("user");
+		// Writer is still open (active session): snapshot fork must not take the lock or fail.
+		let header = store
+			.fork("s-live", "s-live-fork", None)
+			.await
+			.expect("fork live");
+		assert_eq!(header.forked_from_seq, Some(1));
+		drop(opened);
+		// Simulate a torn append racing the copy: partial final line is dropped.
+		let path = dir.join("s-live.jsonl");
+		let mut file = OpenOptions::new()
+			.append(true)
+			.open(&path)
+			.expect("append open");
+		file.write_all(b"{\"seq\":2").expect("partial tail");
+		drop(file);
+		let header = store
+			.fork("s-live", "s-live-fork-2", None)
+			.await
+			.expect("fork torn");
+		assert_eq!(header.forked_from_seq, Some(1));
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn legacy_journal_without_new_fields_lists_and_opens() {
+		let dir = temp_dir("aragent-store");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		let path = dir.join("s-legacy.jsonl");
+		let journal = concat!(
+			"{\"type\":\"session.header\",\"v\":1,\"session_id\":\"s-legacy\",\"created_at\":7,\"workspace\":\"default\"}\n",
+			"{\"seq\":1,\"event_id\":\"ev-1\",\"ts\":11,\"type\":\"user.message\",\"turn_id\":\"t-1\",\"data\":{\"text\":\"legacy hello\"}}\n",
+			"{\"seq\":2,\"event_id\":\"ev-2\",\"ts\":12,\"type\":\"assistant.message\",\"turn_id\":\"t-1\",\"data\":{\"text\":\"hi\"}}\n",
+		);
+		fs::write(&path, journal).expect("write legacy");
+		let sessions = store.list().await.expect("list");
+		assert_eq!(sessions.len(), 1);
+		assert_eq!(sessions[0].title.as_deref(), Some("legacy hello"));
+		assert!(sessions[0].model.is_none());
+		assert_eq!(sessions[0].message_count, Some(2));
+		assert_eq!(sessions[0].last_activity_at, Some(12));
+		let opened = store.open_writer("s-legacy").await.expect("open legacy");
+		assert!(opened.header.parent_session_id.is_none());
+		assert!(opened.header.forked_from_seq.is_none());
+		assert_eq!(opened.events.len(), 2);
 		let _ = fs::remove_dir_all(&dir);
 	}
 }

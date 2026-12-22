@@ -110,6 +110,19 @@ pub struct SessionDeleteParams {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct SessionRenameParams {
+	pub session_id: String,
+	pub title: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionForkParams {
+	pub session_id: String,
+	#[serde(default)]
+	pub at_seq: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct TurnPromptParams {
 	pub session_id: String,
 	pub prompt_id: String,
@@ -179,6 +192,7 @@ mod tests {
 				cache_read_tokens: Some(2),
 				cache_write_tokens: None,
 			}),
+			model: Some("m-1".to_string()),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&event)).expect("parse event");
 		assert_eq!(value["type"], "assistant.message");
@@ -187,6 +201,7 @@ mod tests {
 		assert_eq!(value["usage"]["input_tokens"], 10);
 		assert_eq!(value["usage"]["cache_read_tokens"], 2);
 		assert!(value.get("tool_calls").is_none());
+		assert_eq!(value["model"], "m-1");
 
 		let minimal = AgentEvent::AssistantMessage {
 			session_id: "s-1".to_string(),
@@ -197,10 +212,12 @@ mod tests {
 			tool_calls: Vec::new(),
 			reasoning: String::new(),
 			usage: None,
+			model: None,
 		};
 		let value: Value = serde_json::from_str(&encode_event(&minimal)).expect("parse event");
 		assert!(value.get("reasoning").is_none());
 		assert!(value.get("usage").is_none());
+		assert!(value.get("model").is_none());
 
 		let delta = AgentEvent::AssistantReasoningDelta {
 			session_id: "s-1".to_string(),

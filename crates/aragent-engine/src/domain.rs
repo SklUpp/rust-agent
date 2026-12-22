@@ -198,6 +198,10 @@ pub struct SessionHeader {
 	pub session_id: String,
 	pub created_at: u64,
 	pub workspace: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub parent_session_id: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub forked_from_seq: Option<u64>,
 }
 
 impl SessionHeader {
@@ -209,7 +213,22 @@ impl SessionHeader {
 			session_id: session_id.into(),
 			created_at: now_ms(),
 			workspace: workspace.into(),
+			parent_session_id: None,
+			forked_from_seq: None,
 		}
+	}
+
+	#[must_use]
+	pub fn forked(
+		session_id: impl Into<String>,
+		workspace: impl Into<String>,
+		parent_session_id: impl Into<String>,
+		forked_from_seq: u64,
+	) -> Self {
+		let mut header = Self::new(session_id, workspace);
+		header.parent_session_id = Some(parent_session_id.into());
+		header.forked_from_seq = Some(forked_from_seq);
+		header
 	}
 
 	pub fn validate(&self, expected_id: &str) -> Result<()> {
@@ -242,6 +261,8 @@ pub struct AssistantMessageData {
 	pub reasoning: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub usage: Option<ModelUsage>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -280,6 +301,8 @@ pub enum EventKind {
 	ToolResult { turn_id: TurnId, data: ToolResultData },
 	#[serde(rename = "turn.finished")]
 	TurnFinished { turn_id: TurnId, data: TurnFinishedData },
+	#[serde(rename = "session.renamed")]
+	SessionRenamed { title: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -296,6 +319,16 @@ pub struct SessionSummary {
 	pub id: String,
 	pub created_at: u64,
 	pub workspace: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub title: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub last_activity_at: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub file_size_bytes: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub message_count: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -367,6 +400,8 @@ pub enum AgentEvent {
 		reasoning: String,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		usage: Option<ModelUsage>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		model: Option<String>,
 	},
 	#[serde(rename = "tool.started")]
 	ToolStarted { session_id: String, call_id: String, name: String },
@@ -408,6 +443,8 @@ pub enum AgentEvent {
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		reason: Option<String>,
 	},
+	#[serde(rename = "session.renamed")]
+	SessionRenamed { session_id: String, seq: u64, ts: u64, title: String },
 }
 
 fn is_false(value: &bool) -> bool {
@@ -473,6 +510,7 @@ mod tests {
 				cache_read_tokens: Some(2),
 				cache_write_tokens: None,
 			}),
+			model: Some("m-1".to_string()),
 		};
 		let value = serde_json::to_value(&data).expect("serialize");
 		assert_eq!(value["text"], "hi");
@@ -481,21 +519,76 @@ mod tests {
 		assert_eq!(value["usage"]["output_tokens"], 5);
 		assert_eq!(value["usage"]["cache_read_tokens"], 2);
 		assert!(value["usage"].get("cache_write_tokens").is_none());
+		assert_eq!(value["model"], "m-1");
 
 		let minimal: AssistantMessageData =
 			serde_json::from_str(r#"{"text":"legacy"}"#).expect("legacy data");
 		assert_eq!(minimal.reasoning, "");
 		assert!(minimal.usage.is_none());
+		assert!(minimal.model.is_none());
 
 		let empty = AssistantMessageData {
 			text: "legacy".to_string(),
 			tool_calls: Vec::new(),
 			reasoning: String::new(),
 			usage: None,
+			model: None,
 		};
 		let value = serde_json::to_value(&empty).expect("serialize");
 		assert!(value.get("reasoning").is_none());
 		assert!(value.get("usage").is_none());
+	}
+
+	#[test]
+	fn legacy_header_and_summary_parse_without_new_fields() {
+		let header: SessionHeader = serde_json::from_str(
+			r#"{"type":"session.header","v":1,"session_id":"s-1","created_at":7,"workspace":"default"}"#,
+		)
+		.expect("legacy header");
+		assert!(header.parent_session_id.is_none());
+		assert!(header.forked_from_seq.is_none());
+		let value = serde_json::to_value(&header).expect("header");
+		assert!(value.get("parent_session_id").is_none());
+		assert!(value.get("forked_from_seq").is_none());
+
+		let summary: SessionSummary =
+			serde_json::from_str(r#"{"id":"s-1","created_at":7,"workspace":"default"}"#)
+				.expect("legacy summary");
+		assert!(summary.title.is_none());
+		assert!(summary.last_activity_at.is_none());
+		assert!(summary.file_size_bytes.is_none());
+		assert!(summary.message_count.is_none());
+		assert!(summary.model.is_none());
+		let value = serde_json::to_value(&summary).expect("summary");
+		assert!(value.get("title").is_none());
+		assert!(value.get("model").is_none());
+
+		let event: JournalEvent = serde_json::from_str(
+			r#"{"seq":1,"event_id":"ev-1","ts":9,"type":"assistant.message","turn_id":"t-1","data":{"text":"hi"}}"#,
+		)
+		.expect("legacy event");
+		match event.kind {
+			EventKind::AssistantMessage { data, .. } => assert!(data.model.is_none()),
+			other => panic!("unexpected kind: {other:?}"),
+		}
+	}
+
+	#[test]
+	fn session_renamed_event_round_trips() {
+		let event = JournalEvent {
+			seq: 3,
+			event_id: "ev-3".to_string(),
+			ts: 42,
+			kind: EventKind::SessionRenamed { title: "New name".to_string() },
+		};
+		let value = serde_json::to_value(&event).expect("serialize event");
+		assert_eq!(value["type"], "session.renamed");
+		assert_eq!(value["title"], "New name");
+		let parsed: JournalEvent = serde_json::from_value(value).expect("parse event");
+		match parsed.kind {
+			EventKind::SessionRenamed { title } => assert_eq!(title, "New name"),
+			other => panic!("unexpected kind: {other:?}"),
+		}
 	}
 
 	#[test]

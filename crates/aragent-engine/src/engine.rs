@@ -24,8 +24,9 @@ use crate::{
 		is_cancelled, sanitize_history, tool_definitions, tool_result_text,
 	},
 	protocol::{
-		ApprovalRespondParams, SessionCreateParams, SessionDeleteParams, SessionOpenParams,
-		TurnCancelParams, TurnPromptParams, invalid_method, parse_params,
+		ApprovalRespondParams, SessionCreateParams, SessionDeleteParams, SessionForkParams,
+		SessionOpenParams, SessionRenameParams, TurnCancelParams, TurnPromptParams, invalid_method,
+		parse_params,
 	},
 };
 
@@ -67,6 +68,7 @@ fn signal_cancel(cancel_slot: &CancelSlot) {
 
 enum ActorCommand {
 	Prompt { input: TurnPromptInput, reply: oneshot::Sender<Result<String>> },
+	Rename { title: String, reply: oneshot::Sender<Result<()>> },
 	Shutdown { reply: oneshot::Sender<()> },
 }
 
@@ -152,6 +154,14 @@ impl SessionActor {
 				ActorCommand::Shutdown { reply } => {
 					let _ = reply.send(());
 					break;
+				},
+				ActorCommand::Rename { title, reply } => {
+					// Adapted from legacy title_change append (crates/aragent/src/rpc/session.rs:4015-4038, kept in place): the durable entry replays in order, so the latest rename wins in listings.
+					let result = self
+						.append_event(EventKind::SessionRenamed { title })
+						.await
+						.map(|_| ());
+					let _ = reply.send(result);
 				},
 				ActorCommand::Prompt { input, reply } => {
 					let existing = self.prompt_records.get(&input.prompt_id).map(|record| {
@@ -244,6 +254,9 @@ impl SessionActor {
 							};
 							let _ = reply.send(response);
 						},
+						Some(ActorCommand::Rename { reply, .. }) => {
+							let _ = reply.send(Err(ApiError::conflict("a turn is already running")));
+						},
 						Some(ActorCommand::Shutdown { reply }) => {
 							signal_cancel(&cancel_slot);
 							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
@@ -295,6 +308,8 @@ impl SessionActor {
 					.push(Message::tool(data.call_id.clone(), tool_result_text(data)));
 			},
 			EventKind::TurnFinished { .. } => {},
+			// Non-message journal kinds are folded out of history (cf. omp2 fold ignoring unknown kinds, ~/tmp/omp2-blyzer/crates/session/src/fold.rs:23-36).
+			EventKind::SessionRenamed { .. } => {},
 		}
 	}
 
@@ -402,6 +417,7 @@ impl SessionActor {
 				tool_calls: response.tool_calls,
 				reasoning: response.reasoning,
 				usage: response.usage,
+				model: Some(input.model.clone()),
 			};
 			if assistant_data.text.trim().is_empty()
 				&& assistant_data.reasoning.trim().is_empty()
@@ -684,6 +700,12 @@ fn is_closing_only_line(line: &str) -> bool {
 			.all(|character| matches!(character, '}' | ']' | ')' | ';' | ','))
 }
 
+// Borrowed/adapted from crates/aragent/src/rpc/session.rs:4008-4013 (legacy aragent, kept in place).
+fn clean_title(name: &str) -> String {
+	let cleaned = name.trim().replace(['\r', '\n'], " ");
+	let truncated: String = cleaned.chars().take(200).collect();
+	truncated.trim().to_string()
+}
 fn validate_prompt(input: &TurnPromptInput, max_text_bytes: usize) -> Result<()> {
 	if input.prompt_id.trim().is_empty() {
 		return Err(ApiError::invalid_request("prompt_id must not be empty"));
@@ -912,6 +934,31 @@ impl AppHost {
 					},
 				}
 			},
+			"session.rename" => {
+				let params: SessionRenameParams = parse_params(params)?;
+				validate_session_id(&params.session_id)?;
+				// Adapted from legacy set_session_name (crates/aragent/src/rpc/session.rs:1910-1922, kept in place): an empty cleaned title is rejected.
+				let title = clean_title(&params.title);
+				if title.is_empty() {
+					return Err(ApiError::invalid_request("title must not be empty"));
+				}
+				let title = self.rename_session(&params.session_id, title).await?;
+				Ok(json!({"session_id": params.session_id, "title": title}))
+			},
+			"session.fork" => {
+				let params: SessionForkParams = parse_params(params)?;
+				validate_session_id(&params.session_id)?;
+				let _lifecycle = self.lifecycle_gate.lock().await;
+				// Snapshot-copy the source journal first (it may be the active session, even mid-turn): fork never mutates the source, and a failed copy leaves the live session untouched (legacy fork flushes, copies, then switches: crates/aragent/src/rpc/session.rs:1828-1830,1900).
+				let new_session_id = unique_id("s");
+				self
+					.store
+					.fork(&params.session_id, &new_session_id, params.at_seq)
+					.await?;
+				self.close_active().await;
+				let snapshot = self.open_session(&new_session_id).await?;
+				Ok(json!({"session": snapshot}))
+			},
 			"turn.prompt" => {
 				let params: TurnPromptParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
@@ -972,6 +1019,42 @@ impl AppHost {
 			Ok(result) => result,
 			Err(_) => Err(ApiError::internal("session actor dropped reply")),
 		}
+	}
+
+	async fn rename_session(&self, session_id: &str, title: String) -> Result<String> {
+		let _lifecycle = self.lifecycle_gate.lock().await;
+		let tx = {
+			let guard = self.active.lock().await;
+			guard
+				.as_ref()
+				.filter(|active| active.session_id == session_id)
+				.map(|active| active.tx.clone())
+		};
+		if let Some(tx) = tx {
+			// The actor owns the writer of the active session; it rejects the rename while a turn is running.
+			let (reply_tx, reply_rx) = oneshot::channel();
+			if tx
+				.send(ActorCommand::Rename { title: title.clone(), reply: reply_tx })
+				.await
+				.is_err()
+			{
+				return Err(ApiError::conflict("session actor is not running"));
+			}
+			match reply_rx.await {
+				Ok(result) => result?,
+				Err(_) => return Err(ApiError::internal("session actor dropped reply")),
+			}
+		} else {
+			let mut opened = self.store.open_writer(session_id).await?;
+			let event = opened
+				.writer
+				.append(EventKind::SessionRenamed { title: title.clone() })
+				.await?;
+			if let Some(live) = project_journal_event(session_id, &event) {
+				self.sink.emit(live);
+			}
+		}
+		Ok(title)
 	}
 
 	async fn cancel_active(&self, session_id: Option<&str>) -> Result<()> {
@@ -1067,6 +1150,7 @@ fn project_journal_event(session_id: &str, event: &JournalEvent) -> Option<Agent
 			tool_calls: data.tool_calls.clone(),
 			reasoning: data.reasoning.clone(),
 			usage: data.usage.clone(),
+			model: data.model.clone(),
 		}),
 		EventKind::ToolResult { data, .. } => Some(AgentEvent::ToolResult {
 			session_id: session_id.to_string(),
@@ -1088,6 +1172,12 @@ fn project_journal_event(session_id: &str, event: &JournalEvent) -> Option<Agent
 			status: data.status,
 			error: data.error.clone(),
 			reason: data.reason.clone(),
+		}),
+		EventKind::SessionRenamed { title } => Some(AgentEvent::SessionRenamed {
+			session_id: session_id.to_string(),
+			seq: event.seq,
+			ts: event.ts,
+			title: title.clone(),
 		}),
 	}
 }
@@ -1222,6 +1312,11 @@ mod tests {
 					id: header.session_id.clone(),
 					created_at: header.created_at,
 					workspace: header.workspace.clone(),
+					title: None,
+					last_activity_at: None,
+					file_size_bytes: None,
+					message_count: None,
+					model: None,
 				})
 				.collect())
 		}
@@ -1261,6 +1356,41 @@ mod tests {
 				.remove(session_id)
 				.map(|_| ())
 				.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "session not found"))
+		}
+
+		async fn fork(
+			&self,
+			source_session_id: &str,
+			new_session_id: &str,
+			at_seq: Option<u64>,
+		) -> Result<SessionHeader> {
+			let (header, events) = {
+				let sessions = self.sessions.lock().expect("sessions");
+				let (header, events) = sessions
+					.get(source_session_id)
+					.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "session not found"))?;
+				(header.clone(), Arc::clone(events))
+			};
+			let prefix: Vec<JournalEvent> = events
+				.lock()
+				.expect("events")
+				.iter()
+				.filter(|event| at_seq.is_none_or(|seq| event.seq <= seq))
+				.cloned()
+				.collect();
+			let last_seq = prefix.last().map_or(0, |event| event.seq);
+			let header = SessionHeader::forked(
+				new_session_id,
+				header.workspace.clone(),
+				source_session_id,
+				last_seq,
+			);
+			self
+				.sessions
+				.lock()
+				.expect("sessions")
+				.insert(new_session_id.to_string(), (header.clone(), Arc::new(Mutex::new(prefix))));
+			Ok(header)
 		}
 	}
 
@@ -1524,6 +1654,7 @@ mod tests {
 					tool_calls: Vec::new(),
 					reasoning: "thinking".to_string(),
 					usage: Some(usage.clone()),
+					model: Some("m-1".to_string()),
 				},
 			},
 		};
@@ -1536,6 +1667,7 @@ mod tests {
 				text,
 				reasoning,
 				usage: projected_usage,
+				model,
 				..
 			}) => {
 				assert_eq!(session_id, "s-1");
@@ -1545,6 +1677,7 @@ mod tests {
 				assert_eq!(text, "answer");
 				assert_eq!(reasoning, "thinking");
 				assert_eq!(projected_usage, Some(usage));
+				assert_eq!(model.as_deref(), Some("m-1"));
 			},
 			other => panic!("unexpected projection: {other:?}"),
 		}
@@ -1594,5 +1727,184 @@ mod tests {
 			},
 			other => panic!("unexpected projection: {other:?}"),
 		}
+	}
+
+	fn test_host(
+		store: Arc<MemorySessionLog>,
+		sink_events: Arc<Mutex<Vec<AgentEvent>>>,
+		texts: &[&str],
+	) -> Arc<AppHost> {
+		let mut responses = std::collections::VecDeque::new();
+		for text in texts {
+			responses.push_back(ModelResponse {
+				text: (*text).to_string(),
+				tool_calls: Vec::new(),
+				reasoning: String::new(),
+				usage: None,
+			});
+		}
+		AppHost::new(
+			store,
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::new(Mutex::new(Vec::new())),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: sink_events }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		)
+	}
+
+	fn stored_events(store: &MemorySessionLog, session_id: &str) -> Vec<JournalEvent> {
+		let sessions = store.sessions.lock().expect("sessions");
+		let (_, events) = sessions.get(session_id).expect("stored session");
+		events.lock().expect("events").clone()
+	}
+
+	async fn create_and_prompt(host: &AppHost, text: &str, model: &str) -> String {
+		let created = host
+			.execute("session.create", json!({}))
+			.await
+			.expect("create");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p1", "text": text, "model": model}),
+			)
+			.await
+			.expect("prompt");
+		session_id
+	}
+
+	#[tokio::test]
+	async fn per_turn_model_is_stamped_in_journal_and_live_event() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let store = Arc::new(MemorySessionLog::default());
+		let host = test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok"]);
+		let session_id = create_and_prompt(&host, "hello", "m-stamp").await;
+		wait_for_completed(&sink_events, 1).await;
+
+		let events = stored_events(&store, &session_id);
+		let stamped = events.iter().any(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } => data.model.as_deref() == Some("m-stamp"),
+			_ => false,
+		});
+		assert!(stamped, "assistant journal entry must carry the per-turn model");
+		let live = sink_events
+			.lock()
+			.expect("sink")
+			.iter()
+			.any(|event| match event {
+				AgentEvent::AssistantMessage { model, .. } => model.as_deref() == Some("m-stamp"),
+				_ => false,
+			});
+		assert!(live, "live assistant.message must carry the per-turn model");
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn rename_appends_journal_entry_and_rejects_empty_title() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let store = Arc::new(MemorySessionLog::default());
+		let host = test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok"]);
+		let session_id = create_and_prompt(&host, "hello", "m").await;
+		wait_for_completed(&sink_events, 1).await;
+
+		let renamed = host
+			.execute("session.rename", json!({"session_id": session_id, "title": "  My\nTitle  "}))
+			.await
+			.expect("rename active");
+		assert_eq!(renamed["title"], "My Title");
+
+		let error = host
+			.execute("session.rename", json!({"session_id": session_id, "title": "   "}))
+			.await
+			.expect_err("empty title must fail");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+
+		host
+			.execute("session.rename", json!({"session_id": session_id, "title": "Second"}))
+			.await
+			.expect("rename again");
+
+		let events = stored_events(&store, &session_id);
+		let titles: Vec<&str> = events
+			.iter()
+			.filter_map(|event| match &event.kind {
+				EventKind::SessionRenamed { title } => Some(title.as_str()),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(titles, vec!["My Title", "Second"]);
+		assert_eq!(history_from_events(&events).len(), 2);
+		let live = sink_events
+			.lock()
+			.expect("sink")
+			.iter()
+			.any(|event| match event {
+				AgentEvent::SessionRenamed { title, .. } => title == "My Title",
+				_ => false,
+			});
+		assert!(live, "live session.renamed must be emitted");
+
+		// Inactive path: after shutdown the rename appends through a fresh writer.
+		host.shutdown().await;
+		host
+			.execute("session.rename", json!({"session_id": session_id, "title": "Third"}))
+			.await
+			.expect("rename inactive");
+		let events = stored_events(&store, &session_id);
+		assert!(
+			matches!(events.last().map(|event| &event.kind), Some(EventKind::SessionRenamed { title }) if title.as_str() == "Third")
+		);
+	}
+
+	#[tokio::test]
+	async fn fork_via_wire_copies_prefix_or_all_and_activates() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let store = Arc::new(MemorySessionLog::default());
+		let host = test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok"]);
+		let source_id = create_and_prompt(&host, "hello", "m").await;
+		wait_for_completed(&sink_events, 1).await;
+
+		let forked = host
+			.execute("session.fork", json!({"session_id": source_id, "at_seq": 1}))
+			.await
+			.expect("fork prefix");
+		assert_eq!(
+			forked["session"]["header"]["parent_session_id"].as_str(),
+			Some(source_id.as_str())
+		);
+		assert_eq!(forked["session"]["header"]["forked_from_seq"], 1);
+		assert_eq!(
+			forked["session"]["events"]
+				.as_array()
+				.expect("events")
+				.len(),
+			1
+		);
+
+		let forked_all = host
+			.execute("session.fork", json!({"session_id": source_id}))
+			.await
+			.expect("fork all");
+		assert_eq!(forked_all["session"]["header"]["forked_from_seq"], 3);
+		assert_eq!(
+			forked_all["session"]["events"]
+				.as_array()
+				.expect("events")
+				.len(),
+			3
+		);
+
+		assert_eq!(stored_events(&store, &source_id).len(), 3);
+		host.shutdown().await;
 	}
 }

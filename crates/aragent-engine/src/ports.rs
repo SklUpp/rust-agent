@@ -50,6 +50,12 @@ pub trait SessionLog: Send + Sync {
 	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader>;
 	async fn open_writer(&self, session_id: &str) -> Result<OpenedSession>;
 	async fn delete(&self, session_id: &str) -> Result<()>;
+	async fn fork(
+		&self,
+		source_session_id: &str,
+		new_session_id: &str,
+		at_seq: Option<u64>,
+	) -> Result<SessionHeader>;
 }
 
 #[async_trait]
@@ -132,6 +138,7 @@ pub fn history_from_events(events: &[JournalEvent]) -> Vec<Message> {
 				messages.push(Message::tool(data.call_id.clone(), text));
 			},
 			EventKind::TurnFinished { .. } => {},
+			EventKind::SessionRenamed { .. } => {},
 		}
 	}
 	messages
@@ -346,6 +353,30 @@ mod tests {
 			),
 		];
 		assert_eq!(interrupted_turns(&events), vec!["t2".to_string(), "t3".to_string()]);
+	}
+
+	#[test]
+	fn history_ignores_session_renamed() {
+		let events = vec![
+			event(
+				1,
+				EventKind::UserMessage {
+					turn_id: "t1".to_string(),
+					data: UserMessageData { text: "hello".to_string(), prompt_id: None },
+				},
+			),
+			event(2, EventKind::SessionRenamed { title: "Pretty name".to_string() }),
+			event(
+				3,
+				EventKind::TurnFinished {
+					turn_id: "t1".to_string(),
+					data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+				},
+			),
+		];
+		let history = history_from_events(&events);
+		assert_eq!(history.len(), 1);
+		assert_eq!(history[0].text, "hello");
 	}
 
 	#[test]
