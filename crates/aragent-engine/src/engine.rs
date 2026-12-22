@@ -717,6 +717,12 @@ impl SessionActor {
 		shared: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) {
 		let locked = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		// Reconcile in-turn removals: shared started as a clone of own, so a
+		// seq-None own entry missing from shared was deliberately dropped
+		// (mid-turn queue.drop or absorb journal-error) — delete it here so
+		// the prompt_id stays retryable instead of hitting stale idempotency.
+		self.prompt_records
+			.retain(|prompt_id, record| record.seq.is_some() || locked.contains_key(prompt_id));
 		for (prompt_id, record) in locked.iter() {
 			self.prompt_records
 				.entry(prompt_id.clone())
