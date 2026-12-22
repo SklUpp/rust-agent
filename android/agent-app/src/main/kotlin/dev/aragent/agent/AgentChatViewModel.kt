@@ -92,6 +92,18 @@ data class UiSessionStats(
     val cacheWriteTokens: Long? = null,
 )
 
+/** Per-turn summary folded by the engine into the snapshot (snapshot.turns). */
+data class UiTurnSummary(
+    val turnId: String,
+    val status: String,
+    val startedAt: Long? = null,
+    val finishedAt: Long? = null,
+    val tokensIn: Long? = null,
+    val tokensOut: Long? = null,
+    val cacheReadTokens: Long? = null,
+    val cacheWriteTokens: Long? = null,
+)
+
 data class AgentChatUiState(
     val connecting: Boolean = true,
     val connected: Boolean = false,
@@ -99,6 +111,7 @@ data class AgentChatUiState(
     val models: List<String> = emptyList(),
     val contextPercent: Int? = null,
     val sessionStats: UiSessionStats? = null,
+    val turnSummaries: List<UiTurnSummary> = emptyList(),
     val modelProviders: Map<String, String> = emptyMap(),
     val modelDisplayNames: Map<String, String> = emptyMap(),
     val model: String = "",
@@ -662,6 +675,20 @@ class AgentChatViewModel(
                         cacheWriteTokens = stats.longOrNull("cache_write_tokens"),
                     )
                 },
+                turnSummaries = (session["turns"] as? JsonArray)?.mapNotNull { elem ->
+                    val s = elem as? JsonObject ?: return@mapNotNull null
+                    val usage = s.objectOrNull("usage")
+                    UiTurnSummary(
+                        turnId = s.stringOrNull("turn_id").orEmpty(),
+                        status = s.stringOrNull("status").orEmpty(),
+                        startedAt = s.longOrNull("started_at"),
+                        finishedAt = s.longOrNull("finished_at"),
+                        tokensIn = usage?.longOrNull("input_tokens"),
+                        tokensOut = usage?.longOrNull("output_tokens"),
+                        cacheReadTokens = usage?.longOrNull("cache_read_tokens"),
+                        cacheWriteTokens = usage?.longOrNull("cache_write_tokens"),
+                    )
+                }.orEmpty(),
                 phase = UiPhase.Ready,
             )
         }
@@ -790,6 +817,7 @@ class AgentChatViewModel(
                 phase = UiPhase.Ready,
                 contextPercent = null,
                 sessionStats = null,
+                turnSummaries = emptyList(),
             )
         }
     }
@@ -874,6 +902,7 @@ class AgentChatViewModel(
                             text = text,
                             createdAt = eventTs ?: lastEventTs ?: nowMs(),
                             seq = eventSeq,
+                            turnId = event.stringOrNull("turn_id").orEmpty(),
                         ),
                     )
                     if (eventSeq != null) messageSeqById["event-$seq-$index"] = eventSeq
@@ -895,6 +924,7 @@ class AgentChatViewModel(
                                 cacheWrite = usage?.cacheWriteTokens,
                                 createdAt = eventTs ?: nowMs(),
                                 seq = eventSeq,
+                                turnId = event.stringOrNull("turn_id").orEmpty(),
                             ),
                         )
                         if (eventSeq != null) messageSeqById["event-$seq-$index"] = eventSeq
@@ -1058,6 +1088,7 @@ class AgentChatViewModel(
                             cacheWrite = usage?.cacheWriteTokens,
                             createdAt = ts ?: nowMs(),
                             seq = seqValue,
+                            turnId = item.stringOrNull("turn_id").orEmpty(),
                         ),
                     )
                     if (seqValue != null) messageSeqById[id] = seqValue
@@ -1066,7 +1097,7 @@ class AgentChatViewModel(
                     val callId = item.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
                         ?: return@forEachIndexed
                     val name = item.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
-                    val args = item.objectOrNull("arguments")?.toString().orEmpty()
+                    val args = item["arguments"]?.let { if (it is kotlinx.serialization.json.JsonNull) "" else it.toString() }.orEmpty(),
                     val finished = item.boolOrNull("finished") == true
                     val ok = item.boolOrNull("ok") == true
                     val error = item.objectOrNull("error")
@@ -1356,6 +1387,7 @@ class AgentChatViewModel(
                 error = null,
                 contextPercent = null,
                 sessionStats = null,
+                turnSummaries = emptyList(),
             )
         }
         val connected = runtime.connect()
@@ -1464,6 +1496,7 @@ class AgentChatViewModel(
                 error = if (it.models.isEmpty()) it.error else null,
                 phase = UiPhase.Ready,
                 sessionStats = null,
+                turnSummaries = emptyList(),
                 contextPercent = null,
             )
         }

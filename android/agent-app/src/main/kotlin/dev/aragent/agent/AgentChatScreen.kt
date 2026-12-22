@@ -390,8 +390,8 @@ private fun ChatContent(
 ) {
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
-    val turnRows = remember(state.timeline, state.running) {
-        buildTimelineRows(state.timeline, state.running)
+    val turnRows = remember(state.timeline, state.running, state.turnSummaries) {
+        buildTimelineRows(state.timeline, state.running, state.turnSummaries)
     }
     val lastRowKey = turnRows.lastOrNull()?.key
     val density = LocalDensity.current
@@ -998,6 +998,7 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
 private fun buildTimelineRows(
     timeline: List<ChatTimelineItem>,
     running: Boolean,
+    summaries: List<UiTurnSummary> = emptyList(),
 ): List<TimelineRow> {
     if (timeline.isEmpty()) return emptyList()
     val turns = ArrayList<MutableList<ChatTimelineItem>>()
@@ -1016,7 +1017,12 @@ private fun buildTimelineRows(
         for (entry in turn) rows += TimelineRow.Entry(entry)
         val active = running && index == turns.lastIndex
         if (!active) {
-            summarizeTurn(turn)?.let { summary ->
+            val backend = turn.firstOrNull {
+                it is ChatTimelineItem.Message && it.message.role == "user"
+            }?.let { (it as ChatTimelineItem.Message).message.turnId }
+                ?.takeIf { it.isNotBlank() }
+                ?.let { tid -> summaries.firstOrNull { it.turnId == tid } }
+            summarizeTurn(turn, backend)?.let { summary ->
                 rows += TimelineRow.TurnFooter(turn.last().key, summary)
             }
         }
@@ -1024,7 +1030,7 @@ private fun buildTimelineRows(
     return rows
 }
 
-private fun summarizeTurn(entries: List<ChatTimelineItem>): ChatTurnSummary? {
+private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummary? = null): ChatTurnSummary? {
     var startedAt: Long? = null
     var finishedAt: Long? = null
     var hasAssistant = false
@@ -1073,20 +1079,28 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>): ChatTurnSummary? {
         }
     }
     if (!hasAssistant && startedAt == null && finishedAt == null) return null
-    val outcome = when {
+    val outcome = backend?.let { summary ->
+        when (summary.status) {
+            "completed" -> ChatTurnOutcome.Completed
+            "failed" -> ChatTurnOutcome.Failed
+            "cancelled" -> ChatTurnOutcome.Cancelled
+            "interrupted" -> ChatTurnOutcome.Interrupted
+            else -> null
+        }
+    } ?: when {
         hasFailed -> ChatTurnOutcome.Failed
         hasInterrupted -> ChatTurnOutcome.Interrupted
         hasCancelled -> ChatTurnOutcome.Cancelled
         else -> ChatTurnOutcome.Completed
     }
     return ChatTurnSummary(
-        startedAt = startedAt,
-        finishedAt = finishedAt,
+        startedAt = backend?.startedAt ?: startedAt,
+        finishedAt = backend?.finishedAt ?: finishedAt,
         hasAssistant = hasAssistant,
-        tokensIn = tokensIn,
-        tokensOut = tokensOut,
-        cacheRead = cacheRead,
-        cacheWrite = cacheWrite,
+        tokensIn = backend?.tokensIn ?: tokensIn,
+        tokensOut = backend?.tokensOut ?: tokensOut,
+        cacheRead = backend?.cacheReadTokens ?: cacheRead,
+        cacheWrite = backend?.cacheWriteTokens ?: cacheWrite,
         outcome = outcome,
     )
 }
