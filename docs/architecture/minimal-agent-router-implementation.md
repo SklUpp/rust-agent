@@ -3,7 +3,7 @@ title: "Реализация минимального агента с роуте
 kind: architecture
 status: draft
 date: 2026-12-21
-updated: 2026-12-21
+updated: 2026-12-22
 domain: core
 ---
 
@@ -458,6 +458,48 @@ Durable-события (`assistant.message`, `tool.result`, `turn.finished`) д�
   `Authorization`/`X-Management-Key`, блокировку опасных WebView-настроек и открытие внешних
   OAuth-ссылок в системном браузере; management secret не попадает в JS/DOM/логи.
 
+### 7.2.1 Заимствованные UI-паттерны Antigravity / Hermes / opencode web (2026-12-22)
+
+Пользователь разрешил ориентироваться на UI вышедших агентов и при необходимости уходить в
+кастомный интерфейс; заимствуются только interaction/layout-паттерны, без копирования кода,
+с адаптацией под Compose/M3 и токены `:core:ui`. Референсы: Antigravity Mobile (docs/blog),
+Hermes Android (chat-presentation/Talaria), opencode web (`sst/opencode` `packages/app`,
+`packages/ui`).
+
+| Источник | Что заимствуем | Что не заимствуем |
+|---|---|---|
+| Antigravity Mobile | компактная строка текущей активности/ожидания над composer; inline approval-карточка с аргументами и одной рукой для Allow/Deny; Quote ответа в composer; статусная семантика Needs you → Running → Finished | облачный dashboard/remote control, push, плагины/OAuth, широкоэкранные панели на этом этапе |
+| Hermes Android | единый current-activity bar (`Using <tool>`, `Thinking…`, `Waiting for approval`) без спиннера у ошибок/неопределённого исхода; завершение только по `turn.finished`/stop reason; раскрытие reasoning/tools сохраняется при обновлениях | quiet mode с полным скрытием reasoning/tools; сервер-специфичные допущения |
+| opencode web | turn как контейнер с per-turn footer (статус, время, длительность, токены); tool row с running-title, компактным subtitle/аргументами, отдельной error-оформленной карточкой и сохранением expand; визуальная идея per-turn summary | правые user-бабблы, hover-only действия, web message-nav и сводка changed files без backend diff-статистики |
+
+Этап 1 (реализовано 2026-12-22, только UI на текущем backend, без новых wire-полей):
+1. `ChatActivityBar.kt` (`ChatActivity`, `ChatActivityBar`) над composer: выводится из
+   `state.running`, `state.cancelling`, активного `ToolRun.running` и streaming-сообщения
+   (`text` → `Responding…`, иначе `Thinking…`); при approval заменяется inline-карточкой,
+   чтобы не дублировать ожидание. Терминальные ошибки/отмены остаются в timeline
+   notice/turn footer без спиннера.
+2. `ApprovalCard` в `AgentSheets.kt` вместо модального `ApprovalDialog`: tool/args/copy,
+   предупреждение, полноширинные Allow/Deny внизу, блокировка на `approvalSubmitting`;
+   карточка ограничена `heightIn(max = 280.dp)` с внутренним скроллом, `summary`/`error`
+   обрезаются до 3 строк, args preview — до 96dp. Scoped-разрешения (`Allow for conversation`)
+   не показываются до backend-поддержки.
+3. `ChatTurnFooter.kt`: к времени/длительности/токенам добавлен `ChatTurnOutcome`
+   (`Completed`/`Cancelled`/`Interrupted`/`Failed`), выведенный в `AgentChatScreen` из
+   `role=status/cancel` и `assistant.errorMessage/stopReason`; tool failures сами по себе не
+   переводят turn в Failed.
+4. `ToolExecutionCard` в `ChatToolCards.kt`: пульсирующий alpha заголовка при `running`,
+   error-акцент/рамка/подпись `Error` и `Error output` для неуспешных tools; `rememberSaveable`
+   раскрытие сохраняется.
+5. `MessageMenuActions.onQuote` (optional, default `null` для совместимости): пункт **Quote** в
+   long-press меню вызывает `AgentChatViewModel.quoteMessage()` и вставляет `> …` цитату
+   (cap 2000 символов) в draft composer; range selection в compact-сообщениях не возвращается,
+   т.к. `SelectionContainer` перехватывает long-press.
+
+Backend-гейтированные паттерны (не имитируются фиктивно): todo/steps checklist и scoped
+approval требуют событий/полей backend; changed-files summary и per-turn model metadata
+требуют diff/model данных; fork/rewind остаются заглушками до реализации по семантике
+OMP/`crates/aragent`. `ChatTurnFooter` и общие компоненты сохраняют legacy-сигнатуры.
+
 ### 7.3 Router-классы
 
 Скопировать из `android/core/native/src/main/kotlin/dev/aragent/core/nativebridge/` в
@@ -529,13 +571,14 @@ APK попадают только эти минимальные классы и 
     дубликат); `tool.started`/`tool.result` заполняют `ToolRun.args`/`argsSummary` из
     `assistant.message.tool_calls` и сохраняют их между live-событием и replay;
     `ToolRun.truncated` переносится из `tool.result` (backend cap), `UiApproval.args`
-    заполняется аргументами соответствующего call из `knownToolCalls` для approval-диалога;
+    заполняется аргументами соответствующего call из `knownToolCalls` для inline
+    approval-карточки;
   - действия: `newSession`, `openSession`, `deleteSession`, `reconnect`, `sendMessage`,
-    `cancelTurn`, `respondApproval`, `setForeground`, `disconnect`, `refreshModels`,
-    `openProviders`/`closeProviders`; после create/open/delete список сессий перечитывается
-    через `session.list`; `session.open` восстанавливает историю из durable-событий и
-    показывает прерванные tool calls; при удалении текущей сессии создаётся новая; `NotFound`
-    при open/delete освежает список;
+    `cancelTurn`, `respondApproval`, `quoteMessage`, `setForeground`, `disconnect`,
+    `refreshModels`, `openProviders`/`closeProviders`; после create/open/delete список сессий
+    перечитывается через `session.list`; `session.open` восстанавливает историю из
+    durable-событий и показывает прерванные tool calls; при удалении текущей сессии создаётся
+    новая; `NotFound` при open/delete освежает список;
   - Providers flow: `router: RouterUiState` с `expectedPort = RouterConfig.DEFAULT_PORT`
     (8299) и `providerOpen`; `refreshRouterStatus`/`startRouter`/`stopRouter`/`dismissRouterError`
     повторяют legacy-семантику (`RouterStatusParser`, poll до 30×500 мс, коды
@@ -553,41 +596,42 @@ APK попадают только эти минимальные классы и 
     text-flush сохраняет порядок); `assistant.message` фиксирует финальный текст/reasoning,
     заменяет streaming-сообщение и переносит `usage` (`tokensIn`/`tokensOut`/`cacheRead`/
     `cacheWrite`) и `ts`; `tool.started`/`tool.result` обновляют карточку по `call_id` и
-    `ts`; `approval.requested` открывает диалог Allow/Deny; `turn.finished` закрывает turn,
-    показывает ошибку/отмену; replay `session.open` читает `ts`/reasoning/usage из durable
-    событий и синтетически помечает interrupted calls/turns;
+    `ts`; `approval.requested` показывает inline approval-карточку Allow/Deny над composer;
+    `turn.finished` закрывает turn, показывает ошибку/отмену; replay `session.open` читает
+    `ts`/reasoning/usage из durable событий и синтетически помечает interrupted calls/turns;
   - при `connecting` показывается spinner; ошибки — в error banner с Dismiss; при потере
     соединения persistent Retry-экран не исчезает после Dismiss ошибки; автоскролл срабатывает
     на новое сообщение, footer turn и смену сессии; composer ограничен `maxLines`, отправляет по
     IME Send, остаётся доступным для ввода при подключённой сессии без модели и показывает
     `CircularProgressIndicator`/disabled stop, пока `cancelling`; сообщения в compact-режиме
-    открывают long-press меню (текст копируется через Copy, без SelectionContainer, который
-    перехватывал бы long-press), отменённый turn показывается нейтральным статусом; сессии и их
-    мутации блокируются на `sessionBusy`/`running`.
-- `AgentChatScreen` (экран Material 3, `AgentSheets.kt` — sheet/dialog компоненты) использует
-  `:core:chat-ui`: `UserMessageBubble`, `AssistantMessageCard`, `ToolExecutionCard`,
-  `ModelPickerSheet`, `ChatComposerCore`, `ChatTurnFooter`, `ChatStatusBar` и
-  `MessageMenuActions`. **Верхнего top bar нет**: под composer расположен компактный
-  `ChatStatusBar` со статусом (`running/cancelling/...`), model pill, сессией/workspace,
-  суммарными токенами и trailing overflow-меню Sessions/New session/Session info/Providers/
-  Refresh models/Cancel turn (во время running); model pill открывает `ModelPickerSheet`.
-  `Timeline` группируется по turn (начало — `user` message); после завершённого turn
-  добавляется `ChatTurnFooter` с временем/длительностью и агрегированными токенами, а
-  per-message время/токены не показываются. Long-press сообщения открывает anchored меню
-  Copy/Fork/Roll back, а не модальный диалог; Copy работает локально, Fork/Roll back —
-  заглушки со snackbar. `SessionsSheet` (`ModalBottomSheet`) — единый `LazyColumn` с
-  header/search/error/loading/empty/no-match/session-строками (workspace/created time, Current
-  badge, подтверждаемое удаление), поиском по id/workspace, refresh и созданием; весь sheet
-  прокручивается и использует `imePadding()`, поэтому поиск/ошибка/IME не обрезают список.
-  `SessionInfoSheet` показывает connection/status, id и workspace с copy-кнопками, created
-  time, `lastSeq`, interrupted counts и live-счётчики транскрипта (user/assistant/tool/failed/
-  truncated) из `state.timeline`; `failedTools` не считает benign interrupted/cancelled tools
-  ошибками. Approval dialog показывает tool/callId/summary, bounded scrollable monospace-
-  аргументы с copy и предупреждение о мутирующих tools; действия блокируются на
-  `approvalSubmitting`. При `providerOpen` экран показывает компактный inline Back над
-  `RouterScreen` из `:core:router-ui` с management secret в параметре композабла (не в
-  UiState/логах); `Back` вызывает `closeProviders`. Без свободного ввода model ID/SAF/pickers и
-  без мёртвых контролов.
+    открывают long-press меню (Copy/Quote/Fork/Roll back), отменённый turn показывается
+    нейтральным статусом; сессии и их мутации блокируются на `sessionBusy`/`running`.
+- `AgentChatScreen` (экран Material 3, `AgentSheets.kt` — sheet-компоненты и inline
+  `ApprovalCard`) использует `:core:chat-ui`: `UserMessageBubble`, `AssistantMessageCard`,
+  `ToolExecutionCard`, `ModelPickerSheet`, `ChatComposerCore`, `ChatActivityBar`,
+  `ChatTurnFooter`, `ChatStatusBar` и `MessageMenuActions`. **Верхнего top bar нет**: под
+  composer расположен компактный `ChatStatusBar` со статусом (`running/cancelling/...`), model
+  pill, сессией/workspace, суммарными токенами и trailing overflow-меню Sessions/New session/
+  Session info/Providers/Refresh models/Cancel turn (во время running); model pill открывает
+  `ModelPickerSheet`. `Timeline` группируется по turn (начало — `user` message); после
+  завершённого turn добавляется `ChatTurnFooter` с outcome/временем/длительностью и
+  агрегированными токенами, а per-message время/токены не показываются. Над composer
+  показывается `ChatActivityBar` (`Thinking…`/`Responding…`/`Using <tool>`/`Cancelling…`)
+  либо inline `ApprovalCard` с args-copy и Allow/Deny. Long-press сообщения открывает anchored
+  меню Copy/Quote/Fork/Roll back, а не модальный диалог; Copy и Quote работают локально,
+  Fork/Roll back — заглушки со snackbar. `SessionsSheet` (`ModalBottomSheet`) — единый
+  `LazyColumn` с header/search/error/loading/empty/no-match/session-строками (workspace/
+  created time, Current badge, подтверждаемое удаление), поиском по id/workspace, refresh и
+  созданием; весь sheet прокручивается и использует `imePadding()`, поэтому поиск/ошибка/IME
+  не обрезают список. `SessionInfoSheet` показывает connection/status, id и workspace с
+  copy-кнопками, created time, `lastSeq`, interrupted counts и live-счётчики транскрипта
+  (user/assistant/tool/failed/truncated) из `state.timeline`; `failedTools` не считает benign
+  interrupted/cancelled tools ошибками. Inline `ApprovalCard` показывает tool/callId/summary,
+  bounded scrollable monospace-аргументы с copy и предупреждение о мутирующих tools; действия
+  блокируются на `approvalSubmitting`. При `providerOpen` экран показывает компактный inline
+  Back над `RouterScreen` из `:core:router-ui` с management secret в параметре композабла (не
+  в UiState/логах); `Back` вызывает `closeProviders`. Без свободного ввода model ID/SAF/pickers
+  и без мёртвых контролов.
 - Общий `ModelPickerSheet` использует уникальный row key (provider/modelId/index), чтобы
   duplicate model IDs от `/v1/models` не ломали LazyColumn; `RouterScreen` WebView пропускает
   только loopback management origin (плюс нужные `data:`/`about:`/`blob:` схемы), блокирует
@@ -596,12 +640,14 @@ APK попадают только эти минимальные классы и 
 - Ограничения: в `agent-app` `imePadding()` применяется один раз к внешней колонке чата
   (`padding(innerPadding).consumeWindowInsets(innerPadding).imePadding()`), composer получает
   `applyImePadding = false`, поэтому нижний `ChatStatusBar` остаётся над клавиатурой;
-  `SessionsSheet` применяет `imePadding()` к собственному `LazyColumn`; `LazyColumn` с ключами
-  по id (`session-…` для строк сессий); никаких `Context`/путей в UI-модели (кроме фабрики
-  ViewModel) и секретов в логируемых полях; `:core:native` и старый
-  `:app`/`:feature:*`/`:core:data` не подключаются к `agent-app`. Провайдеры авторизуются через
-  переиспользованную loopback WebView-панель роутера (OAuth-ссылки — во внешний браузер);
-  management secret передаётся только в заголовок загрузки панели.
+  inline `ApprovalCard` ограничена высотой 280dp с внутренним скроллом, чтобы не вытеснять
+  composer/status bar при IME; `SessionsSheet` применяет `imePadding()` к собственному
+  `LazyColumn`; `LazyColumn` с ключами по id (`session-…` для строк сессий); никаких
+  `Context`/путей в UI-модели (кроме фабрики ViewModel) и секретов в логируемых полях;
+  `:core:native` и старый `:app`/`:feature:*`/`:core:data` не подключаются к `agent-app`.
+  Провайдеры авторизуются через переиспользованную loopback WebView-панель роутера
+  (OAuth-ссылки — во внешний браузер); management secret передаётся только в заголовок
+  загрузки панели.
 - Backend-ограничения v0: `Fork from message` и `Roll back to here` не имеют команд в
   `aragent-engine`/`aragent-android` (ветвление/fork/rewind исключены из v0 в §1 дизайна);
   UI честно показывает snackbar о недоступности. Будущая реализация должна переиспользовать

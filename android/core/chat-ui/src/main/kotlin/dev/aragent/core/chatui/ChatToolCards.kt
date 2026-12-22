@@ -1,6 +1,12 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -115,15 +121,23 @@ fun ToolExecutionCard(
         benign -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.primary
     }
+    val runningAlpha = rememberRunningTitleAlpha(tool.running)
+    val titleColor = toolNameColor.copy(alpha = runningAlpha)
     val containerColor = if (failed) {
-        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.18f)
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f)
     } else {
         MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val border = if (failed) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+    } else {
+        null
     }
 
     Surface(
         color = containerColor,
         shape = MaterialTheme.shapes.small,
+        border = border,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -145,11 +159,19 @@ fun ToolExecutionCard(
                 Text(
                     text = actionTitle,
                     style = MaterialTheme.typography.labelLarge,
-                    color = toolNameColor,
+                    color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (failed) {
+                    Text(
+                        text = stringResource(R.string.tool_error),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                    )
+                }
                 if (tool.truncated) {
                     Text(
                         text = stringResource(R.string.tool_truncated),
@@ -255,6 +277,22 @@ fun ToolExecutionCard(
             }
         }
     }
+}
+
+@Composable
+private fun rememberRunningTitleAlpha(running: Boolean): Float {
+    if (!running) return 1f
+    val transition = rememberInfiniteTransition(label = "tool-running-title")
+    val alpha by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 750),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "tool-running-title-alpha",
+    )
+    return alpha
 }
 
 /**
@@ -603,7 +641,9 @@ private fun ToolOutputBlock(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = stringResource(R.string.tool_output),
+                    text = stringResource(
+                        if (isError) R.string.tool_error_output else R.string.tool_output,
+                    ),
                     style = MaterialTheme.typography.labelMedium,
                     color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f),

@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,6 +49,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.isBenignSkip
@@ -58,145 +60,185 @@ import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ListRowItem
 import dev.aragent.core.ui.LoadingRow
+import dev.aragent.core.ui.LocalStatusColors
 
 @Composable
-internal fun ApprovalDialog(
+internal fun ApprovalCard(
     approval: UiApproval,
     error: String?,
     submitting: Boolean,
     onRespond: (Boolean) -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = {},
-        title = { Text(stringResource(R.string.approval_required)) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+    val statusColors = LocalStatusColors.current
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = MaterialTheme.shapes.medium,
+        tonalElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 280.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs)) {
-                    Text(
-                        text = stringResource(R.string.approval_tool_label),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Icon(
+                    imageVector = AragentIcons.Outlined.Security,
+                    contentDescription = null,
+                    tint = statusColors.warning,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stringResource(R.string.approval_required),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (submitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
                     )
-                    SelectionContainer {
-                        Text(
-                            text = approval.tool,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
                 }
-                if (approval.callId.isNotBlank()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs)) {
-                        Text(
-                            text = stringResource(R.string.approval_call_id_label),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        SelectionContainer {
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+            ) {
+                Text(
+                    text = stringResource(R.string.approval_tool_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SelectionContainer(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = approval.tool,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (approval.summary.isNotBlank()) {
+                Text(
+                    text = approval.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (approval.callId.isNotBlank()) {
+                Text(
+                    text = stringResource(R.string.approval_call_id_label) + ": " + approval.callId,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (approval.args.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.approval_args_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    CopyIconButton(
+                        text = approval.args,
+                        description = stringResource(R.string.approval_copy_args),
+                        stateKey = "approval-${approval.requestId}-args",
+                    )
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    SelectionContainer {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 96.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(AragentSpacingTokens.sm),
+                        ) {
                             Text(
-                                text = approval.callId,
+                                text = approval.args,
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,
                             )
                         }
                     }
                 }
-                if (approval.summary.isNotBlank()) {
-                    Text(
-                        text = approval.summary,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                if (approval.args.isNotBlank()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.approval_args_label),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            CopyIconButton(
-                                text = approval.args,
-                                description = stringResource(R.string.approval_copy_args),
-                                stateKey = "approval-${approval.requestId}-args",
-                            )
-                        }
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            SelectionContainer {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 128.dp)
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(AragentSpacingTokens.sm),
-                                ) {
-                                    Text(
-                                        text = approval.args,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = FontFamily.Monospace,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
-                    verticalAlignment = Alignment.Top,
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = stringResource(R.string.approval_mutation_warning),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (error != null) {
+                Text(
+                    text = error,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+            ) {
+                OutlinedButton(
+                    onClick = { onRespond(false) },
+                    enabled = !submitting,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = AragentDimensTokens.touchTarget),
                 ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.ErrorOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.approval_mutation_warning),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(stringResource(R.string.approval_deny))
                 }
-                if (error != null) {
-                    Text(
-                        text = error,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                Button(
+                    onClick = { onRespond(true) },
+                    enabled = !submitting,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = AragentDimensTokens.touchTarget),
+                ) {
+                    Text(stringResource(R.string.approval_allow))
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onRespond(true) },
-                enabled = !submitting,
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
-            ) {
-                Text(stringResource(R.string.approval_allow))
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = { onRespond(false) },
-                enabled = !submitting,
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
-            ) {
-                Text(stringResource(R.string.approval_deny))
-            }
-        },
-    )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

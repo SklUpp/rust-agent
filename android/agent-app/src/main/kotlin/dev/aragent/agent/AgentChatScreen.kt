@@ -57,23 +57,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aragent.core.chatui.AssistantMessageCard
+import dev.aragent.core.chatui.ChatActivity
+import dev.aragent.core.chatui.ChatActivityBar
 import dev.aragent.core.chatui.ChatComposerCore
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ChatTurnFooter
+import dev.aragent.core.chatui.ChatTurnOutcome
 import dev.aragent.core.chatui.ChatTurnSummary
 import dev.aragent.core.chatui.MessageMenuActions
 import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.ToolExecutionCard
 import dev.aragent.core.chatui.UserMessageBubble
+import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.routerui.RouterScreen
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ErrorStateCard
+import dev.aragent.core.ui.StatusTone
 import kotlinx.coroutines.launch
 
 @Composable
@@ -92,9 +97,17 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val copiedMessage = stringResource(R.string.message_copied)
+    val quotedMessage = stringResource(R.string.message_quoted)
     val forkUnavailable = stringResource(R.string.message_fork_unavailable)
     val rollbackUnavailable = stringResource(R.string.message_rollback_unavailable)
-    val menuActions = remember(scope, clipboard, copiedMessage, forkUnavailable, rollbackUnavailable) {
+    val menuActions = remember(
+        scope,
+        clipboard,
+        copiedMessage,
+        quotedMessage,
+        forkUnavailable,
+        rollbackUnavailable,
+    ) {
         MessageMenuActions(
             onCopy = { message ->
                 clipboard.setText(AnnotatedString(message.text))
@@ -110,6 +123,12 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
             onRollback = {
                 scope.launch {
                     snackbarHostState.showSnackbar(rollbackUnavailable)
+                }
+            },
+            onQuote = { message ->
+                viewModel.quoteMessage(message)
+                scope.launch {
+                    snackbarHostState.showSnackbar(quotedMessage)
                 }
             },
         )
@@ -309,15 +328,6 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                 onDismiss = { sessionInfoOpen = false },
             )
         }
-        val approval = state.approval
-        if (approval != null) {
-            ApprovalDialog(
-                approval = approval,
-                error = state.error,
-                submitting = state.approvalSubmitting,
-                onRespond = viewModel::respondApproval,
-            )
-        }
         if (modelPickerOpen) {
             ModelPickerSheet(
                 models = state.models.map { ChatModelOption(provider = "", modelId = it) },
@@ -493,6 +503,22 @@ private fun ChatContent(
                 }
             }
         }
+        val approval = state.approval
+        if (approval != null) {
+            ApprovalCard(
+                approval = approval,
+                error = state.error,
+                submitting = state.approvalSubmitting,
+                onRespond = viewModel::respondApproval,
+            )
+        } else {
+            currentChatActivity(state)?.let { activity ->
+                ChatActivityBar(
+                    activity = activity,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
+        }
         ChatComposerCore(
             draft = state.input,
             streaming = state.running,
@@ -506,6 +532,45 @@ private fun ChatContent(
             applyImePadding = false,
         )
         statusBar()
+    }
+}
+
+@Composable
+private fun currentChatActivity(state: AgentChatUiState): ChatActivity? {
+    if (!state.running && !state.cancelling) return null
+    if (state.cancelling) {
+        return ChatActivity(
+            label = stringResource(R.string.status_cancelling),
+            active = true,
+            tone = StatusTone.Warning,
+        )
+    }
+    val runningTool = state.timeline
+        .lastOrNull { it is ChatTimelineItem.Tool && it.tool.running } as? ChatTimelineItem.Tool
+    if (runningTool != null) {
+        val tool = runningTool.tool
+        val toolName = tool.name.replaceFirstChar { it.uppercase() }
+        return ChatActivity(
+            label = stringResource(SharedR.string.activity_tool, toolName),
+            detail = tool.argsSummary.takeIf { it.isNotBlank() },
+            active = true,
+            tone = StatusTone.Info,
+        )
+    }
+    val streaming = state.timeline
+        .lastOrNull { it is ChatTimelineItem.Message && it.message.streaming } as? ChatTimelineItem.Message
+    val message = streaming?.message
+    return when {
+        message != null && message.text.isNotEmpty() -> ChatActivity(
+            label = stringResource(SharedR.string.activity_responding),
+            active = true,
+            tone = StatusTone.Info,
+        )
+        else -> ChatActivity(
+            label = stringResource(SharedR.string.activity_thinking),
+            active = true,
+            tone = StatusTone.Info,
+        )
     }
 }
 
@@ -646,6 +711,9 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>): ChatTurnSummary? {
     var startedAt: Long? = null
     var finishedAt: Long? = null
     var hasAssistant = false
+    var hasFailed = false
+    var hasCancelled = false
+    var hasInterrupted = false
     var tokensIn: Long? = null
     var tokensOut: Long? = null
     var cacheRead: Long? = null
@@ -662,12 +730,25 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>): ChatTurnSummary? {
             is ChatTimelineItem.Message -> {
                 val message = entry.message
                 record(message.createdAt)
-                if (message.isAssistantTurnMessage()) {
-                    hasAssistant = true
-                    message.tokensIn?.let { tokensIn = (tokensIn ?: 0L) + it }
-                    message.tokensOut?.let { tokensOut = (tokensOut ?: 0L) + it }
-                    message.cacheRead?.let { cacheRead = (cacheRead ?: 0L) + it }
-                    message.cacheWrite?.let { cacheWrite = (cacheWrite ?: 0L) + it }
+                when {
+                    message.role == "status" -> hasFailed = true
+                    message.role == "cancel" -> {
+                        if (message.text.contains("interrupt", ignoreCase = true)) {
+                            hasInterrupted = true
+                        } else {
+                            hasCancelled = true
+                        }
+                    }
+                    message.isAssistantTurnMessage() -> {
+                        hasAssistant = true
+                        if (message.errorMessage != null || message.stopReason == "error") {
+                            hasFailed = true
+                        }
+                        message.tokensIn?.let { tokensIn = (tokensIn ?: 0L) + it }
+                        message.tokensOut?.let { tokensOut = (tokensOut ?: 0L) + it }
+                        message.cacheRead?.let { cacheRead = (cacheRead ?: 0L) + it }
+                        message.cacheWrite?.let { cacheWrite = (cacheWrite ?: 0L) + it }
+                    }
                 }
             }
             is ChatTimelineItem.Tool -> record(entry.tool.createdAt)
@@ -675,6 +756,12 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>): ChatTurnSummary? {
         }
     }
     if (!hasAssistant && startedAt == null && finishedAt == null) return null
+    val outcome = when {
+        hasFailed -> ChatTurnOutcome.Failed
+        hasInterrupted -> ChatTurnOutcome.Interrupted
+        hasCancelled -> ChatTurnOutcome.Cancelled
+        else -> ChatTurnOutcome.Completed
+    }
     return ChatTurnSummary(
         startedAt = startedAt,
         finishedAt = finishedAt,
@@ -683,6 +770,7 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>): ChatTurnSummary? {
         tokensOut = tokensOut,
         cacheRead = cacheRead,
         cacheWrite = cacheWrite,
+        outcome = outcome,
     )
 }
 

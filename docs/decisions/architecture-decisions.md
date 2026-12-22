@@ -3,7 +3,7 @@ title: "Решения по архитектуре самостоятельно�
 kind: decision
 status: active
 date: 2026-11-05
-updated: 2026-12-09
+updated: 2026-12-22
 domain: meta
 ---
 
@@ -655,3 +655,25 @@ LSP не планируется. Нужны встроенные замены/с
 - **Ветка и CI (`agent/main`):** новый контур развивается в отдельной долгоживущей ветке `agent/main` с собственным workflow `.github/workflows/agent-ci.yml` (agent-engine-tests, agent-native, router-android, android-unit-tests, agent-apk); legacy-джобы остаются в `android-apk.yml` на `feat/android-apk`. Файлы legacy пока сохраняются в дереве для переиспользования, но не участвуют в CI ветки.
 - **CI optimization (2026-12-21):** обновлены actions до Node 24-совместимых majors (`checkout@v7`, `cache@v6`, `setup-java@v6`, `setup-go@v7`, `upload-artifact@v7`, `download-artifact@v8`, `setup-gradle@v6`, `setup-ndk@v1.6.0`), включено кэширование NDK r27c в GitHub Actions cache по tool-cache пути (без `setup-ndk local-cache` из-за открытого бага симлинков), Gradle enhanced cache, разделение native-сборки `agent-native` от `agent-apk`, удалён дублирующий вызов `prepare-cpa.sh`, добавлены retention/compression настройки артефактов и path-фильтр для `docs-lint`. Основание: GitHub Docs (dependency caching, workflow artifacts, concurrency), Gradle docs (GitHub Actions, `setup-gradle@v6`), release notes actions и `nttld/setup-ndk` (проверено 2026-12-21).
 - **CLI в CI (`agent-cli`):** в `agent-ci.yml` добавлена параллельная matrix-джоба сборки `arag` CLI (`--profile ci -p aragent --bin arag`) под Linux x86_64 и Android arm64 (NDK r27c, 16 KB alignment), артефакты `arag-*` с sha256/COMMIT_SHA хранятся 14 дней; `agent-apk` от неё не зависит.
+
+### Уточнения 2026-12-22: заимствованные UI-паттерны Antigravity / Hermes / opencode web
+
+Пользователь разрешил ориентироваться на UI вышедших агентов и при необходимости уходить в
+кастомный Compose-интерфейс; перед реализацией зафиксировано, что именно заимствуется:
+
+- **Antigravity Mobile:** компактная строка текущей активности/ожидания над composer,
+  inline approval-карточка (Allow/Deny внизу, аргументы с copy) вместо модального диалога,
+  Quote ответа в composer. Облачный dashboard/remote control, push, плагины/OAuth и
+  широкоэкранные панели не переносятся на этом этапе.
+- **Hermes Android (chat-presentation/Talaria):** единый current-activity bar (`Using <tool>`,
+  `Thinking…`, `Waiting for approval`), отсутствие спиннера у ошибок/неопределённого исхода;
+  завершение turn определяется `turn.finished`/stop reason, а не паузой стрима; раскрытие
+  reasoning/tools сохраняется при обновлениях. Quiet mode, скрывающий reasoning/tools, не
+  берётся.
+- **opencode web (`packages/app`, `packages/ui`):** turn как контейнер с per-turn footer
+  (outcome, время, длительность, токены), tool row с running-title/compact args/error-card и
+  сохранением expand. Правые user-бабблы, hover-only действия, message-nav и changed-files
+  summary без backend diff-статистики не берутся.
+- **Граница backend:** todo/steps checklist, scoped approval (`Allow for conversation`),
+  changed-files summary, per-turn model metadata и fork/rewind требуют backend-данных/команд
+  и не имитируются; UI-заглушки Fork/Roll back остаются явными.

@@ -13,11 +13,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.formatElapsed
 import dev.aragent.core.ui.formatTokens
+
+enum class ChatTurnOutcome {
+    Completed,
+    Cancelled,
+    Interrupted,
+    Failed,
+}
 
 /**
  * Aggregate metadata for one conversation turn (a user prompt plus all
@@ -31,6 +39,7 @@ data class ChatTurnSummary(
     val tokensOut: Long? = null,
     val cacheRead: Long? = null,
     val cacheWrite: Long? = null,
+    val outcome: ChatTurnOutcome = ChatTurnOutcome.Completed,
 )
 
 /**
@@ -60,7 +69,19 @@ fun ChatTurnFooter(
     }
     val timeLabel = timeParts.joinToString(" · ")
     val metrics = turnMetricsText(summary)
-    if (timeLabel.isEmpty() && metrics.isEmpty()) return
+    val showOutcome = summary.hasAssistant || summary.outcome != ChatTurnOutcome.Completed
+    if (timeLabel.isEmpty() && metrics.isEmpty() && !showOutcome) return
+    val outcomeLabel = when (summary.outcome) {
+        ChatTurnOutcome.Completed -> stringResource(R.string.completed)
+        ChatTurnOutcome.Cancelled -> stringResource(R.string.cancelled)
+        ChatTurnOutcome.Interrupted -> stringResource(R.string.interrupted)
+        ChatTurnOutcome.Failed -> stringResource(R.string.failed)
+    }
+    val outcomeColor = if (summary.outcome == ChatTurnOutcome.Failed) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -74,13 +95,29 @@ fun ChatTurnFooter(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (timeLabel.isNotEmpty()) {
-                Text(
-                    text = timeLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (showOutcome) {
+                    Text(
+                        text = outcomeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = outcomeColor,
+                        maxLines = 1,
+                    )
+                }
+                if (timeLabel.isNotEmpty()) {
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (metrics.isNotEmpty()) {
                 Text(
@@ -90,7 +127,7 @@ fun ChatTurnFooter(
                     textAlign = TextAlign.End,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1.2f),
                 )
             }
         }

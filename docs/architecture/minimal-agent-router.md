@@ -3,7 +3,7 @@ title: "Минимальный агент с роутером (`aragent-engine`)
 kind: architecture
 status: draft
 date: 2026-12-21
-updated: 2026-12-21
+updated: 2026-12-22
 domain: core
 ---
 
@@ -436,6 +436,13 @@ brush-shell выполняется с cwd в workspace; при отмене/time
   эвристикой. Providers открывает `RouterScreen` из `:core:router-ui` (management
   WebView/OAuth/API-ключи) с inline Back и router status/lifecycle через runtime-адаптер
   (`routerStatus`/`startRouter`/`stopRouter`), не храня management secret в UI state.
+- **Ориентиры UI (2026-12-22):** заимствуются только interaction-паттерны: у Antigravity
+  Mobile — activity/approval-строка над composer, inline approval и Quote; у Hermes Android —
+  единый current-activity bar и семантика завершения только по `turn.finished`; у opencode web —
+  turn как контейнер с per-turn footer и компактные tool-rows с error-состоянием. Не берутся
+  облачный dashboard, quiet mode со скрытием reasoning/tools, правые user-бабблы, hover-only
+  действия и changed-files summary без backend-данных. Допускается кастомный Compose-интерфейс
+  в рамках M3/токенов `:core:ui`; заимствованный код не копируется.
 - Lifecycle: `onStop`/фон вызывает `setForegroundActive(false)` до того, как UI станет
   недоступен; `onStart` — `true`. После убийства процесса приложение восстанавливает список и
   последнюю открытую сессию **только по явному открытию**, не запускает prompt автоматически.

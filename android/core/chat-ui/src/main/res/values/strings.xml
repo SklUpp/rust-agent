@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="active">Active</string>
+    <string name="activity_responding">Responding…</string>
+    <string name="activity_thinking">Thinking…</string>
+    <string name="activity_tool">Using %1$s</string>
+    <string name="cancelled">Cancelled</string>
     <string name="cancelling_turn">Cancelling turn…</string>
     <string name="chat_metrics_cache">cache %1$s</string>
     <string name="chat_metrics_cache_read">cache r %1$s</string>
@@ -22,6 +26,7 @@
     <string name="message_error">Error</string>
     <string name="message_menu_copy">Copy</string>
     <string name="message_menu_fork">Fork from message</string>
+    <string name="message_menu_quote">Quote</string>
     <string name="message_menu_rollback">Roll back to here</string>
     <string name="message_streaming">Streaming</string>
     <string name="message_truncated">Truncated</string>
@@ -53,6 +58,8 @@
     <string name="tool_copy_value">Copy value</string>
     <string name="tool_details">Details</string>
     <string name="tool_earlier_lines">… %1$d earlier lines</string>
+    <string name="tool_error">Error</string>
+    <string name="tool_error_output">Error output</string>
     <string name="tool_expand_details">Expand tool details</string>
     <string name="tool_more_args">+%1$d more</string>
     <string name="tool_more_lines">+%1$d more lines</string>

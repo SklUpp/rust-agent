@@ -470,6 +470,16 @@ private fun MessageDropdownMenu(
                 },
                 modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
             )
+            actions.onQuote?.takeIf { message.text.isNotBlank() }?.let { onQuote ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.message_menu_quote), style = MaterialTheme.typography.labelLarge) },
+                    onClick = {
+                        onDismiss()
+                        onQuote(message)
+                    },
+                    modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                )
+            }
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.message_menu_fork), style = MaterialTheme.typography.labelLarge) },
                 onClick = {

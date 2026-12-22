@@ -864,6 +864,28 @@ class AgentChatViewModel(
         return listOfNotNull(code, message, content).joinToString(": ").ifBlank { "tool failed" }
     }
 
+    fun quoteMessage(message: ChatMessage) {
+        val text = message.text.trim()
+        if (text.isEmpty()) return
+        val capped = if (text.length <= MAX_QUOTE_CHARS) {
+            text
+        } else {
+            text.take(MAX_QUOTE_CHARS - 1).trimEnd() + "…"
+        }
+        val quoted = capped.lineSequence().joinToString("\n") { line ->
+            if (line.isEmpty()) ">" else "> $line"
+        }
+        _state.update { state ->
+            val current = state.input
+            val next = if (current.isBlank()) {
+                "$quoted\n\n"
+            } else {
+                "$quoted\n\n$current"
+            }
+            state.copy(input = next)
+        }
+    }
+
     fun sendMessage() {
         val snapshot = _state.value
         if (snapshot.running || !snapshot.connected) return
@@ -1618,6 +1640,7 @@ class AgentChatViewModel(
         private const val ROUTER_POLL_INTERVAL_MS = 500L
         private const val NO_MODELS_ERROR = "router returned no models"
         private const val MAX_ARGS_SUMMARY_CHARS = 80
+        private const val MAX_QUOTE_CHARS = 2000
 
         fun factory(context: Context): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
