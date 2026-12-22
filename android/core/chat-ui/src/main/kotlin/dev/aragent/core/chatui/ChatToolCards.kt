@@ -584,7 +584,7 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         }
         else -> tool.args
     }
-    val header = if (isDiffEdit) {
+    val header = if (toolName == "edit") {
         val path = editPath(args, tool.args)
         if (path.isNullOrBlank()) "edit [diff]" else "edit:$path [diff]"
     } else {
@@ -631,8 +631,11 @@ private fun editPath(
             val value = (args[key] as? JsonValue.Str)?.value?.trim()
             if (!value.isNullOrEmpty()) return value
         }
+        verbatimStringArg(args, "input", "patch", "diff")?.let { decoded ->
+            pathFromPatch(decoded)?.let { return it }
+        }
     }
-    return pathFromPatch(rawArgs)
+    return pathFromPatch(rawArgs.trim().removePrefix("\""))
 }
 
 private fun parseToolArgs(raw: String): Map<String, JsonValue>? {
