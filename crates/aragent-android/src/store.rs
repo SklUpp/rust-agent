@@ -110,7 +110,9 @@ impl SessionMeta {
 					self.title = Some(title.to_string());
 				}
 			},
-			EventKind::ToolResult { .. } | EventKind::TurnFinished { .. } => {},
+			EventKind::ToolResult { .. }
+			| EventKind::TurnFinished { .. }
+			| EventKind::ContextCompacted { .. } => {},
 		}
 	}
 

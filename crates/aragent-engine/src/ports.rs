@@ -288,7 +288,37 @@ pub struct PromptRecord {
 #[derive(Debug, Clone, Default)]
 pub struct HistorySnapshot {
 	pub messages: Vec<Message>,
+	/// Journal seq parallel to `messages` (the synthetic compaction
+	/// summary carries its `session.compacted` event's seq); the actor
+	/// keeps the same vector so cut points survive reopen.
+	pub history_seqs: Vec<u64>,
 	pub prompt_records: HashMap<String, PromptRecord>,
+}
+
+/// Framing for the synthetic user message a compaction fold inserts
+/// (OMP TS renders its summary as user context,
+/// ~/omp-work/packages/agent/src/compaction/messages.ts:102-104):
+/// role `user` so it survives `sanitize_history` at the head.
+pub const COMPACTION_SUMMARY_PREFIX: &str =
+	"[Context compacted — summary of earlier conversation]";
+
+#[must_use]
+pub fn compaction_summary_message(summary: &str) -> Message {
+	Message::user(format!("{COMPACTION_SUMMARY_PREFIX}\n{summary}"))
+}
+
+/// Rough token estimate for compaction cut/summary sizing (`chars/4`,
+/// the usual English/code approximation; no tokenizer port exists).
+/// OMP TS counts with a real tokenizer (`compaction.ts:504-563`
+/// `findCutPoint`); the estimate only picks the cut and the journaled
+/// `tokens_after`, never a provider claim.
+#[must_use]
+pub fn estimate_message_tokens(message: &Message) -> u64 {
+	let mut chars = message.text.len();
+	for call in &message.tool_calls {
+		chars = chars.saturating_add(call.name.len()).saturating_add(call.arguments.to_string().len());
+	}
+	u64::try_from(chars / 4 + 1).unwrap_or(u64::MAX)
 }
 
 /// The single `EventKind` match behind every journal-to-history projection:
@@ -299,12 +329,14 @@ pub struct HistorySnapshot {
 /// pre-checks duplicates before journaling, so this only matters on replay.
 pub fn apply_history_event(
 	messages: &mut Vec<Message>,
+	history_seqs: &mut Vec<u64>,
 	prompt_records: &mut HashMap<String, PromptRecord>,
 	event: &JournalEvent,
 ) {
 	match &event.kind {
 		EventKind::UserMessage { turn_id, data } => {
 			messages.push(Message::user(data.text.clone()));
+			history_seqs.push(event.seq);
 			if let Some(prompt_id) = &data.prompt_id {
 				prompt_records.insert(
 					prompt_id.clone(),
@@ -318,10 +350,31 @@ pub fn apply_history_event(
 		},
 		EventKind::AssistantMessage { data, .. } => {
 			messages.push(Message::assistant(data.text.clone(), data.tool_calls.clone()));
+			history_seqs.push(event.seq);
 		},
 		EventKind::ToolResult { data, .. } => {
 			let text = tool_result_text(data);
 			messages.push(Message::tool(data.call_id.clone(), text));
+			history_seqs.push(event.seq);
+		},
+		// Compaction (OMP TS `buildSessionContext` latest-compaction fold,
+		// ~/omp-work/packages/coding-agent/src/session/session-context.ts:413-483,
+		// narrowed to a seq cut): drop every message at or before
+		// `compacted_until_seq`, then head the kept tail with the framed
+		// summary. Prompt idempotency records survive untouched — a
+		// dropped prompt_id stays deduplicated. A second compaction
+		// drops the first summary too (its seq is <= the new cut).
+		EventKind::ContextCompacted { summary, compacted_until_seq, .. } => {
+			let keep_from = history_seqs
+				.iter()
+				.position(|seq| *seq > *compacted_until_seq)
+				.unwrap_or(history_seqs.len());
+			messages.drain(..keep_from);
+			history_seqs.drain(..keep_from);
+			if !summary.trim().is_empty() {
+				messages.insert(0, compaction_summary_message(summary));
+				history_seqs.insert(0, event.seq);
+			}
 		},
 		EventKind::TurnFinished { .. } => {},
 		// Non-message journal kinds are folded out of history (cf. omp2 fold ignoring unknown kinds, ~/tmp/omp2-blyzer/crates/session/src/fold.rs:23-36).
@@ -334,7 +387,12 @@ pub fn apply_history_event(
 pub fn history_snapshot_from_events(events: &[JournalEvent]) -> HistorySnapshot {
 	let mut snapshot = HistorySnapshot::default();
 	for event in events {
-		apply_history_event(&mut snapshot.messages, &mut snapshot.prompt_records, event);
+		apply_history_event(
+			&mut snapshot.messages,
+			&mut snapshot.history_seqs,
+			&mut snapshot.prompt_records,
+			event,
+		);
 	}
 	snapshot
 }
@@ -489,7 +547,7 @@ pub fn turn_summaries(events: &[JournalEvent]) -> Vec<TurnSummary> {
 			| EventKind::AssistantMessage { turn_id, .. }
 			| EventKind::ToolResult { turn_id, .. }
 			| EventKind::TurnFinished { turn_id, .. } => turn_id,
-			EventKind::SessionRenamed { .. } => continue,
+			EventKind::SessionRenamed { .. } | EventKind::ContextCompacted { .. } => continue,
 		};
 		let index = match index_by_id.get(turn_id) {
 			Some(&index) => index,
@@ -576,6 +634,9 @@ pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
 			},
 			EventKind::TurnFinished { turn_id, .. } => {
 				seen_turns.insert(turn_id.clone());
+			},
+			EventKind::ContextCompacted { .. } => {
+				stats.compactions += 1;
 			},
 			EventKind::SessionRenamed { .. } => {},
 		}
@@ -720,6 +781,15 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 					.to_string(),
 					error: data.error.clone(),
 					reason: data.reason.clone(),
+				});
+			},
+			EventKind::ContextCompacted { summary, tokens_before, tokens_after, .. } => {
+				items.push(TimelineItem::Compaction {
+					seq: event.seq,
+					ts: event.ts,
+					summary: summary.clone(),
+					tokens_before: *tokens_before,
+					tokens_after: *tokens_after,
 				});
 			},
 			EventKind::SessionRenamed { .. } => {},
@@ -1131,10 +1201,12 @@ mod tests {
 
 		// Live path: applying one event at a time reaches the same state.
 		let mut messages = Vec::new();
+		let mut live_seqs = Vec::new();
 		let mut prompt_records = HashMap::new();
 		for event in &events {
-			apply_history_event(&mut messages, &mut prompt_records, event);
+			apply_history_event(&mut messages, &mut live_seqs, &mut prompt_records, event);
 		}
+		assert_eq!(live_seqs, snapshot.history_seqs);
 		assert_eq!(prompt_records, snapshot.prompt_records);
 		assert_eq!(messages.len(), snapshot.messages.len());
 		for (live, replay) in messages.iter().zip(snapshot.messages.iter()) {
@@ -1143,6 +1215,83 @@ mod tests {
 			assert_eq!(live.tool_call_id, replay.tool_call_id);
 			assert_eq!(live.tool_calls, replay.tool_calls);
 		}
+	}
+
+	#[test]
+	fn compaction_fold_drops_prefix_keeps_tail_and_records() {
+		use crate::domain::{AssistantMessageData, MessageRole};
+		let events = vec![
+			event(
+				1,
+				EventKind::UserMessage {
+					turn_id: "t1".to_string(),
+					data: UserMessageData {
+						text: "first ask".to_string(),
+						prompt_id: Some("p1".to_string()),
+					},
+				},
+			),
+			event(
+				2,
+				EventKind::AssistantMessage {
+					turn_id: "t1".to_string(),
+					data: AssistantMessageData {
+						text: "first answer".to_string(),
+						tool_calls: Vec::new(),
+						reasoning: String::new(),
+						usage: None,
+						model: None,
+					},
+				},
+			),
+			event(
+				3,
+				EventKind::UserMessage {
+					turn_id: "t2".to_string(),
+					data: UserMessageData { text: "second ask".to_string(), prompt_id: None },
+				},
+			),
+			event(
+				4,
+				EventKind::ContextCompacted {
+					summary: "goals: ship it".to_string(),
+					compacted_until_seq: 2,
+					tokens_before: 900,
+					tokens_after: 120,
+					model: Some("m1".to_string()),
+				},
+			),
+			event(
+				5,
+				EventKind::AssistantMessage {
+					turn_id: "t2".to_string(),
+					data: AssistantMessageData {
+						text: "second answer".to_string(),
+						tool_calls: Vec::new(),
+						reasoning: String::new(),
+						usage: None,
+						model: None,
+					},
+				},
+			),
+		];
+		let snapshot = history_snapshot_from_events(&events);
+		assert_eq!(snapshot.messages.len(), 3);
+		assert_eq!(snapshot.messages[0].role, MessageRole::User);
+		assert!(snapshot.messages[0].text.contains(COMPACTION_SUMMARY_PREFIX));
+		assert!(snapshot.messages[0].text.contains("goals: ship it"));
+		assert_eq!(snapshot.messages[1].text, "second ask");
+		assert_eq!(snapshot.messages[2].text, "second answer");
+		assert_eq!(snapshot.history_seqs, vec![4, 3, 5]);
+		// Dropped prompt stays idempotent.
+		assert_eq!(snapshot.prompt_records["p1"].text, "first ask");
+		// Timeline carries the divider row; stats count the compaction.
+		let timeline = project_timeline(&events);
+		assert!(matches!(
+			timeline.iter().find(|item| matches!(item, TimelineItem::Compaction { .. })),
+			Some(TimelineItem::Compaction { seq: 4, tokens_before: 900, tokens_after: 120, .. })
+		));
+		assert_eq!(session_stats(&events).compactions, 1);
 	}
 
 	#[test]

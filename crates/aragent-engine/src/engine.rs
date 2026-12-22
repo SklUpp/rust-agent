@@ -20,10 +20,10 @@ use crate::{
 	},
 	policy::PolicyAction,
 	ports::{
-		ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, DeltaCallback, EventSink,
-		FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog,
-		SessionWriter, Shell, ShellProgressCallback, Workspace, apply_history_event,
-		ensure_known_tool,
+		ApprovalDecision, ApprovalPort, ApprovalPrompt, COMPACTION_SUMMARY_PREFIX, CancelSignal,
+		DeltaCallback, EventSink, FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy,
+		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, Workspace,
+		apply_history_event, compaction_summary_message, ensure_known_tool, estimate_message_tokens,
 		history_snapshot_from_events, interrupted_tool_calls, interrupted_turns, is_cancelled,
 		sanitize_history, todo_phases_from_events, tool_definitions, wait_cancelled,
 	},
@@ -34,6 +34,21 @@ use crate::{
 	},
 };
 
+/// Default compaction trigger percent (`EngineConfig` override wins).
+/// 85% = leave the OMP TS 15%-of-window reserve
+/// (`effectiveReserveTokens`, compaction.ts:307-308).
+pub const COMPACTION_THRESHOLD_PERCENT: u32 = 85;
+/// Default kept-tail estimate across a compaction (OMP TS
+/// `keepRecentTokens: 20000`, compaction.ts:214).
+pub const COMPACTION_KEEP_RECENT_TOKENS: u64 = 20_000;
+/// Cap on the serialized dropped prefix sent to the summarizer
+/// (chars/4 ≈ 65k tokens worst case). Local guard only, no TS bound.
+const MAX_COMPACTION_INPUT_CHARS: usize = 256 * 1024;
+/// Dedicated compaction summarization prompt (OMP TS
+/// `prompts/compaction-summary.md` + `SUMMARIZATION_SYSTEM_PROMPT`,
+/// compaction.ts:847-930 `generateSummary`, narrowed to one call with a
+/// structured goals/decisions/files/next-steps shape).
+const COMPACTION_SYSTEM_PROMPT: &str = "You summarize coding-agent conversations so the agent can continue with only your summary plus recent messages. Be faithful: never invent goals, decisions, files, or results that are not in the conversation. Write a compact structured summary with exactly these sections:\n## Goals\n## Decisions\n## Files and commands\n## Current state\n## Next steps\nInclude concrete file paths, identifiers, and error messages where they matter. Omit pleasantries and verbatim tool output unless a specific value must be preserved.";
 /// Tunables shared by the engine and host adapters.
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -45,6 +60,18 @@ pub struct EngineConfig {
 	pub system_prompt: String,
 	pub append_system_prompt: Option<String>,
 	pub context_files: bool,
+	/// Context percent (last assistant usage vs model window) at or above
+	/// which history is compacted. 85% mirrors OMP TS
+	/// `effectiveReserveTokens` = max(15%·window, 16384)
+	/// (~/omp-work/packages/agent/src/compaction/compaction.ts:307-308;
+	/// prompt-token accounting `calculatePromptTokens` at :256-260):
+	/// compact when the prompt would leave less than the 15% reserve.
+	pub compaction_threshold_percent: u32,
+	/// Estimated tokens of recent history kept verbatim across a
+	/// compaction (OMP TS default `keepRecentTokens: 20000`,
+	/// compaction.ts:214). Clamped to a quarter of the model window at
+	/// trigger time so the kept tail fits under the threshold.
+	pub compaction_keep_recent_tokens: u64,
 }
 
 impl Default for EngineConfig {
@@ -58,6 +85,8 @@ impl Default for EngineConfig {
 			system_prompt:     "You are a coding agent. Use the provided tools to inspect and modify files inside the workspace; never invent tool results.".to_string(),
 			append_system_prompt: None,
 			context_files:      true,
+			compaction_threshold_percent: COMPACTION_THRESHOLD_PERCENT,
+			compaction_keep_recent_tokens: COMPACTION_KEEP_RECENT_TOKENS,
 		}
 	}
 }
@@ -220,6 +249,19 @@ struct SessionActor {
 	session_id: String,
 	writer: Box<dyn SessionWriter>,
 	history: Vec<Message>,
+	/// Journal seq parallel to `history` (invariant maintained by the
+	/// single `apply_history_event` fold): compaction cuts and the
+	/// journaled `compacted_until_seq` read this vector.
+	history_seqs: Vec<u64>,
+	/// Context load of the latest assistant reply (or of the latest
+	/// compaction's summary+tail estimate), rebuilt on open. The
+	/// compaction trigger reads its percent.
+	last_context: Option<ContextUsage>,
+	/// Single-flight guard: set for the whole summarize+journal span so
+	/// a re-entrant trigger (stop boundary then loop top) cannot run a
+	/// second compaction over the same crossing. The actor is
+	/// sequential (`&mut self`), so this is belt-and-braces.
+	compaction_in_flight: bool,
 	prompt_records: HashMap<String, PromptRecord>,
 	model: Arc<dyn ModelGateway>,
 	workspace: Arc<dyn Workspace>,
@@ -328,7 +370,9 @@ impl SessionActor {
 		session_id: String,
 		writer: Box<dyn SessionWriter>,
 		history: Vec<Message>,
+		history_seqs: Vec<u64>,
 		prompt_records: HashMap<String, PromptRecord>,
+		last_context: Option<ContextUsage>,
 		todo_phases: Vec<TodoPhase>,
 		model: Arc<dyn ModelGateway>,
 		workspace: Arc<dyn Workspace>,
@@ -347,7 +391,10 @@ impl SessionActor {
 			session_id,
 			writer,
 			history,
+			history_seqs,
 			prompt_records,
+			last_context,
+			compaction_in_flight: false,
 			model,
 			workspace,
 			workspace_name,
@@ -883,8 +930,22 @@ impl SessionActor {
 		self.apply_history(&event);
 		let context = match &event.kind {
 			EventKind::AssistantMessage { data, .. } => self.context_for(data),
+			EventKind::ContextCompacted { tokens_after, model, .. } => {
+				let window = model
+					.as_deref()
+					.filter(|id| !id.is_empty())
+					.and_then(|id| self.cached_window(id))
+					.or_else(|| self.last_context.as_ref().and_then(|ctx| ctx.window));
+				let percent = window.map(|w| {
+					u32::try_from((*tokens_after).saturating_mul(100) / w.max(1)).unwrap_or(100)
+				});
+				Some(ContextUsage { used_tokens: *tokens_after, window, percent })
+			},
 			_ => None,
 		};
+		if let Some(ctx) = &context {
+			self.last_context = Some(ctx.clone());
+		}
 		self.emit_journal_event(&event, context);
 		Ok(event)
 	}
@@ -892,7 +953,152 @@ impl SessionActor {
 	fn apply_history(&mut self, event: &JournalEvent) {
 		// Live incremental fold: delegates to the single ports.rs match
 		// shared with bulk replay, so history/prompt_records cannot drift.
-		apply_history_event(&mut self.history, &mut self.prompt_records, event);
+		apply_history_event(
+			&mut self.history,
+			&mut self.history_seqs,
+			&mut self.prompt_records,
+			event,
+		);
+	}
+
+	/// Automatic history compaction, run only at step boundaries (loop
+	/// top before a model request and the no-tool-calls stop boundary),
+	/// never while a tool batch executes. Trigger: the last assistant
+	/// usage percent (`last_context`, the same computation live events
+	/// and `SessionSnapshot.context` use) reaches
+	/// `config.compaction_threshold_percent` (default 85; OMP TS
+	/// reserves 15% of the window, `effectiveReserveTokens`
+	/// compaction.ts:307-308). Retention: walk back over per-message
+	/// estimates until the kept tail reaches the keep-recent budget,
+	/// cutting only at a user boundary so a turn (assistant + its tool
+	/// results) is never split — deliberately narrower than OMP TS
+	/// `findCutPoint` (compaction.ts:504-563). The dropped prefix is
+	/// summarized with one dedicated model call through the existing
+	/// gateway port; success journals one `session.compacted` event
+	/// (the fold then replaces the prefix with the framed summary),
+	/// failure/cancel/empty keeps the original history untouched and
+	/// logs to stderr only — no fake summary, no journal event.
+	/// Single-flight via `compaction_in_flight`; corrupt/read-only
+	/// sessions never reach an actor, so they never compact.
+	async fn maybe_compact_history(&mut self, model_id: &str, cancel: &CancelSignal) {
+		if self.compaction_in_flight {
+			return;
+		}
+		let Some(ctx) = self.last_context.clone() else { return; };
+		let (Some(percent), Some(window)) = (ctx.percent, ctx.window.filter(|w| *w > 0)) else {
+			return;
+		};
+		if percent < self.config.compaction_threshold_percent {
+			return;
+		}
+		if self.history_seqs.len() != self.history.len() || self.history.len() < 2 {
+			return;
+		}
+		let keep_recent = self
+			.config
+			.compaction_keep_recent_tokens
+			.max(1)
+			.min((window / 4).max(1));
+		let mut acc = 0u64;
+		let mut cut_idx = None;
+		for idx in (0..self.history.len()).rev() {
+			acc = acc.saturating_add(estimate_message_tokens(&self.history[idx]));
+			if acc >= keep_recent && self.history[idx].role == MessageRole::User && idx > 0 {
+				cut_idx = Some(idx);
+				break;
+			}
+		}
+		let Some(cut_idx) = cut_idx else { return; };
+		// Anti re-trigger loop: a prefix holding only the previous
+		// summary has nothing new to fold into it.
+		let dropped_has_real = self.history[..cut_idx]
+			.iter()
+			.any(|message| !message.text.starts_with(COMPACTION_SUMMARY_PREFIX));
+		if !dropped_has_real {
+			return;
+		}
+		let compacted_until_seq = self.history_seqs[cut_idx - 1];
+		let mut previous_summary: Option<String> = None;
+		let mut conversation = String::new();
+		for message in &self.history[..cut_idx] {
+			if message.text.starts_with(COMPACTION_SUMMARY_PREFIX) {
+				previous_summary = Some(
+					message.text[COMPACTION_SUMMARY_PREFIX.len()..].trim().to_string(),
+				);
+				continue;
+			}
+			let role = match message.role {
+				MessageRole::System => "system",
+				MessageRole::User => "user",
+				MessageRole::Assistant => "assistant",
+				MessageRole::Tool => "tool",
+			};
+			conversation.push_str(&format!("[{role}] {}\n", message.text));
+			for call in &message.tool_calls {
+				conversation.push_str(&format!(
+					"[tool call] {} {}\n",
+					call.name, call.arguments
+				));
+			}
+		}
+		if conversation.len() > MAX_COMPACTION_INPUT_CHARS {
+			let mut end = MAX_COMPACTION_INPUT_CHARS;
+			while end > 0 && !conversation.is_char_boundary(end) {
+				end -= 1;
+			}
+			conversation.truncate(end);
+			conversation.push_str("\n[…truncated for summarization]");
+		}
+		let mut user_prompt = String::new();
+		if let Some(previous) = &previous_summary {
+			user_prompt.push_str(&format!(
+				"<previous-summary>\n{previous}\n</previous-summary>\n\nUpdate that summary with the new conversation below: merge, do not nest headings.\n\n"
+			));
+		}
+		user_prompt.push_str(&format!(
+			"<conversation>\n{conversation}\n</conversation>\n\nWrite the structured summary now (Goals / Decisions / Files and commands / Current state / Next steps)."
+		));
+		let tokens_before = ctx.used_tokens;
+		let tail_tokens: u64 =
+			self.history[cut_idx..].iter().map(estimate_message_tokens).sum();
+		self.compaction_in_flight = true;
+		let request = ModelRequest {
+			model: model_id.to_string(),
+			messages: vec![
+				Message::system(COMPACTION_SYSTEM_PROMPT),
+				Message::user(user_prompt),
+			],
+			tools: Vec::new(),
+		};
+		let result = self.model.stream(request, cancel.clone(), Arc::new(|_| {})).await;
+		let summary = match result {
+			Ok(response) => response.text.trim().to_string(),
+			Err(error) => {
+				eprintln!("[compaction] summarization failed, history kept: {error}");
+				self.compaction_in_flight = false;
+				return;
+			},
+		};
+		if summary.is_empty() {
+			eprintln!("[compaction] summarization returned empty, history kept");
+			self.compaction_in_flight = false;
+			return;
+		}
+		let tokens_after = estimate_message_tokens(&compaction_summary_message(&summary))
+			.saturating_add(tail_tokens);
+		let appended = self
+			.append_event(EventKind::ContextCompacted {
+				summary,
+				compacted_until_seq,
+				tokens_before,
+				tokens_after,
+				model: Some(model_id.to_string()),
+			})
+			.await;
+		self.compaction_in_flight = false;
+		if let Err(error) = appended {
+			eprintln!("[compaction] journal append failed, history kept: {error}");
+		}
 	}
 
 	fn emit_journal_event(&self, event: &JournalEvent, context: Option<ContextUsage>) {
@@ -1192,6 +1398,16 @@ impl SessionActor {
 					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 					.await;
 			}
+			// Compaction boundary: previous step's tool batch is done and
+			// the last assistant usage may have crossed the threshold —
+			// never mid-tool-execution. Cheap no-op below threshold.
+			self.maybe_compact_history(&input.model, &cancel).await;
+			if is_cancelled(&cancel) {
+				return self
+					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
+					.await;
+			}
+
 
 			let mut messages: Vec<Message> = context_blocks
 				.iter()
@@ -1395,6 +1611,10 @@ impl SessionActor {
 				.await?;
 
 			if assistant_data.tool_calls.is_empty() {
+				// Post-assistant compaction check (last usage just
+				// journaled): runs before turn.finished so a crossing
+				// compacts this turn, not the next one.
+				self.maybe_compact_history(&input.model, &cancel).await;
 				// Stop boundary (OMP TS `agent-loop.ts:1455-1458,1478-1483`):
 				// steering forces another turn in the same run; without a
 				// steer the turn completes. A late steer landing after this
@@ -3531,8 +3751,11 @@ impl AppHost {
 		let opened = self.store.open_writer(session_id).await?;
 		let OpenedSession { header, events, writer, corrupt } = opened;
 		let folded = history_snapshot_from_events(&events);
-		let history = folded.messages;
-		let prompt_records = folded.prompt_records;
+		let crate::ports::HistorySnapshot {
+			messages: history,
+			history_seqs,
+			prompt_records,
+		} = folded;
 		let interrupted_calls = interrupted_tool_calls(&events);
 		let interrupted_turns = interrupted_turns(&events);
 		// A fork prefix cut at `forked_from_seq` leaves its last turn/tool
@@ -3569,7 +3792,7 @@ impl AppHost {
 			},
 			None => (interrupted_calls, interrupted_turns),
 		};
-		let context = match events.iter().rev().find_map(|event| match &event.kind {
+		let mut context = match events.iter().rev().find_map(|event| match &event.kind {
 			EventKind::AssistantMessage { data, .. } => data
 				.usage
 				.as_ref()
@@ -3592,6 +3815,42 @@ impl AppHost {
 			},
 			None => None,
 		};
+		// A compaction newer than the last usage-bearing assistant reply
+		// is the current context load: snapshot percent (and the actor's
+		// restored trigger input) reflect summary+tail, not the stale
+		// pre-compaction usage.
+		let last_compaction = events.iter().rev().find_map(|event| match &event.kind {
+			EventKind::ContextCompacted { tokens_after, model, .. } => {
+				Some((event.seq, *tokens_after, model.clone()))
+			},
+			_ => None,
+		});
+		let last_usage_seq = events.iter().rev().find_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } if data
+				.usage
+				.as_ref()
+				.is_some_and(|usage| usage.has_token_counts()) =>
+			{
+				Some(event.seq)
+			},
+			_ => None,
+		});
+		if let Some((cseq, tokens_after, cmodel)) = last_compaction {
+			if last_usage_seq.is_none_or(|useq| cseq > useq) {
+				let window = cmodel
+					.as_deref()
+					.filter(|id| !id.is_empty())
+					.and_then(|id| {
+						self.model_windows.read().ok().and_then(|cache| cache.get(id).copied())
+					})
+					.or_else(|| context.as_ref().and_then(|ctx| ctx.window));
+				let percent = window.map(|w| {
+					u32::try_from(tokens_after.saturating_mul(100) / w.max(1)).unwrap_or(100)
+				});
+				context = Some(ContextUsage { used_tokens: tokens_after, window, percent });
+			}
+		}
+		let actor_context = context.clone();
 		let turns = crate::ports::turn_summaries(&events);
 		let stats = crate::ports::session_stats(&events);
 		let timeline = crate::ports::project_timeline(&events);
@@ -3631,7 +3890,9 @@ impl AppHost {
 			session_id.to_string(),
 			writer,
 			history,
+			history_seqs,
 			prompt_records,
+			actor_context,
 			todo_phases,
 			self.model.clone(),
 			self.workspace.clone(),
@@ -3706,6 +3967,23 @@ fn project_journal_event(
 			seq: event.seq,
 			ts: event.ts,
 			title: title.clone(),
+		}),
+		EventKind::ContextCompacted {
+			summary,
+			compacted_until_seq,
+			tokens_before,
+			tokens_after,
+			model,
+		} => Some(AgentEvent::ContextCompacted {
+			session_id: session_id.to_string(),
+			seq: event.seq,
+			ts: event.ts,
+			summary: summary.clone(),
+			compacted_until_seq: *compacted_until_seq,
+			tokens_before: *tokens_before,
+			tokens_after: *tokens_after,
+			model: model.clone(),
+			context,
 		}),
 	}
 }
@@ -6029,7 +6307,9 @@ mod tests {
 			"s-test".to_string(),
 			Box::new(MemoryWriter { events: Arc::new(Mutex::new(Vec::new())), seq: 0 }),
 			Vec::new(),
+			Vec::new(),
 			HashMap::new(),
+			None,
 			Vec::new(),
 			Arc::new(ScriptedModel {
 				responses: Mutex::new(std::collections::VecDeque::new()),
@@ -6047,6 +6327,85 @@ mod tests {
 			Arc::new(AtomicBool::new(false)),
 			Arc::new(Mutex::new(None)),
 		)
+	}
+
+	#[tokio::test]
+	async fn compaction_at_threshold_journals_once_and_keeps_tail() {
+		let writer_events = Arc::new(Mutex::new(Vec::new()));
+		let big = "x".repeat(4000);
+		let history = vec![
+			Message::user(big.clone()),
+			Message::assistant(big.clone(), Vec::new()),
+			Message::user("second ask".to_string()),
+			Message::assistant(big.clone(), Vec::new()),
+			Message::user("third ask".to_string()),
+			Message::assistant("third answer".to_string(), Vec::new()),
+		];
+		let mut actor = SessionActor::new(
+			"s-test".to_string(),
+			Box::new(MemoryWriter { events: Arc::clone(&writer_events), seq: 10 }),
+			history,
+			vec![1, 2, 3, 4, 5, 6],
+			HashMap::new(),
+			Some(ContextUsage {
+				used_tokens: 900,
+				window: Some(1000),
+				percent: Some(90),
+			}),
+			Vec::new(),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(std::collections::VecDeque::from([ModelResponse {
+					text: "## Goals\nship the thing".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: None,
+				}])),
+				requests: Arc::new(Mutex::new(Vec::new())),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			"test".to_string(),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch { files: Mutex::new(HashMap::new()) }),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+			Arc::new(std::sync::RwLock::new(HashMap::new())),
+			Arc::new(AtomicBool::new(false)),
+			Arc::new(Mutex::new(None)),
+		);
+		let (_cancel_tx, cancel_rx) = watch::channel(false);
+		actor.maybe_compact_history("m1", &cancel_rx).await;
+		let journaled = writer_events.lock().expect("writer");
+		assert_eq!(journaled.len(), 1);
+		match &journaled[0].kind {
+			EventKind::ContextCompacted {
+				compacted_until_seq,
+				tokens_before,
+				summary,
+				..
+			} => {
+				assert_eq!(*compacted_until_seq, 2);
+				assert_eq!(*tokens_before, 900);
+				assert!(summary.contains("ship the thing"));
+			},
+			other => panic!("expected compaction event, got {other:?}"),
+		}
+		drop(journaled);
+		assert_eq!(actor.history.len(), 5);
+		assert!(actor.history[0].text.contains("ship the thing"));
+		assert_eq!(actor.history[1].text, "second ask");
+		assert_eq!(actor.history_seqs.len(), actor.history.len());
+		// Second trigger over the same crossing is a no-op (anti-loop:
+		// only the framed summary precedes the next user boundary).
+		actor.last_context = Some(ContextUsage {
+			used_tokens: 900,
+			window: Some(1000),
+			percent: Some(90),
+		});
+		actor.maybe_compact_history("m1", &cancel_rx).await;
+		assert_eq!(writer_events.lock().expect("writer").len(), 1);
 	}
 
 	#[tokio::test]
