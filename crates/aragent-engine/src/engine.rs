@@ -153,6 +153,7 @@ const RESERVED_ASK_LABELS: [&str; 3] = ["Other (type your own)", "Chat about thi
 struct StagedAstEditFile {
 	path: String,
 	before_hash: u64,
+	before: String,
 	after: String,
 	replacements: u32,
 }
@@ -2023,8 +2024,21 @@ impl SessionActor {
 				let pre_edit = self.workspace.read_text(path, None, None).await?;
 				self.workspace.edit_text(path, old, new).await?;
 				let (edit_context_before, edit_context_after) = edit_context(&pre_edit, old);
+				// Numbered diff (OMP TS generateDiffString shaped, see
+				// numbered_diff): prefer the post-edit bytes over an
+				// args-synthesized diff; a failed re-read keeps the edit
+				// successful but omits diff details.
+				let mut details = json!({"path": path});
+				if let Ok(post_edit) = self.workspace.read_text(path, None, None).await {
+					let (diff, first_changed_line) = numbered_diff(&pre_edit, &post_edit);
+					details["diff"] = json!(diff);
+					if let Some(first_changed_line) = first_changed_line {
+						details["firstChangedLine"] = json!(first_changed_line);
+					}
+				}
 				Ok(ToolExecution::success("ok".to_string(), false)
-					.with_edit_context(edit_context_before, edit_context_after))
+					.with_edit_context(edit_context_before, edit_context_after)
+					.with_details(Some(details)))
 			},
 			"bash" => {
 				let command = required_nonempty_str(args, "command")?;
@@ -2381,6 +2395,7 @@ impl SessionActor {
 			label.clone(),
 		];
 		let mut staged_files = Vec::with_capacity(preview.files.len());
+		let mut diff_parts: Vec<String> = Vec::with_capacity(preview.files.len());
 		for file in &preview.files {
 			lines.push(String::new());
 			lines.push(format!(
@@ -2389,13 +2404,25 @@ impl SessionActor {
 				file.replacements,
 				if file.replacements == 1 { "" } else { "s" }
 			));
-			lines.extend(diff_lines(&file.before, &file.after));
+			let ops = diff_ops(&file.before, &file.after);
+			lines.extend(diff_lines_from_ops(&ops));
+			let (file_diff, _) = numbered_diff_from_ops(&ops);
+			if !file_diff.is_empty() {
+				diff_parts.push(format!("{}\n{file_diff}", file.path));
+			}
 			staged_files.push(StagedAstEditFile {
 				path: file.path.clone(),
 				before_hash: file.before_hash,
+				before: file.before.clone(),
 				after: file.after.clone(),
 				replacements: file.replacements,
 			});
+		}
+		// Multi-file details.diff: per-file numbered blocks joined under a
+		// bare path header line (choice: no angle brackets/count suffix, so
+		// headers stay distinguishable from `-n|`/`+n|`/` n|` rows).
+		if !diff_parts.is_empty() {
+			details["diff"] = json!(diff_parts.join("\n\n"));
 		}
 		if !preview.parse_errors.is_empty() {
 			lines.push(String::new());
@@ -2473,10 +2500,17 @@ impl SessionActor {
 			});
 		}
 		let mut applied: Vec<String> = Vec::new();
+		let mut diff_parts: Vec<String> = Vec::new();
 		let mut failed: Vec<String> = Vec::new();
 		for file in &staged.files {
 			match self.workspace.write_text(&file.path, &file.after).await {
-				Ok(()) => applied.push(file.path.clone()),
+				Ok(()) => {
+					applied.push(file.path.clone());
+					let (file_diff, _) = numbered_diff(&file.before, &file.after);
+					if !file_diff.is_empty() {
+						diff_parts.push(format!("{}\n{file_diff}", file.path));
+					}
+				},
 				Err(error) => failed.push(format!("{}: {error}", file.path)),
 			}
 		}
@@ -2496,6 +2530,14 @@ impl SessionActor {
 			));
 		}
 		let ok = failed.is_empty();
+		let mut details = json!({
+			"applied": applied,
+			"failed": failed,
+			"label": staged.label,
+		});
+		if !diff_parts.is_empty() {
+			details["diff"] = json!(diff_parts.join("\n\n"));
+		}
 		Ok(ToolExecution {
 			ok,
 			content: Some(content),
@@ -2507,11 +2549,7 @@ impl SessionActor {
 			truncated: false,
 			edit_context_before: None,
 			edit_context_after: None,
-			details: Some(json!({
-				"applied": applied,
-				"failed": failed,
-				"label": staged.label,
-			})),
+			details: Some(details),
 		})
 	}
 }
@@ -3795,70 +3833,110 @@ fn parse_ast_edit_paths(args: &Value) -> Result<Vec<String>> {
 	Ok(paths)
 }
 
+/// One line of the shared line-diff core: context carries both file
+/// coordinates, delete its new-file position (`new_line` = the new-file
+/// line the deletion occupies, for `firstChangedLine`), insert its
+/// new-file line. Text borrows the input lines (`str::lines` drops a
+/// trailing `\r`, so CRLF files diff/render as LF — adapter caveat).
+enum DiffOp<'a> {
+	Context { old_line: usize, new_line: usize, text: &'a str },
+	Delete { old_line: usize, new_line: usize, text: &'a str },
+	Insert { new_line: usize, text: &'a str },
+}
+
+impl DiffOp<'_> {
+	fn is_change(&self) -> bool {
+		!matches!(self, DiffOp::Context { .. })
+	}
+
+	fn new_line_pos(&self) -> usize {
+		match self {
+			DiffOp::Context { new_line, .. } | DiffOp::Delete { new_line, .. } | DiffOp::Insert { new_line, .. } => *new_line,
+		}
+	}
+}
+
+/// Shared LCS diff core (extracted from `diff_lines`): LCS when the line
+/// product is small, index-zip fallback otherwise (also for an empty side).
+fn diff_ops<'a>(before: &'a str, after: &'a str) -> Vec<DiffOp<'a>> {
+	let old: Vec<&'a str> = before.lines().collect();
+	let after_lines: Vec<&'a str> = after.lines().collect();
+	let mut ops: Vec<DiffOp<'a>> = Vec::new();
+	let product = old.len().saturating_mul(after_lines.len());
+	if product <= 1_000_000 && !old.is_empty() && !after_lines.is_empty() {
+		// LCS lengths table (old.len()+1) x (after.len()+1).
+		let cols = after_lines.len() + 1;
+		let mut table = vec![0u32; (old.len() + 1) * cols];
+		for i in (0..old.len()).rev() {
+			for j in (0..after_lines.len()).rev() {
+				table[i * cols + j] = if old[i] == after_lines[j] {
+					table[(i + 1) * cols + (j + 1)] + 1
+				} else {
+					table[(i + 1) * cols + j].max(table[i * cols + (j + 1)])
+				};
+			}
+		}
+		let (mut i, mut j) = (0usize, 0usize);
+		while i < old.len() && j < after_lines.len() {
+			if old[i] == after_lines[j] {
+				ops.push(DiffOp::Context { old_line: i + 1, new_line: j + 1, text: old[i] });
+				i += 1;
+				j += 1;
+			} else if table[(i + 1) * cols + j] >= table[i * cols + (j + 1)] {
+				ops.push(DiffOp::Delete { old_line: i + 1, new_line: j + 1, text: old[i] });
+				i += 1;
+			} else {
+				ops.push(DiffOp::Insert { new_line: j + 1, text: after_lines[j] });
+				j += 1;
+			}
+		}
+		while i < old.len() {
+			ops.push(DiffOp::Delete { old_line: i + 1, new_line: j + 1, text: old[i] });
+			i += 1;
+		}
+		while j < after_lines.len() {
+			ops.push(DiffOp::Insert { new_line: j + 1, text: after_lines[j] });
+			j += 1;
+		}
+	} else {
+		let max_lines = old.len().max(after_lines.len());
+		for index in 0..max_lines {
+			match (old.get(index), after_lines.get(index)) {
+				(Some(old_line), Some(new_line)) if old_line == new_line => {
+					ops.push(DiffOp::Context { old_line: index + 1, new_line: index + 1, text: old_line });
+				},
+				(old_line, new_line) => {
+					if let Some(line) = old_line {
+						ops.push(DiffOp::Delete { old_line: index + 1, new_line: index + 1, text: line });
+					}
+					if let Some(line) = new_line {
+						ops.push(DiffOp::Insert { new_line: index + 1, text: line });
+					}
+				},
+			}
+		}
+	}
+	ops
+}
+
 /// Plain line diff for ast_edit previews: `-LINE:text` / `+LINE:text`
 /// (legacy render_file_changes without hashline tags,
 /// crates/pi-agent/src/tools/ast_edit.rs:843-859). LCS when the line
 /// product is small, index-zip fallback otherwise; output capped.
-fn diff_lines(before: &str, after: &str) -> Vec<String> {
+fn diff_lines_from_ops(ops: &[DiffOp<'_>]) -> Vec<String> {
 	const MAX_DIFF_LINES: usize = 120;
 	const MAX_DIFF_LINE_CHARS: usize = 200;
 	fn cap(text: &str) -> String {
 		text.chars().take(MAX_DIFF_LINE_CHARS).collect()
 	}
-	let old: Vec<&str> = before.lines().collect();
-	let after_lines: Vec<&str> = after.lines().collect();
+	// Trailing newline-only differences (same lines) render nothing: they
+	// produce only context ops.
 	let mut out: Vec<String> = Vec::new();
-	// Trailing newline-only differences (same lines) render nothing.
-	if old != after_lines {
-		let product = old.len().saturating_mul(after_lines.len());
-		if product <= 1_000_000 && !old.is_empty() && !after_lines.is_empty() {
-			// LCS lengths table (old.len()+1) x (after.len()+1).
-			let cols = after_lines.len() + 1;
-			let mut table = vec![0u32; (old.len() + 1) * cols];
-			for i in (0..old.len()).rev() {
-				for j in (0..after_lines.len()).rev() {
-					table[i * cols + j] = if old[i] == after_lines[j] {
-						table[(i + 1) * cols + (j + 1)] + 1
-					} else {
-						table[(i + 1) * cols + j].max(table[i * cols + (j + 1)])
-					};
-				}
-			}
-			let (mut i, mut j) = (0usize, 0usize);
-			while i < old.len() && j < after_lines.len() {
-				if old[i] == after_lines[j] {
-					i += 1;
-					j += 1;
-				} else if table[(i + 1) * cols + j] >= table[i * cols + (j + 1)] {
-					out.push(format!("-{}:{}", i + 1, cap(old[i])));
-					i += 1;
-				} else {
-					out.push(format!("+{}:{}", j + 1, cap(after_lines[j])));
-					j += 1;
-				}
-			}
-			while i < old.len() {
-				out.push(format!("-{}:{}", i + 1, cap(old[i])));
-				i += 1;
-			}
-			while j < after_lines.len() {
-				out.push(format!("+{}:{}", j + 1, cap(after_lines[j])));
-				j += 1;
-			}
-		} else {
-			let max_lines = old.len().max(after_lines.len());
-			for index in 0..max_lines {
-				let old_line = old.get(index);
-				let new_line = after_lines.get(index);
-				if old_line != new_line {
-					if let Some(line) = old_line {
-						out.push(format!("-{}:{}", index + 1, cap(line)));
-					}
-					if let Some(line) = new_line {
-						out.push(format!("+{}:{}", index + 1, cap(line)));
-					}
-				}
-			}
+	for op in ops {
+		match op {
+			DiffOp::Delete { old_line, text, .. } => out.push(format!("-{}:{}", old_line, cap(text))),
+			DiffOp::Insert { new_line, text } => out.push(format!("+{}:{}", new_line, cap(text))),
+			DiffOp::Context { .. } => {},
 		}
 	}
 	if out.len() > MAX_DIFF_LINES {
@@ -3867,6 +3945,46 @@ fn diff_lines(before: &str, after: &str) -> Vec<String> {
 		out.push(format!("… [diff truncated: showing {MAX_DIFF_LINES} of {total} changed lines]"));
 	}
 	out
+}
+
+/// Numbered diff string shaped after OMP TS
+/// `~/omp-work/packages/coding-agent/src/edit/diff.ts:54-56`
+/// (`formatNumberedDiffLine`: `-<line>|<text>` / `+<line>|<text>` /
+/// ` <line>|<text>`) and `:235,244-343` (`generateDiffString` with
+/// `contextLines = 2`): changes plus 2 context lines on each side,
+/// context rows numbered in old-file coordinates, `firstChangedLine` in
+/// new-file coordinates (OMP's addMatchingBracketContextRows block rows
+/// are dropped). Returns an empty diff and no first line when the inputs
+/// have identical lines.
+fn numbered_diff(before: &str, after: &str) -> (String, Option<usize>) {
+	numbered_diff_from_ops(&diff_ops(before, after))
+}
+
+fn numbered_diff_from_ops(ops: &[DiffOp<'_>]) -> (String, Option<usize>) {
+	const CONTEXT_LINES: usize = 2;
+	let change_indices: Vec<usize> =
+		ops.iter().enumerate().filter(|(_, op)| op.is_change()).map(|(index, _)| index).collect();
+	let Some(&first_index) = change_indices.first() else {
+		return (String::new(), None);
+	};
+	let first_changed_line = ops[first_index].new_line_pos();
+	let mut out: Vec<String> = Vec::new();
+	for (index, op) in ops.iter().enumerate() {
+		match op {
+			DiffOp::Context { old_line, text, .. } => {
+				let next_change = change_indices.partition_point(|&change| change < index);
+				let near_prev = next_change > 0 && index - change_indices[next_change - 1] <= CONTEXT_LINES;
+				let near_next =
+					next_change < change_indices.len() && change_indices[next_change] - index <= CONTEXT_LINES;
+				if near_prev || near_next {
+					out.push(format!(" {old_line}|{text}"));
+				}
+			},
+			DiffOp::Delete { old_line, text, .. } => out.push(format!("-{old_line}|{text}")),
+			DiffOp::Insert { new_line, text } => out.push(format!("+{new_line}|{text}")),
+		}
+	}
+	(out.join("\n"), Some(first_changed_line))
 }
 
 /// Split a `;`-separated path list (OMP TS `toPathList` semantics: trim
@@ -7701,6 +7819,90 @@ mod tests {
 			.await
 			.expect("reject");
 		assert!(rejected.ok);
+	}
+
+	#[test]
+	fn numbered_diff_limits_context_and_reports_first_changed_line() {
+		let (diff, first) = numbered_diff("a\nb\nc\nd\ne\nf\ng\n", "a\nb\nC\nd\ne\nf\ng\n");
+		assert_eq!(diff, " 1|a\n 2|b\n-3|c\n+3|C\n 4|d\n 5|e");
+		assert_eq!(first, Some(3));
+		// Deletion-only: firstChangedLine is the new-file position.
+		let (diff, first) = numbered_diff("a\nb\nc\n", "a\nc\n");
+		assert_eq!(diff, " 1|a\n-2|b\n 3|c");
+		assert_eq!(first, Some(2));
+		assert_eq!(numbered_diff("a\n", "a\n"), (String::new(), None));
+	}
+
+	#[tokio::test]
+	async fn execute_edit_attaches_numbered_diff_details() {
+		let mut actor = test_actor(&[]);
+		let (_tx, cancel) = watch::channel(false);
+		actor
+			.workspace
+			.write_text("src/a.txt", "one\ntwo\nthree\nfour\nfive\nsix\n")
+			.await
+			.expect("seed");
+		let edited = actor
+			.execute_tool("edit", &json!({"path": "src/a.txt", "old": "three", "new": "THREE"}), &cancel)
+			.await
+			.expect("edit executes");
+		assert!(edited.ok, "edit must succeed: {:?}", edited.error);
+		assert!(edited.edit_context_before.is_some(), "edit_context back-compat kept");
+		let details = edited.details.expect("edit details");
+		assert_eq!(details["path"], json!("src/a.txt"));
+		assert_eq!(details["diff"], json!(" 1|one\n 2|two\n-3|three\n+3|THREE\n 4|four\n 5|five"));
+		assert_eq!(details["firstChangedLine"], json!(3));
+	}
+
+	#[tokio::test]
+	async fn execute_edit_failure_has_no_diff_details() {
+		let mut actor = test_actor(&[]);
+		let (_tx, cancel) = watch::channel(false);
+		actor.workspace.write_text("src/a.txt", "one\n").await.expect("seed");
+		// Not-found `old`: the tool errors before any details are built, so
+		// no ToolExecution (and no details.diff) is produced; the live
+		// execute_call path converts this to a failed result with details None.
+		let missing_old = actor
+			.execute_tool("edit", &json!({"path": "src/a.txt", "old": "absent", "new": "x"}), &cancel)
+			.await;
+		assert!(missing_old.is_err(), "not-found old must fail without diff details");
+		let missing_file = actor
+			.execute_tool("edit", &json!({"path": "src/nope.txt", "old": "one", "new": "x"}), &cancel)
+			.await;
+		assert!(missing_file.is_err(), "missing file must fail without diff details");
+	}
+
+	#[tokio::test]
+	async fn ast_edit_stage_and_resolve_attach_numbered_diff_details() {
+		let mut actor = test_actor(&[("src/main.rs", "fn main() { foo(1); }\nsecond\n")]);
+		let (_tx, cancel) = watch::channel(false);
+		actor
+			.workspace
+			.write_text("src/main.rs", "fn main() { foo(1); }\nsecond\n")
+			.await
+			.expect("seed");
+		let preview = actor
+			.execute_tool(
+				"ast_edit",
+				&json!({"ops": [{"pat": "foo(1)", "out": "bar(1)"}], "paths": ["src/main.rs"]}),
+				&cancel,
+			)
+			.await
+			.expect("ast_edit executes");
+		assert!(preview.ok, "preview must succeed: {:?}", preview.error);
+		let expected = "src/main.rs\n-1|fn main() { foo(1); }\n+1|fn main() { bar(1); }\n 2|second";
+		let preview_details = preview.details.expect("preview details");
+		assert_eq!(preview_details["diff"], json!(expected));
+		assert_eq!(preview_details["totalReplacements"], json!(1));
+		assert_eq!(preview_details["filesTouched"], json!(1));
+		let applied = actor
+			.execute_tool("write", &json!({"path": "xd://resolve", "content": "looks good"}), &cancel)
+			.await
+			.expect("resolve executes");
+		assert!(applied.ok, "resolve must succeed: {:?}", applied.error);
+		let applied_details = applied.details.expect("resolve details");
+		assert_eq!(applied_details["diff"], json!(expected));
+		assert_eq!(applied_details["applied"], json!(["src/main.rs"]));
 	}
 
 	#[test]
