@@ -58,7 +58,8 @@ fun ModelPickerSheet(
         } else {
             models.filter { model ->
                 model.modelId.lowercase().contains(q) ||
-                    model.provider.lowercase().contains(q)
+                    model.provider.lowercase().contains(q) ||
+                    model.displayName.lowercase().contains(q)
             }
         }
     }
@@ -156,7 +157,7 @@ fun ModelPickerSheet(
                         key = { index, model -> "${model.provider}\u0000${model.modelId}\u0000$index" },
                         contentType = { _, _ -> "model-row" },
                     ) { _, model ->
-                        val selected = model.label == currentModel
+                        val selected = model.modelId == currentModel
                         Surface(
                             color = if (selected) {
                                 MaterialTheme.colorScheme.secondaryContainer
@@ -169,8 +170,8 @@ fun ModelPickerSheet(
                                 .clickable { onSelect(model) },
                         ) {
                             ListItem(
-                                headlineContent = { Text(model.modelId) },
-                                supportingContent = { Text(model.provider) },
+                                headlineContent = { Text(model.headline, maxLines = 1) },
+                                supportingContent = { Text(model.provider, maxLines = 1) },
                                 trailingContent = if (selected) {
                                     {
                                         Icon(

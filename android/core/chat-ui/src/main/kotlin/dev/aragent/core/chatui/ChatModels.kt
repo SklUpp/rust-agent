@@ -44,11 +44,15 @@ data class ToolRun(
 data class ChatModelOption(
     val provider: String,
     val modelId: String,
+    val displayName: String = "",
 ) {
     val label: String
         get() = listOf(provider, modelId)
             .filter { it.isNotBlank() }
             .joinToString("/")
+
+    val headline: String
+        get() = displayName.ifBlank { modelId }
 }
 
 /** True when a failed tool was merely interrupted by steering/abort, not broken. */

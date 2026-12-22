@@ -339,7 +339,13 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
         }
         if (modelPickerOpen) {
             ModelPickerSheet(
-                models = state.models.map { ChatModelOption(provider = "", modelId = it) },
+                models = state.models.map { id ->
+                    ChatModelOption(
+                        provider = state.modelProviders[id].orEmpty(),
+                        modelId = id,
+                        displayName = state.modelDisplayNames[id].orEmpty(),
+                    )
+                },
                 currentModel = state.model.takeIf { it.isNotBlank() },
                 loading = state.modelsLoading,
                 onRefresh = viewModel::refreshModels,

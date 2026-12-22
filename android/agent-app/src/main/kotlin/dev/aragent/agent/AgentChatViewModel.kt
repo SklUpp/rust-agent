@@ -73,6 +73,8 @@ data class AgentChatUiState(
     val sessionId: String? = null,
     val models: List<String> = emptyList(),
     val modelWindows: Map<String, Long> = emptyMap(),
+    val modelProviders: Map<String, String> = emptyMap(),
+    val modelDisplayNames: Map<String, String> = emptyMap(),
     val model: String = "",
     val modelsLoading: Boolean = false,
     val timeline: List<ChatTimelineItem> = emptyList(),
@@ -1232,6 +1234,8 @@ class AgentChatViewModel(
         val array = response.objectOrNull("result")?.get("models") as? JsonArray
             ?: return Result.success(emptyList())
         val windows = mutableMapOf<String, Long>()
+        val providers = mutableMapOf<String, String>()
+        val displayNames = mutableMapOf<String, String>()
         val models = array.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
             val id = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -1243,9 +1247,17 @@ class AgentChatViewModel(
             if (window != null) {
                 windows[id] = window
             }
+            obj.stringOrNull("owned_by")?.takeIf { it.isNotBlank() }?.let { providers[id] = it }
+            obj.stringOrNull("display_name")?.takeIf { it.isNotBlank() }?.let { displayNames[id] = it }
             id
         }
-        _state.update { it.copy(modelWindows = windows) }
+        _state.update {
+            it.copy(
+                modelWindows = windows,
+                modelProviders = providers,
+                modelDisplayNames = displayNames,
+            )
+        }
         return Result.success(models)
     }
 
