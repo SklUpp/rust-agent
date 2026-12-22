@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.chatui.ToolRun
+import dev.aragent.core.chatui.ToolResultImages
+import dev.aragent.core.chatui.toolImagesFromDetails
 import dev.aragent.core.chatui.isBenignSkip
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
@@ -352,6 +354,8 @@ internal fun ReadToolGroupCard(tools: List<ToolRun>) {
                             if (tool.output.isNotBlank()) {
                                 CodeBlockCard(code = tool.output, language = "output")
                             }
+                            val images = remember(tool.detailsJson) { toolImagesFromDetails(tool.detailsJson) }
+                            ToolResultImages(images)
                         }
                     }
                 }

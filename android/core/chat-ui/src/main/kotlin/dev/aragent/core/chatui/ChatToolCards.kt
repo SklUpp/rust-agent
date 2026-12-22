@@ -1,5 +1,7 @@
 package dev.aragent.core.chatui
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -7,6 +9,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
@@ -16,11 +19,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,17 +41,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -59,6 +69,8 @@ import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.formatElapsed
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 
 /**
@@ -466,7 +478,126 @@ private fun ExpandedToolPreview(
                 }
             }
         }
+        ToolResultImages(presentation.images)
     }
+}
+
+/** One `details.images` entry (host shape: base64 `data` + `mimeType`;
+ *  `mime_type` accepted as fallback, per pi-agent `image_parts_from_details`
+ *  in crates/pi-agent/src/loop.rs:101-125). */
+data class ToolImageBlock(
+    val data: String,
+    val mimeType: String?,
+)
+
+/** Caps so a hostile/huge payload can neither blow up the card nor the
+ *  decode: first 8 entries only, encoded length bounded per entry. */
+private const val MAX_TOOL_IMAGE_BLOCKS = 8
+private const val MAX_TOOL_IMAGE_ENCODED_CHARS = 4 * 1024 * 1024
+
+/** Largest decoded side kept for a tool-result thumbnail (display is
+ *  further capped by layout); bounds the pixel allocation per image. */
+private const val TOOL_IMAGE_MAX_DIMENSION = 512
+
+/**
+ * Image entries from `details.images`, mirroring OMP's
+ * `imageBlocksFromDetails` (tool-execution.ts:87-95): non-object details,
+ * a non-array `images`, and entries whose `data`/`mimeType` are present
+ * but not strings are dropped. Blank `data`, non-`image/*` mime types,
+ * and over-budget payloads are dropped too — absent data renders as
+ * absent, never as a fabricated image.
+ *
+ * Producers today: the host `read` raster attachments and MCP/host
+ * tools attach `{data, mimeType}` base64 entries (crates/pi-agent/src/
+ * loop.rs, crates/aragent/src/rpc/host_tools.rs); there is no path-based
+ * entry shape, so `path`-only entries are ignored rather than guessing
+ * a filesystem location from tool output.
+ */
+fun toolImagesFromDetails(detailsJson: String): List<ToolImageBlock> {
+    if (detailsJson.isBlank()) return emptyList()
+    val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return emptyList()
+    val items = (root.entries["images"] as? JsonValue.Arr)?.items ?: return emptyList()
+    val images = ArrayList<ToolImageBlock>()
+    for (item in items) {
+        if (images.size >= MAX_TOOL_IMAGE_BLOCKS) break
+        val entry = item as? JsonValue.Obj ?: continue
+        val data = (entry.entries["data"] as? JsonValue.Str)?.value?.trim().orEmpty()
+        if (data.isEmpty() || data.length > MAX_TOOL_IMAGE_ENCODED_CHARS) continue
+        val mimeType = (entry.entries["mimeType"] ?: entry.entries["mime_type"])
+            ?.let { (it as? JsonValue.Str)?.value?.trim()?.takeIf { mime -> mime.isNotEmpty() } }
+        if (mimeType != null && !mimeType.startsWith("image/", ignoreCase = true)) continue
+        images += ToolImageBlock(data, mimeType)
+    }
+    return images
+}
+
+/**
+ * Bounded decode for one image entry: strips a `data:<mime>;base64,`
+ * prefix when present, ignores whitespace in the payload, reads bounds
+ * first, then downsamples (`inSampleSize`) so no side exceeds
+ * [TOOL_IMAGE_MAX_DIMENSION]. Any failure — bad base64, undecodable
+ * bytes, empty payload — returns null and the entry renders as nothing,
+ * so malformed image data can never crash the card. Animated images
+ * (GIF/WebP) show their first frame.
+ */
+internal fun decodeToolImage(data: String): ImageBitmap? = runCatching {
+    val encoded = if (data.startsWith("data:")) {
+        data.substringAfter("base64,", missingDelimiterValue = "")
+    } else {
+        data
+    }.filterNot { it.isWhitespace() }
+    val bytes = Base64.decode(encoded, Base64.DEFAULT)
+    if (bytes.isEmpty()) return@runCatching null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+    var sample = 1
+    while (bounds.outWidth / sample > TOOL_IMAGE_MAX_DIMENSION ||
+        bounds.outHeight / sample > TOOL_IMAGE_MAX_DIMENSION
+    ) {
+        sample *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+}.getOrNull()
+
+/** `details.images` thumbnails for the expanded preview, under the
+ *  primary text. Collapsed cards stay text-only. */
+@Composable
+fun ToolResultImages(images: List<ToolImageBlock>) {
+    if (images.isEmpty()) return
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        images.forEach { image -> ToolResultImage(image) }
+    }
+}
+
+@Composable
+private fun ToolResultImage(image: ToolImageBlock) {
+    // Decoded off the UI thread, keyed by content hash (hash + length +
+    // mime): identical payloads keep one decode, a changed payload
+    // re-decodes instead of showing the stale bitmap. Undecodable
+    // entries hide silently (null bitmap below).
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        image.data.hashCode(),
+        image.data.length,
+        image.mimeType,
+    ) {
+        value = withContext(Dispatchers.Default) { decodeToolImage(image.data) }
+    }
+    val decoded = bitmap ?: return
+    Image(
+        bitmap = decoded,
+        contentDescription = stringResource(R.string.tool_result_image),
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .widthIn(max = 320.dp)
+            .heightIn(max = 240.dp)
+            .clip(RoundedCornerShape(8.dp)),
+    )
 }
 
 @Composable
@@ -696,6 +827,7 @@ private data class ToolPresentation(
     val argsInline: String,
     val argsText: String,
     val targetLine: String,
+    val images: List<ToolImageBlock> = emptyList(),
 )
 
 private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
@@ -762,6 +894,7 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         argsText = argsText,
         targetLine = targetLine,
         diffLines = diffLines,
+        images = if ("\"images\"" in tool.detailsJson) toolImagesFromDetails(tool.detailsJson) else emptyList(),
     )
 }
 
