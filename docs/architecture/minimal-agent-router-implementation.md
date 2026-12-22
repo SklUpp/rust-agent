@@ -1301,6 +1301,28 @@ python3 .github/scripts/check-docs.py
 - Фикс ревью (P2): `merge_prompt_records` ре-консилит in-turn удаления
   seq-None записей — mid-turn `queue.drop` follow-up'а из прошлого хода
   оставляет prompt_id retryable (раньше оставалась stale-запись).
+- Tools срез 2: `web_search` (порт `WebSearchPort`, адаптер — POST
+  `{router}/v1/search` с ключом роутера; локальный Go-роутер эндпоинт не
+  отдаёт — честный 404 до поддержки гейтом, фолбэков нет), `ask`
+  (roundtrip вопрос→VM-карточка→ответ, background→cancelled, без
+  выдуманных ответов), `ast_edit` (preview→`write xd://resolve`
+  hash-gated по всем файлам / `xd://reject`), `eval` (только stateless
+  `py` через python3; js/rb/jl отклоняются явно). Неподключённые порты
+  хоста остаются unavailable-default и помечены, не вырезаны.
+- Attachments: вложения промпта (≤4, ≤2MiB; картинки png/jpeg/webp/gif,
+  text-файлы UTF-8) — провод/journal/provider: image_url для
+  vision-моделей, placeholder `[Image #N attached]` для text-only
+  (молча не срезается), файлы — fenced text; пикер картинок в Android,
+  миниатюры в композере/пузырях/replay. Inline base64 в журнале (≤~10.7MiB
+  на промпт) — blob-store (CAS как в omp2) осознанно отложен.
+- Rewind: `session.rewind {seq}` усекает журнал перед целевым user-
+  сообщением (running-ход отменяется сначала, abort-drop очереди),
+  текст возвращается в черновик; VM — действие в меню сообщения +
+  destructive-confirm. Fork не тронут; corrupt-сессии отклоняются.
+- Compaction: автосвёртка при ≥85% окна (OMP-резерв 15%): суммаризация
+  префикса одним вызовом модели, событие `session.compacted`, хвост и
+  prompt-записи сохранены, single-flight, только на границах шагов;
+  `tokens_after` — chars/4 оценка, ручного `/compact` нет (v1).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
