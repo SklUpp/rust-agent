@@ -900,6 +900,85 @@ class AgentChatViewModel(
         forkFromMessage(sessionId, seq, onFailure)
     }
 
+    /**
+     * Rewinds [sessionId] in place to just before the user message at
+     * [atSeq] (exclusive): the engine cancels any running turn first
+     * (abort-drop), truncates the journal, and returns the rewound text.
+     * On success the snapshot is reloaded through the regular open flow
+     * (authoritative timeline + replay watermark reset for the reused
+     * seqs) and [fallbackText] — or the engine-returned text — becomes
+     * the composer draft. Unlike fork, a running turn does not block:
+     * the engine cancels it. [onFailure] runs when the rewind cannot be
+     * performed (busy, corrupt, or a backend error).
+     */
+    fun rewindFromMessage(
+        sessionId: String,
+        atSeq: Long,
+        fallbackText: String,
+        onFailure: () -> Unit = {},
+    ) {
+        val snapshot = _state.value
+        if (
+            sessionId.isBlank() ||
+            snapshot.connecting ||
+            snapshot.sessionBusy ||
+            !snapshot.connected ||
+            snapshot.sessionInfo.corrupt
+        ) {
+            onFailure()
+            return
+        }
+        _state.update { it.copy(sessionBusy = true) }
+        viewModelScope.launch {
+            try {
+                val response = sendRequest(
+                    "session.rewind",
+                    buildJsonObject {
+                        put("session_id", sessionId)
+                        put("seq", atSeq)
+                    },
+                )
+                if (response.boolOrNull("ok") != true) {
+                    onFailure()
+                    return@launch
+                }
+                val text = response.objectOrNull("result")?.stringOrNull("text")
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: fallbackText
+                openSessionInternal(sessionId)
+                _state.update { state ->
+                    if (state.sessionId == sessionId) {
+                        state.copy(input = text, running = false, cancelling = false)
+                    } else {
+                        state
+                    }
+                }
+            } finally {
+                _state.update { it.copy(sessionBusy = false) }
+            }
+        }
+    }
+
+    /**
+     * Rewinds the active session at [message] (user messages only; the
+     * menu hides rewind elsewhere). Seq resolution mirrors
+     * [forkFromMessage]: message seq first, side map as fallback;
+     * messages without a known seq fail via [onFailure].
+     */
+    fun rewindFromMessage(message: ChatMessage, onFailure: () -> Unit = {}) {
+        val sessionId = _state.value.sessionId?.takeIf { it.isNotBlank() }
+        if (sessionId == null || message.role != "user") {
+            onFailure()
+            return
+        }
+        val seq = message.seq ?: messageSeqById[message.id]
+        if (seq == null) {
+            onFailure()
+            return
+        }
+        rewindFromMessage(sessionId, seq, message.text, onFailure)
+    }
+
     private fun resetActiveSession() {
         activeTurnStarted = false
         currentAssistantMessageId = null
@@ -2070,7 +2149,10 @@ class AgentChatViewModel(
         // not silently marked seen. Add a new durable kind here together
         // with its replayTimeline and applyEvent branches.
         // session.renamed is deliberately excluded: its title arrives via
-        // session.list, not the timeline.
+        // session.list, not the timeline. session.rewound is excluded too:
+        // it is ephemeral and its target_seq is a dropped journal seq,
+        // not its own — watermarking it would poison the replay cursor.
+        // The session.rewind response path reloads the snapshot instead.
         else -> false
     }
 
@@ -2783,6 +2865,28 @@ class AgentChatViewModel(
                             },
                         )
                     }
+                }
+            }
+            "session.rewound" -> {
+                // Journal truncated before target_seq (running turn was
+                // cancelled first). The authoritative timeline + watermark
+                // reset arrive via the session.open reload in
+                // rewindFromMessage; here just clear transient turn state
+                // so the UI unblocks if the live event is polled first.
+                // Timeline truncation itself is NOT done locally (tool/
+                // notice rows carry no reliable seq to cut on).
+                activeTurnStarted = false
+                currentAssistantMessageId = null
+                pendingPartialArgs.clear()
+                _state.update {
+                    it.copy(
+                        running = false,
+                        cancelling = false,
+                        queuedPrompts = emptyList(),
+                        approval = null,
+                        approvalSubmitting = false,
+                        phase = UiPhase.Ready,
+                    )
                 }
             }
             else -> {

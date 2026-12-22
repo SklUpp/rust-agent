@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::domain::{
-	ApiError, EventKind, JournalEvent, Message, ModelDelta, ModelInfo, ModelRequest, ModelResponse,
+	ApiError, ErrorCode, EventKind, JournalEvent, Message, ModelDelta, ModelInfo, ModelRequest,
 	ModelUsage, Result, SessionHeader, SessionStats, SessionSummary, TimelineItem, TurnStatus,
 	TurnSummary,
 };
@@ -40,10 +40,54 @@ pub struct OpenedSession {
 	pub corrupt: bool,
 }
 
+/// Outcome of truncating a journal before one user message (`session.rewind`):
+/// the kept prefix plus the rewound message itself (its text goes back to the
+/// composer draft, like OMP TS tree navigation handing a user target's text
+/// back as an editor draft: ~/omp-work/packages/coding-agent/src/modes/controllers/selector-controller.ts:1475-1491).
+#[derive(Debug, Clone)]
+pub struct RewoundJournal {
+	pub events: Vec<JournalEvent>,
+	pub text: String,
+	pub prompt_id: Option<String>,
+}
+
+/// Validates a rewind target against an in-memory journal: returns how many
+/// leading events survive (those before `seq`) plus the target user message's
+/// text/prompt_id. The target must exist and be a user message — rewinding
+/// past any other kind would drop a message the user never sent.
+pub fn rewind_target(events: &[JournalEvent], seq: u64) -> Result<(usize, String, Option<String>)> {
+	let Some(index) = events.iter().position(|event| event.seq == seq) else {
+		let last = events.last().map_or(0, |event| event.seq);
+		return Err(ApiError::new(
+			ErrorCode::InvalidRequest,
+			format!("seq {seq} not found in session journal (last seq {last})"),
+		));
+	};
+	match &events[index].kind {
+		EventKind::UserMessage { data, .. } => {
+			Ok((index, data.text.clone(), data.prompt_id.clone()))
+		},
+		_ => Err(ApiError::new(
+			ErrorCode::InvalidRequest,
+			format!("seq {seq} is not a user message; rewind targets a user message"),
+		)),
+	}
+}
+
 #[async_trait]
 pub trait SessionWriter: Send {
 	async fn append(&mut self, kind: EventKind) -> Result<JournalEvent>;
 	async fn flush(&mut self) -> Result<()>;
+	/// Truncate the journal in place, dropping the user message at `seq`
+	/// and everything after it. Validation happens before any byte is
+	/// dropped, so a rejected rewind leaves the journal untouched.
+	/// Corrupt (read-only) writers reject with `Corrupt`.
+	async fn truncate_before(&mut self, _seq: u64) -> Result<RewoundJournal> {
+		Err(ApiError::new(
+			ErrorCode::Conflict,
+			"session writer does not support rewind",
+		))
+	}
 }
 
 #[async_trait]
@@ -58,6 +102,15 @@ pub trait SessionLog: Send + Sync {
 		new_session_id: &str,
 		at_seq: Option<u64>,
 	) -> Result<SessionHeader>;
+	/// Rewinds an inactive session in place (see `SessionWriter::truncate_before`).
+	/// The default opens the writer briefly; corrupt journals surface the
+	/// read-only writer's `Corrupt` rejection, so a corrupt session is never
+	/// truncated. The active session rewinds through its actor instead
+	/// (the actor owns the writer and must cancel any running turn first).
+	async fn rewind(&self, session_id: &str, seq: u64) -> Result<RewoundJournal> {
+		let mut opened = self.open_writer(session_id).await?;
+		opened.writer.truncate_before(seq).await
+	}
 }
 
 #[async_trait]

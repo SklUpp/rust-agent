@@ -28,6 +28,8 @@ data class MessageMenuActions(
     val onCopy: (ChatMessage) -> Unit,
     val onFork: (ChatMessage) -> Unit,
     val onQuote: ((ChatMessage) -> Unit)? = null,
+    /** Destructive in-place rewind (user messages only); null hides it. */
+    val onRewind: ((ChatMessage) -> Unit)? = null,
 )
 
 data class ToolRun(

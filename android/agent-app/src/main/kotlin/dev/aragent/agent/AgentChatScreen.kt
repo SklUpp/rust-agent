@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -118,12 +119,16 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
     val copiedMessage = stringResource(R.string.message_copied)
     val quotedMessage = stringResource(R.string.message_quoted)
     val forkFailed = stringResource(R.string.message_fork_failed)
+    val rewindFailed = stringResource(R.string.message_rewind_failed)
+    // Pending rewind confirmation target (destructive + irreversible).
+    var rewindTarget by remember { mutableStateOf<ChatMessage?>(null) }
     val menuActions = remember(
         scope,
         clipboard,
         copiedMessage,
         quotedMessage,
         forkFailed,
+        rewindFailed,
     ) {
         MessageMenuActions(
             onCopy = { message ->
@@ -143,6 +148,47 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                 viewModel.quoteMessage(message)
                 scope.launch {
                     snackbarHostState.showSnackbar(quotedMessage)
+                }
+            },
+            onRewind = { message ->
+                rewindTarget = message
+            },
+        )
+    }
+    rewindTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { rewindTarget = null },
+            title = { Text(stringResource(R.string.message_rewind_title)) },
+            text = {
+                Text(
+                    text = stringResource(R.string.message_rewind_message),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        rewindTarget = null
+                        viewModel.rewindFromMessage(target, onFailure = {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(rewindFailed)
+                            }
+                        })
+                    },
+                    modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                ) {
+                    Text(
+                        text = stringResource(R.string.message_rewind_confirm),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { rewindTarget = null },
+                    modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                ) {
+                    Text(stringResource(R.string.cancel))
                 }
             },
         )

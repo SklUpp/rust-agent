@@ -37,6 +37,7 @@
     <string name="message_error">Error</string>
     <string name="message_menu_copy">Copy</string>
     <string name="message_menu_fork">Fork from message</string>
+    <string name="message_menu_rewind">Rewind to message</string>
     <string name="message_menu_quote">Quote</string>
     <string name="message_streaming">Streaming</string>
     <string name="message_truncated">Truncated</string>

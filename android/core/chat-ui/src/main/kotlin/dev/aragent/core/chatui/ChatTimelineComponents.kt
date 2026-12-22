@@ -497,6 +497,16 @@ private fun MessageDropdownMenu(
                 },
                 modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
             )
+            actions.onRewind?.takeIf { message.role == "user" }?.let { onRewind ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.message_menu_rewind), style = MaterialTheme.typography.labelLarge) },
+                    onClick = {
+                        onDismiss()
+                        onRewind(message)
+                    },
+                    modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                )
+            }
         }
     }
 }

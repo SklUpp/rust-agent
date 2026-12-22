@@ -122,6 +122,14 @@ pub struct SessionForkParams {
 	pub at_seq: Option<u64>,
 }
 
+/// `session.rewind`: truncate this session's journal before the user
+/// message at `seq` (exclusive), returning its text for draft restore.
+#[derive(Debug, Deserialize)]
+pub struct SessionRewindParams {
+	pub session_id: String,
+	pub seq: u64,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct TurnPromptParams {
 	pub session_id: String,

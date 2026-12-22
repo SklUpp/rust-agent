@@ -774,6 +774,20 @@ pub enum AgentEvent {
 	},
 	#[serde(rename = "session.renamed")]
 	SessionRenamed { session_id: String, seq: u64, ts: u64, title: String },
+	/// Ephemeral (never journaled): a `session.rewind` truncated this
+	/// session's journal before `target_seq`, dropping that user message and
+	/// everything after it. Clients reload the authoritative snapshot
+	/// (rewinds are snapshot-affecting, not event-append affecting) and
+	/// restore `text` to the composer draft. `target_seq` is the dropped
+	/// user message's seq, NOT this event's own seq — it carries no journal
+	/// seq and must not advance replay watermarks.
+	#[serde(rename = "session.rewound")]
+	SessionRewound {
+		session_id: String,
+		target_seq: u64,
+		#[serde(default, skip_serializing_if = "String::is_empty")]
+		text: String,
+	},
 }
 
 fn is_false(value: &bool) -> bool {

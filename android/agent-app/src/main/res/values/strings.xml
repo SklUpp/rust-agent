@@ -74,6 +74,10 @@
     <string name="message_copied">Message copied</string>
     <string name="message_quoted">Quote added to composer</string>
     <string name="message_fork_failed">Could not fork session</string>
+    <string name="message_rewind_failed">Could not rewind session</string>
+    <string name="message_rewind_title">Rewind conversation?</string>
+    <string name="message_rewind_message">This message and everything after it will be removed from this session. This cannot be undone. The message text will be restored to the composer.</string>
+    <string name="message_rewind_confirm">Rewind</string>
     <string name="timeline_status">Status</string>
     <string name="timeline_cancelled">Cancelled</string>
     <string name="timeline_notice_description">%1$s: %2$s</string>

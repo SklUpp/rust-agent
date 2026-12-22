@@ -25,12 +25,12 @@ use crate::{
 		SessionWriter, Shell, ShellProgressCallback, Workspace, apply_history_event,
 		ensure_known_tool,
 		history_snapshot_from_events, interrupted_tool_calls, interrupted_turns, is_cancelled,
-		sanitize_history, tool_definitions, wait_cancelled,
+		sanitize_history, todo_phases_from_events, tool_definitions, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, QueueDropParams, QueueListParams, SessionCreateParams,
 		SessionDeleteParams, SessionForkParams, SessionOpenParams, SessionRenameParams,
-		TurnCancelParams, TurnPromptParams, invalid_method, parse_params,
+		SessionRewindParams, TurnCancelParams, TurnPromptParams, invalid_method, parse_params,
 	},
 };
 
@@ -115,6 +115,7 @@ enum ActorCommand {
 	Rename { title: String, reply: oneshot::Sender<Result<()>> },
 	QueueList { reply: oneshot::Sender<Vec<QueuedPromptView>> },
 	QueueDrop { prompt_id: String, reply: oneshot::Sender<bool> },
+	Rewind { seq: u64, reply: oneshot::Sender<Result<String>> },
 	Shutdown { reply: oneshot::Sender<()> },
 }
 
@@ -175,6 +176,10 @@ fn drop_seq_none_record(
 enum TurnInterrupt {
 	Finished(Result<()>),
 	Shutdown,
+	/// A rewind arrived mid-turn: the turn was cancelled and wound down;
+	/// applying the truncation is the caller's job (it owns `&mut self`
+	/// after the turn future is dropped).
+	Rewind { seq: u64, reply: oneshot::Sender<Result<String>> },
 }
 
 struct TurnPromptInput {
@@ -407,6 +412,10 @@ impl SessionActor {
 						.map(|_| ());
 					let _ = reply.send(result);
 				},
+				ActorCommand::Rewind { seq, reply } => {
+					let result = self.apply_rewind(seq).await;
+					let _ = reply.send(result);
+				},
 				ActorCommand::Prompt { input, reply } => {
 					let existing = self.prompt_records.get(&input.prompt_id).map(|record| {
 						if record.text == input.text {
@@ -492,6 +501,12 @@ impl SessionActor {
 							*self.lock_cancel_slot() = None;
 							self.running.store(false, Ordering::SeqCst);
 						},
+						TurnInterrupt::Rewind { seq, reply } => {
+							*self.lock_cancel_slot() = None;
+							self.running.store(false, Ordering::SeqCst);
+							let result = self.apply_rewind(seq).await;
+							let _ = reply.send(result);
+						},
 						TurnInterrupt::Shutdown => {
 							*self.lock_cancel_slot() = None;
 							self.running.store(false, Ordering::SeqCst);
@@ -531,6 +546,34 @@ impl SessionActor {
 				self.prompt_records.remove(&queued.input.prompt_id);
 			}
 		}
+	}
+
+	/// Truncate this session's journal before the user message at `seq`
+	/// (exclusive) and rebuild actor state from the kept prefix. The writer
+	/// validates the target before dropping any byte, so a rejection leaves
+	/// history, queue, and journal untouched. On success, not-yet-journaled
+	/// work does not survive (abort-drop semantics, cf.
+	/// `drop_pending_followups` above): queued prompts are dropped and the
+	/// pending mid-turn rename is cleared. Emits `session.rewound` so
+	/// clients reload the snapshot and restore the returned text to the
+	/// composer draft.
+	async fn apply_rewind(&mut self, seq: u64) -> Result<String> {
+		let rewound = self.writer.truncate_before(seq).await?;
+		self.drop_pending_followups();
+		*self.pending_rename.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+		let folded = history_snapshot_from_events(&rewound.events);
+		self.history = folded.messages;
+		self.prompt_records = folded.prompt_records;
+		self.todo_phases = todo_phases_from_events(&rewound.events)
+			.into_iter()
+			.filter_map(|value| serde_json::from_value(value).ok())
+			.collect();
+		self.emit(AgentEvent::SessionRewound {
+			session_id: self.session_id.clone(),
+			target_seq: seq,
+			text: rewound.text.clone(),
+		});
+		Ok(rewound.text)
 	}
 
 	async fn run_queued(
@@ -581,7 +624,12 @@ impl SessionActor {
 					.await;
 				TurnInterrupt::Finished(Ok(()))
 			},
-			other => other,
+			TurnInterrupt::Rewind { seq, reply } => {
+				let result = self.apply_rewind(seq).await;
+				let _ = reply.send(result);
+				TurnInterrupt::Finished(Ok(()))
+			},
+			other @ (TurnInterrupt::Finished(Ok(())) | TurnInterrupt::Shutdown) => other,
 		}
 	}
 
@@ -681,6 +729,16 @@ impl SessionActor {
 								.lock()
 								.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(title);
 							let _ = reply.send(Ok(()));
+						},
+						Some(ActorCommand::Rewind { seq, reply }) => {
+							// Cancel the running turn first (abort-drop: the
+							// caller drops queued prompts when applying the
+							// rewind), wind it down within the shutdown grace,
+							// then hand the truncation to the caller — the
+							// turn future still borrows `self` here.
+							signal_cancel(&cancel_slot);
+							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
+							return (TurnInterrupt::Rewind { seq, reply }, records);
 						},
 						Some(ActorCommand::Shutdown { reply }) => {
 							signal_cancel(&cancel_slot);
@@ -3217,6 +3275,12 @@ impl AppHost {
 				let snapshot = self.open_session(&new_session_id).await?;
 				Ok(json!({"session": snapshot}))
 			},
+			"session.rewind" => {
+				let params: SessionRewindParams = parse_params(params)?;
+				validate_session_id(&params.session_id)?;
+				let text = self.rewind_session(&params.session_id, params.seq).await?;
+				Ok(json!({"session_id": params.session_id, "seq": params.seq, "text": text}))
+			},
 			"turn.prompt" => {
 				let params: TurnPromptParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
@@ -3342,6 +3406,32 @@ impl AppHost {
 			}
 		}
 		Ok(title)
+	}
+
+	/// `session.rewind` routing: the active session's actor owns the writer
+	/// (and cancels any running turn first); an inactive session rewinds
+	/// through the store directly. Returns the rewound user text.
+	async fn rewind_session(&self, session_id: &str, seq: u64) -> Result<String> {
+		let _lifecycle = self.lifecycle_gate.lock().await;
+		let tx = {
+			let guard = self.active.lock().await;
+			guard
+				.as_ref()
+				.filter(|active| active.session_id == session_id)
+				.map(|active| active.tx.clone())
+		};
+		if let Some(tx) = tx {
+			let (reply_tx, reply_rx) = oneshot::channel();
+			if tx.send(ActorCommand::Rewind { seq, reply: reply_tx }).await.is_err() {
+				return Err(ApiError::conflict("session actor is not running"));
+			}
+			match reply_rx.await {
+				Ok(result) => result,
+				Err(_) => Err(ApiError::internal("session actor dropped reply")),
+			}
+		} else {
+			Ok(self.store.rewind(session_id, seq).await?.text)
+		}
 	}
 
 	async fn cancel_active(&self, session_id: Option<&str>) -> Result<()> {
@@ -3771,6 +3861,14 @@ mod tests {
 
 		async fn flush(&mut self) -> Result<()> {
 			Ok(())
+		}
+		async fn truncate_before(&mut self, seq: u64) -> Result<crate::ports::RewoundJournal> {
+			let mut events = self.events.lock().expect("events");
+			let (keep, text, prompt_id) = crate::ports::rewind_target(&events, seq)?;
+			let kept: Vec<JournalEvent> = events[..keep].to_vec();
+			events.truncate(keep);
+			self.seq = kept.last().map_or(0, |event| event.seq);
+			Ok(crate::ports::RewoundJournal { events: kept, text, prompt_id })
 		}
 	}
 
@@ -5664,6 +5762,254 @@ mod tests {
 		);
 
 		assert_eq!(stored_events(&store, &source_id).len(), 3);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn rewind_via_wire_truncates_to_prefix_restores_text_and_continues() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let store = Arc::new(MemorySessionLog::default());
+		let host =
+			test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok-one", "ok-two", "ok-three"]);
+		let created = host.execute("session.create", json!({})).await.expect("create");
+		let session_id =
+			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
+		)
+		.await
+		.expect("first prompt");
+		wait_for_completed(&sink_events, 1).await;
+		let second = host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+			)
+			.await
+			.expect("second prompt");
+		assert_eq!(second["seq"], 4, "second user message seq: {second}");
+		wait_for_completed(&sink_events, 2).await;
+		assert_eq!(stored_events(&store, &session_id).len(), 6);
+
+		let rewound = host
+			.execute("session.rewind", json!({"session_id": session_id, "seq": 4}))
+			.await
+			.expect("rewind");
+		assert_eq!(rewound["text"], "second");
+		assert_eq!(rewound["session_id"], session_id.as_str());
+		assert!(
+			sink_events.lock().expect("sink").iter().any(|event| matches!(
+				event,
+				AgentEvent::SessionRewound { target_seq: 4, .. }
+			)),
+			"session.rewound live event emitted"
+		);
+		let kept = stored_events(&store, &session_id);
+		assert_eq!(kept.len(), 3, "only the first turn survives: {kept:?}");
+		assert!(matches!(&kept[0].kind, EventKind::UserMessage { .. }));
+
+		// The rewound prompt_id is retryable (records rebuilt from prefix)
+		// and the session continues normally on the truncated history.
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+		)
+		.await
+		.expect("resend after rewind");
+		wait_for_completed(&sink_events, 3).await;
+		let after = stored_events(&store, &session_id);
+		assert_eq!(after.len(), 6);
+		assert_eq!(after[3].seq, 4, "seqs resume from the truncated prefix");
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn rewind_to_oldest_user_message_leaves_empty_prefix() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let store = Arc::new(MemorySessionLog::default());
+		let host =
+			test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok-one", "ok-two", "ok-three"]);
+		let created = host.execute("session.create", json!({})).await.expect("create");
+		let session_id =
+			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+		for (index, (prompt_id, text)) in [("p1", "first"), ("p2", "second")].into_iter().enumerate() {
+			host.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": prompt_id, "text": text, "model": "m"}),
+			)
+			.await
+			.expect("prompt");
+			// Wait for this turn to finish before the next prompt, so the
+			// next prompt is its own turn (not a steer into this one).
+			wait_for_completed(&sink_events, index + 1).await;
+		}
+
+		let rewound = host
+			.execute("session.rewind", json!({"session_id": session_id, "seq": 1}))
+			.await
+			.expect("rewind oldest");
+		assert_eq!(rewound["text"], "first");
+		assert!(stored_events(&store, &session_id).is_empty(), "clean empty prefix");
+		let opened = host
+			.execute("session.open", json!({"session_id": session_id}))
+			.await
+			.expect("reopen after rewind");
+		assert_eq!(opened["session"]["events"].as_array().expect("events").len(), 0);
+		assert_eq!(opened["session"]["timeline"].as_array().expect("timeline").len(), 0);
+
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p3", "text": "again", "model": "m"}),
+		)
+		.await
+		.expect("prompt after root rewind");
+		wait_for_completed(&sink_events, 3).await;
+		assert_eq!(stored_events(&store, &session_id).len(), 3);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn rewind_rejects_unknown_and_non_user_seq_without_mutating() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let store = Arc::new(MemorySessionLog::default());
+		let host = test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok"]);
+		let session_id = create_and_prompt(&host, "hello", "m").await;
+		wait_for_completed(&sink_events, 1).await;
+		assert_eq!(stored_events(&store, &session_id).len(), 3);
+
+		for seq in [99u64, 2, 0] {
+			let result =
+				host.execute("session.rewind", json!({"session_id": session_id, "seq": seq})).await;
+			assert!(result.is_err(), "seq {seq} must be rejected: {result:?}");
+			assert_eq!(stored_events(&store, &session_id).len(), 3, "seq {seq} left journal intact");
+		}
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn rewind_running_turn_cancels_first_and_drops_queue() {
+		struct GateFirstModel {
+			release: Arc<tokio::sync::Notify>,
+			calls: Arc<Mutex<usize>>,
+			requests: Arc<Mutex<Vec<ModelRequest>>>,
+		}
+		#[async_trait::async_trait]
+		impl ModelGateway for GateFirstModel {
+			async fn stream(
+				&self,
+				request: ModelRequest,
+				_cancel: CancelSignal,
+				_on_delta: DeltaCallback,
+			) -> Result<ModelResponse> {
+				let call = {
+					let mut calls = self.calls.lock().expect("calls");
+					let call = *calls;
+					*calls += 1;
+					call
+				};
+				self.requests.lock().expect("requests").push(request);
+				if call == 0 {
+					self.release.notified().await;
+				}
+				Ok(ModelResponse {
+					text: if call == 0 { "one".to_string() } else { "ok".to_string() },
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: Some("stop".to_string()),
+				})
+			}
+
+			async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+				Ok(Vec::new())
+			}
+		}
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let release = Arc::new(tokio::sync::Notify::new());
+		let store = Arc::new(MemorySessionLog::default());
+		let store_dyn: Arc<dyn SessionLog> = store.clone();
+		let host = AppHost::new(
+			store_dyn,
+			Arc::new(GateFirstModel {
+				release: Arc::clone(&release),
+				calls: Arc::new(Mutex::new(0)),
+				requests: Arc::clone(&requests),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id =
+			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "first", "model": "m"}),
+		)
+		.await
+		.expect("first prompt");
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+		while requests.lock().expect("requests").is_empty() {
+			assert!(std::time::Instant::now() < deadline, "first model call did not start");
+			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+		}
+		// Steer queued behind the running (gated) turn.
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+		)
+		.await
+		.expect("steer prompt accepted");
+
+		// Rewind the running turn's own user message: the turn is cancelled
+		// first (abort-drop), then the journal truncates before seq 1.
+		let rewind_host = Arc::clone(&host);
+		let rewind_session = session_id.clone();
+		let rewind_task = tokio::spawn(async move {
+			rewind_host
+				.execute("session.rewind", json!({"session_id": rewind_session, "seq": 1}))
+				.await
+		});
+		release.notify_one();
+		let rewound = rewind_task.await.expect("rewind task").expect("rewind running turn");
+		assert_eq!(rewound["text"], "first");
+		assert!(stored_events(&store, &session_id).is_empty(), "running turn dropped from journal");
+		let queue = host
+			.execute("queue.list", json!({"session_id": session_id}))
+			.await
+			.expect("queue list");
+		assert_eq!(queue["queue"].as_array().expect("queue").len(), 0, "queued steer dropped");
+
+		// Session continues: the dropped steer prompt_id is retryable.
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p2", "text": "second", "model": "m"}),
+		)
+		.await
+		.expect("resend after rewind");
+		// Poll the journal (not completed-turn count): the cancelled turn
+		// may or may not have raced to a Completed finish before the
+		// cancel landed, and that finish is truncated away either way.
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+		loop {
+			if stored_events(&store, &session_id).len() >= 3 {
+				break;
+			}
+			assert!(std::time::Instant::now() < deadline, "resent turn did not journal");
+			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+		}
+		let events = stored_events(&store, &session_id);
+		assert_eq!(events.len(), 3);
+		assert!(matches!(
+			&events[0].kind,
+			EventKind::UserMessage { data, .. } if data.text == "second"
+		));
 		host.shutdown().await;
 	}
 

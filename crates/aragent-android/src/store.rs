@@ -9,12 +9,12 @@ use std::{
 use std::os::unix::fs::OpenOptionsExt;
 
 use aragent_engine::{
-	ApiError, ErrorCode, EventKind, JournalEvent, OpenedSession, Result, SessionHeader, SessionLog,
-	SessionSummary, SessionWriter, now_ms, unique_id, validate_session_id,
+	ApiError, ErrorCode, EventKind, JournalEvent, OpenedSession, Result, RewoundJournal,
+	SessionHeader, SessionLog, SessionSummary, SessionWriter, now_ms, unique_id, validate_session_id,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 
 const MAX_JOURNAL_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
@@ -269,6 +269,123 @@ impl SessionWriter for JsonlSessionWriter {
 		}
 		self.file.sync_data().await.map_err(io_error)
 	}
+
+	/// `session.rewind` prefix truncation: stream-scan the journal once,
+	/// validating the target (must be the user message at `seq`) before
+	/// dropping a single byte; only then `set_len` to the target line's
+	/// start and resync writer state (size, next seq, list metadata) from
+	/// the kept prefix. A corrupt/oversized line rejects the rewind with
+	/// `Corrupt` — the valid prefix is never silently truncated here
+	/// (same stance as `fork`).
+	async fn truncate_before(&mut self, seq: u64) -> Result<RewoundJournal> {
+		if let Some(reason) = &self.poisoned {
+			return Err(ApiError::internal(format!("session journal writer is poisoned: {reason}")));
+		}
+		if seq == 0 {
+			return Err(ApiError::new(
+				ErrorCode::InvalidRequest,
+				"seq 0 is invalid; journal seqs start at 1",
+			));
+		}
+		self.file.sync_data().await.map_err(io_error)?;
+		let mut reader_file = self.file.try_clone().await.map_err(io_error)?;
+		reader_file
+			.seek(std::io::SeekFrom::Start(0))
+			.await
+			.map_err(io_error)?;
+		let mut reader = BufReader::new(reader_file);
+		let mut offset: u64 = 0;
+		let mut prefix: Vec<JournalEvent> = Vec::new();
+		let mut target: Option<(u64, String, Option<String>)> = None;
+		let mut line = String::new();
+		// Header line: never a rewind target, just advance the offset.
+		let header_len = reader.read_line(&mut line).await.map_err(io_error)?;
+		if header_len == 0 {
+			return Err(ApiError::new(ErrorCode::Corrupt, "empty session journal"));
+		}
+		offset += header_len as u64;
+		loop {
+			line.clear();
+			let line_start = offset;
+			let read = reader.read_line(&mut line).await.map_err(io_error)?;
+			if read == 0 {
+				break;
+			}
+			offset += read as u64;
+			let trimmed = line.trim_end_matches(&['\n', '\r'][..]);
+			if trimmed.is_empty() {
+				return Err(ApiError::new(
+					ErrorCode::Corrupt,
+					"session journal is corrupt; rewind unavailable (blank journal line)",
+				));
+			}
+			let event: JournalEvent = match serde_json::from_str(trimmed) {
+				Ok(event) => event,
+				Err(_) => {
+					// Torn final line (a dropped turn future can leave
+					// one, cf. partial-tail recovery in parse_journal):
+					// if nothing follows, stop the scan here — the target
+					// either already matched above or is genuinely absent.
+					// Anything after an unparsable line is corruption.
+					let mut scratch = String::new();
+					let more = reader.read_line(&mut scratch).await.map_err(io_error)?;
+					if more == 0 {
+						break;
+					}
+					return Err(ApiError::new(
+						ErrorCode::Corrupt,
+						"session journal is corrupt; rewind unavailable (unparsable journal line)",
+					));
+				},
+			};
+			if event.seq > seq {
+				let last = prefix.last().map_or(0, |kept| kept.seq);
+				return Err(ApiError::new(
+					ErrorCode::InvalidRequest,
+					format!("seq {seq} not found in session journal (last seq {last})"),
+				));
+			}
+			if event.seq == seq {
+				match &event.kind {
+					EventKind::UserMessage { data, .. } => {
+						target = Some((line_start, data.text.clone(), data.prompt_id.clone()));
+					},
+					_ => {
+						return Err(ApiError::new(
+							ErrorCode::InvalidRequest,
+							format!(
+								"seq {seq} is not a user message; rewind targets a user message"
+							),
+						));
+					},
+				}
+				break;
+			}
+			prefix.push(event);
+		}
+		let Some((keep_len, text, prompt_id)) = target else {
+			let last = prefix.last().map_or(0, |kept| kept.seq);
+			return Err(ApiError::new(
+				ErrorCode::InvalidRequest,
+				format!("seq {seq} not found in session journal (last seq {last})"),
+			));
+		};
+		if let Err(error) = self.file.set_len(keep_len).await {
+			let message = format!("journal truncate failed: {error}");
+			self.poisoned = Some(message.clone());
+			return Err(ApiError::internal(message));
+		}
+		if let Err(error) = self.file.sync_data().await {
+			let message = format!("journal truncate sync failed: {error}");
+			self.poisoned = Some(message.clone());
+			return Err(ApiError::internal(message));
+		}
+		self.size = keep_len;
+		self.next_seq = prefix.last().map_or(1, |kept| kept.seq + 1);
+		self.meta = meta_from_events(&prefix, self.size);
+		let _ = write_meta(&self.meta_path, &self.meta);
+		Ok(RewoundJournal { events: prefix, text, prompt_id })
+	}
 }
 
 /// Writer handed out for corrupt journals: holds the session lock so no
@@ -288,6 +405,13 @@ impl SessionWriter for ReadOnlyWriter {
 
 	async fn flush(&mut self) -> Result<()> {
 		Ok(())
+	}
+
+	async fn truncate_before(&mut self, _seq: u64) -> Result<RewoundJournal> {
+		Err(ApiError::new(
+			ErrorCode::Corrupt,
+			"session journal is corrupt; rewind unavailable (session is read-only)",
+		))
 	}
 }
 
@@ -1285,6 +1409,68 @@ mod tests {
 			.await
 			.expect("fork torn");
 		assert_eq!(header.forked_from_seq, Some(1));
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn rewind_truncates_prefix_and_writer_continues_seq() {
+		let dir = temp_dir("aragent-store");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-rewind", "default").await.expect("create");
+		let mut opened = store.open_writer("s-rewind").await.expect("open");
+		opened.writer.append(user("first")).await.expect("user 1");
+		opened.writer.append(assistant("answer one", Some("m"))).await.expect("assistant 1");
+		opened.writer.append(user("second")).await.expect("user 2");
+		opened.writer.append(assistant("answer two", Some("m"))).await.expect("assistant 2");
+		// Writer stays open (active-session path): truncate before seq 3.
+		let rewound = opened.writer.truncate_before(3).await.expect("truncate");
+		assert_eq!(rewound.text, "second");
+		assert_eq!(rewound.events.len(), 2);
+		let appended = opened.writer.append(user("second retry")).await.expect("append after rewind");
+		assert_eq!(appended.seq, 3, "seq resumes from the kept prefix");
+		drop(opened);
+
+		let reopened = store.open_writer("s-rewind").await.expect("reopen");
+		assert_eq!(reopened.events.len(), 3);
+		assert!(matches!(
+			&reopened.events[2].kind,
+			EventKind::UserMessage { data, .. } if data.text == "second retry"
+		));
+		drop(reopened);
+		// Inactive (SessionLog::rewind default) path, down to the root.
+		let rewound = store.rewind("s-rewind", 1).await.expect("rewind oldest");
+		assert_eq!(rewound.text, "first");
+		assert!(rewound.events.is_empty());
+		let reopened = store.open_writer("s-rewind").await.expect("reopen root");
+		assert!(reopened.events.is_empty());
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn rewind_rejects_bad_target_and_corrupt_journal_without_mutating() {
+		let dir = temp_dir("aragent-store");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-rewind", "default").await.expect("create");
+		let mut opened = store.open_writer("s-rewind").await.expect("open");
+		opened.writer.append(user("first")).await.expect("user");
+		opened.writer.append(assistant("answer", None)).await.expect("assistant");
+		drop(opened);
+		let path = dir.join("s-rewind.jsonl");
+		let before = fs::read(&path).expect("read");
+		for seq in [99u64, 2, 0] {
+			let error = store.rewind("s-rewind", seq).await.expect_err("bad rewind target");
+			assert_eq!(error.code, ErrorCode::InvalidRequest, "seq {seq}");
+			assert_eq!(fs::read(&path).expect("read"), before, "seq {seq} left bytes intact");
+		}
+
+		// Corrupt middle line: read-only open, rewind rejected as Corrupt.
+		let mut file = OpenOptions::new().append(true).open(&path).expect("append open");
+		file.write_all(b"{broken}\n").expect("malformed line");
+		drop(file);
+		let corrupt_before = fs::read(&path).expect("read");
+		let error = store.rewind("s-rewind", 1).await.expect_err("corrupt rewind");
+		assert_eq!(error.code, ErrorCode::Corrupt);
+		assert_eq!(fs::read(&path).expect("read"), corrupt_before, "corrupt bytes untouched");
 		let _ = fs::remove_dir_all(&dir);
 	}
 
