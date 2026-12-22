@@ -6,6 +6,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatModelCost
+import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.routerui.RouterErrorCodes
@@ -35,6 +37,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -118,6 +121,8 @@ data class AgentChatUiState(
     val turnSummaries: List<UiTurnSummary> = emptyList(),
     val modelProviders: Map<String, String> = emptyMap(),
     val modelDisplayNames: Map<String, String> = emptyMap(),
+    /** Metadata-carrying picker options from the last models.list fetch. */
+    val modelOptions: List<ChatModelOption> = emptyList(),
     val model: String = "",
     val modelsLoading: Boolean = false,
     val timeline: List<ChatTimelineItem> = emptyList(),
@@ -469,8 +474,8 @@ class AgentChatViewModel(
         if (snapshot.connecting || snapshot.modelsLoading) return
         _state.update { it.copy(modelsLoading = true) }
         viewModelScope.launch {
-            fetchModels().fold(
-                onSuccess = { models -> applyModels(models) },
+            fetchModelOptions().fold(
+                onSuccess = { options -> applyModelOptions(options) },
                 onFailure = { failure ->
                     _state.update {
                         it.copy(
@@ -484,15 +489,29 @@ class AgentChatViewModel(
     }
 
     private fun applyModels(models: List<String>) {
-        val sorted = models.sortedWith { x, y -> naturalModelCompare(x, y) }
+        applyModelOptions(
+            models.map { id ->
+                ChatModelOption(
+                    provider = _state.value.modelProviders[id].orEmpty(),
+                    modelId = id,
+                    displayName = _state.value.modelDisplayNames[id].orEmpty(),
+                )
+            },
+        )
+    }
+
+    private fun applyModelOptions(options: List<ChatModelOption>) {
+        val sorted = options.sortedWith { x, y -> naturalModelCompare(x.modelId, y.modelId) }
+        val models = sorted.map { it.modelId }
         _state.update { state ->
             val selected = if (sorted.isEmpty()) {
                 ""
             } else {
-                sorted.firstOrNull { it == state.model } ?: sorted.first()
+                sorted.firstOrNull { it.modelId == state.model }?.modelId ?: sorted.first().modelId
             }
             state.copy(
-                models = sorted,
+                models = models,
+                modelOptions = sorted,
                 model = selected,
                 modelsLoading = false,
                 error = when {
@@ -1729,12 +1748,13 @@ class AgentChatViewModel(
         withContext(Dispatchers.IO) {
             cachedManagementSecret = runCatching { runtime.managementSecret() }.getOrNull()
         }
-        fetchModels().fold(
-            onSuccess = { models -> applyModels(models) },
+        fetchModelOptions().fold(
+            onSuccess = { options -> applyModelOptions(options) },
             onFailure = { failure ->
                 _state.update {
                     it.copy(
                         models = emptyList(),
+                        modelOptions = emptyList(),
                         model = "",
                         modelsLoading = false,
                         error = failure.message ?: "failed to load models",
@@ -1759,7 +1779,14 @@ class AgentChatViewModel(
         startPolling()
     }
 
-    private suspend fun fetchModels(): Result<List<String>> {
+    /**
+     * Legacy ids-only path kept while callers migrate gradually to
+     * [fetchModelOptions]; prefer the metadata-carrying variant.
+     */
+    private suspend fun fetchModels(): Result<List<String>> =
+        fetchModelOptions().map { options -> options.map { it.modelId } }
+
+    private suspend fun fetchModelOptions(): Result<List<ChatModelOption>> {
         val response = sendRequest("models.list", buildJsonObject {})
         if (response.boolOrNull("ok") != true) {
             return Result.failure(IllegalStateException(responseError(response)))
@@ -1768,12 +1795,35 @@ class AgentChatViewModel(
             ?: return Result.success(emptyList())
         val providers = mutableMapOf<String, String>()
         val displayNames = mutableMapOf<String, String>()
-        val models = array.mapNotNull { element ->
+        val options = array.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
             val id = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            obj.stringOrNull("owned_by")?.takeIf { it.isNotBlank() }?.let { providers[id] = it }
-            obj.stringOrNull("display_name")?.takeIf { it.isNotBlank() }?.let { displayNames[id] = it }
-            id
+            val provider = obj.stringOrNull("owned_by")?.takeIf { it.isNotBlank() }.orEmpty()
+            val displayName = obj.stringOrNull("display_name")?.takeIf { it.isNotBlank() }.orEmpty()
+            if (provider.isNotEmpty()) providers[id] = provider
+            if (displayName.isNotEmpty()) displayNames[id] = displayName
+            ChatModelOption(
+                provider = provider,
+                modelId = id,
+                displayName = displayName,
+                reasoning = obj.boolOrNull("reasoning")
+                    ?: obj.objectOrNull("capabilities")?.boolOrNull("reasoning"),
+                inputModalities = parseModelModalities(obj),
+                contextWindow = firstLongOrNull(
+                    obj,
+                    "context_window",
+                    "context_length",
+                    "contextWindow",
+                    "max_context_length",
+                ),
+                maxOutputTokens = firstLongOrNull(
+                    obj,
+                    "max_output_tokens",
+                    "max_tokens",
+                    "max_completion_tokens",
+                ),
+                cost = parseModelCost(obj),
+            )
         }
         _state.update {
             it.copy(
@@ -1781,8 +1831,52 @@ class AgentChatViewModel(
                 modelDisplayNames = displayNames,
             )
         }
-        return Result.success(models)
+        return Result.success(options)
     }
+
+    private fun parseModelModalities(obj: JsonObject): List<String> {
+        val element = obj["input"] ?: obj["input_modalities"] ?: obj["modalities"]
+            ?: obj.objectOrNull("capabilities")?.get("input")
+        val items = when (element) {
+            is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            is JsonPrimitive -> element.contentOrNull?.split(',').orEmpty()
+            else -> emptyList()
+        }
+        val modalities = items.map { it.trim() }.filter { it.isNotEmpty() }
+        if (modalities.isNotEmpty()) return modalities
+        return if (obj.objectOrNull("capabilities")?.boolOrNull("vision") == true) {
+            listOf("image")
+        } else {
+            emptyList()
+        }
+    }
+
+    private fun parseModelCost(obj: JsonObject): ChatModelCost? {
+        val block = obj.objectOrNull("cost") ?: obj.objectOrNull("pricing") ?: return null
+        fun rate(vararg keys: String): Double? = keys.firstNotNullOfOrNull { key ->
+            val primitive = block[key] as? JsonPrimitive
+                ?: return@firstNotNullOfOrNull null
+            val value = primitive.doubleOrNull
+                ?: primitive.contentOrNull?.trim()?.toDoubleOrNull()
+            value?.takeIf { it.isFinite() && it >= 0.0 }
+        }
+        val cost = ChatModelCost(
+            input = rate("input", "prompt"),
+            output = rate("output", "completion"),
+            cacheRead = rate("cache_read", "cacheRead", "cache_read_tokens"),
+            cacheWrite = rate("cache_write", "cacheWrite", "cache_write_tokens"),
+        )
+        return if (cost.input == null && cost.output == null &&
+            cost.cacheRead == null && cost.cacheWrite == null
+        ) {
+            null
+        } else {
+            cost
+        }
+    }
+
+    private fun firstLongOrNull(obj: JsonObject, vararg keys: String): Long? =
+        keys.firstNotNullOfOrNull { obj.longOrNull(it) }
 
     private suspend fun createSession() {
         val response = sendRequest("session.create", buildJsonObject {})

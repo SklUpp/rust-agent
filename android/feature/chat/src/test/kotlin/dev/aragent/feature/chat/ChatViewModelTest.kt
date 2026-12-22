@@ -145,6 +145,40 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun availableModelsCarryUpstreamMetadataWhenSent() = runTest(mainDispatcherRule.dispatcher) {
+        val backend = FakeBackend()
+        val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))
+        advanceUntilIdle()
+
+        backend.frames.emit(
+            """{"type":"response","command":"get_available_models","success":true,"data":{"models":[""" +
+                """{"provider":"router","id":"rich","display_name":"Rich","reasoning":true,""" +
+                """"input":["text","image"],"context_window":128000,"max_output_tokens":8192,""" +
+                """"cost":{"input":1.5,"output":6,"cacheRead":0.3}},""" +
+                """{"provider":"openai","id":"plain"}""" +
+                """]}}""",
+        )
+        advanceUntilIdle()
+
+        val rich = viewModel.state.value.availableModels[0]
+        assertEquals("Rich", rich.headline)
+        assertEquals(true, rich.reasoning)
+        assertEquals(listOf("text", "image"), rich.inputModalities)
+        assertEquals(true, rich.supportsVision)
+        assertEquals(128000L, rich.contextWindow)
+        assertEquals(8192L, rich.maxOutputTokens)
+        assertEquals(1.5, rich.cost?.input)
+        assertEquals(0.3, rich.cost?.cacheRead)
+
+        val plain = viewModel.state.value.availableModels[1]
+        assertEquals(null, plain.reasoning)
+        assertEquals(emptyList<String>(), plain.inputModalities)
+        assertEquals(false, plain.supportsVision)
+        assertEquals(null, plain.contextWindow)
+        assertEquals(null, plain.cost)
+    }
+
+    @Test
     fun cancelRequestDismissesMatchingDialog() = runTest(mainDispatcherRule.dispatcher) {
         val backend = FakeBackend()
         val viewModel = ChatViewModel(AgentRepository(backend, mainDispatcherRule.dispatcher))

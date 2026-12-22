@@ -1,8 +1,8 @@
 use std::{fmt, pin::Pin, time::Duration};
 
 use aragent_engine::{
-	ApiError, CancelSignal, DeltaCallback, ErrorCode, Message, MessageRole, ModelGateway, ModelInfo,
-	ModelRequest, ModelResponse, Result, is_cancelled, wait_cancelled,
+	ApiError, CancelSignal, DeltaCallback, ErrorCode, Message, MessageRole, ModelCost, ModelGateway,
+	ModelInfo, ModelRequest, ModelResponse, Result, is_cancelled, wait_cancelled,
 };
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
@@ -581,6 +581,75 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 	fn nested_value(parent: &Option<serde_json::Value>, key: &str) -> Option<serde_json::Value> {
 		parent.as_ref().and_then(|v| v.get(key)).cloned()
 	}
+	fn flag(value: Option<serde_json::Value>) -> Option<bool> {
+		match value {
+			Some(serde_json::Value::Bool(b)) => Some(b),
+			Some(serde_json::Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+				"true" => Some(true),
+				"false" => Some(false),
+				_ => None,
+			},
+			_ => None,
+		}
+	}
+	fn modalities(value: Option<serde_json::Value>) -> Option<Vec<String>> {
+		let items: Vec<String> = match value {
+			Some(serde_json::Value::Array(items)) => items
+				.iter()
+				.filter_map(|item| item.as_str())
+				.map(|s| s.trim().to_string())
+				.filter(|s| !s.is_empty())
+				.collect(),
+			Some(serde_json::Value::String(s)) => s
+				.split(',')
+				.map(|part| part.trim().to_string())
+				.filter(|part| !part.is_empty())
+				.collect(),
+			_ => Vec::new(),
+		};
+		if items.is_empty() {
+			None
+		} else {
+			Some(items)
+		}
+	}
+	fn rate(value: Option<serde_json::Value>) -> Option<f64> {
+		let raw = value.and_then(|v| match &v {
+			serde_json::Value::Number(n) => n.as_f64(),
+			serde_json::Value::String(s) => s.trim().parse::<f64>().ok(),
+			_ => None,
+		})?;
+		if raw.is_finite() && raw >= 0.0 {
+			Some(raw)
+		} else {
+			None
+		}
+	}
+	fn rate_of(parent: &Option<serde_json::Value>, keys: &[&str]) -> Option<f64> {
+		keys.iter()
+			.find_map(|key| rate(nested_value(parent, key)))
+	}
+	// Cost shapes seen on /v1/models wires: OMP/legacy catalog
+	// `{input,output,cacheRead,cacheWrite}` and OpenRouter-style
+	// `pricing{prompt,completion,...}` with string rates. Unknown or
+	// negative entries are dropped per-field; all-absent stays absent.
+	fn parse_cost(block: &Option<serde_json::Value>) -> Option<ModelCost> {
+		let cost = ModelCost {
+			input: rate_of(block, &["input", "prompt"]),
+			output: rate_of(block, &["output", "completion"]),
+			cache_read: rate_of(block, &["cache_read", "cacheRead", "cache_read_tokens"]),
+			cache_write: rate_of(block, &["cache_write", "cacheWrite", "cache_write_tokens"]),
+		};
+		if cost.input.is_none()
+			&& cost.output.is_none()
+			&& cost.cache_read.is_none()
+			&& cost.cache_write.is_none()
+		{
+			None
+		} else {
+			Some(cost)
+		}
+	}
 	let invalid = || ApiError::new(ErrorCode::Protocol, "invalid router model list JSON");
 	let entries: Vec<ModelEntry> = match serde_json::from_slice::<ModelsResponse>(body) {
 		Ok(parsed) => parsed.data,
@@ -606,13 +675,29 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 				.or_else(|| positive(entry.max_completion_tokens))
 				.or_else(|| positive(limit_output))
 				.map(|output| context_window.map_or(output, |window| output.min(window)));
+			// Optional capability/cost metadata (OMP TS
+			// config/model-registry.ts:2768-2772): absent upstream
+			// stays absent here and renders as no badge downstream.
+			let capabilities = entry.capabilities.clone();
+			let reasoning = flag(entry.reasoning)
+				.or_else(|| flag(nested_value(&capabilities, "reasoning")));
+			let mut input = modalities(entry.input)
+				.or_else(|| modalities(entry.input_modalities))
+				.or_else(|| modalities(entry.modalities))
+				.or_else(|| modalities(nested_value(&capabilities, "input")));
+			if input.is_none() && flag(nested_value(&capabilities, "vision")) == Some(true) {
+				input = Some(vec!["image".to_string()]);
+			}
+			let cost = parse_cost(&entry.cost).or_else(|| parse_cost(&entry.pricing));
 			Some(ModelInfo {
 				id,
 				context_window,
 				max_output_tokens,
 				display_name: text(entry.display_name).or_else(|| text(entry.name)),
 				owned_by: text(entry.owned_by),
-			})
+				reasoning,
+				input,
+				cost,
 		})
 		.collect();
 	// Dedupe by id keeping the last occurrence (catalog dedupe; matches
@@ -664,6 +749,20 @@ struct ModelEntry {
 	limit: Option<serde_json::Value>,
 	#[serde(default)]
 	model_info: Option<serde_json::Value>,
+	#[serde(default)]
+	reasoning: Option<serde_json::Value>,
+	#[serde(default)]
+	input: Option<serde_json::Value>,
+	#[serde(default)]
+	input_modalities: Option<serde_json::Value>,
+	#[serde(default)]
+	modalities: Option<serde_json::Value>,
+	#[serde(default)]
+	cost: Option<serde_json::Value>,
+	#[serde(default)]
+	pricing: Option<serde_json::Value>,
+	#[serde(default)]
+	capabilities: Option<serde_json::Value>,
 }
 
 fn status_error(status: reqwest::StatusCode) -> ApiError {
@@ -836,6 +935,41 @@ mod tests {
 		assert_eq!(models[0].max_output_tokens, Some(50));
 		let bare = parse_models(br#"[{"id":"x","contextWindow":32000}]"#).expect("bare");
 		assert_eq!(bare[0].context_window, Some(32000));
+	}
+
+	#[test]
+	fn model_list_parses_reasoning_modalities_and_cost_when_sent() {
+		let models = parse_models(
+			br#"{"data":[
+				{"id":"a","reasoning":true,"input":["text","image"],"cost":{"input":1.5,"output":6,"cacheRead":0.3,"cacheWrite":2}},
+				{"id":"b","reasoning":"false","input_modalities":"text,image","pricing":{"prompt":"0.000003","completion":"0.000015","image":"-1"}},
+				{"id":"c","capabilities":{"vision":true,"reasoning":true}},
+				{"id":"d","reasoning":"yes","input":[],"cost":{"input":-2,"output":"junk"}}
+			]}"#,
+		)
+		.expect("models");
+		assert_eq!(models[0].reasoning, Some(true));
+		assert_eq!(models[0].input.as_deref(), Some(["text", "image"].as_slice()));
+		let cost_a = models[0].cost.expect("cost a");
+		assert_eq!(cost_a.input, Some(1.5));
+		assert_eq!(cost_a.output, Some(6.0));
+		assert_eq!(cost_a.cache_read, Some(0.3));
+		assert_eq!(cost_a.cache_write, Some(2.0));
+
+		assert_eq!(models[1].reasoning, Some(false));
+		assert_eq!(models[1].input.as_deref(), Some(["text", "image"].as_slice()));
+		let cost_b = models[1].cost.expect("cost b");
+		assert_eq!(cost_b.input, Some(0.000003));
+		assert_eq!(cost_b.output, Some(0.000015));
+		assert_eq!(cost_b.cache_read, None);
+
+		assert_eq!(models[2].reasoning, Some(true));
+		assert_eq!(models[2].input.as_deref(), Some(["image"].as_slice()));
+		assert_eq!(models[2].cost, None);
+
+		assert_eq!(models[3].reasoning, None);
+		assert_eq!(models[3].input, None);
+		assert_eq!(models[3].cost, None);
 	}
 
 	#[test]

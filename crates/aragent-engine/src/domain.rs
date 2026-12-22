@@ -476,6 +476,37 @@ pub struct ModelInfo {
 	pub display_name: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub owned_by: Option<String>,
+	/// Reasoning capability when upstream declares it (legacy catalog
+	/// `reasoning`, crates/aragent/src/catalog.rs:51; OMP TS
+	/// config/model-registry.ts:2768). Tri-state: `None` = undeclared,
+	/// so absence renders as absence instead of a fabricated `false`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reasoning: Option<bool>,
+	/// Input modalities when declared (`input` on the wire; legacy
+	/// catalog `input`, crates/aragent/src/catalog.rs:39; OMP TS
+	/// config/model-registry.ts:2770). `input_modalities`/`modalities`
+	/// accepted as aliases for upstream dialects.
+	#[serde(default, skip_serializing_if = "Option::is_none", alias = "input_modalities", alias = "modalities")]
+	pub input: Option<Vec<String>>,
+	/// Normalized per-token cost rates when declared (legacy catalog
+	/// `cost`, crates/aragent/src/catalog.rs:58; OMP TS
+	/// config/model-registry.ts:2772). `None` = undeclared.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub cost: Option<ModelCost>,
+}
+
+/// Upstream-declared cost rates for one token class, as sent by the
+/// provider (units are the upstream's; consumers must not reinterpret).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelCost {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub input: Option<f64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub output: Option<f64>,
+	#[serde(default, skip_serializing_if = "Option::is_none", alias = "cacheRead")]
+	pub cache_read: Option<f64>,
+	#[serde(default, skip_serializing_if = "Option::is_none", alias = "cacheWrite")]
+	pub cache_write: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -692,6 +723,30 @@ mod tests {
 		assert!(validate_session_id("bad:id").is_err());
 		assert!(validate_session_id("..").is_err());
 		assert!(validate_session_id("a/b").is_err());
+	}
+
+	#[test]
+	fn model_info_metadata_is_additive_and_absent_when_undeclared() {
+		let bare: ModelInfo = serde_json::from_str(r#"{"id":"m"}"#).expect("legacy payload");
+		assert_eq!(bare.reasoning, None);
+		assert_eq!(bare.input, None);
+		assert_eq!(bare.cost, None);
+		let bare_value = serde_json::to_value(&bare).expect("serialize bare");
+		assert!(bare_value.get("reasoning").is_none());
+		assert!(bare_value.get("input").is_none());
+		assert!(bare_value.get("cost").is_none());
+
+		let rich: ModelInfo = serde_json::from_str(
+			r#"{"id":"m","reasoning":true,"input_modalities":["text","image"],"cost":{"input":1.5,"output":6,"cacheRead":0.3}}"#,
+		)
+		.expect("rich payload");
+		assert_eq!(rich.reasoning, Some(true));
+		assert_eq!(rich.input.as_deref(), Some(["text", "image"].as_slice()));
+		let cost = rich.cost.expect("cost");
+		assert_eq!(cost.input, Some(1.5));
+		assert_eq!(cost.output, Some(6.0));
+		assert_eq!(cost.cache_read, Some(0.3));
+		assert_eq!(cost.cache_write, None);
 	}
 
 	#[test]

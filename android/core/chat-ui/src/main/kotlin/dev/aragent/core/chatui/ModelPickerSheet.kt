@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.LoadingRow
+import dev.aragent.core.ui.formatTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -169,9 +170,28 @@ fun ModelPickerSheet(
                                 .fillMaxWidth()
                                 .clickable { onSelect(model) },
                         ) {
+                            // Badges only for metadata the upstream actually
+                            // sent; absent metadata keeps the plain provider line.
+                            val visionBadge = stringResource(R.string.model_badge_vision)
+                            val contextBadge = model.contextWindow?.takeIf { it > 0L }?.let {
+                                stringResource(R.string.model_badge_context, formatTokens(it))
+                            }
+                            val badges = buildList {
+                                if (model.reasoning == true) add("◆")
+                                if (model.supportsVision) add(visionBadge)
+                                contextBadge?.let { add(it) }
+                            }
                             ListItem(
                                 headlineContent = { Text(model.headline, maxLines = 1) },
-                                supportingContent = { Text(model.provider, maxLines = 1) },
+                                supportingContent = {
+                                    Text(
+                                        text = listOf(model.provider)
+                                            .filter { it.isNotBlank() }
+                                            .plus(badges)
+                                            .joinToString(" · "),
+                                        maxLines = 1,
+                                    )
+                                },
                                 trailingContent = if (selected) {
                                     {
                                         Icon(
@@ -184,7 +204,6 @@ fun ModelPickerSheet(
                                     null
                                 },
                             )
-                        }
                     }
                 }
             }

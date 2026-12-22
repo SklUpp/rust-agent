@@ -52,10 +52,26 @@ data class ToolRun(
     val partialOutput: String = "",
 )
 
+/** Upstream-declared cost rates for one token class, as sent (units are
+ *  the upstream's). A field is null when the upstream did not declare it. */
+data class ChatModelCost(
+    val input: Double? = null,
+    val output: Double? = null,
+    val cacheRead: Double? = null,
+    val cacheWrite: Double? = null,
+)
+
 data class ChatModelOption(
     val provider: String,
     val modelId: String,
     val displayName: String = "",
+    /** Upstream-declared reasoning capability; null when undeclared. */
+    val reasoning: Boolean? = null,
+    /** Upstream input modalities ("text", "image", ...); empty when undeclared. */
+    val inputModalities: List<String> = emptyList(),
+    val contextWindow: Long? = null,
+    val maxOutputTokens: Long? = null,
+    val cost: ChatModelCost? = null,
 ) {
     val label: String
         get() = listOf(provider, modelId)
@@ -64,6 +80,9 @@ data class ChatModelOption(
 
     val headline: String
         get() = displayName.ifBlank { modelId }
+
+    val supportsVision: Boolean
+        get() = inputModalities.any { it.equals("image", ignoreCase = true) }
 }
 
 /** True when a failed tool was merely interrupted by steering/abort, not broken. */

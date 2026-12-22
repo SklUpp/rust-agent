@@ -39,6 +39,8 @@
     <string name="message_truncated">Truncated</string>
     <string name="models_loading">Loading models…</string>
     <string name="models_refresh">Refresh models</string>
+    <string name="model_badge_context">%1$s ctx</string>
+    <string name="model_badge_vision">vision</string>
     <string name="no_matching_models">No matching models.</string>
     <string name="no_models_advertised_yet_ensure_the_router_is_ru">No models advertised yet. Ensure the router is running and providers are signed in.</string>
     <string name="open_router_panel">Open Router panel</string>

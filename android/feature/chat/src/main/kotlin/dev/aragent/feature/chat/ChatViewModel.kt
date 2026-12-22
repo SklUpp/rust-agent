@@ -3,6 +3,7 @@ package dev.aragent.feature.chat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.aragent.core.chatui.ChatMessage
+import dev.aragent.core.chatui.ChatModelCost
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
@@ -1677,11 +1678,66 @@ class ChatViewModel(private val repository: AgentRepository) : ViewModel() {
         } ?: return emptyList()
         return array.mapNotNull { item ->
             val obj = item as? JsonObject ?: return@mapNotNull null
-            val provider = obj["provider"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull
-                ?: obj["modelId"]?.jsonPrimitive?.contentOrNull
-                ?: return@mapNotNull null
-            ChatModelOption(provider = provider, modelId = id)
+            val provider = obj.str("provider", "owned_by") ?: return@mapNotNull null
+            val id = obj.str("id", "modelId") ?: return@mapNotNull null
+            ChatModelOption(
+                provider = provider,
+                modelId = id,
+                displayName = obj.str("display_name", "displayName", "name").orEmpty(),
+                reasoning = obj.bool("reasoning")
+                    ?: (obj["capabilities"] as? JsonObject)?.bool("reasoning"),
+                inputModalities = parseModalities(obj),
+                contextWindow = obj.long(
+                    "context_window",
+                    "context_length",
+                    "contextWindow",
+                    "max_context_length",
+                ),
+                maxOutputTokens = obj.long(
+                    "max_output_tokens",
+                    "max_tokens",
+                    "max_completion_tokens",
+                ),
+                cost = parseModelCost(obj),
+            )
+        }
+    }
+
+    private fun parseModalities(obj: JsonObject): List<String> {
+        val element = obj["input"] ?: obj["input_modalities"] ?: obj["modalities"]
+            ?: (obj["capabilities"] as? JsonObject)?.get("input")
+        val items = when (element) {
+            is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            is JsonPrimitive -> element.contentOrNull?.split(',').orEmpty()
+            else -> emptyList()
+        }
+        val modalities = items.map { it.trim() }.filter { it.isNotEmpty() }
+        if (modalities.isNotEmpty()) return modalities
+        val vision = (obj["capabilities"] as? JsonObject)?.bool("vision")
+        return if (vision == true) listOf("image") else emptyList()
+    }
+
+    private fun parseModelCost(obj: JsonObject): ChatModelCost? {
+        val block = (obj["cost"] as? JsonObject) ?: (obj["pricing"] as? JsonObject)
+            ?: return null
+        fun rate(vararg keys: String): Double? = keys.firstNotNullOfOrNull { key ->
+            val primitive = block[key] as? JsonPrimitive ?: return@firstNotNullOfOrNull null
+            val value = primitive.doubleOrNull
+                ?: primitive.contentOrNull?.trim()?.toDoubleOrNull()
+            value?.takeIf { it.isFinite() && it >= 0.0 }
+        }
+        val cost = ChatModelCost(
+            input = rate("input", "prompt"),
+            output = rate("output", "completion"),
+            cacheRead = rate("cache_read", "cacheRead", "cache_read_tokens"),
+            cacheWrite = rate("cache_write", "cacheWrite", "cache_write_tokens"),
+        )
+        return if (cost.input == null && cost.output == null &&
+            cost.cacheRead == null && cost.cacheWrite == null
+        ) {
+            null
+        } else {
+            cost
         }
     }
 
