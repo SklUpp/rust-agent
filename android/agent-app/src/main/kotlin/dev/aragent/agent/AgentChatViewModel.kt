@@ -1763,7 +1763,11 @@ class AgentChatViewModel(
                 val usage = parseAssistantUsage(event["usage"] ?: data?.get("usage"))
                 val ts = eventTimestamp(event)
                 parseToolCalls(event["tool_calls"] ?: data?.get("tool_calls")).forEach { (callId, info) ->
-                    rememberToolCall(callId, info.name, info.args)
+                    if (knownToolCalls[callId]?.args.isNullOrBlank()) {
+                        rememberToolCall(callId, info.name, info.args)
+                    } else {
+                        rememberToolCall(callId, info.name, null)
+                    }
                 }
                 val messageId = currentAssistantMessageId
                 val assistantSeq = event.longOrNull("seq")
@@ -1789,6 +1793,7 @@ class AgentChatViewModel(
                                         cacheWrite = usage?.cacheWriteTokens,
                                         createdAt = ts ?: nowMs(),
                                         seq = assistantSeq,
+                                        turnId = event.stringOrNull("turn_id").orEmpty(),
                                     ),
                                 ),
                             )
@@ -1806,6 +1811,7 @@ class AgentChatViewModel(
                                 cacheWrite = usage?.cacheWriteTokens ?: entry.message.cacheWrite,
                                 createdAt = ts ?: entry.message.createdAt ?: nowMs(),
                                 seq = assistantSeq ?: entry.message.seq,
+                                turnId = entry.message.turnId.ifBlank { event.stringOrNull("turn_id").orEmpty() },
                             ),
                         )
                         state.copy(timeline = updated)
@@ -1826,6 +1832,7 @@ class AgentChatViewModel(
                                     cacheWrite = usage?.cacheWriteTokens,
                                     createdAt = ts ?: nowMs(),
                                     seq = assistantSeq,
+                                    turnId = event.stringOrNull("turn_id").orEmpty(),
                                 ),
                             ),
                         )
@@ -1867,7 +1874,7 @@ class AgentChatViewModel(
             "tool.started" -> {
                 val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
                 val name = event.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
-                val eventArgs = event.objectOrNull("arguments")?.toString().orEmpty()
+                val eventArgs = event["arguments"]?.let { if (it is kotlinx.serialization.json.JsonNull) "" else it.toString() }.orEmpty()
                 rememberToolCall(callId, name, eventArgs.takeIf { it.isNotBlank() })
                 val args = eventArgs.ifBlank { knownToolCalls[callId]?.args.orEmpty() }
                 val eventSummary = event.stringOrNull("args_summary").orEmpty()
