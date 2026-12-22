@@ -623,7 +623,10 @@ class AgentChatViewModel(
         val interruptedTurns = (session["interrupted_turns"] as? JsonArray)?.mapNotNull {
             (it as? JsonPrimitive)?.contentOrNull
         }.orEmpty()
-        val replay = replayTimeline(events, interrupted, interruptedTurns)
+        val timelineItems = (session["timeline"] as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }
+        val replay = timelineItems?.let { mapTimelineItems(it, interruptedTurns, events) }
+            ?: replayTimeline(events, interrupted, interruptedTurns)
         activeTurnStarted = false
         currentAssistantMessageId = null
         knownToolCalls.clear()
@@ -990,6 +993,132 @@ class AgentChatViewModel(
                         createdAt = lastEventTs ?: nowMs(),
                     ),
                 )
+            }
+        }
+        interruptedTurns.forEach { turnId ->
+            if (turnId.isNotBlank()) {
+                entries = entries + ChatTimelineItem.Message(
+                    ChatMessage(
+                        id = "interrupted-$turnId",
+                        role = "cancel",
+                        text = "interrupted turn $turnId (no turn.finished)",
+                        createdAt = lastEventTs ?: nowMs(),
+                    ),
+                )
+            }
+        }
+        return ReplayTimelineResult(entries, maxSeq)
+    }
+
+    /**
+     * Maps the engine-folded snapshot timeline (`project_timeline`) to chat
+     * rows, mirroring replayTimeline semantics: empty assistant bubbles are
+     * skipped, plain completed notices disappear via turnNotice, unresolved
+     * tool rows become interrupted placeholders, and interrupted turns get
+     * the trailing cancel message. The caller falls back to replayTimeline
+     * when the snapshot carries no timeline (older engine).
+     */
+    private fun mapTimelineItems(
+        items: List<JsonObject>,
+        interruptedTurns: List<String>,
+        events: List<JsonObject>,
+    ): ReplayTimelineResult {
+        var maxSeq = -1L
+        var lastEventTs: Long? = null
+        events.forEach { event ->
+            val eventSeq = event.longOrNull("seq")
+            if (eventSeq != null && eventSeq > maxSeq) maxSeq = eventSeq
+            eventTimestamp(event)?.let { lastEventTs = it }
+        }
+        messageSeqById.clear()
+        var entries: List<ChatTimelineItem> = emptyList()
+        items.forEachIndexed { index, item ->
+            val seqValue = item.longOrNull("seq")
+            val seq = seqValue?.toString() ?: index.toString()
+            val ts = item.longOrNull("ts")
+            when (item.stringOrNull("kind")) {
+                "message" -> {
+                    val role = item.stringOrNull("role").orEmpty()
+                    val text = item.stringOrNull("text").orEmpty()
+                    val thinking = item.stringOrNull("thinking").orEmpty()
+                    if (role == "assistant" && text.isEmpty() && thinking.isEmpty()) {
+                        return@forEachIndexed
+                    }
+                    val id = "event-$seq-$index"
+                    val usage = parseAssistantUsage(item["usage"])
+                    entries = entries + ChatTimelineItem.Message(
+                        ChatMessage(
+                            id = id,
+                            role = role,
+                            text = text,
+                            thinking = thinking,
+                            tokensIn = usage?.inputTokens,
+                            tokensOut = usage?.outputTokens,
+                            cacheRead = usage?.cacheReadTokens,
+                            cacheWrite = usage?.cacheWriteTokens,
+                            createdAt = ts ?: nowMs(),
+                            seq = seqValue,
+                        ),
+                    )
+                    if (seqValue != null) messageSeqById[id] = seqValue
+                }
+                "tool" -> {
+                    val callId = item.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
+                        ?: return@forEachIndexed
+                    val name = item.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: "tool"
+                    val args = item.objectOrNull("arguments")?.toString().orEmpty()
+                    val finished = item.boolOrNull("finished") == true
+                    val ok = item.boolOrNull("ok") == true
+                    val error = item.objectOrNull("error")
+                    val tool = if (finished) {
+                        ToolRun(
+                            id = callId,
+                            name = name,
+                            args = args,
+                            argsSummary = toolArgsSummary(args, name),
+                            output = toolResultText(ok, item.stringOrNull("content"), error),
+                            running = false,
+                            isError = !ok,
+                            truncated = item.boolOrNull("truncated") == true,
+                            createdAt = ts ?: nowMs(),
+                            editContextBefore = item.stringOrNull("edit_context_before").orEmpty(),
+                            editContextAfter = item.stringOrNull("edit_context_after").orEmpty(),
+                            detailsJson = item.objectOrNull("details")?.toString().orEmpty(),
+                            errorCode = error?.stringOrNull("code").orEmpty(),
+                        )
+                    } else {
+                        ToolRun(
+                            id = callId,
+                            name = name,
+                            args = args,
+                            argsSummary = toolArgsSummary(args, name),
+                            output = "interrupted: $callId",
+                            running = false,
+                            isError = true,
+                            truncated = false,
+                            createdAt = ts ?: nowMs(),
+                            errorCode = "Cancelled",
+                        )
+                    }
+                    entries = upsertTool(entries, tool)
+                }
+                "notice" -> {
+                    val id = "event-$seq-$index"
+                    val notice = turnNotice(
+                        status = item.stringOrNull("status") ?: "completed",
+                        error = item.objectOrNull("error"),
+                        reason = item.stringOrNull("reason"),
+                        id = id,
+                        createdAt = ts ?: nowMs(),
+                    )
+                    if (notice != null) {
+                        entries = entries + ChatTimelineItem.Message(notice)
+                        if (seqValue != null) messageSeqById[id] = seqValue
+                    }
+                }
+                else -> {
+                    Log.w(TAG, "mapTimelineItems: unknown kind=${item.stringOrNull("kind")} seq=$seq")
+                }
             }
         }
         interruptedTurns.forEach { turnId ->
