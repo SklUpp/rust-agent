@@ -455,10 +455,17 @@ private fun ThinkingBlock(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = if (expanded) "▴" else "▾",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Icon(
+                imageVector = if (expanded) {
+                    AragentIcons.Outlined.ExpandLess
+                } else {
+                    AragentIcons.Outlined.ExpandMore
+                },
+                contentDescription = stringResource(
+                    if (expanded) R.string.chat_thinking_collapse else R.string.chat_thinking_expand,
+                ),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
             )
         }
         if (expanded) {

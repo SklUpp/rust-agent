@@ -3,23 +3,25 @@ package dev.aragent.core.chatui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatTokens
-
 enum class ChatTurnOutcome {
     Completed,
     Cancelled,
@@ -78,9 +80,9 @@ fun ChatTurnFooter(
             }
         }
     }
-    val metrics = turnMetricsText(summary, durationMs)
+    val showMetrics = summary.hasAssistant
     val showOutcome = summary.outcome != ChatTurnOutcome.Completed
-    if (timeLabel.isEmpty() && metrics.isEmpty() && !showOutcome) return
+    if (timeLabel.isEmpty() && !showMetrics && !showOutcome) return
     val outcomeLabel = when (summary.outcome) {
         ChatTurnOutcome.Completed -> stringResource(R.string.completed)
         ChatTurnOutcome.Cancelled -> stringResource(R.string.cancelled)
@@ -127,14 +129,10 @@ fun ChatTurnFooter(
                     )
                 }
             }
-            if (metrics.isNotEmpty()) {
-                Text(
-                    text = metrics,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.End,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            if (showMetrics) {
+                TurnMetricsRow(
+                    summary = summary,
+                    durationMs = durationMs,
                     modifier = Modifier.weight(1.2f),
                 )
             }
@@ -145,26 +143,51 @@ fun ChatTurnFooter(
 private fun formatCost(cost: Double): String =
     String.format(Locale.US, "%.4f", cost).trimEnd('0').trimEnd('.')
 
+/** One footer metric: an optional leading vector icon plus its value text. */
+private data class TurnMetricSegment(
+    val icon: ImageVector?,
+    val text: String,
+)
+
 @Composable
-private fun turnMetricsText(summary: ChatTurnSummary, durationMs: Long?): String {
-    if (!summary.hasAssistant) return ""
+private fun TurnMetricsRow(
+    summary: ChatTurnSummary,
+    durationMs: Long?,
+    modifier: Modifier = Modifier,
+) {
+    if (!summary.hasAssistant) return
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
-    val parts = ArrayList<String>(8)
-    // OMP footer shape (usage-row.ts:35-72): ↘ in+cacheW ↷ out 💾 cacheRead
-    // ⏱ ttft ⚡ rate. cacheWrite is folded into ↘ only (OMP usage-row
-    // semantics) — no separate segment, so displayed parts never double-count.
+    val segments = ArrayList<TurnMetricSegment>(8)
+    // OMP footer shape (usage-row.ts:35-72): in+cacheW out cacheRead ttft
+    // duration rate. cacheWrite is folded into the in segment only (OMP
+    // usage-row semantics) — no separate segment, so displayed parts never
+    // double-count. Glyphs (in/out/cache/clock/bolt) are now vectors.
     val promptTokens = summary.tokensIn?.let { it + (summary.cacheWrite ?: 0L) }
-    parts += "↘ ${promptTokens?.let { formatTokens(it) } ?: placeholder}"
-    parts += "↷ ${summary.tokensOut?.let { formatTokens(it) } ?: placeholder}"
-    summary.cacheRead?.takeIf { it > 0L }?.let { parts += "💾 ${formatTokens(it)}" }
+    segments += TurnMetricSegment(
+        AragentIcons.Outlined.ArrowDownRight,
+        promptTokens?.let { formatTokens(it) } ?: placeholder,
+    )
+    segments += TurnMetricSegment(
+        AragentIcons.Outlined.ArrowDownCurvedRight,
+        summary.tokensOut?.let { formatTokens(it) } ?: placeholder,
+    )
+    summary.cacheRead?.takeIf { it > 0L }?.let { cacheRead ->
+        segments += TurnMetricSegment(
+            AragentIcons.Outlined.FloppyDisk,
+            formatTokens(cacheRead),
+        )
+    }
     summary.ttftMs?.takeIf { it > 0L }?.let { ttft ->
-        parts += stringResource(
-            R.string.chat_metrics_ttft,
-            formatDuration(ttft),
+        segments += TurnMetricSegment(
+            null,
+            stringResource(R.string.chat_metrics_ttft, formatDuration(ttft)),
         )
     }
     durationMs?.takeIf { it > 0L }?.let { elapsed ->
-        parts += "⏱ ${formatDuration(elapsed)}"
+        segments += TurnMetricSegment(
+            AragentIcons.Outlined.Clock,
+            formatDuration(elapsed),
+        )
     }
     // Throughput over summed per-request durations (OMP usage-row.ts:64-69:
     // rate only when duration > 100ms), never over the whole multi-step
@@ -174,13 +197,50 @@ private fun turnMetricsText(summary: ChatTurnSummary, durationMs: Long?): String
     val tokensOut = summary.tokensOut
     if (requestDurationMs != null && requestDurationMs > 100L && tokensOut != null && tokensOut > 0L) {
         val rate = tokensOut * 1000.0 / requestDurationMs.toDouble()
-        parts += stringResource(R.string.chat_metrics_throughput, String.format(Locale.US, "%.1f", rate))
+        segments += TurnMetricSegment(
+            AragentIcons.Outlined.Bolt,
+            stringResource(R.string.chat_metrics_throughput, String.format(Locale.US, "%.1f", rate)),
+        )
     }
     summary.cost?.takeIf { it > 0.0 }?.let { cost ->
-        parts += stringResource(R.string.chat_metrics_cost, formatCost(cost))
+        segments += TurnMetricSegment(
+            null,
+            stringResource(R.string.chat_metrics_cost, formatCost(cost)),
+        )
     }
     summary.premiumRequests?.takeIf { it > 0L }?.let { premium ->
-        parts += stringResource(R.string.chat_metrics_premium, formatTokens(premium))
+        segments += TurnMetricSegment(
+            null,
+            stringResource(R.string.chat_metrics_premium, formatTokens(premium)),
+        )
     }
-    return parts.joinToString(" ")
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+    ) {
+        segments.forEach { segment ->
+            Row(
+                modifier = Modifier.semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                segment.icon?.let { icon ->
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Text(
+                    text = segment.text,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }

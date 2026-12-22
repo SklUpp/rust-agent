@@ -4,7 +4,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
-import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.unit.dp
 
 /**
@@ -12,6 +13,9 @@ import androidx.compose.ui.unit.dp
  *
  * The path commands below are extracted verbatim from the compiled extended icon
  * classes, so rendering matches `Icons.*` while the app no longer links that artifact.
+ * Custom metric glyphs (arrows, clock, disk) are stroke-based via
+ * [aragentStrokeIcon] instead; [aragentIcon] remains the filled path for
+ * extracted Material icons and the filled bolt.
  */
 object AragentIcons {
     object AutoMirrored {
@@ -351,6 +355,28 @@ object AragentIcons {
             }
         }
 
+        val ArrowDownCurvedRight: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.ArrowDownCurvedRight") {
+                moveTo(6.5f, 4.0f)
+                lineTo(6.5f, 12.0f)
+                curveTo(6.5f, 16.2f, 9.7f, 18.5f, 13.8f, 18.5f)
+                lineTo(18.8f, 18.5f)
+                moveTo(14.5f, 14.5f)
+                lineTo(18.8f, 18.5f)
+                lineTo(14.5f, 22.5f)
+            }
+        }
+
+        val ArrowDownRight: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.ArrowDownRight") {
+                moveTo(5.0f, 5.0f)
+                lineTo(19.0f, 19.0f)
+                moveTo(19.0f, 11.0f)
+                lineTo(19.0f, 19.0f)
+                lineTo(11.0f, 19.0f)
+            }
+        }
+
         val AutoAwesome: ImageVector by lazy {
             aragentIcon("Outlined.AutoAwesome") {
                 moveTo(19.0f, 9.0f)
@@ -410,6 +436,19 @@ object AragentIcons {
                 horizontalLineToRelative(4.0f)
                 verticalLineToRelative(16.0f)
                 horizontalLineToRelative(-4.0f)
+                close()
+            }
+        }
+
+        val Bolt: ImageVector by lazy {
+            aragentIcon("Outlined.Bolt") {
+                moveTo(13.0f, 2.0f)
+                lineTo(4.0f, 14.0f)
+                horizontalLineToRelative(6.0f)
+                lineToRelative(-1.0f, 8.0f)
+                lineTo(20.0f, 10.0f)
+                horizontalLineToRelative(-6.0f)
+                lineToRelative(-1.0f, -8.0f)
                 close()
             }
         }
@@ -482,6 +521,21 @@ object AragentIcons {
                 lineToRelative(6.0f, -6.0f)
                 lineToRelative(-6.0f, -6.0f)
                 close()
+            }
+        }
+
+        val Clock: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.Clock") {
+                moveTo(12.0f, 3.0f)
+                curveTo(16.97f, 3.0f, 21.0f, 7.03f, 21.0f, 12.0f)
+                curveTo(21.0f, 16.97f, 16.97f, 21.0f, 12.0f, 21.0f)
+                curveTo(7.03f, 21.0f, 3.0f, 16.97f, 3.0f, 12.0f)
+                curveTo(3.0f, 7.03f, 7.03f, 3.0f, 12.0f, 3.0f)
+                close()
+                moveTo(12.0f, 12.0f)
+                lineTo(12.0f, 7.2f)
+                moveTo(12.0f, 12.0f)
+                lineTo(15.2f, 13.8f)
             }
         }
 
@@ -725,6 +779,21 @@ object AragentIcons {
                 lineToRelative(-5.0f, -5.0f)
                 lineTo(7.0f, 9.0f)
                 close()
+            }
+        }
+
+        val FloppyDisk: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.FloppyDisk") {
+                moveTo(5.0f, 3.0f)
+                lineTo(15.0f, 3.0f)
+                lineTo(21.0f, 9.0f)
+                lineTo(21.0f, 21.0f)
+                lineTo(5.0f, 21.0f)
+                close()
+                moveTo(8.0f, 3.0f)
+                lineTo(8.0f, 9.5f)
+                lineTo(16.0f, 9.5f)
+                lineTo(16.0f, 3.0f)
             }
         }
 
@@ -1303,4 +1372,25 @@ private inline fun aragentIcon(
     autoMirror = autoMirror,
 ).apply {
     path(fill = SolidColor(Color.Black)) { pathBuilder() }
+}.build()
+
+private inline fun aragentStrokeIcon(
+    name: String,
+    autoMirror: Boolean = false,
+    pathBuilder: PathBuilder.() -> Unit,
+): ImageVector = ImageVector.Builder(
+    name = name,
+    defaultWidth = 24.dp,
+    defaultHeight = 24.dp,
+    viewportWidth = 24f,
+    viewportHeight = 24f,
+    autoMirror = autoMirror,
+).apply {
+    path(
+        fill = null,
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 2f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+    ) { pathBuilder() }
 }.build()
