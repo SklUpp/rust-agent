@@ -2557,13 +2557,22 @@ class AgentChatViewModel(
             val eventSession = event.stringOrNull("session_id")
             if (
                 batchEpoch != rewindEpoch &&
-                isDurableEventType(type.orEmpty()) &&
+                type != "assistant.delta" &&
+                !type.orEmpty().endsWith("_delta") &&
                 eventSession != null &&
                 eventSession == rewindTargetSessionId
             ) {
                 // Batch was drained before suppression began (parsed
-                // during suspension): its durable events predate the
-                // rewind reload and must not be applied on top of it.
+                // during suspension): its non-delta events — durable
+                // (assistant.message, tool.result, …) and ephemeral
+                // (approval.requested, ask.requested, turn.started, …)
+                // alike — predate the rewind reload and must not be
+                // applied on top of it. Pre-rewind approval/ask would
+                // otherwise surface after unsuppress. Deltas are
+                // exempt: assistant.delta / reasoning_delta were
+                // already fenced above by canAcceptAssistantDelta,
+                // and tool.arguments_delta is seq-fenced in applyEvent,
+                // so live deltas keep flowing as today.
                 continue
             }
             applyEvent(event)
