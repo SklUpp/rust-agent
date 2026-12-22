@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
@@ -1042,7 +1043,6 @@ private fun LogsViewerPane(modifier: Modifier) {
     var entries by remember { mutableStateOf<List<LogEntry>>(emptyList()) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var confirmClear by remember { mutableStateOf(false) }
-
     val filter = remember(sourceFilter, levelFilter) {
         LogFilter(
             sources = sourceFilter.sources,
@@ -1058,6 +1058,25 @@ private fun LogsViewerPane(modifier: Modifier) {
             entries.filter { it.line.contains(search, ignoreCase = true) }
         }
     }
+
+    // Expansion is hoisted here (not per-row remember) and keyed by
+    // source+timestamp+line hash, so a tapped row stays open across the
+    // 3s re-poll even as new lines shift its index. Identical lines share
+    // one expansion key and expand together.
+    var expandedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    // LazyColumn item keys: the stable expansion key plus an occurrence
+    // counter so duplicate identical lines still get unique item keys.
+    val entryKeys = remember(visibleEntries) {
+        val seen = HashMap<String, Int>()
+        visibleEntries.map { entry ->
+            val base = "${entry.source.name}:${entry.timestamp.orEmpty()}:${entry.line.hashCode()}"
+            val occurrence = seen.getOrPut(base) { 0 }
+            seen[base] = occurrence + 1
+            base to "$base#$occurrence"
+        }
+    }
+
 
     // Poll while the viewer is composed so appended lines show up without
     // leaving the sheet; Refresh restarts the effect immediately.
@@ -1165,16 +1184,23 @@ private fun LogsViewerPane(modifier: Modifier) {
             }
             itemsIndexed(
                 items = visibleEntries,
-                key = { index, entry ->
-                    "$index:${entry.source.name}:${entry.timestamp.orEmpty()}:${entry.line.hashCode()}"
-                },
+                key = { index, _ -> entryKeys[index].second },
                 contentType = { _, entry -> "line:${entry.level?.name ?: "none"}" },
-            ) { _, entry ->
-                Text(
-                    text = "${entry.source.label}: ${entry.line}",
-                    style = AragentMono.body,
-                    color = logLineColor(entry.level),
-                )
+            ) { index, entry ->
+                val expansionKey = entryKeys[index].first
+                val expanded = expansionKey in expandedKeys
+                SelectionContainer {
+                    Text(
+                        text = "${entry.source.label}: ${entry.line}",
+                        style = AragentMono.body,
+                        color = logLineColor(entry.level),
+                        maxLines = if (expanded) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable {
+                            expandedKeys = if (expanded) expandedKeys - expansionKey else expandedKeys + expansionKey
+                        },
+                    )
+                }
             }
         }
     }

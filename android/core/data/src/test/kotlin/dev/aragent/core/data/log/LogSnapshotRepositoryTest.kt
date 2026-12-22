@@ -72,4 +72,75 @@ class LogSnapshotRepositoryTest {
             filesDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun parsesUpstreamRouterFormatWithoutFractionalSeconds() {
+        val filesDir = kotlin.io.path.createTempDirectory("aragent-snapshot-upstream").toFile()
+        try {
+            val logsDir = File(filesDir, "logs").apply { mkdirs() }
+            File(filesDir, "router/logs").mkdirs()
+            // Upstream LogFormatter: [ts] [request-id] [level-padded] [file:line] msg
+            File(filesDir, "router/logs/main.log").writeText(
+                "[2026-12-23 20:14:04] [a1b2c3d4] [debug ] [manager.go:524] hello\n" +
+                    "[2026-12-23 20:14:05] [--------] [warn  ] [x.go:1] careful\n",
+            )
+
+            val entries = LogSnapshotRepository(filesDir, logsDir)
+                .recent(LogFilter(sources = setOf(LogSource.ROUTER)))
+
+            assertEquals(2, entries.size)
+            assertEquals("2026-12-23 20:14:05", entries[0].timestamp)
+            assertEquals(LogLevel.WARN, entries[0].level)
+            assertEquals("2026-12-23 20:14:04", entries[1].timestamp)
+            assertEquals(LogLevel.DEBUG, entries[1].level)
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun readsTimestampedLumberjackRotationsNewestFirst() {
+        val filesDir = kotlin.io.path.createTempDirectory("aragent-snapshot-lumberjack").toFile()
+        try {
+            val logsDir = File(filesDir, "logs").apply { mkdirs() }
+            val routerLogs = File(filesDir, "router/logs").apply { mkdirs() }
+            val oldest = File(routerLogs, "main-2026-12-23T20-14-04.000.log")
+                .apply { writeText("[2026-12-23 20:14:04] [--------] [info  ] [a.go:1] oldest\n") }
+            val middle = File(routerLogs, "main-2026-12-23T21-00-00.000.log")
+                .apply { writeText("[2026-12-23 21:00:00] [--------] [info  ] [a.go:1] middle\n") }
+            val live = File(routerLogs, "main.log")
+                .apply { writeText("[2026-12-23 22:00:00] [--------] [info  ] [a.go:1] live\n") }
+            // mtime order must win over name order for the rotated segments.
+            assertTrue(oldest.setLastModified(1_000L))
+            assertTrue(middle.setLastModified(2_000L))
+            assertTrue(live.setLastModified(3_000L))
+
+            val lines = LogSnapshotRepository(filesDir, logsDir)
+                .recentLines(LogFilter(sources = setOf(LogSource.ROUTER)))
+
+            assertEquals(3, lines.size)
+            assertTrue(lines[0].contains("live"))
+            assertTrue(lines[1].contains("middle"))
+            assertTrue(lines[2].contains("oldest"))
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun linesWithoutTimestampKeepReverseFileOrder() {
+        val filesDir = kotlin.io.path.createTempDirectory("aragent-snapshot-nots").toFile()
+        try {
+            val logsDir = File(filesDir, "logs").apply { mkdirs() }
+            File(filesDir, "router/logs").mkdirs()
+            File(filesDir, "router/logs/main.log").writeText("first\nsecond\nthird\n")
+
+            val lines = LogSnapshotRepository(filesDir, logsDir)
+                .recentLines(LogFilter(sources = setOf(LogSource.ROUTER)))
+
+            assertEquals(listOf("third", "second", "first"), lines)
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
 }
