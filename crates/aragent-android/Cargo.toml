@@ -18,6 +18,13 @@ futures.workspace = true
 libc.workspace = true
 aragent-engine = { path = "../aragent-engine" }
 pi-shell.workspace = true
+pi-walker.workspace = true
+# Same slim-grammar pattern as crates/pi-agent/Cargo.toml:34,57-59: the
+# Android build links only the core grammars plus Kotlin/Java. Languages
+# compiled out by this feature set are filtered before parsing
+# (pi_ast::ops::is_supported_file), never parsed.
+pi-ast = { path = "../pi-ast", default-features = false, features = ["android-grammars"] }
+regex.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true

@@ -4,13 +4,14 @@ use std::{
 };
 
 use aragent_engine::{
-	AgentEvent, ApiError, AppHost, ApprovalPort, EngineConfig, EventSink, ModelGateway, Policy,
-	Result, SessionLog, Shell, Workspace,
+	AgentEvent, ApiError, AppHost, ApprovalPort, EngineConfig, EventSink, FileSearch, ModelGateway,
+	Policy, Result, SessionLog, Shell, Workspace,
 	protocol::{encode_error, encode_event, encode_response, parse_command, parse_id_only},
 };
 
 use crate::{
 	approval::ApprovalQueue,
+	file_search::WalkerFileSearch,
 	policy::BashAwarePolicy,
 	router::{RouterConfig, RouterModelGateway},
 	shell::PiShellAdapter,
@@ -55,6 +56,8 @@ impl Bridge {
 			30_000,
 			config.max_output_bytes,
 		)?);
+		let file_search: Arc<dyn FileSearch> =
+			Arc::new(WalkerFileSearch::new(PathBuf::from(&workspace_dir))?);
 		let router: Arc<dyn ModelGateway> =
 			Arc::new(RouterModelGateway::new(RouterConfig::new(router_url, router_api_key)?)?);
 		let policy: Arc<dyn Policy> = Arc::new(BashAwarePolicy::new(
@@ -62,8 +65,17 @@ impl Bridge {
 		));
 		let approval = ApprovalQueue::new(sink.clone());
 		let approval_port: Arc<dyn ApprovalPort> = approval.clone();
-		let host =
-			AppHost::new(store, router, workspace, shell, policy, approval_port, sink.clone(), config);
+		let host = AppHost::new(
+			store,
+			router,
+			workspace,
+			shell,
+			file_search,
+			policy,
+			approval_port,
+			sink.clone(),
+			config,
+		);
 		let runtime = tokio::runtime::Builder::new_multi_thread()
 			.worker_threads(2)
 			.enable_all()

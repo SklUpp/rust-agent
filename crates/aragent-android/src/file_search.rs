@@ -1,0 +1,769 @@
+//! `FileSearch` adapter over `pi-walker` (+ `regex` for grep, `pi-ast` for
+//! ast_grep), rooted at the app-private workspace.
+//!
+//! The bodies are adaptations of the legacy tools:
+//! - glob: `GlobTool` in crates/pi-agent/src/tools/mod.rs:4001 (schema
+//!   :4004-4014; walker request slope :4160-4190; newest-first ranking by
+//!   mtime with the bounded heap, here a full collect + sort + truncate
+//!   because the walker `collect` API already materializes entries).
+//! - grep: `GrepTool` in crates/pi-agent/src/tools/mod.rs:4372 (schema
+//!   :4377-4392; defaults :4410-4450; candidate walk + sorted candidates
+//!   :4540-4650; match rendering :4650-4800). Caps are the legacy constants
+//!   at :116-122. No PCRE2 (`pi-grep-pattern` is deliberately not used):
+//!   patterns compile with the plain `regex` crate exactly like legacy
+//!   `RegexBuilder` usage at :4420-4432; lookaround patterns fail as
+//!   invalid-regex errors instead of matching.
+//! - ast_grep: plain path of `run_ast_grep` in
+//!   crates/pi-agent/src/tools/ast_grep.rs (schema there; match loop and
+//!   dedupe `collect_deduped_matches`; `*LINE|text` rendering in
+//!   `render_matches` without hashline tags). The snapshot sink is disabled
+//!   (`AstGrepTool::new()` plain path): no hashline tags, no display frames.
+//!   Grouped directory output is simplified to one `path:` header per file
+//!   instead of the legacy path-tree folding.
+//!
+//! Candidates for grep/ast_grep come from `list_files` (no pattern for
+//! ast_grep, filtered through `pi_ast::ops::is_supported_file` so grammars
+//! compiled out by the `android-grammars` feature set are never parsed),
+//! read with the legacy 4 MiB cap. ast_grep additionally caps supported
+//! candidates at 2000 files (legacy ast walk is unbounded; the cap bounds
+//! tree-sitter work per call — a deliberate slice limit, like grep's).
+
+use std::{
+	collections::{BTreeMap, HashMap, HashSet},
+	fs,
+	io::Read,
+	path::{Component, Path, PathBuf},
+};
+
+use aragent_engine::{ApiError, CancelSignal, ErrorCode, FileSearch, GrepRequest, Result};
+use async_trait::async_trait;
+use pi_ast::ops::{
+	AstMatch, Pattern, SourceAst, collect_matches_in, compile_search_patterns, is_supported_file,
+	parse_source, resolve_language, tree_has_parse_error,
+};
+use pi_walker::{
+	CollectedEntry, CompiledWalkGlob, DirectoryErrorMode, EmptyRecheck, FollowLinks, WalkDetail,
+	WalkError, WalkFilter, WalkOrder, WalkRequest,
+};
+
+/// Legacy caps (crates/pi-agent/src/tools/mod.rs:116-122).
+const MAX_GREP_FILES: usize = 2000;
+const MAX_GREP_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_GREP_MATCHES: usize = 100;
+const MAX_GREP_OUTPUT_BYTES: usize = 32 * 1024;
+const MAX_GREP_LINE_CHARS: usize = 200;
+/// Legacy grep context clamp (crates/pi-agent/src/tools/mod.rs:4415 `.min(20)`).
+const MAX_GREP_CONTEXT: usize = 20;
+/// Legacy ast_grep window (crates/pi-agent/src/tools/ast_grep.rs
+/// DEFAULT_AST_LIMIT / MAX_PARSE_ERRORS).
+const DEFAULT_AST_LIMIT: usize = 50;
+const MAX_PARSE_ERRORS: usize = 20;
+/// Slice cap on ast_grep candidates actually parsed (see module docs).
+const MAX_AST_FILES: usize = 2000;
+/// Per-file read cap for ast_grep, same 4 MiB as grep reads.
+const MAX_AST_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+pub struct WalkerFileSearch {
+	root: PathBuf,
+}
+
+impl WalkerFileSearch {
+	pub fn new(root: PathBuf) -> Result<Self> {
+		let root = fs::canonicalize(&root)
+			.map_err(|error| ApiError::internal(format!("workspace root unavailable: {error}")))?;
+		Ok(Self { root })
+	}
+
+	/// Validate a workspace-relative sub-path and resolve it under the root.
+	/// Existing paths are canonicalized and must stay inside the root;
+	/// missing paths return the joined path so callers can word the error.
+	fn resolve_sub(&self, sub: Option<&str>) -> Result<PathBuf> {
+		let Some(sub) = sub.filter(|value| !value.trim().is_empty()) else {
+			return Ok(self.root.clone());
+		};
+		if sub.contains('\0') {
+			return Err(ApiError::invalid_request("invalid workspace path"));
+		}
+		let candidate = Path::new(sub);
+		if candidate.is_absolute() {
+			return Err(ApiError::invalid_request("absolute paths are not allowed"));
+		}
+		let mut relative = PathBuf::new();
+		for component in candidate.components() {
+			match component {
+				Component::Normal(part) => relative.push(part),
+				Component::CurDir => {},
+				Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+					return Err(ApiError::invalid_request("path must stay inside the workspace"));
+				},
+			}
+		}
+		let joined = self.root.join(&relative);
+		if joined.exists() {
+			let canonical = fs::canonicalize(&joined).map_err(|error| {
+				if error.kind() == std::io::ErrorKind::NotFound {
+					ApiError::new(ErrorCode::NotFound, format!("Path not found: {sub}"))
+				} else {
+					ApiError::internal(format!("cannot resolve path: {error}"))
+				}
+			})?;
+			if !canonical.starts_with(&self.root) {
+				return Err(ApiError::invalid_request("path escapes the workspace"));
+			}
+			Ok(canonical)
+		} else {
+			Ok(joined)
+		}
+	}
+
+	fn display_rel(&self, absolute: &Path) -> String {
+		absolute
+			.strip_prefix(&self.root)
+			.unwrap_or(absolute)
+			.to_string_lossy()
+			.replace('\\', "/")
+	}
+
+	fn read_capped(&self, absolute: &Path, cap_bytes: u64) -> Option<String> {
+		let mut file = fs::File::open(absolute).ok()?;
+		let mut bytes = Vec::new();
+		file.by_ref().take(cap_bytes).read_to_end(&mut bytes).ok()?;
+		Some(String::from_utf8_lossy(&bytes).into_owned())
+	}
+
+	/// Walk `base` (files and dirs for a glob pattern, files only without
+	/// one), honoring hidden/gitignore like the legacy walks. The heartbeat
+	/// maps the engine cancel signal onto walker interruption.
+	fn walk_entries(
+		&self,
+		base: &Path,
+		pattern: Option<&str>,
+		hidden: bool,
+		cancel: &CancelSignal,
+	) -> Result<Vec<CollectedEntry>> {
+		let mentions_node_modules = pattern.is_some_and(|value| value.contains("node_modules"));
+		let mut filter = if pattern.is_some() {
+			WalkFilter::all()
+		} else {
+			WalkFilter::files_only()
+		};
+		if let Some(pattern) = pattern {
+			let fixed = fix_unclosed_braces(pattern.to_string());
+			let compiled = CompiledWalkGlob::new([fixed]).map_err(|error| {
+				ApiError::invalid_request(format!("Invalid glob pattern '{pattern}': {error}"))
+			})?;
+			filter = filter
+				.glob(compiled)
+				.node_modules_unless_mentioned(mentions_node_modules);
+		}
+		let depth_bound = pattern.map_or(usize::MAX, walk_depth_bound);
+		let request = WalkRequest::new(base.to_path_buf())
+			.hidden(hidden)
+			.gitignore(true)
+			.skip_git(true)
+			.skip_node_modules(!mentions_node_modules)
+			.follow_links(FollowLinks::Never)
+			.detail(WalkDetail::Full)
+			.order(WalkOrder::Path)
+			.emit_root(false)
+			.depth(1, depth_bound)
+			.directory_errors(DirectoryErrorMode::SkipSkippable)
+			.empty_recheck(EmptyRecheck::Configured)
+			.filter(filter);
+		let heartbeat_cancel = cancel.clone();
+		let outcome = request
+			.collect_with_heartbeat(|| {
+				if *heartbeat_cancel.borrow() {
+					Err("cancelled".to_string())
+				} else {
+					Ok(())
+				}
+			})
+			.map_err(|error| match error {
+				WalkError::Interrupted(_) if *cancel.borrow() => ApiError::cancelled(),
+				WalkError::Interrupted(message) => {
+					ApiError::internal(format!("walk interrupted: {message}"))
+				},
+				WalkError::InvalidData { path, message } => {
+					ApiError::internal(format!("walk error at {}: {message}", path.display()))
+				},
+			})?;
+		Ok(outcome.entries)
+	}
+
+	/// Split a `path` argument that may itself be a glob into
+	/// (base sub-path, glob pattern) at the first glob segment (legacy
+	/// `parse_find_pattern` shape, crates/pi-agent/src/tools/mod.rs:3822).
+	fn split_glob_target(raw: &str) -> (String, Option<String>) {
+		let normalized = raw.replace('\\', "/");
+		if !has_glob_path_chars(&normalized) {
+			return (normalized, None);
+		}
+		let segments: Vec<&str> = normalized.split('/').collect();
+		let index = segments
+			.iter()
+			.position(|segment| has_glob_path_chars(segment))
+			.unwrap_or(segments.len());
+		let base = if index == 0 {
+			".".to_string()
+		} else {
+			let joined = segments[..index].join("/");
+			if joined.is_empty() {
+				".".to_string()
+			} else {
+				joined
+			}
+		};
+		(normalized_base_fix(base), Some(segments[index..].join("/")))
+	}
+}
+
+#[async_trait]
+impl FileSearch for WalkerFileSearch {
+	async fn list_files(
+		&self,
+		pattern: Option<&str>,
+		sub_path: Option<&str>,
+		hidden: bool,
+		limit: usize,
+		cancel: CancelSignal,
+	) -> Result<Vec<String>> {
+		let base = self.resolve_sub(sub_path)?;
+		if !base.exists() {
+			return Err(ApiError::new(
+				ErrorCode::NotFound,
+				format!("Path not found: {}", sub_path.unwrap_or(".")),
+			));
+		}
+		if base.is_file() {
+			let display = self.display_rel(&base);
+			if let Some(pattern) = pattern {
+				let fixed = fix_unclosed_braces(pattern.to_string());
+				let compiled = CompiledWalkGlob::new([fixed]).map_err(|error| {
+					ApiError::invalid_request(format!("Invalid glob pattern '{pattern}': {error}"))
+				})?;
+				let file_name = base
+					.file_name()
+					.map(|name| name.to_string_lossy().into_owned())
+					.unwrap_or_default();
+				if !compiled.is_match(&display) && !compiled.is_match(&file_name) {
+					return Ok(Vec::new());
+				}
+			}
+			return Ok(vec![display]);
+		}
+		let entries = self.walk_entries(&base, pattern, hidden, &cancel)?;
+		// Newest first, path ascending on ties (legacy RankedGlobEntry order,
+		// crates/pi-agent/src/tools/mod.rs glob ranking).
+		let mut ranked: Vec<(String, f64)> = entries
+			.into_iter()
+			.map(|entry| {
+				let absolute = entry.absolute_path(&base);
+				(self.display_rel(&absolute), entry.mtime.unwrap_or(f64::NEG_INFINITY))
+			})
+			.collect();
+		ranked.sort_by(|left, right| {
+			right
+				.1
+				.partial_cmp(&left.1)
+				.unwrap_or(std::cmp::Ordering::Equal)
+				.then_with(|| left.0.cmp(&right.0))
+		});
+		let mut seen = HashSet::new();
+		let mut paths: Vec<String> = Vec::new();
+		for (path, _) in ranked {
+			if seen.insert(path.clone()) {
+				paths.push(path);
+			}
+			if paths.len() >= limit {
+				break;
+			}
+		}
+		Ok(paths)
+	}
+
+	async fn grep_text(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<String> {
+		let regex = regex::RegexBuilder::new(&request.pattern)
+			.case_insensitive(!request.case_sensitive)
+			.multi_line(true)
+			.dot_matches_new_line(request.multiline)
+			.build()
+			.map_err(|error| {
+				ApiError::invalid_request(format!(
+					"Invalid regex pattern '{}': {error}",
+					request.pattern
+				))
+			})?;
+		let match_limit = request.limit.clamp(1, MAX_GREP_MATCHES);
+		let context_lines = request.context.min(MAX_GREP_CONTEXT);
+
+		let (base, glob_pattern, single_file) = self.grep_target(request.sub_path.as_deref())?;
+		let can_paginate = !single_file;
+		let mut candidates: Vec<PathBuf> = Vec::new();
+		if single_file {
+			candidates.push(base.clone());
+		} else {
+			let entries = self.walk_entries(&base, glob_pattern.as_deref(), true, &cancel)?;
+			for entry in entries {
+				if entry.is_file() {
+					candidates.push(entry.absolute_path(&base));
+				}
+			}
+		}
+		candidates.sort();
+		let limit_reached = candidates.len() > MAX_GREP_FILES;
+		candidates.truncate(MAX_GREP_FILES);
+
+		let mut output = String::new();
+		let mut matches = 0usize;
+		let mut skipped = 0usize;
+		let mut oversized = 0usize;
+		let mut total_matching_files = 0usize;
+		for path in &candidates {
+			if *cancel.borrow() {
+				return Err(ApiError::cancelled());
+			}
+			if matches >= match_limit || output.len() > MAX_GREP_OUTPUT_BYTES {
+				break;
+			}
+			if fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_GREP_FILE_BYTES) {
+				oversized += 1;
+			}
+			let Some(file_text) = self.read_capped(path, MAX_GREP_FILE_BYTES) else {
+				skipped += 1;
+				continue;
+			};
+			let display = self.display_rel(path);
+			let is_skipping_file = can_paginate && total_matching_files < request.skip;
+			let mut file_matched = false;
+			let mut file_lines: Vec<String> = Vec::new();
+			if request.multiline {
+				for matched in regex.find_iter(&file_text) {
+					file_matched = true;
+					if is_skipping_file {
+						break;
+					}
+					let line_no = file_text[..matched.start()]
+						.bytes()
+						.filter(|byte| *byte == b'\n')
+						.count() + 1;
+					let snippet = cap_chars(&matched.as_str().replace('\n', "\\n"), MAX_GREP_LINE_CHARS);
+					file_lines.push(format!("{display}:{line_no}: {snippet}\n"));
+					if matches + file_lines.len() >= match_limit {
+						break;
+					}
+				}
+			} else {
+				let lines: Vec<&str> = file_text.lines().collect();
+				for (number, line) in lines.iter().enumerate() {
+					if *cancel.borrow() {
+						return Err(ApiError::cancelled());
+					}
+					if !regex.is_match(line) {
+						continue;
+					}
+					file_matched = true;
+					if is_skipping_file {
+						break;
+					}
+					let start = number.saturating_sub(context_lines);
+					let end = (number + context_lines + 1).min(lines.len());
+					for ctx_index in start..end {
+						let marker = if ctx_index == number { ':' } else { '-' };
+						let line_str = cap_chars(lines[ctx_index].trim(), MAX_GREP_LINE_CHARS);
+						file_lines.push(format!("{display}:{}{marker} {line_str}\n", ctx_index + 1));
+					}
+					if matches + file_lines.len() >= match_limit {
+						break;
+					}
+				}
+			}
+			if file_matched {
+				total_matching_files += 1;
+				if !is_skipping_file {
+					for line in file_lines {
+						if matches >= match_limit {
+							break;
+						}
+						output.push_str(&line);
+						matches += 1;
+					}
+				}
+			}
+		}
+
+		if matches == 0 {
+			let skip_past_end = can_paginate
+				&& request.skip > 0
+				&& total_matching_files > 0
+				&& request.skip >= total_matching_files;
+			let mut message = if limit_reached {
+				format!(
+					"Search limit reached ({MAX_GREP_FILES} files scanned); scan truncated, more matching files may exist beyond this window"
+				)
+			} else if skip_past_end {
+				format!(
+					"No more results ({total_matching_files} files total; skip={} is past the end)",
+					request.skip
+				)
+			} else {
+				"No matches found".to_string()
+			};
+			if skipped > 0 {
+				message.push_str(&format!("\n[{skipped} file(s) skipped: unreadable]"));
+			}
+			if oversized > 0 {
+				message.push_str(&format!(
+					"\n[searched first 4 MiB of oversized file; {oversized} file(s)]"
+				));
+			}
+			return Ok(message);
+		}
+		if skipped > 0 {
+			output.push_str(&format!("[{skipped} file(s) skipped: unreadable]\n"));
+		}
+		if oversized > 0 {
+			output
+				.push_str(&format!("[searched first 4 MiB of oversized file; {oversized} file(s)]\n"));
+		}
+		if limit_reached {
+			output.push_str(&format!(
+				"[Search limit reached: {MAX_GREP_FILES} files scanned; scan truncated]\n"
+			));
+		}
+		if output.len() > MAX_GREP_OUTPUT_BYTES {
+			output.push_str("[grep output truncated]\n");
+		}
+		Ok(output.trim_end_matches('\n').to_string())
+	}
+
+	async fn ast_grep_text(
+		&self,
+		pat: &str,
+		sub_path: Option<&str>,
+		skip: usize,
+		cancel: CancelSignal,
+	) -> Result<String> {
+		// Candidates via list_files (no pattern for a plain dir/file target;
+		// a glob target keeps its leading-segment base). Filtered below
+		// through is_supported_file so compiled-out grammars never parse.
+		let (single_file, candidates) = self.ast_candidates(sub_path, &cancel).await?;
+
+		let mut compiled: HashMap<&'static str, std::result::Result<Vec<Pattern>, String>> =
+			HashMap::new();
+		let mut parse_errors: Vec<String> = Vec::new();
+		let mut retained: Vec<RetainedAstMatch> = Vec::new();
+		let mut total_matches = 0usize;
+		let mut parsed_files = 0usize;
+
+		for display in &candidates {
+			if *cancel.borrow() {
+				return Err(ApiError::cancelled());
+			}
+			if parsed_files >= MAX_AST_FILES {
+				break;
+			}
+			let absolute = self.root.join(display);
+			if !is_supported_file(&absolute, None) {
+				continue;
+			}
+			let language = match resolve_language(None, &absolute) {
+				Ok(language) => language,
+				Err(error) => {
+					parse_errors.push(format!("{display}: {error}"));
+					continue;
+				},
+			};
+			// Belt and braces on top of is_supported_file: from_path already
+			// resolves only linked grammars, but never parse a compiled-out
+			// variant (parsing one panics in pi-ast).
+			if !language.is_available() {
+				continue;
+			}
+			parsed_files += 1;
+			let patterns = match compiled
+				.entry(language.canonical_name())
+				.or_insert_with(|| {
+					compile_search_patterns(pat, language).map_err(|error| error.to_string())
+				}) {
+				Ok(patterns) => patterns,
+				Err(error) => {
+					parse_errors.push(format!("{pat}: {display}: {error}"));
+					continue;
+				},
+			};
+			let Some(source) = self.read_capped(&absolute, MAX_AST_FILE_BYTES) else {
+				parse_errors.push(format!("{pat}: {display}: unreadable"));
+				continue;
+			};
+			let ast = parse_source(&source, language);
+			if tree_has_parse_error(&ast) {
+				parse_errors.push(format!("{display}: parse error (syntax tree contains error nodes)"));
+			}
+			let mut seen: HashSet<AstMatchKey> = HashSet::new();
+			for matched in collect_deduped_ast_matches(&ast, patterns.as_slice()) {
+				let key = AstMatchKey {
+					path: display.clone(),
+					start_line: matched.line,
+					start_column: matched.column,
+					end_line: matched.end_line,
+					end_column: matched.end_column,
+					byte_start: matched.byte_start,
+					byte_end: matched.byte_end,
+				};
+				if !seen.insert(key.clone()) {
+					continue;
+				}
+				total_matches = total_matches.saturating_add(1);
+				retained.push(RetainedAstMatch {
+					key,
+					text: matched.text,
+					meta: matched.meta_variables,
+				});
+			}
+		}
+
+		retained.sort_by(|left, right| left.key.cmp(&right.key));
+		retained.dedup_by(|next, kept| next.key == kept.key);
+		let limit_reached = total_matches > skip.saturating_add(DEFAULT_AST_LIMIT);
+		let visible: Vec<&RetainedAstMatch> =
+			retained.iter().skip(skip).take(DEFAULT_AST_LIMIT).collect();
+
+		let parse_errors_total = parse_errors.len();
+		let capped_errors: Vec<String> = parse_errors.into_iter().take(MAX_PARSE_ERRORS).collect();
+
+		if visible.is_empty() {
+			let mut message = if total_matches == 0 {
+				"No matches found".to_string()
+			} else {
+				format!("No more results ({total_matches} matches total; skip={skip} is past the end)")
+			};
+			append_ast_parse_errors(&mut message, &capped_errors, parse_errors_total);
+			return Ok(message);
+		}
+
+		let mut by_file: BTreeMap<String, Vec<&RetainedAstMatch>> = BTreeMap::new();
+		for matched in &visible {
+			by_file
+				.entry(matched.key.path.clone())
+				.or_default()
+				.push(matched);
+		}
+		let mut lines: Vec<String> = Vec::new();
+		let grouped = !single_file;
+		for (path, matches) in &by_file {
+			if grouped {
+				if !lines.is_empty() {
+					lines.push(String::new());
+				}
+				lines.push(format!("{path}:"));
+			} else if !lines.is_empty() {
+				lines.push(String::new());
+			}
+			for matched in matches {
+				// Plain `*LINE|text` rendering (legacy render_matches without
+				// hashline tags or code frames); continuation lines keep a
+				// space marker.
+				for (offset, text_line) in matched.text.split('\n').enumerate() {
+					let marker = if offset == 0 { '*' } else { ' ' };
+					lines.push(format!("{marker}{}|{text_line}", matched.key.start_line + offset));
+				}
+				if !matched.meta.is_empty() {
+					let serialized = matched
+						.meta
+						.iter()
+						.map(|(key, value)| format!("{key}={value}"))
+						.collect::<Vec<_>>()
+						.join(", ");
+					lines.push(format!("  meta: {serialized}"));
+				}
+			}
+		}
+		if limit_reached {
+			lines.push(String::new());
+			lines.push("Result limit reached; narrow path or increase limit.".to_string());
+		}
+		append_ast_parse_errors_block(&mut lines, &capped_errors, parse_errors_total);
+		Ok(lines.join("\n"))
+	}
+}
+
+impl WalkerFileSearch {
+	/// Resolve a grep target: plain file, plain dir, or glob path.
+	/// Returns (base absolute path, glob pattern, is_single_file).
+	fn grep_target(&self, sub_path: Option<&str>) -> Result<(PathBuf, Option<String>, bool)> {
+		let Some(raw) = sub_path.filter(|value| !value.trim().is_empty()) else {
+			return Ok((self.root.clone(), None, false));
+		};
+		let (base_rel, pattern) = Self::split_glob_target(raw);
+		let base = self.resolve_sub(Some(&base_rel))?;
+		if pattern.is_none() {
+			if !base.exists() {
+				return Err(ApiError::new(ErrorCode::NotFound, format!("Path not found: {raw}")));
+			}
+			if base.is_file() {
+				return Ok((base, None, true));
+			}
+			return Ok((base, None, false));
+		}
+		if !base.exists() {
+			return Err(ApiError::new(ErrorCode::NotFound, format!("Path not found: {raw}")));
+		}
+		if base.is_file() {
+			return Err(ApiError::invalid_request(format!(
+				"Path is not a directory: {}",
+				base.display()
+			)));
+		}
+		Ok((base, pattern, false))
+	}
+
+	/// ast_grep candidates through `list_files`: a plain file target is a
+	/// single candidate; dirs/globs list files (hidden included, legacy
+	/// ast walk), language filtering happens in the caller.
+	async fn ast_candidates(
+		&self,
+		sub_path: Option<&str>,
+		cancel: &CancelSignal,
+	) -> Result<(bool, Vec<String>)> {
+		let Some(raw) = sub_path.filter(|value| !value.trim().is_empty()) else {
+			let files = self
+				.list_files(None, None, true, usize::MAX, cancel.clone())
+				.await?;
+			return Ok((false, files));
+		};
+		let (base_rel, pattern) = Self::split_glob_target(raw);
+		let base = self.resolve_sub(Some(&base_rel))?;
+		if pattern.is_none() && base.is_file() {
+			return Ok((true, vec![self.display_rel(&base)]));
+		}
+		if !base.exists() {
+			return Err(ApiError::new(ErrorCode::NotFound, format!("Path not found: {raw}")));
+		}
+		let files = self
+			.list_files(pattern.as_deref(), Some(&base_rel), true, usize::MAX, cancel.clone())
+			.await?;
+		Ok((false, files))
+	}
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct AstMatchKey {
+	path: String,
+	start_line: usize,
+	start_column: usize,
+	end_line: usize,
+	end_column: usize,
+	byte_start: usize,
+	byte_end: usize,
+}
+
+struct RetainedAstMatch {
+	key: AstMatchKey,
+	text: String,
+	meta: BTreeMap<String, String>,
+}
+
+/// Primary-pattern-first dedupe (legacy `collect_deduped_matches` in
+/// crates/pi-agent/src/tools/ast_grep.rs): later patterns (the Rust
+/// contextual fallback) only contribute matches at new start positions.
+fn collect_deduped_ast_matches(ast: &SourceAst, patterns: &[Pattern]) -> Vec<AstMatch> {
+	let Some((first, rest)) = patterns.split_first() else {
+		return Vec::new();
+	};
+	let mut matches = collect_matches_in(ast, std::slice::from_ref(first));
+	let mut starts: HashSet<(usize, usize)> = matches
+		.iter()
+		.map(|matched| (matched.line, matched.column))
+		.collect();
+	for pattern in rest {
+		for matched in collect_matches_in(ast, std::slice::from_ref(pattern)) {
+			if starts.insert((matched.line, matched.column)) {
+				matches.push(matched);
+			}
+		}
+	}
+	matches
+}
+
+fn append_ast_parse_errors(message: &mut String, errors: &[String], total: usize) {
+	if errors.is_empty() {
+		return;
+	}
+	message.push_str("\nParse issues:");
+	for error in errors {
+		message.push_str("\n- ");
+		message.push_str(error);
+	}
+	if total > errors.len() {
+		message.push_str(&format!("\n({} more parse issues)", total - errors.len()));
+	}
+}
+
+fn append_ast_parse_errors_block(lines: &mut Vec<String>, errors: &[String], total: usize) {
+	if errors.is_empty() {
+		return;
+	}
+	lines.push(String::new());
+	lines.push("Parse issues:".to_string());
+	for error in errors {
+		lines.push(format!("- {error}"));
+	}
+	if total > errors.len() {
+		lines.push(format!("({} more parse issues)", total - errors.len()));
+	}
+}
+
+/// Cap to `max_chars` characters at a char boundary (legacy
+/// MAX_GREP_LINE_CHARS handling in crates/pi-agent/src/tools/mod.rs grep).
+fn cap_chars(text: &str, max_chars: usize) -> String {
+	if text.chars().count() <= max_chars {
+		return text.to_string();
+	}
+	let end = text
+		.char_indices()
+		.nth(max_chars)
+		.map_or(text.len(), |(index, _)| index);
+	text[..end].to_string()
+}
+
+/// Adapted from `fix_unclosed_braces` (crates/pi-agent/src/tools/mod.rs:3790).
+fn fix_unclosed_braces(mut pattern: String) -> String {
+	let mut depth = 0usize;
+	for ch in pattern.chars() {
+		if ch == '{' {
+			depth += 1;
+		} else if ch == '}' && depth > 0 {
+			depth -= 1;
+		}
+	}
+	for _ in 0..depth {
+		pattern.push('}');
+	}
+	pattern
+}
+
+/// Adapted from `walk_depth_bound` (crates/pi-agent/src/tools/mod.rs:3805):
+/// patterns without `**`/`{` only need depth up to their segment count.
+fn walk_depth_bound(pattern: &str) -> usize {
+	if pattern.contains("**") || pattern.contains('{') {
+		return usize::MAX;
+	}
+	pattern
+		.split('/')
+		.filter(|seg| !seg.is_empty())
+		.count()
+		.max(1)
+}
+
+fn has_glob_path_chars(value: &str) -> bool {
+	value.chars().any(|ch| matches!(ch, '*' | '?' | '[' | '{'))
+}
+
+fn normalized_base_fix(base: String) -> String {
+	if base.is_empty() {
+		".".to_string()
+	} else {
+		base
+	}
+}

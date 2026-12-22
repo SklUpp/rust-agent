@@ -2,6 +2,7 @@
 
 pub mod approval;
 pub mod bridge;
+pub mod file_search;
 pub mod policy;
 pub mod router;
 pub mod shell;

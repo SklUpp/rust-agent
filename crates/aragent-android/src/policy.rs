@@ -136,6 +136,11 @@ mod tests {
 			write: PolicyAction::Ask,
 			edit: PolicyAction::Deny,
 			bash: PolicyAction::Ask,
+			glob: PolicyAction::Allow,
+			grep: PolicyAction::Ask,
+			ast_grep: PolicyAction::Deny,
+			todo: PolicyAction::Allow,
+			think: PolicyAction::Allow,
 		};
 		let policy = policy(config);
 		assert_eq!(policy.evaluate("read", &json!({ "path": "a.txt" })), PolicyAction::Allow);
@@ -148,5 +153,10 @@ mod tests {
 			PolicyAction::Deny
 		);
 		assert_eq!(policy.evaluate("unknown", &json!({})), PolicyAction::Deny);
+		assert_eq!(policy.evaluate("glob", &json!({ "pattern": "**/*.rs" })), PolicyAction::Allow);
+		assert_eq!(policy.evaluate("grep", &json!({ "pattern": "x" })), PolicyAction::Ask);
+		assert_eq!(policy.evaluate("ast_grep", &json!({ "pat": "x" })), PolicyAction::Deny);
+		assert_eq!(policy.evaluate("todo", &json!({ "op": "view" })), PolicyAction::Allow);
+		assert_eq!(policy.evaluate("think", &json!({ "thoughts": "x" })), PolicyAction::Allow);
 	}
 }

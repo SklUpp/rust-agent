@@ -18,6 +18,11 @@ pub struct PolicyConfig {
 	pub write: PolicyAction,
 	pub edit: PolicyAction,
 	pub bash: PolicyAction,
+	pub glob: PolicyAction,
+	pub grep: PolicyAction,
+	pub ast_grep: PolicyAction,
+	pub todo: PolicyAction,
+	pub think: PolicyAction,
 }
 
 impl Default for PolicyConfig {
@@ -27,10 +32,15 @@ impl Default for PolicyConfig {
 		// (BashAwarePolicy Forbidden verdicts, malformed args); an explicit
 		// PolicyConfig can still re-enable Ask/Deny per tool.
 		Self {
-			read:  PolicyAction::Allow,
-			write: PolicyAction::Allow,
-			edit:  PolicyAction::Allow,
-			bash:  PolicyAction::Allow,
+			read:     PolicyAction::Allow,
+			write:    PolicyAction::Allow,
+			edit:     PolicyAction::Allow,
+			bash:     PolicyAction::Allow,
+			glob:     PolicyAction::Allow,
+			grep:     PolicyAction::Allow,
+			ast_grep: PolicyAction::Allow,
+			todo:     PolicyAction::Allow,
+			think:    PolicyAction::Allow,
 		}
 	}
 }
@@ -59,6 +69,11 @@ impl Policy for ToolPolicy {
 			"write" => self.config.write,
 			"edit" => self.config.edit,
 			"bash" => self.config.bash,
+			"glob" => self.config.glob,
+			"grep" => self.config.grep,
+			"ast_grep" => self.config.ast_grep,
+			"todo" => self.config.todo,
+			"think" => self.config.think,
 			_ => PolicyAction::Deny,
 		}
 	}

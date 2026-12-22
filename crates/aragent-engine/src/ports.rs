@@ -70,6 +70,68 @@ pub trait Workspace: Send + Sync {
 	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()>;
 }
 
+/// Parameters for a text search, adapted from the legacy `grep` tool
+/// (crates/pi-agent/src/tools/mod.rs:4377-4392 schema, :4410-4450 defaults):
+/// case-sensitive and no context by default, at most 100 matches, `skip`
+/// counts matched files (not matches), context is clamped to 20 lines by the
+/// adapter. The adapter owns candidate gathering and per-file read caps
+/// (legacy MAX_GREP_FILES = 2000, MAX_GREP_FILE_BYTES = 4 MiB,
+/// MAX_GREP_MATCHES = 100: crates/pi-agent/src/tools/mod.rs:116-122).
+#[derive(Debug, Clone)]
+pub struct GrepRequest {
+	pub pattern: String,
+	pub sub_path: Option<String>,
+	pub case_sensitive: bool,
+	pub multiline: bool,
+	pub context: usize,
+	pub limit: usize,
+	pub skip: usize,
+}
+
+/// Host filesystem search over the workspace: file listing plus formatted
+/// text/AST search results. Adapted from the legacy glob/grep/ast_grep tools
+/// (crates/pi-agent/src/tools/mod.rs:4001 GlobTool, :4372 GrepTool;
+/// crates/pi-agent/src/tools/ast_grep.rs AstGrepTool plain path), with the
+/// walker/regex/tree-sitter bodies kept in the host adapter so the engine
+/// stays free of FS/C dependencies. Returned text follows the legacy formats:
+/// newline-joined paths for glob, `path:line: text` (context `path:line-`)
+/// for grep, `*LINE|text` for ast_grep. `ast_grep` candidates come from
+/// `list_files` without a pattern, filtered by the adapter through
+/// `pi_ast::ops::is_supported_file` (available grammars only).
+#[async_trait]
+pub trait FileSearch: Send + Sync {
+	/// List workspace-relative paths matching `pattern` (a glob evaluated
+	/// under `sub_path`, or everything under `sub_path` when `None`), newest
+	/// first, at most `limit` entries. Hidden entries are included only when
+	/// `hidden` is set; `.gitignore` is always respected (legacy defaults:
+	/// crates/pi-agent/src/tools/mod.rs:4004-4014, limit clamped to
+	/// DEFAULT_GLOB_LIMIT/MAX_GLOB_LIMIT = 200 at :112-113).
+	async fn list_files(
+		&self,
+		pattern: Option<&str>,
+		sub_path: Option<&str>,
+		hidden: bool,
+		limit: usize,
+		cancel: CancelSignal,
+	) -> Result<Vec<String>>;
+	/// Run a regex text search and return the legacy formatted output
+	/// (`No matches found` when nothing matches). No PCRE2/lookaround: the
+	/// pattern is compiled with the plain `regex` crate by the adapter.
+	async fn grep_text(&self, request: &GrepRequest, cancel: CancelSignal) -> Result<String>;
+	/// Run a structural AST search for `pat` under `sub_path` (the whole
+	/// workspace when `None`), skipping `skip` matches and returning at most
+	/// the legacy fixed window of 50 matches (crates/pi-agent/src/tools/ast_grep.rs
+	/// DEFAULT_AST_LIMIT). Languages whose grammar is compiled out of the host
+	/// build are filtered before parsing and never panic.
+	async fn ast_grep_text(
+		&self,
+		pat: &str,
+		sub_path: Option<&str>,
+		skip: usize,
+		cancel: CancelSignal,
+	) -> Result<String>;
+}
+
 #[derive(Debug, Clone)]
 pub struct ShellOutput {
 	pub stdout: String,
@@ -346,12 +408,124 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 				"required": ["command"]
 			}),
 		},
+		// Schemas below are the legacy ones verbatim (glob/grep:
+		// crates/pi-agent/src/tools/mod.rs:4004-4014, :4377-4392; ast_grep:
+		// crates/pi-agent/src/tools/ast_grep.rs schema(); todo:
+		// crates/pi-agent/src/tools/todo.rs schema(); think:
+		// crates/pi-agent/src/tools/think.rs:37-49), minus the hashline/
+		// gitignore/timeout knobs this slice does not wire.
+		crate::domain::ToolDefinition {
+			name: "glob".to_string(),
+			description: "Find files matching a glob pattern".to_string(),
+			parameters: json!({
+				"type": "object",
+				"properties": {
+					"pattern": {"type": "string", "description": "glob pattern to match"},
+					"path": {"type": "string", "description": "glob, file, or directory to search"},
+					"hidden": {"type": "boolean", "description": "include hidden files"},
+					"limit": {"type": "number", "description": "max results"}
+				},
+				"required": ["pattern"]
+			}),
+		},
+		crate::domain::ToolDefinition {
+			name: "grep".to_string(),
+			description: "Search for a regex pattern across regular files".to_string(),
+			parameters: json!({
+				"type": "object",
+				"properties": {
+					"pattern": {"type": "string", "description": "Regex pattern to search for"},
+					"path": {"type": "string", "description": "glob, file, or directory to search"},
+					"case": {"type": "boolean", "description": "case-sensitive search"},
+					"skip": {"type": "number", "description": "matched files to skip before collecting results"},
+					"context": {"type": "number", "description": "lines of context before/after each match (-C)"},
+					"multiline": {"type": "boolean", "description": "allow patterns to match across lines"},
+					"limit": {"type": "number", "description": "max matches to return"}
+				},
+				"required": ["pattern"]
+			}),
+		},
+		crate::domain::ToolDefinition {
+			name: "ast_grep".to_string(),
+			description: "Search code with AST patterns (structural grep)".to_string(),
+			parameters: json!({
+				"type": "object",
+				"properties": {
+					"pat": {"type": "string", "description": "ast pattern"},
+					"path": {"type": "string", "description": "file, directory, glob, or local file:// URL to search; pass several as a semicolon-delimited list (\"src; tests\"). Omitted -> searches the workspace root (\".\")"},
+					"skip": {"type": "number", "description": "matches to skip"}
+				},
+				"required": ["pat"]
+			}),
+		},
+		crate::domain::ToolDefinition {
+			name: "todo".to_string(),
+			description: "Track multi-step work with a phased todo list. One operation per call: init|start|done|rm|drop|block|unblock|append|view. Call init first with list=[{phase,items}]; deep tasks are split into phases, not one flat list. Keep exactly one task in_progress and mark tasks done as you finish them; block only when external input is required. Tasks are addressed by exact content, never by IDs, so keep task content and phase names stable.".to_string(),
+			parameters: json!({
+				"type": "object",
+				"properties": {
+					"op": {
+						"type": "string",
+						"enum": ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "view"],
+						"description": "operation to apply"
+					},
+					"list": {
+						"type": "array",
+						"description": "phased task list (init)",
+						"items": {
+							"type": "object",
+							"properties": {
+								"phase": {"type": "string", "description": "phase name"},
+								"items": {
+									"type": "array",
+									"items": {"type": "string", "description": "task content"},
+									"minItems": 1,
+									"description": "tasks for this phase"
+								}
+							},
+							"required": ["phase", "items"]
+						}
+					},
+					"task": {"type": "string", "description": "task content"},
+					"phase": {"type": "string", "description": "phase name"},
+					"items": {
+						"type": "array",
+						"items": {"type": "string", "description": "task content"},
+						"description": "tasks for single-phase init or append"
+					},
+					"reason": {"type": "string", "description": "blocker note (block op)"}
+				},
+				"required": ["op"],
+				"description": "apply a single todo operation"
+			}),
+		},
+		crate::domain::ToolDefinition {
+			// Legacy registers think as hidden (crates/pi-agent/src/tools/think.rs:1-11);
+			// in this slice it is advertised like any other tool and the UI
+			// renders the generic card.
+			name: "think".to_string(),
+			description: "private scratchpad; not shown to user".to_string(),
+			parameters: json!({
+				"type": "object",
+				"properties": {
+					"thoughts": {
+						"type": "string",
+						"description": "private scratchpad; not shown to user"
+					}
+				},
+				"required": ["thoughts"],
+				"additionalProperties": false
+			}),
+		},
 	]
 }
 
 /// Returns an error rather than guessing when a model requests an unknown tool.
 pub fn ensure_known_tool(name: &str) -> Result<()> {
-	if matches!(name, "read" | "write" | "edit" | "bash") {
+	if matches!(
+		name,
+		"read" | "write" | "edit" | "bash" | "glob" | "grep" | "ast_grep" | "todo" | "think"
+	) {
 		Ok(())
 	} else {
 		Err(ApiError::invalid_request(format!("unknown tool: {name}")))
@@ -579,5 +753,19 @@ mod tests {
 					&& message.tool_calls.is_empty()
 					&& message.text.trim().is_empty()))
 		);
+	}
+
+	#[test]
+	fn tool_definitions_include_search_slice_and_known_tools_match() {
+		let names: Vec<&str> = tool_definitions()
+			.iter()
+			.map(|tool| tool.name.as_str())
+			.collect();
+		for expected in ["read", "write", "edit", "bash", "glob", "grep", "ast_grep", "todo", "think"]
+		{
+			assert!(names.contains(&expected), "missing tool definition: {expected}");
+			assert!(ensure_known_tool(expected).is_ok(), "tool must be known: {expected}");
+		}
+		assert!(ensure_known_tool("ast_edit").is_err());
 	}
 }

@@ -7,6 +7,7 @@ use std::{
 	time::Duration,
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -19,9 +20,10 @@ use crate::{
 	policy::PolicyAction,
 	ports::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, DeltaCallback, EventSink,
-		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
-		Workspace, apply_history_event, ensure_known_tool, history_snapshot_from_events,
-		interrupted_tool_calls, interrupted_turns, is_cancelled, sanitize_history, tool_definitions,
+		FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog,
+		SessionWriter, Shell, Workspace, apply_history_event, ensure_known_tool,
+		history_snapshot_from_events, interrupted_tool_calls, interrupted_turns, is_cancelled,
+		sanitize_history, tool_definitions,
 	},
 	protocol::{
 		ApprovalRespondParams, SessionCreateParams, SessionDeleteParams, SessionForkParams,
@@ -55,6 +57,13 @@ impl Default for EngineConfig {
 type CancelSlot = Arc<Mutex<Option<watch::Sender<bool>>>>;
 
 const SHUTDOWN_TURN_GRACE: Duration = Duration::from_secs(1);
+
+/// Legacy search limits (crates/pi-agent/src/tools/mod.rs:112-122):
+/// glob default/max 200, grep max matches 100, grep context clamp 20.
+const DEFAULT_GLOB_LIMIT: usize = 200;
+const MAX_GLOB_LIMIT: usize = 200;
+const MAX_GREP_MATCHES: usize = 100;
+const MAX_GREP_CONTEXT: usize = 20;
 
 fn signal_cancel(cancel_slot: &CancelSlot) {
 	if let Some(cancel) = cancel_slot
@@ -103,10 +112,15 @@ struct SessionActor {
 	model: Arc<dyn ModelGateway>,
 	workspace: Arc<dyn Workspace>,
 	shell: Arc<dyn Shell>,
+	file_search: Arc<dyn FileSearch>,
 	policy: Arc<dyn Policy>,
 	approval: Arc<dyn ApprovalPort>,
 	sink: Arc<dyn EventSink>,
 	config: EngineConfig,
+	/// In-memory todo phases (crates/pi-agent/src/tools/todo.rs state machine,
+	/// adapted): starts empty per actor and is lost on resume in this slice —
+	/// no journaling yet, by design.
+	todo_phases: Vec<TodoPhase>,
 	running: Arc<AtomicBool>,
 	cancel_slot: CancelSlot,
 }
@@ -120,6 +134,7 @@ impl SessionActor {
 		model: Arc<dyn ModelGateway>,
 		workspace: Arc<dyn Workspace>,
 		shell: Arc<dyn Shell>,
+		file_search: Arc<dyn FileSearch>,
 		policy: Arc<dyn Policy>,
 		approval: Arc<dyn ApprovalPort>,
 		sink: Arc<dyn EventSink>,
@@ -135,6 +150,8 @@ impl SessionActor {
 			model,
 			workspace,
 			shell,
+			file_search,
+			todo_phases: Vec::new(),
 			policy,
 			approval,
 			sink,
@@ -598,7 +615,158 @@ impl SessionActor {
 				}
 				Ok(execution)
 			},
+			// glob: legacy defaults/clamps adapted from
+			// crates/pi-agent/src/tools/mod.rs:4025-4044 (DEFAULT_GLOB_LIMIT =
+			// MAX_GLOB_LIMIT = 200, :112-113) and drain of the walker through
+			// the FileSearch port; empty result keeps the legacy message
+			// "No files found matching pattern" (:4335).
+			"glob" => {
+				let pattern = required_nonempty_str(args, "pattern")?;
+				let sub_path = optional_str(args, "path")?;
+				let include_hidden = optional_bool(args, "hidden")?.unwrap_or(true);
+				let limit = optional_usize(args, "limit")?
+					.unwrap_or(DEFAULT_GLOB_LIMIT)
+					.clamp(1, MAX_GLOB_LIMIT);
+				let files = self
+					.file_search
+					.list_files(Some(pattern), sub_path, include_hidden, limit, cancel.clone())
+					.await?;
+				if is_cancelled(cancel) {
+					return Err(ApiError::cancelled());
+				}
+				let joined = if files.is_empty() {
+					"No files found matching pattern".to_string()
+				} else {
+					files.join("\n")
+				};
+				let (content, truncated) = truncate_text(&joined, max);
+				Ok(ToolExecution::success(content, truncated))
+			},
+			// grep: defaults adapted from crates/pi-agent/src/tools/mod.rs:4410-4417
+			// (case-sensitive, no multiline/context, limit clamped to
+			// MAX_GREP_MATCHES = 100, context clamped to 20 at :4415); the
+			// regex walk and 2000-file / 4 MiB caps live in the FileSearch adapter.
+			"grep" => {
+				let pattern = required_nonempty_str(args, "pattern")?;
+				let request = GrepRequest {
+					pattern: pattern.to_string(),
+					sub_path: optional_str(args, "path")?.map(str::to_string),
+					case_sensitive: optional_bool(args, "case")?.unwrap_or(true),
+					multiline: optional_bool(args, "multiline")?.unwrap_or(false),
+					context: optional_usize(args, "context")?
+						.unwrap_or(0)
+						.min(MAX_GREP_CONTEXT),
+					limit: optional_usize(args, "limit")?
+						.unwrap_or(MAX_GREP_MATCHES)
+						.clamp(1, MAX_GREP_MATCHES),
+					skip: optional_usize(args, "skip")?.unwrap_or(0),
+				};
+				let text = self.file_search.grep_text(&request, cancel.clone()).await?;
+				if is_cancelled(cancel) {
+					return Err(ApiError::cancelled());
+				}
+				let (content, truncated) = truncate_text(&text, max);
+				Ok(ToolExecution::success(content, truncated))
+			},
+			// ast_grep: plain path adapted from crates/pi-agent/src/tools/ast_grep.rs
+			// run_ast_grep (pat trimmed, skip must be non-negative; the fixed
+			// 50-match window and candidate filtering live in the adapter).
+			"ast_grep" => {
+				let pat = required_str(args, "pat")?.trim().to_string();
+				let sub_path = optional_str(args, "path")?.map(str::to_string);
+				let skip = optional_usize(args, "skip")?.unwrap_or(0);
+				let text = self
+					.file_search
+					.ast_grep_text(&pat, sub_path.as_deref(), skip, cancel.clone())
+					.await?;
+				if is_cancelled(cancel) {
+					return Err(ApiError::cancelled());
+				}
+				let (content, truncated) = truncate_text(&text, max);
+				Ok(ToolExecution::success(content, truncated))
+			},
+			// todo: state machine adapted from crates/pi-agent/src/tools/todo.rs
+			// (phases init/start/done/block/append/view and friends); state is
+			// the actor's in-memory Vec, result is the JSON phases text.
+			"todo" => Ok(self.execute_todo(args)),
+			// think: stateless scratchpad adapted from
+			// crates/pi-agent/src/tools/think.rs:51-62 — the result is the
+			// opaque legacy marker and the thoughts are never stored.
+			"think" => {
+				let _ = required_str(args, "thoughts")?;
+				Ok(ToolExecution::success("------".to_string(), false))
+			},
 			_ => Err(ApiError::invalid_request(format!("unknown tool: {name}"))),
+		}
+	}
+
+	/// Adapted from the legacy `TodoTool::execute`
+	/// (crates/pi-agent/src/tools/todo.rs execute): resolve params (with the
+	/// missing-`op` inference), apply to a clone, discard the whole batch on
+	/// any error, normalize the single in-progress pointer, and commit only
+	/// on success. The result content is the JSON details text (legacy
+	/// `details`) including the rendered summary, so generic tool cards show
+	/// phases/statuses verbatim; storage is always `memory` in this slice.
+	fn execute_todo(&mut self, args: &Value) -> ToolExecution {
+		let previous = self.todo_phases.clone();
+		let params = match resolve_todo_params(args, !previous.is_empty()) {
+			Ok(params) => params,
+			Err(message) => {
+				let details = json!({"phases": previous, "storage": "memory", "error": message});
+				let content = serde_json::to_string(&details).unwrap_or_default();
+				return ToolExecution {
+					ok: false,
+					content: Some(content),
+					error: Some(ApiError::invalid_request(
+						details["error"]
+							.as_str()
+							.unwrap_or("invalid todo arguments"),
+					)),
+					truncated: false,
+					edit_context_before: None,
+					edit_context_after: None,
+				};
+			},
+		};
+		let op = params.op.unwrap_or(TodoOp::View);
+		let read_only = op == TodoOp::View;
+		let (updated, errors) = if read_only {
+			(Vec::new(), Vec::new())
+		} else {
+			apply_todo_params(&previous, &params)
+		};
+		let failed = !errors.is_empty();
+		let changed = !read_only && !failed;
+		let effective = if changed { &updated } else { &previous };
+		let summary = format_todo_summary(effective, &errors, read_only);
+		let mut details = json!({
+			"op": op.as_str(),
+			"phases": effective,
+			"storage": "memory",
+			"summary": summary,
+		});
+		if changed {
+			let completed = todo_completion_transitions(&previous, &updated);
+			if !completed.is_empty() {
+				details["completedTasks"] = serde_json::to_value(&completed).unwrap_or(Value::Null);
+			}
+			self.todo_phases = updated;
+		}
+		let content = serde_json::to_string(&details).unwrap_or_default();
+		if failed {
+			ToolExecution {
+				ok: false,
+				content: Some(content),
+				error: Some(ApiError::invalid_request(format!(
+					"todo operation failed: {}",
+					errors.join("; ")
+				))),
+				truncated: false,
+				edit_context_before: None,
+				edit_context_after: None,
+			}
+		} else {
+			ToolExecution::success(content, false)
 		}
 	}
 }
@@ -640,6 +808,641 @@ impl ToolExecution {
 			edit_context_after: None,
 		}
 	}
+}
+
+// ── Todo state machine ────────────────────────────────────────────────────
+// Adapted from crates/pi-agent/src/tools/todo.rs (types :29-95, helpers
+// :97-360, apply/summary :361-600, params resolution :595-660): phased
+// tasks addressed by exact content, one in-progress task at a time, whole
+// batch discarded on any error. Dropped from legacy: RwLock storage wrapper,
+// session restore/journaling (this slice is in-memory on the actor), and
+// the separate `details` channel (folded into the JSON content text).
+
+/// Phase name used by a flat `items` init when no `phase` is given
+/// (crates/pi-agent/src/tools/todo.rs DEFAULT_INIT_PHASE).
+const DEFAULT_TODO_INIT_PHASE: &str = "Tasks";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TodoStatus {
+	Pending,
+	InProgress,
+	Completed,
+	Abandoned,
+	Blocked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct TodoItem {
+	content: String,
+	status: TodoStatus,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	blocker: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct TodoPhase {
+	name: String,
+	tasks: Vec<TodoItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TodoOp {
+	Init,
+	Start,
+	Done,
+	Rm,
+	Drop,
+	Block,
+	Unblock,
+	Append,
+	View,
+}
+
+impl TodoOp {
+	fn as_str(self) -> &'static str {
+		match self {
+			Self::Init => "init",
+			Self::Start => "start",
+			Self::Done => "done",
+			Self::Rm => "rm",
+			Self::Drop => "drop",
+			Self::Block => "block",
+			Self::Unblock => "unblock",
+			Self::Append => "append",
+			Self::View => "view",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TodoCompletionTransition {
+	phase: String,
+	content: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TodoInitListEntry {
+	phase: String,
+	items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct TodoParams {
+	op: Option<TodoOp>,
+	list: Option<Vec<TodoInitListEntry>>,
+	task: Option<String>,
+	phase: Option<String>,
+	items: Option<Vec<String>>,
+	reason: Option<String>,
+}
+
+fn todo_non_empty(value: &Option<String>) -> Option<&str> {
+	value.as_deref().filter(|value| !value.is_empty())
+}
+
+fn find_todo_task(phases: &[TodoPhase], content: &str) -> Option<(usize, usize)> {
+	for (phase_index, phase) in phases.iter().enumerate() {
+		if let Some(task_index) = phase.tasks.iter().position(|task| task.content == content) {
+			return Some((phase_index, task_index));
+		}
+	}
+	None
+}
+
+fn find_todo_phase(phases: &[TodoPhase], name: &str) -> Option<usize> {
+	phases.iter().position(|phase| phase.name == name)
+}
+
+fn resolve_todo_task(
+	phases: &[TodoPhase],
+	content: Option<&str>,
+	errors: &mut Vec<String>,
+) -> Option<(usize, usize)> {
+	let Some(content) = content else {
+		errors.push("Missing task content".to_string());
+		return None;
+	};
+	match find_todo_task(phases, content) {
+		Some(hit) => Some(hit),
+		None => {
+			if is_todo_task_id(content) {
+				errors.push(format!(
+					"Task \"{content}\" not found. Tasks are referenced by content, not by IDs — pass the task's full text from the previous result."
+				));
+			} else {
+				let total_tasks: usize = phases.iter().map(|phase| phase.tasks.len()).sum();
+				let hint = if total_tasks == 0 {
+					" (todo list is empty — was it replaced or not yet created?)"
+				} else {
+					""
+				};
+				errors.push(format!("Task \"{content}\" not found{hint}"));
+			}
+			None
+		},
+	}
+}
+
+fn is_todo_task_id(content: &str) -> bool {
+	let Some(rest) = content.strip_prefix("task-") else {
+		return false;
+	};
+	!rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn resolve_todo_phase(
+	phases: &[TodoPhase],
+	name: Option<&str>,
+	errors: &mut Vec<String>,
+) -> Option<usize> {
+	let Some(name) = name else {
+		errors.push("Missing phase name".to_string());
+		return None;
+	};
+	let hit = find_todo_phase(phases, name);
+	if hit.is_none() {
+		errors.push(format!("Phase \"{name}\" not found"));
+	}
+	hit
+}
+
+/// Resolved task targets for `done`/`drop`/`block`/`unblock`: one task, every
+/// task in one phase, or every task in the list when neither target is given.
+fn todo_task_targets(
+	phases: &[TodoPhase],
+	params: &TodoParams,
+	errors: &mut Vec<String>,
+) -> Vec<(usize, usize)> {
+	if let Some(task) = todo_non_empty(&params.task) {
+		return resolve_todo_task(phases, Some(task), errors)
+			.into_iter()
+			.collect();
+	}
+	if let Some(phase) = todo_non_empty(&params.phase) {
+		return match resolve_todo_phase(phases, Some(phase), errors) {
+			Some(index) => (0..phases[index].tasks.len())
+				.map(|task| (index, task))
+				.collect(),
+			None => Vec::new(),
+		};
+	}
+	phases
+		.iter()
+		.enumerate()
+		.flat_map(|(phase, value)| (0..value.tasks.len()).map(move |task| (phase, task)))
+		.collect()
+}
+
+fn init_todo_phases(params: &TodoParams, errors: &mut Vec<String>) -> Vec<TodoPhase> {
+	let list = match &params.list {
+		Some(list) => list.clone(),
+		None => match &params.items {
+			Some(items) if !items.is_empty() => vec![TodoInitListEntry {
+				phase: params
+					.phase
+					.clone()
+					.unwrap_or_else(|| DEFAULT_TODO_INIT_PHASE.to_string()),
+				items: items.clone(),
+			}],
+			_ => {
+				errors.push("Missing list for init operation".to_string());
+				return Vec::new();
+			},
+		},
+	};
+	let mut seen_phases = std::collections::HashSet::new();
+	let mut seen_tasks = std::collections::HashSet::new();
+	for entry in &list {
+		if !seen_phases.insert(entry.phase.clone()) {
+			errors.push(format!("Duplicate phase \"{}\" in init list", entry.phase));
+		}
+		for content in &entry.items {
+			if !seen_tasks.insert(content.clone()) {
+				errors.push(format!("Duplicate task \"{content}\" in init list"));
+			}
+		}
+	}
+	list
+		.into_iter()
+		.map(|entry| TodoPhase {
+			name: entry.phase,
+			tasks: entry
+				.items
+				.into_iter()
+				.map(|content| TodoItem { content, status: TodoStatus::Pending, blocker: None })
+				.collect(),
+		})
+		.collect()
+}
+
+fn append_todo_items(phases: &mut Vec<TodoPhase>, params: &TodoParams, errors: &mut Vec<String>) {
+	let Some(phase_name) = todo_non_empty(&params.phase) else {
+		errors.push("Missing phase name for append operation".to_string());
+		return;
+	};
+	let Some(items) = params.items.as_ref().filter(|items| !items.is_empty()) else {
+		errors.push("Missing items for append operation".to_string());
+		return;
+	};
+	let mut seen = std::collections::HashSet::new();
+	let mut has_duplicate = false;
+	for content in items {
+		if seen.contains(content) || find_todo_task(phases, content).is_some() {
+			errors.push(format!("Task \"{content}\" already exists"));
+			has_duplicate = true;
+		}
+		seen.insert(content.clone());
+	}
+	if has_duplicate {
+		return;
+	}
+	let phase_index = match find_todo_phase(phases, phase_name) {
+		Some(index) => index,
+		None => {
+			phases.push(TodoPhase { name: phase_name.to_string(), tasks: Vec::new() });
+			phases.len() - 1
+		},
+	};
+	for content in items {
+		phases[phase_index].tasks.push(TodoItem {
+			content: content.clone(),
+			status: TodoStatus::Pending,
+			blocker: None,
+		});
+	}
+}
+
+fn remove_todo_tasks(phases: &mut Vec<TodoPhase>, params: &TodoParams, errors: &mut Vec<String>) {
+	if let Some(task) = todo_non_empty(&params.task) {
+		match resolve_todo_task(phases, Some(task), errors) {
+			Some((phase, index)) => {
+				phases[phase].tasks.remove(index);
+			},
+			None => {},
+		}
+		return;
+	}
+	if let Some(phase_name) = todo_non_empty(&params.phase) {
+		if let Some(index) = resolve_todo_phase(phases, Some(phase_name), errors) {
+			phases[index].tasks.clear();
+		}
+		return;
+	}
+	for phase in phases {
+		phase.tasks.clear();
+	}
+}
+
+fn normalize_todo_blocker(reason: &Option<String>) -> Option<String> {
+	let reason = reason.as_deref()?;
+	let collapsed = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+	if collapsed.is_empty() {
+		None
+	} else {
+		Some(collapsed)
+	}
+}
+
+fn apply_todo_entry(phases: &mut Vec<TodoPhase>, params: &TodoParams, errors: &mut Vec<String>) {
+	match params.op {
+		Some(TodoOp::Init) => {
+			*phases = init_todo_phases(params, errors);
+		},
+		Some(TodoOp::Start) => {
+			let Some((phase, task)) = resolve_todo_task(phases, todo_non_empty(&params.task), errors)
+			else {
+				return;
+			};
+			for (phase_index, value) in phases.iter_mut().enumerate() {
+				for (task_index, item) in value.tasks.iter_mut().enumerate() {
+					if item.status == TodoStatus::InProgress
+						&& (phase_index != phase || task_index != task)
+					{
+						item.status = TodoStatus::Pending;
+					}
+				}
+			}
+			phases[phase].tasks[task].status = TodoStatus::InProgress;
+			phases[phase].tasks[task].blocker = None;
+		},
+		Some(TodoOp::Done) => {
+			for (phase, task) in todo_task_targets(phases, params, errors) {
+				phases[phase].tasks[task].status = TodoStatus::Completed;
+				phases[phase].tasks[task].blocker = None;
+			}
+		},
+		Some(TodoOp::Drop) => {
+			for (phase, task) in todo_task_targets(phases, params, errors) {
+				phases[phase].tasks[task].status = TodoStatus::Abandoned;
+				phases[phase].tasks[task].blocker = None;
+			}
+		},
+		Some(TodoOp::Block) => {
+			if todo_non_empty(&params.task).is_none() && todo_non_empty(&params.phase).is_none() {
+				errors.push("block requires a task or phase target".to_string());
+				return;
+			}
+			let reason = normalize_todo_blocker(&params.reason);
+			for (phase, task) in todo_task_targets(phases, params, errors) {
+				let item = &mut phases[phase].tasks[task];
+				if !matches!(
+					item.status,
+					TodoStatus::Pending | TodoStatus::InProgress | TodoStatus::Blocked
+				) {
+					continue;
+				}
+				item.status = TodoStatus::Blocked;
+				item.blocker = reason.clone();
+			}
+		},
+		Some(TodoOp::Unblock) => {
+			if todo_non_empty(&params.task).is_none() && todo_non_empty(&params.phase).is_none() {
+				errors.push("unblock requires a task or phase target".to_string());
+				return;
+			}
+			for (phase, task) in todo_task_targets(phases, params, errors) {
+				let item = &mut phases[phase].tasks[task];
+				if item.status == TodoStatus::Blocked {
+					item.status = TodoStatus::Pending;
+					item.blocker = None;
+				}
+			}
+		},
+		Some(TodoOp::Rm) => remove_todo_tasks(phases, params, errors),
+		Some(TodoOp::Append) => append_todo_items(phases, params, errors),
+		Some(TodoOp::View) | None => {},
+	}
+}
+
+fn normalize_todo_in_progress(phases: &mut [TodoPhase]) {
+	let ordered: Vec<(usize, usize)> = phases
+		.iter()
+		.enumerate()
+		.flat_map(|(phase, value)| (0..value.tasks.len()).map(move |task| (phase, task)))
+		.collect();
+	if ordered.is_empty() {
+		return;
+	}
+	let in_progress: Vec<(usize, usize)> = ordered
+		.iter()
+		.copied()
+		.filter(|(phase, task)| phases[*phase].tasks[*task].status == TodoStatus::InProgress)
+		.collect();
+	if in_progress.len() > 1 {
+		for (phase, task) in in_progress.iter().skip(1) {
+			phases[*phase].tasks[*task].status = TodoStatus::Pending;
+		}
+	}
+	if !in_progress.is_empty() {
+		return;
+	}
+	if let Some((phase, task)) = ordered
+		.into_iter()
+		.find(|(phase, task)| phases[*phase].tasks[*task].status == TodoStatus::Pending)
+	{
+		phases[phase].tasks[task].status = TodoStatus::InProgress;
+	}
+}
+
+fn todo_completion_transitions(
+	previous: &[TodoPhase],
+	updated: &[TodoPhase],
+) -> Vec<TodoCompletionTransition> {
+	let previous_statuses: HashMap<(&str, &str), TodoStatus> = previous
+		.iter()
+		.flat_map(|phase| {
+			phase
+				.tasks
+				.iter()
+				.map(move |task| ((phase.name.as_str(), task.content.as_str()), task.status))
+		})
+		.collect();
+	let mut transitions = Vec::new();
+	for phase in updated {
+		for task in &phase.tasks {
+			if task.status != TodoStatus::Completed {
+				continue;
+			}
+			match previous_statuses.get(&(phase.name.as_str(), task.content.as_str())) {
+				Some(status) if *status != TodoStatus::Completed => {
+					transitions.push(TodoCompletionTransition {
+						phase: phase.name.clone(),
+						content: task.content.clone(),
+					})
+				},
+				_ => {},
+			}
+		}
+	}
+	transitions
+}
+
+fn format_todo_summary(phases: &[TodoPhase], errors: &[String], read_only: bool) -> String {
+	let task_count: usize = phases.iter().map(|phase| phase.tasks.len()).sum();
+	if task_count == 0 {
+		if !errors.is_empty() {
+			return format!("Errors: {}", errors.join("; "));
+		}
+		return if read_only {
+			"Todo list is empty.".to_string()
+		} else {
+			"Todo list cleared.".to_string()
+		};
+	}
+	let remaining: Vec<(&str, &TodoItem)> = phases
+		.iter()
+		.flat_map(|phase| {
+			phase
+				.tasks
+				.iter()
+				.filter(|task| matches!(task.status, TodoStatus::Pending | TodoStatus::InProgress))
+				.map(move |task| (phase.name.as_str(), task))
+		})
+		.collect();
+	let mut lines = Vec::new();
+	if !errors.is_empty() {
+		lines.push(format!("Errors: {}", errors.join("; ")));
+	}
+	if remaining.is_empty() {
+		lines.push("Remaining items: none.".to_string());
+	} else {
+		lines.push(format!("Remaining items ({}):", remaining.len()));
+		for (phase, task) in &remaining {
+			lines.push(format!(
+				"  - {} [{}] ({})",
+				task.content,
+				todo_status_label(task.status),
+				phase
+			));
+		}
+	}
+	let closed_all = phases
+		.iter()
+		.flat_map(|phase| &phase.tasks)
+		.filter(|task| matches!(task.status, TodoStatus::Completed | TodoStatus::Abandoned))
+		.count();
+	let blocked_all = phases
+		.iter()
+		.flat_map(|phase| &phase.tasks)
+		.filter(|task| task.status == TodoStatus::Blocked)
+		.count();
+	let current_index = phases
+		.iter()
+		.position(|phase| {
+			phase
+				.tasks
+				.iter()
+				.any(|task| matches!(task.status, TodoStatus::Pending | TodoStatus::InProgress))
+		})
+		.unwrap_or_else(|| phases.len() - 1);
+	let current = &phases[current_index];
+	let current_done = current
+		.tasks
+		.iter()
+		.filter(|task| matches!(task.status, TodoStatus::Completed | TodoStatus::Abandoned))
+		.count();
+	let worked_ahead = phases.iter().enumerate().any(|(index, phase)| {
+		index > current_index
+			&& phase
+				.tasks
+				.iter()
+				.any(|task| matches!(task.status, TodoStatus::Completed | TodoStatus::Abandoned))
+	});
+	let blocked_suffix = if blocked_all > 0 {
+		format!(", {blocked_all} blocked")
+	} else {
+		String::new()
+	};
+	lines.push(format!(
+		"Overall: {closed_all}/{task_count} done, {} open{blocked_suffix}.",
+		remaining.len()
+	));
+	lines.push(format!(
+		"Active phase {}/{} \"{}\" ({}/{}){}",
+		current_index + 1,
+		phases.len(),
+		current.name,
+		current_done,
+		current.tasks.len(),
+		if worked_ahead {
+			" — earliest phase with open tasks; the in-progress pointer auto-advances to the earliest open task on each completion, so it can sit behind out-of-order work (nothing was un-completed)."
+		} else {
+			"."
+		}
+	));
+	for phase in phases {
+		lines.push(format!("  {}:", phase.name));
+		for task in &phase.tasks {
+			let checkbox = if task.status == TodoStatus::Completed {
+				"[X]"
+			} else {
+				"[ ]"
+			};
+			let tag = match task.status {
+				TodoStatus::InProgress => " (in progress)".to_string(),
+				TodoStatus::Abandoned => " (dropped)".to_string(),
+				TodoStatus::Blocked => match &task.blocker {
+					Some(blocker) => format!(" (blocked: {blocker})"),
+					None => " (blocked)".to_string(),
+				},
+				TodoStatus::Pending | TodoStatus::Completed => String::new(),
+			};
+			lines.push(format!("    - {checkbox} {}{tag}", task.content));
+		}
+	}
+	lines.join("\n")
+}
+
+fn todo_status_label(status: TodoStatus) -> &'static str {
+	match status {
+		TodoStatus::Pending => "pending",
+		TodoStatus::InProgress => "in_progress",
+		TodoStatus::Completed => "completed",
+		TodoStatus::Abandoned => "abandoned",
+		TodoStatus::Blocked => "blocked",
+	}
+}
+
+/// Infer a missing `op` from an unambiguous payload shape.
+fn infer_todo_op(raw: &Value, has_existing_phases: bool) -> Option<TodoOp> {
+	let list_non_empty = raw
+		.get("list")
+		.and_then(Value::as_array)
+		.is_some_and(|list| !list.is_empty());
+	if list_non_empty {
+		return Some(TodoOp::Init);
+	}
+	let items_non_empty = raw
+		.get("items")
+		.and_then(Value::as_array)
+		.is_some_and(|items| !items.is_empty());
+	if items_non_empty {
+		let phase_non_empty = raw
+			.get("phase")
+			.and_then(Value::as_str)
+			.is_some_and(|phase| !phase.is_empty());
+		if phase_non_empty {
+			return Some(TodoOp::Append);
+		}
+		if !has_existing_phases {
+			return Some(TodoOp::Init);
+		}
+	}
+	None
+}
+
+fn validate_todo_list(params: &TodoParams) -> Result<(), String> {
+	if let Some(list) = &params.list
+		&& list.iter().any(|entry| entry.items.is_empty())
+	{
+		return Err(
+			"Invalid todo arguments: each phase in `list` needs at least one task".to_string(),
+		);
+	}
+	Ok(())
+}
+
+fn resolve_todo_params(raw: &Value, has_existing_phases: bool) -> Result<TodoParams, String> {
+	match serde_json::from_value::<TodoParams>(raw.clone()) {
+		Ok(mut params) => {
+			if params.op.is_none() {
+				if raw.get("op").is_some() {
+					return Err("Invalid todo arguments: \"op\" must be a valid operation".to_string());
+				}
+				match infer_todo_op(raw, has_existing_phases) {
+					Some(op) => params.op = Some(op),
+					None => {
+						return Err("Invalid todo arguments: missing \"op\" parameter".to_string());
+					},
+				}
+			}
+			validate_todo_list(&params)?;
+			Ok(params)
+		},
+		Err(err) => {
+			if raw.is_object() && raw.get("op").is_none() {
+				if let Some(op) = infer_todo_op(raw, has_existing_phases) {
+					let mut repaired = raw.clone();
+					repaired["op"] = json!(op.as_str());
+					if let Ok(params) = serde_json::from_value::<TodoParams>(repaired) {
+						validate_todo_list(&params)?;
+						return Ok(params);
+					}
+				}
+			}
+			Err(format!("Invalid todo arguments: {err}"))
+		},
+	}
+}
+
+fn apply_todo_params(previous: &[TodoPhase], params: &TodoParams) -> (Vec<TodoPhase>, Vec<String>) {
+	let mut phases = previous.to_vec();
+	let mut errors = Vec::new();
+	apply_todo_entry(&mut phases, params, &mut errors);
+	normalize_todo_in_progress(&mut phases);
+	(phases, errors)
 }
 
 fn edit_context(text: &str, old: &str) -> (Option<String>, Option<String>) {
@@ -745,6 +1548,87 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 			ensure_only_keys(args, &["command"])?;
 			let _ = required_nonempty_str(args, "command")?;
 		},
+		// Argument shapes follow the legacy schemas (see tool_definitions in
+		// ports.rs); malformed shapes fail as InvalidRequest before policy,
+		// deeper semantic errors (unknown task/phase, bad regex) surface from
+		// execution like the legacy tool results.
+		"glob" => {
+			ensure_only_keys(args, &["pattern", "path", "hidden", "limit"])?;
+			let _ = required_nonempty_str(args, "pattern")?;
+			let _ = optional_str(args, "path")?;
+			let _ = optional_bool(args, "hidden")?;
+			if optional_usize(args, "limit")? == Some(0) {
+				return Err(ApiError::invalid_request("limit must be at least 1"));
+			}
+		},
+		"grep" => {
+			ensure_only_keys(
+				args,
+				&["pattern", "path", "case", "multiline", "context", "limit", "skip"],
+			)?;
+			let _ = required_nonempty_str(args, "pattern")?;
+			let _ = optional_str(args, "path")?;
+			let _ = optional_bool(args, "case")?;
+			let _ = optional_bool(args, "multiline")?;
+			let _ = optional_usize(args, "context")?;
+			let _ = optional_usize(args, "skip")?;
+			if optional_usize(args, "limit")? == Some(0) {
+				return Err(ApiError::invalid_request("limit must be at least 1"));
+			}
+		},
+		"ast_grep" => {
+			ensure_only_keys(args, &["pat", "path", "skip"])?;
+			let _ = required_nonempty_str(args, "pat")?;
+			let _ = optional_str(args, "path")?;
+			let _ = optional_usize(args, "skip")?;
+		},
+		"todo" => {
+			ensure_only_keys(args, &["op", "list", "task", "phase", "items", "reason"])?;
+			if let Some(op) = args.get("op").filter(|value| !value.is_null()) {
+				let op = op
+					.as_str()
+					.ok_or_else(|| ApiError::invalid_request("\"op\" must be a valid operation"))?;
+				if !matches!(
+					op,
+					"init" | "start" | "done" | "rm" | "drop" | "block" | "unblock" | "append" | "view"
+				) {
+					return Err(ApiError::invalid_request("\"op\" must be a valid operation"));
+				}
+			}
+			let _ = optional_str(args, "task")?;
+			let _ = optional_str(args, "phase")?;
+			let _ = optional_str(args, "reason")?;
+			if let Some(items) = args.get("items").filter(|value| !value.is_null()) {
+				let items = items
+					.as_array()
+					.ok_or_else(|| ApiError::invalid_request("\"items\" must be an array of strings"))?;
+				if items.iter().any(|item| !item.is_string()) {
+					return Err(ApiError::invalid_request("\"items\" must be an array of strings"));
+				}
+			}
+			if let Some(list) = args.get("list").filter(|value| !value.is_null()) {
+				let list = list
+					.as_array()
+					.ok_or_else(|| ApiError::invalid_request("\"list\" must be an array of phases"))?;
+				for entry in list {
+					ensure_only_keys(entry, &["phase", "items"])?;
+					let _ = required_str(entry, "phase")?;
+					let entry_items = entry
+						.get("items")
+						.and_then(Value::as_array)
+						.ok_or_else(|| {
+							ApiError::invalid_request("\"items\" must be an array of strings")
+						})?;
+					if entry_items.iter().any(|item| !item.is_string()) {
+						return Err(ApiError::invalid_request("\"items\" must be an array of strings"));
+					}
+				}
+			}
+		},
+		"think" => {
+			ensure_only_keys(args, &["thoughts"])?;
+			let _ = required_str(args, "thoughts")?;
+		},
 		_ => return Err(ApiError::invalid_request(format!("unknown tool: {name}"))),
 	}
 	Ok(())
@@ -790,6 +1674,26 @@ fn optional_usize(args: &Value, key: &str) -> Result<Option<usize>> {
 	}
 }
 
+fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
+	match args.get(key) {
+		None | Some(Value::Null) => Ok(None),
+		Some(value) => value
+			.as_str()
+			.map(Some)
+			.ok_or_else(|| ApiError::invalid_request(format!("{key} must be a string"))),
+	}
+}
+
+fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>> {
+	match args.get(key) {
+		None | Some(Value::Null) => Ok(None),
+		Some(value) => value
+			.as_bool()
+			.map(Some)
+			.ok_or_else(|| ApiError::invalid_request(format!("{key} must be a boolean"))),
+	}
+}
+
 fn truncate_text(text: &str, max: usize) -> (String, bool) {
 	if text.len() <= max {
 		return (text.to_string(), false);
@@ -824,6 +1728,11 @@ fn summarize_tool(name: &str, args: &Value) -> String {
 		"write" => format!("write {}", args.get("path").and_then(Value::as_str).unwrap_or("?")),
 		"edit" => format!("edit {}", args.get("path").and_then(Value::as_str).unwrap_or("?")),
 		"bash" => format!("bash {}", args.get("command").and_then(Value::as_str).unwrap_or("?")),
+		"glob" => format!("glob {}", args.get("pattern").and_then(Value::as_str).unwrap_or("?")),
+		"grep" => format!("grep {}", args.get("pattern").and_then(Value::as_str).unwrap_or("?")),
+		"ast_grep" => format!("ast_grep {}", args.get("pat").and_then(Value::as_str).unwrap_or("?")),
+		"todo" => format!("todo {}", args.get("op").and_then(Value::as_str).unwrap_or("view")),
+		"think" => "think".to_string(),
 		_ => name.to_string(),
 	};
 	let (text, _) = truncate_text(&raw, 160);
@@ -836,6 +1745,7 @@ pub struct AppHost {
 	model: Arc<dyn ModelGateway>,
 	workspace: Arc<dyn Workspace>,
 	shell: Arc<dyn Shell>,
+	file_search: Arc<dyn FileSearch>,
 	policy: Arc<dyn Policy>,
 	approval: Arc<dyn ApprovalPort>,
 	sink: Arc<dyn EventSink>,
@@ -852,6 +1762,7 @@ impl AppHost {
 		model: Arc<dyn ModelGateway>,
 		workspace: Arc<dyn Workspace>,
 		shell: Arc<dyn Shell>,
+		file_search: Arc<dyn FileSearch>,
 		policy: Arc<dyn Policy>,
 		approval: Arc<dyn ApprovalPort>,
 		sink: Arc<dyn EventSink>,
@@ -862,6 +1773,7 @@ impl AppHost {
 			model,
 			workspace,
 			shell,
+			file_search,
 			policy,
 			approval,
 			sink,
@@ -1144,6 +2056,7 @@ impl AppHost {
 			self.model.clone(),
 			self.workspace.clone(),
 			self.shell.clone(),
+			self.file_search.clone(),
 			self.policy.clone(),
 			self.approval.clone(),
 			self.sink.clone(),
@@ -1234,6 +2147,61 @@ mod tests {
 		assert!(validate_tool_arguments("write", &json!({"path": "a"}), &config).is_err());
 		assert!(validate_tool_arguments("bash", &json!({"command": "printf hi"}), &config).is_ok());
 		assert!(validate_tool_arguments("unknown", &json!({}), &config).is_err());
+		// Search-slice tools: valid shapes pass, malformed ones are rejected.
+		assert!(validate_tool_arguments("glob", &json!({"pattern": "**/*.rs"}), &config).is_ok());
+		assert!(validate_tool_arguments("glob", &json!({}), &config).is_err());
+		assert!(
+			validate_tool_arguments("glob", &json!({"pattern": " ", "limit": 0}), &config).is_err()
+		);
+		assert!(
+			validate_tool_arguments("glob", &json!({"pattern": "x", "hidden": "yes"}), &config)
+				.is_err()
+		);
+		assert!(
+			validate_tool_arguments(
+				"grep",
+				&json!({"pattern": "foo", "case": false, "context": 2, "skip": 1}),
+				&config
+			)
+			.is_ok()
+		);
+		assert!(
+			validate_tool_arguments("grep", &json!({"pattern": "foo", "limit": 0}), &config).is_err()
+		);
+		assert!(
+			validate_tool_arguments("grep", &json!({"pattern": "foo", "bogus": 1}), &config).is_err()
+		);
+		assert!(
+			validate_tool_arguments("ast_grep", &json!({"pat": "foo($X)", "skip": 1}), &config)
+				.is_ok()
+		);
+		assert!(validate_tool_arguments("ast_grep", &json!({"pat": "  "}), &config).is_err());
+		assert!(
+			validate_tool_arguments("ast_grep", &json!({"pat": "x", "skip": -1}), &config).is_err()
+		);
+		assert!(
+			validate_tool_arguments(
+				"todo",
+				&json!({"op": "init", "list": [{"phase": "P", "items": ["a"]}]}),
+				&config
+			)
+			.is_ok()
+		);
+		assert!(validate_tool_arguments("todo", &json!({"op": "bogus"}), &config).is_err());
+		assert!(
+			validate_tool_arguments("todo", &json!({"op": "init", "items": [1]}), &config).is_err()
+		);
+		assert!(
+			validate_tool_arguments("todo", &json!({"op": "init", "list": [{"phase": "P"}]}), &config)
+				.is_err()
+		);
+		assert!(validate_tool_arguments("todo", &json!({"op": "view"}), &config).is_ok());
+		assert!(validate_tool_arguments("think", &json!({"thoughts": "draft"}), &config).is_ok());
+		assert!(validate_tool_arguments("think", &json!({}), &config).is_err());
+		assert!(
+			validate_tool_arguments("think", &json!({"thoughts": "x", "extra": true}), &config)
+				.is_err()
+		);
 	}
 
 	#[test]
@@ -1509,6 +2477,178 @@ mod tests {
 		}
 	}
 
+	/// In-memory [`FileSearch`] double for execute tests: a deliberately tiny
+	/// glob/substring matcher over a fixed file map (the real walker, regex
+	/// and tree-sitter semantics live in the android adapter).
+	#[derive(Default)]
+	struct MemoryFileSearch {
+		files: Mutex<HashMap<String, String>>,
+	}
+
+	fn memory_glob_match(pattern: &str, path: &str) -> bool {
+		// Tiny recursive matcher supporting `**`, `*` and `?` for tests.
+		if pattern.is_empty() {
+			return path.is_empty();
+		}
+		if let Some(rest) = pattern.strip_prefix("**/") {
+			return memory_glob_match(rest, path)
+				|| path
+					.split_once('/')
+					.is_some_and(|(_, tail)| memory_glob_match(pattern, tail));
+		}
+		if pattern == "**" {
+			return true;
+		}
+		if let Some(rest) = pattern.strip_prefix('*') {
+			if rest.is_empty() {
+				return !path.contains('/');
+			}
+			return (0..=path.len()).any(|end| {
+				path.is_char_boundary(end)
+					&& !path[..end].contains('/')
+					&& memory_glob_match(rest, &path[end..])
+			});
+		}
+		let mut chars = pattern.chars();
+		match chars.next() {
+			Some('?') => {
+				!path.is_empty()
+					&& path.chars().next().is_some_and(|c| c != '/')
+					&& path
+						.char_indices()
+						.nth(1)
+						.is_some_and(|(i, _)| memory_glob_match(chars.as_str(), &path[i..]))
+			},
+			Some(expected) => {
+				path.starts_with(expected)
+					&& memory_glob_match(chars.as_str(), &path[expected.len_utf8()..])
+			},
+			None => path.is_empty(),
+		}
+	}
+
+	#[async_trait::async_trait]
+	impl FileSearch for MemoryFileSearch {
+		async fn list_files(
+			&self,
+			pattern: Option<&str>,
+			sub_path: Option<&str>,
+			_hidden: bool,
+			limit: usize,
+			_cancel: CancelSignal,
+		) -> Result<Vec<String>> {
+			let prefix = sub_path.filter(|path| !path.is_empty());
+			let mut paths: Vec<String> = self
+				.files
+				.lock()
+				.expect("files")
+				.keys()
+				.filter(|path| prefix.is_none_or(|base| path.starts_with(base)))
+				.cloned()
+				.collect();
+			paths.sort();
+			if let Some(pattern) = pattern {
+				paths.retain(|path| {
+					let relative = prefix
+						.and_then(|base| {
+							path
+								.strip_prefix(base)
+								.and_then(|rest| rest.strip_prefix('/'))
+						})
+						.unwrap_or(path.as_str());
+					memory_glob_match(pattern, relative)
+				});
+			}
+			paths.truncate(limit);
+			Ok(paths)
+		}
+
+		async fn grep_text(&self, request: &GrepRequest, _cancel: CancelSignal) -> Result<String> {
+			let files = self.files.lock().expect("files");
+			let mut paths: Vec<&String> = files.keys().collect();
+			paths.sort();
+			let mut output = String::new();
+			let mut emitted = 0usize;
+			for path in paths {
+				if emitted >= request.limit {
+					break;
+				}
+				if request
+					.sub_path
+					.as_deref()
+					.is_some_and(|base| !path.starts_with(base))
+				{
+					continue;
+				}
+				let text = &files[path];
+				let lines: Vec<&str> = text.lines().collect();
+				for (index, line) in lines.iter().enumerate() {
+					let matched = if request.case_sensitive {
+						line.contains(request.pattern.as_str())
+					} else {
+						line
+							.to_lowercase()
+							.contains(&request.pattern.to_lowercase())
+					};
+					if !matched {
+						continue;
+					}
+					let start = index.saturating_sub(request.context);
+					let end = (index + request.context + 1).min(lines.len());
+					for ctx_index in start..end {
+						let marker = if ctx_index == index { ':' } else { '-' };
+						output.push_str(&format!(
+							"{path}:{}{marker} {}\n",
+							ctx_index + 1,
+							lines[ctx_index].trim()
+						));
+						emitted += 1;
+						if emitted >= request.limit {
+							break;
+						}
+					}
+					if emitted >= request.limit {
+						break;
+					}
+				}
+			}
+			if output.is_empty() {
+				Ok("No matches found".to_string())
+			} else {
+				Ok(output.trim_end_matches('\n').to_string())
+			}
+		}
+
+		async fn ast_grep_text(
+			&self,
+			pat: &str,
+			sub_path: Option<&str>,
+			skip: usize,
+			_cancel: CancelSignal,
+		) -> Result<String> {
+			let files = self.files.lock().expect("files");
+			let mut paths: Vec<&String> = files.keys().collect();
+			paths.sort();
+			let mut hits: Vec<String> = Vec::new();
+			for path in paths {
+				if sub_path.is_some_and(|base| !path.starts_with(base)) {
+					continue;
+				}
+				for (index, line) in files[path].lines().enumerate() {
+					if line.contains(pat) {
+						hits.push(format!("{path}:\n*{}|{}", index + 1, line.trim()));
+					}
+				}
+			}
+			let visible: Vec<String> = hits.into_iter().skip(skip).take(50).collect();
+			if visible.is_empty() {
+				Ok("No matches found".to_string())
+			} else {
+				Ok(visible.join("\n"))
+			}
+		}
+	}
+
 	struct AllowPolicy;
 
 	impl Policy for AllowPolicy {
@@ -1586,6 +2726,7 @@ mod tests {
 			}),
 			Arc::new(MemoryWorkspace::default()),
 			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
 			Arc::new(AllowPolicy),
 			Arc::new(AllowApproval),
 			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
@@ -1757,6 +2898,7 @@ mod tests {
 			}),
 			Arc::new(MemoryWorkspace::default()),
 			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
 			Arc::new(AllowPolicy),
 			Arc::new(AllowApproval),
 			Arc::new(RecordingSink { events: sink_events }),
@@ -1926,5 +3068,164 @@ mod tests {
 
 		assert_eq!(stored_events(&store, &source_id).len(), 3);
 		host.shutdown().await;
+	}
+
+	fn test_actor(files: &[(&str, &str)]) -> SessionActor {
+		let mut map = HashMap::new();
+		for (path, content) in files {
+			map.insert((*path).to_string(), (*content).to_string());
+		}
+		SessionActor::new(
+			"s-test".to_string(),
+			Box::new(MemoryWriter { events: Arc::new(Mutex::new(Vec::new())), seq: 0 }),
+			Vec::new(),
+			HashMap::new(),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(std::collections::VecDeque::new()),
+				requests: Arc::new(Mutex::new(Vec::new())),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch { files: Mutex::new(map) }),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+			Arc::new(AtomicBool::new(false)),
+			Arc::new(Mutex::new(None)),
+		)
+	}
+
+	#[tokio::test]
+	async fn execute_glob_grep_ast_grep_and_think_via_memory_file_search() {
+		let mut actor = test_actor(&[
+			("src/main.rs", "fn main() { foo(1); }\nsecond line\n"),
+			("src/lib.rs", "pub fn helper() { foo(2); }\n"),
+			("notes.txt", "foo in text\n"),
+		]);
+		let (_tx, cancel) = watch::channel(false);
+
+		let glob = actor
+			.execute_tool("glob", &json!({"pattern": "**/*.rs"}), &cancel)
+			.await
+			.expect("glob executes");
+		assert!(glob.ok);
+		let glob_text = glob.content.expect("glob content");
+		assert!(glob_text.contains("src/main.rs"), "glob lists rs files: {glob_text}");
+		assert!(glob_text.contains("src/lib.rs"), "glob lists rs files: {glob_text}");
+		assert!(!glob_text.contains("notes.txt"), "glob pattern filters txt: {glob_text}");
+
+		let empty_glob = actor
+			.execute_tool("glob", &json!({"pattern": "**/*.py"}), &cancel)
+			.await
+			.expect("glob executes");
+		assert_eq!(empty_glob.content.as_deref(), Some("No files found matching pattern"));
+
+		let grep = actor
+			.execute_tool("grep", &json!({"pattern": "foo", "context": 1}), &cancel)
+			.await
+			.expect("grep executes");
+		assert!(grep.ok);
+		let grep_text = grep.content.expect("grep content");
+		assert!(
+			grep_text.contains("src/main.rs:1: fn main() { foo(1); }"),
+			"grep formats matches: {grep_text}"
+		);
+		assert!(
+			grep_text.contains("src/main.rs:2- second line"),
+			"grep formats context: {grep_text}"
+		);
+
+		let ast = actor
+			.execute_tool("ast_grep", &json!({"pat": "foo"}), &cancel)
+			.await
+			.expect("ast_grep executes");
+		assert!(ast.ok);
+		let ast_text = ast.content.expect("ast_grep content");
+		assert!(ast_text.contains("*1|fn main() { foo(1); }"), "ast_grep lines: {ast_text}");
+
+		let think = actor
+			.execute_tool("think", &json!({"thoughts": "draft"}), &cancel)
+			.await
+			.expect("think executes");
+		assert!(think.ok);
+		assert_eq!(think.content.as_deref(), Some("------"));
+	}
+
+	#[tokio::test]
+	async fn execute_todo_phases_init_start_done_block_and_view() {
+		let mut actor = test_actor(&[]);
+		let (_tx, cancel) = watch::channel(false);
+
+		let init = actor
+			.execute_tool(
+				"todo",
+				&json!({"op": "init", "list": [
+					{"phase": "Foundation", "items": ["Scaffold", "Wire"]},
+					{"phase": "Verification", "items": ["Run tests"]}
+				]}),
+				&cancel,
+			)
+			.await
+			.expect("todo init");
+		assert!(init.ok, "init must succeed: {:?}", init.error);
+		let init_json: Value =
+			serde_json::from_str(&init.content.expect("todo content")).expect("todo JSON");
+		assert_eq!(init_json["phases"][0]["name"], "Foundation");
+		assert_eq!(init_json["phases"][0]["tasks"][0]["status"], "in_progress");
+		assert_eq!(init_json["phases"][0]["tasks"][1]["status"], "pending");
+		assert!(
+			init_json["summary"]
+				.as_str()
+				.expect("summary")
+				.contains("Active phase 1/2 \"Foundation\" (0/2)")
+		);
+
+		let done = actor
+			.execute_tool("todo", &json!({"op": "done", "task": "Scaffold"}), &cancel)
+			.await
+			.expect("todo done");
+		assert!(done.ok);
+		let done_json: Value =
+			serde_json::from_str(&done.content.expect("todo content")).expect("todo JSON");
+		assert_eq!(done_json["phases"][0]["tasks"][0]["status"], "completed");
+		assert_eq!(done_json["phases"][0]["tasks"][1]["status"], "in_progress");
+		assert_eq!(
+			done_json["completedTasks"],
+			json!([{"phase": "Foundation", "content": "Scaffold"}])
+		);
+
+		let blocked = actor
+			.execute_tool(
+				"todo",
+				&json!({"op": "block", "task": "Wire", "reason": "waiting on CI"}),
+				&cancel,
+			)
+			.await
+			.expect("todo block");
+		assert!(blocked.ok);
+		let blocked_json: Value =
+			serde_json::from_str(&blocked.content.expect("todo content")).expect("todo JSON");
+		assert_eq!(blocked_json["phases"][0]["tasks"][1]["status"], "blocked");
+		assert_eq!(blocked_json["phases"][0]["tasks"][1]["blocker"], "waiting on CI");
+
+		let view = actor
+			.execute_tool("todo", &json!({"op": "view"}), &cancel)
+			.await
+			.expect("todo view");
+		assert!(view.ok);
+		let view_json: Value =
+			serde_json::from_str(&view.content.expect("todo content")).expect("todo JSON");
+		assert_eq!(view_json["phases"][0]["tasks"][1]["status"], "blocked");
+
+		// A failing batch is discarded wholesale: Wire stays blocked.
+		let failed = actor
+			.execute_tool("todo", &json!({"op": "start", "task": "missing"}), &cancel)
+			.await
+			.expect("todo failure is a tool result");
+		assert!(!failed.ok);
+		let failed_json: Value =
+			serde_json::from_str(&failed.content.expect("todo content")).expect("todo JSON");
+		assert_eq!(failed_json["phases"][0]["tasks"][1]["status"], "blocked");
 	}
 }
