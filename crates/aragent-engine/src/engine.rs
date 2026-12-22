@@ -2472,9 +2472,6 @@ impl SessionActor {
 				let ops = parse_ast_edit_ops(args)?;
 				let paths = parse_ast_edit_paths(args)?;
 				let preview = self.file_search.ast_edit_preview(&ops, &paths, cancel.clone()).await?;
-				if is_cancelled(cancel) {
-					return Err(ApiError::cancelled());
-				}
 				Ok(self.stage_ast_edit(preview, max))
 			},
 			// eval: stateless python3 cell via Workspace+Shell ports
@@ -7769,8 +7766,8 @@ mod tests {
 			async fn stream(
 				&self,
 				_request: ModelRequest,
-				_on_delta: DeltaCallback,
 				_cancel: CancelSignal,
+				_on_delta: DeltaCallback,
 			) -> Result<ModelResponse> {
 				self.release.notified().await;
 				Ok(ModelResponse {
