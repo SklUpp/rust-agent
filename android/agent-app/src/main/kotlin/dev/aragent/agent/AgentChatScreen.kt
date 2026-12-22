@@ -1086,7 +1086,6 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
                                     }
                                 }
                             }
-                            }
                         }
                     }
                 }
