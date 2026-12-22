@@ -698,7 +698,7 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 				reasoning,
 				input,
 				cost,
-			}
+			})
 		})
 		.collect();
 	// Dedupe by id keeping the last occurrence (catalog dedupe; matches
