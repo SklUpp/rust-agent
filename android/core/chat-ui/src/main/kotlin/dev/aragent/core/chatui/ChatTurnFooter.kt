@@ -151,15 +151,12 @@ private fun turnMetricsText(summary: ChatTurnSummary, durationMs: Long?): String
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
     val parts = ArrayList<String>(8)
     // OMP footer shape (usage-row.ts:35-72): ↘ in+cacheW ↷ out 💾 cacheRead
-    // ⏱ ttft ⚡ rate. Cache-read and cache-write stay separate counters:
-    // read is shown when > 0, write only when > 0 — never merged.
+    // ⏱ ttft ⚡ rate. cacheWrite is folded into ↘ only (OMP usage-row
+    // semantics) — no separate segment, so displayed parts never double-count.
     val promptTokens = summary.tokensIn?.let { it + (summary.cacheWrite ?: 0L) }
     parts += "↘ ${promptTokens?.let { formatTokens(it) } ?: placeholder}"
     parts += "↷ ${summary.tokensOut?.let { formatTokens(it) } ?: placeholder}"
     summary.cacheRead?.takeIf { it > 0L }?.let { parts += "💾 ${formatTokens(it)}" }
-    summary.cacheWrite?.takeIf { it > 0L }?.let {
-        parts += stringResource(R.string.chat_metrics_cache_write, formatTokens(it))
-    }
     summary.ttftMs?.takeIf { it > 0L }?.let { ttft ->
         parts += stringResource(
             R.string.chat_metrics_ttft,
