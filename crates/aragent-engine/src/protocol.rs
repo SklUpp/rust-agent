@@ -291,6 +291,39 @@ mod tests {
 		assert_eq!(value["call_id"], "call-9");
 		assert_eq!(value["text"], "partial");
 
+		let args_delta = AgentEvent::ToolArgumentsDelta {
+			session_id: "s-1".to_string(),
+			turn_id: "t-1".to_string(),
+			slot: 2,
+			attempt: 1,
+			call_id: "call-3".to_string(),
+			name: "write".to_string(),
+			arguments_delta: "{\"content\":\"he".to_string(),
+		};
+		let value: Value = serde_json::from_str(&encode_event(&args_delta)).expect("parse event");
+		assert_eq!(value["type"], "tool.arguments_delta");
+		assert_eq!(value["turn_id"], "t-1");
+		assert_eq!(value["slot"], 2);
+		assert_eq!(value["attempt"], 1);
+		assert_eq!(value["call_id"], "call-3");
+		assert_eq!(value["name"], "write");
+		assert_eq!(value["arguments_delta"], "{\"content\":\"he");
+		// Absent identity renders as absent (no fabricated empty keys).
+		let bare = AgentEvent::ToolArgumentsDelta {
+			session_id: "s-1".to_string(),
+			turn_id: "t-1".to_string(),
+			slot: 0,
+			attempt: 0,
+			call_id: String::new(),
+			name: String::new(),
+			arguments_delta: "{".to_string(),
+		};
+		let value: Value = serde_json::from_str(&encode_event(&bare)).expect("parse event");
+		assert!(value.get("slot").is_none());
+		assert!(value.get("attempt").is_none());
+		assert!(value.get("call_id").is_none());
+		assert!(value.get("name").is_none());
+
 		let user = AgentEvent::UserMessage {
 			session_id: "s-1".to_string(),
 			seq: 1,

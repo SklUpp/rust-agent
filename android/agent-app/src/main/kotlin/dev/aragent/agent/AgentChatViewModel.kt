@@ -170,6 +170,10 @@ class AgentChatViewModel(
     private var currentAssistantMessageId: String? = null
     private var sessionsRequestGeneration = 0L
     private val knownToolCalls = mutableMapOf<String, ToolCallInfo>()
+    /** Pre-id `tool.arguments_delta` fragments buffered by
+     *  `turn_id|attempt|slot` until the provider identity resolves;
+     *  dropped when the call binds or the turn finishes. */
+    private val pendingPartialArgs = mutableMapOf<String, String>()
     private var foreground = false
     private val pollWake = Channel<Unit>(Channel.CONFLATED)
     private var activeTurnStarted = false
@@ -2251,6 +2255,42 @@ class AgentChatViewModel(
                     } else {
                         rememberToolCall(callId, info.name, null)
                     }
+                    // Authoritative args supersede any streamed
+                    // `tool.arguments_delta` preview row for this call.
+                    if (info.args.isNotBlank()) {
+                        _state.update { state ->
+                            val index = state.timeline.indexOfFirst {
+                                it is ChatTimelineItem.Tool && it.tool.id == callId
+                            }
+                            if (index < 0) {
+                                state
+                            } else {
+                                val tool = (state.timeline[index] as ChatTimelineItem.Tool).tool
+                                state.copy(
+                                    timeline = state.timeline.mapIndexed { i, entry ->
+                                        if (i == index) {
+                                            ChatTimelineItem.Tool(
+                                                tool.copy(
+                                                    name = info.name,
+                                                    args = info.args,
+                                                    argsSummary = toolArgsSummary(info.args, info.name),
+                                                    argsPreview = "",
+                                                ),
+                                            )
+                                        } else {
+                                            entry
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                // Pre-id streamed fragments for this turn are superseded
+                // by the complete calls above.
+                val messageTurnId = event.stringOrNull("turn_id").orEmpty()
+                if (messageTurnId.isNotEmpty()) {
+                    pendingPartialArgs.keys.removeAll { it.startsWith("$messageTurnId|") }
                 }
                 val messageId = currentAssistantMessageId
                 val assistantSeq = event.longOrNull("seq")
@@ -2425,6 +2465,87 @@ class AgentChatViewModel(
                     }
                 }
             }
+            "tool.arguments_delta" -> {
+                // Ephemeral streamed-arguments preview (engine
+                // `tool.arguments_delta`, emitted while the model is
+                // still streaming the call, before assistant.message /
+                // tool.started): accumulate the raw fragment tail keyed
+                // by call_id onto a running row created here, so a long
+                // streamed edit/write shows a growing preview before
+                // completion. Fragments arriving before the provider
+                // identity resolves (no call_id yet) are buffered by
+                // turn|attempt|slot and seed the row when the id lands;
+                // if it never lands, assistant.message/tool.started
+                // supersede the buffer. Principle from OMP TS streaming
+                // tool previews (__partialJson stash; unbalanced-removal
+                // stripping in the card layer). The durable
+                // assistant.message args / tool.started / tool.result
+                // stay authoritative and clear the preview.
+                val turnId = event.stringOrNull("turn_id").orEmpty()
+                val slot = event.longOrNull("slot") ?: 0L
+                val attempt = event.longOrNull("attempt") ?: 0L
+                val fragment = event.stringOrNull("arguments_delta").orEmpty()
+                val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() }
+                val name = event.stringOrNull("name")?.takeIf { it.isNotBlank() }
+                if (fragment.isEmpty() && callId == null) return
+                val key = "$turnId|$attempt|$slot"
+                if (callId == null) {
+                    if (fragment.isNotEmpty()) {
+                        pendingPartialArgs[key] = capTail(
+                            pendingPartialArgs[key].orEmpty() + fragment,
+                            MAX_ARGS_PREVIEW_CHARS,
+                        )
+                    }
+                    return
+                }
+                val seeded = pendingPartialArgs.remove(key).orEmpty()
+                rememberToolCall(callId, name)
+                _state.update { state ->
+                    val index = state.timeline.indexOfFirst {
+                        it is ChatTimelineItem.Tool && it.tool.id == callId
+                    }
+                    if (index >= 0) {
+                        val tool = (state.timeline[index] as ChatTimelineItem.Tool).tool
+                        if (!tool.running || tool.args.isNotBlank()) {
+                            // Finished, or authoritative args already
+                            // landed (assistant.message/tool.started):
+                            // the preview is superseded.
+                            state
+                        } else {
+                            val preview = capTail(
+                                tool.argsPreview + seeded + fragment,
+                                MAX_ARGS_PREVIEW_CHARS,
+                            )
+                            state.copy(
+                                timeline = state.timeline.mapIndexed { i, entry ->
+                                    if (i == index) {
+                                        ChatTimelineItem.Tool(
+                                            tool.copy(
+                                                name = name ?: tool.name,
+                                                argsPreview = preview,
+                                            ),
+                                        )
+                                    } else {
+                                        entry
+                                    }
+                                },
+                            )
+                        }
+                    } else {
+                        val now = nowMs()
+                        val tool = ToolRun(
+                            id = callId,
+                            name = name ?: "tool",
+                            args = "",
+                            argsPreview = capTail(seeded + fragment, MAX_ARGS_PREVIEW_CHARS),
+                            running = true,
+                            createdAt = now,
+                            startedAt = now,
+                        )
+                        state.copy(timeline = state.timeline + ChatTimelineItem.Tool(tool))
+                    }
+                }
+            }
             "tool.result" -> {
                 val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
                 val ok = event.boolOrNull("ok") == true
@@ -2482,6 +2603,7 @@ class AgentChatViewModel(
                             editContextAfter = editContextAfter,
                             detailsJson = detailsJson.ifBlank { existing.detailsJson },
                             errorCode = errorCode.ifBlank { existing.errorCode },
+                            argsPreview = "",
                         )
                     } else {
                         val name = known?.name?.takeIf { it.isNotBlank() } ?: "tool"
@@ -2544,6 +2666,7 @@ class AgentChatViewModel(
                 }
                 activeTurnStarted = false
                 currentAssistantMessageId = null
+                pendingPartialArgs.clear()
                 val noticeCreatedAt = eventTimestamp(event) ?: nowMs()
                 _state.update { state ->
                     val notice = turnNotice(
@@ -2556,7 +2679,15 @@ class AgentChatViewModel(
                     // A still-streaming bubble was never finalized (failed,
                     // cancelled, or empty turn after retries): drop the
                     // unjournaled partial instead of freezing it on screen.
-                    val withoutPartial = dropUnfinalizedStreaming(state.timeline)
+                    // Same for a preview-only tool row (streamed arguments
+                    // but no authoritative args/result ever landed).
+                    val withoutPreview = state.timeline.filterNot { entry ->
+                        entry is ChatTimelineItem.Tool &&
+                            entry.tool.running &&
+                            entry.tool.args.isBlank() &&
+                            entry.tool.argsPreview.isNotBlank()
+                    }
+                    val withoutPartial = dropUnfinalizedStreaming(withoutPreview)
                     val finalized = finishStreaming(withoutPartial)
                     val nextTimeline = if (notice != null) {
                         finalized + ChatTimelineItem.Message(notice)
@@ -2617,6 +2748,14 @@ class AgentChatViewModel(
                 Log.w(TAG, "applyEvent: unknown event type=$type seq=${event.longOrNull("seq")} ignored")
             }
         }
+    }
+
+    /** Tail-cap for streamed preview buffers: keeps at most [max]
+     *  chars, dropping a leading lone surrogate left by the cut. */
+    private fun capTail(text: String, max: Int): String {
+        if (text.length <= max) return text
+        val tail = text.takeLast(max)
+        return if (tail.isNotEmpty() && tail[0].code in 0xDC00..0xDFFF) tail.substring(1) else tail
     }
 
     private fun rememberToolCall(callId: String, name: String?, args: String? = null) {
@@ -2727,6 +2866,7 @@ class AgentChatViewModel(
         private const val MAX_ARGS_SUMMARY_CHARS = 80
         private const val MAX_QUOTE_CHARS = 2000
         private const val MAX_PARTIAL_OUTPUT_CHARS = 32_768
+        private const val MAX_ARGS_PREVIEW_CHARS = 8_192
         private const val TAG = "AragentAgent"
 
         fun factory(context: Context): ViewModelProvider.Factory =

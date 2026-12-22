@@ -1107,7 +1107,7 @@ impl StreamAccumulator {
 		self.new_slot(None, None)
 	}
 
-	fn push_tool_delta(&mut self, delta: ToolCallDelta) {
+	fn push_tool_delta(&mut self, delta: ToolCallDelta) -> usize {
 		let slot = self.resolve_tool_slot(&delta);
 		let entry = &mut self.tool_calls[slot];
 		merge_identity(&mut entry.id, delta.id.as_deref());
@@ -1118,6 +1118,7 @@ impl StreamAccumulator {
 			entry.arguments.push_str(&arguments);
 		}
 		self.last_slot = Some(slot);
+		slot
 	}
 
 	/// Fold one parsed chunk into the accumulated response.
@@ -1182,7 +1183,22 @@ impl StreamAccumulator {
 				+ delta.name.as_ref().map_or(0, String::len)
 				+ delta.arguments_delta.as_ref().map_or(0, String::len);
 			self.add_accumulated(added)?;
-			self.push_tool_delta(delta);
+			// Capture the raw fragment before the merge consumes the
+			// delta, then surface the *resolved* slot identity so
+			// consumers can key the ephemeral preview without
+			// re-implementing slot resolution.
+			let arguments_delta = delta.arguments_delta.clone().unwrap_or_default();
+			let slot = self.push_tool_delta(delta);
+			let (id, name) = {
+				let entry = &self.tool_calls[slot];
+				(
+					(!entry.id.is_empty()).then(|| entry.id.clone()),
+					(!entry.name.is_empty()).then(|| entry.name.clone()),
+				)
+			};
+			if !arguments_delta.is_empty() || id.is_some() {
+				on_delta(ModelDelta::ToolArguments { slot, id, name, arguments_delta });
+			}
 		}
 		Ok(())
 	}
@@ -1428,6 +1444,42 @@ mod tests {
 		assert_eq!(response.tool_calls.len(), 1);
 		assert_eq!(response.tool_calls[0].name, "read");
 		assert_eq!(response.tool_calls[0].arguments["path"], "a");
+	}
+
+	#[test]
+	fn accumulator_surfaces_streamed_tool_arguments_deltas() {
+		let (delta, deltas) = recording_delta_sink();
+		let mut accumulator = StreamAccumulator::default();
+		accumulator
+			.push(
+				parse(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"write","arguments":"{\"path\":\"a\",\"content\":\"he"}}]}}]}"#),
+				&delta,
+			)
+			.expect("first tool chunk");
+		accumulator
+			.push(
+				parse(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"llo\"}"}}]}}]}"#),
+				&delta,
+			)
+			.expect("second tool chunk");
+		let recorded = deltas.lock().expect("deltas");
+		assert_eq!(
+			*recorded,
+			vec![
+				ModelDelta::ToolArguments {
+					slot: 0,
+					id: Some("call-1".to_string()),
+					name: Some("write".to_string()),
+					arguments_delta: "{\"path\":\"a\",\"content\":\"he".to_string(),
+				},
+				ModelDelta::ToolArguments {
+					slot: 0,
+					id: Some("call-1".to_string()),
+					name: Some("write".to_string()),
+					arguments_delta: "llo\"}".to_string(),
+				},
+			]
+		);
 	}
 
 	#[test]

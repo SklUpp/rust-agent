@@ -561,6 +561,23 @@ impl ContextUsage {
 pub enum ModelDelta {
 	Text(String),
 	Reasoning(String),
+	/// One streamed tool-call chunk while the provider is still emitting
+	/// arguments (before the final `ModelResponse`). `slot` is the
+	/// provider's stable ordinal for this call within the streamed
+	/// response (the router accumulator's resolved slot); `id`/`name`
+	/// are the best-known identity *after* merging this chunk, so early
+	/// chunks may still carry `None`. `arguments_delta` is the raw
+	/// arguments fragment (usually partial JSON) — consumers must treat
+	/// it as an ephemeral preview only; the parsed arguments in the
+	/// final response stay authoritative. Adapted by principle from OMP
+	/// TS streaming tool previews (`__partialJson` stash,
+	/// ~/omp-work/.../modes/components/tool-execution.ts:130-149).
+	ToolArguments {
+		slot: usize,
+		id: Option<String>,
+		name: Option<String>,
+		arguments_delta: String,
+	},
 }
 
 #[derive(Debug, Clone)]
@@ -628,6 +645,38 @@ pub enum AgentEvent {
 	/// (crates/pi-agent/src/loop.rs:328-332), narrowed to a text delta.
 	#[serde(rename = "tool.update")]
 	ToolUpdate { session_id: String, call_id: String, text: String },
+	/// Ephemeral streamed tool-arguments chunk emitted while the model
+	/// is still streaming a tool call (before `assistant.message` /
+	/// `tool.started`): delta semantics like `assistant.delta` —
+	/// consumers append `arguments_delta` keyed by `slot` (bounded
+	/// preview only). No `seq`, never journaled; the durable
+	/// `assistant.message` tool calls and `tool.started` arguments that
+	/// follow supersede it and stay authoritative. A distinct variant
+	/// (not `ToolUpdate`, which reports output of an already-running
+	/// tool) because this fires *before* the tool exists and carries
+	/// call identity (`slot`/`call_id`/`name`), not output text.
+	/// Principle from OMP TS streaming diff previews
+	/// (~/omp-work/.../modes/components/tool-execution.ts:108-118,130-149).
+	#[serde(rename = "tool.arguments_delta")]
+	ToolArgumentsDelta {
+		session_id: String,
+		turn_id: String,
+		/// Provider ordinal of this call within the streamed response;
+		/// stable across chunks of one attempt. Pairs with `attempt`
+		/// to key pre-id fragments.
+		#[serde(default, skip_serializing_if = "is_zero_usize")]
+		slot: usize,
+		/// Provider retry attempt that produced the chunk (0 = first);
+		/// a retried stream reuses slots, so previews must not append
+		/// across attempts.
+		#[serde(default, skip_serializing_if = "is_zero_u32")]
+		attempt: u32,
+		#[serde(default, skip_serializing_if = "String::is_empty")]
+		call_id: String,
+		#[serde(default, skip_serializing_if = "String::is_empty")]
+		name: String,
+		arguments_delta: String,
+	},
 	#[serde(rename = "tool.result")]
 	ToolResult {
 		session_id: String,
@@ -676,6 +725,14 @@ pub enum AgentEvent {
 
 fn is_false(value: &bool) -> bool {
 	!*value
+}
+
+fn is_zero_usize(value: &usize) -> bool {
+	*value == 0
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+	*value == 0
 }
 
 #[must_use]

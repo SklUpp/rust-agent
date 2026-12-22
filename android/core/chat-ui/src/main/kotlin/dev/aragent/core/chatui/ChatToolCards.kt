@@ -129,6 +129,7 @@ fun ToolExecutionCard(
         tool.args,
         tool.output,
         tool.partialOutput,
+        tool.argsPreview,
         tool.running,
         tool.detailsJson,
         tool.isError,
@@ -269,7 +270,7 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
     if (tools.isEmpty()) return
     val first = tools.first()
     var expanded by rememberSaveable(first.id) { mutableStateOf(false) }
-    val presentations = remember(tools.map { listOf(it.id, it.name, it.args, it.detailsJson, it.output, it.partialOutput, it.running) }) { tools.map { buildToolPresentation(it) } }
+    val presentations = remember(tools.map { listOf(it.id, it.name, it.args, it.detailsJson, it.output, it.partialOutput, it.argsPreview, it.running) }) { tools.map { buildToolPresentation(it) } }
     val anyFailed = tools.any { it.isError && !it.isBenignSkip() }
     val titleColor = if (anyFailed) {
         MaterialTheme.colorScheme.error
@@ -842,7 +843,9 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
     val allDiffLines = if (isDiffEdit) buildEditDiffLines(tool, args) else null
     val failedEdit = isDiffEdit && tool.isError && !tool.isBenignSkip()
     val diffLines = if (failedEdit) null else allDiffLines
+    val partialPreview = partialArgsPreviewText(tool)
     val inputText = when {
+        partialPreview != null -> partialPreview
         toolName == "bash" -> verbatimStringArg(args, "command") ?: tool.args
         toolName == "write" -> verbatimStringArg(args, "content") ?: tool.args
         isDiffEdit -> allDiffLines.orEmpty().joinToString("\n") { line ->
@@ -873,6 +876,7 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
     val primaryText = when {
         todoText != null -> todoText
         failedEdit -> inputText
+        partialPreview != null && !hasPartialOutput -> partialPreview
         toolName == "grep" -> grepTreeText(outputText) ?: outputText
         else -> outputText
     }
@@ -880,9 +884,12 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
     val displayName = toolName.replaceFirstChar { it.uppercase() }
     val header = if (toolName == "edit" && isDiffEdit) "$displayName [diff]" else displayName
     val targetLine = when {
-        toolName == "edit" -> editPath(args, tool.args).orEmpty()
+        toolName == "edit" -> (editPath(args, tool.args)
+            ?: partialStringField(tool.argsPreview, "path", "file_path", "file", "filename")).orEmpty()
         toolName == "bash" || toolName == "shell" ->
             verbatimStringArg(args, "command")?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+        toolName == "write" -> (toolTargetSummary(toolName, args)
+            ?: partialStringField(tool.argsPreview, "path", "file_path", "file", "filename")).orEmpty()
         else -> toolTargetSummary(toolName, args).orEmpty()
     }
     return ToolPresentation(
@@ -1109,6 +1116,142 @@ private fun verbatimStringArg(args: Map<String, JsonValue>?, vararg keys: String
         if (value != null) return value
     }
     return null
+}
+
+/** Bound for the streamed-arguments preview shown on a running card
+ *  (the VM already tail-caps the accumulated raw preview). */
+private const val PARTIAL_ARGS_PREVIEW_MAX_CHARS = 4_000
+
+/** Decoded string value of [key] from a *partial* JSON arguments text:
+ *  an unterminated trailing string decodes up to end-of-input (an
+ *  unfinished escape is dropped). Preview-only heuristic — complete
+ *  args always go through [parseToolArgs]. Principle from OMP TS
+ *  `partialJsonOf` / `rawTextInputFromPartialJson`
+ *  (~/omp-work/.../modes/components/tool-execution.ts:130-149). */
+private fun partialStringField(raw: String, vararg keys: String): String? {
+    for (key in keys) {
+        val needle = "\"$key\""
+        var searchFrom = 0
+        while (true) {
+            val at = raw.indexOf(needle, searchFrom)
+            if (at < 0) break
+            var i = at + needle.length
+            while (i < raw.length && raw[i].isWhitespace()) i++
+            if (i >= raw.length || raw[i] != ':') {
+                searchFrom = at + needle.length
+                continue
+            }
+            i++
+            while (i < raw.length && raw[i].isWhitespace()) i++
+            if (i >= raw.length || raw[i] != '"') {
+                searchFrom = at + needle.length
+                continue
+            }
+            i++
+            val out = StringBuilder()
+            var terminated = false
+            while (i < raw.length) {
+                val c = raw[i]
+                when (c) {
+                    '"' -> {
+                        terminated = true
+                        i++
+                        break
+                    }
+                    '\\' -> {
+                        if (i + 1 >= raw.length) {
+                            i = raw.length
+                            break
+                        }
+                        when (raw[i + 1]) {
+                            '"' -> { out.append('"'); i += 2 }
+                            '\\' -> { out.append('\\'); i += 2 }
+                            '/' -> { out.append('/'); i += 2 }
+                            'b' -> { out.append('\b'); i += 2 }
+                            'f' -> { out.append('\u000C'); i += 2 }
+                            'n' -> { out.append('\n'); i += 2 }
+                            'r' -> { out.append('\r'); i += 2 }
+                            't' -> { out.append('\t'); i += 2 }
+                            'u' -> {
+                                val hex = raw.substring(i + 2, minOf(i + 6, raw.length))
+                                val code = hex.toIntOrNull(16)
+                                if (code == null || hex.length < 4) {
+                                    i = raw.length
+                                    break
+                                }
+                                out.append(code.toChar())
+                                i += 6
+                            }
+                            else -> { out.append(raw[i + 1]); i += 2 }
+                        }
+                    }
+                    else -> { out.append(c); i++ }
+                }
+            }
+            // Both a closed string and the streamed (unterminated) tail
+            // are usable previews; an empty decode is not a hit.
+            if (out.isNotEmpty() || terminated) return out.toString()
+            searchFrom = at + needle.length
+        }
+    }
+    return null
+}
+
+/** OMP TS `stripTrailingUnbalancedRemoval` (tool-execution.ts:48-69),
+ *  adapted: drop a trailing run of removal/`@@` diff lines that has no
+ *  later addition, so a half-streamed diff does not show removals whose
+ *  replacement has not arrived yet. */
+private fun stripTrailingUnbalancedRemoval(text: String): String {
+    val lines = text.split("\n")
+    var lastAddIdx = -1
+    for (rev in lines.indices.reversed()) {
+        if (lines[rev].startsWith("+")) {
+            lastAddIdx = rev
+            break
+        }
+    }
+    var unbalanced = false
+    for (idx in lastAddIdx + 1 until lines.size) {
+        val line = lines[idx]
+        if (line.startsWith("-") || line.startsWith("@@")) {
+            unbalanced = true
+            break
+        }
+    }
+    if (!unbalanced) return text
+    if (lastAddIdx < 0) return ""
+    return lines.subList(0, lastAddIdx + 1).joinToString("\n")
+}
+
+/** Growing preview text for a running edit/write whose complete args
+ *  have not landed yet (engine `tool.arguments_delta` tail in
+ *  [ToolRun.argsPreview]): the decoded `content`/`newText` prefix when
+ *  extractable, else the bounded raw tail. Null when authoritative
+ *  args exist or the tool is not edit/write. */
+private fun partialArgsPreviewText(tool: ToolRun): String? {
+    if (!tool.running || tool.args.isNotBlank()) return null
+    val toolName = tool.name.lowercase()
+    if (toolName != "edit" && toolName != "write") return null
+    val raw = tool.argsPreview
+    if (raw.isBlank()) return null
+    val keys = if (toolName == "write") {
+        listOf("content")
+    } else {
+        listOf("newText", "new_string", "new_text", "new", "newStr")
+    }
+    val decoded = keys.firstNotNullOfOrNull { partialStringField(raw, it) }
+    val full = decoded ?: raw
+    val bounded = if (full.length <= PARTIAL_ARGS_PREVIEW_MAX_CHARS) {
+        full
+    } else {
+        val tail = full.takeLast(PARTIAL_ARGS_PREVIEW_MAX_CHARS)
+        if (tail.isNotEmpty() && tail[0].code in 0xDC00..0xDFFF) tail.substring(1) else tail
+    }
+    if (decoded == null) return bounded
+    // Only diff-shaped text gets the unbalanced-removal strip.
+    val diffShaped = bounded.lineSequence().filter { it.isNotEmpty() }
+        .all { it[0] == '+' || it[0] == '-' || it[0] == ' ' || it.startsWith("@@") }
+    return if (diffShaped) stripTrailingUnbalancedRemoval(bounded) else bounded
 }
 
 private fun splitVerbatimLines(text: String): List<String> {

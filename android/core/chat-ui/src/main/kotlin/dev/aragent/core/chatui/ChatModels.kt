@@ -50,6 +50,12 @@ data class ToolRun(
      *  durable tool result stays authoritative). Empty for tools or
      *  ports that never stream. */
     val partialOutput: String = "",
+    /** Raw streamed arguments tail accumulated from engine
+     *  `tool.arguments_delta` chunks while the model is still emitting
+     *  the call (before `assistant.message`/`tool.started`). Ephemeral
+     *  preview only: empty once authoritative [args] land, and cleared
+     *  on `tool.result`. Bounded by the VM (tail-capped). */
+    val argsPreview: String = "",
 )
 
 /** Upstream-declared cost rates for one token class, as sent (units are

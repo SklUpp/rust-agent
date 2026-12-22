@@ -2,7 +2,7 @@ use std::{
 	collections::HashMap,
 	sync::{
 		Arc, Mutex,
-		atomic::{AtomicBool, Ordering},
+		atomic::{AtomicBool, AtomicU32, Ordering},
 	},
 	time::{Duration, Instant},
 };
@@ -1142,10 +1142,15 @@ impl SessionActor {
 			let request =
 				ModelRequest { model: input.model.clone(), messages, tools: tool_definitions() };
 			let attempt_reasoning = Arc::new(std::sync::Mutex::new(String::new()));
+			// Retry attempt counter shared with the delta closure: a
+			// retried stream reuses tool slots, so `tool.arguments_delta`
+			// previews are keyed by attempt as well as slot.
+			let stream_attempt = Arc::new(AtomicU32::new(0));
 			let on_delta: DeltaCallback = {
 				let sink = self.sink.clone();
 				let session_id = self.session_id.clone();
 				let attempt_reasoning = Arc::clone(&attempt_reasoning);
+				let stream_attempt = Arc::clone(&stream_attempt);
 				let turn_id = turn_id.to_string();
 				Arc::new(move |delta: ModelDelta| match delta {
 					ModelDelta::Text(text) => {
@@ -1164,6 +1169,25 @@ impl SessionActor {
 								session_id: session_id.clone(),
 								turn_id: turn_id.clone(),
 								text,
+							});
+						}
+					},
+					ModelDelta::ToolArguments { slot, id, name, arguments_delta } => {
+						// Ephemeral preview only (see the variant docs):
+						// forward identity + raw fragment; the parsed
+						// arguments in the final response supersede it.
+						if !arguments_delta.is_empty()
+							|| id.as_ref().is_some_and(|value| !value.is_empty())
+							|| name.as_ref().is_some_and(|value| !value.is_empty())
+						{
+							sink.emit(AgentEvent::ToolArgumentsDelta {
+								session_id: session_id.clone(),
+								turn_id: turn_id.clone(),
+								slot,
+								attempt: stream_attempt.load(Ordering::Relaxed),
+								call_id: id.unwrap_or_default(),
+								name: name.unwrap_or_default(),
+								arguments_delta,
 							});
 						}
 					},
@@ -1198,6 +1222,7 @@ impl SessionActor {
 								.await;
 						}
 						attempt += 1;
+						stream_attempt.store(attempt, Ordering::Relaxed);
 						let backoff =
 							std::time::Duration::from_millis(500u64 << (attempt - 1).min(4));
 						let mut cancel_wait = cancel.clone();
