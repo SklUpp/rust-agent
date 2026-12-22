@@ -461,19 +461,20 @@ impl SessionActor {
 
 	async fn run(mut self, mut rx: mpsc::Receiver<ActorCommand>) {
 		loop {
-			if let Some(title) = self.take_pending_rename() {
-				if self.append_event(EventKind::SessionRenamed { title: title.clone() }).await.is_err() {
-					self.stash_pending_rename(title);
-				}
-			}
+			self.apply_pending_rename().await;
 			while let Some(queued) = self.pop_followup() {
 				if matches!(self.run_queued(&queued, &mut rx).await, TurnInterrupt::Shutdown) {
+					self.apply_pending_rename().await;
 					return;
 				}
 			}
-			let Some(command) = rx.recv().await else { break; };
+			let Some(command) = rx.recv().await else {
+				self.apply_pending_rename().await;
+				break;
+			};
 			match command {
 				ActorCommand::Shutdown { reply } => {
+					self.apply_pending_rename().await;
 					let _ = reply.send(());
 					break;
 				},
@@ -605,6 +606,7 @@ impl SessionActor {
 						TurnInterrupt::Shutdown => {
 							*self.lock_cancel_slot() = None;
 							self.running.store(false, Ordering::SeqCst);
+							self.apply_pending_rename().await;
 							break;
 						},
 					}
@@ -875,6 +877,21 @@ impl SessionActor {
 		*self.pending_rename
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(title);
+	}
+
+	/// Journals a stashed mid-turn rename (last wins), re-stashing on
+	/// journal error. Called at the actor loop top and on every shutdown
+	/// path (idle/shutdown command, channel close, post-turn shutdown)
+	/// so a rename acked mid-turn is durable before the actor exits —
+	/// session switch/delete close the actor through the same shutdown
+	/// command, so they inherit the apply. Idle renames never stash
+	/// (journaled synchronously in the Rename arm) and need no apply.
+	async fn apply_pending_rename(&mut self) {
+		if let Some(title) = self.take_pending_rename() {
+			if self.append_event(EventKind::SessionRenamed { title: title.clone() }).await.is_err() {
+				self.stash_pending_rename(title);
+			}
+		}
 	}
 
 	fn merge_prompt_records(
@@ -4918,9 +4935,22 @@ impl AppHost {
 			}
 		}
 		let actor_context = context.clone();
-		let turns = crate::ports::turn_summaries(&events);
+		// Fork-boundary projection: the turn/tool cut at `forked_from_seq`
+		// is unfinished by construction, so summaries/timeline get the
+		// boundary-aware folds (open boundary turn → interrupted; boundary
+		// tool row → finished error row) matching the suppressed
+		// interrupted markers above instead of a perpetually-running turn.
+		let (turns, timeline) = match header.forked_from_seq {
+			Some(boundary) => (
+				crate::ports::turn_summaries_forked(&events, boundary),
+				crate::ports::project_timeline_forked(&events, boundary),
+			),
+			None => (
+				crate::ports::turn_summaries(&events),
+				crate::ports::project_timeline(&events),
+			),
+		};
 		let stats = crate::ports::session_stats(&events);
-		let timeline = crate::ports::project_timeline(&events);
 		let todo_phases: Vec<TodoPhase> = crate::ports::todo_phases_from_events(&events)
 			.into_iter()
 			.filter_map(|value| serde_json::from_value(value).ok())
@@ -6888,6 +6918,78 @@ mod tests {
 			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
 		}
 		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn rename_acked_mid_turn_is_applied_on_shutdown() {
+		struct GatedModel {
+			release: Arc<tokio::sync::Notify>,
+		}
+		#[async_trait::async_trait]
+		impl ModelGateway for GatedModel {
+			async fn stream(
+				&self,
+				_request: ModelRequest,
+				_on_delta: DeltaCallback,
+			) -> Result<ModelResponse> {
+				self.release.notified().await;
+				Ok(ModelResponse {
+					text: "ok".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: Some("stop".to_string()),
+				})
+			}
+
+			async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+				Ok(Vec::new())
+			}
+		}
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let release = Arc::new(tokio::sync::Notify::new());
+		let store = Arc::new(MemorySessionLog::default());
+		let store_dyn: Arc<dyn SessionLog> = store.clone();
+		let host = AppHost::new(
+			store_dyn,
+			Arc::new(GatedModel { release: Arc::clone(&release) }),
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id =
+			created["session"]["header"]["session_id"].as_str().expect("session id").to_string();
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+		// Rename is acked immediately while the turn is gated (stashed);
+		// shutdown must journal it before the actor exits, not drop it.
+		let reply = host
+			.execute(
+				"session.rename",
+				json!({"session_id": session_id, "title": "Shutdown Title"}),
+			)
+			.await
+			.expect("rename queued");
+		assert_eq!(reply["title"], "Shutdown Title");
+		host.shutdown().await;
+		let events = stored_events(&store, &session_id);
+		let titles: Vec<&str> = events
+			.iter()
+			.filter_map(|event| match &event.kind {
+				EventKind::SessionRenamed { title } => Some(title.as_str()),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(titles, vec!["Shutdown Title"]);
 	}
 
 	#[tokio::test]

@@ -977,6 +977,53 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 	items
 }
 
+/// Fork-boundary turn summaries: a fork prefix cut at `boundary` leaves
+/// its last turn open by construction, not by interruption. The snapshot
+/// assembly suppresses the `interrupted_turns` marker for that turn, so
+/// the summary must not keep rendering it as a perpetually-running open
+/// turn either: an open turn whose initiating user seq is at/below the
+/// boundary folds to `interrupted` (finished turns are untouched, and
+/// genuinely interrupted post-boundary turns already fold that way).
+#[must_use]
+pub fn turn_summaries_forked(events: &[JournalEvent], boundary: u64) -> Vec<TurnSummary> {
+	let mut user_seq: HashMap<&str, u64> = HashMap::new();
+	for event in events {
+		if let EventKind::UserMessage { turn_id, .. } = &event.kind {
+			user_seq.entry(turn_id.as_str()).or_insert(event.seq);
+		}
+	}
+	let mut turns = turn_summaries(events);
+	for summary in &mut turns {
+		if summary.status == "open"
+			&& user_seq.get(summary.turn_id.as_str()).is_none_or(|seq| *seq <= boundary)
+		{
+			summary.status = "interrupted".to_string();
+		}
+	}
+	turns
+}
+
+/// Fork-boundary timeline: a tool call at/below the fork `boundary` with
+/// no durable result was cut by construction, not left running. Its row
+/// folds to finished (`finished_at` = call-site ts) with `ok: false` and
+/// no content/error — the same error-row rendering a live interrupted
+/// tool gets — instead of an unresolved row that spins forever.
+/// Resolved rows and post-boundary calls are untouched.
+#[must_use]
+pub fn project_timeline_forked(events: &[JournalEvent], boundary: u64) -> Vec<TimelineItem> {
+	let mut items = project_timeline(events);
+	for item in &mut items {
+		if let TimelineItem::Tool { seq, ts, ok, finished, finished_at, .. } = item {
+			if *seq <= boundary && !*finished {
+				*finished = true;
+				*ok = false;
+				*finished_at = Some(*ts);
+			}
+		}
+	}
+	items
+}
+
 /// Ensures every assistant tool_call has a tool result before a new model request.
 #[must_use]
 pub fn sanitize_history(history: &[Message]) -> Vec<Message> {
@@ -1947,6 +1994,74 @@ mod tests {
 			other => panic!("expected unresolved tool row, got {other:?}"),
 		}
 		assert!(matches!(&items[4], TimelineItem::Notice { status, .. } if status == "completed"));
+	}
+
+	#[test]
+	fn forked_projections_settle_boundary_turn_and_tool() {
+		use crate::domain::{AssistantMessageData, ToolCall};
+
+		// Fork cut at seq 2: assistant tool call with no durable result.
+		let events = vec![
+			event(
+				1,
+				EventKind::UserMessage {
+					turn_id: "t1".to_string(),
+					data: UserMessageData { text: "ask".to_string(), prompt_id: None, attachments: Vec::new() },
+				},
+			),
+			event(
+				2,
+				EventKind::AssistantMessage {
+					turn_id: "t1".to_string(),
+					data: AssistantMessageData {
+						text: String::new(),
+						tool_calls: vec![ToolCall {
+							id: "c1".to_string(),
+							name: "read".to_string(),
+							arguments: serde_json::json!({"path": "a.txt"}),
+						}],
+						reasoning: String::new(),
+						usage: None,
+						model: None,
+					},
+				},
+			),
+		];
+		// Plain folds: unresolved tool row, boundary turn not completed.
+		let plain_items = project_timeline(&events);
+		assert!(
+			matches!(&plain_items[2], TimelineItem::Tool { finished, .. } if !*finished),
+			"plain timeline keeps the cut call unresolved"
+		);
+		// Forked folds at boundary 2: boundary turn → interrupted,
+		// boundary tool → finished error row (no perpetual running).
+		let turns = turn_summaries_forked(&events, 2);
+		assert_eq!(turns.len(), 1);
+		assert_eq!(turns[0].status, "interrupted");
+		assert_eq!(turns[0].finished_at, None);
+		let items = project_timeline_forked(&events, 2);
+		match &items[2] {
+			TimelineItem::Tool { call_id, finished, ok, finished_at, ts, .. } => {
+				assert_eq!(call_id, "c1");
+				assert!(*finished);
+				assert!(!*ok);
+				assert_eq!(*finished_at, Some(*ts));
+			},
+			other => panic!("expected settled boundary tool row, got {other:?}"),
+		}
+		// A completed boundary turn is untouched by the forked fold.
+		let finished_events = vec![
+			events[0].clone(),
+			event(
+				2,
+				EventKind::TurnFinished {
+					turn_id: "t1".to_string(),
+					data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+				},
+			),
+		];
+		let finished_turns = turn_summaries_forked(&finished_events, 2);
+		assert_eq!(finished_turns[0].status, "completed");
 	}
 
 	#[test]
