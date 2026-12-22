@@ -157,7 +157,7 @@ fun ModelPickerSheet(
                         key = { index, model -> "${model.provider}\u0000${model.modelId}\u0000$index" },
                         contentType = { _, _ -> "model-row" },
                     ) { _, model ->
-                        val selected = model.modelId == currentModel
+                        val selected = model.modelId == currentModel || model.label == currentModel
                         Surface(
                             color = if (selected) {
                                 MaterialTheme.colorScheme.secondaryContainer

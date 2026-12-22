@@ -39,6 +39,7 @@ data class ToolRun(
     val editContextBefore: String = "",
     val editContextAfter: String = "",
     val detailsJson: String = "",
+    val errorCode: String = "",
 )
 
 data class ChatModelOption(
@@ -58,6 +59,11 @@ data class ChatModelOption(
 /** True when a failed tool was merely interrupted by steering/abort, not broken. */
 fun ToolRun.isBenignSkip(): Boolean {
     if (!isError) return false
+    when (errorCode.lowercase()) {
+        "cancelled", "canceled", "aborted", "interrupted" -> return true
+        "denied", "commandfailed", "command_failed", "timeout", "invalidrequest",
+        "invalid_request", "notfound", "not_found", "panic" -> return false
+    }
     val text = "$output $args".lowercase()
     val interruption = listOf("interrupt", "aborted", "cancelled", "canceled", "skipped", "steering")
         .any { it in text }

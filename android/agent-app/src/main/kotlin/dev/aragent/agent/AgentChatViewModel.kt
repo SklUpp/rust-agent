@@ -873,6 +873,7 @@ class AgentChatViewModel(
                     val detailsJson = toolData.objectOrNull("details")?.toString().orEmpty()
                     val content = toolData.stringOrNull("content")
                     val error = toolData.objectOrNull("error")
+                    val errorCode = error?.stringOrNull("code").orEmpty()
                     val text = toolResultText(ok, content, error)
                     val name = toolNames[callId]?.takeIf { it.isNotBlank() } ?: "tool"
                     val args = toolArgs[callId].orEmpty()
@@ -895,6 +896,7 @@ class AgentChatViewModel(
                         editContextBefore = editContextBefore,
                         editContextAfter = editContextAfter,
                         detailsJson = detailsJson,
+                        errorCode = errorCode,
                     )
                     entries = upsertTool(entries, tool)
                 }
@@ -944,6 +946,7 @@ class AgentChatViewModel(
                         running = false,
                         isError = true,
                         truncated = false,
+                        errorCode = "Cancelled",
                         createdAt = lastEventTs ?: nowMs(),
                     ),
                 )
@@ -1656,6 +1659,7 @@ class AgentChatViewModel(
                 val detailsJson = event.objectOrNull("details")?.toString().orEmpty()
                 val content = event.stringOrNull("content")
                 val error = event.objectOrNull("error")
+                val errorCode = error?.stringOrNull("code").orEmpty()
                 val text = toolResultText(ok, content, error)
                 val ts = eventTimestamp(event)
                 val known = knownToolCalls[callId]
@@ -1687,6 +1691,7 @@ class AgentChatViewModel(
                             editContextBefore = editContextBefore,
                             editContextAfter = editContextAfter,
                             detailsJson = detailsJson.ifBlank { existing.detailsJson },
+                            errorCode = errorCode.ifBlank { existing.errorCode },
                         )
                     } else {
                         val name = known?.name?.takeIf { it.isNotBlank() } ?: "tool"
@@ -1704,6 +1709,7 @@ class AgentChatViewModel(
                             editContextBefore = editContextBefore,
                             editContextAfter = editContextAfter,
                             detailsJson = detailsJson,
+                            errorCode = errorCode,
                         )
                     }
                     val clearApproval = state.approval?.callId == callId
