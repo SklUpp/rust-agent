@@ -61,6 +61,7 @@
     <string name="tool_copied">Copied</string>
     <string name="tool_copy_changes">Copy changes</string>
     <string name="tool_copy_output">Copy output</string>
+    <string name="tool_copy_input">Copy input</string>
     <string name="tool_copy_value">Copy value</string>
     <string name="tool_details">Details</string>
     <string name="tool_earlier_lines">… %1$d earlier lines</string>

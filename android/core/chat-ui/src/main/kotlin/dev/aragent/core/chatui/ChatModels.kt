@@ -36,6 +36,8 @@ data class ToolRun(
     val isError: Boolean = false,
     val truncated: Boolean = false,
     val createdAt: Long? = null,
+    val editContextBefore: String = "",
+    val editContextAfter: String = "",
 )
 
 data class ChatModelOption(

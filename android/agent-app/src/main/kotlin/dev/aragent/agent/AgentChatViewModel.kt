@@ -764,6 +764,8 @@ class AgentChatViewModel(
                     seenToolResults += callId
                     val ok = toolData.boolOrNull("ok") == true
                     val truncated = toolData.boolOrNull("truncated") == true
+                    val editContextBefore = toolData.stringOrNull("edit_context_before").orEmpty()
+                    val editContextAfter = toolData.stringOrNull("edit_context_after").orEmpty()
                     val content = toolData.stringOrNull("content")
                     val error = toolData.objectOrNull("error")
                     val text = toolResultText(ok, content, error)
@@ -785,6 +787,8 @@ class AgentChatViewModel(
                         isError = !ok,
                         truncated = truncated,
                         createdAt = createdAt,
+                        editContextBefore = editContextBefore,
+                        editContextAfter = editContextAfter,
                     )
                     entries = upsertTool(entries, tool)
                 }
@@ -1465,6 +1469,8 @@ class AgentChatViewModel(
                 val callId = event.stringOrNull("call_id")?.takeIf { it.isNotBlank() } ?: return
                 val ok = event.boolOrNull("ok") == true
                 val truncated = event.boolOrNull("truncated") == true
+                val editContextBefore = event.stringOrNull("edit_context_before").orEmpty()
+                val editContextAfter = event.stringOrNull("edit_context_after").orEmpty()
                 val content = event.stringOrNull("content")
                 val error = event.objectOrNull("error")
                 val text = toolResultText(ok, content, error)
@@ -1492,6 +1498,8 @@ class AgentChatViewModel(
                             isError = !ok,
                             truncated = truncated,
                             createdAt = ts ?: existing.createdAt ?: nowMs(),
+                            editContextBefore = editContextBefore,
+                            editContextAfter = editContextAfter,
                         )
                     } else {
                         val name = known?.name?.takeIf { it.isNotBlank() } ?: "tool"
@@ -1506,6 +1514,8 @@ class AgentChatViewModel(
                             isError = !ok,
                             truncated = truncated,
                             createdAt = ts ?: nowMs(),
+                            editContextBefore = editContextBefore,
+                            editContextAfter = editContextAfter,
                         )
                     }
                     val clearApproval = state.approval?.callId == callId
