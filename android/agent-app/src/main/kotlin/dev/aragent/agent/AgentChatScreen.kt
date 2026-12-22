@@ -991,6 +991,37 @@ private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifi
                                 value = reasoning.toString(),
                             )
                         }
+                        stats.totalTokens?.let { total ->
+                            SessionStatRow(
+                                label = stringResource(R.string.chat_stats_total_tokens),
+                                value = total.toString(),
+                            )
+                        }
+                        stats.cacheReadTokens?.let { cacheRead ->
+                            SessionStatRow(
+                                label = stringResource(R.string.chat_stats_cache_read),
+                                value = cacheRead.toString(),
+                            )
+                        }
+                        stats.cacheWriteTokens?.let { cacheWrite ->
+                            SessionStatRow(
+                                label = stringResource(R.string.chat_stats_cache_write),
+                                value = cacheWrite.toString(),
+                            )
+                        }
+                        stats.cost?.takeIf { it > 0.0 }?.let { billed ->
+                            SessionStatRow(
+                                label = stringResource(R.string.chat_stats_cost),
+                                value = "$" + String.format(Locale.US, "%.4f", billed)
+                                    .trimEnd('0').trimEnd('.'),
+                            )
+                        }
+                        stats.premiumRequests?.takeIf { it > 0L }?.let { premium ->
+                            SessionStatRow(
+                                label = stringResource(R.string.chat_stats_premium),
+                                value = premium.toString(),
+                            )
+                        }
                     }
                     session?.fileSizeBytes?.let { size ->
                         SessionStatRow(
@@ -1220,6 +1251,10 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
     var tokensOut: Long? = null
     var cacheRead: Long? = null
     var cacheWrite: Long? = null
+    var ttftMs: Long? = null
+    var requestDurationMs: Long? = null
+    var cost: Double? = null
+    var premiumRequests: Long? = null
     fun record(ts: Long?) {
         if (ts == null || ts <= 0L) return
         val start = startedAt
@@ -1250,6 +1285,10 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
                         message.tokensOut?.let { tokensOut = (tokensOut ?: 0L) + it }
                         message.cacheRead?.let { cacheRead = (cacheRead ?: 0L) + it }
                         message.cacheWrite?.let { cacheWrite = (cacheWrite ?: 0L) + it }
+                        message.ttftMs?.let { if (ttftMs == null) ttftMs = it }
+                        message.durationMs?.let { requestDurationMs = (requestDurationMs ?: 0L) + it }
+                        message.cost?.let { cost = (cost ?: 0.0) + it }
+                        message.premiumRequests?.let { premiumRequests = (premiumRequests ?: 0L) + it }
                     }
                 }
             }
@@ -1280,6 +1319,10 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
         tokensOut = backend?.tokensOut ?: tokensOut,
         cacheRead = backend?.cacheReadTokens ?: cacheRead,
         cacheWrite = backend?.cacheWriteTokens ?: cacheWrite,
+        ttftMs = backend?.ttftMs ?: ttftMs,
+        requestDurationMs = backend?.durationMs ?: requestDurationMs,
+        cost = backend?.cost ?: cost,
+        premiumRequests = backend?.premiumRequests ?: premiumRequests,
         outcome = outcome,
     )
 }

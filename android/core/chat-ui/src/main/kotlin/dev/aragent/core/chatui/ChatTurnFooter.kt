@@ -39,6 +39,13 @@ data class ChatTurnSummary(
     val tokensOut: Long? = null,
     val cacheRead: Long? = null,
     val cacheWrite: Long? = null,
+    /** First measured TTFT (ms) of the turn's requests; shown only when measured. */
+    val ttftMs: Long? = null,
+    /** Sum of per-request stream durations (ms) in this turn. */
+    val requestDurationMs: Long? = null,
+    /** Provider-reported cost summed over requests that reported one. */
+    val cost: Double? = null,
+    val premiumRequests: Long? = null,
     val outcome: ChatTurnOutcome = ChatTurnOutcome.Completed,
 )
 
@@ -135,24 +142,48 @@ fun ChatTurnFooter(
     }
 }
 
+private fun formatCost(cost: Double): String =
+    String.format(Locale.US, "%.4f", cost).trimEnd('0').trimEnd('.')
+
 @Composable
 private fun turnMetricsText(summary: ChatTurnSummary, durationMs: Long?): String {
     if (!summary.hasAssistant) return ""
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
-    val parts = ArrayList<String>(6)
-    // OMP footer shape: ↘ in ↷ out 💾 cache ⏱ duration ⚡ rate/s.
+    val parts = ArrayList<String>(8)
+    // OMP footer shape (usage-row.ts:35-72): ↘ in+cacheW ↷ out 💾 cacheRead
+    // ⏱ ttft ⚡ rate. Cache-read and cache-write stay separate counters:
+    // read is shown when > 0, write only when > 0 — never merged.
     val promptTokens = summary.tokensIn?.let { it + (summary.cacheWrite ?: 0L) }
     parts += "↘ ${promptTokens?.let { formatTokens(it) } ?: placeholder}"
     parts += "↷ ${summary.tokensOut?.let { formatTokens(it) } ?: placeholder}"
-    val cacheTotal = (summary.cacheRead ?: 0L) + (summary.cacheWrite ?: 0L)
-    if (cacheTotal > 0L) parts += "💾 ${formatTokens(cacheTotal)}"
+    summary.cacheRead?.takeIf { it > 0L }?.let { parts += "💾 ${formatTokens(it)}" }
+    summary.cacheWrite?.takeIf { it > 0L }?.let {
+        parts += stringResource(R.string.chat_metrics_cache_write, formatTokens(it))
+    }
+    summary.ttftMs?.takeIf { it > 0L }?.let { ttft ->
+        parts += stringResource(
+            R.string.chat_metrics_ttft,
+            if (ttft < 1000L) "${ttft}ms" else formatElapsed(ttft),
+        )
+    }
     durationMs?.takeIf { it > 0L }?.let { elapsed ->
         parts += "⏱ ${if (elapsed < 1000L) "${elapsed}ms" else formatElapsed(elapsed)}"
     }
+    // Throughput over summed per-request durations (OMP usage-row.ts:64-69:
+    // rate only when duration > 100ms), never over the whole multi-step
+    // turn wall-clock, which includes tool execution and idle gaps.
+    // Absent per-request durations hide the rate instead of fabricating it.
+    val requestDurationMs = summary.requestDurationMs
     val tokensOut = summary.tokensOut
-    if (durationMs != null && durationMs > 100L && tokensOut != null && tokensOut > 0L) {
-        val rate = tokensOut * 1000.0 / durationMs.toDouble()
+    if (requestDurationMs != null && requestDurationMs > 100L && tokensOut != null && tokensOut > 0L) {
+        val rate = tokensOut * 1000.0 / requestDurationMs.toDouble()
         parts += stringResource(R.string.chat_metrics_throughput, String.format(Locale.US, "%.1f", rate))
+    }
+    summary.cost?.takeIf { it > 0.0 }?.let { cost ->
+        parts += stringResource(R.string.chat_metrics_cost, formatCost(cost))
+    }
+    summary.premiumRequests?.takeIf { it > 0L }?.let { premium ->
+        parts += stringResource(R.string.chat_metrics_premium, formatTokens(premium))
     }
     return parts.joinToString(" ")
 }

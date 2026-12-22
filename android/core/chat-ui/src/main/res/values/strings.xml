@@ -9,6 +9,9 @@
     <string name="chat_metrics_cache">cache %1$s</string>
     <string name="chat_metrics_cache_read">cache r %1$s</string>
     <string name="chat_metrics_cache_write">cache w %1$s</string>
+    <string name="chat_metrics_ttft">ttft %1$s</string>
+    <string name="chat_metrics_cost">$%1$s</string>
+    <string name="chat_metrics_premium">★ %1$s</string>
     <string name="chat_metrics_in">in %1$s</string>
     <string name="chat_metrics_out">out %1$s</string>
     <string name="chat_metrics_placeholder">—</string>
