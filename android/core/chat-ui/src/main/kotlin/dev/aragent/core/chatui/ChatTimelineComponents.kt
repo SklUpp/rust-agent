@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
@@ -78,7 +77,7 @@ fun UserMessageBubble(
             modifier = Modifier
                 .fillMaxWidth()
                 .combinedClickable(
-                    onClick = { if (textOverflow) textExpanded = !textExpanded },
+                    onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
                     onLongClick = {
                         if (menuActions != null) {
                             menuExpanded = true
@@ -127,9 +126,9 @@ fun UserMessageBubble(
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.fillMaxWidth(),
                             maxLines = if (textExpanded) Int.MAX_VALUE else 4,
-                            onTextLayout = { textOverflow = it.hasVisualOverflow },
+                            onTextLayout = { if (!textExpanded) textOverflow = it.hasVisualOverflow },
                         )
-                        if (textOverflow) {
+                        if (textExpanded || textOverflow) {
                             Text(
                                 text = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
                                 style = MaterialTheme.typography.labelSmall,
@@ -294,7 +293,7 @@ fun AssistantMessageCard(
                             text = message.text,
                             modifier = Modifier.fillMaxWidth(),
                             blockLimit = if (textExpanded || message.streaming) Int.MAX_VALUE else 3,
-                            onTruncated = { textTruncated = it },
+                            onTruncated = { if (!textExpanded) textTruncated = it },
                         )
                     }
                     if (compact) {
@@ -302,7 +301,7 @@ fun AssistantMessageCard(
                     } else {
                         SelectionContainer { markdown() }
                     }
-                    if (textTruncated && !message.streaming) {
+                    if ((textExpanded || textTruncated) && !message.streaming) {
                         Text(
                             text = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
                             style = MaterialTheme.typography.labelSmall,
