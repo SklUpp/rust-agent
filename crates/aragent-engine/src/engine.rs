@@ -72,6 +72,11 @@ const MAX_GLOB_LIMIT: usize = 200;
 const MAX_GREP_MATCHES: usize = 100;
 const MAX_GREP_CONTEXT: usize = 20;
 
+/// Max consecutive read-only tool calls from one assistant step executed
+/// concurrently (bounded in-flight window in
+/// `execute_read_only_run_concurrent`).
+const MAX_CONCURRENT_READ_ONLY_TOOLS: usize = 4;
+
 fn signal_cancel(cancel_slot: &CancelSlot) {
 	if let Some(cancel) = cancel_slot
 		.lock()
@@ -1024,17 +1029,75 @@ impl SessionActor {
 			}
 
 			let mut cancelled = false;
-			for call in &assistant_data.tool_calls {
+			let tool_calls = &assistant_data.tool_calls;
+			let mut call_index = 0usize;
+			while call_index < tool_calls.len() {
+				let call = &tool_calls[call_index];
 				if cancelled || is_cancelled(&cancel) {
 					cancelled = true;
 					self
 						.append_tool_result(turn_id, call, &ToolExecution::failed(ApiError::cancelled()))
 						.await?;
+					call_index += 1;
 					continue;
+				}
+
+				// A maximal run of consecutive read-only calls (see
+				// `is_read_only_tool`) that all pass the `execute_call`
+				// preflight runs concurrently, bounded by
+				// `MAX_CONCURRENT_READ_ONLY_TOOLS`. Anything else —
+				// mutating tools, a run of one, ineligible calls
+				// (`Ask`/`Deny`/invalid) — falls through to the unchanged
+				// sequential `execute_call` path below, so mixed batches
+				// keep their relative order and sequential semantics.
+				if is_read_only_tool(&call.name) {
+					let mut run_end = call_index;
+					while run_end < tool_calls.len()
+						&& is_read_only_tool(&tool_calls[run_end].name)
+						&& self.read_only_call_is_concurrent_eligible(&tool_calls[run_end])
+					{
+						run_end += 1;
+					}
+					if run_end - call_index > 1 {
+						let run = &tool_calls[call_index..run_end];
+						// `ToolStarted` in call order, before any execution
+						// (all of them, like tools a model listed together).
+						for run_call in run {
+							self.emit(AgentEvent::ToolStarted {
+								session_id: self.session_id.clone(),
+								call_id: run_call.id.clone(),
+								name: run_call.name.clone(),
+								arguments: run_call.arguments.clone(),
+								args_summary: summarize_tool(&run_call.name, &run_call.arguments),
+							});
+						}
+						let executions = self.execute_read_only_run_concurrent(run, &cancel).await;
+						// Append results in CALL order, not completion
+						// order: the journal pairs each result with its
+						// assistant call, and history/timeline folds assume
+						// results follow the calls in emitted order.
+						for (run_call, mut execution) in run.iter().zip(executions) {
+							if is_cancelled(&cancel) && execution.ok {
+								cancelled = true;
+								execution = ToolExecution::failed(ApiError::cancelled());
+							}
+							if execution
+								.error
+								.as_ref()
+								.is_some_and(|error| error.code == ErrorCode::Cancelled)
+							{
+								cancelled = true;
+							}
+							self.append_tool_result(turn_id, run_call, &execution).await?;
+						}
+						call_index = run_end;
+						continue;
+					}
 				}
 
 				let execution = self.execute_call(call, &cancel, &mut cancelled).await?;
 				self.append_tool_result(turn_id, call, &execution).await?;
+				call_index += 1;
 			}
 
 			if cancelled || is_cancelled(&cancel) {
@@ -1140,6 +1203,87 @@ impl SessionActor {
 		Ok(execution)
 	}
 
+	/// A read-only call may join a concurrent run only under the same
+	/// preconditions `execute_call` checks before emitting `ToolStarted`:
+	/// non-empty id, valid arguments, and an unconditional `Allow` policy
+	/// verdict. `Ask` (interactive approval) and `Deny` calls stay on the
+	/// sequential path, which re-checks them and preserves their exact
+	/// legacy result/event behavior.
+	fn read_only_call_is_concurrent_eligible(&self, call: &ToolCall) -> bool {
+		!call.id.trim().is_empty()
+			&& validate_tool_arguments(&call.name, &call.arguments, &self.config).is_ok()
+			&& self.policy.evaluate(&call.name, &call.arguments) == PolicyAction::Allow
+	}
+
+	/// Executes one preflighted run of consecutive read-only calls with at
+	/// most `MAX_CONCURRENT_READ_ONLY_TOOLS` in flight (sliding window over
+	/// a `JoinSet`). The caller has already emitted `ToolStarted` for every
+	/// call in call order; results are returned indexed by call position
+	/// (not completion order) so the caller can journal them in call
+	/// order. Each task races its port call against `wait_cancelled` on a
+	/// cloned `CancelSignal`: `FileSearch` methods also receive the signal
+	/// directly, while the `Workspace::read_text` port takes no signal, so
+	/// the race is what drops an in-flight read promptly on cancellation
+	/// (shutdown drops the `JoinSet`, aborting any stragglers).
+	async fn execute_read_only_run_concurrent(
+		&self,
+		calls: &[ToolCall],
+		cancel: &CancelSignal,
+	) -> Vec<ToolExecution> {
+		let mut results: Vec<Option<ToolExecution>> = calls.iter().map(|_| None).collect();
+		let mut join_set = tokio::task::JoinSet::new();
+		let mut next_index = 0usize;
+		while next_index < calls.len() || !join_set.is_empty() {
+			while next_index < calls.len() && join_set.len() < MAX_CONCURRENT_READ_ONLY_TOOLS {
+				let index = next_index;
+				next_index += 1;
+				let ports = ReadOnlyPorts {
+					workspace: Arc::clone(&self.workspace),
+					file_search: Arc::clone(&self.file_search),
+					max_output_bytes: self.config.max_output_bytes,
+				};
+				let name = calls[index].name.clone();
+				let args = calls[index].arguments.clone();
+				let mut cancel_wait = cancel.clone();
+				let tool_cancel = cancel.clone();
+				join_set.spawn(async move {
+					let result = tokio::select! {
+						biased;
+						_ = wait_cancelled(&mut cancel_wait) => Err(ApiError::cancelled()),
+						result = ports.execute_read_only_tool(&name, &args, &tool_cancel) => result,
+					};
+					let execution = match result {
+						Ok(execution) => execution,
+						Err(error) => {
+							if is_cancelled(&tool_cancel) || error.code == ErrorCode::Cancelled {
+								ToolExecution::failed(ApiError::cancelled())
+							} else {
+								ToolExecution::failed(error)
+							}
+						},
+					};
+					(index, execution)
+				});
+			}
+			match join_set.join_next().await {
+				Some(Ok((index, execution))) => results[index] = Some(execution),
+				Some(Err(_join_error)) => {
+					// Panicked/aborted task: its slot stays `None` and is
+					// filled with an internal error below.
+				},
+				None => break,
+			}
+		}
+		results
+			.into_iter()
+			.map(|slot| {
+				slot.unwrap_or_else(|| {
+					ToolExecution::failed(ApiError::internal("read-only tool task failed"))
+				})
+			})
+			.collect()
+	}
+
 	async fn execute_tool(
 		&mut self,
 		name: &str,
@@ -1149,16 +1293,16 @@ impl SessionActor {
 		if is_cancelled(cancel) {
 			return Err(ApiError::cancelled());
 		}
+		if is_read_only_tool(name) {
+			let ports = ReadOnlyPorts {
+				workspace: Arc::clone(&self.workspace),
+				file_search: Arc::clone(&self.file_search),
+				max_output_bytes: self.config.max_output_bytes,
+			};
+			return ports.execute_read_only_tool(name, args, cancel).await;
+		}
 		let max = self.config.max_output_bytes;
 		match name {
-			"read" => {
-				let path = required_nonempty_str(args, "path")?;
-				let offset = optional_usize(args, "offset")?;
-				let limit = optional_usize(args, "limit")?.map(|limit| limit.max(1));
-				let text = self.workspace.read_text(path, offset, limit).await?;
-				let (content, truncated) = truncate_head(&text, max);
-				Ok(ToolExecution::success(content, truncated))
-			},
 			"write" => {
 				let path = required_nonempty_str(args, "path")?;
 				let content = required_str(args, "content")?;
@@ -1225,6 +1369,128 @@ impl SessionActor {
 					));
 				}
 				Ok(execution)
+			},
+			// todo: state machine adapted from crates/pi-agent/src/tools/todo.rs
+			// (phases init/start/done/block/append/view and friends); state is
+			// the actor's in-memory Vec, result is the JSON phases text.
+			"todo" => Ok(self.execute_todo(args)),
+			// think: stateless scratchpad adapted from
+			// crates/pi-agent/src/tools/think.rs:51-62 — the result is the
+			// opaque legacy marker and the thoughts are never stored.
+			"think" => {
+				let _ = required_str(args, "thoughts")?;
+				Ok(ToolExecution::success("------".to_string(), false)
+					.with_details(Some(json!({"recorded": true}))))
+			},
+			_ => Err(ApiError::invalid_request(format!("unknown tool: {name}"))),
+		}
+	}
+
+	/// Adapted from the legacy `TodoTool::execute`
+	/// (crates/pi-agent/src/tools/todo.rs execute): resolve params (with the
+	/// missing-`op` inference), apply to a clone, discard the whole batch on
+	/// any error, normalize the single in-progress pointer, and commit only
+	/// on success. The result content is the JSON details text (legacy
+	/// `details`) including the rendered summary, so generic tool cards show
+	/// phases/statuses verbatim; storage is always `memory` in this slice.
+	fn execute_todo(&mut self, args: &Value) -> ToolExecution {
+		let previous = self.todo_phases.clone();
+		let params = match resolve_todo_params(args, !previous.is_empty()) {
+			Ok(params) => params,
+			Err(message) => {
+				let details = json!({"phases": previous, "storage": "memory", "error": message});
+				let content = serde_json::to_string(&details).unwrap_or_default();
+				let message = details["error"]
+					.as_str()
+					.unwrap_or("invalid todo arguments")
+					.to_string();
+				return ToolExecution {
+					ok: false,
+					content: Some(content),
+					error: Some(ApiError::invalid_request(message)),
+					truncated: false,
+					edit_context_before: None,
+					edit_context_after: None,
+					details: Some(details),
+				};
+			},
+		};
+		let op = params.op.unwrap_or(TodoOp::View);
+		let read_only = op == TodoOp::View;
+		let (updated, errors) = if read_only {
+			(Vec::new(), Vec::new())
+		} else {
+			apply_todo_params(&previous, &params)
+		};
+		let failed = !errors.is_empty();
+		let changed = !read_only && !failed;
+		let effective = if changed { &updated } else { &previous };
+		let summary = format_todo_summary(effective, &errors, read_only);
+		let mut details = json!({
+			"op": op.as_str(),
+			"phases": effective,
+			"storage": "memory",
+			"summary": summary,
+		});
+		if changed {
+			let completed = todo_completion_transitions(&previous, &updated);
+			if !completed.is_empty() {
+				details["completedTasks"] = serde_json::to_value(&completed).unwrap_or(Value::Null);
+			}
+			self.todo_phases = updated;
+		}
+		let content = serde_json::to_string(&details).unwrap_or_default();
+		if failed {
+			ToolExecution {
+				ok: false,
+				content: Some(content),
+				error: Some(ApiError::invalid_request(format!(
+					"todo operation failed: {}",
+					errors.join("; ")
+				))),
+				truncated: false,
+				edit_context_before: None,
+				edit_context_after: None,
+				details: Some(details),
+			}
+		} else {
+			ToolExecution::success(content, false).with_details(Some(details))
+		}
+	}
+}
+
+/// Owned read-only ports extracted from `SessionActor::execute_tool` so a
+/// run of consecutive read-only calls can execute concurrently without
+/// sharing the actor (the only writable journal owner). The `read` arm
+/// uses only `Workspace::read_text`; `glob`/`grep`/`ast_grep` use only
+/// `FileSearch` methods, which take a `CancelSignal` (ports.rs) and never
+/// write. Mutating arms (`write`/`edit`/`bash`/`todo`/`think`) stay in
+/// `execute_tool` on the sequential path.
+struct ReadOnlyPorts {
+	workspace: Arc<dyn Workspace>,
+	file_search: Arc<dyn FileSearch>,
+	max_output_bytes: usize,
+}
+
+impl ReadOnlyPorts {
+	async fn execute_read_only_tool(
+		&self,
+		name: &str,
+		args: &Value,
+		cancel: &CancelSignal,
+	) -> Result<ToolExecution> {
+		if is_cancelled(cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let max = self.max_output_bytes;
+		match name {
+			"read" => {
+				let path = required_nonempty_str(args, "path")?;
+				let offset = optional_usize(args, "offset")?;
+				let limit = optional_usize(args, "limit")?.map(|limit| limit.max(1));
+				let text = self.workspace.read_text(path, offset, limit).await?;
+				let (content, truncated) = truncate_head(&text, max);
+				Ok(ToolExecution::success(content, truncated))
 			},
 			// glob: legacy defaults/clamps adapted from
 			// crates/pi-agent/src/tools/mod.rs:4025-4044 (DEFAULT_GLOB_LIMIT =
@@ -1340,91 +1606,7 @@ impl SessionActor {
 				let (content, truncated) = truncate_head(&text, max);
 				Ok(ToolExecution::success(content, truncated))
 			},
-			// todo: state machine adapted from crates/pi-agent/src/tools/todo.rs
-			// (phases init/start/done/block/append/view and friends); state is
-			// the actor's in-memory Vec, result is the JSON phases text.
-			"todo" => Ok(self.execute_todo(args)),
-			// think: stateless scratchpad adapted from
-			// crates/pi-agent/src/tools/think.rs:51-62 — the result is the
-			// opaque legacy marker and the thoughts are never stored.
-			"think" => {
-				let _ = required_str(args, "thoughts")?;
-				Ok(ToolExecution::success("------".to_string(), false)
-					.with_details(Some(json!({"recorded": true}))))
-			},
 			_ => Err(ApiError::invalid_request(format!("unknown tool: {name}"))),
-		}
-	}
-
-	/// Adapted from the legacy `TodoTool::execute`
-	/// (crates/pi-agent/src/tools/todo.rs execute): resolve params (with the
-	/// missing-`op` inference), apply to a clone, discard the whole batch on
-	/// any error, normalize the single in-progress pointer, and commit only
-	/// on success. The result content is the JSON details text (legacy
-	/// `details`) including the rendered summary, so generic tool cards show
-	/// phases/statuses verbatim; storage is always `memory` in this slice.
-	fn execute_todo(&mut self, args: &Value) -> ToolExecution {
-		let previous = self.todo_phases.clone();
-		let params = match resolve_todo_params(args, !previous.is_empty()) {
-			Ok(params) => params,
-			Err(message) => {
-				let details = json!({"phases": previous, "storage": "memory", "error": message});
-				let content = serde_json::to_string(&details).unwrap_or_default();
-				let message = details["error"]
-					.as_str()
-					.unwrap_or("invalid todo arguments")
-					.to_string();
-				return ToolExecution {
-					ok: false,
-					content: Some(content),
-					error: Some(ApiError::invalid_request(message)),
-					truncated: false,
-					edit_context_before: None,
-					edit_context_after: None,
-					details: Some(details),
-				};
-			},
-		};
-		let op = params.op.unwrap_or(TodoOp::View);
-		let read_only = op == TodoOp::View;
-		let (updated, errors) = if read_only {
-			(Vec::new(), Vec::new())
-		} else {
-			apply_todo_params(&previous, &params)
-		};
-		let failed = !errors.is_empty();
-		let changed = !read_only && !failed;
-		let effective = if changed { &updated } else { &previous };
-		let summary = format_todo_summary(effective, &errors, read_only);
-		let mut details = json!({
-			"op": op.as_str(),
-			"phases": effective,
-			"storage": "memory",
-			"summary": summary,
-		});
-		if changed {
-			let completed = todo_completion_transitions(&previous, &updated);
-			if !completed.is_empty() {
-				details["completedTasks"] = serde_json::to_value(&completed).unwrap_or(Value::Null);
-			}
-			self.todo_phases = updated;
-		}
-		let content = serde_json::to_string(&details).unwrap_or_default();
-		if failed {
-			ToolExecution {
-				ok: false,
-				content: Some(content),
-				error: Some(ApiError::invalid_request(format!(
-					"todo operation failed: {}",
-					errors.join("; ")
-				))),
-				truncated: false,
-				edit_context_before: None,
-				edit_context_after: None,
-				details: Some(details),
-			}
-		} else {
-			ToolExecution::success(content, false).with_details(Some(details))
 		}
 	}
 }
@@ -2506,6 +2688,17 @@ fn combine_output(output: &crate::ports::ShellOutput) -> String {
 		combined.push_str(&output.stderr);
 	}
 	combined
+}
+
+/// Read-only tools, verified against the engine ports: `read` only calls
+/// `Workspace::read_text` (ports.rs `Workspace` also has `write_text` /
+/// `edit_text`), and `glob`/`grep`/`ast_grep` only call `FileSearch`
+/// methods (`list_files` / `grep_text` / `ast_grep_text`), which take a
+/// `CancelSignal` and never write. Everything with effects (`write`,
+/// `edit`, `bash`, `todo`, `think`, and any future `apply_patch` / `ask` /
+/// `eval`) stays on the strictly sequential path in `run_turn`.
+fn is_read_only_tool(name: &str) -> bool {
+	matches!(name, "read" | "glob" | "grep" | "ast_grep")
 }
 
 fn summarize_tool(name: &str, args: &Value) -> String {
@@ -4162,6 +4355,265 @@ mod tests {
 			workspace.read_text("a.txt", None, None).await.is_err(),
 			"truncated write must not execute"
 		);
+		host.shutdown().await;
+	}
+
+	/// Workspace double whose reads rendezvous: each `read_text` records
+	/// the in-flight count and waits at a barrier until `parties` reads
+	/// are concurrently inside, so a sequential executor times out and
+	/// fails the read instead of hanging the test.
+	struct BarrierWorkspace {
+		files: Mutex<HashMap<String, String>>,
+		barrier: Arc<tokio::sync::Barrier>,
+		in_flight: std::sync::atomic::AtomicUsize,
+		max_in_flight: std::sync::atomic::AtomicUsize,
+	}
+
+	#[async_trait::async_trait]
+	impl Workspace for BarrierWorkspace {
+		async fn read_text(
+			&self,
+			path: &str,
+			_offset: Option<usize>,
+			_limit: Option<usize>,
+		) -> Result<String> {
+			// Missing files (e.g. context-file probes at turn start)
+			// fail fast without rendezvousing; only seeded files wait.
+			let Some(text) = self.files.lock().expect("files").get(path).cloned() else {
+				return Err(ApiError::new(ErrorCode::NotFound, "file not found"));
+			};
+			let now_in_flight = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+			self.max_in_flight.fetch_max(now_in_flight, Ordering::SeqCst);
+			let rendezvous =
+				tokio::time::timeout(Duration::from_secs(2), self.barrier.wait()).await;
+			self.in_flight.fetch_sub(1, Ordering::SeqCst);
+			if rendezvous.is_err() {
+				return Err(ApiError::internal("reads did not overlap"));
+			}
+			Ok(text)
+		}
+
+		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
+			self.files.lock().expect("files").insert(path.to_string(), content.to_string());
+			Ok(())
+		}
+
+		async fn edit_text(&self, _path: &str, _old: &str, _new: &str) -> Result<()> {
+			Err(ApiError::internal("edit not used by barrier workspace"))
+		}
+	}
+
+	#[tokio::test]
+	async fn consecutive_read_only_calls_run_concurrently_and_journal_in_call_order() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let mut files = HashMap::new();
+		files.insert("a.txt".to_string(), "A".to_string());
+		files.insert("b.txt".to_string(), "B".to_string());
+		files.insert("c.txt".to_string(), "C".to_string());
+		let barrier_workspace = Arc::new(BarrierWorkspace {
+			files: Mutex::new(files),
+			barrier: Arc::new(tokio::sync::Barrier::new(3)),
+			in_flight: std::sync::atomic::AtomicUsize::new(0),
+			max_in_flight: std::sync::atomic::AtomicUsize::new(0),
+		});
+		let workspace: Arc<dyn Workspace> = Arc::clone(&barrier_workspace);
+		let mut responses = std::collections::VecDeque::new();
+		responses.push_back(ModelResponse {
+			text: String::new(),
+			tool_calls: vec![
+				ToolCall {
+					id: "c1".to_string(),
+					name: "read".to_string(),
+					arguments: json!({"path": "a.txt"}),
+				},
+				ToolCall {
+					id: "c2".to_string(),
+					name: "read".to_string(),
+					arguments: json!({"path": "b.txt"}),
+				},
+				ToolCall {
+					id: "c3".to_string(),
+					name: "read".to_string(),
+					arguments: json!({"path": "c.txt"}),
+				},
+			],
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("tool_calls".to_string()),
+		});
+		responses.push_back(ModelResponse {
+			text: "ok".to_string(),
+			tool_calls: Vec::new(),
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("stop".to_string()),
+		});
+		let host = AppHost::new(
+			Arc::new(MemorySessionLog::default()),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::clone(&requests),
+			}),
+			workspace,
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+		wait_for_completed(&sink_events, 1).await;
+		assert!(
+			barrier_workspace.max_in_flight.load(Ordering::SeqCst) >= 2,
+			"consecutive reads overlapped (max in flight {})",
+			barrier_workspace.max_in_flight.load(Ordering::SeqCst)
+		);
+		let events = sink_events.lock().expect("events");
+		let started: Vec<String> = events
+			.iter()
+			.filter_map(|event| match event {
+				AgentEvent::ToolStarted { call_id, .. } => Some(call_id.clone()),
+				_ => None,
+			})
+			.collect();
+		let results: Vec<(String, bool, Option<String>)> = events
+			.iter()
+			.filter_map(|event| match event {
+				AgentEvent::ToolResult { call_id, ok, content, .. } => {
+					Some((call_id.clone(), *ok, content.clone()))
+				},
+				_ => None,
+			})
+			.collect();
+		assert_eq!(started, ["c1", "c2", "c3"]);
+		assert_eq!(
+			results,
+			vec![
+				("c1".to_string(), true, Some("A".to_string())),
+				("c2".to_string(), true, Some("B".to_string())),
+				("c3".to_string(), true, Some("C".to_string())),
+			]
+		);
+		let last_started_at = events
+			.iter()
+			.rposition(|event| matches!(event, AgentEvent::ToolStarted { .. }))
+			.expect("tool started events");
+		let first_result_at = events
+			.iter()
+			.position(|event| matches!(event, AgentEvent::ToolResult { .. }))
+			.expect("tool result events");
+		assert!(
+			last_started_at < first_result_at,
+			"all ToolStarted events precede execution results"
+		);
+		drop(events);
+		host.shutdown().await;
+	}
+
+	#[tokio::test]
+	async fn mixed_batch_keeps_order_and_mutating_tools_stay_sequential() {
+		let sink_events = Arc::new(Mutex::new(Vec::new()));
+		let requests = Arc::new(Mutex::new(Vec::new()));
+		let workspace: Arc<dyn Workspace> = Arc::new(MemoryWorkspace::default());
+		workspace.write_text("a.txt", "old").await.expect("seed file");
+		let mut responses = std::collections::VecDeque::new();
+		responses.push_back(ModelResponse {
+			text: String::new(),
+			tool_calls: vec![
+				ToolCall {
+					id: "c1".to_string(),
+					name: "read".to_string(),
+					arguments: json!({"path": "a.txt"}),
+				},
+				ToolCall {
+					id: "c2".to_string(),
+					name: "write".to_string(),
+					arguments: json!({"path": "a.txt", "content": "new"}),
+				},
+				ToolCall {
+					id: "c3".to_string(),
+					name: "read".to_string(),
+					arguments: json!({"path": "a.txt"}),
+				},
+			],
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("tool_calls".to_string()),
+		});
+		responses.push_back(ModelResponse {
+			text: "ok".to_string(),
+			tool_calls: Vec::new(),
+			reasoning: String::new(),
+			usage: None,
+			finish_reason: Some("stop".to_string()),
+		});
+		let host = AppHost::new(
+			Arc::new(MemorySessionLog::default()),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(responses),
+				requests: Arc::clone(&requests),
+			}),
+			Arc::clone(&workspace),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		);
+		let created = host.execute("session.create", json!({})).await.expect("create session");
+		let session_id = created["session"]["header"]["session_id"]
+			.as_str()
+			.expect("session id")
+			.to_string();
+		host.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+		wait_for_completed(&sink_events, 1).await;
+		let events = sink_events.lock().expect("events");
+		let started: Vec<String> = events
+			.iter()
+			.filter_map(|event| match event {
+				AgentEvent::ToolStarted { call_id, .. } => Some(call_id.clone()),
+				_ => None,
+			})
+			.collect();
+		let results: Vec<(String, bool, Option<String>)> = events
+			.iter()
+			.filter_map(|event| match event {
+				AgentEvent::ToolResult { call_id, ok, content, .. } => {
+					Some((call_id.clone(), *ok, content.clone()))
+				},
+				_ => None,
+			})
+			.collect();
+		assert_eq!(started, ["c1", "c2", "c3"]);
+		// The write in the middle is sequential: the first read sees the
+		// old content, the trailing read sees the new content.
+		assert_eq!(
+			results,
+			vec![
+				("c1".to_string(), true, Some("old".to_string())),
+				("c2".to_string(), true, Some("ok".to_string())),
+				("c3".to_string(), true, Some("new".to_string())),
+			]
+		);
+		drop(events);
 		host.shutdown().await;
 	}
 
