@@ -127,7 +127,7 @@ struct SessionActor {
 	/// adapted): starts empty per actor and is lost on resume in this slice —
 	/// no journaling yet, by design.
 	todo_phases: Vec<TodoPhase>,
-	model_windows: HashMap<String, Option<u64>>,
+	model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
 	running: Arc<AtomicBool>,
 	cancel_slot: CancelSlot,
 }
@@ -206,6 +206,7 @@ impl SessionActor {
 		approval: Arc<dyn ApprovalPort>,
 		sink: Arc<dyn EventSink>,
 		config: EngineConfig,
+		model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
 		running: Arc<AtomicBool>,
 		cancel_slot: CancelSlot,
 	) -> Self {
@@ -220,7 +221,7 @@ impl SessionActor {
 			shell,
 			file_search,
 			todo_phases: Vec::new(),
-			model_windows: HashMap::new(),
+			model_windows,
 			policy,
 			approval,
 			sink,
@@ -368,38 +369,27 @@ impl SessionActor {
 		self.sink.emit(event);
 	}
 
-	async fn model_window(&mut self, model_id: &str) -> Option<u64> {
-		if let Some(cached) = self.model_windows.get(model_id) {
-			return *cached;
-		}
-		let window = match self.model.list_models().await {
-			Ok(models) => models
-				.into_iter()
-				.find(|m| m.id == model_id)
-				.and_then(|m| m.context_window)
-				.filter(|w| *w > 0),
-			Err(_) => None,
-		};
-		self.model_windows.insert(model_id.to_string(), window);
-		window
+	fn cached_window(&self, model_id: &str) -> Option<u64> {
+		self.model_windows.read().ok()?.get(model_id).copied()
 	}
 
-	async fn context_for(&mut self, data: &AssistantMessageData) -> Option<ContextUsage> {
+	fn context_for(&self, data: &AssistantMessageData) -> Option<ContextUsage> {
 		let usage = data.usage.as_ref()?;
-		let window = match data.model.as_deref() {
-			Some(model_id) if !model_id.is_empty() => self.model_window(model_id).await,
-			_ => None,
-		};
+		let window = data
+			.model
+			.as_deref()
+			.filter(|id| !id.is_empty())
+			.and_then(|id| self.cached_window(id));
 		Some(ContextUsage::from_usage(usage, window))
 	}
 
 	async fn append_event(&mut self, kind: EventKind) -> Result<JournalEvent> {
-		let context = match &kind {
-			EventKind::AssistantMessage { data, .. } => self.context_for(data).await,
-			_ => None,
-		};
 		let event = self.writer.append(kind).await?;
 		self.apply_history(&event);
+		let context = match &event.kind {
+			EventKind::AssistantMessage { data, .. } => self.context_for(data),
+			_ => None,
+		};
 		self.emit_journal_event(&event, context);
 		Ok(event)
 	}
@@ -1974,6 +1964,7 @@ pub struct AppHost {
 	active: tokio::sync::Mutex<Option<ActiveSession>>,
 	prompt_gate: tokio::sync::Mutex<()>,
 	lifecycle_gate: tokio::sync::Mutex<()>,
+	model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
 }
 
 impl AppHost {
@@ -2002,6 +1993,7 @@ impl AppHost {
 			active: tokio::sync::Mutex::new(None),
 			prompt_gate: tokio::sync::Mutex::new(()),
 			lifecycle_gate: tokio::sync::Mutex::new(()),
+			model_windows: Arc::new(std::sync::RwLock::new(HashMap::new())),
 		})
 	}
 
@@ -2095,6 +2087,13 @@ impl AppHost {
 			},
 			"models.list" => {
 				let models = self.model.list_models().await?;
+				if let Ok(mut cache) = self.model_windows.write() {
+					for model in &models {
+						if let Some(window) = model.context_window.filter(|w| *w > 0) {
+							cache.insert(model.id.clone(), window);
+						}
+					}
+				}
 				Ok(json!({"models": models}))
 			},
 			other => Err(invalid_method(other)),
@@ -2273,17 +2272,16 @@ impl AppHost {
 			_ => None,
 		}) {
 			Some((usage, model_id)) => {
-				let window = match model_id.as_deref() {
-					Some(id) if !id.is_empty() => match self.model.list_models().await {
-						Ok(models) => models
-							.into_iter()
-							.find(|m| m.id == id)
-							.and_then(|m| m.context_window)
-							.filter(|w| *w > 0),
-						Err(_) => None,
-					},
-					_ => None,
-				};
+				let window = model_id
+					.as_deref()
+					.filter(|id| !id.is_empty())
+					.and_then(|id| {
+						self
+							.model_windows
+							.read()
+							.ok()
+							.and_then(|cache| cache.get(id).copied())
+					});
 				Some(ContextUsage::from_usage(&usage, window))
 			},
 			None => None,
@@ -2307,6 +2305,7 @@ impl AppHost {
 			self.approval.clone(),
 			self.sink.clone(),
 			self.config.clone(),
+			self.model_windows.clone(),
 			running,
 			cancel_slot.clone(),
 		);
@@ -3351,6 +3350,7 @@ mod tests {
 			Arc::new(AllowApproval),
 			Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
 			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+			Arc::new(std::sync::RwLock::new(HashMap::new())),
 			Arc::new(AtomicBool::new(false)),
 			Arc::new(Mutex::new(None)),
 		)

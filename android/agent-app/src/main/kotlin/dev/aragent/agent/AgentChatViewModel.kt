@@ -1194,6 +1194,7 @@ class AgentChatViewModel(
                 sessionInfo = UiSessionInfo(),
                 phase = UiPhase.Connecting,
                 error = null,
+                contextPercent = null,
             )
         }
         val connected = runtime.connect()
@@ -1634,8 +1635,9 @@ class AgentChatViewModel(
                     messageSeqById[fallbackMessageId] = assistantSeq
                     messageId?.let { messageSeqById[it] = assistantSeq }
                 }
-                val percent = event.objectOrNull("context")?.longOrNull("percent")?.toInt()
-                if (percent != null) {
+                val contextObj = event.objectOrNull("context")
+                if (contextObj != null) {
+                    val percent = contextObj.longOrNull("percent")?.toInt()
                     _state.update { it.copy(contextPercent = percent) }
                 }
                 currentAssistantMessageId = null
