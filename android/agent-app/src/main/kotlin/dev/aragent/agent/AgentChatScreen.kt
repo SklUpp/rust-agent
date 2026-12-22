@@ -557,7 +557,7 @@ private fun ChatContent(
             draft = state.input,
             streaming = state.running,
             enabled = state.connected && state.sessionId != null,
-            sendEnabled = state.model.isNotBlank(),
+            sendEnabled = state.model.isNotBlank() && !state.sessionInfo.corrupt,
             placeholder = placeholder,
             onDraftChange = viewModel::updateInput,
             onSend = viewModel::sendMessage,

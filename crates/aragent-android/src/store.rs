@@ -794,6 +794,32 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn valid_prefix_before_corrupt_line_is_kept_read_only() {
+		let dir = temp_dir("aragent-store");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-one", "default").await.expect("create");
+		{
+			let mut opened = store.open_writer("s-one").await.expect("open");
+			opened.writer.append(user("first")).await.expect("append 1");
+			opened.writer.append(user("second")).await.expect("append 2");
+		}
+		let path = dir.join("s-one.jsonl");
+		let mut file = OpenOptions::new().append(true).open(&path).expect("append open");
+		file.write_all(b"{broken}\n").expect("bad line");
+		drop(file);
+		let before = fs::read(&path).expect("read");
+		let mut opened = store.open_writer("s-one").await.expect("read-only open");
+		assert!(opened.corrupt);
+		assert_eq!(opened.events.len(), 2);
+		assert_eq!(opened.events[0].seq, 1);
+		assert_eq!(opened.events[1].seq, 2);
+		let error = opened.writer.append(user("x")).await.err().expect("read-only append");
+		assert_eq!(error.code, ErrorCode::Corrupt);
+		assert_eq!(fs::read(&path).expect("read"), before);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
 	async fn list_does_not_mutate_journals_and_caps_header_reads() {
 		let dir = temp_dir("aragent-store");
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
