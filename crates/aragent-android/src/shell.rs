@@ -355,6 +355,26 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn subshell_cwd_changes_dir_without_touching_session_cwd() {
+		// The engine's bash `cwd` wrapping: `(cd -- <quoted> && <command>)`
+		// must run in the target dir while the persistent session cwd
+		// stays at the workspace root.
+		let workspace = temp_workspace();
+		std::fs::create_dir_all(workspace.join("sub")).expect("sub dir");
+		let shell = PiShellAdapter::new(workspace.clone(), 10_000, 65_536).expect("shell");
+		let canonical = std::fs::canonicalize(&workspace).expect("canonical");
+		let (_tx, rx) = watch::channel(false);
+		let sub = canonical.join("sub");
+		let wrapped = format!("(cd -- '{}' && pwd)", sub.display());
+		let inside = shell.exec(&wrapped, None, rx.clone()).await.expect("wrapped pwd");
+		assert_eq!(inside.exit_code, Some(0), "wrapped: {wrapped} -> {}", inside.stdout);
+		assert_eq!(inside.stdout.trim(), &*sub.to_string_lossy(), "runs in sub dir");
+		let after = shell.exec("pwd", None, rx).await.expect("pwd after");
+		assert_eq!(after.stdout.trim(), &*canonical.to_string_lossy(), "session cwd unchanged");
+		let _ = std::fs::remove_dir_all(workspace);
+	}
+
+	#[tokio::test]
 	async fn timeout_is_reported_without_hanging() {
 		let workspace = temp_workspace();
 		let shell = PiShellAdapter::new(workspace.clone(), 200, 1024).expect("shell");

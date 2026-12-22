@@ -376,63 +376,98 @@ impl FileSearch for WalkerFileSearch {
 			let display = self.display_rel(path);
 			let is_skipping_file = can_paginate && total_matching_files < request.skip;
 			let mut file_matched = false;
-			let mut file_lines: Vec<String> = Vec::new();
+			let mut file_lines: Vec<(String, bool)> = Vec::new();
+			let mut file_match_count = 0usize;
+			let mut file_capped = false;
+			// `limit` counts matches only (OMP grep.ts:568-624); context
+			// lines never consume the match or per-file budgets.
+			let budget = match_limit.saturating_sub(matches).min(per_file_cap);
 			if request.multiline {
-				for matched in regex.find_iter(&file_text) {
+				let hits: Vec<_> = regex.find_iter(&file_text).collect();
+				if !hits.is_empty() {
 					file_matched = true;
-					if is_skipping_file {
-						break;
+				}
+				if !is_skipping_file {
+					for matched in hits.iter().take(budget) {
+						let line_no = file_text[..matched.start()]
+							.bytes()
+							.filter(|byte| *byte == b'\n')
+							.count() + 1;
+						let snippet = cap_chars(&matched.as_str().replace('\n', "\\n"), MAX_GREP_LINE_CHARS);
+						file_lines.push((format!("{display}:{line_no}: {snippet}\n"), true));
+						file_match_count += 1;
 					}
-					let line_no = file_text[..matched.start()]
-						.bytes()
-						.filter(|byte| *byte == b'\n')
-						.count() + 1;
-					let snippet = cap_chars(&matched.as_str().replace('\n', "\\n"), MAX_GREP_LINE_CHARS);
-					file_lines.push(format!("{display}:{line_no}: {snippet}\n"));
-					if matches + file_lines.len() >= match_limit {
-						break;
-					}
+					file_capped = hits.len() > file_match_count && budget == per_file_cap && per_file_cap != usize::MAX;
 				}
 			} else {
 				let lines: Vec<&str> = file_text.lines().collect();
+				let mut matched_indexes: Vec<usize> = Vec::new();
 				for (number, line) in lines.iter().enumerate() {
 					if *cancel.borrow() {
 						return Err(ApiError::cancelled());
 					}
-					if !regex.is_match(line) {
-						continue;
+					if regex.is_match(line) {
+						matched_indexes.push(number);
 					}
+				}
+				if !matched_indexes.is_empty() {
 					file_matched = true;
-					if is_skipping_file {
-						break;
+				}
+				if !is_skipping_file {
+					// Forward-only deduped context (OMP grep.ts makeVirtualMatch/
+					// buildVirtualMatches): context starts after the previous
+					// match's last emitted line and stops before the next
+					// match line, so line numbers never repeat or rewind.
+					let mut last_emitted: Option<usize> = None;
+					for (index, &number) in matched_indexes.iter().enumerate() {
+						if file_match_count >= budget {
+							break;
+						}
+						let before_start = number
+							.saturating_sub(context_lines)
+							.max(last_emitted.map_or(0, |last| last + 1));
+						for ctx_index in before_start..number {
+							let line_str = cap_chars(lines[ctx_index].trim(), MAX_GREP_LINE_CHARS);
+							file_lines.push((format!("{display}:{}- {line_str}\n", ctx_index + 1), false));
+						}
+						let line_str = cap_chars(lines[number].trim(), MAX_GREP_LINE_CHARS);
+						file_lines.push((format!("{display}:{}: {line_str}\n", number + 1), true));
+						file_match_count += 1;
+						let mut last = number;
+						let after_end = (number + context_lines + 1)
+							.min(lines.len())
+							.min(matched_indexes.get(index + 1).copied().unwrap_or(usize::MAX));
+						for ctx_index in (number + 1)..after_end {
+							let line_str = cap_chars(lines[ctx_index].trim(), MAX_GREP_LINE_CHARS);
+							file_lines.push((format!("{display}:{}- {line_str}\n", ctx_index + 1), false));
+							last = ctx_index;
+						}
+						last_emitted = Some(last);
 					}
-					let start = number.saturating_sub(context_lines);
-					let end = (number + context_lines + 1).min(lines.len());
-					for ctx_index in start..end {
-						let marker = if ctx_index == number { ':' } else { '-' };
-						let line_str = cap_chars(lines[ctx_index].trim(), MAX_GREP_LINE_CHARS);
-						file_lines.push(format!("{display}:{}{marker} {line_str}\n", ctx_index + 1));
-					}
-					if matches + file_lines.len() >= match_limit {
-						break;
-					}
+					file_capped = matched_indexes.len() > file_match_count
+						&& budget == per_file_cap
+						&& per_file_cap != usize::MAX;
 				}
 			}
 			if file_matched {
 				total_matching_files += 1;
 				if !is_skipping_file {
-					let mut file_appended = 0usize;
-					for line in file_lines {
-						if matches >= match_limit {
+					if file_capped {
+						capped_files += 1;
+					}
+					let mut file_appended_matches = 0usize;
+					for (line, is_match) in file_lines {
+						if is_match && matches >= match_limit {
 							break;
 						}
-						if file_appended >= per_file_cap {
-							capped_files += 1;
+						if is_match && file_appended_matches >= per_file_cap {
 							break;
 						}
 						output.push_str(&line);
-						matches += 1;
-						file_appended += 1;
+						if is_match {
+							matches += 1;
+							file_appended_matches += 1;
+						}
 					}
 				}
 			}
@@ -1012,6 +1047,46 @@ mod tests {
 			search.grep_text(&request(Some("hot1.txt")), cancel).await.expect("single grep");
 		assert_eq!(single.matches("hot1.txt:").count(), 25, "single uncapped: {single}");
 		assert!(!single.contains("capped at"), "no trailer: {single}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn grep_context_forward_dedupe_and_limit_counts_matches_only() {
+		let dir = std::env::temp_dir().join(format!(
+			"aragent-file-search-test-{}",
+			aragent_engine::unique_id("test")
+		));
+		fs::create_dir_all(&dir).expect("dir");
+		fs::write(
+			dir.join("ctx.txt"),
+			"ctx1\nneedle one\nctx2\nctx3\nneedle two\nctx4\nctx5\n",
+		)
+		.expect("ctx file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let request = GrepRequest {
+			pattern: "needle".to_string(),
+			sub_path: Some("ctx.txt".to_string()),
+			case_sensitive: true,
+			multiline: false,
+			context: 2,
+			limit: 2,
+			skip: 0,
+			gitignore: true,
+		};
+		let out = search.grep_text(&request, cancel).await.expect("grep");
+		// limit=2 counts matches only: both matches survive despite 5 context lines.
+		assert!(out.contains("ctx.txt:2: needle one"), "first match: {out}");
+		assert!(out.contains("ctx.txt:5: needle two"), "second match: {out}");
+		// Forward dedupe: every line number emitted at most once, in order.
+		let mut numbers: Vec<usize> = Vec::new();
+		for line in out.lines() {
+			if let Some(rest) = line.strip_prefix("ctx.txt:") {
+				let number: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+				numbers.push(number.parse().expect("line number"));
+			}
+		}
+		assert_eq!(numbers, vec![1, 2, 3, 4, 5, 6, 7], "deduped forward context: {out}");
 		let _ = fs::remove_dir_all(&dir);
 	}
 }

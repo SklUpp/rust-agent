@@ -1,7 +1,7 @@
 use std::{
 	collections::HashSet,
 	fs,
-	io::{Read, Write},
+	io::{BufRead, BufReader, Read, Write},
 	path::{Component, Path, PathBuf},
 	sync::{
 		Arc, Mutex,
@@ -190,6 +190,13 @@ impl Workspace for AppPrivateWorkspace {
 		limit: Option<usize>,
 	) -> Result<String> {
 		let target = self.resolve_existing(path)?;
+		// Files past the cap are window-read by streaming (OMP read.ts
+		// streamed windowed collection): skip `offset` lines, collect up
+		// to `limit` lines bounded by the cap, and mark truncation when
+		// the cap stops collection — never a whole-file rejection.
+		if fs::metadata(&target).map_or(0, |meta| meta.len()) > MAX_READ_BYTES {
+			return read_windowed(&target, offset.unwrap_or(0), limit);
+		}
 		let text = read_bounded(&target, "file is too large to read")?;
 		if offset.is_none() && limit.is_none() {
 			return Ok(text);
@@ -320,6 +327,71 @@ fn read_bounded(target: &Path, too_large_message: &str) -> Result<String> {
 	String::from_utf8(bytes).map_err(|_| ApiError::invalid_request("file is not valid UTF-8"))
 }
 
+/// Streaming windowed read for files past `MAX_READ_BYTES`: skip `offset`
+/// lines without materializing them, collect up to `limit` lines bounded
+/// by ~`MAX_READ_BYTES` collected (joining with `\n`, matching the
+/// in-memory ranged path), and append a truncation marker when the byte
+/// cap stops collection. A line straddling the cap is cut at a char
+/// boundary. Invalid UTF-8 inside the window is an error; bytes past the
+/// window are never read.
+fn read_windowed(target: &Path, offset: usize, limit: Option<usize>) -> Result<String> {
+	let cap = MAX_READ_BYTES as usize;
+	let file = fs::File::open(target).map_err(io_error)?;
+	let reader = BufReader::new(file);
+	let mut out = String::new();
+	let mut collected = 0usize;
+	let mut kept = 0usize;
+	let mut truncated = false;
+	for line in reader.lines() {
+		let line = line.map_err(|error| {
+			if error.kind() == std::io::ErrorKind::InvalidData {
+				ApiError::invalid_request("file is not valid UTF-8")
+			} else {
+				io_error(error)
+			}
+		})?;
+		if kept < offset {
+			kept += 1;
+			continue;
+		}
+		if limit.is_some_and(|limit| kept - offset >= limit) {
+			break;
+		}
+		let separator = usize::from(!out.is_empty());
+		if collected + separator + line.len() > cap {
+			let remaining = cap.saturating_sub(collected + separator);
+			if remaining > 0 {
+				if separator == 1 {
+					out.push('\n');
+				}
+				let mut end = remaining.min(line.len());
+				while end > 0 && !line.is_char_boundary(end) {
+					end -= 1;
+				}
+				out.push_str(&line[..end]);
+			}
+			truncated = true;
+			break;
+		}
+		if separator == 1 {
+			out.push('\n');
+		}
+		out.push_str(&line);
+		collected += separator + line.len();
+		kept += 1;
+		if limit.is_some_and(|limit| kept - offset >= limit) {
+			break;
+		}
+	}
+	if truncated {
+		if !out.is_empty() {
+			out.push('\n');
+		}
+		out.push_str(&format!("[truncated: {} MiB read cap reached]", MAX_READ_BYTES / (1024 * 1024)));
+	}
+	Ok(out)
+}
+
 // Atomic-write helpers adapted from `crates/pi-agent/src/tools/mod.rs`
 // (`write_atomic_with_mode` / `write_atomic_sync` and their guards), keeping
 // the same exclusive-temp, fsync, mode-before-rename, and cancellation-safe
@@ -387,15 +459,23 @@ impl Drop for AbortGuard {
 	}
 }
 
-fn mode_permissions(mode: Option<u32>) -> Option<std::fs::Permissions> {
+/// Mode for an atomic write (OMP write.ts:317,412-416): an existing file's
+/// mode is preserved; a new file gets the private `FILE_MODE`; content
+/// starting with a `#!` shebang gains the execute bits (`chmod a+x`
+/// mirrored on the existing/base mode).
+fn effective_mode(existing: Option<std::fs::Permissions>, bytes: &[u8]) -> Option<std::fs::Permissions> {
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::PermissionsExt;
-		mode.map(std::fs::Permissions::from_mode)
+		let mut mode = existing.map_or(FILE_MODE, |perms| perms.mode() & 0o777);
+		if bytes.starts_with(b"#!") {
+			mode |= 0o111;
+		}
+		Some(std::fs::Permissions::from_mode(mode))
 	}
 	#[cfg(not(unix))]
 	{
-		let _ = mode;
+		let _ = (existing, bytes);
 		None
 	}
 }
@@ -502,7 +582,6 @@ async fn write_atomic_with_mode(
 	root: &Path,
 	target: &Path,
 	bytes: &[u8],
-	mode: Option<u32>,
 ) -> Result<()> {
 	let parent = target
 		.parent()
@@ -531,13 +610,11 @@ async fn write_atomic_with_mode(
 		Err(error) => return Err(io_error(error)),
 	}
 
-	let effective_permissions = match mode_permissions(mode) {
-		Some(permissions) => Some(permissions),
-		None => tokio::fs::metadata(&canonical_target)
-			.await
-			.ok()
-			.map(|m| m.permissions()),
-	};
+	let existing_permissions = tokio::fs::metadata(&canonical_target)
+		.await
+		.ok()
+		.map(|m| m.permissions());
+	let effective_permissions = effective_mode(existing_permissions, bytes);
 
 	let cancelled = Arc::new(AtomicBool::new(false));
 	let commit_state = Arc::new(Mutex::new(CommitState::default()));
@@ -558,7 +635,7 @@ async fn write_atomic_with_mode(
 }
 
 async fn write_atomic(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
-	write_atomic_with_mode(root, target, bytes, Some(FILE_MODE)).await
+	write_atomic_with_mode(root, target, bytes).await
 }
 
 fn io_error(error: std::io::Error) -> ApiError {
@@ -806,23 +883,12 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn rejects_oversized_and_invalid_utf8_reads() {
+	async fn rejects_oversized_edit_and_invalid_utf8_reads() {
 		let root = temp_root();
 		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
 		let big = root.join("big.txt");
 		let file = fs::File::create(&big).expect("create");
 		file.set_len(MAX_READ_BYTES + 1).expect("len");
-		assert!(
-			matches!(
-				workspace
-					.read_text("big.txt", None, None)
-					.await
-					.expect_err("oversized read")
-					.code,
-				ErrorCode::InvalidRequest
-			),
-			"oversized read rejected"
-		);
 		assert!(
 			matches!(
 				workspace
@@ -846,6 +912,65 @@ mod tests {
 			),
 			"invalid utf8 rejected"
 		);
+		let _ = fs::remove_dir_all(root);
+	}
+
+	#[tokio::test]
+	async fn oversized_read_windows_lines_with_truncation_marker() {
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		// ~5.5 MiB of short lines: past the 4 MiB cap, window-readable.
+		fs::write(root.join("big.txt"), "line\n".repeat(1_100_000)).expect("write big");
+		let windowed = workspace
+			.read_text("big.txt", Some(10), Some(3))
+			.await
+			.expect("windowed read past offset");
+		assert_eq!(windowed, "line\nline\nline");
+		let whole_capped = workspace
+			.read_text("big.txt", None, None)
+			.await
+			.expect("first lines of oversized file succeed");
+		assert!(whole_capped.starts_with("line\nline\n"), "head window: {:.40}", whole_capped);
+		assert!(whole_capped.contains("[truncated: 4 MiB read cap reached]"), "marker: {}", whole_capped.len());
+		assert!(whole_capped.len() <= (MAX_READ_BYTES as usize) + 64, "bounded: {}", whole_capped.len());
+		let head = workspace
+			.read_text("big.txt", None, Some(2))
+			.await
+			.expect("first-lines read");
+		assert_eq!(head, "line\nline");
+		let _ = fs::remove_dir_all(root);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn write_and_edit_preserve_mode_and_shebang_gains_execute() {
+		use std::os::unix::fs::PermissionsExt;
+		let root = temp_root();
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		let mode_of = |path: &std::path::Path| {
+			fs::metadata(path).expect("meta").permissions().mode() & 0o777
+		};
+		// New non-shebang file: private default.
+		workspace.write_text("plain.txt", "hello").await.expect("write plain");
+		assert_eq!(mode_of(&root.join("plain.txt")), 0o600);
+		// Existing mode preserved across edit and overwrite.
+		fs::set_permissions(root.join("plain.txt"), fs::Permissions::from_mode(0o644)).expect("chmod");
+		workspace.edit_text("plain.txt", "hello", "bye").await.expect("edit plain");
+		assert_eq!(mode_of(&root.join("plain.txt")), 0o644, "edit preserves mode");
+		workspace.write_text("plain.txt", "again").await.expect("overwrite plain");
+		assert_eq!(mode_of(&root.join("plain.txt")), 0o644, "overwrite preserves mode");
+		// Shebang content gains execute bits on a new file.
+		workspace
+			.write_text("script.sh", "#!/bin/sh\necho hi\n")
+			.await
+			.expect("write script");
+		assert_ne!(mode_of(&root.join("script.sh")) & 0o100, 0, "shebang owner-executable");
+		// Shebang overwrite of a 0644 file adds a+x (OMP write.ts parity).
+		workspace
+			.write_text("plain.txt", "#!/bin/sh\necho x\n")
+			.await
+			.expect("shebang overwrite");
+		assert_eq!(mode_of(&root.join("plain.txt")), 0o755, "0644 | a+x");
 		let _ = fs::remove_dir_all(root);
 	}
 }

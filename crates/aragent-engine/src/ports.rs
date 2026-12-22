@@ -1066,10 +1066,16 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 		},
 		crate::domain::ToolDefinition {
 			name: "bash".to_string(),
-			description: "Run a shell command in the workspace with output limits.".to_string(),
+			description: "Run a shell command in the workspace with output limits. `cwd` runs the command in that directory (absolute, or relative to the workspace root) inside a subshell, leaving the persistent shell cwd unchanged. `pty`/`async` are not supported by this host and are rejected when true.".to_string(),
 			parameters: json!({
 				"type": "object",
-				"properties": {"command": {"type": "string"}, "timeout": {"type": "number", "description": "seconds; 0 disables the timeout (clamped 1..=3600), default 300"}},
+				"properties": {
+					"command": {"type": "string"},
+					"timeout": {"type": "number", "description": "seconds; 0 disables the timeout (clamped 1..=3600), default 300"},
+					"cwd": {"type": "string", "description": "working directory for this call only (absolute, or relative to the workspace root); the persistent shell cwd is unchanged"},
+					"pty": {"type": "boolean", "description": "not supported by this host; rejected when true"},
+					"async": {"type": "boolean", "description": "not supported by this host; rejected when true"}
+				},
 				"required": ["command"]
 			}),
 		},
@@ -1198,7 +1204,9 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 				"properties": {
 					"query": {"type": "string", "description": "search query; Google-style site:/after:/inurl:/filetype: operators are forwarded to the search backend"},
 					"recency": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "restrict results by publication window"},
-					"limit": {"type": "number", "description": "maximum number of sources to return (clamped 1-20, default 10)"}
+					"limit": {"type": "number", "description": "maximum number of sources to return (clamped 1-20, default 10)"},
+					"max_tokens": {"type": "number", "description": "OMP alias; accepted, output is still bounded by the engine cap"},
+					"num_search_results": {"type": "number", "description": "alias for limit"}
 				},
 				"required": ["query"],
 				"additionalProperties": false
@@ -1283,7 +1291,7 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 					"language": {"type": "string", "enum": ["py"], "description": "cell language (only py is wired)"},
 					"code": {"type": "string", "description": "python code to execute"},
 					"title": {"type": "string", "description": "optional short cell title"},
-					"timeout": {"type": "number", "description": "seconds; clamped 1..=3600, default 120"},
+					"timeout": {"type": "number", "description": "seconds; 0 disables the timeout, otherwise clamped 1..=3600, default 120"},
 					"reset": {"type": "boolean", "description": "accepted for compatibility; stateless eval has no kernel state to reset"}
 				},
 				"required": ["language", "code"],

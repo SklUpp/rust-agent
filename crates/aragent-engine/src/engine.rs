@@ -312,7 +312,8 @@ struct SessionActor {
 	ask: Arc<dyn AskPort>,
 	web_search: Arc<dyn WebSearchPort>,
 	/// Staged ast_edit previews awaiting write xd://resolve|reject
-	/// (session-scoped like the legacy PendingStore; FIFO head applies).
+	/// (session-scoped like the legacy PendingStore; newest applies first —
+	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`).
 	ast_pending: Vec<StagedAstEdit>,
 	sink: Arc<dyn EventSink>,
 	config: EngineConfig,
@@ -2047,6 +2048,23 @@ impl SessionActor {
 			},
 			"bash" => {
 				let command = required_nonempty_str(args, "command")?;
+				// OMP parity (bash.ts:319-342): `cwd` is always in the schema
+				// and runs the command in a subshell, so the persistent
+				// shell's cwd is untouched. `pty`/`async` are documented
+				// remaining gaps: true values are rejected explicitly, not
+				// silently ignored (false keeps the default behavior).
+				ensure_bash_pty_async_supported(args)?;
+				let cwd = optional_str(args, "cwd")?;
+				if cwd.is_some_and(|value| value.trim().is_empty()) {
+					return Err(ApiError::invalid_request("bash cwd must not be empty"));
+				}
+				let wrapped;
+				let command = if let Some(cwd) = cwd {
+					wrapped = bash_command_with_cwd(command, cwd, self.workspace.root());
+					wrapped.as_str()
+				} else {
+					command
+				};
 				// OMP parity: model-settable timeout in seconds, clamped
 				// 1..=3600 (TOOL_TIMEOUTS.bash); 0 disables; absent = host default.
 				let timeout = optional_usize(args, "timeout")?.map(|seconds| {
@@ -2129,7 +2147,14 @@ impl SessionActor {
 			"web_search" => {
 				let query = required_nonempty_str(args, "query")?.trim().to_string();
 				let recency = optional_str(args, "recency")?.map(str::to_string);
+				// OMP schema aliases (web/search/index.ts:42-48):
+				// `num_search_results` aliases `limit` (explicit `limit` wins);
+				// `max_tokens` is accepted for schema parity — this host's
+				// gateway has no token knob to forward, and engine output
+				// truncation still bounds the result.
+				let _ = optional_usize(args, "max_tokens")?;
 				let limit = optional_usize(args, "limit")?
+					.or(optional_usize(args, "num_search_results")?)
 					.map(|value| {
 						if value == 0 {
 							DEFAULT_WEB_SEARCH_LIMIT
@@ -2205,9 +2230,9 @@ impl SessionActor {
 			// js/rb/jl, reset is a no-op — see tool description).
 			"eval" => {
 				let code = required_str(args, "code")?;
-				let timeout_secs = optional_usize(args, "timeout")?
-					.map(|value| value.clamp(1, MAX_EVAL_TIMEOUT_SECS))
-					.unwrap_or(DEFAULT_EVAL_TIMEOUT_SECS);
+				// OMP parity (eval.ts:97): timeout 0 disables the cell
+				// deadline (Duration::ZERO = no deadline in the shell port).
+				let timeout = eval_timeout_duration(args)?;
 				let file = format!("{}{}", ".aragent-eval-", unique_id("e"));
 				let file = format!("{file}.py");
 				self.workspace.write_text(&file, code).await?;
@@ -2220,12 +2245,9 @@ impl SessionActor {
 					.root()
 					.map(|root| root.join(&file).to_string_lossy().into_owned())
 					.unwrap_or_else(|| file.clone());
-				let quoted = format!("'{}'", target.replace('\'', "'\\''"));
+				let quoted = shell_single_quote(&target);
 				let command = format!("python3 -u {quoted}; __ec=$?; rm -f {quoted}; exit $__ec");
-				let outcome = self
-					.shell
-					.exec(&command, Some(Duration::from_secs(u64::try_from(timeout_secs).unwrap_or(120))), cancel.clone())
-					.await;
+				let outcome = self.shell.exec(&command, Some(timeout), cancel.clone()).await;
 				// Cleanup runs on a fresh uncancelled token: with the
 				// turn's token the shell would refuse to start after a
 				// cancel and the temp cell would survive.
@@ -2301,13 +2323,15 @@ impl SessionActor {
 	/// any error, normalize the single in-progress pointer, and commit only
 	/// on success. The result content is the JSON details text (legacy
 	/// `details`) including the rendered summary, so generic tool cards show
-	/// phases/statuses verbatim; storage is always `memory` in this slice.
+	/// phases/statuses verbatim; storage is `session` (OMP todo.ts:61,868:
+	/// the actor is journal-backed and todo results are restored on reopen
+	/// via `todo_phases_from_events`).
 	fn execute_todo(&mut self, args: &Value) -> ToolExecution {
 		let previous = self.todo_phases.clone();
 		let params = match resolve_todo_params(args, !previous.is_empty()) {
 			Ok(params) => params,
 			Err(message) => {
-				let details = json!({"op": args.get("op").and_then(Value::as_str).unwrap_or("view"), "phases": previous, "storage": "memory", "error": message});
+				let details = json!({"op": args.get("op").and_then(Value::as_str).unwrap_or("view"), "phases": previous, "storage": "session", "error": message});
 				let content = serde_json::to_string(&details).unwrap_or_default();
 				let message = details["error"]
 					.as_str()
@@ -2338,7 +2362,7 @@ impl SessionActor {
 		let mut details = json!({
 			"op": op.as_str(),
 			"phases": effective,
-			"storage": "memory",
+			"storage": "session",
 			"summary": summary,
 		});
 		if changed {
@@ -2442,19 +2466,17 @@ impl SessionActor {
 	}
 
 	fn execute_ast_edit_reject(&mut self, reason: &str) -> ToolExecution {
-		let Some(staged) = self.ast_pending.first().cloned() else {
-			return ToolExecution {
-				ok: false,
-				content: Some("No staged ast_edit preview to discard.".to_string()),
-				error: Some(ApiError::invalid_request("no staged ast_edit preview")),
-				truncated: false,
-				edit_context_before: None,
-				edit_context_after: None,
-				details: None,
-			};
-		};
-		self.ast_pending.remove(0);
+		// Legacy pending.rs reject: discard the newest staged preview;
+		// with nothing pending this succeeds (the requested end-state
+		// already holds) instead of erroring.
 		let reason = reason.trim();
+		let Some(staged) = self.ast_pending.pop() else {
+			return ToolExecution::success(
+				"Nothing to reject; no pending action remains.".to_string(),
+				false,
+			)
+			.with_details(Some(json!({"discarded": false, "action": "discard", "reason": reason})));
+		};
 		let content = if reason.is_empty() {
 			format!("Discarded: {}.", staged.label)
 		} else {
@@ -2464,13 +2486,14 @@ impl SessionActor {
 			.with_details(Some(json!({"discarded": true, "label": staged.label})))
 	}
 
-	/// Apply the head staged preview (legacy byte gate,
-	/// crates/pi-agent/src/tools/ast_edit.rs:1-16): every file is re-read
+	/// Apply the newest staged preview (legacy pending.rs resolve,
+	/// crates/pi-agent/src/tools/pending.rs:267-295): every file is re-read
 	/// and hash-compared before the first write; a stale file writes
 	/// nothing and the preview stays staged. A failure mid-apply is
-	/// reported as a partial apply, never a transaction.
+	/// reported as a partial apply (never a transaction) and the failed
+	/// files stay pending for retry or a later reject.
 	async fn execute_ast_edit_resolve(&mut self, reason: &str) -> Result<ToolExecution> {
-		let Some(staged) = self.ast_pending.first().cloned() else {
+		let Some(staged) = self.ast_pending.last().cloned() else {
 			return Ok(ToolExecution {
 				ok: false,
 				content: Some("No staged ast_edit preview to apply.".to_string()),
@@ -2507,6 +2530,7 @@ impl SessionActor {
 		let mut applied: Vec<String> = Vec::new();
 		let mut diff_parts: Vec<String> = Vec::new();
 		let mut failed: Vec<String> = Vec::new();
+		let mut failed_files: Vec<StagedAstEditFile> = Vec::new();
 		for file in &staged.files {
 			match self.workspace.write_text(&file.path, &file.after).await {
 				Ok(()) => {
@@ -2516,10 +2540,18 @@ impl SessionActor {
 						diff_parts.push(format!("{}\n{file_diff}", file.path));
 					}
 				},
-				Err(error) => failed.push(format!("{}: {error}", file.path)),
+				Err(error) => {
+					failed.push(format!("{}: {error}", file.path));
+					failed_files.push(file.clone());
+				},
 			}
 		}
-		self.ast_pending.remove(0);
+		if failed_files.is_empty() {
+			self.ast_pending.pop();
+		} else if let Some(pending) = self.ast_pending.last_mut() {
+			// Applied files are done; only the failed remainder stays staged.
+			pending.files = failed_files;
+		}
 		let reason = reason.trim();
 		let mut content = format!(
 			"Applied: {} ({} file{}). Reason: {reason}",
@@ -2529,7 +2561,7 @@ impl SessionActor {
 		);
 		if !failed.is_empty() {
 			content.push_str(&format!(
-				"\nPartial apply — {} file(s) failed to write: {}",
+				"\nPartial apply — {} file(s) failed to write: {}. The failed files remain staged; retry with xd://resolve or discard with xd://reject.",
 				failed.len(),
 				failed.join("; ")
 			));
@@ -2538,6 +2570,7 @@ impl SessionActor {
 		let mut details = json!({
 			"applied": applied,
 			"failed": failed,
+			"retained": !ok,
 			"label": staged.label,
 		});
 		if !diff_parts.is_empty() {
@@ -3502,9 +3535,15 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 			}
 		},
 		"bash" => {
-			ensure_only_keys(args, &["command", "timeout"])?;
+			ensure_only_keys(args, &["command", "timeout", "cwd", "pty", "async"])?;
 			let _ = required_nonempty_str(args, "command")?;
 			let _ = optional_usize(args, "timeout")?;
+			if let Some(cwd) = optional_str(args, "cwd")?
+				&& cwd.trim().is_empty()
+			{
+				return Err(ApiError::invalid_request("bash cwd must not be empty"));
+			}
+			ensure_bash_pty_async_supported(args)?;
 		},
 		// Argument shapes follow the legacy schemas (see tool_definitions in
 		// ports.rs); malformed shapes fail as InvalidRequest before policy,
@@ -3558,7 +3597,11 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 				let items = items
 					.as_array()
 					.ok_or_else(|| ApiError::invalid_request("\"items\" must be an array of strings"))?;
-				if items.is_empty() {
+				// OMP todo.ts:83-86: a stray empty `items` on an op that
+				// ignores it (e.g. `view`) must not hard-reject.
+				if items.is_empty()
+					&& args.get("op").and_then(Value::as_str) != Some("view")
+				{
 					return Err(ApiError::invalid_request("\"items\" must contain at least one item"));
 				}
 				if items.iter().any(|item| !item.is_string()) {
@@ -3595,7 +3638,7 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 			let _ = required_str(args, "thoughts")?;
 		},
 		"web_search" => {
-			ensure_only_keys(args, &["query", "recency", "limit"])?;
+			ensure_only_keys(args, &["query", "recency", "limit", "max_tokens", "num_search_results"])?;
 			let query = required_nonempty_str(args, "query")?;
 			if query.len() > config.max_text_bytes {
 				return Err(ApiError::invalid_request("search query exceeds maximum size"));
@@ -3608,6 +3651,8 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 				}
 			}
 			let _ = optional_usize(args, "limit")?;
+			let _ = optional_usize(args, "max_tokens")?;
+			let _ = optional_usize(args, "num_search_results")?;
 		},
 		"ask" => {
 			ensure_only_keys(args, &["questions"])?;
@@ -4086,6 +4131,61 @@ fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>> {
 			.as_bool()
 			.map(Some)
 			.ok_or_else(|| ApiError::invalid_request(format!("{key} must be a boolean"))),
+	}
+}
+
+/// Single-quote a value for POSIX shell embedding.
+fn shell_single_quote(value: &str) -> String {
+	format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Reject `bash` `pty`/`async` true values explicitly (OMP bash.ts:319-342
+/// schema includes them, but this host has no PTY/background mode — a
+/// documented remaining gap, never a silent ignore). False/absent keeps
+/// the default synchronous non-PTY behavior.
+fn ensure_bash_pty_async_supported(args: &Value) -> Result<()> {
+	if optional_bool(args, "pty")? == Some(true) {
+		return Err(ApiError::invalid_request(
+			"bash pty mode is not supported by this host",
+		));
+	}
+	if optional_bool(args, "async")? == Some(true) {
+		return Err(ApiError::invalid_request(
+			"bash async mode is not supported by this host",
+		));
+	}
+	Ok(())
+}
+
+/// Wrap `command` in a subshell that `cd`s first (OMP bash.ts `cwd`):
+/// `(cd -- <quoted> && <command>)`. The subshell keeps the persistent
+/// shell's cwd unchanged after the call. Resolution: an absolute `cwd`
+/// is used as-is; a relative one resolves against the workspace root
+/// when the host workspace exposes it, otherwise against the shell's
+/// current directory.
+fn bash_command_with_cwd(
+	command: &str,
+	cwd: &str,
+	workspace_root: Option<&std::path::Path>,
+) -> String {
+	let resolved = if std::path::Path::new(cwd).is_absolute() {
+		cwd.to_string()
+	} else if let Some(root) = workspace_root {
+		root.join(cwd).to_string_lossy().into_owned()
+	} else {
+		cwd.to_string()
+	};
+	format!("(cd -- {} && {command})", shell_single_quote(&resolved))
+}
+
+/// Eval timeout (OMP eval.ts:97): absent = default, 0 = no deadline
+/// (`Duration::ZERO`, which the shell port maps to effectively-unbounded),
+/// otherwise clamped to `MAX_EVAL_TIMEOUT_SECS`.
+fn eval_timeout_duration(args: &Value) -> Result<Duration> {
+	match optional_usize(args, "timeout")? {
+		None => Ok(Duration::from_secs(u64::try_from(DEFAULT_EVAL_TIMEOUT_SECS).unwrap_or(120))),
+		Some(0) => Ok(Duration::ZERO),
+		Some(seconds) => Ok(Duration::from_secs(u64::try_from(seconds.min(MAX_EVAL_TIMEOUT_SECS)).unwrap_or(3600))),
 	}
 }
 
@@ -5051,6 +5151,35 @@ mod tests {
 		assert!(
 			validate_tool_arguments("eval", &json!({"language": "py", "code": "x", "bogus": 1}), &config).is_err()
 		);
+		// Batch A parity: bash cwd accepted, pty/async true explicitly rejected.
+		assert!(validate_tool_arguments("bash", &json!({"command": "pwd", "cwd": "sub"}), &config).is_ok());
+		assert!(validate_tool_arguments("bash", &json!({"command": "pwd", "cwd": "  "}), &config).is_err());
+		assert!(validate_tool_arguments("bash", &json!({"command": "pwd", "pty": false}), &config).is_ok());
+		assert!(
+			validate_tool_arguments("bash", &json!({"command": "pwd", "pty": true}), &config)
+				.expect_err("pty rejected")
+				.message
+				.contains("pty")
+		);
+		assert!(
+			validate_tool_arguments("bash", &json!({"command": "pwd", "async": true}), &config)
+				.expect_err("async rejected")
+				.message
+				.contains("async")
+		);
+		// Batch A parity: web_search OMP aliases accepted.
+		assert!(
+			validate_tool_arguments(
+				"web_search",
+				&json!({"query": "rust", "max_tokens": 100, "num_search_results": 3}),
+				&config
+			)
+			.is_ok()
+		);
+		// Batch A parity: stray empty items on todo view tolerated (todo.ts:83-86).
+		assert!(validate_tool_arguments("todo", &json!({"op": "view", "items": []}), &config).is_ok());
+		assert!(validate_tool_arguments("todo", &json!({"op": "append", "items": []}), &config).is_err());
+		assert!(validate_tool_arguments("eval", &json!({"language": "py", "code": "x", "timeout": 0}), &config).is_ok());
 	}
 
 	#[test]
@@ -5263,6 +5392,7 @@ mod tests {
 	struct MemoryWorkspace {
 		files: Mutex<HashMap<String, String>>,
 		external: Vec<(String, String)>,
+		write_failures: Arc<Mutex<std::collections::HashSet<String>>>,
 	}
 
 	#[async_trait::async_trait]
@@ -5292,6 +5422,9 @@ mod tests {
 		}
 
 		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
+			if self.write_failures.lock().expect("failures").contains(path) {
+				return Err(ApiError::internal("injected write failure"));
+			}
 			self
 				.files
 				.lock()
@@ -5621,6 +5754,250 @@ mod tests {
 		fn emit(&self, event: AgentEvent) {
 			self.events.lock().expect("events").push(event);
 		}
+	}
+
+	struct RecordingShell {
+		commands: Arc<Mutex<Vec<(String, Option<Duration>)>>>,
+	}
+
+	#[async_trait::async_trait]
+	impl Shell for RecordingShell {
+		async fn exec(&self, command: &str, timeout: Option<Duration>, _cancel: CancelSignal) -> Result<ShellOutput> {
+			self.commands.lock().expect("commands").push((command.to_string(), timeout));
+			Ok(ShellOutput {
+				stdout: "ok".to_string(),
+				stderr: String::new(),
+				exit_code: Some(0),
+				truncated: false,
+				timed_out: false,
+			})
+		}
+	}
+
+	struct RecordingWebSearch {
+		limits: Arc<Mutex<Vec<usize>>>,
+	}
+
+	#[async_trait::async_trait]
+	impl WebSearchPort for RecordingWebSearch {
+		async fn search(&self, request: &WebSearchRequest, _cancel: CancelSignal) -> Result<String> {
+			self.limits.lock().expect("limits").push(request.limit);
+			Ok("results".to_string())
+		}
+	}
+
+	fn batch_a_actor(
+		workspace: Arc<MemoryWorkspace>,
+		shell: Arc<dyn Shell>,
+		file_search: Arc<MemoryFileSearch>,
+	) -> SessionActor {
+		SessionActor::new(
+			"s-batch-a".to_string(),
+			Box::new(MemoryWriter { events: Arc::new(Mutex::new(Vec::new())), seq: 0 }),
+			Vec::new(),
+			Vec::new(),
+			HashMap::new(),
+			None,
+			Vec::new(),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(std::collections::VecDeque::new()),
+				requests: Arc::new(Mutex::new(Vec::new())),
+			}),
+			workspace,
+			"test".to_string(),
+			shell,
+			file_search,
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+			Arc::new(std::sync::RwLock::new(HashMap::new())),
+			Arc::new(AtomicBool::new(false)),
+			Arc::new(Mutex::new(None)),
+		)
+	}
+
+	#[tokio::test]
+	async fn ast_edit_queue_newest_first_reject_empty_and_retain_failed() {
+		let initial: HashMap<String, String> = [
+			("a.txt".to_string(), "foo".to_string()),
+			("b.txt".to_string(), "baz".to_string()),
+		]
+		.into_iter()
+		.collect();
+		let workspace = Arc::new(MemoryWorkspace {
+			files: Mutex::new(initial.clone()),
+			external: Vec::new(),
+			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+		});
+		let file_search = Arc::new(MemoryFileSearch { files: Mutex::new(initial) });
+		let mut actor = batch_a_actor(workspace.clone(), Arc::new(MemoryShell), file_search.clone());
+		let (_tx, cancel) = watch::channel(false);
+		let stage = |pat: &str, out: &str, path: &str| {
+			json!({"ops": [{"pat": pat, "out": out}], "paths": [path]})
+		};
+		actor.execute_tool_inner("ast_edit", &stage("foo", "bar", "a.txt"), &cancel, "").await.expect("stage a");
+		actor.execute_tool_inner("ast_edit", &stage("baz", "qux", "b.txt"), &cancel, "").await.expect("stage b");
+		assert_eq!(actor.ast_pending.len(), 2);
+		// Resolve applies the newest (b) first, not the oldest staged (a).
+		let resolved = actor
+			.execute_tool_inner("write", &json!({"path": "xd://resolve", "content": "why"}), &cancel, "")
+			.await
+			.expect("resolve");
+		assert!(resolved.ok, "resolve ok: {resolved:?}");
+		assert_eq!(workspace.files.lock().expect("files")["b.txt"], "qux");
+		assert_eq!(workspace.files.lock().expect("files")["a.txt"], "foo", "older preview still staged");
+		assert_eq!(actor.ast_pending.len(), 1);
+		let rejected = actor
+			.execute_tool_inner("write", &json!({"path": "xd://reject", "content": "no"}), &cancel, "")
+			.await
+			.expect("reject");
+		assert!(rejected.ok);
+		assert_eq!(actor.ast_pending.len(), 0);
+		// Reject with an empty queue succeeds (legacy pending.rs).
+		let rejected_empty = actor
+			.execute_tool_inner("write", &json!({"path": "xd://reject", "content": ""}), &cancel, "")
+			.await
+			.expect("reject empty");
+		assert!(rejected_empty.ok, "reject-empty succeeds: {rejected_empty:?}");
+		assert!(rejected_empty.content.expect("content").contains("Nothing to reject"));
+		// A failed file stays pending (only the failed remainder).
+		{
+			let mut ws_files = workspace.files.lock().expect("files");
+			ws_files.insert("a.txt".to_string(), "foo".to_string());
+			ws_files.insert("b.txt".to_string(), "foo".to_string());
+		}
+		{
+			let mut fs_files = file_search.files.lock().expect("files");
+			fs_files.insert("a.txt".to_string(), "foo".to_string());
+			fs_files.insert("b.txt".to_string(), "foo".to_string());
+		}
+		workspace.write_failures.lock().expect("failures").insert("b.txt".to_string());
+		actor
+			.execute_tool_inner(
+				"ast_edit",
+				&json!({"ops": [{"pat": "foo", "out": "bar"}], "paths": ["a.txt", "b.txt"]}),
+				&cancel,
+				"",
+			)
+			.await
+			.expect("stage both");
+		let partial = actor
+			.execute_tool_inner("write", &json!({"path": "xd://resolve", "content": "why"}), &cancel, "")
+			.await
+			.expect("partial resolve");
+		assert!(!partial.ok, "partial apply fails: {partial:?}");
+		assert_eq!(workspace.files.lock().expect("files")["a.txt"], "bar");
+		assert_eq!(workspace.files.lock().expect("files")["b.txt"], "foo");
+		assert_eq!(actor.ast_pending.len(), 1, "failed preview retained");
+		assert_eq!(actor.ast_pending[0].files.len(), 1, "only failed file retained");
+		assert_eq!(actor.ast_pending[0].files[0].path, "b.txt");
+		workspace.write_failures.lock().expect("failures").clear();
+		let retried = actor
+			.execute_tool_inner("write", &json!({"path": "xd://resolve", "content": "again"}), &cancel, "")
+			.await
+			.expect("retry resolve");
+		assert!(retried.ok, "retry ok: {retried:?}");
+		assert_eq!(workspace.files.lock().expect("files")["b.txt"], "bar");
+		assert!(actor.ast_pending.is_empty());
+	}
+
+	#[tokio::test]
+	async fn bash_cwd_wraps_subshell_and_pty_async_rejected() {
+		assert_eq!(
+			bash_command_with_cwd("pwd", "sub", Some(std::path::Path::new("/ws"))),
+			"(cd -- '/ws/sub' && pwd)"
+		);
+		assert_eq!(
+			bash_command_with_cwd("pwd", "/abs/dir", Some(std::path::Path::new("/ws"))),
+			"(cd -- '/abs/dir' && pwd)"
+		);
+		let commands = Arc::new(Mutex::new(Vec::new()));
+		let shell: Arc<dyn Shell> = Arc::new(RecordingShell { commands: Arc::clone(&commands) });
+		let mut actor = batch_a_actor(
+			Arc::new(MemoryWorkspace::default()),
+			shell,
+			Arc::new(MemoryFileSearch::default()),
+		);
+		let (_tx, cancel) = watch::channel(false);
+		actor
+			.execute_tool_inner("bash", &json!({"command": "pwd", "cwd": "sub"}), &cancel, "")
+			.await
+			.expect("bash cwd");
+		actor
+			.execute_tool_inner("bash", &json!({"command": "pwd", "cwd": "/abs/dir"}), &cancel, "")
+			.await
+			.expect("bash abs cwd");
+		let recorded = commands.lock().expect("commands").clone();
+		assert_eq!(recorded[0].0, "(cd -- 'sub' && pwd)", "relative cwd (no workspace root) unchanged");
+		assert_eq!(recorded[1].0, "(cd -- '/abs/dir' && pwd)");
+		for key in ["pty", "async"] {
+			let err = actor
+				.execute_tool_inner("bash", &json!({"command": "pwd", key: true}), &cancel, "")
+				.await
+				.expect_err("pty/async true rejected");
+			assert!(err.message.contains(key), "{key} named: {err:?}");
+		}
+	}
+
+	#[test]
+	fn eval_timeout_zero_disables_deadline() {
+		assert_eq!(eval_timeout_duration(&json!({"timeout": 0})).expect("zero"), Duration::ZERO);
+		assert_eq!(eval_timeout_duration(&json!({"timeout": 3})).expect("3s"), Duration::from_secs(3));
+		assert_eq!(eval_timeout_duration(&json!({})).expect("default"), Duration::from_secs(120));
+		assert_eq!(
+			eval_timeout_duration(&json!({"timeout": 99999})).expect("clamped"),
+			Duration::from_secs(3600)
+		);
+	}
+
+	#[tokio::test]
+	async fn web_search_aliases_map_to_limit() {
+		let limits = Arc::new(Mutex::new(Vec::new()));
+		let mut actor = batch_a_actor(
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+		);
+		actor.web_search = Arc::new(RecordingWebSearch { limits: Arc::clone(&limits) });
+		let (_tx, cancel) = watch::channel(false);
+		actor
+			.execute_tool_inner(
+				"web_search",
+				&json!({"query": "rust", "num_search_results": 3, "max_tokens": 100}),
+				&cancel,
+				"",
+			)
+			.await
+			.expect("alias search");
+		actor
+			.execute_tool_inner(
+				"web_search",
+				&json!({"query": "rust", "limit": 5, "num_search_results": 3}),
+				&cancel,
+				"",
+			)
+			.await
+			.expect("limit wins");
+		assert_eq!(*limits.lock().expect("limits"), vec![3, 5]);
+	}
+
+	#[test]
+	fn todo_view_empty_items_and_session_storage_label() {
+		let mut actor = batch_a_actor(
+			Arc::new(MemoryWorkspace::default()),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+		);
+		let result = actor.execute_todo(&json!({"op": "view", "items": []}));
+		assert!(result.ok, "view with stray items succeeds: {result:?}");
+		let details = result.details.expect("details");
+		assert_eq!(details["storage"], json!("session"));
+		assert_eq!(details["op"], json!("view"));
+		actor.execute_todo(&json!({"op": "init", "list": [{"phase": "P", "items": ["task one"]}]}));
+		let viewed = actor.execute_todo(&json!({"op": "view", "items": []}));
+		assert!(viewed.ok);
+		assert_eq!(viewed.details.expect("details")["storage"], json!("session"));
 	}
 
 	async fn wait_for_completed(events: &Arc<Mutex<Vec<AgentEvent>>>, count: usize) {
@@ -7328,7 +7705,7 @@ mod tests {
 				responses: Mutex::new(std::collections::VecDeque::new()),
 				requests: Arc::new(Mutex::new(Vec::new())),
 			}),
-			Arc::new(MemoryWorkspace { files: Mutex::new(HashMap::new()), external }),
+			Arc::new(MemoryWorkspace { files: Mutex::new(HashMap::new()), external, write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())) }),
 			"test".to_string(),
 			Arc::new(MemoryShell),
 			Arc::new(MemoryFileSearch { files: Mutex::new(map) }),
