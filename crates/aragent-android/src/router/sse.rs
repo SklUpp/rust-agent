@@ -115,11 +115,21 @@ fn has_usage(usage: &ModelUsage) -> bool {
 
 fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	let usage = value?.as_object()?;
+	// OpenAI-style `prompt_tokens` already includes cached tokens, while
+	// Anthropic-style `input_tokens` excludes cache reads/writes. Normalize
+	// the OpenAI shape (prompt total minus cached detail) so downstream
+	// sums of input+cache describe the full prompt exactly once.
+	let prompt_tokens = usage_count(usage, "prompt_tokens");
+	let cached_detail = nested_usage_count(usage, "prompt_tokens_details", "cached_tokens")
+		.or_else(|| nested_usage_count(usage, "input_tokens_details", "cached_tokens"));
+	let input_tokens = match (prompt_tokens, cached_detail) {
+		(Some(prompt), Some(cached)) => Some(prompt.saturating_sub(cached)),
+		_ => usage_count_any(usage, &["prompt_tokens", "input_tokens"]),
+	};
 	let parsed = ModelUsage {
-		input_tokens: usage_count_any(usage, &["prompt_tokens", "input_tokens"]),
+		input_tokens,
 		output_tokens: usage_count_any(usage, &["completion_tokens", "output_tokens"]),
-		cache_read_tokens: nested_usage_count(usage, "prompt_tokens_details", "cached_tokens")
-			.or_else(|| nested_usage_count(usage, "input_tokens_details", "cached_tokens"))
+		cache_read_tokens: cached_detail
 			.or_else(|| usage_count(usage, "cache_read_input_tokens"))
 			.or_else(|| usage_count(usage, "cache_read_tokens")),
 		cache_write_tokens: usage_count_any(
@@ -1944,7 +1954,7 @@ mod tests {
 		assert_eq!(
 			usage,
 			ModelUsage {
-				input_tokens: Some(11),
+				input_tokens: Some(9),
 				output_tokens: Some(7),
 				cache_read_tokens: Some(2),
 				cache_write_tokens: Some(1),

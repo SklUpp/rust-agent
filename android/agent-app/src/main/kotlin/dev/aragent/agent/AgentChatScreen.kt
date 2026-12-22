@@ -546,7 +546,7 @@ private fun ChatContent(
                     items = todoItems,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 56.dp, top = 8.dp, end = 8.dp),
+                        .padding(start = 56.dp, top = 8.dp, end = 56.dp),
                 )
             }
             SessionStatsFloatingButton(
@@ -797,11 +797,12 @@ private fun SessionStatRow(label: String, value: String) {
 
 @Composable
 private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifier = Modifier) {
-    var open by remember { mutableStateOf(false) }
+    var open by remember(state.sessionId) { mutableStateOf(false) }
     val session = state.sessions.firstOrNull { it.id == state.sessionId }
     val assistantMessages = state.timeline.filterIsInstance<ChatTimelineItem.Message>()
         .filter { it.message.role == "assistant" }
     val messageCount = state.timeline.count { it is ChatTimelineItem.Message }
+    val turnCount = state.timeline.count { it is ChatTimelineItem.Message && it.message.role == "user" }
     val tokensIn = assistantMessages.sumOf { it.message.tokensIn ?: 0L }
     val tokensOut = assistantMessages.sumOf { it.message.tokensOut ?: 0L }
     val updatedLabel = session?.lastActivityAt?.let { at ->
@@ -857,7 +858,7 @@ private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifi
                     )
                     SessionStatRow(
                         label = stringResource(R.string.chat_stats_turns),
-                        value = assistantMessages.size.toString(),
+                        value = turnCount.toString(),
                     )
                     SessionStatRow(
                         label = stringResource(R.string.chat_stats_tokens_in),

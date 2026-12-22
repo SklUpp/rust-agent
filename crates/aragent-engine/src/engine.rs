@@ -165,7 +165,8 @@ fn current_date_ymd() -> String {
 /// the system blocks byte-stable across steps of a turn.
 fn prepend_date_cwd(history: &mut [Message], cwd: &str) {
 	if let Some(first) = history.iter_mut().find(|m| m.role == MessageRole::User) {
-		first.text = format!("Date: {}\nCwd: {}\n\n{}", current_date_ymd(), cwd, first.text);
+		first.text =
+			format!("Date (UTC): {}\nWorkspace: {}\n\n{}", current_date_ymd(), cwd, first.text);
 	}
 }
 
@@ -480,7 +481,7 @@ impl SessionActor {
 			append = self.read_context_file(".omp/APPEND_SYSTEM.md").await;
 		}
 		if !blocks.is_empty() || !files.is_empty() || append.is_some() {
-			let mut block = format!("## Workspace\n- cwd: {}", self.workspace_name);
+			let mut block = format!("## Workspace\n- workspace: {}", self.workspace_name);
 			if !model.trim().is_empty() {
 				block.push_str(&format!("\n- Model: {}", model.trim()));
 			}
@@ -3291,7 +3292,7 @@ mod tests {
 		let blocks = actor.build_context_blocks("m1").await;
 		assert_eq!(blocks.len(), 1, "blank base prompt yields workspace block only: {blocks:?}");
 		let block = &blocks[0];
-		assert!(block.contains("- cwd: test"), "cwd line: {block}");
+		assert!(block.contains("- workspace: test"), "workspace line: {block}");
 		assert!(block.contains("- Model: m1"), "model line: {block}");
 		let rules_at = block.find("rules-body-shared").expect("rules present");
 		let plain_at = block.find("plain-more").expect("plain agents present");
@@ -3318,8 +3319,12 @@ mod tests {
 	fn date_cwd_prefix_touches_first_user_copy_only() {
 		let mut history = vec![Message::system("s"), Message::user("hello"), Message::user("again")];
 		prepend_date_cwd(&mut history, "ws");
-		assert!(history[1].text.starts_with("Date: "), "prefix: {}", history[1].text);
-		assert!(history[1].text.contains("\nCwd: ws\n\n"), "cwd line: {}", history[1].text);
+		assert!(history[1].text.starts_with("Date (UTC): "), "prefix: {}", history[1].text);
+		assert!(
+			history[1].text.contains("\nWorkspace: ws\n\n"),
+			"workspace line: {}",
+			history[1].text
+		);
 		assert!(history[1].text.ends_with("hello"));
 		assert_eq!(history[2].text, "again");
 		assert_eq!(history[0].text, "s");
