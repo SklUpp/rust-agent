@@ -12,8 +12,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
@@ -22,7 +22,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
@@ -48,8 +48,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-// Collapsed thinking window shows roughly four 16sp lines; expanded caps at 280dp.
-private val THINKING_COLLAPSED_MAX_HEIGHT = 64.dp
+// Expanded thinking caps at 280dp; collapsed thinking is not rendered at all.
 private val THINKING_EXPANDED_MAX_HEIGHT = 280.dp
 
 /** Local HH:mm for turn timestamps; null when absent or unparsable. */
@@ -71,16 +70,16 @@ fun UserMessageBubble(
     var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     val compact = menuActions != null
     Box(modifier = Modifier.fillMaxWidth()) {
-        Surface(
-            color = if (compact) {
-                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh
-            },
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            shape = RoundedCornerShape(8.dp),
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(
+                    if (compact) {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                )
                 .combinedClickable(
                     onClick = {},
                     onLongClick = {
@@ -187,13 +186,7 @@ fun AssistantMessageCard(
     }
 
     Box(modifier = Modifier.fillMaxWidth()) {
-        Surface(
-            color = if (isAdvisor) {
-                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            },
-            shape = RoundedCornerShape(8.dp),
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .combinedClickable(
@@ -210,7 +203,7 @@ fun AssistantMessageCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (compact) {
@@ -221,12 +214,6 @@ fun AssistantMessageCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             if (isAdvisor) {
-                                Icon(
-                                    imageVector = AragentIcons.Outlined.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = accent,
-                                    modifier = Modifier.size(14.dp),
-                                )
                                 Text(
                                     text = stringResource(R.string.role_advisor),
                                     style = MaterialTheme.typography.labelSmall,
@@ -248,16 +235,6 @@ fun AssistantMessageCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(
-                                imageVector = if (isAdvisor) {
-                                    AragentIcons.Outlined.AutoAwesome
-                                } else {
-                                    AragentIcons.Outlined.SmartToy
-                                },
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(15.dp),
-                            )
                             Text(
                                 text = if (isAdvisor) {
                                     stringResource(R.string.role_advisor)
@@ -330,7 +307,6 @@ fun AssistantMessageCard(
                     LegacyMessageFooter(message = message)
                 }
             }
-        }
         MessageDropdownMenu(
             expanded = menuExpanded,
             message = message,
@@ -338,6 +314,7 @@ fun AssistantMessageCard(
             onDismiss = { menuExpanded = false },
         )
     }
+}
 }
 
 @Composable
@@ -367,63 +344,40 @@ private fun ThinkingBlock(
 ) {
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
     val scrollState = rememberScrollState()
-    // Keep the newest reasoning text visible while streaming or after expansion.
     LaunchedEffect(scrollState.maxValue, message.thinking, expanded) {
-        scrollState.scrollTo(scrollState.maxValue)
+        if (expanded) {
+            scrollState.scrollTo(scrollState.maxValue)
+        }
     }
-    val maxHeight = if (expanded) {
-        THINKING_EXPANDED_MAX_HEIGHT
-    } else {
-        THINKING_COLLAPSED_MAX_HEIGHT
-    }
-    val bodyModifier = Modifier
-        .fillMaxWidth()
-        .heightIn(max = maxHeight)
-        .verticalScroll(scrollState)
-        .padding(horizontal = 10.dp)
-        .padding(bottom = 8.dp)
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = AragentDimensTokens.touchTarget)
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = AragentIcons.Outlined.Psychology,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    text = stringResource(R.string.thinking_chars, message.thinking.length),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Icon(
-                    imageVector = if (expanded) {
-                        AragentIcons.Outlined.ExpandLess
-                    } else {
-                        AragentIcons.Outlined.ExpandMore
-                    },
-                    contentDescription = stringResource(
-                        if (expanded) R.string.chat_thinking_collapse else R.string.chat_thinking_expand,
-                    ),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = AragentDimensTokens.touchTarget)
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.thinking_chars, message.thinking.length),
+                style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (expanded) "▴" else "▾",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (expanded) {
+            val bodyModifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = THINKING_EXPANDED_MAX_HEIGHT)
+                .verticalScroll(scrollState)
+                .padding(bottom = 8.dp)
             if (selectable) {
                 SelectionContainer {
                     Box(modifier = bodyModifier) {
@@ -443,7 +397,7 @@ private fun ThinkingBlock(
 private fun ThinkingText(message: ChatMessage) {
     Text(
         text = message.thinking,
-        style = MaterialTheme.typography.bodySmall,
+        style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth(),
     )

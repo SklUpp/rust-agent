@@ -35,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -374,9 +376,48 @@ private fun ChatContent(
         buildTimelineRows(state.timeline, state.running)
     }
     val lastRowKey = turnRows.lastOrNull()?.key
+    val density = LocalDensity.current
+    val stickEnterPx = remember(density) { with(density) { 160.dp.roundToPx() } }
+    val stickExitPx = remember(density) { with(density) { 320.dp.roundToPx() } }
+    var stickToBottom by rememberSaveable(state.sessionId) { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()
+            val distance = if (lastVisible == null) {
+                Int.MAX_VALUE
+            } else {
+                (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
+            }
+            Triple(info.totalItemsCount, lastVisible?.index == info.totalItemsCount - 1, distance)
+        }.collect { (total, isLastVisible, distance) ->
+            val nearBottom = total > 0 && isLastVisible && distance <= stickEnterPx
+            val atContentEnd = total > 0 && !listState.canScrollForward
+            if (nearBottom || atContentEnd) {
+                stickToBottom = true
+            } else if (total > 0 && listState.isScrollInProgress) {
+                stickToBottom = false
+            } else if (total > 0 && isLastVisible && distance > stickExitPx) {
+                stickToBottom = false
+            }
+        }
+    }
     LaunchedEffect(state.sessionId, turnRows.size, lastRowKey) {
-        if (turnRows.isNotEmpty()) {
-            listState.scrollToItem(turnRows.lastIndex)
+        if (stickToBottom && turnRows.isNotEmpty()) {
+            listState.animateScrollToItem(turnRows.lastIndex, Int.MAX_VALUE)
+        }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            info.visibleItemsInfo
+                .lastOrNull { it.index == info.totalItemsCount - 1 }
+                ?.let { it.offset + it.size }
+        }.collect { end ->
+            val total = listState.layoutInfo.totalItemsCount
+            if (stickToBottom && end != null && total > 0 && !listState.isScrollInProgress) {
+                listState.scrollToItem(total - 1, Int.MAX_VALUE)
+            }
         }
     }
     val emptyLabel = stringResource(R.string.chat_empty_state)

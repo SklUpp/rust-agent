@@ -5,28 +5,25 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -45,7 +41,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aragent.core.ui.AragentDimensTokens
-import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.LocalStatusColors
 
@@ -62,7 +57,6 @@ fun ToolExecutionCard(
 ) {
     var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var menuExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
-    val icon = toolIconFor(tool.name)
     val benign = tool.isBenignSkip()
     val failed = tool.isError && !benign
     val presentation = remember(
@@ -74,65 +68,42 @@ fun ToolExecutionCard(
     ) {
         buildToolPresentation(tool)
     }
-    val toolNameColor = when {
+    val accent = when {
         failed -> MaterialTheme.colorScheme.error
         benign -> MaterialTheme.colorScheme.onSurfaceVariant
-        tool.running -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurface
+        else -> when (tool.name.lowercase()) {
+            "read", "glob", "grep", "ast_grep" -> MaterialTheme.colorScheme.primary
+            "write" -> MaterialTheme.colorScheme.tertiary
+            "edit", "apply_patch" -> MaterialTheme.colorScheme.secondary
+            "bash", "shell" -> MaterialTheme.colorScheme.onSurface
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
     }
     val runningAlpha = rememberRunningTitleAlpha(tool.running)
-    val titleColor = toolNameColor.copy(alpha = runningAlpha)
-    val containerColor = if (failed) {
-        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    val border = if (failed) {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
-    } else {
-        null
-    }
+    val titleColor = accent.copy(alpha = runningAlpha)
+    val borderColor = accent.copy(alpha = if (failed) 0.75f else 0.55f)
+    val labelBackground = MaterialTheme.colorScheme.background
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
     Box(modifier = Modifier.fillMaxWidth()) {
-        Surface(
-            color = containerColor,
-            shape = MaterialTheme.shapes.small,
-            border = border,
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .combinedClickable(
-                    onClick = { expanded = !expanded },
-                    onLongClick = { menuExpanded = true },
-                ),
+                .padding(top = 12.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = AragentDimensTokens.touchTarget)
-                        .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = toolNameColor,
-                        modifier = Modifier.size(16.dp),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(labelBackground)
+                    .combinedClickable(
+                        onClick = { expanded = !expanded },
+                        onLongClick = { menuExpanded = true },
                     )
-                    Text(
-                        text = presentation.header,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = titleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp),
-                    )
-                }
-
+                    .padding(horizontal = 2.dp, vertical = 10.dp),
+            ) {
                 if (expanded) {
                     ExpandedToolPreview(
                         presentation = presentation,
@@ -146,6 +117,18 @@ fun ToolExecutionCard(
                 }
             }
         }
+        Text(
+            text = presentation.header,
+            style = MaterialTheme.typography.labelLarge,
+            color = titleColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .offset(x = 12.dp, y = 2.dp)
+                .background(labelBackground)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
 
         DropdownMenu(
             expanded = menuExpanded,
@@ -206,13 +189,7 @@ private fun CollapsedToolPreview(
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val diffLines = presentation.diffLines
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
-    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
         if (diffLines != null) {
             Box(
                 modifier = Modifier
@@ -268,13 +245,7 @@ private fun ExpandedToolPreview(
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val diffLines = presentation.diffLines
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
-    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
         if (diffLines != null) {
             Box(
                 modifier = Modifier
@@ -374,14 +345,6 @@ private fun DiffLinesView(
     }
 }
 
-private fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
-    "bash", "shell" -> AragentIcons.Outlined.Terminal
-    "read" -> AragentIcons.Outlined.Description
-    "write", "edit", "apply_patch" -> AragentIcons.Outlined.EditNote
-    "grep", "glob", "web_search" -> Icons.Outlined.Search
-    "eval" -> AragentIcons.Outlined.Code
-    else -> Icons.Outlined.Build
-}
 
 private sealed interface JsonValue {
     data class Str(val value: String) : JsonValue
