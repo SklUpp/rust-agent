@@ -708,8 +708,8 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 		// crates/pi-agent/src/tools/mod.rs:4004-4014, :4377-4392; ast_grep:
 		// crates/pi-agent/src/tools/ast_grep.rs schema(); todo:
 		// crates/pi-agent/src/tools/todo.rs schema(); think:
-		// crates/pi-agent/src/tools/think.rs:37-49), minus the hashline/
-		// gitignore knobs this slice does not wire.
+		// crates/pi-agent/src/tools/think.rs:37-49), minus the hashline
+		// knobs this slice does not wire.
 		crate::domain::ToolDefinition {
 			name: "glob".to_string(),
 			description: "Find files matching a glob pattern".to_string(),

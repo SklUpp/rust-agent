@@ -830,3 +830,34 @@ fn normalized_base_fix(base: String) -> String {
 		base
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[tokio::test]
+	async fn gitignore_knob_controls_ignored_files() {
+		let dir = std::env::temp_dir().join(format!(
+			"aragent-file-search-test-{}",
+			aragent_engine::unique_id("test")
+		));
+		fs::create_dir_all(dir.join(".git")).expect("git dir");
+		fs::write(dir.join(".gitignore"), "ignored.txt\n").expect("gitignore");
+		fs::write(dir.join("ignored.txt"), "x").expect("ignored file");
+		fs::write(dir.join("visible.txt"), "y").expect("visible file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let respected = search
+			.list_files(None, None, true, true, 100, cancel.clone())
+			.await
+			.expect("list respect");
+		assert!(respected.contains(&"visible.txt".to_string()), "visible listed: {respected:?}");
+		assert!(!respected.contains(&"ignored.txt".to_string()), "ignored hidden: {respected:?}");
+		let ignored_off = search
+			.list_files(None, None, true, false, 100, cancel)
+			.await
+			.expect("list ignore-off");
+		assert!(ignored_off.contains(&"ignored.txt".to_string()), "ignored listed: {ignored_off:?}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+}

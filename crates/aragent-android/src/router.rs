@@ -586,7 +586,7 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 		Ok(parsed) => parsed.data,
 		Err(_) => serde_json::from_slice(body).map_err(|_| invalid())?,
 	};
-	Ok(entries
+	let models: Vec<ModelInfo> = entries
 		.into_iter()
 		.filter_map(|entry| {
 			let id = entry.id.as_ref().and_then(serde_json::Value::as_str)?.to_string();
@@ -614,7 +614,18 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 				owned_by: text(entry.owned_by),
 			})
 		})
-		.collect())
+		.collect();
+	// Dedupe by id keeping the last occurrence (catalog dedupe; matches
+	// the engine window cache, which inserts in list order — last wins).
+	let mut seen = std::collections::HashSet::new();
+	let mut deduped: Vec<ModelInfo> = Vec::new();
+	for model in models.into_iter().rev() {
+		if seen.insert(model.id.clone()) {
+			deduped.push(model);
+		}
+	}
+	deduped.reverse();
+	Ok(deduped)
 }
 
 #[derive(Debug, Deserialize)]
@@ -783,11 +794,14 @@ mod tests {
 	}
 
 	#[test]
-	fn model_list_preserves_order_duplicates_and_empty_ids() {
-		let models =
-			parse_models(br#"{"data":[{"id":"b"},{"id":"a"},{"id":"b"},{"id":""}]}"#).expect("models");
+	fn model_list_dedupes_by_id_keeping_last_occurrence() {
+		let models = parse_models(
+			br#"{"data":[{"id":"b","context_window":100},{"id":"a"},{"id":"b","context_window":200},{"id":""}]}"#,
+		)
+		.expect("models");
 		let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
-		assert_eq!(ids, vec!["b", "a", "b", ""]);
+		assert_eq!(ids, vec!["a", "b", ""]);
+		assert_eq!(models[1].context_window, Some(200));
 	}
 
 	#[test]
