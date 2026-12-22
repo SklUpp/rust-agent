@@ -851,7 +851,7 @@ mod tests {
 		)
 		.expect("rich payload");
 		assert_eq!(rich.reasoning, Some(true));
-		assert_eq!(rich.input.as_deref(), Some(["text", "image"].as_slice()));
+		assert_eq!(rich.input.as_deref(), Some(["text".to_string(), "image".to_string()].as_slice()));
 		let cost = rich.cost.expect("cost");
 		assert_eq!(cost.input, Some(1.5));
 		assert_eq!(cost.output, Some(6.0));
