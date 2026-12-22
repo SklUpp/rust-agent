@@ -792,12 +792,17 @@ private fun SessionStatRow(label: String, value: String) {
 private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifier = Modifier) {
     var open by remember(state.sessionId) { mutableStateOf(false) }
     val session = state.sessions.firstOrNull { it.id == state.sessionId }
+    val backendStats = state.sessionStats
     val assistantMessages = state.timeline.filterIsInstance<ChatTimelineItem.Message>()
         .filter { it.message.role == "assistant" }
-    val messageCount = state.timeline.count { it is ChatTimelineItem.Message }
-    val turnCount = state.timeline.count { it is ChatTimelineItem.Message && it.message.role == "user" }
-    val tokensIn = assistantMessages.sumOf { it.message.tokensIn ?: 0L }
-    val tokensOut = assistantMessages.sumOf { it.message.tokensOut ?: 0L }
+    val messageCount = backendStats?.let { (it.userMessages + it.assistantMessages).toInt() }
+        ?: state.timeline.count { it is ChatTimelineItem.Message }
+    val turnCount = backendStats?.turns?.toInt()
+        ?: state.timeline.count { it is ChatTimelineItem.Message && it.message.role == "user" }
+    val tokensIn = backendStats?.tokensIn
+        ?: assistantMessages.sumOf { it.message.tokensIn ?: 0L }
+    val tokensOut = backendStats?.tokensOut
+        ?: assistantMessages.sumOf { it.message.tokensOut ?: 0L }
     val updatedLabel = session?.lastActivityAt?.let { at ->
         SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(at))
     } ?: "—"

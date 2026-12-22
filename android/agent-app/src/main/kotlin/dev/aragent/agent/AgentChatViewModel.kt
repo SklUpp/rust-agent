@@ -79,12 +79,26 @@ data class UiSessionInfo(
     val interruptedTurns: Int = 0,
 )
 
+/** Session counters folded by the engine into the snapshot; live events increment them. */
+data class UiSessionStats(
+    val turns: Long = 0,
+    val userMessages: Long = 0,
+    val assistantMessages: Long = 0,
+    val toolResults: Long = 0,
+    val toolErrors: Long = 0,
+    val tokensIn: Long? = null,
+    val tokensOut: Long? = null,
+    val cacheReadTokens: Long? = null,
+    val cacheWriteTokens: Long? = null,
+)
+
 data class AgentChatUiState(
     val connecting: Boolean = true,
     val connected: Boolean = false,
     val sessionId: String? = null,
     val models: List<String> = emptyList(),
     val contextPercent: Int? = null,
+    val sessionStats: UiSessionStats? = null,
     val modelProviders: Map<String, String> = emptyMap(),
     val modelDisplayNames: Map<String, String> = emptyMap(),
     val model: String = "",
@@ -632,6 +646,19 @@ class AgentChatViewModel(
                 ),
                 error = null,
                 contextPercent = session.objectOrNull("context")?.longOrNull("percent")?.toInt(),
+                sessionStats = session.objectOrNull("stats")?.let { stats ->
+                    UiSessionStats(
+                        turns = stats.longOrNull("turns") ?: 0L,
+                        userMessages = stats.longOrNull("user_messages") ?: 0L,
+                        assistantMessages = stats.longOrNull("assistant_messages") ?: 0L,
+                        toolResults = stats.longOrNull("tool_results") ?: 0L,
+                        toolErrors = stats.longOrNull("tool_errors") ?: 0L,
+                        tokensIn = stats.longOrNull("tokens_in"),
+                        tokensOut = stats.longOrNull("tokens_out"),
+                        cacheReadTokens = stats.longOrNull("cache_read_tokens"),
+                        cacheWriteTokens = stats.longOrNull("cache_write_tokens"),
+                    )
+                },
                 phase = UiPhase.Ready,
             )
         }
@@ -759,6 +786,7 @@ class AgentChatViewModel(
                 error = null,
                 phase = UiPhase.Ready,
                 contextPercent = null,
+                sessionStats = null,
             )
         }
     }
@@ -1076,6 +1104,9 @@ class AgentChatViewModel(
                 approval = null,
                 error = null,
                 phase = UiPhase.Thinking,
+                sessionStats = state.sessionStats?.copy(
+                    userMessages = state.sessionStats.userMessages + 1,
+                ),
                 timeline = state.timeline + ChatTimelineItem.Message(
                     ChatMessage(
                         id = "user-$promptId",
@@ -1195,6 +1226,7 @@ class AgentChatViewModel(
                 phase = UiPhase.Connecting,
                 error = null,
                 contextPercent = null,
+                sessionStats = null,
             )
         }
         val connected = runtime.connect()
@@ -1302,6 +1334,7 @@ class AgentChatViewModel(
                 ),
                 error = if (it.models.isEmpty()) it.error else null,
                 phase = UiPhase.Ready,
+                sessionStats = null,
                 contextPercent = null,
             )
         }
@@ -1539,7 +1572,14 @@ class AgentChatViewModel(
                 activeTurnStarted = true
                 // A cancel can be requested after sendMessage but before this event
                 // is polled; keep `cancelling` until turn.finished or cancel failure.
-                _state.update { it.copy(running = true, phase = UiPhase.Thinking, error = null) }
+                _state.update {
+                    it.copy(
+                        running = true,
+                        phase = UiPhase.Thinking,
+                        error = null,
+                        sessionStats = it.sessionStats?.copy(turns = it.sessionStats.turns + 1),
+                    )
+                }
             }
             "assistant.delta" -> {
                 if (canAcceptAssistantDelta(event)) {
@@ -1635,6 +1675,26 @@ class AgentChatViewModel(
                     messageSeqById[fallbackMessageId] = assistantSeq
                     messageId?.let { messageSeqById[it] = assistantSeq }
                 }
+                _state.update { state ->
+                    state.sessionStats?.let { stats ->
+                        var next = stats.copy(assistantMessages = stats.assistantMessages + 1)
+                        if (usage != null) {
+                            next = next.copy(
+                                tokensIn = addOptionalTokens(next.tokensIn, usage.inputTokens),
+                                tokensOut = addOptionalTokens(next.tokensOut, usage.outputTokens),
+                                cacheReadTokens = addOptionalTokens(
+                                    next.cacheReadTokens,
+                                    usage.cacheReadTokens,
+                                ),
+                                cacheWriteTokens = addOptionalTokens(
+                                    next.cacheWriteTokens,
+                                    usage.cacheWriteTokens,
+                                ),
+                            )
+                        }
+                        state.copy(sessionStats = next)
+                    } ?: state
+                }
                 val contextObj = event.objectOrNull("context")
                 if (contextObj != null) {
                     val percent = contextObj.longOrNull("percent")?.toInt()
@@ -1679,6 +1739,16 @@ class AgentChatViewModel(
                 val known = knownToolCalls[callId]
                 if (!ok) {
                     Log.w(TAG, "tool.result failed tool=${known?.name.orEmpty()} call_id=$callId")
+                }
+                _state.update { state ->
+                    state.sessionStats?.let { stats ->
+                        state.copy(
+                            sessionStats = stats.copy(
+                                toolResults = stats.toolResults + 1,
+                                toolErrors = stats.toolErrors + if (ok) 0 else 1,
+                            ),
+                        )
+                    } ?: state
                 }
                 _state.update { state ->
                     val existing = state.timeline
@@ -1968,6 +2038,9 @@ private fun parseAssistantUsage(element: JsonElement?): AssistantUsage? {
         cacheWriteTokens = usage.longOrNull("cache_write_tokens"),
     )
 }
+
+private fun addOptionalTokens(current: Long?, delta: Long?): Long? =
+    if (delta == null) current else (current ?: 0L) + delta
 
 private data class SessionHeaderFields(
     val id: String,

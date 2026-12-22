@@ -314,6 +314,13 @@ pub fn interrupted_tool_calls(events: &[JournalEvent]) -> Vec<String> {
 }
 
 fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
+	if usage.input_tokens.is_none()
+		&& usage.output_tokens.is_none()
+		&& usage.cache_read_tokens.is_none()
+		&& usage.cache_write_tokens.is_none()
+	{
+		return;
+	}
 	let slot = into.get_or_insert_with(ModelUsage::default);
 	let mut add = |field: &mut Option<u64>, value: Option<u64>| {
 		if let Some(value) = value {
