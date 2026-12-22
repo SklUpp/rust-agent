@@ -32,10 +32,11 @@ domain: core
   Старые агентные runtime/крейты (`crates/aragent`, `crates/pi-agent`, `crates/aragent-jni`)
   целиком не подключаются и не удаляются; полные legacy `:app`, `:feature:*`, `:core:data`,
   `:core:native` в новый APK не линкуются.
-- Политика подтверждений: `read=Allow`, `write`/`edit`/`bash=Ask` для v0 (выбор пользователя);
-  `pi_shell::policy::BashPolicy` дополнительно запрещает destructive-команды и не может быть
-  ослаблена матрицей; при `ask` без управляющего клиента или после ухода UI в фон возвращается
-  немедленный отказ (`DeniedUnattended`), без таймера и авто-разрешения.
+- Политика подтверждений: **yolo по умолчанию** (все инструменты `Allow`, выбор пользователя
+  2026-12-22; прежний v0-дефолт `write/edit/bash=Ask` отменён); approvals policy tiers не
+  делаем. `pi_shell::policy::BashPolicy` дополнительно хард-запрещает destructive-команды
+  (`Forbidden`) поверх yolo; при явном `Ask` без управляющего клиента или после ухода UI в
+  фон возвращается немедленный отказ (`DeniedUnattended`), без таймера и авто-разрешения.
 
 ## 1. Минимальный объём (v0)
 

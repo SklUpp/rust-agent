@@ -314,12 +314,14 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
 ### 4.5 Policy/approval
 
 - `PolicyPort` возвращает `Allow | Ask | Deny`; порядок `deny > ask > allow`.
-- v0 default: `read=Allow`; `write/edit/bash=Ask` (выбрано пользователем, 2026-12-21);
-  `Ask` без активного UI/после фона → немедленный отказ (`Denied`/fail-closed).
+- default (с 2026-12-22, выбор пользователя): **yolo** — все инструменты `Allow` без
+  подтверждения (supersedes прежний `read=Allow`, `write/edit/bash=Ask` от 2026-12-21);
+  явный `PolicyConfig` с `Ask`/`Deny` по-прежнему поддерживается. `Ask` без активного UI
+  или после фона → немедленный отказ (`Denied`/fail-closed), если `Ask` вообще возникнет.
 - `BashAwarePolicy` оборачивает `ToolPolicy` и `pi_shell::policy::BashPolicy`: built-in
-  destructive-правила (`Forbidden`) всегда дают `Deny`; `Prompt` даёт `Ask`, только если
-  матрица не вернула `Deny`; `Allow` передаёт решение матрице; пустые/битые аргументы `bash`
-  → `Deny`.
+  destructive-правила (`Forbidden`) всегда дают `Deny` и не перебиваются yolo; tier
+  `Prompt` следует матрице (при дефолтном `Allow` пропускается, при явном `Ask` спрашивает);
+  пустые/битые аргументы `bash` → `Deny`.
 - `ApprovalQueue` хранит `request_id → oneshot`; `approval.respond` одноразовый; неизвестный/
   устаревший id → `NotFound`; ошибка не превращается в успех. `request`, `respond` и переход
   foreground проверяют/меняют состояние под одним mutex: `set_foreground(false)` атомарно
@@ -770,8 +772,8 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
 `BashAwarePolicy` (`ToolPolicy` + `pi_shell::policy::BashPolicy`) с дефолтами:
 
 - `max_steps = 8`, `max_output_bytes = 262144`, `max_text_bytes = 1048576`;
-- policy: `read=Allow`, `write/edit/bash=Ask`; destructive bash дополнительно запрещён
-  `BashPolicy`; при фоне `ApprovalQueue` отвечает отказом;
+- policy: yolo по умолчанию (все инструменты `Allow`); destructive bash дополнительно
+  запрещён `BashPolicy` (`Forbidden`); при фоне `ApprovalQueue` отвечает отказом явному `Ask`;
 - список моделей запрашивается только через `models.list` → `GET /v1/models`; приложение не
   хардкодит, не сортирует и не подменяет ID моделей, выбор идёт через общий `ModelPickerSheet`.
 

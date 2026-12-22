@@ -34,15 +34,11 @@ impl Policy for BashAwarePolicy {
 		}
 		let inner = self.inner.evaluate(tool, args);
 		match self.bash.evaluate(command).decision {
+			// Hard deny can never be overridden by the matrix (yolo included).
 			PolicyDecision::Forbidden => PolicyAction::Deny,
-			PolicyDecision::Prompt => {
-				if inner == PolicyAction::Deny {
-					PolicyAction::Deny
-				} else {
-					PolicyAction::Ask
-				}
-			},
-			PolicyDecision::Allow => inner,
+			// Prompt tier defers to the matrix: default config is Allow
+			// (yolo), an explicit Ask config still prompts.
+			PolicyDecision::Prompt | PolicyDecision::Allow => inner,
 		}
 	}
 }
@@ -71,7 +67,8 @@ mod tests {
 	}
 
 	#[test]
-	fn prompt_verdict_maps_to_ask_even_when_matrix_allows() {
+	fn prompt_verdict_follows_matrix() {
+		// YOLO default: matrix Allow lets a Prompt-tier command through.
 		let mut config = PolicyConfig::default();
 		config.bash = PolicyAction::Allow;
 		let policy = policy(config);
