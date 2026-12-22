@@ -813,7 +813,7 @@ class AgentChatViewModel(
      * assistant.message finalization); the side map remains a fallback for
      * messages created without one (turn notices, optimistic user messages
      * whose seq arrives with the `turn.prompt` response). Messages without
-     * a known seq fork the whole journal (atSeq = null).
+     * a known seq fail via [onFailure] instead of forking the whole journal.
      */
     fun forkFromMessage(message: ChatMessage, onFailure: () -> Unit = {}) {
         val sessionId = _state.value.sessionId?.takeIf { it.isNotBlank() }
@@ -821,7 +821,12 @@ class AgentChatViewModel(
             onFailure()
             return
         }
-        forkFromMessage(sessionId, message.seq ?: messageSeqById[message.id], onFailure)
+        val seq = message.seq ?: messageSeqById[message.id]
+        if (seq == null) {
+            onFailure()
+            return
+        }
+        forkFromMessage(sessionId, seq, onFailure)
     }
 
     private fun resetActiveSession() {

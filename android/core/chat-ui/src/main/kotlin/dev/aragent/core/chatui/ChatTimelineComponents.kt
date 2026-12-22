@@ -163,6 +163,7 @@ fun AssistantMessageCard(
     menuActions: MessageMenuActions? = null,
 ) {
     var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
+    var errorExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     val compact = menuActions != null
     val isAdvisor = message.customType == "advisor"
     val accent = if (isAdvisor) {
@@ -295,12 +296,41 @@ fun AssistantMessageCard(
                 }
 
                 if (message.errorMessage != null && !message.streaming) {
-                    Text(
-                        text = message.errorMessage,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    // Cap provider error bodies (OMP TS
+                    // MAX_TRANSCRIPT_ERROR_LINES = 8, blank lines dropped);
+                    // tap expands the full text.
+                    val errorText = message.errorMessage
+                    val errorLines = remember(errorText) {
+                        errorText.lineSequence()
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .toList()
+                    }
+                    val visibleError = if (errorExpanded) {
+                        errorLines.joinToString("\n")
+                    } else {
+                        errorLines.take(8).joinToString("\n")
+                    }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = visibleError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (errorLines.size > 8) {
+                            Text(
+                                text = if (errorExpanded) {
+                                    stringResource(R.string.tool_show_less)
+                                } else {
+                                    stringResource(R.string.tool_more_lines, errorLines.size - 8)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.clickable { errorExpanded = !errorExpanded },
+                            )
+                        }
+                    }
                 }
 
                 if (!compact) {

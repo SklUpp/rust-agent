@@ -948,8 +948,8 @@ private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifi
 private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifier) {
     var expanded by remember { mutableStateOf(false) }
     val current = items.firstOrNull { it.status == "in_progress" }
-        ?: items.firstOrNull { it.status == "pending" }
         ?: items.firstOrNull { it.status == "blocked" }
+        ?: items.firstOrNull { it.status == "pending" }
     val doneCount = items.count { it.status == "completed" }
     val barDescription = stringResource(
         if (expanded) R.string.chat_todo_collapse else R.string.chat_todo_expand,
