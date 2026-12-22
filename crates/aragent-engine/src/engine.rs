@@ -2744,6 +2744,7 @@ impl ReadOnlyPorts {
 	}
 }
 
+#[derive(Debug)]
 struct ToolExecution {
 	ok: bool,
 	content: Option<String>,
