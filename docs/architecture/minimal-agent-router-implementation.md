@@ -428,19 +428,29 @@ closing-bracket-only строкам (упрощённая лексическая
   `ModelPickerSheet` сохраняет порядок переданных моделей и фильтрует только по
   пользовательскому поиску; при `onOpenRouter=null` router-кнопки скрыты.
 - `ToolExecutionCard` — OMP-стиль без нормализации текста: заголовок только название
-  инструмента (иконка/тон допустимы, текстов статуса/времени/`Truncated` нет); для `edit`
-  заголовок `edit:<path> [diff]` (fallback `edit [diff]`). Секции ввода/вывода в свёрнутом
-  виде занимают равные высоты (50/50), разделены только divider без текстовых labels;
-  `Details`, видимых copy-кнопок и структурированных Args/Changes/Code/Output подписей нет.
-  Тап по блоку разворачивает полные verbatim секции с независимым вертикальным скроллом,
-  long-press открывает меню с раздельным Copy input / Copy output. Отображение: `bash` —
-  точная команда, `write` — точный `content`, `edit` — одна diff-секция (context-before,
-  `-old`, `+new`, context-after; failed edit дополнительно показывает output-секцию с
-  ошибкой), остальные инструменты — сырые args JSON и сырой output. Backend v0 отдаёт только
-  `read`/`write`/`edit`/`bash`; рендереры прочих OMP/brush-имён (grep/glob/fetch/web_search/
-  eval/task/todo/lsp/github/browser/ask/ast_grep/ast_edit/goal/hub/job/notebook/inspect_image/
-  recall/retain/reflect/yield) — generic-заглушки до появления backend-событий. Параметр
-  `showTimestamp` сохранён для совместимости вызовов, но в новом стиле время не рисуется.
+  инструмента; статус выполнения — только цветом заголовка/иконки инструмента (running —
+  primary с pulse, failed — error, success — обычный onSurface, benign-interrupted —
+  onSurfaceVariant), без иконок-галочек/спиннеров и без текстов статуса/времени/`Truncated`;
+  для `edit` заголовок `edit:<path> [diff]` (fallback `edit [diff]`, путь также из legacy
+  hashline/patch payloads). Секции ввода/вывода динамические до предела: в свёрнутом виде
+  каждая занимает высоту контента до равной capped-высоты (56dp; при превышении обеими —
+  50/50), в развёрнутом — до 280dp, разделены только divider без текстовых labels; пустая
+  секция не рендерится (нет висячего divider). Результат `ok` у `write`/`edit` не показывается
+  (и не копируется) как служебный статус; `Details`, видимых copy-кнопок и структурированных
+  Args/Changes/Code/Output подписей нет. Тап по блоку разворачивает полные verbatim секции с
+  независимым вертикальным скроллом, long-press открывает меню с раздельным Copy input /
+  Copy output. Отображение: `bash` — точная команда, `write` — точный `content`, `edit` — одна
+  diff-секция (context-before, `-old`, `+new`, context-after; failed edit дополнительно
+  показывает output-секцию с ошибкой), остальные инструменты — сырые args JSON и сырой
+  output. Backend v0 отдаёт только `read`/`write`/`edit`/`bash`; рендереры прочих OMP/brush-имён
+  (grep/glob/fetch/web_search/eval/task/todo/lsp/github/browser/ask/ast_grep/ast_edit/goal/hub/
+  job/notebook/inspect_image/recall/retain/reflect/yield) — generic-заглушки до появления
+  backend-событий. Параметр `showTimestamp` сохранён для совместимости вызовов, но в новом
+  стиле время не рисуется. Ошибки запросов, failed turn и failed tool results пишутся в logcat
+  (`AragentAgent`: Log.e для request/turn failed, Log.w для cancelled/interrupted и tool
+  failures) без prompt/args/output; live `assistant.message` дополнительно fallback-ится на
+  `data.tool_calls` и на создание сообщения при потерянном streaming-id, чтобы пост-tool
+  ответы не терялись.
 - `ChatMessage`/`ToolRun` получили optional `createdAt` (в конце конструктора, default `null`
   для совместимости), а `ChatTimelineItem` — без изменения sealed-иерархии. `UserMessageBubble`
   и `AssistantMessageCard` при переданных `MessageMenuActions` работают в компактном режиме:
@@ -506,10 +516,11 @@ Hermes Android (chat-presentation/Talaria), opencode web (`sst/opencode` `packag
    `role=status/cancel` и `assistant.errorMessage/stopReason`; tool failures сами по себе не
    переводят turn в Failed.
 4. `ToolExecutionCard` в `ChatToolCards.kt` по OMP TS (`modes/components/tool-execution.ts`,
-   `edit/renderer.ts`, `tools/bash.ts`): title-only заголовок, running pulse/error-рамка без
-   служебного текста, две равные секции без labels, tap-to-expand и long-press Copy input/
-   Copy output; `edit` — diff-секция с backend context (3 строки + closing-bracket-only
-   расширение), failed edit показывает ошибку в output-секции.
+   `edit/renderer.ts`, `tools/bash.ts`): title-only заголовок, статус только цветом (без
+   галочек/статусных иконок), динамические секции до capped-высоты без labels и без служебных
+   текстов (`ok` у write/edit скрыт), tap-to-expand и long-press Copy input/Copy output;
+   `edit` — diff-секция с backend context (3 строки + closing-bracket-only расширение),
+   failed edit показывает ошибку в output-секции.
 5. `MessageMenuActions.onQuote` (optional, default `null` для совместимости): пункт **Quote** в
    long-press меню вызывает `AgentChatViewModel.quoteMessage()` и вставляет `> …` цитату
    (cap 2000 символов) в draft composer; range selection в compact-сообщениях не возвращается,

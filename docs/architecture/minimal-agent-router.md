@@ -435,9 +435,12 @@ brush-shell выполняется с cwd в workspace; при отмене/time
   агрегированные токены показываются один раз в `ChatTurnFooter` под каждым завершённым turn;
   разделители — вертикальные `|`. Thinking сворачивается и внутренне скроллится с автоскроллом
   при стриме; tool-карточки — OMP-стиль: заголовок только название инструмента (`edit:<path> [diff]`
-  для edit), входная/выходная секции 50/50 без текстовых разделителей и без нормализации
-  команд/вывода, тап разворачивает, long-press копирует input/output раздельно; прочие
-  OMP/brush-инструменты пока generic-рендер сырых args/output до backend-событий.
+  для edit), статус выполнения только цветом заголовка (без галочек и текстов статусов; `ok` у
+  write/edit не показывается), входная/выходная секции динамические до capped-высоты (при
+  превышении обеими — 50/50) без текстовых разделителей и без нормализации команд/вывода, тап
+  разворачивает, long-press копирует input/output раздельно; прочие OMP/brush-инструменты пока
+  generic-рендер сырых args/output до backend-событий. Request/turn/tool failures при этом
+  пишутся warning/error в logcat (`AragentAgent`) без содержимого prompt/args/output.
   Над composer — `ChatActivityBar` (Thinking/Responding/Using tool/Cancelling) либо inline
   `ApprovalCard` с args-copy и Allow/Deny. `SessionsSheet` — единый прокручиваемый `LazyColumn`
   с header (refresh, Session info, New session), поиском, фильтром All projects/Current folder
