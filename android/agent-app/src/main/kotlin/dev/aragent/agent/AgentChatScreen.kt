@@ -536,7 +536,7 @@ private fun ChatContent(
             Triple(isLastVisible, distancePx, info.viewportEndOffset - info.viewportStartOffset)
         }.collect { (isLastVisible, distancePx, viewportPx) ->
             showJumpToLatest = shouldShowJumpToLatest(
-                isLastVisible = isLastVisible,
+                isLastItemVisible = isLastVisible,
                 distanceFromBottomPx = distancePx,
                 viewportHeightPx = viewportPx,
                 totalItemsCount = listState.layoutInfo.totalItemsCount,
