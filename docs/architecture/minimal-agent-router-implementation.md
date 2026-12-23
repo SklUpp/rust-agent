@@ -1684,11 +1684,13 @@ python3 .github/scripts/check-docs.py
   Ledger/Sheet/Console set was rejected by the user as a direction. Mockups were
   redirected to the CURRENT interface (`agent-app` + `:core:chat-ui`) refined per
   Compose/Kotlin/Material3 guidelines (theme tokens, typography roles instead of ad-hoc
-  sizes, 48dp targets, semantics, stable LazyColumn keys, state hoisting). Deliverable:
-  `~/tmp/mockups-web-v2/index.html` (MockupWebB, 63,924 bytes, self-contained; three
-  states: streaming / completed digest / approval+stats Popup; 22 guideline annotations).
-  Still exploration outside the repo; nothing implemented in the app. Implementation-plan
-  R16 + ui-plan updated accordingly.
+  sizes, 48dp targets, semantics, stable LazyColumn keys, state hoisting). Deliverables evolved
+  v2 (MockupWebB) → v4 (MockupElabA): `~/tmp/mockups-web-v4/index.html` (97,898 bytes,
+  self-contained; four states: streaming / completed digest / approval+stats Popup /
+  SessionsSheet; design proposals D1–D6 labelled in adjacent `NOTES.md`). Two review rounds
+  by ReviewerMockupB (REQUEST-CHANGES → fidelity fixes; final verdict pending). Still
+  exploration outside the repo; nothing implemented in the app. Implementation-plan R16 +
+  ui-plan updated accordingly.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
