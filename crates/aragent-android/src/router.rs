@@ -1536,7 +1536,7 @@ mod tests {
 		assert_eq!(wired["content"], "answer");
 	}
 
-	fn image_request(model: &str) -> ModelRequest {
+	fn image_request(model: &str) -> ModelRequest<'_> {
 		use aragent_engine::Attachment;
 		ModelRequest {
 			model: model.to_string(),
