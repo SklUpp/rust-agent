@@ -16,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.layout.Box
@@ -288,8 +289,8 @@ fun ToolExecutionCard(
                     onLongClick = { menuExpanded = true },
                 )
                 .heightIn(min = 20.dp)
-                .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.hairline),
-            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline),
+                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
             Row(
                 modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
@@ -333,7 +334,7 @@ fun ToolExecutionCard(
                             }
                         }
                     },
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -473,8 +474,8 @@ fun GroupedToolExecutionCard(
                 .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
             .clickable { expansion = groupExpansionOnParentTap(expansion) }
             .heightIn(min = 20.dp)
-            .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.hairline),
-        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline),
+            .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -488,7 +489,7 @@ fun GroupedToolExecutionCard(
             )
             Text(
                 text = groupTitle,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = titleColor.copy(alpha = runningAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -984,6 +985,7 @@ fun ApprovalArgsPreview(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 SelectionContainer {

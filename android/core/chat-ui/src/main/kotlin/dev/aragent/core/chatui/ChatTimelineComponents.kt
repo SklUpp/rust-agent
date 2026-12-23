@@ -150,7 +150,7 @@ fun UserMessageBubble(
                 .align(Alignment.CenterEnd)
                 .widthIn(max = 360.dp)
                 .clip(MaterialTheme.shapes.small)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .background(MaterialTheme.colorScheme.surfaceContainer)
                 .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
                 .combinedClickable(
                     onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },

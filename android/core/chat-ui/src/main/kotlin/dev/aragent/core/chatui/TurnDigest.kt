@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -180,11 +181,12 @@ fun TurnDigestRow(
             .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
-            .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.xs),
+            .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                 .clickable { expanded = !expanded }
                 .padding(vertical = LocalAragentSpacingTokens.current.xxs),
             verticalAlignment = Alignment.CenterVertically,
@@ -194,7 +196,7 @@ fun TurnDigestRow(
                 imageVector = AragentIcons.Outlined.Checklist,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
             Text(
                 text = pluralStringResource(R.plurals.turn_digest_actions, digest.toolCount, digest.toolCount),
@@ -226,7 +228,7 @@ fun TurnDigestRow(
                     if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details,
                 ),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
         }
         if (expanded) {
@@ -320,7 +322,7 @@ private fun DigestVerbRow(title: String, detail: String, expanded: Boolean = fal
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f, fill = false),
         )
@@ -340,7 +342,7 @@ private fun DigestVerbRow(title: String, detail: String, expanded: Boolean = fal
                 },
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
         }
     }

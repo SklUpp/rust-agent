@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
@@ -82,10 +83,10 @@ internal fun ApprovalCard(
 ) {
     val statusColors = LocalStatusColors.current
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = MaterialTheme.shapes.medium,
-        tonalElevation = 2.dp,
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense),
@@ -712,9 +713,10 @@ private fun SessionRow(
         color = if (isCurrent) {
             MaterialTheme.colorScheme.secondaryContainer.copy(alpha = AragentAlpha.alpha50)
         } else {
-            Color.Transparent
+            MaterialTheme.colorScheme.surfaceContainer
         },
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
@@ -729,7 +731,7 @@ private fun SessionRow(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = LocalAragentSpacingTokens.current.sm),
+                    .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             ) {
                 Row(
@@ -1110,7 +1112,7 @@ internal fun SessionInfoSheet(
                         if (usageStats == null) {
                             InfoRow(
                                 label = stringResource(R.string.chat_stats_turns),
-                                value = counts.assistantMessages.toString(),
+                                value = counts.userMessages.toString(),
                             )
                             InfoRow(
                                 label = stringResource(R.string.chat_stats_tool_calls),
@@ -1147,8 +1149,9 @@ private fun SheetSection(
             color = MaterialTheme.colorScheme.primary,
         )
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = MaterialTheme.shapes.small,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
