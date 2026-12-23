@@ -146,6 +146,7 @@ domain: core
 | StudyOcWebA / StudyOcMobileA | Полное UI-исследование opencode (web преимущественно) и opencode-mobile-next: addendum'ы покрытия (`~/tmp/ui-research/opencode-web.md`, `opencode-mobile-next.md`) |
 | Round2ImplA | Uniformity round 2: facts values-only, body dedupe, одна кнопка composer, ↑/↓ футер, trim ApprovalCard (`041ef4d`) |
 | MockupElabA-2 (v7–v8) | Мокапы v7 (unified expanded) → v8 (round 2: collapsed strict, values-only facts, single-face composer, ↑/↓, trimmed approval) |
+| AdoptCardsA / AdoptApprovalA / AdoptPickerA | Research adoption раунд (все пакеты по выбору пользователя): header facts/gap-folding/tail-keep/shimmer/fold; approval stack + очередь AskCoordinator; picker favorites/sessions grouping/connection kinds |
 
 ## Ревьюеры (по областям)
 

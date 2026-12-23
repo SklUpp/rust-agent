@@ -57,6 +57,11 @@ domain: core
   `·` (`120s`, `!gitignore`, голые флаги); тело без дубля заголовка (первая строка-эхo
   срезается); у composer одна кнопка с лицами Send/Stop; токены футера `↑` вход / `↓` выход;
   ApprovalCard без лишних текстов (заголовок — имя инструмента).
+- [x] Research adoption (2026-12-23, все пакеты): approval stack с очередью и pinned
+  ответами; факты также в свёрнутой шапке, Target в раскрытом только при обрезке;
+  diff gap-folding; tail-keep для shell; shimmer по глаголу; fold-анимация;
+  model picker favorites/recents; группировка сессий Right-now/Recent/Earlier;
+  статус Unreachable «Not answering».
 - [ ] Мокапы на основе текущего интерфейса по рекомендациям Compose/Kotlin
   (2026-12-23): exploration вне репозитория, актуальна v8 (`~/tmp/mockups-web-v8/index.html`,
   MockupWebB→MockupElabA→MockupElabA-2); унификация spec U уже внедрена в приложение, прочее —

@@ -1761,6 +1761,23 @@ python3 .github/scripts/check-docs.py
   pinning/counter, diff gap-folding, header facts segments, tail-keep output caps,
   model-picker favorites/recents, typed connection states) queued for user
   selection; nothing adopted silently. Residual: on-device smoke pending.
+- Research adoption round — все пакеты (2026-12-23, выбраны пользователем): approval
+  stack (очередь в `AskCoordinator` — движок держит до 4 pending approvals
+  (`approval.rs:16`), клиент раньше затирал один слот; теперь deduped
+  `pendingApprovals` с продвижением головы по respond success/NotFound и очисткой
+  при сбросе сессии, теги waiting-age, закреплённые Deny/Allow вне скролл-тела,
+  счётчик 1-of-N + свёрнутые строки очереди, взаимоисключающие лица Approval/Ask
+  с тап-переключением фокуса; Always-allow исключён по припаркованному решению о
+  tiers; receipt-morph skipped как косметика), карточки (facts-сегменты в свёрнутом
+  заголовке после цели, expanded Target только при обрезке, diff gap-folding со
+  строками `hidden: N` и тонами 10%, tail-keep кап для shell-вывода, shimmer только
+  по глаголу, общий `FoldVisibility` spring для раскрываемых тел), picker/sessions/
+  connection (favorites/recents≤5/sticky-группы и ranking поиска в
+  `ModelPickerSheet`, группировка Right-now/Recent(20)/Earlier в `SessionsSheet`
+  с inline Allow/Deny для головы очереди и бейджем Needs-you,
+  `ChatStatusKind.Unreachable` «Not answering» из UiPhase Disconnected/Error;
+  Stopped пропущен по доказательствам — `disconnect()` не ставит маркера).
+  Остаток: on-device smoke ожидает.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
