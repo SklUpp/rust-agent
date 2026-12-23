@@ -1545,6 +1545,11 @@ python3 .github/scripts/check-docs.py
   пользователя (revert одним коммитом; git-история сохраняла
   всё в любом случае). Provenance-комментарии на удалённые
   было пути легаси при восстановлении снова валидны.
+  Cow-overlay: `ModelRequest.messages` — `Cow<[Message]>` с
+  borrow истории актора на шаг (клон только первого
+  user-сообщения под date/cwd-препенд, `first_user_override`);
+  `consume_attempt` без `&self` ради `Send`-future актора
+  (writer `Send`-only).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
