@@ -183,9 +183,9 @@ fun ToolExecutionCard(
                     onClick = { expanded = !expanded },
                     onLongClick = { menuExpanded = true },
                 )
-                .heightIn(min = 40.dp)
-                .padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+                .heightIn(min = 36.dp)
+                .padding(horizontal = 6.dp, vertical = 1.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -198,20 +198,29 @@ fun ToolExecutionCard(
                     modifier = Modifier.size(14.dp),
                 )
                 Text(
-                    text = toolElapsedLabel(tool)?.let { "${presentation.header} · $it" }
-                        ?: presentation.header,
+                    text = buildString {
+                        append(presentation.header)
+                        if (presentation.collapsedInput.isNotBlank()) {
+                            append(" · ")
+                            append(middleTruncate(presentation.collapsedInput))
+                        }
+                        toolElapsedLabel(tool)?.let {
+                            append(" · ")
+                            append(it)
+                        }
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-            Spacer(modifier = Modifier.weight(1f))
-            Icon(
-                imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-                contentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
+                Icon(
+                    imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
+                    contentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
             }
             Box(modifier = Modifier.padding(start = 18.dp)) {
                 Column {
@@ -228,8 +237,6 @@ fun ToolExecutionCard(
                                 modifier = Modifier.padding(vertical = 2.dp),
                             )
                         }
-                    } else {
-                        CollapsedToolPreview(presentation = presentation)
                     }
                 }
             }
@@ -295,9 +302,9 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
             .clickable { expanded = !expanded }
-            .heightIn(min = 40.dp)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .heightIn(min = 36.dp)
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -335,20 +342,24 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 32.dp)
+                        .heightIn(min = 20.dp)
                         .clickable(enabled = expanded) {
                             expandedChildren = if (childOpen) expandedChildren - tool.id else expandedChildren + tool.id
                         },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "$branch $label",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (!(expanded && childOpen)) {
+                        Text(
+                            text = "$branch $label",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
                     if (expanded) {
                         Icon(
                             imageVector = if (childOpen) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
@@ -363,6 +374,7 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
                         ExpandedToolPreview(
                             presentation = presentation,
                             isError = tool.isError && !tool.isBenignSkip(),
+                            headerLine = label,
                         )
                     }
                 }
@@ -387,39 +399,35 @@ private fun rememberRunningTitleAlpha(running: Boolean): Float {
     return alpha
 }
 
-/** Variant A collapsed body: exactly ONE input line (semantic per tool),
- *  middle-truncated in code; [TextOverflow.Ellipsis] is only a backstop.
- *  No output preview, no args-inline line, no separate target row. */
-@Composable
-private fun CollapsedToolPreview(
-    presentation: ToolPresentation,
-) {
-    val input = presentation.collapsedInput
-    if (input.isBlank()) return
-    Text(
-        text = middleTruncate(input),
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        softWrap = false,
-        modifier = Modifier.fillMaxWidth(),
-    )
-}
 
-/** Variant A expanded body: input fields once (semantic `k: v` lines via
- *  `argsText`, no "Args" heading — the `k:` prefixes speak for themselves),
- *  then output. Everything wraps at natural height: no horizontal scroll,
- *  no fixed-height vertical-scroll caps. Diff edits render [DiffLinesView]
+/** Expanded body (OMP two-section scheme): the single-card header, or
+ *  [headerLine] for a grouped child, already declares the target, so the
+ *  body is the result only — diff or primary text — preceded by
+ *  secondary `k: v` lines ([ToolPresentation.argsText]) for arguments
+ *  the header/result does not already declare. Everything wraps at
+ *  natural height: no horizontal scroll, no fixed-height
+ *  vertical-scroll caps. Diff edits render [DiffLinesView]
  *  (details.diff preferred upstream in [buildToolPresentation]). */
 @Composable
 private fun ExpandedToolPreview(
     presentation: ToolPresentation,
     isError: Boolean,
+    headerLine: String? = null,
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val diffLines = presentation.diffLines
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        if (!headerLine.isNullOrBlank()) {
+            Text(
+                text = middleTruncate(headerLine),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         if (presentation.argsText.isNotBlank()) {
             VerbatimSection(
                 text = presentation.argsText,
@@ -528,8 +536,8 @@ internal fun decodeToolImage(data: String): ImageBitmap? = runCatching {
 fun ToolResultImages(images: List<ToolImageBlock>) {
     if (images.isEmpty()) return
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         images.forEach { image -> ToolResultImage(image) }
     }
@@ -574,7 +582,7 @@ private fun VerbatimSection(
                 lines.forEach { line ->
                     Text(
                         text = line.ifEmpty { " " },
-                        style = AragentMono.label.copy(lineHeight = 16.sp),
+                        style = AragentMono.label.copy(lineHeight = 14.sp),
                         color = color,
                         softWrap = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -607,14 +615,14 @@ private fun DiffLinesView(
             Row(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = gutter,
-                    style = AragentMono.label.copy(lineHeight = 16.sp),
+                    style = AragentMono.label.copy(lineHeight = 14.sp),
                     color = color,
                     softWrap = false,
                     modifier = Modifier.width(if (numbered) 44.dp else 12.dp),
                 )
                 Text(
                     text = line.text.ifEmpty { " " },
-                    style = AragentMono.label.copy(lineHeight = 16.sp),
+                    style = AragentMono.label.copy(lineHeight = 14.sp),
                     color = color,
                     softWrap = true,
                     modifier = Modifier.weight(1f),
@@ -851,22 +859,7 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         tool.output
     }
     val todoText = if (toolName == "todo") todoExpandedText(tool.detailsJson, args, tool.args) else null
-    val primaryText = when {
-        todoText != null -> todoText
-        failedEdit -> inputText
-        partialPreview != null && !hasPartialOutput -> partialPreview
-        toolName == "grep" -> grepTreeText(outputText) ?: outputText
-        else -> outputText
-    }
-    var argsText = toolArgsPresentation(toolName, args, tool.args, isDiffEdit || allDiffLines != null)
-    val displayName = toolName.replaceFirstChar { it.uppercase() }
-    val header = if (toolName == "edit" && isDiffEdit) "$displayName [diff]" else displayName
     val detailsPath = detailsStringField(tool.detailsJson, "path", "file_path", "file", "filename")
-    if ((isDiffEdit || allDiffLines != null) && argsText.isBlank()) {
-        val editFilePath = detailsPath ?: editPath(args, tool.args)
-            ?: partialStringField(tool.argsPreview, "path", "file_path", "file", "filename")
-        if (!editFilePath.isNullOrBlank()) argsText = "path: $editFilePath"
-    }
     val collapsedInput = collapsedInputLine(
         toolName = toolName,
         args = args,
@@ -875,6 +868,27 @@ private fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         todoText = todoText,
         outputText = outputText,
     )
+    val readPathHint = detailsPath
+        ?: verbatimStringArg(args, "path", "file_path", "file", "filename")
+    val primaryText = when {
+        todoText != null -> todoText
+        failedEdit -> inputText
+        partialPreview != null && !hasPartialOutput -> partialPreview
+        toolName == "think" && outputText.trim().let { it.length >= 3 && it.all { c -> c == '-' } } -> ""
+        toolName == "write" -> stripWriteSuccessSentence(outputText)
+        toolName == "read" -> stripReadSnapshotHeader(outputText, readPathHint)
+        toolName == "grep" -> grepTreeText(outputText) ?: outputText
+        else -> outputText
+    }
+    val argsText = secondaryArgsPresentation(
+        toolName = toolName,
+        args = args,
+        rawArgs = tool.args,
+        isDiffEdit = isDiffEdit || allDiffLines != null,
+        collapsedInput = collapsedInput,
+    )
+    val displayName = toolName.replaceFirstChar { it.uppercase() }
+    val header = if (allDiffLines != null) "$displayName [diff]" else displayName
     return ToolPresentation(
         header = header,
         inputText = inputText,
@@ -945,7 +959,11 @@ private fun detailsDiffLines(detailsJson: String): List<DiffLine>? {
     val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return null
     val diff = (root.entries["diff"] as? JsonValue.Str)?.value ?: return null
     if (diff.isBlank()) return null
-    val rawLines = splitVerbatimLines(diff)
+    val rawLines = splitVerbatimLines(diff).filterNot { line ->
+        val trimmed = line.trimEnd()
+        trimmed == "---" || trimmed == "+++" ||
+            trimmed.startsWith("--- ") || trimmed.startsWith("+++ ")
+    }
     if (rawLines.isEmpty()) return null
     return rawLines.map { line ->
         val kind = when (line.firstOrNull()) {
@@ -1236,33 +1254,129 @@ private fun grepTreeText(text: String): String? {
     return lines.joinToString("\n")
 }
 
-/** Expanded input fields, once: semantic `k: v` lines. bash/write/think
- *  show their verbatim payload (command/content/thoughts); diff edits and
- *  todo render their structured bodies instead (empty here). Unparseable
- *  args never fall back to raw JSON — only extracted semantic fields. */
-private fun toolArgsPresentation(
+/** Expanded secondary args (OMP two-section scheme): only arguments the
+ *  header ([collapsedInput]) / result does not already declare, as
+ *  compact `k: v` lines. Per kind:
+ *  - diff edits / todo: none (diff / structured todo body carries it);
+ *  - bash/shell: header carries the command, so only secondary args
+ *    (cwd/timeout/env…) remain; expanded shows output only;
+ *  - write/think: the verbatim payload (content/thoughts) is the useful
+ *    expanded body, plus any secondary args beyond path/content;
+ *  - ask: `questions` dropped (header carries the first question, the
+ *    result carries the answers);
+ *  - read/grep/glob/ast_grep/edit/ast_edit/web_search: target keys the
+ *    header declares are dropped (see [headerDeclaredArgKeys]);
+ *  - eval/default/custom: args block minus header-declared keys.
+ *  Unparseable args never fall back to raw JSON — only extracted
+ *  semantic fields not already in the header. */
+private fun secondaryArgsPresentation(
     toolName: String,
     args: Map<String, JsonValue>?,
     rawArgs: String,
     isDiffEdit: Boolean,
+    collapsedInput: String,
 ): String {
     if (isDiffEdit || toolName == "todo") return ""
-    val verbatim = when (toolName) {
-        "bash", "shell" -> verbatimStringArg(args, "command")
-        "write" -> verbatimStringArg(args, "content")
-        "think" -> verbatimStringArg(args, "thoughts", "thought")
-        else -> null
+    val declared = headerDeclaredArgKeys(toolName, args, collapsedInput)
+    fun secondaryLines(vararg extraExclude: String): String =
+        args?.entries
+            ?.filter { it.key !in declared && it.key !in extraExclude }
+            ?.joinToString("\n") { (key, value) -> "$key: ${inlineValue(value, multiline = true)}" }
+            .orEmpty()
+    return when (toolName) {
+        "bash", "shell" -> secondaryLines()
+        "write" -> {
+            val content = verbatimStringArg(args, "content")
+            if (content == null) {
+                secondaryLines("content")
+            } else {
+                val rest = secondaryLines("content")
+                if (rest.isBlank()) content else "$content\n$rest"
+            }
+        }
+        "think" -> verbatimStringArg(args, "thoughts", "thought") ?: secondaryLines()
+        else -> if (args.isNullOrEmpty()) {
+            val keys = listOf("path", "file_path", "file", "filename", "pattern", "pat", "query", "command", "url")
+            keys.mapNotNull { key ->
+                if (key in declared) return@mapNotNull null
+                val value = partialStringField(rawArgs, key)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                if (collapsedInput.isNotBlank() && collapsedInput.contains(value.replace('\n', ' '))) return@mapNotNull null
+                "$key: ${value.replace('\n', ' ')}"
+            }.joinToString("\n")
+        } else {
+            secondaryLines()
+        }
     }
-    if (verbatim != null) return verbatim
-    if (args.isNullOrEmpty()) {
-        val keys = listOf("path", "file_path", "file", "filename", "pattern", "pat", "query", "command")
-        return keys.mapNotNull { key ->
-            partialStringField(rawArgs, key)?.takeIf { it.isNotBlank() }?.let { "$key: ${it.replace('\n', ' ')}" }
-        }.joinToString("\n")
+}
+
+/** Arg keys already declared by the header line ([collapsedInput], full
+ *  untruncated text), so the expanded block must not repeat them. */
+private fun headerDeclaredArgKeys(
+    toolName: String,
+    args: Map<String, JsonValue>?,
+    collapsedInput: String,
+): Set<String> {
+    if (args.isNullOrEmpty() || collapsedInput.isBlank()) return emptySet()
+    val pathKeys = setOf("path", "file_path", "file", "filename")
+    return when (toolName) {
+        "todo", "think" -> emptySet()
+        "bash", "shell" -> setOf("command", "cmd")
+        "web_search" -> setOf("query")
+        "ask" -> setOf("questions", "question")
+        "edit", "apply_patch", "read", "write" -> pathKeys
+        "ast_edit" -> {
+            val hasPath = pathKeys.any { key ->
+                (args[key] as? JsonValue.Str)?.value?.isNotBlank() == true
+            }
+            if (hasPath) pathKeys else pathKeys + setOf("pat", "pattern", "query")
+        }
+        "glob" -> setOf("pattern")
+        "grep" -> setOf("pattern", "path")
+        "ast_grep" -> setOf("pat", "pattern")
+        else -> {
+            val target = toolTargetSummary(toolName, args)
+            if (target != null) {
+                setOf("path", "file_path", "file", "filename", "pattern", "pat", "query", "url", "command")
+                    .filter { key ->
+                        (args[key] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() }
+                            ?.let { target.contains(it) } == true
+                    }
+                    .toSet()
+            } else {
+                val firstKey = collapsedInput.substringBefore(": ").trim()
+                if (firstKey.isNotEmpty() && args.containsKey(firstKey) && collapsedInput.startsWith("$firstKey: ")) {
+                    setOf(firstKey)
+                } else {
+                    emptySet()
+                }
+            }
+        }
     }
-    return args.entries.joinToString("\n") { (key, value) ->
-        "$key: ${inlineValue(value, multiline = true)}"
-    }
+}
+
+/** Write result is an engine sentence (`Successfully wrote N bytes to
+ *  {path}`): the path is already in the header, so drop the sentence
+ *  line and keep any following lines. Single-line results become "". */
+private fun stripWriteSuccessSentence(text: String): String {
+    val lines = text.lineSequence().toList()
+    if (lines.isEmpty() || !lines.first().startsWith("Successfully wrote ")) return text
+    return lines.drop(1).joinToString("\n")
+}
+
+private val READ_SNAPSHOT_HEADER_REGEX = Regex("""^\[([^#\]]+)#([^\]]+)\]\s*$""")
+
+/** Read hashline output leads with a `[path#tag]` snapshot line that
+ *  repeats the header path; strip it (and one blank separator) when the
+ *  snapshot path matches the header path hint. */
+private fun stripReadSnapshotHeader(text: String, pathHint: String?): String {
+    val lines = text.lineSequence().toList()
+    val first = lines.firstOrNull()?.trim() ?: return text
+    val match = READ_SNAPSHOT_HEADER_REGEX.matchEntire(first) ?: return text
+    val snapshotPath = match.groupValues[1].trim()
+    if (!pathHint.isNullOrBlank() && snapshotPath != pathHint) return text
+    var rest = lines.drop(1)
+    if (rest.firstOrNull()?.isBlank() == true) rest = rest.drop(1)
+    return rest.joinToString("\n")
 }
 
 private fun inlineValue(value: JsonValue, multiline: Boolean = false): String = when (value) {

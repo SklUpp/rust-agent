@@ -50,6 +50,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.MarkdownText
@@ -96,7 +97,7 @@ fun decodeChatAttachmentBitmap(dataBase64: String, maxPx: Int = 512): androidx.c
 @Composable
 internal fun ChatAttachmentThumbnails(attachments: List<ChatAttachment>) {
     if (attachments.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         attachments.forEachIndexed { index, attachment ->
             if (attachment.kind == "image") {
                 val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, index, attachment.dataBase64.length, attachment.dataBase64.hashCode()) {
@@ -162,7 +163,7 @@ fun UserMessageBubble(
                         }
                     },
                 )
-                .heightIn(min = 40.dp)
+                .heightIn(min = 32.dp)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
             Column(
@@ -209,8 +210,8 @@ fun UserMessageBubble(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
                                     .clickable(role = Role.Button) { textExpanded = !textExpanded }
-                                    .padding(14.dp)
-                                    .size(20.dp),
+                                    .padding(4.dp)
+                                    .size(16.dp),
                             )
                         }
                     } else {
@@ -288,7 +289,7 @@ fun AssistantMessageCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 2.dp, vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (compact) {
                     if (isAdvisor || hasStatus) {
@@ -437,13 +438,13 @@ private fun ThinkingBlock(
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
-            .heightIn(min = 40.dp)
+            .heightIn(min = 36.dp)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 32.dp)
+                .heightIn(min = 20.dp)
                 .clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -474,7 +475,7 @@ private fun ThinkingBlock(
                 .heightIn(max = THINKING_EXPANDED_MAX_HEIGHT)
                 .nestedScroll(rememberBlockParentScrollConnection(scrollState))
                 .verticalScroll(scrollState)
-                .padding(start = 2.dp, end = 2.dp, bottom = 4.dp)
+                .padding(start = 2.dp, end = 2.dp, bottom = 2.dp)
             if (selectable) {
                 SelectionContainer {
                     Box(modifier = bodyModifier) {
@@ -494,7 +495,7 @@ private fun ThinkingBlock(
 private fun ThinkingText(message: ChatMessage) {
     Text(
         text = message.thinking,
-        style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
+        style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic, lineHeight = 16.sp),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth(),
     )

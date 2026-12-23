@@ -273,7 +273,7 @@ private val AragentTypography = Typography(
     ),
     bodyMedium = TextStyle(
         fontSize = 14.sp,
-        lineHeight = 20.sp,
+        lineHeight = 18.sp,
     ),
     bodySmall = TextStyle(
         fontSize = 12.sp,

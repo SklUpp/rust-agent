@@ -478,7 +478,7 @@ fun MarkdownText(
 
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         visibleBlocks.forEach { block ->
             when (block) {
@@ -542,7 +542,7 @@ fun MarkdownText(
                                 text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                         }
                     }
@@ -659,7 +659,7 @@ private fun MarkdownTableRow(
                 fontWeight = if (isHeader) FontWeight.SemiBold else null,
                 modifier = Modifier
                     .width(widths.getOrElse(index) { 120.dp })
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
     }
@@ -786,12 +786,12 @@ fun CodeBlockCard(
                     text = code,
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = FontFamily.Monospace,
-                        lineHeight = 18.sp,
+                        lineHeight = 16.sp,
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(12.dp),
+                        .padding(8.dp),
                 )
             }
         }

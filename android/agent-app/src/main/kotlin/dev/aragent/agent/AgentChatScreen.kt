@@ -81,7 +81,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonPrimitive
-import dev.aragent.core.chatui.romanPhaseLabel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -558,7 +557,7 @@ private fun ChatContent(
                     top = 56.dp,
                     bottom = 8.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (turnRows.isEmpty()) {
                     item(key = "empty-state") {
@@ -917,7 +916,7 @@ private fun TimelineNotice(message: ChatMessage) {
         Row(
             modifier = Modifier.padding(
                 horizontal = 10.dp,
-                vertical = 6.dp,
+                vertical = 3.dp,
             ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
@@ -1004,13 +1003,6 @@ private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> 
     return result
 }
 
-private fun todoStatusGlyph(status: String): String = when (status) {
-    "completed" -> "✓"
-    "in_progress" -> "●"
-    "blocked" -> "!"
-    "abandoned" -> "—"
-    else -> "○"
-}
 
 private fun formatSessionBytes(bytes: Long): String {
     var value = bytes.coerceAtLeast(0).toDouble()
@@ -1240,144 +1232,37 @@ private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifi
 
 @Composable
 private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifier) {
-    var expanded by remember { mutableStateOf(false) }
+    // Compact only: the source todo card in the timeline owns the full
+    // per-phase list (items are derived from that card, see
+    // latestTodoItems), so an expandable duplicate list here is dropped.
     val current = items.firstOrNull { it.status == "in_progress" }
         ?: items.firstOrNull { it.status == "blocked" }
         ?: items.firstOrNull { it.status == "pending" }
     val doneCount = items.count { it.status == "completed" || it.status == "abandoned" }
-    val barDescription = stringResource(
-        if (expanded) R.string.chat_todo_collapse else R.string.chat_todo_expand,
-    )
-    Column(modifier = modifier.fillMaxWidth()) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded }
-                .semantics {
-                    contentDescription = barDescription
-                },
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = if (expanded) {
-                        AragentIcons.Outlined.ExpandLess
-                    } else {
-                        AragentIcons.Outlined.ExpandMore
-                    },
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = current?.content ?: stringResource(R.string.chat_todo_done),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "$doneCount/${items.size}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
-        }
-        if (expanded) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-            ) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(248.dp)
-                        .padding(vertical = 4.dp),
-                ) {
-                    val phaseGroups = items.groupBy { it.phase }
-                    val expandedPhase = phaseGroups.entries.firstOrNull { (_, groupItems) ->
-                        groupItems.any { it.status != "completed" && it.status != "abandoned" }
-                    }?.key
-                    items(phaseGroups.size) { groupIndex ->
-                        val (phase, phaseItems) = phaseGroups.entries.elementAt(groupIndex)
-                        val doneCount = phaseItems.count { it.status == "completed" || it.status == "abandoned" }
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            if (phase.isNotBlank()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = "${romanPhaseLabel((phaseItems.firstOrNull()?.phaseIndex ?: 0) + 1)}. $phase · $doneCount/${phaseItems.size}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                            if (phase == expandedPhase) phaseItems.forEachIndexed { itemIndex, item ->
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(44.dp)
-                                        .padding(horizontal = 10.dp),
-                                    contentAlignment = Alignment.CenterStart,
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            text = if (itemIndex < phaseItems.lastIndex) "├─" else "└─",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Text(
-                                            text = todoStatusGlyph(item.status),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = when (item.status) {
-                                                "completed" -> MaterialTheme.colorScheme.tertiary
-                                                "in_progress" -> MaterialTheme.colorScheme.primary
-                                                "blocked" -> MaterialTheme.colorScheme.error
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                        )
-                                        Text(
-                                            text = if (item.blocker.isNotBlank()) "${item.content} — ${item.blocker}" else item.content,
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                textDecoration = if (item.status == "completed") {
-                                                    TextDecoration.LineThrough
-                                                } else {
-                                                    TextDecoration.None
-                                                },
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            Text(
+                text = current?.content ?: stringResource(R.string.chat_todo_done),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "$doneCount/${items.size}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
         }
     }
 }

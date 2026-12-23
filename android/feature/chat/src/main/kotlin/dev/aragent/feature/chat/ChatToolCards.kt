@@ -96,7 +96,8 @@ internal fun TerminalToolLine(tool: ToolRun) {
             }
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (tool.args.isNotBlank()) {
+                    // Header summary already declares the target arg; raw JSON would repeat it.
+                    if (tool.args.isNotBlank() && tool.argsSummary.isBlank()) {
                         CodeBlockCard(code = tool.args, language = "args")
                     }
                     if (tool.output.isNotBlank()) {
