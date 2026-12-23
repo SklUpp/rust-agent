@@ -143,6 +143,9 @@ domain: core
 | ResearchUiGuidesA / ResearchUiPriorArtA / CompareServeA | Исследование UI по гайдам Compose/M3 и prior art; сверка с OpenCode serve (`packages/desktop`) по исходникам (`~/tmp/ui-research/`) |
 | (parent) | UI adoption `a1880b8`, фиксы ревью `1b5aa49`/`5c5136e`, унификация карточек `026a174` (2026-12-23) |
 | StudyExpandedA / ExpandUnifyA | Исследование единой expanded-раскладки карточек и реализация Target/Facts/Payload/Body (`06aaaa7`, `46d30aa`) |
+| StudyOcWebA / StudyOcMobileA | Полное UI-исследование opencode (web преимущественно) и opencode-mobile-next: addendum'ы покрытия (`~/tmp/ui-research/opencode-web.md`, `opencode-mobile-next.md`) |
+| Round2ImplA | Uniformity round 2: facts values-only, body dedupe, одна кнопка composer, ↑/↓ футер, trim ApprovalCard (`041ef4d`) |
+| MockupElabA-2 (v7–v8) | Мокапы v7 (unified expanded) → v8 (round 2: collapsed strict, values-only facts, single-face composer, ↑/↓, trimmed approval) |
 
 ## Ревьюеры (по областям)
 

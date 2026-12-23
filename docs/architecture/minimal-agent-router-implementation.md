@@ -1740,6 +1740,27 @@ python3 .github/scripts/check-docs.py
   `material3.Surface` import in `ChatToolCards.kt` from `a1880b8` — inspection
   review had missed it; fixed in `278baac`. Mockup v7 (`~/tmp/mockups-web-v7`)
   reflects the implemented expanded layout. Residual: on-device smoke pending.
+- Uniformity round 2 + research completion (2026-12-23): user directives — facts
+  segments are bare values (`120s`, `!gitignore`, bare flag words; no `key:` labels),
+  body first line deduped against target/collapsed (bash `$ cmd` echo dropped,
+  unit-tested), composer has ONE face-swapping primary button (Send idle/steer,
+  Stop while streaming with empty draft, spinner while aborting — replaces parallel
+  Send+Stop), footer tokens render `↑` in / `↓` out (a11y wording unchanged),
+  ApprovalCard trimmed (title = tool name; Tool-label row and always-on mutation
+  warning removed with their strings). Sessions run-length: evidenced no-op (no
+  running-duration display exists; age renders `now` under 60s). Research brought to
+  full coverage of both projects: `~/tmp/ui-research/opencode-web.md` addendum
+  (navigation/model picker/composer/connection states/notifications + native note,
+  12-surface coverage checklist; anomalyco/opencode `0ba8cb0`) and
+  `opencode-mobile-next.md` addendum (51-module inventory, settings/search/review/
+  voice/notification gaps, sessions-home deep-dive; Eslamasabry/opencode-mobile-next
+  `c9ef9ec` — local clone partial, anchors pinned via raw URLs). Mockup v8
+  (`~/tmp/mockups-web-v8`) draws the same round-2 spec (strict one-line collapsed
+  incl. edit, values-only facts, single-face composer, ↑/↓ footer, trimmed
+  approval). Adoption candidates from completed research (approval stack
+  pinning/counter, diff gap-folding, header facts segments, tail-keep output caps,
+  model-picker favorites/recents, typed connection states) queued for user
+  selection; nothing adopted silently. Residual: on-device smoke pending.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
