@@ -689,19 +689,12 @@ private fun ChatContent(
                         is TimelineRow.TurnDigest -> TurnDigestRow(
                             turnKey = row.key,
                             tools = row.tools,
-                            toolCardsContent = { groupTools ->
-                                if (groupTools.size == 1) {
-                                    ToolExecutionCard(
-                                        tool = groupTools.first(),
-                                        showTimestamp = false,
-                                        onStopTurn = { viewModel.cancelTurn() },
-                                    )
-                                } else {
-                                    GroupedToolExecutionCard(
-                                        tools = groupTools,
-                                        onStopTurn = null,
-                                    )
-                                }
+                            toolCardsContent = { tools ->
+                                ToolExecutionCard(
+                                    tool = tools.first(),
+                                    showTimestamp = false,
+                                    onStopTurn = { viewModel.cancelTurn() },
+                                )
                             },
                         )
                         is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)

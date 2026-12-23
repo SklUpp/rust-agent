@@ -137,46 +137,17 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
 }
 
 /**
- * Partitions [tools] into feed-style groups, mirroring the feed rule in
- * AgentChatScreen: a consecutive context-tool run (via [isContextToolName])
- * groups together, otherwise consecutive same-name tools group together;
- * runs of 2+ form one group and singletons stay alone. Order preserved.
- */
-internal fun groupDigestTools(tools: List<ToolRun>): List<List<ToolRun>> {
-    val groups = ArrayList<List<ToolRun>>(tools.size)
-    var index = 0
-    while (index < tools.size) {
-        val first = tools[index]
-        val contextRun = isContextToolName(first.name)
-        var end = index + 1
-        while (end < tools.size) {
-            val next = tools[end]
-            val continues = if (contextRun) {
-                isContextToolName(next.name)
-            } else {
-                next.name.equals(first.name, ignoreCase = true)
-            }
-            if (!continues) break
-            end++
-        }
-        groups += tools.subList(index, end)
-        index = end
-    }
-    return groups
-}
-
-/**
  * Inline expandable digest at the end of a completed turn: the summary
- * row toggles the turn's tool cards grouped exactly like the feed
- * ([groupDigestTools]) — no nested per-tool rows inside the digest.
+ * row toggles the turn's tool cards, each tool as its own flat single
+ * card — no grouping and no nested per-tool rows inside the digest.
  * State is saveable per turn.
  */
 @Composable
 fun TurnDigestRow(
     turnKey: String,
     tools: List<ToolRun>,
-    /** Renders one feed-style tool group inside the expanded digest
-     *  (completed turns visually live here, not as loose feed cards). */
+    /** Renders a single tool as its own flat card inside the expanded
+     *  digest (completed turns visually live here, not as loose feed cards). */
     toolCardsContent: @Composable (List<ToolRun>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -244,8 +215,8 @@ fun TurnDigestRow(
                 modifier = Modifier.fillMaxWidth().padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.xs),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             ) {
-                groupDigestTools(tools).forEach { group ->
-                    toolCardsContent(group)
+                tools.forEach { tool ->
+                    toolCardsContent(listOf(tool))
                 }
             }
         }
