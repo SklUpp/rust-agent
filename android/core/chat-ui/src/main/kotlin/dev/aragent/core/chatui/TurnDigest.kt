@@ -143,7 +143,6 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
 fun TurnDigestRow(
     turnKey: String,
     tools: List<ToolRun>,
-    durationMs: Long? = null,
     /** Renders the tool cards of the tapped verb category inside the
      *  expanded digest (completed turns visually live here, not as
      *  loose feed cards). */
@@ -151,11 +150,10 @@ fun TurnDigestRow(
     modifier: Modifier = Modifier,
 ) {
     if (tools.isEmpty()) return
-    val digest = androidx.compose.runtime.remember(tools, durationMs) {
-        summarizeTurnDigest(tools, durationMs)
+    val digest = androidx.compose.runtime.remember(tools) {
+        summarizeTurnDigest(tools)
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
-    val durationLabel = digest.durationMs?.let { formatDuration(it) }
     var expandedCategory by rememberSaveable(turnKey) { mutableStateOf<String?>(null) }
     val studiedTools = remember(tools) { tools.filter { isContextToolName(it.name) } }
     val changedTools = remember(tools) { tools.filter { it.name.lowercase() in DIGEST_CHANGED_NAMES } }
@@ -214,13 +212,6 @@ fun TurnDigestRow(
                 }
                 Text(
                     text = chipParts.joinToString(" · "),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (durationLabel != null) {
-                Text(
-                    text = durationLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

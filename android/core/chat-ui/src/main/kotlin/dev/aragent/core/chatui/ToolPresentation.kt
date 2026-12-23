@@ -257,7 +257,15 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
     val detailsDiff = detailsDiffLines(tool.detailsJson)
     val synthesizeDiff = isDiffEdit || detailsDiff == null && toolName in setOf("apply_patch", "ast_edit") &&
         (hasDiffArgs || tool.editContextBefore.isNotBlank() || tool.editContextAfter.isNotBlank())
-    val allDiffLines = detailsDiff ?: if (synthesizeDiff) buildEditDiffLines(tool, args) else null
+    val rawDiffLines = detailsDiff ?: if (synthesizeDiff) buildEditDiffLines(tool, args) else null
+    // While the tool still streams, trailing removals/`@@` headers are
+    // partial hunks whose additions have not arrived yet; showing them
+    // flashes removals that may vanish (OMP stabilizeStreamingPreviews).
+    val allDiffLines = if (tool.running && rawDiffLines != null) {
+        stabilizeStreamingDiffLines(rawDiffLines)
+    } else {
+        rawDiffLines
+    }
     val failedEdit = isDiffEdit && tool.isError && !tool.isBenignSkip()
     val partialPreview = partialArgsPreviewText(tool)
     val inputText = when {
@@ -334,6 +342,18 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         grepQuery = if (toolName == "grep") grepQueryOf(args, tool) else null,
         grepTrailer = grepParsed?.trailer ?: emptyList(),
     )
+}
+
+/** Drop trailing incomplete-hunk lines (removals / `@@` headers) from a
+ *  still-streaming diff; never blanks the whole diff. */
+internal fun stabilizeStreamingDiffLines(lines: List<DiffLine>): List<DiffLine> {
+    var end = lines.size
+    while (end > 1) {
+        val line = lines[end - 1]
+        if (line.kind != DiffKind.Removed && !line.text.startsWith("@@")) break
+        end--
+    }
+    return if (end == lines.size) lines else lines.subList(0, end)
 }
 
 private fun buildEditDiffLines(

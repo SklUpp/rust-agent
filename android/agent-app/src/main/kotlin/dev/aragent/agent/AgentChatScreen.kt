@@ -14,7 +14,6 @@ import kotlinx.coroutines.withContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.window.Popup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,6 +74,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,7 +88,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonPrimitive
-import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import androidx.compose.ui.unit.dp
@@ -118,7 +118,6 @@ import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ErrorStateCard
 import dev.aragent.core.ui.StatusTone
-import dev.aragent.core.ui.formatCost
 import kotlinx.coroutines.launch
 
 @Composable
@@ -367,6 +366,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                                 } else {
                                     null
                                 },
+                                onSessionInfoClick = { sessionInfoOpen = true },
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         },
@@ -486,17 +486,35 @@ private fun ChatContent(
     val stickEnterPx = remember(density) { with(density) { 160.dp.roundToPx() } }
     val stickExitPx = remember(density) { with(density) { 320.dp.roundToPx() } }
     var stickToBottom by rememberSaveable(state.sessionId) { mutableStateOf(true) }
+    var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
+    // One scroll snapshot flow drives stick-to-bottom, snap-to-end and
+    // the jump pill (was three effects reading layoutInfo in composition).
     LaunchedEffect(listState) {
         snapshotFlow {
             val info = listState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()
+            val lastItem = info.visibleItemsInfo.lastOrNull { it.index == info.totalItemsCount - 1 }
             val distance = if (lastVisible == null) {
                 Int.MAX_VALUE
             } else {
                 (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
             }
-            Triple(info.totalItemsCount, lastVisible?.index == info.totalItemsCount - 1, distance)
-        }.collect { (total, isLastVisible, distance) ->
+            val lastDistance = if (lastItem == null) {
+                Int.MAX_VALUE
+            } else {
+                (lastItem.offset + lastItem.size) - info.viewportEndOffset
+            }
+            Triple(
+                info.totalItemsCount,
+                lastVisible?.index == info.totalItemsCount - 1,
+                distance,
+            ) to Triple(
+                lastItem != null && info.totalItemsCount > 0,
+                lastDistance,
+                info.viewportEndOffset - info.viewportStartOffset,
+            )
+        }.collect { (stickTriple, jumpTriple) ->
+            val (total, isLastVisible, distance) = stickTriple
             val nearBottom = total > 0 && isLastVisible && distance <= stickEnterPx
             val atContentEnd = total > 0 && !listState.canScrollForward
             if (nearBottom || atContentEnd) {
@@ -506,45 +524,20 @@ private fun ChatContent(
             } else if (total > 0 && isLastVisible && distance > stickExitPx) {
                 stickToBottom = false
             }
+            if (stickToBottom && jumpTriple.first && !listState.isScrollInProgress) {
+                listState.scrollToItem(total - 1, Int.MAX_VALUE)
+            }
+            showJumpToLatest = shouldShowJumpToLatest(
+                isLastItemVisible = jumpTriple.first,
+                distanceFromBottomPx = jumpTriple.second,
+                viewportHeightPx = jumpTriple.third,
+                totalItemsCount = total,
+            )
         }
     }
     LaunchedEffect(state.sessionId, turnRows.size, lastRowKey) {
         if (stickToBottom && turnRows.isNotEmpty()) {
             listState.animateScrollToItem(turnRows.lastIndex, Int.MAX_VALUE)
-        }
-    }
-    LaunchedEffect(listState) {
-        snapshotFlow {
-            val info = listState.layoutInfo
-            info.visibleItemsInfo
-                .lastOrNull { it.index == info.totalItemsCount - 1 }
-                ?.let { it.offset + it.size }
-        }.collect { end ->
-            val total = listState.layoutInfo.totalItemsCount
-            if (stickToBottom && end != null && total > 0 && !listState.isScrollInProgress) {
-                listState.scrollToItem(total - 1, Int.MAX_VALUE)
-            }
-        }
-    }
-    var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
-    LaunchedEffect(listState) {
-        snapshotFlow {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull { it.index == info.totalItemsCount - 1 }
-            val isLastVisible = lastVisible != null && info.totalItemsCount > 0
-            val distancePx = if (lastVisible == null) {
-                Int.MAX_VALUE
-            } else {
-                (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
-            }
-            Triple(isLastVisible, distancePx, info.viewportEndOffset - info.viewportStartOffset)
-        }.collect { (isLastVisible, distancePx, viewportPx) ->
-            showJumpToLatest = shouldShowJumpToLatest(
-                isLastItemVisible = isLastVisible,
-                distanceFromBottomPx = distancePx,
-                viewportHeightPx = viewportPx,
-                totalItemsCount = listState.layoutInfo.totalItemsCount,
-            )
         }
     }
     val emptyLabel = stringResource(R.string.chat_empty_state)
@@ -595,7 +588,6 @@ private fun ChatContent(
                     contentDescription = stringResource(R.string.open_menu),
                 )
             }
-            SessionStatsFloatingButton(state = state, modifier = Modifier.weight(1f))
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             CompositionLocalProvider(LocalWorkspaceRoot provides state.sessionInfo.workspace) {
@@ -611,7 +603,7 @@ private fun ChatContent(
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
                 if (turnRows.isEmpty()) {
-                    item(key = "empty-state") {
+                    item(key = "empty-state", contentType = "empty") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -630,10 +622,41 @@ private fun ChatContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            state.sessions
+                                .sortedByDescending { it.lastActivityAt ?: 0L }
+                                .take(3)
+                                .forEach { session ->
+                                    val recentTitle = session.title.trim().ifBlank {
+                                        session.workspace.substringAfterLast('/').ifBlank { session.id.take(8) }
+                                    }
+                                    val recentAge = formatRelativeAge(session.lastActivityAt ?: session.createdAt)
+                                    Text(
+                                        text = listOfNotNull(recentTitle, recentAge).joinToString(" · "),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier
+                                            .clickable { viewModel.openSession(session.id) }
+                                            .padding(
+                                                horizontal = LocalAragentSpacingTokens.current.md,
+                                                vertical = LocalAragentSpacingTokens.current.xs,
+                                            ),
+                                    )
+                                }
                         }
                     }
                 }
-                items(turnRows, key = { it.key }) { row ->
+                items(
+                    turnRows,
+                    key = { it.key },
+                    contentType = { row ->
+                        when (row) {
+                            is TimelineRow.Entry -> "entry"
+                            is TimelineRow.TurnDigest -> "digest"
+                            is TimelineRow.TurnFooter -> "footer"
+                            is TimelineRow.ToolGroup -> "toolgroup"
+                        }
+                    },
+                ) { row ->
                     when (row) {
                         is TimelineRow.Entry -> when (val entry = row.entry) {
                             is ChatTimelineItem.Message -> TimelineMessage(
@@ -652,10 +675,6 @@ private fun ChatContent(
                         is TimelineRow.TurnDigest -> TurnDigestRow(
                             turnKey = row.key,
                             tools = row.tools,
-                            durationMs = row.summary.requestDurationMs
-                                ?: (row.summary.startedAt?.let { start ->
-                                    row.summary.finishedAt?.let { finish -> finish - start }
-                                }),
                             toolCardsContent = { categoryTools ->
                                 categoryTools.forEach { tool ->
                                     ToolExecutionCard(
@@ -674,13 +693,13 @@ private fun ChatContent(
                     }
                 }
                 if (state.running) {
-                    item(key = "live-status") {
+                    item(key = "live-status", contentType = "live-status") {
                         val runningToolName = remember(state.timeline) {
                             state.timeline.filterIsInstance<ChatTimelineItem.Tool>()
                                 .lastOrNull { it.tool.running }?.tool?.name
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = LocalAragentSpacingTokens.current.xs),
+                            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = LocalAragentSpacingTokens.current.xs),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
                         ) {
@@ -878,6 +897,7 @@ private fun ChatContent(
                 state.queuedPrompts.forEach { queued ->
                     QueuedPromptChip(
                         text = queued.text,
+                        steering = approval == null,
                         onRemove = { viewModel.dropQueuedPrompt(queued.promptId) },
                     )
                 }
@@ -1017,7 +1037,7 @@ private fun PendingAttachmentStrip(
  * while a turn runs): text plus a remove X that drops it via
  * `queue.drop` and restores its text to the draft. */
 @Composable
-private fun QueuedPromptChip(text: String, onRemove: () -> Unit) {
+private fun QueuedPromptChip(text: String, steering: Boolean, onRemove: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1028,6 +1048,12 @@ private fun QueuedPromptChip(text: String, onRemove: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.xs),
         ) {
+            Text(
+                text = stringResource(if (steering) R.string.queued_steering_label else R.string.queued_label),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(end = LocalAragentSpacingTokens.current.xs),
+            )
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodySmall,
@@ -1294,43 +1320,7 @@ private fun latestTodoItems(timeline: List<ChatTimelineItem>): List<TodoUiItem> 
 }
 
 
-private fun formatSessionBytes(bytes: Long): String {
-    var value = bytes.coerceAtLeast(0).toDouble()
-    var unit = "B"
-    for (next in listOf("KB", "MB", "GB")) {
-        if (value < 1024.0) break
-        value /= 1024.0
-        unit = next
-    }
-    return if (unit == "B") {
-        "${bytes.coerceAtLeast(0)} B"
-    } else {
-        String.format(Locale.US, "%.1f %s", value, unit)
-    }
-}
 
-@Composable
-private fun SessionStatRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
 
 @Composable
 private fun InterruptedBanner(state: AgentChatUiState) {
@@ -1379,146 +1369,6 @@ private fun CorruptBanner(state: AgentChatUiState) {
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
             )
-        }
-    }
-}
-
-@Composable
-private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifier = Modifier) {
-    var open by remember(state.sessionId) { mutableStateOf(false) }
-    val session = state.sessions.firstOrNull { it.id == state.sessionId }
-    val backendStats = state.sessionStats
-    val assistantMessages = state.timeline.filterIsInstance<ChatTimelineItem.Message>()
-        .filter { it.message.role == "assistant" }
-    val messageCount = backendStats?.let { (it.userMessages + it.assistantMessages).toInt() }
-        ?: state.timeline.count { it is ChatTimelineItem.Message }
-    val turnCount = backendStats?.turns?.toInt()
-        ?: state.timeline.count { it is ChatTimelineItem.Message && it.message.role == "user" }
-    val tokensIn = backendStats?.tokensIn
-        ?: assistantMessages.sumOf { it.message.tokensIn ?: 0L }
-    val tokensOut = backendStats?.tokensOut
-        ?: assistantMessages.sumOf { it.message.tokensOut ?: 0L }
-    val updatedLabel = session?.lastActivityAt?.let { at ->
-        SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(at))
-    } ?: "—"
-    Box(modifier = modifier.fillMaxWidth()) {
-        SmallFloatingActionButton(
-            onClick = { open = !open },
-            modifier = Modifier.align(Alignment.TopEnd),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Info,
-                contentDescription = stringResource(R.string.chat_stats_button),
-            )
-        }
-        if (open) {
-            Popup(
-                alignment = Alignment.TopEnd,
-                onDismissRequest = { open = false },
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier
-                        .padding(top = LocalAragentDimensTokens.current.touchTarget)
-                        .width(264.dp),
-            ) {
-                Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
-                ) {
-                    SessionStatRow(
-                        label = stringResource(R.string.chat_stats_session),
-                        value = session?.title?.takeIf { it.isNotBlank() }
-                            ?: state.sessionId?.take(8)
-                            ?: "—",
-                    )
-                    SessionStatRow(
-                        label = stringResource(R.string.chat_stats_model),
-                        value = session?.model?.takeIf { it.isNotBlank() }
-                            ?: state.model.takeIf { it.isNotBlank() }
-                            ?: "—",
-                    )
-                    val workspace = session?.workspace.orEmpty()
-                    if (workspace.isNotBlank()) {
-                        SessionStatRow(
-                            label = stringResource(R.string.chat_stats_workspace),
-                            value = workspace,
-                        )
-                    }
-                    SessionStatRow(
-                        label = stringResource(R.string.chat_stats_messages),
-                        value = messageCount.toString(),
-                    )
-                    SessionStatRow(
-                        label = stringResource(R.string.chat_stats_turns),
-                        value = turnCount.toString(),
-                    )
-                    SessionStatRow(
-                        label = stringResource(R.string.chat_stats_tokens_in),
-                        value = tokensIn.toString(),
-                    )
-                    SessionStatRow(
-                        label = stringResource(R.string.chat_stats_tokens_out),
-                        value = tokensOut.toString(),
-                    )
-                    backendStats?.let { stats ->
-                        SessionStatRow(
-                            label = stringResource(R.string.chat_stats_tool_calls),
-                            value = stats.toolCalls.toString(),
-                        )
-                        stats.reasoningTokens?.let { reasoning ->
-                            SessionStatRow(
-                                label = stringResource(R.string.chat_stats_reasoning),
-                                value = reasoning.toString(),
-                            )
-                        }
-                        stats.totalTokens?.let { total ->
-                            SessionStatRow(
-                                label = stringResource(R.string.chat_stats_total_tokens),
-                                value = total.toString(),
-                            )
-                        }
-                        stats.cacheReadTokens?.let { cacheRead ->
-                            SessionStatRow(
-                                label = stringResource(R.string.chat_stats_cache_read),
-                                value = cacheRead.toString(),
-                            )
-                        }
-                        stats.cacheWriteTokens?.let { cacheWrite ->
-                            SessionStatRow(
-                                label = stringResource(R.string.chat_stats_cache_write),
-                                value = cacheWrite.toString(),
-                            )
-                        }
-                        stats.cost?.takeIf { it > 0.0 }?.let { billed ->
-                            SessionStatRow(
-                                label = stringResource(R.string.chat_stats_cost),
-                                value = formatCost(billed),
-                            )
-                        }
-                        stats.premiumRequests?.takeIf { it > 0L }?.let { premium ->
-                            SessionStatRow(
-                                label = stringResource(R.string.chat_stats_premium),
-                                value = premium.toString(),
-                            )
-                        }
-                    }
-                    session?.fileSizeBytes?.let { size ->
-                        SessionStatRow(
-                            label = stringResource(R.string.chat_stats_size),
-                            value = formatSessionBytes(size),
-                        )
-                    }
-                    SessionStatRow(
-                        label = stringResource(R.string.chat_stats_updated),
-                        value = updatedLabel,
-                    )
-                }
-            }
-            }
         }
     }
 }

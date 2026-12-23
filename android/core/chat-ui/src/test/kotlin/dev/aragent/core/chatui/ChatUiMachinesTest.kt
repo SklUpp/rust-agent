@@ -63,6 +63,25 @@ class ChatUiMachinesTest {
         assertEquals("Read", buildToolPresentation(tool).header)
     }
 
+    @Test
+    fun streamingDiffStripsTrailingPartialHunkLines() {
+        val lines = listOf(
+            DiffLine("ctx", DiffKind.Context),
+            DiffLine("old", DiffKind.Removed),
+            DiffLine("new", DiffKind.Added),
+            DiffLine("partial", DiffKind.Removed),
+            DiffLine("@@ -1,2 +1,2 @@", DiffKind.Context),
+        )
+        assertEquals(
+            listOf("ctx", "old", "new"),
+            stabilizeStreamingDiffLines(lines).map { it.text },
+        )
+        val onlyRemoved = listOf(DiffLine("a", DiffKind.Removed), DiffLine("b", DiffKind.Removed))
+        assertEquals(1, stabilizeStreamingDiffLines(onlyRemoved).size)
+        val clean = listOf(DiffLine("a", DiffKind.Removed), DiffLine("b", DiffKind.Context))
+        assertEquals(clean, stabilizeStreamingDiffLines(clean))
+    }
+
     // ---- grouped expansion reducer ----
 
     @Test

@@ -70,6 +70,7 @@ import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.LocalStatusColors
 
+import dev.aragent.core.chatui.ApprovalArgsPreview
 @Composable
 internal fun ApprovalCard(
     approval: UiApproval,
@@ -148,14 +149,41 @@ internal fun ApprovalCard(
                 )
             }
             if (approval.callId.isNotBlank()) {
-                Text(
-                    text = stringResource(R.string.approval_call_id_label) + ": " + approval.callId,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                var detailsExpanded by rememberSaveable(approval.requestId) { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                        .clickable { detailsExpanded = !detailsExpanded },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.approval_details_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = if (detailsExpanded) {
+                            AragentIcons.Outlined.ExpandLess
+                        } else {
+                            AragentIcons.Outlined.ExpandMore
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                    )
+                }
+                if (detailsExpanded) {
+                    Text(
+                        text = stringResource(R.string.approval_call_id_label) + ": " + approval.callId,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (approval.args.isNotBlank()) {
                 Row(
@@ -174,27 +202,11 @@ internal fun ApprovalCard(
                         stateKey = "approval-${approval.requestId}-args",
                     )
                 }
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = MaterialTheme.shapes.small,
+                ApprovalArgsPreview(
+                    toolName = approval.tool,
+                    args = approval.args,
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    SelectionContainer {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 96.dp)
-                                .verticalScroll(rememberScrollState())
-                                .padding(LocalAragentSpacingTokens.current.sm),
-                        ) {
-                            Text(
-                                text = approval.args,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                            )
-                        }
-                    }
-                }
+                )
             }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),

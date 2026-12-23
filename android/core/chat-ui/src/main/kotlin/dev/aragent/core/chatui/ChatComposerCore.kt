@@ -138,7 +138,7 @@ fun ChatComposerCore(
                     enabled = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments),
                     modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.send))
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.steer_message))
                 }
                 FilledIconButton(
                     onClick = onAbort,

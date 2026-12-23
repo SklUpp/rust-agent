@@ -72,6 +72,7 @@ fun ChatStatusBar(
     cacheRead: Long? = null,
     cacheWrite: Long? = null,
     onModelClick: (() -> Unit)? = null,
+    onSessionInfoClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     trailing: @Composable () -> Unit = {},
     statusKind: ChatStatusKind = if (active) ChatStatusKind.Working else ChatStatusKind.Ready,
@@ -150,15 +151,27 @@ fun ChatStatusBar(
             }
             StatusSeparator(color = separatorColor)
         }
-        Text(
-            text = topLabel,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        Box(
+            modifier = Modifier
+                .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                .clickable(enabled = onSessionInfoClick != null) { onSessionInfoClick?.invoke() }
+                .semantics {
+                    if (onSessionInfoClick != null) {
+                        contentDescription = stringResource(R.string.chat_status_session_info_description)
+                    }
+                }
+                .weight(1f),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                text = topLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (activityText != null) {
             StatusSeparator(color = separatorColor)
             Text(
@@ -186,7 +199,7 @@ fun ChatStatusBar(
 @Composable
 private fun StatusSeparator(color: androidx.compose.ui.graphics.Color) {
     Text(
-        text = "|",
+        text = "·",
         style = MaterialTheme.typography.labelSmall,
         color = color,
         maxLines = 1,

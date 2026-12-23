@@ -71,6 +71,9 @@
     <string name="composer_placeholder_no_model">Select a model to send</string>
     <string name="composer_placeholder_message">Message</string>
     <string name="queued_remove_description">Remove queued message</string>
+    <string name="queued_steering_label">Steering</string>
+    <string name="queued_label">Queued</string>
+    <string name="approval_details_label">Details</string>
     <string name="attachment_remove_description">Remove attachment</string>
 
     <string name="message_actions_title">Message actions</string>

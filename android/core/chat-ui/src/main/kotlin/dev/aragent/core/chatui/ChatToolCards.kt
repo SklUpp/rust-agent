@@ -15,6 +15,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
@@ -937,6 +940,43 @@ private fun DiffLinesView(
                     softWrap = true,
                     modifier = Modifier.weight(1f),
                 )
+            }
+        }
+    }
+}
+
+/** Diff-first preview body for a pending tool call (approval card):
+ *  synthesized diff when the args describe an edit, else the raw args
+ *  in a bounded scroll box. Label/copy row stays with the caller. */
+@Composable
+fun ApprovalArgsPreview(toolName: String, args: String, modifier: Modifier = Modifier) {
+    val lines = remember(toolName, args) {
+        buildToolPresentation(
+            ToolRun(id = "", name = toolName, args = args, running = false),
+        ).diffLines
+    }
+    if (!lines.isNullOrEmpty()) {
+        DiffLinesView(lines = lines, modifier = modifier)
+    } else {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = MaterialTheme.shapes.small,
+            modifier = modifier.fillMaxWidth(),
+        ) {
+            SelectionContainer {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 96.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(LocalAragentSpacingTokens.current.sm),
+                ) {
+                    Text(
+                        text = args,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
             }
         }
     }
