@@ -1778,6 +1778,21 @@ python3 .github/scripts/check-docs.py
   `ChatStatusKind.Unreachable` «Not answering» из UiPhase Disconnected/Error;
   Stopped пропущен по доказательствам — `disconnect()` не ставит маркера).
   Мокап v9 (`~/tmp/mockups-web-v9`) отражает adoption-раунд. Остаток: on-device smoke ожидает.
+- Requirements closure (2026-12-24): digest перестроен в плоский список конкретных
+  инструментов (корзины категорий, «N actions»/«Other actions» и diff-тоталы удалены;
+  тап по строке инструмента раскрывает его карточку сразу под строкой); свёрнутые
+  edit-карточки — только заголовок (превью `take(3)`/`take(2)` удалены); eval
+  агентский `title` становится сегментом заголовка (у bash/read аргумента названия
+  в схемах движка нет — заголовок почищен вместо него: expanded Target для
+  read/bash/shell скрыт; аудит дублей тела сверх bash-эхo: grep/read/web_search
+  заголовок в теле не дублируют); diff full-view диалог из раскрытого тела;
+  `ChatStatusKind.Stopped` через маркер `userStopped` (`disconnect()` ставит,
+  `start()` сбрасывает; латентен сегодня — единственный вызывающий `disconnect()`
+  есть `MainActivity.onDestroy` при finishing); approval receipt-morph (лицо
+  Sent на 1.2 c перед следующей головой очереди). Sessions/picker заморожены
+  по указанию пользователя («пока не брать») — inline-Ask из строки сессии снят
+  вместе с заморозкой. Остаток: on-device smoke (APK `258c831`+) ожидает; полный
+  локальный checkout mobile-next идёт фоном (sparse-клон завершён первым).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

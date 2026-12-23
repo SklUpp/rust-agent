@@ -66,6 +66,11 @@ domain: core
   (2026-12-23): exploration вне репозитория, актуальна v9 (`~/tmp/mockups-web-v9/index.html`,
   MockupWebB→MockupElabA→MockupElabA-2); унификация spec U уже внедрена в приложение, прочее —
   proposal; набор «с нуля» v1 и промежуточные v2–v7 superseded.
+- [x] Requirements closure (2026-12-24): digest — плоский список конкретных инструментов
+  с inline-раскрытием сразу под строкой (без корзин actions/other и diff-тоталов);
+  свёрнутый edit — только заголовок; eval `title` в заголовке; read/bash без дубля
+  Target; diff full-view; статус Stopped; receipt «Sent» у approval. Sessions/picker
+  заморожены по указанию пользователя.
 - Аргументы модели не сырой JSON: collapsed — inline-строка, expanded —
   читаемые строки `key: value` (bash/write/think — дословно).
 - Вложенный скролл не тянет ленту на своих границах.

@@ -147,6 +147,7 @@ domain: core
 | Round2ImplA | Uniformity round 2: facts values-only, body dedupe, одна кнопка composer, ↑/↓ футер, trim ApprovalCard (`041ef4d`) |
 | MockupElabA-2 (v7–v8) | Мокапы v7 (unified expanded) → v8 (round 2: collapsed strict, values-only facts, single-face composer, ↑/↓, trimmed approval) |
 | AdoptCardsA / AdoptApprovalA / AdoptPickerA | Research adoption раунд (все пакеты по выбору пользователя): header facts/gap-folding/tail-keep/shimmer/fold; approval stack + очередь AskCoordinator; picker favorites/sessions grouping/connection kinds |
+| ClosureCardsA / ClosureApprovalA | Requirements closure: плоский digest-список инструментов + inline-раскрытие, collapsed edit без строк, eval-title/diff full-view; Stopped kind + approval receipt (`f7f132b`, `af5216c`, merge `0bebafd`) |
 
 ## Ревьюеры (по областям)
 
