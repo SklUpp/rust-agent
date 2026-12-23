@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::{future::Future, marker::PhantomData, path::Path, pin::Pin, sync::Arc};
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -18,16 +18,16 @@ mod folds;
 mod history;
 mod sanitize;
 
+pub(crate) use folds::add_usage;
 pub use folds::{
 	interrupted_tool_calls, interrupted_turns, project_timeline, project_timeline_forked,
 	session_stats, turn_summaries, turn_summaries_forked,
 };
-pub(crate) use folds::add_usage;
 pub use history::{
-	apply_history_event, compaction_summary_message, estimate_message_tokens,
+	COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_UNAVAILABLE, HistorySnapshot, MAX_PROMPT_RECORDS,
+	PromptRecord, apply_history_event, compaction_summary_message, estimate_message_tokens,
 	evict_oldest_prompt_records, history_from_events, history_snapshot_from_events,
-	todo_phases_from_events, tool_result_text, HistorySnapshot, PromptRecord,
-	COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_UNAVAILABLE, MAX_PROMPT_RECORDS,
+	todo_phases_from_events, tool_result_text,
 };
 pub use sanitize::{sanitize_history, sanitize_history_with_seqs};
 
@@ -234,6 +234,224 @@ pub trait FileSearch: Send + Sync {
 		_cancel: CancelSignal,
 	) -> Result<AstEditPreview> {
 		Err(ApiError::new(ErrorCode::Unavailable, "ast_edit preview is not available in this host"))
+	}
+}
+
+/// Scheduling class of a tool (OMP TS `AgentTool.concurrency`,
+/// `packages/agent/src/types.ts:780`): `Shared` tools may run alongside
+/// other shared tools; `Exclusive` tools run alone, in call order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolConcurrency {
+	Shared,
+	Exclusive,
+}
+
+/// Live-progress sink handed to a running tool (OMP `onUpdate`; legacy
+/// pi-agent `AgentContext::report_progress` channel). The Phase-2a
+/// read-only tools never report progress, so the engine passes
+/// [`ToolProgress::noop`]; 2b wires the buffered `tool.update` path.
+#[derive(Clone)]
+pub struct ToolProgress {
+	callback: Option<Arc<dyn Fn(String) + Send + Sync>>,
+}
+
+impl ToolProgress {
+	#[must_use]
+	pub fn noop() -> Self {
+		Self { callback: None }
+	}
+
+	#[must_use]
+	pub fn from_callback(callback: Arc<dyn Fn(String) + Send + Sync>) -> Self {
+		Self { callback: Some(callback) }
+	}
+
+	pub fn report(&self, chunk: String) {
+		if let Some(callback) = &self.callback {
+			callback(chunk);
+		}
+	}
+}
+
+impl Default for ToolProgress {
+	fn default() -> Self {
+		Self::noop()
+	}
+}
+
+impl std::fmt::Debug for ToolProgress {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("ToolProgress")
+			.field("callback", &self.callback.as_ref().map(|_| "<callback>"))
+			.finish()
+	}
+}
+
+/// Invocation context for one tool call: the ports a tool may use, its
+/// cancellation signal, and nesting state. Only the ports the migrated
+/// read-only tools need are present (`workspace`, `file_search`,
+/// `max_output_bytes` output cap); `invoker` stays `None` in 2a (nested
+/// invocation is wired in 2b). All fields are owned, so the lifetime is
+/// a phantom tie to the executing future.
+#[derive(Clone)]
+pub struct ToolContext<'a> {
+	pub workspace: Arc<dyn Workspace>,
+	pub file_search: Arc<dyn FileSearch>,
+	pub cancel: CancelSignal,
+	pub progress: ToolProgress,
+	pub invoker: Option<Arc<dyn ToolInvoker>>,
+	pub depth: u32,
+	pub parent_call_id: Option<String>,
+	pub max_output_bytes: usize,
+	_marker: PhantomData<&'a ()>,
+}
+
+impl<'a> ToolContext<'a> {
+	pub fn new(
+		workspace: Arc<dyn Workspace>,
+		file_search: Arc<dyn FileSearch>,
+		cancel: CancelSignal,
+		max_output_bytes: usize,
+	) -> Self {
+		Self {
+			workspace,
+			file_search,
+			cancel,
+			progress: ToolProgress::noop(),
+			invoker: None,
+			depth: 0,
+			parent_call_id: None,
+			max_output_bytes,
+			_marker: PhantomData,
+		}
+	}
+}
+
+/// Nested tool invocation seam (2b): a running tool may invoke another
+/// tool through the engine, depth-bounded. Defined in 2a, wired in 2b.
+pub trait ToolInvoker: Send + Sync {
+	fn invoke<'a>(
+		&'a self,
+		name: &'a str,
+		args: Value,
+		ctx: ToolContext<'a>,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>>;
+}
+
+/// Result of one tool execution, journaled as the call's tool result.
+/// Moved from `engine.rs` (ports-side, like the legacy registry) so tool
+/// implementations and the engine share one shape.
+#[derive(Debug)]
+pub struct ToolExecution {
+	pub ok: bool,
+	pub content: Option<String>,
+	pub error: Option<ApiError>,
+	pub truncated: bool,
+	pub edit_context_before: Option<String>,
+	pub edit_context_after: Option<String>,
+	pub details: Option<Value>,
+}
+
+impl ToolExecution {
+	#[must_use]
+	pub fn success(content: String, truncated: bool) -> Self {
+		Self {
+			ok: true,
+			content: Some(content),
+			error: None,
+			truncated,
+			edit_context_before: None,
+			edit_context_after: None,
+			details: None,
+		}
+	}
+
+	#[must_use]
+	pub fn with_edit_context(mut self, before: Option<String>, after: Option<String>) -> Self {
+		self.edit_context_before = before;
+		self.edit_context_after = after;
+		self
+	}
+
+	#[must_use]
+	pub fn with_details(mut self, details: Option<Value>) -> Self {
+		self.details = details;
+		self
+	}
+
+	#[must_use]
+	pub fn failed(error: ApiError) -> Self {
+		Self {
+			ok: false,
+			content: None,
+			error: Some(error),
+			truncated: false,
+			edit_context_before: None,
+			edit_context_after: None,
+			details: None,
+		}
+	}
+}
+
+/// Neutral tool contract (legacy `crates/pi-agent/src/tool.rs` `Tool`
+/// trait; OMP `AgentTool`, `packages/agent/src/types.ts:762-810`):
+/// name/description/schema advertised to the model, a concurrency
+/// class for scheduling, optional argument validation (same messages
+/// the engine's `validate_tool_arguments` produced for migrated
+/// tools), and boxed-future execution so `Arc<dyn Tool>` stays
+/// object-safe without `async_trait`.
+pub trait Tool: Send + Sync {
+	fn name(&self) -> &str;
+	fn description(&self) -> &str;
+	fn schema(&self) -> Value;
+	fn concurrency(&self) -> ToolConcurrency {
+		ToolConcurrency::Exclusive
+	}
+	fn validate(&self, _args: &Value) -> Result<()> {
+		Ok(())
+	}
+	fn execute<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>>;
+
+	/// Model-facing definition derived from this tool's schema.
+	fn definition(&self) -> crate::domain::ToolDefinition {
+		crate::domain::ToolDefinition {
+			name: self.name().to_string(),
+			description: self.description().to_string(),
+			parameters: self.schema(),
+		}
+	}
+}
+
+/// Registry of migrated tools (legacy registry lives ports-side). The
+/// engine looks tools up by name for validation, concurrency class and
+/// execution; unmigrated tools keep their engine-side paths.
+pub struct ToolRegistry {
+	tools: Vec<Arc<dyn Tool>>,
+}
+
+impl ToolRegistry {
+	pub fn new(tools: Vec<Arc<dyn Tool>>) -> Self {
+		Self { tools }
+	}
+
+	#[must_use]
+	pub fn by_name(&self, name: &str) -> Option<Arc<dyn Tool>> {
+		self
+			.tools
+			.iter()
+			.find(|tool| tool.name() == name)
+			.map(Arc::clone)
+	}
+
+	/// Model-facing definitions derived from each tool's schema, in
+	/// registration order.
+	#[must_use]
+	pub fn definitions(&self) -> Vec<crate::domain::ToolDefinition> {
+		self.tools.iter().map(|tool| tool.definition()).collect()
 	}
 }
 
@@ -446,20 +664,19 @@ pub trait Policy: Send + Sync {
 pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 	use serde_json::json;
 
+	// Migrated read-only tools derive their definitions from their
+	// `Tool` impls (single schema source); unmigrated tools keep the
+	// literals below. Order matches the pre-migration list exactly.
+	let registry = crate::tools::shared_registry();
+	let migrated = |name: &str| {
+		registry
+			.by_name(name)
+			.unwrap_or_else(|| panic!("migrated tool not registered: {name}"))
+			.definition()
+	};
+
 	vec![
-		crate::domain::ToolDefinition {
-			name: "read".to_string(),
-			description: "Read a UTF-8 text file inside the workspace.".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"path": {"type": "string"},
-					"offset": {"type": "integer", "minimum": 0},
-					"limit": {"type": "integer", "minimum": 1}
-				},
-				"required": ["path"]
-			}),
-		},
+		migrated("read"),
 		crate::domain::ToolDefinition {
 			name: "write".to_string(),
 			description: "Atomically write a UTF-8 text file inside the workspace.".to_string(),
@@ -500,58 +717,14 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 				"required": ["command"]
 			}),
 		},
-		// Schemas below are the legacy ones verbatim (glob/grep:
-		// crates/pi-agent/src/tools/mod.rs:4004-4014, :4377-4392; ast_grep:
-		// crates/pi-agent/src/tools/ast_grep.rs schema(); todo:
+		// Schemas below are the legacy ones verbatim (todo:
 		// crates/pi-agent/src/tools/todo.rs schema(); think:
 		// crates/pi-agent/src/tools/think.rs:37-49), minus the hashline
-		// knobs this slice does not wire.
-		crate::domain::ToolDefinition {
-			name: "glob".to_string(),
-			description: "Find files matching a glob pattern".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"pattern": {"type": "string", "description": "glob pattern to match"},
-					"path": {"type": "string", "description": "glob, file, or directory to search; several roots as a semicolon-delimited list (\"src; tests\")"},
-					"hidden": {"type": "boolean", "description": "include hidden files"},
-					"gitignore": {"type": "boolean", "description": "respect .gitignore rules (default true)"},
-					"limit": {"type": "number", "description": "max results"}
-				},
-				"required": ["pattern"]
-			}),
-		},
-		crate::domain::ToolDefinition {
-			name: "grep".to_string(),
-			description: "Search for a regex pattern across regular files".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"pattern": {"type": "string", "description": "Regex pattern to search for"},
-					"path": {"type": "string", "description": "glob, file, or directory to search; several roots as a semicolon-delimited list (\"src; tests\")"},
-					"case": {"type": "boolean", "description": "case-sensitive search"},
-					"skip": {"type": "number", "description": "matched files to skip before collecting results"},
-					"context": {"type": "number", "description": "lines of context before/after each match (-C)"},
-					"multiline": {"type": "boolean", "description": "allow patterns to match across lines"},
-					"gitignore": {"type": "boolean", "description": "respect .gitignore rules (default true)"},
-					"limit": {"type": "number", "description": "max matches to return"}
-				},
-				"required": ["pattern"]
-			}),
-		},
-		crate::domain::ToolDefinition {
-			name: "ast_grep".to_string(),
-			description: "Search code with AST patterns (structural grep)".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"pat": {"type": "string", "description": "ast pattern"},
-					"path": {"type": "string", "description": "file, directory, glob, or local file:// URL to search; pass several as a semicolon-delimited list (\"src; tests\"). Omitted -> searches the workspace root (\".\")"},
-					"skip": {"type": "number", "description": "matches to skip"}
-				},
-				"required": ["pat"]
-			}),
-		},
+		// knobs this slice does not wire. glob/grep/ast_grep schemas now
+		// live in their `Tool` impls under `crate::tools`.
+		migrated("glob"),
+		migrated("grep"),
+		migrated("ast_grep"),
 		crate::domain::ToolDefinition {
 			name: "todo".to_string(),
 			description: "Track multi-step work with a phased todo list. One operation per call: init|start|done|rm|drop|block|unblock|append|view. Call init first with list=[{phase,items}]; deep tasks are split into phases, not one flat list. Keep exactly one task in_progress and mark tasks done as you finish them; block only when external input is required. Tasks are addressed by exact content, never by IDs, so keep task content and phase names stable.".to_string(),

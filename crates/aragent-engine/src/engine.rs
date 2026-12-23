@@ -23,15 +23,14 @@ use crate::{
 	},
 	policy::PolicyAction,
 	ports::{
-		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt,
-		COMPACTION_SUMMARY_PREFIX, CancelSignal, DeltaCallback, EventSink, FileSearch, GrepRequest,
-		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
-		ShellProgressCallback, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
-		WebSearchRequest, Workspace, add_usage, apply_history_event,
-		ensure_known_tool, estimate_message_tokens, evict_oldest_prompt_records,
-		history_snapshot_from_events, interrupted_tool_calls, interrupted_turns, is_cancelled,
-		sanitize_history_with_seqs, stable_text_hash, todo_phases_from_events, tool_definitions,
-		wait_cancelled,
+		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal,
+		DeltaCallback, EventSink, FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy,
+		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, ToolConcurrency,
+		ToolContext, ToolExecution, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
+		WebSearchRequest, Workspace, add_usage, apply_history_event, ensure_known_tool,
+		evict_oldest_prompt_records, history_snapshot_from_events, interrupted_tool_calls,
+		interrupted_turns, is_cancelled, sanitize_history_with_seqs, stable_text_hash,
+		todo_phases_from_events, tool_definitions, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, QueueDropParams, QueueListParams,
@@ -40,23 +39,10 @@ use crate::{
 		parse_params,
 	},
 	todo::*,
+	tools::shared_registry,
 };
 
-/// Default compaction trigger percent (`EngineConfig` override wins).
-/// 85% = leave the OMP TS 15%-of-window reserve
-/// (`effectiveReserveTokens`, compaction.ts:307-308).
-pub const COMPACTION_THRESHOLD_PERCENT: u32 = 85;
-/// Default kept-tail estimate across a compaction (OMP TS
-/// `keepRecentTokens: 20000`, compaction.ts:214).
-pub const COMPACTION_KEEP_RECENT_TOKENS: u64 = 20_000;
-/// Cap on the serialized dropped prefix sent to the summarizer
-/// (chars/4 ≈ 65k tokens worst case). Local guard only, no TS bound.
-const MAX_COMPACTION_INPUT_CHARS: usize = 256 * 1024;
-/// Dedicated compaction summarization prompt (OMP TS
-/// `prompts/compaction-summary.md` + `SUMMARIZATION_SYSTEM_PROMPT`,
-/// compaction.ts:847-930 `generateSummary`, narrowed to one call with a
-/// structured goals/decisions/files/next-steps shape).
-const COMPACTION_SYSTEM_PROMPT: &str = "You summarize coding-agent conversations so the agent can continue with only your summary plus recent messages. Be faithful: never invent goals, decisions, files, or results that are not in the conversation. Write a compact structured summary with exactly these sections:\n## Goals\n## Decisions\n## Files and commands\n## Current state\n## Next steps\nInclude concrete file paths, identifiers, and error messages where they matter. Omit pleasantries and verbatim tool output unless a specific value must be preserved.";
+pub use crate::compaction::{COMPACTION_KEEP_RECENT_TOKENS, COMPACTION_THRESHOLD_PERCENT};
 /// Tunables shared by the engine and host adapters.
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -124,13 +110,6 @@ struct ToolProgressBuffer {
 	pending: String,
 	last_emit: Option<Instant>,
 }
-
-/// Legacy search limits (crates/pi-agent/src/tools/mod.rs:112-122):
-/// glob default/max 200, grep max matches 100, grep context clamp 20.
-const DEFAULT_GLOB_LIMIT: usize = 200;
-const MAX_GLOB_LIMIT: usize = 200;
-const MAX_GREP_MATCHES: usize = 100;
-const MAX_GREP_CONTEXT: usize = 20;
 
 /// Max consecutive read-only tool calls from one assistant step executed
 /// concurrently (bounded in-flight window in
@@ -294,11 +273,11 @@ struct ActiveSession {
 pub(crate) struct SessionActor {
 	session_id: String,
 	writer: Box<dyn SessionWriter>,
-	history: Vec<Message>,
+	pub(crate) history: Vec<Message>,
 	/// Journal seq parallel to `history` (invariant maintained by the
 	/// single `apply_history_event` fold): compaction cuts and the
 	/// journaled `compacted_until_seq` read this vector.
-	history_seqs: Vec<u64>,
+	pub(crate) history_seqs: Vec<u64>,
 	/// Whether `history` already equals its sanitized form (see
 	/// `ports::sanitize_history`): set at open/rewind (the snapshot fold
 	/// is sanitized once in `new`/`apply_rewind`), cleared transiently
@@ -327,14 +306,14 @@ pub(crate) struct SessionActor {
 	/// Context load of the latest assistant reply (or of the latest
 	/// compaction's summary+tail estimate), rebuilt on open. The
 	/// compaction trigger reads its percent.
-	last_context: Option<ContextUsage>,
+	pub(crate) last_context: Option<ContextUsage>,
 	/// Single-flight guard: set for the whole summarize+journal span so
 	/// a re-entrant trigger (stop boundary then loop top) cannot run a
 	/// second compaction over the same crossing. The actor is
 	/// sequential (`&mut self`), so this is belt-and-braces.
-	compaction_in_flight: bool,
+	pub(crate) compaction_in_flight: bool,
 	prompt_records: HashMap<String, PromptRecord>,
-	model: Arc<dyn ModelGateway>,
+	pub(crate) model: Arc<dyn ModelGateway>,
 	workspace: Arc<dyn Workspace>,
 	workspace_name: String,
 	shell: Arc<dyn Shell>,
@@ -348,7 +327,7 @@ pub(crate) struct SessionActor {
 	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`).
 	ast_pending: Vec<StagedAstEdit>,
 	sink: Arc<dyn EventSink>,
-	config: EngineConfig,
+	pub(crate) config: EngineConfig,
 	/// In-memory todo phases (crates/pi-agent/src/tools/todo.rs state machine,
 	/// adapted): restored from durable todo tool results on open
 	/// (`ports::todo_phases_from_events`), then kept in memory.
@@ -1022,7 +1001,7 @@ impl SessionActor {
 		Some(ContextUsage::from_usage(usage, window))
 	}
 
-	async fn append_event(&mut self, kind: EventKind) -> Result<JournalEvent> {
+	pub(crate) async fn append_event(&mut self, kind: EventKind) -> Result<JournalEvent> {
 		self.append_event_with_context(kind, None).await
 	}
 
@@ -1039,9 +1018,7 @@ impl SessionActor {
 		self.apply_history(&event);
 		let context = match &event.kind {
 			EventKind::AssistantMessage { data, .. } => match &context_usage {
-				Some(usage) if !data.synthetic => {
-					self.context_for_usage(usage, data.model.as_deref())
-				},
+				Some(usage) if !data.synthetic => self.context_for_usage(usage, data.model.as_deref()),
 				_ => self.context_for(data),
 			},
 			EventKind::ContextCompacted { tokens_after, model, .. } => {
@@ -1139,206 +1116,6 @@ impl SessionActor {
 			},
 			_ => {},
 		}
-	}
-
-	/// Automatic history compaction, run only at step boundaries (loop
-	/// top before a model request and the no-tool-calls stop boundary),
-	/// never while a tool batch executes. Trigger: the last assistant
-	/// usage percent (`last_context`, the same computation live events
-	/// and `SessionSnapshot.context` use) reaches
-	/// `config.compaction_threshold_percent` (default 85; OMP TS
-	/// reserves 15% of the window, `effectiveReserveTokens`
-	/// compaction.ts:307-308). Retention: walk back over per-message
-	/// estimates until the kept tail reaches the keep-recent budget,
-	/// cutting only at a user boundary so a turn (assistant + its tool
-	/// results) is never split — deliberately narrower than OMP TS
-	/// `findCutPoint` (compaction.ts:504-563). The dropped prefix is
-	/// summarized with one dedicated model call through the existing
-	/// gateway port; success journals one `session.compacted` event
-	/// (the fold then replaces the prefix with the framed summary),
-	/// failure/cancel/empty keeps the original history untouched and
-	/// logs to stderr only — no fake summary, no journal event.
-	/// Single-flight via `compaction_in_flight`; corrupt/read-only
-	/// sessions never reach an actor, so they never compact.
-	async fn maybe_compact_history(
-		&mut self,
-		model_id: &str,
-		cancel: &CancelSignal,
-		system_tokens: u64,
-	) {
-		if self.compaction_in_flight {
-			return;
-		}
-		let Some(ctx) = self.last_context.clone() else {
-			return;
-		};
-		let Some(window) = ctx.window.filter(|w| *w > 0) else {
-			return;
-		};
-		// Cross-multiply instead of comparing the integer-floored
-		// display percent: 84.9% of the window must still trigger an
-		// 85% threshold only when it truly reaches it.
-		if ctx.used_tokens.saturating_mul(100)
-			< u64::from(self.config.compaction_threshold_percent).saturating_mul(window)
-		{
-			return;
-		}
-		if self.history_seqs.len() != self.history.len() || self.history.len() < 2 {
-			return;
-		}
-		let keep_recent = self
-			.config
-			.compaction_keep_recent_tokens
-			.max(1)
-			.min((window / 4).max(1));
-		let mut acc = 0u64;
-		let mut cut_idx = None;
-		let mut tail_tokens = 0u64;
-		for idx in (0..self.history.len()).rev() {
-			acc = acc.saturating_add(estimate_message_tokens(&self.history[idx]));
-			if acc >= keep_recent && self.history[idx].role == MessageRole::User && idx > 0 {
-				cut_idx = Some(idx);
-				// `acc` is exactly Σ estimate(history[cut_idx..]): reuse
-				// it as the kept-tail tokens instead of re-estimating.
-				tail_tokens = acc;
-				break;
-			}
-		}
-		let Some(cut_idx) = cut_idx else { return; };
-		// Anti re-trigger loop: a prefix holding only the previous
-		// summary has nothing new to fold into it.
-		let dropped_has_real = self.history[..cut_idx]
-			.iter()
-			.any(|message| !message.text.starts_with(COMPACTION_SUMMARY_PREFIX));
-		if !dropped_has_real {
-			return;
-		}
-		let compacted_until_seq = self.history_seqs[cut_idx - 1];
-		let mut previous_summary: Option<String> = None;
-		let mut conversation = String::new();
-		let mut input_truncated = false;
-		// Build the summarizer input incrementally, stopping at the
-		// cap: a chunk that crosses it contributes only its fitting
-		// prefix (char-boundary adjusted), matching the old
-		// build-unbounded-then-truncate output without ever holding
-		// more than one chunk past the cap.
-		let push_capped = |conversation: &mut String, chunk: &str| -> bool {
-			let remaining = MAX_COMPACTION_INPUT_CHARS.saturating_sub(conversation.len());
-			if chunk.len() <= remaining {
-				conversation.push_str(chunk);
-				true
-			} else {
-				let mut end = remaining;
-				while end > 0 && !chunk.is_char_boundary(end) {
-					end -= 1;
-				}
-				conversation.push_str(&chunk[..end]);
-				false
-			}
-		};
-		'build: for message in &self.history[..cut_idx] {
-			if message.text.starts_with(COMPACTION_SUMMARY_PREFIX) {
-				previous_summary = Some(Self::unwrap_summary_fence(
-					message.text[COMPACTION_SUMMARY_PREFIX.len()..].trim(),
-				));
-				continue;
-			}
-			let role = match message.role {
-				MessageRole::System => "system",
-				MessageRole::User => "user",
-				MessageRole::Assistant => "assistant",
-				MessageRole::Tool => "tool",
-			};
-			if !push_capped(&mut conversation, &format!("[{role}] {}\n", message.text)) {
-				input_truncated = true;
-				break 'build;
-			}
-			for call in &message.tool_calls {
-				let chunk = format!("[tool call] {} {}\n", call.name, call.arguments);
-				if !push_capped(&mut conversation, &chunk) {
-					input_truncated = true;
-					break 'build;
-				}
-			}
-		}
-		if input_truncated {
-			conversation.push_str("\n[…truncated for summarization]");
-		}
-		let mut user_prompt = String::new();
-		if let Some(previous) = &previous_summary {
-			user_prompt.push_str(&format!(
-				"<previous-summary>\n{previous}\n</previous-summary>\n\nUpdate that summary with the new conversation below: merge, do not nest headings.\n\n"
-			));
-		}
-		user_prompt.push_str(&format!(
-			"<conversation>\n{conversation}\n</conversation>\n\nWrite the structured summary now (Goals / Decisions / Files and commands / Current state / Next steps)."
-		));
-		let tokens_before = ctx.used_tokens;
-		self.compaction_in_flight = true;
-		let request = ModelRequest {
-			model: model_id.to_string(),
-			messages: vec![Message::system(COMPACTION_SYSTEM_PROMPT), Message::user(user_prompt)],
-			tools: Vec::new(),
-		};
-		let result = self
-			.model
-			.stream(request, cancel.clone(), Arc::new(|_| {}))
-			.await;
-		let (summary, compaction_usage) = match result {
-			Ok(response) => (response.text.trim().to_string(), response.usage),
-			Err(error) => {
-				eprintln!("[compaction] summarization failed, history kept: {error}");
-				self.compaction_in_flight = false;
-				return;
-			},
-		};
-		if summary.is_empty() {
-			eprintln!("[compaction] summarization returned empty, history kept");
-			self.compaction_in_flight = false;
-			return;
-		}
-		// `estimate_message_tokens(compaction_summary_message(&summary))`
-		// without building the framed message: that message is text-only,
-		// so its estimate is framed-length/4 + 1.
-		let summary_chars = COMPACTION_SUMMARY_PREFIX
-			.len()
-			.saturating_add("\n<summary>\n".len())
-			.saturating_add(summary.len())
-			.saturating_add("\n</summary>".len());
-		let tokens_after = u64::try_from(summary_chars / 4 + 1)
-			.unwrap_or(u64::MAX)
-			.saturating_add(tail_tokens)
-			.saturating_add(system_tokens);
-		let appended = self
-			.append_event(EventKind::ContextCompacted {
-				summary,
-				compacted_until_seq,
-				tokens_before,
-				tokens_after,
-				model: Some(model_id.to_string()),
-				usage: compaction_usage,
-			})
-			.await;
-		self.compaction_in_flight = false;
-		if let Err(error) = appended {
-			eprintln!("[compaction] journal append failed, history kept: {error}");
-		}
-	}
-
-	/// Strips the `<summary>` fence `compaction_summary_message` wraps a
-	/// journaled summary in, so a second compaction re-summarizes the raw
-	/// summary text instead of the framed presentation copy.
-	fn unwrap_summary_fence(text: &str) -> String {
-		let trimmed = text.trim();
-		let inner = trimmed
-			.strip_prefix("<summary>")
-			.map(str::trim)
-			.unwrap_or(trimmed);
-		let inner = inner
-			.strip_suffix("</summary>")
-			.map(str::trim)
-			.unwrap_or(inner);
-		inner.to_string()
 	}
 
 	fn emit_journal_event(&self, event: &JournalEvent, context: Option<ContextUsage>) {
@@ -1981,18 +1758,18 @@ impl SessionActor {
 					break;
 				}
 
-				// A maximal run of consecutive read-only calls (see
-				// `is_read_only_tool`) that all pass the `execute_call`
-				// preflight runs concurrently, bounded by
+				// A maximal run of consecutive shared-concurrency calls
+				// (registry `Tool::concurrency`) that all pass the
+				// `execute_call` preflight runs concurrently, bounded by
 				// `MAX_CONCURRENT_READ_ONLY_TOOLS`. Anything else —
 				// mutating tools, a run of one, ineligible calls
 				// (`Ask`/`Deny`/invalid) — falls through to the unchanged
 				// sequential `execute_call` path below, so mixed batches
 				// keep their relative order and sequential semantics.
-				if is_read_only_tool(&call.name) {
+				if is_shared_tool(&call.name) {
 					let mut run_end = call_index;
 					while run_end < tool_calls.len()
-						&& is_read_only_tool(&tool_calls[run_end].name)
+						&& is_shared_tool(&tool_calls[run_end].name)
 						&& self.read_only_call_is_concurrent_eligible(&tool_calls[run_end])
 					{
 						run_end += 1;
@@ -2010,13 +1787,8 @@ impl SessionActor {
 								args_summary: summarize_tool(&run_call.name, &run_call.arguments),
 							});
 						}
-						let ports = ReadOnlyPorts {
-							workspace: Arc::clone(&self.workspace),
-							file_search: Arc::clone(&self.file_search),
-							max_output_bytes: self.config.max_output_bytes,
-						};
-						let executions =
-							Self::execute_read_only_run_concurrent(ports, run, &cancel).await;
+						let ctx = self.make_tool_context(&cancel, None);
+						let executions = Self::execute_read_only_run_concurrent(ctx, run, &cancel).await;
 						// Append results in CALL order, not completion
 						// order: the journal pairs each result with its
 						// assistant call, and history/timeline folds assume
@@ -2179,7 +1951,7 @@ impl SessionActor {
 	/// the race is what drops an in-flight read promptly on cancellation
 	/// (shutdown drops the `JoinSet`, aborting any stragglers).
 	async fn execute_read_only_run_concurrent(
-		ports_template: ReadOnlyPorts,
+		ctx_template: ToolContext<'static>,
 		calls: &[ToolCall],
 		cancel: &CancelSignal,
 	) -> Vec<ToolExecution> {
@@ -2190,19 +1962,23 @@ impl SessionActor {
 			while next_index < calls.len() && join_set.len() < MAX_CONCURRENT_READ_ONLY_TOOLS {
 				let index = next_index;
 				next_index += 1;
-				let ports = ReadOnlyPorts {
-					workspace: Arc::clone(&ports_template.workspace),
-					file_search: Arc::clone(&ports_template.file_search),
-					max_output_bytes: ports_template.max_output_bytes,
-				};
 				let name = calls[index].name.clone();
 				let args = calls[index].arguments.clone();
+				let Some(tool) = shared_registry().by_name(&name) else {
+					results[index] = Some(ToolExecution::failed(ApiError::invalid_request(format!(
+						"unknown tool: {name}"
+					))));
+					continue;
+				};
+				let mut ctx = ctx_template.clone();
+				ctx.parent_call_id = Some(calls[index].id.clone());
 				let mut cancel_wait = cancel.clone();
 				let tool_cancel = cancel.clone();
+				ctx.cancel = tool_cancel.clone();
 				join_set.spawn(async move {
 					let result = tokio::select! {
 						biased;
-						result = ports.execute_read_only_tool(&name, &args, &tool_cancel) => result,
+						result = tool.execute(&ctx, args) => result,
 						_ = wait_cancelled(&mut cancel_wait) => Err(ApiError::cancelled()),
 					};
 					let execution = match result {
@@ -2246,6 +2022,24 @@ impl SessionActor {
 		self.execute_tool_inner(name, args, cancel, "").await
 	}
 
+	/// Builds the `ToolContext` for one (possibly nested) tool call:
+	/// ports cloned from the actor, no progress sink and no invoker in
+	/// 2a (nested invocation lands in 2b).
+	fn make_tool_context(
+		&self,
+		cancel: &CancelSignal,
+		parent_call_id: Option<String>,
+	) -> ToolContext<'static> {
+		let mut ctx = ToolContext::new(
+			Arc::clone(&self.workspace),
+			Arc::clone(&self.file_search),
+			cancel.clone(),
+			self.config.max_output_bytes,
+		);
+		ctx.parent_call_id = parent_call_id;
+		ctx
+	}
+
 	/// A non-empty `call_id` (the live `execute_call` path) wires shell
 	/// progress to `tool.update` events in the bash branch; direct
 	/// callers pass "" and keep the buffered path.
@@ -2259,13 +2053,10 @@ impl SessionActor {
 		if is_cancelled(cancel) {
 			return Err(ApiError::cancelled());
 		}
-		if is_read_only_tool(name) {
-			let ports = ReadOnlyPorts {
-				workspace: Arc::clone(&self.workspace),
-				file_search: Arc::clone(&self.file_search),
-				max_output_bytes: self.config.max_output_bytes,
-			};
-			return ports.execute_read_only_tool(name, args, cancel).await;
+		if let Some(tool) = shared_registry().by_name(name) {
+			let ctx =
+				self.make_tool_context(cancel, Some(call_id.to_string()).filter(|id| !id.is_empty()));
+			return tool.execute(&ctx, args.clone()).await;
 		}
 		let max = self.config.max_output_bytes;
 		match name {
@@ -2301,10 +2092,8 @@ impl SessionActor {
 				};
 				self.workspace.write_text(path, content).await?;
 				Ok(match pre_write {
-					Some(pre_write) => {
-						ToolExecution::success("ok".to_string(), false)
-							.with_details(Some(details_with_diff(path, &pre_write, content)))
-					},
+					Some(pre_write) => ToolExecution::success("ok".to_string(), false)
+						.with_details(Some(details_with_diff(path, &pre_write, content))),
 					None => ToolExecution::success("ok".to_string(), false),
 				})
 			},
@@ -2901,197 +2690,6 @@ impl SessionActor {
 	}
 }
 
-/// Owned read-only ports extracted from `SessionActor::execute_tool` so a
-/// run of consecutive read-only calls can execute concurrently without
-/// sharing the actor (the only writable journal owner). The `read` arm
-/// uses only `Workspace::read_text`; `glob`/`grep`/`ast_grep` use only
-/// `FileSearch` methods, which take a `CancelSignal` (ports.rs) and never
-/// write. Mutating arms (`write`/`edit`/`bash`/`todo`/`think`) stay in
-/// `execute_tool` on the sequential path.
-struct ReadOnlyPorts {
-	workspace: Arc<dyn Workspace>,
-	file_search: Arc<dyn FileSearch>,
-	max_output_bytes: usize,
-}
-
-impl ReadOnlyPorts {
-	async fn execute_read_only_tool(
-		&self,
-		name: &str,
-		args: &Value,
-		cancel: &CancelSignal,
-	) -> Result<ToolExecution> {
-		if is_cancelled(cancel) {
-			return Err(ApiError::cancelled());
-		}
-		let max = self.max_output_bytes;
-		match name {
-			"read" => {
-				let path = required_nonempty_str(args, "path")?;
-				let offset = optional_usize(args, "offset")?;
-				let limit = optional_usize(args, "limit")?.map(|limit| limit.max(1));
-				let text = self.workspace.read_text(path, offset, limit).await?;
-				let (content, truncated) = truncate_head(&text, max);
-				Ok(ToolExecution::success(content, truncated))
-			},
-			// glob: legacy defaults/clamps adapted from
-			// crates/pi-agent/src/tools/mod.rs:4025-4044 (DEFAULT_GLOB_LIMIT =
-			// MAX_GLOB_LIMIT = 200, :112-113) and drain of the walker through
-			// the FileSearch port; empty result keeps the legacy message
-			// "No files found matching pattern" (:4335).
-			"glob" => {
-				let pattern = required_nonempty_str(args, "pattern")?;
-				let include_hidden = optional_bool(args, "hidden")?.unwrap_or(true);
-				let gitignore = optional_bool(args, "gitignore")?.unwrap_or(true);
-				let limit = optional_usize(args, "limit")?
-					.unwrap_or(DEFAULT_GLOB_LIMIT)
-					.clamp(1, MAX_GLOB_LIMIT);
-				let mut files: Vec<String> = Vec::new();
-				for root in split_path_list(optional_str(args, "path")?) {
-					let found = self.file_search.list_files(
-						Some(pattern),
-						root.as_deref(),
-						include_hidden,
-						gitignore,
-						limit,
-						cancel.clone(),
-					).await?;
-					for file in found {
-						if !files.contains(&file) {
-							files.push(file);
-						}
-					}
-					if files.len() >= limit {
-						break;
-					}
-				}
-				files.truncate(limit);
-				let joined = if files.is_empty() {
-					"No files found matching pattern".to_string()
-				} else {
-					files.join("\n")
-				};
-				let (content, truncated) = truncate_head(&joined, max);
-				Ok(ToolExecution::success(content, truncated))
-			},
-			// grep: defaults adapted from crates/pi-agent/src/tools/mod.rs:4410-4417
-			// (case-sensitive, no multiline/context, limit clamped to
-			// MAX_GREP_MATCHES = 100, context clamped to 20 at :4415); the
-			// regex walk and 2000-file / 4 MiB caps live in the FileSearch adapter.
-			"grep" => {
-				let pattern = required_present_str(args, "pattern")?;
-				let case_sensitive = optional_bool(args, "case")?.unwrap_or(true);
-				let multiline = optional_bool(args, "multiline")?.unwrap_or(false);
-				let gitignore = optional_bool(args, "gitignore")?.unwrap_or(true);
-				let context = optional_usize(args, "context")?
-					.unwrap_or(0)
-					.min(MAX_GREP_CONTEXT);
-				let limit = optional_usize(args, "limit")?
-					.unwrap_or(MAX_GREP_MATCHES)
-					.clamp(1, MAX_GREP_MATCHES);
-				let skip = optional_usize(args, "skip")?.unwrap_or(0);
-				let mut sections: Vec<String> = Vec::new();
-				for root in split_path_list(optional_str(args, "path")?) {
-					let request = GrepRequest {
-						pattern: pattern.to_string(),
-						sub_path: root,
-						case_sensitive,
-						multiline,
-						context,
-						limit,
-						skip,
-						gitignore,
-					};
-					let text = self.file_search.grep_text(&request, cancel.clone()).await?;
-					if text != "No matches found" {
-						sections.push(text);
-					}
-				}
-				let text = if sections.is_empty() {
-					"No matches found".to_string()
-				} else {
-					sections.join("\n")
-				};
-				let (content, truncated) = truncate_head(&text, max);
-				Ok(ToolExecution::success(content, truncated))
-			},
-			// ast_grep: plain path adapted from crates/pi-agent/src/tools/ast_grep.rs
-			// run_ast_grep (pat trimmed, skip must be non-negative; the fixed
-			// 50-match window and candidate filtering live in the adapter).
-			"ast_grep" => {
-				let pat = required_str(args, "pat")?.trim().to_string();
-				let skip = optional_usize(args, "skip")?.unwrap_or(0);
-				let mut sections: Vec<String> = Vec::new();
-				for root in split_path_list(optional_str(args, "path")?) {
-					let text = self
-						.file_search
-						.ast_grep_text(&pat, root.as_deref(), skip, cancel.clone())
-						.await?;
-					if text != "No matches found" {
-						sections.push(text);
-					}
-				}
-				let text = if sections.is_empty() {
-					"No matches found".to_string()
-				} else {
-					sections.join("\n")
-				};
-				let (content, truncated) = truncate_head(&text, max);
-				Ok(ToolExecution::success(content, truncated))
-			},
-			_ => Err(ApiError::invalid_request(format!("unknown tool: {name}"))),
-		}
-	}
-}
-
-#[derive(Debug)]
-struct ToolExecution {
-	ok: bool,
-	content: Option<String>,
-	error: Option<ApiError>,
-	truncated: bool,
-	edit_context_before: Option<String>,
-	edit_context_after: Option<String>,
-	details: Option<Value>,
-}
-
-impl ToolExecution {
-	fn success(content: String, truncated: bool) -> Self {
-		Self {
-			ok: true,
-			content: Some(content),
-			error: None,
-			truncated,
-			edit_context_before: None,
-			edit_context_after: None,
-			details: None,
-		}
-	}
-
-	fn with_edit_context(mut self, before: Option<String>, after: Option<String>) -> Self {
-		self.edit_context_before = before;
-		self.edit_context_after = after;
-		self
-	}
-
-	fn with_details(mut self, details: Option<Value>) -> Self {
-		self.details = details;
-		self
-	}
-
-	fn failed(error: ApiError) -> Self {
-		Self {
-			ok: false,
-			content: None,
-			error: Some(error),
-			truncated: false,
-			edit_context_before: None,
-			edit_context_after: None,
-			details: None,
-		}
-	}
-}
-
 // ── Todo state machine ────────────────────────────────────────────────────
 // Adapted from crates/pi-agent/src/tools/todo.rs (types :29-95, helpers
 // :97-360, apply/summary :361-600, params resolution :595-660): phased
@@ -3219,18 +2817,28 @@ fn validate_prompt(input: &TurnPromptInput, max_text_bytes: usize) -> Result<()>
 	Ok(())
 }
 
+/// Whether `name` is a migrated tool whose registry concurrency is
+/// `Shared` (replaces the former `is_read_only_tool` name list:
+/// eligibility is the tool's own declared class).
+fn is_shared_tool(name: &str) -> bool {
+	matches!(
+		shared_registry()
+			.by_name(name)
+			.map(|tool| tool.concurrency()),
+		Some(ToolConcurrency::Shared)
+	)
+}
+
 fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> Result<()> {
 	ensure_known_tool(name)?;
 	if !args.is_object() {
 		return Err(ApiError::invalid_request("tool arguments must be an object"));
 	}
+	// Migrated tools validate via their `Tool` impl (same messages).
+	if let Some(tool) = shared_registry().by_name(name) {
+		return tool.validate(args);
+	}
 	match name {
-		"read" => {
-			ensure_only_keys(args, &["path", "offset", "limit"])?;
-			let _ = required_nonempty_str(args, "path")?;
-			let _ = optional_usize(args, "offset")?;
-			let _ = optional_usize(args, "limit")?;
-		},
 		"write" => {
 			ensure_only_keys(args, &["path", "content"])?;
 			let _ = required_nonempty_str(args, "path")?;
@@ -3263,34 +2871,6 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 		// ports.rs); malformed shapes fail as InvalidRequest before policy,
 		// deeper semantic errors (unknown task/phase, bad regex) surface from
 		// execution like the legacy tool results.
-		"glob" => {
-			ensure_only_keys(args, &["pattern", "path", "hidden", "gitignore", "limit"])?;
-			let _ = required_nonempty_str(args, "pattern")?;
-			let _ = optional_str(args, "path")?;
-			let _ = optional_bool(args, "hidden")?;
-			let _ = optional_bool(args, "gitignore")?;
-			let _ = optional_usize(args, "limit")?;
-		},
-		"grep" => {
-			ensure_only_keys(
-				args,
-				&["pattern", "path", "case", "multiline", "context", "limit", "skip", "gitignore"],
-			)?;
-			let _ = required_present_str(args, "pattern")?;
-			let _ = optional_str(args, "path")?;
-			let _ = optional_bool(args, "case")?;
-			let _ = optional_bool(args, "multiline")?;
-			let _ = optional_bool(args, "gitignore")?;
-			let _ = optional_usize(args, "context")?;
-			let _ = optional_usize(args, "skip")?;
-			let _ = optional_usize(args, "limit")?;
-		},
-		"ast_grep" => {
-			ensure_only_keys(args, &["pat", "path", "skip"])?;
-			let _ = required_nonempty_str(args, "pat")?;
-			let _ = optional_str(args, "path")?;
-			let _ = optional_usize(args, "skip")?;
-		},
 		"todo" => {
 			ensure_only_keys(args, &["op", "list", "task", "phase", "items", "reason"])?;
 			if let Some(op) = args.get("op").filter(|value| !value.is_null()) {
@@ -3404,17 +2984,6 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 	Ok(())
 }
 
-fn ensure_only_keys(args: &Value, allowed: &[&str]) -> Result<()> {
-	if let Some(object) = args.as_object() {
-		for key in object.keys() {
-			if !allowed.contains(&key.as_str()) {
-				return Err(ApiError::invalid_request(format!("unknown argument: {key}")));
-			}
-		}
-	}
-	Ok(())
-}
-
 /// Parse + normalize `ask` arguments (OMP TS ask.ts schema narrowing;
 /// legacy parse_questions/normalize_questions,
 /// crates/pi-agent/src/tools/ask.rs:176-222): at least one question and
@@ -3442,7 +3011,9 @@ fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
 		let raw_options = entry
 			.get("options")
 			.and_then(Value::as_array)
-			.ok_or_else(|| ApiError::invalid_request(format!("questions[{index}].options must be an array")))?;
+			.ok_or_else(|| {
+				ApiError::invalid_request(format!("questions[{index}].options must be an array"))
+			})?;
 		if raw_options.is_empty() {
 			return Err(ApiError::invalid_request(format!(
 				"questions[{index}].options must contain at least one entry"

@@ -1,0 +1,108 @@
+use std::{future::Future, pin::Pin};
+
+use serde_json::{Value, json};
+
+use crate::{
+	args::{
+		ensure_only_keys, optional_bool, optional_str, optional_usize, required_nonempty_str,
+		split_path_list, truncate_head,
+	},
+	domain::{ApiError, Result},
+	ports::{Tool, ToolConcurrency, ToolContext, ToolExecution, is_cancelled},
+};
+
+/// Legacy glob defaults/clamps (crates/pi-agent/src/tools/mod.rs:112-113,
+/// :4025-4044): default and maximum result count are both 200.
+const DEFAULT_GLOB_LIMIT: usize = 200;
+const MAX_GLOB_LIMIT: usize = 200;
+
+/// `glob` tool: file paths matching a glob pattern via the `FileSearch`
+/// port (schema/defaults unchanged from the legacy literal).
+pub struct GlobTool;
+
+impl Tool for GlobTool {
+	fn name(&self) -> &str {
+		"glob"
+	}
+
+	fn description(&self) -> &str {
+		"Find files matching a glob pattern"
+	}
+
+	fn schema(&self) -> Value {
+		json!({
+			"type": "object",
+			"properties": {
+				"pattern": {"type": "string", "description": "glob pattern to match"},
+				"path": {"type": "string", "description": "glob, file, or directory to search; several roots as a semicolon-delimited list (\"src; tests\")"},
+				"hidden": {"type": "boolean", "description": "include hidden files"},
+				"gitignore": {"type": "boolean", "description": "respect .gitignore rules (default true)"},
+				"limit": {"type": "number", "description": "max results"}
+			},
+			"required": ["pattern"]
+		})
+	}
+
+	fn concurrency(&self) -> ToolConcurrency {
+		ToolConcurrency::Shared
+	}
+
+	fn validate(&self, args: &Value) -> Result<()> {
+		ensure_only_keys(args, &["pattern", "path", "hidden", "gitignore", "limit"])?;
+		let _ = required_nonempty_str(args, "pattern")?;
+		let _ = optional_str(args, "path")?;
+		let _ = optional_bool(args, "hidden")?;
+		let _ = optional_bool(args, "gitignore")?;
+		let _ = optional_usize(args, "limit")?;
+		Ok(())
+	}
+
+	fn execute<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			if is_cancelled(&ctx.cancel) {
+				return Err(ApiError::cancelled());
+			}
+			let max = ctx.max_output_bytes;
+			let pattern = required_nonempty_str(&args, "pattern")?;
+			let include_hidden = optional_bool(&args, "hidden")?.unwrap_or(true);
+			let gitignore = optional_bool(&args, "gitignore")?.unwrap_or(true);
+			let limit = optional_usize(&args, "limit")?
+				.unwrap_or(DEFAULT_GLOB_LIMIT)
+				.clamp(1, MAX_GLOB_LIMIT);
+			let mut files: Vec<String> = Vec::new();
+			for root in split_path_list(optional_str(&args, "path")?) {
+				let found = ctx
+					.file_search
+					.list_files(
+						Some(pattern),
+						root.as_deref(),
+						include_hidden,
+						gitignore,
+						limit,
+						ctx.cancel.clone(),
+					)
+					.await?;
+				for file in found {
+					if !files.contains(&file) {
+						files.push(file);
+					}
+				}
+				if files.len() >= limit {
+					break;
+				}
+			}
+			files.truncate(limit);
+			let joined = if files.is_empty() {
+				"No files found matching pattern".to_string()
+			} else {
+				files.join("\n")
+			};
+			let (content, truncated) = truncate_head(&joined, max);
+			Ok(ToolExecution::success(content, truncated))
+		})
+	}
+}

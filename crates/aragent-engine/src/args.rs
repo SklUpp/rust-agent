@@ -286,16 +286,16 @@ pub(crate) fn combine_output(output: &crate::ports::ShellOutput) -> String {
 	combined
 }
 
-/// Read-only tools eligible for the concurrent path, verified against the
-/// engine ports: `read` only calls `Workspace::read_text`, and
-/// `glob`/`grep`/`ast_grep` only call `FileSearch` methods
-/// (`list_files` / `grep_text` / `ast_grep_text`), which take a
-/// `CancelSignal` and never write. Everything else (`write` incl.
-/// xd://resolve|reject, `edit`, `bash`, `todo`, `think`, `web_search`,
-/// `ask`, `ast_edit`, `eval`) stays on the strictly sequential path in
-/// `run_turn` (ask is exclusive by design).
-pub(crate) fn is_read_only_tool(name: &str) -> bool {
-	matches!(name, "read" | "glob" | "grep" | "ast_grep")
+/// Reject any argument key outside `allowed` (first offender named).
+pub(crate) fn ensure_only_keys(args: &Value, allowed: &[&str]) -> Result<()> {
+	if let Some(object) = args.as_object() {
+		for key in object.keys() {
+			if !allowed.contains(&key.as_str()) {
+				return Err(ApiError::invalid_request(format!("unknown argument: {key}")));
+			}
+		}
+	}
+	Ok(())
 }
 
 pub(crate) fn summarize_tool(name: &str, args: &Value) -> String {

@@ -5,6 +5,7 @@
 //! legacy `aragent`/`pi-agent` crates.
 
 pub mod args;
+pub mod compaction;
 pub mod context_build;
 pub mod diff;
 pub mod domain;
@@ -13,6 +14,7 @@ pub mod policy;
 pub mod ports;
 pub mod protocol;
 pub mod todo;
+pub mod tools;
 
 pub use domain::*;
 pub use engine::{AppHost, EngineConfig};
