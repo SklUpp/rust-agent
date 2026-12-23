@@ -1,7 +1,7 @@
 package dev.aragent.core.chatui
 
 /** Char budget for the single collapsed input line (variant A). */
-internal const val COLLAPSED_INPUT_MAX_CHARS = 52
+private const val COLLAPSED_INPUT_MAX_CHARS = 52
 
 /**
  * Middle-truncate [text] to at most [maxChars]: head ~60% + `…` + tail ~40%
