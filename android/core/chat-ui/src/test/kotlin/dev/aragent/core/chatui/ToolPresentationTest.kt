@@ -255,8 +255,8 @@ class ToolPresentationTest {
         assertEquals(emptyList<String>(), many.factsLines)
         val two = presentation("ast_edit", """{"paths":["a.kt","b.kt"]}""")
         assertEquals("a.kt; b.kt", two.targetLine)
-        val fallback = presentation("ast_edit", """{"pat":"foo($A)"}""")
-        assertEquals("foo($A)", fallback.targetLine)
+        val fallback = presentation("ast_edit", """{"pat":"foo(A)"}""")
+        assertEquals("foo(A)", fallback.targetLine)
     }
 
     @Test
