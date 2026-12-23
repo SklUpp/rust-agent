@@ -1794,6 +1794,8 @@ python3 .github/scripts/check-docs.py
   вместе с заморозкой. Остаток: on-device smoke (APK `258c831`+) ожидает;
   локально оставлен sparse-снимок mobile-next @ `c9ef9ec` (полный checkout
   остановлен по указанию пользователя — исследование самодостаточно).
+  Мокап v10 (`~/tmp/mockups-web-v10`) отражает closure-раунд (плоский digest,
+  header-only collapsed, full-view diff, receipt).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

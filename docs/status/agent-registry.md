@@ -148,6 +148,7 @@ domain: core
 | MockupElabA-2 (v7–v8) | Мокапы v7 (unified expanded) → v8 (round 2: collapsed strict, values-only facts, single-face composer, ↑/↓, trimmed approval) |
 | AdoptCardsA / AdoptApprovalA / AdoptPickerA | Research adoption раунд (все пакеты по выбору пользователя): header facts/gap-folding/tail-keep/shimmer/fold; approval stack + очередь AskCoordinator; picker favorites/sessions grouping/connection kinds |
 | ClosureCardsA / ClosureApprovalA | Requirements closure: плоский digest-список инструментов + inline-раскрытие, collapsed edit без строк, eval-title/diff full-view; Stopped kind + approval receipt (`f7f132b`, `af5216c`, merge `0bebafd`) |
+| MockupElabA-2 (v9–v10) | Мокапы v9 (research adoption) → v10 (requirements closure: flat digest, header-only collapsed, diff full-view, approval receipt) |
 
 ## Ревьюеры (по областям)
 
@@ -169,3 +170,4 @@ domain: core
 | ReviewerMockupB | Ревью веб-мокапов v2→v4.3: 3 раунда REQUEST-CHANGES → фиксы → APPROVE |
 | ReviewerUiAdoptA | Ревью UI adoption + унификации `cc53d46..026a174`: 2 раунда REQUEST-CHANGES (P0×4, потеря статистики popup) → фиксы → APPROVE |
 | ReviewerAdoptB | Ревью research adoption `82cd2ae..193ce5a`: REQUEST-CHANGES (2 лишние скобки ChatToolCards, Target-clipped, scroll picker) → фиксы следом |
+| ReviewerCloseA | Ревью requirements closure `258c831..0834716`: REQUEST-CHANGES (eval-facts тест, receipt resets) → фиксы → APPROVE |
