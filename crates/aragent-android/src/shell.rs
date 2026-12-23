@@ -24,7 +24,9 @@ const MIN_TIMEOUT_MS: u64 = 1;
 /// One instance owns one persistent session for one workspace: `cd`, exported
 /// variables, and shell functions survive between calls. Ambient environment is
 /// filtered by `pi-shell` to platform essentials; we add only explicit session
-/// values (`HOME`/`TMPDIR` inside the workspace), so API keys and other host
+/// values (`HOME`/`TMPDIR` inside the workspace, plus the bundled-Python
+/// `PYTHONHOME`/`PYTHONPATH`/`LD_LIBRARY_PATH` when the host provisioned them
+/// — see `PythonProvisioning` in the agent app), so API keys and other host
 /// secrets never leak into the shell.
 pub struct PiShellAdapter {
 	shell: Arc<pi_shell::Shell>,
@@ -44,6 +46,17 @@ impl PiShellAdapter {
 		let mut session_env = HashMap::new();
 		session_env.insert("HOME".to_string(), workspace.to_string_lossy().into_owned());
 		session_env.insert("TMPDIR".to_string(), tmp_dir.to_string_lossy().into_owned());
+		// Bundled-Python env provisioned by the host (`Os.setenv` in the agent
+		// app) is filtered out by pi-shell's ambient allowlist; forward it
+		// explicitly so spawned `python3` finds its stdlib and libraries.
+		// PATH (with the app-private bin dir) is already allowlisted.
+		for key in ["PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH"] {
+			if let Ok(value) = std::env::var(key) {
+				if !value.is_empty() {
+					session_env.insert(key.to_string(), value);
+				}
+			}
+		}
 
 		let shell = pi_shell::Shell::new(Some(ShellOptions {
 			session_env: Some(session_env),

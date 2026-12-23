@@ -903,10 +903,12 @@ fn normalize_path_segment(segment: &str) -> String {
 fn merge_path_values(_existing: &str, incoming: &str) -> String {
 	incoming.to_string()
 }
-/// Termux: the app process PATH usually lacks `$PREFIX/bin`, so `python3`
-/// installed via `pkg install python` is invisible to shell/eval. Prepend
-/// `$PREFIX/bin` when `PREFIX` is set and it is not already a PATH segment.
-/// No-op (verbatim PATH) when `PREFIX` is unset/empty or already present.
+/// Termux: the app process PATH usually lacks `$PREFIX/bin`, so a `python3`
+/// provided there — a Termux install or the standalone APK's bundled
+/// interpreter staged under the app-private prefix — is invisible to
+/// shell/eval. Prepend `$PREFIX/bin` when `PREFIX` is set and it is not
+/// already a PATH segment. No-op (verbatim PATH) when `PREFIX` is
+/// unset/empty or already present.
 fn prepend_prefix_bin_to_path(path: Option<&str>, prefix: Option<&str>) -> Option<String> {
 	let prefix = prefix.filter(|value| !value.is_empty())?;
 	let bin = std::path::Path::new(prefix).join("bin");

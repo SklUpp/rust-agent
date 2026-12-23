@@ -34,6 +34,8 @@ class AgentService : Service() {
             } else {
                 runCatching { AgentNative.shutdown() }
                     .onFailure { Log.e(TAG, "pre-init shutdown failed", it) }
+                runCatching { PythonProvisioning.provision(this@AgentService.applicationContext) }
+                    .onFailure { Log.e(TAG, "bundled Python provisioning failed", it) }
                 val result = runCatching {
                     AgentNative.initRuntime(sessionsDir, workspaceDir, routerUrl, apiKey)
                 }.getOrElse {

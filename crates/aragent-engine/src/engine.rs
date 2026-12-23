@@ -2571,7 +2571,7 @@ impl SessionActor {
 							content.push_str(&format!("\n\nCommand exited with code {code}"));
 						}
 						if code == 127 {
-							content.push_str("\npython3 not found on PATH (in Termux: pkg install python)");
+							content.push_str("\nbundled python3 unavailable in this build");
 						}
 					} else if content.is_empty() {
 						content = "(no output)".to_string();

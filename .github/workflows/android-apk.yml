@@ -850,7 +850,7 @@ jobs:
 
   agent-apk:
     name: Build Aragent APK
-    needs: [agent-engine-tests, router-android]
+    needs: [agent-engine-tests, router-android, build-native-eval]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -956,6 +956,16 @@ jobs:
         with:
           name: android-router-lib
           path: native-libs
+      - name: Download eval native libraries
+        uses: actions/download-artifact@v4
+        with:
+          name: android-native-eval
+          path: native-eval-libs
+      - name: Download Python stdlib zip
+        uses: actions/download-artifact@v4
+        with:
+          name: android-python-stdlib
+          path: native-eval-libs/python-stdlib
       - name: Assemble release APK
         run: |
           set -euo pipefail
@@ -963,6 +973,18 @@ jobs:
           mkdir -p "$jnilibs"
           cp dist-agent/libaragent_android.so "$jnilibs/libaragent_android.so"
           cp native-libs/librouter.so "$jnilibs/librouter.so"
+          # Bundled eval runtimes: PIE launchers (libaragent_py.so/
+          # libaragent_qjs.so), libpython + suffixed deps, and the flattened
+          # lib-dynload extensions all ship flat in jniLibs; the stdlib zip
+          # is extracted to filesDir/usr at first run by PythonProvisioning.
+          find native-eval-libs -maxdepth 1 -type f -name '*.so*' \
+            -exec cp -f {} "$jnilibs/" \;
+          test -s "$jnilibs/libaragent_py.so"
+          test -s "$jnilibs/libpython3.14.so"
+          mkdir -p android/agent-app/src/main/assets
+          cp native-eval-libs/python-stdlib/python314.zip \
+            android/agent-app/src/main/assets/python314.zip
+          chmod 0755 "$jnilibs/libaragent_py.so" "$jnilibs/libaragent_qjs.so"
           chmod 0755 "$jnilibs/libaragent_android.so" "$jnilibs/librouter.so"
           chmod +x android/gradlew
           cd android
@@ -978,6 +1000,10 @@ jobs:
             for entry in \
               lib/arm64-v8a/libaragent_android.so \
               lib/arm64-v8a/librouter.so \
+              lib/arm64-v8a/libaragent_py.so \
+              lib/arm64-v8a/libaragent_qjs.so \
+              lib/arm64-v8a/libpython3.14.so \
+              assets/python314.zip \
               classes.dex; do
               grep -qF "$entry" <<<"$listing" \
                 || { echo "FAIL: $APK missing $entry"; exit 1; }
