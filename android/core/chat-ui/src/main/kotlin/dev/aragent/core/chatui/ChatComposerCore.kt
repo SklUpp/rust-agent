@@ -3,6 +3,7 @@ package dev.aragent.core.chatui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -53,6 +54,9 @@ fun ChatComposerCore(
     onAttachClick: (() -> Unit)? = null,
     hasAttachments: Boolean = false,
     attachmentStrip: @Composable () -> Unit = {},
+    /** Small caption under the editor (e.g. `default · <model>`); null hides it. */
+    modelCaption: String? = null,
+    onModelCaptionClick: (() -> Unit)? = null,
 ) {
     val canSend = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments)
     val cancellingDescription = stringResource(R.string.cancelling_turn)
@@ -167,6 +171,27 @@ fun ChatComposerCore(
                     Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.send))
                 }
             }
+            }
+            if (!modelCaption.isNullOrBlank()) {
+                Text(
+                    text = modelCaption,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(
+                            start = LocalAragentSpacingTokens.current.sm,
+                            bottom = LocalAragentSpacingTokens.current.xs,
+                        )
+                        .then(
+                            if (onModelCaptionClick != null) {
+                                Modifier.clickable { onModelCaptionClick() }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                )
             }
         }
     }

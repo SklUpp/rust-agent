@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
@@ -33,6 +34,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import android.content.Intent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -239,6 +243,11 @@ fun AssistantMessageCard(
     onCopyRequest: (ChatMessage) -> Unit = {},
     onContextRequest: (ChatMessage) -> Unit = {},
     menuActions: MessageMenuActions? = null,
+    /** True only for the last text part of a completed turn: renders the
+     *  weak model/duration/copy meta line under the text. */
+    showTurnMeta: Boolean = false,
+    /** Current session model name for the meta line; blank hides it. */
+    modelName: String? = null,
 ) {
     var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     // Assistant text and error bodies are always fully expanded (variant A);
@@ -372,6 +381,30 @@ fun AssistantMessageCard(
                     }
                 }
 
+                if (showTurnMeta && !message.streaming && message.text.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+                    ) {
+                        val metaParts = ArrayList<String>(2)
+                        modelName?.takeIf { it.isNotBlank() }?.let { metaParts += it }
+                        message.durationMs?.takeIf { it > 0L }?.let { metaParts += formatDuration(it) }
+                        if (metaParts.isNotEmpty()) {
+                            Text(
+                                text = metaParts.joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                        CopyIconButton(text = message.text)
+                    }
+                }
                 if (message.errorMessage != null && !message.streaming) {
                     Text(
                         text = message.errorMessage,
@@ -508,49 +541,87 @@ private fun MessageDropdownMenu(
     onDismiss: () -> Unit,
 ) {
     val actions = menuActions
+    val context = LocalContext.current
     DropdownMenu(
         expanded = expanded && actions != null,
         onDismissRequest = onDismiss,
     ) {
         if (actions != null) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.message_menu_copy), style = MaterialTheme.typography.labelLarge) },
+            MenuActionItem(
+                icon = AragentIcons.Outlined.ContentCopy,
+                label = stringResource(R.string.message_menu_copy),
                 onClick = {
                     onDismiss()
                     actions.onCopy(message)
                 },
-                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             )
             actions.onQuote?.takeIf { message.text.isNotBlank() }?.let { onQuote ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.message_menu_quote), style = MaterialTheme.typography.labelLarge) },
+                MenuActionItem(
+                    icon = AragentIcons.AutoMirrored.Outlined.Chat,
+                    label = stringResource(R.string.message_menu_quote),
                     onClick = {
                         onDismiss()
                         onQuote(message)
                     },
-                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                 )
             }
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.message_menu_fork), style = MaterialTheme.typography.labelLarge) },
-                onClick = {
-                    onDismiss()
-                    actions.onFork(message)
-                },
-                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
-            )
             actions.onRewind?.takeIf { message.role == "user" }?.let { onRewind ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.message_menu_rewind), style = MaterialTheme.typography.labelLarge) },
+                MenuActionItem(
+                    icon = AragentIcons.Outlined.EditNote,
+                    label = stringResource(R.string.message_menu_edit_resend),
                     onClick = {
                         onDismiss()
                         onRewind(message)
                     },
-                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                )
+            }
+            MenuActionItem(
+                icon = AragentIcons.Outlined.CallSplit,
+                label = stringResource(R.string.message_menu_branch),
+                onClick = {
+                    onDismiss()
+                    actions.onFork(message)
+                },
+            )
+            if (message.text.isNotBlank()) {
+                MenuActionItem(
+                    icon = AragentIcons.Outlined.Share,
+                    label = stringResource(R.string.message_menu_share),
+                    onClick = {
+                        onDismiss()
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, message.text)
+                        }
+                        context.startActivity(
+                            Intent.createChooser(sendIntent, null),
+                        )
+                    },
                 )
             }
         }
     }
+}
+
+@Composable
+private fun MenuActionItem(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = { Text(label, style = MaterialTheme.typography.labelLarge) },
+        leadingIcon = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+            )
+        },
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+    )
 }
 
 @Composable

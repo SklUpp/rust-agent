@@ -1,0 +1,143 @@
+package dev.aragent.core.chatui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PrototypeLogicTest {
+
+    private fun tool(
+        id: String,
+        name: String,
+        args: String = "{}",
+        output: String = "ok",
+        running: Boolean = false,
+        isError: Boolean = false,
+        startedAt: Long? = null,
+        finishedAt: Long? = null,
+    ): ToolRun = ToolRun(
+        id = id,
+        name = name,
+        args = args,
+        output = output,
+        running = running,
+        isError = isError,
+        startedAt = startedAt,
+        finishedAt = finishedAt,
+    )
+
+    // ---- turn digest ----
+
+    @Test
+    fun digestCountsStudiedChangedAndCommands() {
+        val digest = summarizeTurnDigest(
+            listOf(
+                tool("1", "read", """{"path":"src/A.kt"}"""),
+                tool("2", "read", """{"path":"src/B.kt"}"""),
+                tool("3", "grep", """{"pattern":"TODO"}""", output = "src/A.kt:1: TODO"),
+                tool(
+                    "4", "edit",
+                    """{"path":"src/Foo.kt","oldText":"a\nb","newText":"c"}""",
+                ),
+                tool("5", "bash", """{"command":"./gradlew test"}""", output = "FAIL", isError = true),
+                tool("6", "bash", """{"command":"./gradlew test"}""", output = "OK"),
+            ),
+            durationMs = 65_000L,
+        )
+        assertEquals(6, digest.toolCount)
+        assertEquals(65_000L, digest.durationMs)
+        assertEquals(2, digest.readCount)
+        assertEquals(1, digest.searchCount)
+        assertEquals(listOf("src/Foo.kt"), digest.changedFiles)
+        assertEquals(1, digest.added)
+        assertEquals(2, digest.removed)
+        assertEquals(1, digest.bashSucceeded)
+        assertEquals(1, digest.bashFailed)
+        assertEquals(1, digest.errorsFixed)
+    }
+
+    @Test
+    fun digestDurationFallsBackToToolDurationSum() {
+        val digest = summarizeTurnDigest(
+            listOf(
+                tool("1", "read", startedAt = 1_000L, finishedAt = 2_500L),
+                tool("2", "bash", startedAt = 3_000L, finishedAt = 4_000L),
+            ),
+        )
+        assertEquals(2_500L, digest.durationMs)
+    }
+
+    @Test
+    fun digestErrorsFixedRequiresSameKindSuccessAfterFailure() {
+        val digest = summarizeTurnDigest(
+            listOf(
+                tool("1", "bash", isError = true),
+                tool("2", "read"),
+                tool("3", "bash"),
+            ),
+        )
+        assertEquals(1, digest.errorsFixed)
+        assertEquals(0, summarizeTurnDigest(listOf(tool("1", "bash"))).errorsFixed)
+    }
+
+    // ---- grep grouping + highlight ----
+
+    @Test
+    fun grepGroupsOfGroupsByFileAndKeepsTrailer() {
+        val parsed = grepGroupsOf(
+            "src/A.kt:10: TODO first\nsrc/A.kt:22:TODO second\nsrc/B.kt-5- context\n[3 matches]",
+        )
+        assertEquals(2, parsed.groups.size)
+        assertEquals("src/A.kt", parsed.groups[0].file)
+        assertEquals(2, parsed.groups[0].matches.size)
+        assertEquals("10", parsed.groups[0].matches[0].lineNo)
+        assertEquals("TODO first", parsed.groups[0].matches[0].text)
+        assertEquals("src/B.kt", parsed.groups[1].file)
+        assertEquals("-", parsed.groups[1].matches[0].marker)
+        assertEquals(listOf("[3 matches]"), parsed.trailer)
+    }
+
+    @Test
+    fun highlightRangesFindsCaseInsensitiveOccurrences() {
+        val ranges = highlightRanges("TODO: fix the todo", "todo")
+        assertEquals(listOf(0..3, 15..18), ranges)
+        assertTrue(highlightRanges("nothing", "todo").isEmpty())
+        assertTrue(highlightRanges("todo", null).isEmpty())
+        assertTrue(highlightRanges("todo", "").isEmpty())
+    }
+
+
+    // ---- context group label + progress ----
+
+    @Test
+    fun contextGroupLabelUsesGatheringWhileRunning() {
+        val tools = listOf(
+            tool("1", "read"),
+            tool("2", "grep", running = true),
+            tool("3", "glob"),
+        )
+        assertEquals("Gathering context · 1 read · 2 searches", contextGroupLabel(tools))
+    }
+
+    @Test
+    fun contextGroupLabelUsesGatheredWhenDone() {
+        val tools = listOf(tool("1", "read"), tool("2", "read"), tool("3", "grep"))
+        assertEquals("Gathered context · 2 reads · 1 search", contextGroupLabel(tools))
+    }
+
+    @Test
+    fun contextGroupLabelNullForNonContextOrSingle() {
+        assertNull(contextGroupLabel(listOf(tool("1", "read"), tool("2", "bash"))))
+        assertNull(contextGroupLabel(listOf(tool("1", "read"))))
+        assertNull(contextGroupLabel(emptyList()))
+    }
+
+    @Test
+    fun groupProgressLabelOnlyWhileRunning() {
+        val tools = listOf(tool("1", "read"), tool("2", "read"), tool("3", "read", running = true))
+        assertEquals("2/3 done", groupProgressLabel(tools))
+        assertNull(groupProgressLabel(tools.map { it.copy(running = false) }))
+        assertNull(groupProgressLabel(emptyList()))
+    }
+}

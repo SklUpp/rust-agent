@@ -83,6 +83,11 @@
     <string name="timeline_cancelled">Cancelled</string>
     <string name="timeline_compaction">Compacted</string>
     <string name="timeline_notice_description">%1$s: %2$s</string>
+    <string name="context_warn_title">Context %1$d%% full — agent will start forgetting details</string>
+    <string name="context_warn_info_description">Session context details</string>
+    <string name="rate_limit_title">Rate limit · retry in %1$ds</string>
+    <string name="rate_limit_switch_model_description">Switch model</string>
+    <string name="rate_limit_dismiss_description">Dismiss</string>
 
     <string name="sessions_title">Sessions</string>
     <string name="sessions_refresh_description">Refresh sessions</string>

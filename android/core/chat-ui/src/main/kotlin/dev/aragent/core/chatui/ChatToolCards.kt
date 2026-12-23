@@ -30,6 +30,8 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -185,11 +187,56 @@ internal fun groupExpansionSaver() = listSaver<GroupExpansion, Any>(
     },
 )
 
+/** Icon-only copy button (OpenCode pattern): copies [text] and morphs
+ *  Copy -> Check for 2s as feedback. Empty text renders nothing. */
+@Composable
+internal fun CopyIconButton(
+    text: String,
+    modifier: Modifier = Modifier,
+    contentDescription: String = stringResource(R.string.copy_button),
+) {
+    if (text.isEmpty()) return
+    var copied by rememberSaveable(text) { mutableStateOf(false) }
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(2_000L)
+            copied = false
+        }
+    }
+    IconButton(
+        onClick = {
+            clipboard.setText(AnnotatedString(text))
+            copied = true
+        },
+        modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget),
+    ) {
+        Icon(
+            imageVector = if (copied) {
+                AragentIcons.Outlined.Check
+            } else {
+                AragentIcons.Outlined.ContentCopy
+            },
+            contentDescription = if (copied) {
+                stringResource(R.string.copied_button)
+            } else {
+                contentDescription
+            },
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ToolExecutionCard(
     tool: ToolRun,
     @Suppress("UNUSED_PARAMETER") showTimestamp: Boolean = true,
+    /** Turn-level stop (`turn.cancel`) for a running Bash tool; null
+     *  hides the stop button. There is no per-tool cancel API. */
+    onStopTurn: (() -> Unit)? = null,
 ) {
     var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var menuExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
@@ -287,6 +334,34 @@ fun ToolExecutionCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                val isBash = tool.name.equals("bash", ignoreCase = true) ||
+                    tool.name.equals("shell", ignoreCase = true)
+                if (isBash && tool.running && onStopTurn != null) {
+                    IconButton(
+                        onClick = onStopTurn,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.Stop,
+                            contentDescription = stringResource(R.string.stop_command),
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                }
+                if (isBash) {
+                    val bashCopyText = buildString {
+                        if (presentation.inputText.isNotBlank()) {
+                            append("$ ")
+                            append(presentation.inputText.trim())
+                        }
+                        if (presentation.outputText.isNotBlank()) {
+                            if (isNotEmpty()) append("\n")
+                            append(presentation.outputText)
+                        }
+                    }
+                    CopyIconButton(text = bashCopyText)
+                }
                 Icon(
                     imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                     contentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details),
@@ -300,6 +375,7 @@ fun ToolExecutionCard(
                         ExpandedToolPreview(
                             presentation = presentation,
                             isError = failed,
+                            toolId = tool.id,
                         )
                         if (tool.truncated) {
                             Text(
@@ -356,7 +432,10 @@ fun ToolExecutionCard(
  *  collapsed shows each call's target as tree branches; expanded stacks the
  *  individual cards (each keeps its own toggle and long-press menu). */
 @Composable
-fun GroupedToolExecutionCard(tools: List<ToolRun>) {
+fun GroupedToolExecutionCard(
+    tools: List<ToolRun>,
+    onStopTurn: (() -> Unit)? = null,
+) {
     if (tools.isEmpty()) return
     val first = tools.first()
     var expansion by rememberSaveable(first.id, stateSaver = groupExpansionSaver()) {
@@ -376,10 +455,11 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
         val stats = diffStatsOf(presentation.diffLines)
         DiffStats(added = acc.added + stats.added, removed = acc.removed + stats.removed)
     }
-    val groupTitle = presentations.first().header
+    val groupTitle = (contextGroupLabel(tools) ?: (presentations.first().header
         .dropLast(formatDiffStatsSuffix(presentations.first().diffLines).length) +
         formatDiffStatsSuffix(groupDiffStats) +
-        " (${tools.size})"
+        " (${tools.size})")) +
+        groupProgressLabel(tools)?.let { " · $it" }.orEmpty()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -445,6 +525,22 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
                     } else {
                         Spacer(modifier = Modifier.weight(1f))
                     }
+                    if (tool.running && onStopTurn != null &&
+                        (tool.name.equals("bash", ignoreCase = true) ||
+                            tool.name.equals("shell", ignoreCase = true))
+                    ) {
+                        IconButton(
+                            onClick = onStopTurn,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                        ) {
+                            Icon(
+                                imageVector = AragentIcons.Outlined.Stop,
+                                contentDescription = stringResource(R.string.stop_command),
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                            )
+                        }
+                    }
                     if (expanded) {
                         Icon(
                             imageVector = if (childOpen) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
@@ -460,6 +556,7 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
                             presentation = presentation,
                             isError = tool.isError && !tool.isBenignSkip(),
                             headerLine = label,
+                            toolId = tool.id,
                         )
                     }
                 } else if (!presentation.diffLines.isNullOrEmpty()) {
@@ -502,9 +599,11 @@ private fun ExpandedToolPreview(
     presentation: ToolPresentation,
     isError: Boolean,
     headerLine: String? = null,
+    toolId: String? = null,
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val diffLines = presentation.diffLines
+    var showAllLines by rememberSaveable(toolId) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
         if (!headerLine.isNullOrBlank()) {
             Text(
@@ -526,17 +625,101 @@ private fun ExpandedToolPreview(
         }
         if (diffLines != null) {
             DiffLinesView(lines = diffLines)
+        } else if (presentation.grepGroups.isNotEmpty()) {
+            GrepGroupsView(
+                groups = presentation.grepGroups,
+                query = presentation.grepQuery,
+                color = outputColor,
+            )
         } else if (presentation.primaryText.isNotEmpty()) {
             if (presentation.argsText.isNotBlank()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
             }
+            val allLines = remember(presentation.primaryText) {
+                splitVerbatimLines(presentation.primaryText)
+            }
+            val visibleText = if (showAllLines || allLines.size <= EXPANDED_LINE_CAP) {
+                presentation.primaryText
+            } else {
+                allLines.take(EXPANDED_LINE_CAP).joinToString("\n")
+            }
             VerbatimSection(
-                text = presentation.primaryText,
+                text = visibleText,
                 color = outputColor,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (!showAllLines && allLines.size > EXPANDED_LINE_CAP) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAllLines = true }
+                        .padding(vertical = LocalAragentSpacingTokens.current.xxs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                    )
+                    Text(
+                        text = stringResource(R.string.tool_show_all_lines, allLines.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
         ToolResultImages(presentation.images)
+    }
+}
+
+/** Expanded lines shown before the "Show all N lines" disclosure. */
+private const val EXPANDED_LINE_CAP = 40
+
+/** Grep expanded body: per-file header with match count, matches under
+ *  it with the literal query substring highlighted. */
+@Composable
+private fun GrepGroupsView(
+    groups: List<GrepFileGroup>,
+    query: String?,
+    color: Color,
+) {
+    val highlightStyle = SpanStyle(
+        background = MaterialTheme.colorScheme.tertiaryContainer,
+        color = MaterialTheme.colorScheme.onTertiaryContainer,
+    )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        groups.forEach { group ->
+            Text(
+                text = "${group.file} (${group.matches.size})",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            group.matches.forEach { match ->
+                val lineText = "${match.lineNo}${match.marker} ${match.text}"
+                val annotated = remember(lineText, query) {
+                    buildAnnotatedString {
+                        append(lineText)
+                        highlightRanges(match.text, query).forEach { range ->
+                            val offset = lineText.length - match.text.length
+                            addStyle(highlightStyle, offset + range.first, offset + range.last + 1)
+                        }
+                    }
+                }
+                Text(
+                    text = annotated,
+                    style = AragentMono.label,
+                    color = color,
+                    softWrap = true,
+                    modifier = Modifier.fillMaxWidth().padding(start = LocalAragentSpacingTokens.current.lg),
+                )
+            }
+        }
     }
 }
 

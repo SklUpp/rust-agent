@@ -51,6 +51,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.HorizontalDivider
+import dev.aragent.core.chatui.TurnDigestRow
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -94,6 +97,7 @@ import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ChatStatusKind
 import dev.aragent.core.chatui.ChatTimelineItem
+import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.chatui.ChatTurnFooter
 import dev.aragent.core.chatui.ChatTurnOutcome
 import dev.aragent.core.chatui.ChatTurnSummary
@@ -335,6 +339,8 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                         onOpenSidebar = {
                             scope.launch { drawerState.open() }
                         },
+                        onOpenModelPicker = { modelPickerOpen = true },
+                        onOpenSessionInfo = { sessionInfoOpen = true },
                         statusBar = {
                             val activity = currentChatActivity(state)
                             val contextPercent = state.contextPercent
@@ -447,6 +453,8 @@ private fun ChatContent(
     menuActions: MessageMenuActions,
     onOpenSidebar: () -> Unit,
     statusBar: @Composable () -> Unit,
+    onOpenModelPicker: () -> Unit = {},
+    onOpenSessionInfo: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -514,6 +522,22 @@ private fun ChatContent(
             }
         }
     }
+    var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull { it.index == info.totalItemsCount - 1 }
+            val isLastVisible = lastVisible != null && info.totalItemsCount > 0
+            val distancePx = if (lastVisible == null) {
+                Int.MAX_VALUE
+            } else {
+                (lastVisible.offset + lastVisible.size) - info.viewportEndOffset
+            }
+            Triple(isLastVisible, distancePx, info.viewportEndOffset - info.viewportStartOffset)
+        }.collect { (isLastVisible, distancePx, viewportPx) ->
+            showJumpToLatest = shouldShowJumpToLatest(isLastVisible, distancePx, viewportPx)
+        }
+    }
     val emptyLabel = stringResource(R.string.chat_empty_state)
     val connectionLostTitle = stringResource(R.string.connection_lost_title)
     val serverUnreachable = stringResource(R.string.server_unreachable)
@@ -531,6 +555,7 @@ private fun ChatContent(
                 message = error ?: serverUnreachable,
                 actionLabel = retryLabel,
                 onAction = viewModel::reconnect,
+                actionIcon = AragentIcons.Outlined.Refresh,
                 modifier = Modifier.padding(
                     horizontal = LocalAragentSpacingTokens.current.sm,
                     vertical = LocalAragentSpacingTokens.current.dense,
@@ -579,15 +604,33 @@ private fun ChatContent(
                             is ChatTimelineItem.Message -> TimelineMessage(
                                 message = entry.message,
                                 menuActions = menuActions,
+                                showTurnMeta = row.isLastAssistantText,
+                                modelName = state.model,
                             )
                             is ChatTimelineItem.Tool -> ToolExecutionCard(
                                 tool = entry.tool,
                                 showTimestamp = false,
+                                onStopTurn = { viewModel.cancelTurn() },
                             )
                             is ChatTimelineItem.BashResult -> Unit
                         }
-                        is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)
-                        is TimelineRow.ToolGroup -> GroupedToolExecutionCard(tools = row.tools.map { it.tool })
+                        is TimelineRow.TurnFooter -> Column {
+                            if (row.summary.outcome == ChatTurnOutcome.Completed && row.tools.isNotEmpty()) {
+                                TurnDigestRow(
+                                    turnKey = row.key,
+                                    tools = row.tools,
+                                    durationMs = row.summary.requestDurationMs
+                                        ?: (row.summary.startedAt?.let { start ->
+                                            row.summary.finishedAt?.let { finish -> finish - start }
+                                        }),
+                                )
+                            }
+                            ChatTurnFooter(summary = row.summary)
+                        }
+                        is TimelineRow.ToolGroup -> GroupedToolExecutionCard(
+                            tools = row.tools.map { it.tool },
+                            onStopTurn = { viewModel.cancelTurn() },
+                        )
                     }
                 }
             }
@@ -623,6 +666,130 @@ private fun ChatContent(
                     .padding(end = LocalAragentSpacingTokens.current.sm, top = LocalAragentSpacingTokens.current.sm)
                     .fillMaxWidth(),
             )
+            if (showJumpToLatest && turnRows.isNotEmpty()) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        stickToBottom = true
+                        showJumpToLatest = false
+                        attachScope.launch {
+                            listState.animateScrollToItem(turnRows.lastIndex, Int.MAX_VALUE)
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = LocalAragentSpacingTokens.current.sm),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.ArrowDownToLine,
+                        contentDescription = stringResource(SharedR.string.jump_to_latest),
+                    )
+                }
+            }
+        }
+        val contextPercent = state.contextPercent
+        if (contextPercent != null && contextPercent >= 90) {
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = LocalAragentSpacingTokens.current.sm,
+                        vertical = LocalAragentSpacingTokens.current.xs,
+                    ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.dense),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.Warning,
+                        contentDescription = null,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                    )
+                    Text(
+                        text = stringResource(R.string.context_warn_title, contextPercent),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = onOpenSessionInfo,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.Info,
+                            contentDescription = stringResource(R.string.context_warn_info_description),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                }
+            }
+        }
+        val rateLimitDeadline = state.rateLimitDeadlineMs
+        if (rateLimitDeadline != null) {
+            var secondsLeft by remember(rateLimitDeadline) {
+                mutableStateOf(
+                    ((rateLimitDeadline - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L),
+                )
+            }
+            LaunchedEffect(rateLimitDeadline) {
+                while (true) {
+                    val remainingMs = rateLimitDeadline - System.currentTimeMillis()
+                    if (remainingMs <= 0L) {
+                        viewModel.dismissRateLimit()
+                        break
+                    }
+                    secondsLeft = (remainingMs / 1000L).coerceAtLeast(0L)
+                    delay(1_000L)
+                }
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = LocalAragentSpacingTokens.current.sm,
+                        vertical = LocalAragentSpacingTokens.current.xs,
+                    ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.dense),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+                ) {
+                    Text(
+                        text = stringResource(R.string.rate_limit_title, secondsLeft),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = onOpenModelPicker,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.SwapHorizontal,
+                            contentDescription = stringResource(R.string.rate_limit_switch_model_description),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                    IconButton(
+                        onClick = viewModel::dismissRateLimit,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.rate_limit_dismiss_description),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                }
+            }
         }
         val approval = state.approval
         if (approval != null) {
@@ -680,6 +847,12 @@ private fun ChatContent(
                     attachments = state.pendingAttachments,
                     onRemove = viewModel::removePendingAttachment,
                 )
+            },
+            modelCaption = state.model.takeIf { it.isNotBlank() },
+            onModelCaptionClick = if (state.connected && !state.connecting) {
+                onOpenModelPicker
+            } else {
+                null
             },
         )
         statusBar()
@@ -861,6 +1034,8 @@ private fun currentChatActivity(state: AgentChatUiState): ChatActivity? {
 private fun TimelineMessage(
     message: ChatMessage,
     menuActions: MessageMenuActions,
+    showTurnMeta: Boolean = false,
+    modelName: String? = null,
 ) {
     when (message.role) {
         "user" -> UserMessageBubble(
@@ -870,11 +1045,15 @@ private fun TimelineMessage(
         "assistant" -> AssistantMessageCard(
             message = message,
             menuActions = menuActions,
+            showTurnMeta = showTurnMeta,
+            modelName = modelName,
         )
         "status", "cancel", "compaction" -> TimelineNotice(message)
         else -> AssistantMessageCard(
             message = message,
             menuActions = menuActions,
+            showTurnMeta = showTurnMeta,
+            modelName = modelName,
         )
     }
 }
@@ -896,6 +1075,44 @@ private fun TimelineNotice(message: ChatMessage) {
         label,
         message.text,
     )
+    if (compaction) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = noticeDescription },
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+            ) {
+                HorizontalDivider(
+                    modifier = Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+            }
+            if (message.text.isNotBlank()) {
+                SelectionContainer(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        return
+    }
     val containerColor = if (neutral) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
@@ -949,13 +1166,17 @@ private fun TimelineNotice(message: ChatMessage) {
 private sealed interface TimelineRow {
     val key: String
 
-    data class Entry(val entry: ChatTimelineItem) : TimelineRow {
+    data class Entry(
+        val entry: ChatTimelineItem,
+        val isLastAssistantText: Boolean = false,
+    ) : TimelineRow {
         override val key: String get() = entry.key
     }
 
     data class TurnFooter(
         val lastEntryKey: String,
         val summary: ChatTurnSummary,
+        val tools: List<ToolRun> = emptyList(),
     ) : TimelineRow {
         override val key: String get() = "turn-meta-$lastEntryKey"
     }
@@ -1267,6 +1488,19 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
     }
 }
 
+/** Jump-to-latest pill visibility: shown when the last item is not
+ *  visible or the distance from the viewport end exceeds ~1 viewport. */
+internal fun shouldShowJumpToLatest(
+    isLastItemVisible: Boolean,
+    distanceFromBottomPx: Int,
+    viewportHeightPx: Int,
+): Boolean {
+    if (viewportHeightPx <= 0) return false
+    return !isLastItemVisible || distanceFromBottomPx > viewportHeightPx
+}
+
+private fun isContextToolName(name: String): Boolean =
+    name.lowercase() in setOf("read", "glob", "grep", "ast_grep")
 /**
  * Splits a flat timeline into turns beginning at each user message. A turn's
  * metadata footer is emitted after its last entry once the turn is inactive.
@@ -1306,29 +1540,45 @@ private fun buildTimelineRows(
     if (current.isNotEmpty()) turns += current
     val rows = ArrayList<TimelineRow>(timeline.size + turns.size)
     turns.forEachIndexed { index, turn ->
+        val active = running && index == turns.lastIndex
+        val lastAssistantTextIndex = if (active) {
+            -1
+        } else {
+            turn.indices.lastOrNull { turnIndex ->
+                val candidate = turn[turnIndex] as? ChatTimelineItem.Message ?: return@lastOrNull false
+                candidate.message.isAssistantTurnMessage() &&
+                    candidate.message.text.isNotBlank() &&
+                    !candidate.message.streaming
+            } ?: -1
+        }
         var i = 0
         while (i < turn.size) {
             val entry = turn[i]
             if (entry is ChatTimelineItem.Tool) {
+                val contextRun = isContextToolName(entry.tool.name)
                 var j = i + 1
                 while (j < turn.size) {
                     val next = turn[j] as? ChatTimelineItem.Tool ?: break
-                    if (!next.tool.name.equals(entry.tool.name, ignoreCase = true)) break
+                    val continues = if (contextRun) {
+                        isContextToolName(next.tool.name)
+                    } else {
+                        next.tool.name.equals(entry.tool.name, ignoreCase = true)
+                    }
+                    if (!continues) break
                     j++
                 }
                 if (j - i >= 2) {
                     rows += TimelineRow.ToolGroup(turn.subList(i, j).filterIsInstance<ChatTimelineItem.Tool>())
                     i = j
                 } else {
-                    rows += TimelineRow.Entry(entry)
+                    rows += TimelineRow.Entry(entry, isLastAssistantText = i == lastAssistantTextIndex)
                     i++
                 }
             } else {
-                rows += TimelineRow.Entry(entry)
+                rows += TimelineRow.Entry(entry, isLastAssistantText = i == lastAssistantTextIndex)
                 i++
             }
         }
-        val active = running && index == turns.lastIndex
         if (!active) {
             val backend = turn.firstOrNull {
                 it is ChatTimelineItem.Message && it.message.role == "user"
@@ -1336,7 +1586,11 @@ private fun buildTimelineRows(
                 ?.takeIf { it.isNotBlank() }
                 ?.let { tid -> summaries.firstOrNull { it.turnId == tid } }
             summarizeTurn(turn, backend)?.let { summary ->
-                rows += TimelineRow.TurnFooter(turn.last().key, summary)
+                rows += TimelineRow.TurnFooter(
+                    turn.last().key,
+                    summary,
+                    tools = turn.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool },
+                )
             }
         }
     }

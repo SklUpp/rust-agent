@@ -378,6 +378,18 @@ object AragentIcons {
             }
         }
 
+        val ArrowDownToLine: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.ArrowDownToLine") {
+                moveTo(12.0f, 3.0f)
+                lineTo(12.0f, 15.0f)
+                moveTo(6.0f, 10.0f)
+                lineTo(12.0f, 16.0f)
+                lineTo(18.0f, 10.0f)
+                moveTo(4.0f, 21.0f)
+                lineTo(20.0f, 21.0f)
+            }
+        }
+
         val AutoAwesome: ImageVector by lazy {
             aragentIcon("Outlined.AutoAwesome") {
                 moveTo(19.0f, 9.0f)
@@ -512,6 +524,18 @@ object AragentIcons {
             }
         }
 
+
+        val Check: ImageVector by lazy {
+            aragentIcon("Outlined.Check") {
+                moveTo(9.0f, 16.17f)
+                lineTo(4.83f, 12.0f)
+                lineToRelative(-1.42f, 1.41f)
+                lineTo(9.0f, 19.0f)
+                lineTo(21.0f, 7.0f)
+                lineToRelative(-1.41f, -1.41f)
+                close()
+            }
+        }
         val ChevronRight: ImageVector by lazy {
             aragentIcon("Outlined.ChevronRight") {
                 moveTo(10.0f, 6.0f)
@@ -963,6 +987,29 @@ object AragentIcons {
             }
         }
 
+
+        val Info: ImageVector by lazy {
+            aragentIcon("Outlined.Info") {
+                moveTo(12.0f, 2.0f)
+                curveToRelative(-5.52f, 0.0f, -10.0f, 4.48f, -10.0f, 10.0f)
+                reflectiveCurveToRelative(4.48f, 10.0f, 10.0f, 10.0f)
+                reflectiveCurveToRelative(10.0f, -4.48f, 10.0f, -10.0f)
+                reflectiveCurveToRelative(-4.48f, -10.0f, -10.0f, -10.0f)
+                close()
+                moveTo(13.0f, 17.0f)
+                horizontalLineToRelative(-2.0f)
+                verticalLineToRelative(-6.0f)
+                horizontalLineToRelative(2.0f)
+                verticalLineToRelative(6.0f)
+                close()
+                moveTo(11.0f, 9.0f)
+                horizontalLineToRelative(2.0f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineToRelative(-2.0f)
+                verticalLineToRelative(2.0f)
+                close()
+            }
+        }
         val OpenInBrowser: ImageVector by lazy {
             aragentIcon("Outlined.OpenInBrowser") {
                 moveTo(19.0f, 4.0f)
@@ -1111,6 +1158,26 @@ object AragentIcons {
             }
         }
 
+
+        val Refresh: ImageVector by lazy {
+            aragentIcon("Outlined.Refresh") {
+                moveTo(17.65f, 6.35f)
+                curveToRelative(-1.45f, -1.45f, -3.44f, -2.35f, -5.65f, -2.35f)
+                curveToRelative(-4.42f, 0.0f, -8.0f, 3.58f, -8.0f, 8.0f)
+                reflectiveCurveToRelative(3.58f, 8.0f, 8.0f, 8.0f)
+                curveToRelative(3.73f, 0.0f, 6.84f, -2.55f, 7.73f, -6.0f)
+                horizontalLineToRelative(-2.08f)
+                curveToRelative(-0.82f, 2.33f, -3.04f, 4.0f, -5.65f, 4.0f)
+                curveToRelative(-3.31f, 0.0f, -6.0f, -2.69f, -6.0f, -6.0f)
+                reflectiveCurveToRelative(2.69f, -6.0f, 6.0f, -6.0f)
+                curveToRelative(1.66f, 0.0f, 3.14f, 0.69f, 4.22f, 1.78f)
+                lineTo(13.0f, 11.0f)
+                horizontalLineToRelative(7.0f)
+                verticalLineToRelative(-7.0f)
+                lineToRelative(-2.35f, 2.35f)
+                close()
+            }
+        }
         val Router: ImageVector by lazy {
             aragentIcon("Outlined.Router") {
                 moveTo(16.0f, 4.2f)
@@ -1206,6 +1273,33 @@ object AragentIcons {
             }
         }
 
+
+        val Share: ImageVector by lazy {
+            aragentIcon("Outlined.Share") {
+                moveTo(18.0f, 16.08f)
+                curveToRelative(-0.76f, 0.0f, -1.44f, 0.3f, -1.96f, 0.77f)
+                lineTo(8.91f, 12.7f)
+                curveToRelative(0.05f, -0.23f, 0.09f, -0.46f, 0.09f, -0.7f)
+                reflectiveCurveToRelative(-0.04f, -0.47f, -0.09f, -0.7f)
+                lineToRelative(7.05f, -4.11f)
+                curveToRelative(0.54f, 0.5f, 1.24f, 0.81f, 2.04f, 0.81f)
+                curveToRelative(1.66f, 0.0f, 3.0f, -1.34f, 3.0f, -3.0f)
+                reflectiveCurveToRelative(-1.34f, -3.0f, -3.0f, -3.0f)
+                reflectiveCurveToRelative(-3.0f, 1.34f, -3.0f, 3.0f)
+                curveToRelative(0.0f, 0.24f, 0.04f, 0.47f, 0.09f, 0.7f)
+                lineTo(8.04f, 9.81f)
+                curveToRelative(-0.54f, -0.5f, -1.25f, -0.81f, -2.04f, -0.81f)
+                curveToRelative(-1.66f, 0.0f, -3.0f, 1.34f, -3.0f, 3.0f)
+                reflectiveCurveToRelative(1.34f, 3.0f, 3.0f, 3.0f)
+                curveToRelative(0.79f, 0.0f, 1.5f, -0.31f, 2.04f, -0.81f)
+                lineToRelative(7.12f, 4.16f)
+                curveToRelative(-0.05f, 0.21f, -0.08f, 0.43f, -0.08f, 0.65f)
+                curveToRelative(0.0f, 1.61f, 1.31f, 2.92f, 2.92f, 2.92f)
+                reflectiveCurveToRelative(2.92f, -1.31f, 2.92f, -2.92f)
+                reflectiveCurveToRelative(-1.31f, -2.92f, -2.92f, -2.92f)
+                close()
+            }
+        }
         val SmartToy: ImageVector by lazy {
             aragentIcon("Outlined.SmartToy") {
                 moveTo(20.0f, 9.0f)
@@ -1254,6 +1348,29 @@ object AragentIcons {
             }
         }
 
+
+        val SwapHorizontal: ImageVector by lazy {
+            aragentIcon("Outlined.SwapHorizontal") {
+                moveTo(6.99f, 11.0f)
+                lineTo(3.0f, 15.0f)
+                lineToRelative(3.99f, 4.0f)
+                verticalLineToRelative(-3.0f)
+                horizontalLineToRelative(7.01f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineToRelative(-7.01f)
+                verticalLineToRelative(-3.0f)
+                close()
+                moveTo(21.0f, 9.0f)
+                lineToRelative(-3.99f, -4.0f)
+                verticalLineToRelative(3.0f)
+                horizontalLineToRelative(-7.01f)
+                verticalLineToRelative(2.0f)
+                horizontalLineToRelative(7.01f)
+                verticalLineToRelative(3.0f)
+                lineTo(21.0f, 9.0f)
+                close()
+            }
+        }
         val Stop: ImageVector by lazy {
             aragentIcon("Outlined.Stop") {
                 moveTo(16.0f, 8.0f)
@@ -1354,6 +1471,28 @@ object AragentIcons {
                 lineTo(17.0f, 3.0f)
                 horizontalLineToRelative(-2.0f)
                 verticalLineToRelative(6.0f)
+                close()
+            }
+        }
+
+        val Warning: ImageVector by lazy {
+            aragentIcon("Outlined.Warning") {
+                moveTo(1.0f, 21.0f)
+                horizontalLineToRelative(22.0f)
+                lineTo(12.0f, 2.0f)
+                lineToRelative(-11.0f, 19.0f)
+                close()
+                moveTo(13.0f, 18.0f)
+                horizontalLineToRelative(-2.0f)
+                verticalLineToRelative(-2.0f)
+                horizontalLineToRelative(2.0f)
+                verticalLineToRelative(2.0f)
+                close()
+                moveTo(11.0f, 14.0f)
+                horizontalLineToRelative(2.0f)
+                verticalLineToRelative(-4.0f)
+                horizontalLineToRelative(-2.0f)
+                verticalLineToRelative(4.0f)
                 close()
             }
         }

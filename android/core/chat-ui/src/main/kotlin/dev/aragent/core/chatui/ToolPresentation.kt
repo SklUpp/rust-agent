@@ -218,6 +218,12 @@ internal data class ToolPresentation(
     val collapsedInput: String,
     val argsText: String,
     val images: List<ToolImageBlock> = emptyList(),
+    /** Grep matches grouped by file (expanded view); empty for non-grep
+     *  tools or unparseable output. */
+    val grepGroups: List<GrepFileGroup> = emptyList(),
+    /** Grep query substring highlighted in expanded matches; null when
+     *  the pattern is unknown or is a regex fragment. */
+    val grepQuery: String? = null,
 )
 
 internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
@@ -306,6 +312,8 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         argsText = argsText,
         diffLines = allDiffLines,
         images = if ("\"images\"" in tool.detailsJson) toolImagesFromDetails(tool.detailsJson) else emptyList(),
+        grepGroups = if (toolName == "grep") grepGroupsOf(outputText).groups else emptyList(),
+        grepQuery = if (toolName == "grep") grepQueryOf(args, tool) else null,
     )
 }
 
@@ -649,32 +657,110 @@ private fun parseGrepLine(line: String): GrepLineParts? {
     return GrepLineParts(file, no, marker, text)
 }
 
-/** Grep output grouped by file as a tree (OMP style): file headers with
- *  `├─`/`└─`, matches indented under their file, host trailer lines
- *  (`[...]`, notices) kept verbatim after the groups. Presentation only;
- *  returns null when no line parses as a match so callers show raw output. */
-private fun grepTreeText(text: String): String? {
-    val byFile = LinkedHashMap<String, MutableList<String>>()
+/** One grep match line under its file header. */
+internal data class GrepMatch(val lineNo: String, val marker: String, val text: String)
+
+/** Grep matches for one file, in output order. */
+internal data class GrepFileGroup(val file: String, val matches: List<GrepMatch>)
+
+/** Grep output parsed into per-file groups plus non-matching trailer
+ *  lines. Engine lines are `path:line: content` (context lines use
+ *  `path-line- content`); anything else is trailer kept verbatim. */
+internal data class GrepGroups(val groups: List<GrepFileGroup>, val trailer: List<String>)
+
+internal fun grepGroupsOf(text: String): GrepGroups {
+    val byFile = LinkedHashMap<String, MutableList<GrepMatch>>()
     val trailer = ArrayList<String>()
     for (line in text.lineSequence()) {
         val parts = parseGrepLine(line)
         if (parts == null) {
             if (line.isNotBlank()) trailer += line
         } else {
-            byFile.getOrPut(parts.file) { ArrayList() } += "${parts.no}${parts.marker} ${parts.text}"
+            byFile.getOrPut(parts.file) { ArrayList() } += GrepMatch(parts.no, parts.marker, parts.text)
         }
     }
-    if (byFile.isEmpty()) return null
-    val lines = ArrayList<String>()
-    val files = byFile.entries.toList()
-    files.forEachIndexed { fileIndex, (file, matches) ->
-        val lastFile = fileIndex == files.lastIndex
-        lines += "${if (lastFile) "└─" else "├─"} $file"
-        val prefix = if (lastFile) "   " else "│  "
-        matches.forEach { lines += "$prefix$it" }
+    return GrepGroups(
+        groups = byFile.entries.map { (file, matches) -> GrepFileGroup(file, matches) },
+        trailer = trailer,
+    )
+}
+
+/** Highlightable grep query: the literal `pattern` arg when it contains
+ *  no regex syntax, so substring spans match the visible text exactly. */
+internal fun grepQueryOf(args: Map<String, JsonValue>?, tool: ToolRun): String? {
+    val pattern = verbatimStringArg(args, "pattern", "pat", "query")
+        ?: partialStringField(tool.args, "pattern", "pat", "query")
+        ?: partialStringField(tool.argsPreview, "pattern", "pat", "query")
+        ?: return null
+    if (pattern.isBlank()) return null
+    val regexChars = "\\^$.|?*+()[]{}"
+    return pattern.takeIf { candidate -> candidate.none { it in regexChars } }
+}
+
+/** Non-overlapping literal occurrence ranges of [query] in [text]
+ *  (case-insensitive); empty for a blank query. */
+internal fun highlightRanges(text: String, query: String?): List<IntRange> {
+    if (query.isNullOrBlank() || text.isEmpty()) return emptyList()
+    val ranges = ArrayList<IntRange>()
+    var from = 0
+    while (from < text.length) {
+        val hit = text.indexOf(query, from, ignoreCase = true)
+        if (hit < 0) break
+        ranges += hit until (hit + query.length)
+        from = hit + query.length
     }
-    lines += trailer
+    return ranges
+}
+
+/** Grep output grouped by file as a tree (OMP style): file headers with
+ *  `├─`/`└─`, matches indented under their file, host trailer lines
+ *  (`[...]`, notices) kept verbatim after the groups. Presentation only;
+ *  returns null when no line parses as a match so callers show raw output. */
+private fun grepTreeText(text: String): String? {
+    val parsed = grepGroupsOf(text)
+    if (parsed.groups.isEmpty()) return null
+    val lines = ArrayList<String>()
+    parsed.groups.forEachIndexed { fileIndex, group ->
+        val lastFile = fileIndex == parsed.groups.lastIndex
+        lines += "${if (lastFile) "└─" else "├─"} ${group.file}"
+        val prefix = if (lastFile) "   " else "│  "
+        group.matches.forEach { lines += "$prefix${it.lineNo}${it.marker} ${it.text}" }
+    }
+    lines += parsed.trailer
     return lines.joinToString("\n")
+}
+
+/** Tools that only gather context (read/glob/grep family). */
+internal fun isContextToolName(name: String): Boolean = name.lowercase() in CONTEXT_TOOL_NAMES
+
+internal val CONTEXT_TOOL_NAMES = setOf("read", "glob", "grep", "ast_grep")
+
+/**
+ * Header label for a consecutive context-tool group: "Gathering context"
+ * while any child runs, else "Gathered context", plus `· N reads` /
+ * `· M searches` counts for the categories present. Null when [tools]
+ * is not a context group (fewer than 2, or any non-context tool) so
+ * callers keep the first-tool header. Group identity (first tool id)
+ * is unaffected.
+ */
+internal fun contextGroupLabel(tools: List<ToolRun>): String? {
+    if (tools.size < 2 || tools.any { !isContextToolName(it.name) }) return null
+    val reads = tools.count { it.name.equals("read", ignoreCase = true) }
+    val searches = tools.size - reads
+    val label = if (tools.any { it.running }) "Gathering context" else "Gathered context"
+    val parts = ArrayList<String>(3)
+    parts += label
+    if (reads > 0) parts += "$reads ${if (reads == 1) "read" else "reads"}"
+    if (searches > 0) parts += "$searches ${if (searches == 1) "search" else "searches"}"
+    return parts.joinToString(" · ")
+}
+
+/** `done/total done` while a group is still running; null once every
+ *  child finished (or for an empty group). */
+internal fun groupProgressLabel(tools: List<ToolRun>): String? {
+    if (tools.isEmpty() || tools.none { it.running }) return null
+    val done = tools.count { !it.running }
+    return "$done/${tools.size} done"
 }
 
 /** Expanded secondary args (OMP two-section scheme): only arguments the

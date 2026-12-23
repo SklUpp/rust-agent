@@ -188,6 +188,10 @@ data class AgentChatUiState(
     val sessionInfo: UiSessionInfo = UiSessionInfo(),
     val cancelling: Boolean = false,
     val pendingAttachments: List<UiAttachment> = emptyList(),
+    /** Server-asked retry delay (`ApiError.retry_after_ms`) from the last
+     *  failed turn, with its wall-clock deadline; null when absent. */
+    val rateLimitRetryAfterMs: Long? = null,
+    val rateLimitDeadlineMs: Long? = null,
 )
 
 /** A prompt accepted by the engine while a turn runs (steer) or behind a
@@ -745,7 +749,15 @@ class AgentChatViewModel(
     }
 
     fun dismissError() {
-        _state.update { it.copy(error = null) }
+        _state.update {
+            it.copy(error = null, rateLimitRetryAfterMs = null, rateLimitDeadlineMs = null)
+        }
+    }
+
+    fun dismissRateLimit() {
+        _state.update {
+            it.copy(rateLimitRetryAfterMs = null, rateLimitDeadlineMs = null)
+        }
     }
 
     fun selectModel(model: String) {
@@ -1178,6 +1190,8 @@ class AgentChatViewModel(
                 cancelling = false,
                 sessionInfo = UiSessionInfo(),
                 error = null,
+                rateLimitRetryAfterMs = null,
+                rateLimitDeadlineMs = null,
                 phase = UiPhase.Ready,
                 contextPercent = null,
                 sessionStats = null,
@@ -1706,6 +1720,8 @@ class AgentChatViewModel(
                 state.copy(
                     input = "",
                     error = null,
+                    rateLimitRetryAfterMs = null,
+                    rateLimitDeadlineMs = null,
                     pendingAttachments = emptyList(),
                 )
             }
@@ -1720,6 +1736,8 @@ class AgentChatViewModel(
                     ask = null,
                     askSubmitting = false,
                     error = null,
+                    rateLimitRetryAfterMs = null,
+                    rateLimitDeadlineMs = null,
                     pendingAttachments = emptyList(),
                     phase = UiPhase.Thinking,
                     sessionStats = state.sessionStats?.copy(
@@ -3174,6 +3192,17 @@ class AgentChatViewModel(
                         ask = null,
                         askSubmitting = false,
                         timeline = nextTimeline,
+                        rateLimitRetryAfterMs = if (status.equals("failed", ignoreCase = true)) {
+                            error?.longOrNull("retry_after_ms")?.takeIf { it > 0L }
+                        } else {
+                            null
+                        },
+                        rateLimitDeadlineMs = if (status.equals("failed", ignoreCase = true)) {
+                            error?.longOrNull("retry_after_ms")?.takeIf { it > 0L }
+                                ?.let { noticeCreatedAt + it }
+                        } else {
+                            null
+                        },
                     )
                 }
                 // Cancel clears the engine queue server-side (abort-drop):

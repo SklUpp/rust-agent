@@ -273,6 +273,7 @@ fun ErrorStateCard(
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    actionIcon: ImageVector? = null,
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -280,14 +281,28 @@ fun ErrorStateCard(
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
     ) {
-        Column(
+        Row(
             modifier = Modifier.padding(AragentSpacingTokens.lg),
-            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
         ) {
-            Text(text = title, style = MaterialTheme.typography.titleSmall)
-            Text(text = message, style = MaterialTheme.typography.bodySmall)
-            if (actionLabel != null && onAction != null) {
-                FilledTonalButton(onClick = onAction) { Text(actionLabel) }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+            ) {
+                Text(text = title, style = MaterialTheme.typography.titleSmall)
+                Text(text = message, style = MaterialTheme.typography.bodySmall)
+                if (actionLabel != null && onAction != null && actionIcon == null) {
+                    FilledTonalButton(onClick = onAction) { Text(actionLabel) }
+                }
+            }
+            if (actionLabel != null && onAction != null && actionIcon != null) {
+                androidx.compose.material3.IconButton(onClick = onAction) {
+                    androidx.compose.material3.Icon(
+                        imageVector = actionIcon,
+                        contentDescription = actionLabel,
+                    )
+                }
             }
         }
     }
