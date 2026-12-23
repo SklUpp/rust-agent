@@ -139,6 +139,9 @@ domain: core
 | (parent) | Feedback-пакеты `3875d12`/`4d50e60`, Compose-мокапы, глубокий аудит и обновление документации (2026-12-23) |
 | MockupWebB | Веб-мокапы v2 на основе текущего интерфейса по рекомендациям Compose/Kotlin (`~/tmp/mockups-web-v2/index.html`) |
 | MockupElabA | Проработка мокапов v3→v4.3 по ревью и дизайн-фидбэку (`~/tmp/mockups-web-v4/`, NOTES.md) |
+| MockupElabA-2 | Веб-мокапы v5 (adoption) → v6 (унификация карточек, spec U) + v6.1 исправления аннотаций (`~/tmp/mockups-web-v6/`, NOTES.md) |
+| ResearchUiGuidesA / ResearchUiPriorArtA / CompareServeA | Исследование UI по гайдам Compose/M3 и prior art; сверка с OpenCode serve (`packages/desktop`) по исходникам (`~/tmp/ui-research/`) |
+| (parent) | UI adoption `a1880b8`, фиксы ревью `1b5aa49`/`5c5136e`, унификация карточек `026a174` (2026-12-23) |
 
 ## Ревьюеры (по областям)
 
@@ -158,3 +161,4 @@ domain: core
 | ReviewerStackA | Ревью стека a236708..5657e04: P2 jump-target → фикс → re-review APPROVE |
 | ReviewerFeedbackA | Ревью feedback-пакета 3875d12: REQUEST-CHANGES (скобки/гейтинг/Popup) → фикс 4d50e60 → APPROVE |
 | ReviewerMockupB | Ревью веб-мокапов v2→v4.3: 3 раунда REQUEST-CHANGES → фиксы → APPROVE |
+| ReviewerUiAdoptA | Ревью UI adoption + унификации `cc53d46..026a174`: 2 раунда REQUEST-CHANGES (P0×4, потеря статистики popup) → фиксы → APPROVE |

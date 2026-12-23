@@ -42,9 +42,16 @@ domain: core
   48dp хедеры; quiet borderless thinking; горизонтальный скролл тел bash/eval; пути
   относительно workspace; рекурсивный inline-markdown; ttft/длительность/rate — в деталях
   футера по тапу; сегодня — `HH:mm`; attach гейтится по известным modalities (пустые = разрешены).
-- [ ] Мокапы v4 на основе текущего интерфейса по рекомендациям Compose/Kotlin
-  (2026-12-23): exploration вне репозитория (`~/tmp/mockups-web-v4/index.html`, MockupWebB→MockupElabA);
-  набор «с нуля» v1 и промежуточные v2/v3 superseded; в приложение не внедрено.
+- [x] UI research adoption + унификация карточек (2026-12-23, `a1880b8`..`026a174`): один
+  `snapshotFlow` на скролл-эффекты и `contentType` строк ленты; stats Popup удалён (статус-бар
+  открывает `SessionInfoSheet` с секцией Usage); длительность хода только в деталях футера;
+  стабилизатор стримингового diff; approval diff-first (Arguments+copy только в raw-args
+  fallback); лейблы Steering/Queued по состоянию running; пустой экран — недавние сессии
+  (48dp строки); единая карточная спецификация spec U (мокап v6) на всех поверхностях.
+- [ ] Мокапы на основе текущего интерфейса по рекомендациям Compose/Kotlin
+  (2026-12-23): exploration вне репозитория, актуальна v6 (`~/tmp/mockups-web-v6/index.html`,
+  MockupWebB→MockupElabA→MockupElabA-2); унификация spec U уже внедрена в приложение, прочее —
+  proposal; набор «с нуля» v1 и промежуточные v2–v5 superseded.
 - Аргументы модели не сырой JSON: collapsed — inline-строка, expanded —
   читаемые строки `key: value` (bash/write/think — дословно).
 - Вложенный скролл не тянет ленту на своих границах.

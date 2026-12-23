@@ -491,13 +491,14 @@ fork/rewind`, `turn.prompt/cancel`, `approval.respond`, `ask.respond`, `queue.li
   иконки/контекст; legacy-параметры `status`/`active`/`tokensIn`/`tokensOut`/`cacheRead`/
   `cacheWrite` сохранены в сигнатуре для совместимости. Публичные сигнатуры общих
   компонентов сохранены для legacy.
-- Хром экрана чата в `agent-app`: непрозрачный top bar (кнопка меню + статистика сессии
-  в `Popup` — панель не растягивает хедер) вместо плавающих FAB; live-строка хода
+- Хром экрана чата в `agent-app`: непрозрачный top bar (кнопка меню; статистика сессии —
+  клик по сегменту workspace в статус-баре открывает `SessionInfoSheet` с секцией Usage)
+  вместо плавающих FAB и бывшего stats `Popup` (удалён 2026-12-23, см. §14); live-строка хода
   (spinner + Running `<tool>`/Thinking) в конце ленты при `state.running`; кнопка меню
   прячет клавиатуру (`LocalSoftwareKeyboardController.hide()`) перед `onOpenSidebar()`.
   Send остаётся доступен при streaming (очередь steer в VM) рядом с отдельной Stop.
   Отступы приведены к минимальной шкале: гаттеры экрана 8dp,
-  внутренности карточек 10dp по горизонтали / 6dp по вертикали, секции инструментов 10dp,
+  внутренности карточек — токены md/sm (унификация spec U, 2026-12-23), секции инструментов 10dp,
   футер turn без горизонтального паддинга (выравнивание по гаттеру); touch targets >=48dp и
   одноразовый `imePadding` колонки сохранены.
 - `android/core/router-ui` (namespace/package `dev.aragent.core.routerui`) выносит из
@@ -674,8 +675,9 @@ APK попадают только эти минимальные классы и 
   `ChatComposerCore`, `ChatTurnFooter`, `ChatStatusBar` и `MessageMenuActions` (standalone
   `ChatActivityBar` удалён: активность показывают live-строка хода в ленте и статус-бар).
   Вверху — непрозрачный top bar: кнопка `Menu` открывает `ModalNavigationDrawer`/
-  `AgentSidebar` (прячет IME перед открытием), справа — статистика сессии в `Popup`
-  (панель не растягивает хедер). В меню перенесено всё содержимое бывшего overflow-меню:
+  `AgentSidebar` (прячет IME перед открытием); статистика сессии — клик по сегменту
+  workspace в статус-баре открывает `SessionInfoSheet` (секция Usage; бывший stats
+  `Popup` удалён 2026-12-23, см. §14). В меню перенесено всё содержимое бывшего overflow-меню:
   Sessions, Providers, Cancel turn (во время running); пункты Refresh models, New session
   и Session info из меню удалены. New session и Session info встроены в `SessionsSheet`
   (header), Refresh models остаётся только в `ModelPickerSheet`. Под composer расположен
@@ -1691,6 +1693,33 @@ python3 .github/scripts/check-docs.py
   ReviewerMockupB: three REQUEST-CHANGES → fidelity fixes → final re-review APPROVE on v4.3.
   Still exploration outside the repo; nothing implemented in the app. Implementation-plan R16 +
   ui-plan updated accordingly.
+- UI research adoption + card unification (2026-12-23): package `a1880b8` adopted
+  Compose/M3 research findings (`~/tmp/ui-research/guides.md`, `prior-art.md`):
+  single `snapshotFlow` drives stick-to-bottom/jump-pill; LazyColumn `contentType`
+  per row kind (entry/digest/footer/toolgroup); floating stats Popup deleted — the
+  status-bar workspace segment now opens `SessionInfoSheet`, which gained a Usage
+  section (model/turns/tokens/reasoning/cache/cost/premium/size/updated, timeline
+  fallbacks when `sessionStats` is null); digest header duration removed (footer
+  details only); `stabilizeStreamingDiffLines` strips trailing partial removals/`@@`
+  while a tool runs (header counts use stabilized lines, unit-tested); approval
+  preview diff-first via `ApprovalArgsPreview` (Arguments label+copy only in the
+  raw-args fallback; call_id behind a Details disclosure); queued chips label
+  `Steering` whenever the turn runs (incl. pending approval), `Queued` only idle;
+  streaming Send announced as steer; model picker scrolls to current; empty state
+  lists ≤3 recent sessions (48dp chevron rows, remembered sort); live-status row is
+  a polite live region with merged descendants. ReviewerUiAdoptA: two
+  REQUEST-CHANGES rounds (3 compile errors, stats data loss vs deleted popup,
+  chip semantics, chat-ui CopyIconButton signature) → fixes → APPROVE on
+  `cc53d46..026a174`. Follow-up `026a174` unified card chrome per web mockup v6
+  spec U (one container/border/shape/header language: surfaceContainer + 1dp
+  outlineVariant + small radius, md/sm padding, labelMedium titles, 48dp headers,
+  iconSm slots; current-session tint kept as state) — mockups `~/tmp/mockups-web-v5`
+  (adoption, MockupElabA-2) → `~/tmp/mockups-web-v6` (unification + v6.1 annotation
+  corrections). OpenCode serve (`packages/desktop`, Rust/WASM UI) reconciled by
+  source (`~/tmp/ui-research/opencode-serve.md`): one dispatch + one chrome with
+  per-type bodies — matches spec U; permission/question are composer docks (our
+  ApprovalCard/AskCard already dock above the composer). Residual: on-device visual
+  smoke of the unified cards pending; R16 direction pick still open with the user.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
