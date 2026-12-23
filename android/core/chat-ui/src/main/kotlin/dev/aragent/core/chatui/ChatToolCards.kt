@@ -586,7 +586,7 @@ fun GroupedToolExecutionCard(
                 ) {
                     if (!(expanded && childOpen)) {
                         Text(
-                            text = "$branch $label" + runningElapsedLabel(tool, groupNowMs)?.let { " | $it" }.orEmpty(),
+                            text = "$branch $label" + (toolElapsedLabel(tool) ?: runningElapsedLabel(tool, groupNowMs))?.let { " | $it" }.orEmpty(),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
