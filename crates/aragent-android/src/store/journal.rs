@@ -1,0 +1,675 @@
+use std::{
+	fs::{self, File},
+	io::{BufRead, BufReader, Seek, SeekFrom, Write},
+	path::{Path, PathBuf},
+};
+
+use aragent_engine::{
+	ApiError, ErrorCode, EventKind, JournalEvent, Result, RewoundJournal, SessionHeader,
+	SessionWriter, now_ms, unique_id,
+};
+use async_trait::async_trait;
+use tokio::io::{AsyncWriteExt, BufReader as TokioBufReader};
+
+use super::meta::{SessionMeta, meta_from_events, write_meta};
+use super::{
+	MAX_HEADER_BYTES, MAX_JOURNAL_BYTES, file_modified_ms, io_error, serialize_error, set_file_mode,
+	sync_dir,
+};
+/// Outcome of one capped line read: `consumed` counts every byte taken
+/// from the reader (including a discarded over-cap tail), `terminated`
+/// records whether the line ended at `\n` (vs EOF mid-line).
+#[derive(Clone, Copy)]
+pub(crate) enum CappedLine {
+	Line { consumed: u64, terminated: bool },
+	TooLong { consumed: u64, terminated: bool },
+}
+
+impl CappedLine {
+	pub(crate) fn consumed(&self) -> u64 {
+		match self {
+			CappedLine::Line { consumed, .. } | CappedLine::TooLong { consumed, .. } => *consumed,
+		}
+	}
+
+	pub(crate) fn terminated(&self) -> bool {
+		match self {
+			CappedLine::Line { terminated, .. } | CappedLine::TooLong { terminated, .. } => {
+				*terminated
+			},
+		}
+	}
+
+	pub(crate) fn too_long(&self) -> bool {
+		matches!(self, CappedLine::TooLong { .. })
+	}
+}
+
+/// Reads one line into the reused `out` buffer without ever storing more
+/// than `cap` bytes: `None` = EOF with nothing read, `TooLong` = line
+/// exceeded the cap (tail discarded up to the newline, `out` cleared).
+pub(crate) fn read_line_into<R: BufRead>(
+	reader: &mut R,
+	cap: usize,
+	out: &mut Vec<u8>,
+) -> Option<CappedLine> {
+	out.clear();
+	let mut consumed: u64 = 0;
+	let mut too_long = false;
+	loop {
+		let (take, found_newline) = {
+			let buf = reader.fill_buf().ok()?;
+			if buf.is_empty() {
+				return if consumed == 0 && !too_long {
+					None
+				} else if too_long {
+					out.clear();
+					Some(CappedLine::TooLong { consumed, terminated: false })
+				} else {
+					Some(CappedLine::Line { consumed, terminated: false })
+				};
+			}
+			match buf.iter().position(|byte| *byte == b'\n') {
+				Some(pos) => {
+					if !too_long && out.len() + pos + 1 <= cap {
+						out.extend_from_slice(&buf[..pos + 1]);
+					} else {
+						too_long = true;
+					}
+					(pos + 1, true)
+				},
+				None => {
+					if !too_long && out.len() + buf.len() <= cap {
+						out.extend_from_slice(buf);
+					} else {
+						too_long = true;
+					}
+					(buf.len(), false)
+				},
+			}
+		};
+		consumed += take as u64;
+		reader.consume(take);
+		if found_newline {
+			return Some(if too_long {
+				out.clear();
+				CappedLine::TooLong { consumed, terminated: true }
+			} else {
+				CappedLine::Line { consumed, terminated: true }
+			});
+		}
+	}
+}
+
+/// Async twin of [`read_line_into`] for the tokio reader in
+/// `truncate_before`: chunked reads, at most `cap` bytes stored, the
+/// rest of an over-cap line discarded without unbounded growth.
+async fn read_line_capped_async<R: tokio::io::AsyncBufRead + Unpin>(
+	reader: &mut R,
+	cap: usize,
+	out: &mut Vec<u8>,
+) -> std::io::Result<Option<CappedLine>> {
+	use tokio::io::AsyncBufReadExt;
+
+	out.clear();
+	let mut consumed: u64 = 0;
+	let mut too_long = false;
+	loop {
+		let (take, found_newline) = {
+			let buf = reader.fill_buf().await?;
+			if buf.is_empty() {
+				return Ok(if consumed == 0 && !too_long {
+					None
+				} else if too_long {
+					out.clear();
+					Some(CappedLine::TooLong { consumed, terminated: false })
+				} else {
+					Some(CappedLine::Line { consumed, terminated: false })
+				});
+			}
+			match buf.iter().position(|byte| *byte == b'\n') {
+				Some(pos) => {
+					if !too_long && out.len() + pos + 1 <= cap {
+						out.extend_from_slice(&buf[..pos + 1]);
+					} else {
+						too_long = true;
+					}
+					(pos + 1, true)
+				},
+				None => {
+					if !too_long && out.len() + buf.len() <= cap {
+						out.extend_from_slice(buf);
+					} else {
+						too_long = true;
+					}
+					(buf.len(), false)
+				},
+			}
+		};
+		consumed += take as u64;
+		reader.consume(take);
+		if found_newline {
+			return Ok(Some(if too_long {
+				out.clear();
+				CappedLine::TooLong { consumed, terminated: true }
+			} else {
+				CappedLine::Line { consumed, terminated: true }
+			}));
+		}
+	}
+}
+
+/// Reads one `\n`-terminated line without ever buffering more than `cap`
+/// bytes: `None` = EOF with nothing read, `Some(None)` = line exceeded the
+/// cap (discarded up to the newline), `Some(Some(bytes))` = the line.
+pub(crate) fn read_line_capped<R: BufRead>(reader: &mut R, cap: usize) -> Option<Option<Vec<u8>>> {
+	let mut out: Vec<u8> = Vec::new();
+	match read_line_into(reader, cap, &mut out) {
+		None => None,
+		Some(CappedLine::Line { .. }) => Some(Some(out)),
+		Some(CappedLine::TooLong { .. }) => Some(None),
+	}
+}
+
+pub(crate) fn read_header_bounded(path: &Path, session_id: &str) -> Option<SessionHeader> {
+	let file = File::open(path).ok()?;
+	let mut reader = BufReader::with_capacity(8 * 1024, file);
+	let line = read_line_capped(&mut reader, MAX_HEADER_BYTES as usize)??;
+	let header: SessionHeader = serde_json::from_slice(&line).ok()?;
+	header.validate(session_id).ok()?;
+	Some(header)
+}
+pub(crate) struct JsonlSessionWriter {
+	pub(crate) file: tokio::fs::File,
+	pub(crate) _lock: File,
+	pub(crate) next_seq: u64,
+	pub(crate) size: u64,
+	pub(crate) poisoned: Option<String>,
+	pub(crate) meta_path: PathBuf,
+	pub(crate) path: PathBuf,
+	pub(crate) meta: SessionMeta,
+}
+
+impl JsonlSessionWriter {
+	async fn rollback_failed_append(&mut self, error: std::io::Error) -> ApiError {
+		let size = self.size;
+		let rollback = {
+			let file = &mut self.file;
+			async move {
+				file.set_len(size).await?;
+				file.sync_data().await
+			}
+			.await
+		};
+		match rollback {
+			Ok(()) => io_error(error),
+			Err(rollback_error) => {
+				let message =
+					format!("journal append failed: {error}; rollback failed: {rollback_error}");
+				self.poisoned = Some(message.clone());
+				ApiError::internal(message)
+			},
+		}
+	}
+}
+
+#[async_trait]
+impl SessionWriter for JsonlSessionWriter {
+	async fn append(&mut self, kind: EventKind) -> Result<JournalEvent> {
+		if let Some(reason) = &self.poisoned {
+			return Err(ApiError::internal(format!("session journal writer is poisoned: {reason}")));
+		}
+		let event =
+			JournalEvent { seq: self.next_seq, event_id: unique_id("ev"), ts: now_ms(), kind };
+		let mut line = serde_json::to_string(&event).map_err(serialize_error)?;
+		line.push('\n');
+		let line_len = line.len() as u64;
+		if self.size.saturating_add(line_len) > MAX_JOURNAL_BYTES {
+			return Err(ApiError::new(
+				ErrorCode::Conflict,
+				"session journal has reached its size limit",
+			));
+		}
+		if let Err(error) = self.file.write_all(line.as_bytes()).await {
+			return Err(self.rollback_failed_append(error).await);
+		}
+		if let Err(error) = self.file.sync_data().await {
+			return Err(self.rollback_failed_append(error).await);
+		}
+		self.size = self.size.saturating_add(line_len);
+		self.next_seq += 1;
+		self.meta.apply(&event.kind, event.ts);
+		self.meta.journal_len = self.size;
+		Ok(event)
+	}
+
+	async fn flush(&mut self) -> Result<()> {
+		if let Some(reason) = &self.poisoned {
+			return Err(ApiError::internal(format!("session journal writer is poisoned: {reason}")));
+		}
+		self.file.sync_data().await.map_err(io_error)
+	}
+
+	/// `session.rewind` prefix truncation: stream-scan the journal once,
+	/// validating the target (must be the user message at `seq`) before
+	/// dropping a single byte; only then `set_len` to the target line's
+	/// start and resync writer state (size, next seq, list metadata) from
+	/// the kept prefix. A corrupt/oversized line rejects the rewind with
+	/// `Corrupt` — the valid prefix is never silently truncated here
+	/// (same stance as `fork`).
+	async fn truncate_before(&mut self, seq: u64) -> Result<RewoundJournal> {
+		if let Some(reason) = &self.poisoned {
+			return Err(ApiError::internal(format!("session journal writer is poisoned: {reason}")));
+		}
+		if seq == 0 {
+			return Err(ApiError::new(
+				ErrorCode::InvalidRequest,
+				"seq 0 is invalid; journal seqs start at 1",
+			));
+		}
+		self.file.sync_data().await.map_err(io_error)?;
+		let reader_file = tokio::fs::File::open(&self.path).await.map_err(io_error)?;
+		let mut reader = TokioBufReader::new(reader_file);
+		let mut offset: u64 = 0;
+		let mut prefix: Vec<JournalEvent> = Vec::new();
+		let mut target: Option<(u64, String, Option<String>)> = None;
+		let mut buf: Vec<u8> = Vec::new();
+		let mut pending_bad = false;
+		// Header line: never a rewind target, just advance the offset.
+		// Capped chunked discard: an over-cap header tail is skipped
+		// without unbounded buffering (the writer was opened on a valid
+		// journal, so the header itself is not re-validated here).
+		match read_line_capped_async(&mut reader, MAX_HEADER_BYTES as usize, &mut buf)
+			.await
+			.map_err(io_error)?
+		{
+			None => {
+				return Err(ApiError::new(ErrorCode::Corrupt, "empty session journal"));
+			},
+			Some(line) => offset += line.consumed(),
+		}
+		loop {
+			let line_start = offset;
+			let Some(line) = read_line_capped_async(&mut reader, MAX_EVENT_LINE_BYTES, &mut buf)
+				.await
+				.map_err(io_error)?
+			else {
+				break;
+			};
+			offset += line.consumed();
+			// A further line after an unparsable/over-cap one makes that
+			// line corrupt-middle, not a torn tail (cf. parse_body): any
+			// invalid UTF-8 in the scanned prefix surfaces here as
+			// Corrupt, never as an Internal io error.
+			if pending_bad {
+				return Err(ApiError::new(
+					ErrorCode::Corrupt,
+					"session journal is corrupt; rewind unavailable (unparsable journal line)",
+				));
+			}
+			if !line.terminated() {
+				// Unterminated final fragment: torn tail, stop the scan
+				// (target already matched above or genuinely absent).
+				break;
+			}
+			if line.too_long() {
+				pending_bad = true;
+				continue;
+			}
+			let mut content: &[u8] = &buf;
+			if content.last() == Some(&b'\n') {
+				content = &content[..content.len() - 1];
+			}
+			if content.last() == Some(&b'\r') {
+				content = &content[..content.len() - 1];
+			}
+			if content.is_empty() {
+				return Err(ApiError::new(
+					ErrorCode::Corrupt,
+					"session journal is corrupt; rewind unavailable (blank journal line)",
+				));
+			}
+			let event: JournalEvent = match std::str::from_utf8(content)
+				.ok()
+				.and_then(|text| serde_json::from_str(text).ok())
+			{
+				Some(event) => event,
+				None => {
+					// Unparsable (incl. invalid UTF-8): torn only if
+					// final — decided when the next line (or EOF)
+					// arrives, via `pending_bad` above.
+					pending_bad = true;
+					continue;
+				},
+			};
+			if event.seq > seq {
+				let last = prefix.last().map_or(0, |kept| kept.seq);
+				return Err(ApiError::new(
+					ErrorCode::InvalidRequest,
+					format!("seq {seq} not found in session journal (last seq {last})"),
+				));
+			}
+			if event.seq == seq {
+				match &event.kind {
+					EventKind::UserMessage { data, .. } => {
+						target = Some((line_start, data.text.clone(), data.prompt_id.clone()));
+					},
+					_ => {
+						return Err(ApiError::new(
+							ErrorCode::InvalidRequest,
+							format!("seq {seq} is not a user message; rewind targets a user message"),
+						));
+					},
+				}
+				break;
+			}
+			prefix.push(event);
+		}
+		let Some((keep_len, text, prompt_id)) = target else {
+			let last = prefix.last().map_or(0, |kept| kept.seq);
+			return Err(ApiError::new(
+				ErrorCode::InvalidRequest,
+				format!("seq {seq} not found in session journal (last seq {last})"),
+			));
+		};
+		if let Err(error) = self.file.set_len(keep_len).await {
+			let message = format!("journal truncate failed: {error}");
+			self.poisoned = Some(message.clone());
+			return Err(ApiError::internal(message));
+		}
+		if let Err(error) = self.file.sync_data().await {
+			let message = format!("journal truncate sync failed: {error}");
+			self.poisoned = Some(message.clone());
+			return Err(ApiError::internal(message));
+		}
+		self.size = keep_len;
+		self.next_seq = prefix.last().map_or(1, |kept| kept.seq + 1);
+		self.meta = meta_from_events(&prefix, self.size);
+		let _ = write_meta(&self.meta_path, &self.meta);
+		Ok(RewoundJournal { events: prefix, text, prompt_id })
+	}
+}
+/// Writer handed out for corrupt journals: holds the session lock so no
+/// concurrent writer can open it, rejects every append.
+pub(crate) struct ReadOnlyWriter {
+	pub(crate) _lock: File,
+}
+
+#[async_trait]
+impl SessionWriter for ReadOnlyWriter {
+	async fn append(&mut self, _kind: EventKind) -> Result<JournalEvent> {
+		Err(ApiError::new(ErrorCode::Corrupt, "session journal is corrupt; session is read-only"))
+	}
+
+	async fn flush(&mut self) -> Result<()> {
+		Ok(())
+	}
+
+	async fn truncate_before(&mut self, _seq: u64) -> Result<RewoundJournal> {
+		Err(ApiError::new(
+			ErrorCode::Corrupt,
+			"session journal is corrupt; rewind unavailable (session is read-only)",
+		))
+	}
+}
+pub(crate) struct ParsedJournal {
+	pub(crate) header: SessionHeader,
+	pub(crate) events: Vec<JournalEvent>,
+	pub(crate) recover_len: Option<u64>,
+	pub(crate) corrupt: bool,
+}
+
+// Heal-scan line bound: covers the worst validation-legal event line
+// (4 attachments ≈ 11.2 MiB base64 + text/prompt_id/model JSON-escaped
+// bounded by max_text_bytes); larger configured text bounds could still
+// exceed it — then only meta heals incompletely, the journal stays
+// authoritative.
+pub(crate) const MAX_EVENT_LINE_BYTES: usize = 32 * 1024 * 1024;
+/// Lenient first-line parse for corrupt journals: extracts header fields
+/// without validation. Bounded by MAX_HEADER_BYTES; an oversized/unterminated
+/// first line yields nothing.
+pub(crate) fn salvage_header_value(path: &Path) -> Option<serde_json::Value> {
+	let file = File::open(path).ok()?;
+	let mut reader = BufReader::with_capacity(8 * 1024, file);
+	let line = read_line_capped(&mut reader, MAX_HEADER_BYTES as usize)??;
+	serde_json::from_slice(&line).ok()
+}
+/// Header recoverable enough for a salvage open: a workspace is present
+/// and any session_id in the file matches the requested id. Version/type
+/// mismatches are tolerated (the healed rewrite stamps v=1);
+/// identity is taken from the requested id, which delete/list also use.
+fn salvaged_header_from_value(
+	value: &serde_json::Value,
+	path: &Path,
+	session_id: &str,
+) -> Option<SessionHeader> {
+	let workspace = value.get("workspace")?.as_str()?.trim();
+	if workspace.is_empty() {
+		return None;
+	}
+	if let Some(file_id) = value.get("session_id").and_then(serde_json::Value::as_str) {
+		if file_id != session_id {
+			return None;
+		}
+	}
+	let created_at = value
+		.get("created_at")
+		.and_then(serde_json::Value::as_u64)
+		.filter(|created_at| *created_at > 0)
+		.unwrap_or_else(|| file_modified_ms(path));
+	Some(SessionHeader {
+		kind: "session.header".to_string(),
+		v: value
+			.get("v")
+			.and_then(serde_json::Value::as_u64)
+			.and_then(|v| u32::try_from(v).ok())
+			.unwrap_or(1),
+		session_id: session_id.to_string(),
+		created_at,
+		workspace: workspace.to_string(),
+		parent_session_id: value
+			.get("parent_session_id")
+			.and_then(serde_json::Value::as_str)
+			.map(str::to_string),
+		forked_from_seq: value
+			.get("forked_from_seq")
+			.and_then(serde_json::Value::as_u64),
+	})
+}
+/// Salvaged header plus its body parse: `body_valid_len` is the byte
+/// length of the valid contiguous body prefix (raw bytes preserved by
+/// the heal rewrite); `contiguous_valid` is false when the body itself
+/// is corrupt-middle / seq-gapped (prefix events still returned).
+pub(crate) struct SalvagedJournal {
+	pub(crate) header: SessionHeader,
+	pub(crate) events: Vec<JournalEvent>,
+	pub(crate) body_start: u64,
+	pub(crate) body_valid_len: u64,
+	pub(crate) contiguous_valid: bool,
+}
+
+pub(crate) fn salvage_journal(path: &Path, session_id: &str) -> Option<SalvagedJournal> {
+	let file = File::open(path).ok()?;
+	let mut reader = BufReader::with_capacity(64 * 1024, file);
+	let mut buf: Vec<u8> = Vec::new();
+	let header_len = match read_line_into(&mut reader, MAX_HEADER_BYTES as usize, &mut buf)? {
+		CappedLine::Line { consumed, .. } => consumed,
+		CappedLine::TooLong { .. } => return None,
+	};
+	let value: serde_json::Value = serde_json::from_slice(&buf).ok()?;
+	let header = salvaged_header_from_value(&value, path, session_id)?;
+	let body = parse_body(&mut reader, header_len, MAX_EVENT_LINE_BYTES);
+	Some(SalvagedJournal {
+		header,
+		events: body.events,
+		body_start: header_len,
+		body_valid_len: body.valid_end.saturating_sub(header_len),
+		contiguous_valid: !body.corrupt,
+	})
+}
+/// Rewrites a salvageable journal with a valid header line (v=1,
+/// salvaged workspace/id/created_at/provenance) followed by the raw
+/// valid body bytes verbatim, via temp file + fsync + atomic rename +
+/// dir sync. Returns the healed header now live in the file.
+pub(crate) fn heal_header_file(
+	path: &Path,
+	header: &SessionHeader,
+	body_start: u64,
+	body_valid_len: u64,
+) -> std::io::Result<SessionHeader> {
+	let mut healed = header.clone();
+	healed.kind = "session.header".to_string();
+	healed.v = 1;
+	let mut line = serde_json::to_string(&healed)
+		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+	line.push('\n');
+	let tmp_path = path.with_extension("heal.tmp");
+	let result = (|tmp_path: &Path| -> std::io::Result<()> {
+		let mut tmp = File::create(tmp_path)?;
+		tmp.write_all(line.as_bytes())?;
+		let mut source = File::open(path)?;
+		source.seek(SeekFrom::Start(body_start))?;
+		let copied = std::io::copy(&mut source.take(body_valid_len), &mut tmp)?;
+		if copied != body_valid_len {
+			return Err(std::io::Error::new(
+				std::io::ErrorKind::UnexpectedEof,
+				"salvaged body shrank during heal",
+			));
+		}
+		tmp.sync_all()?;
+		set_file_mode(tmp_path);
+		fs::rename(tmp_path, path)?;
+		set_file_mode(path);
+		if let Some(parent) = path.parent() {
+			let _ = sync_dir(parent);
+		}
+		Ok(())
+	})(&tmp_path);
+	if result.is_err() {
+		let _ = fs::remove_file(&tmp_path);
+	}
+	result.map(|()| healed)
+}
+pub(crate) fn read_journal(path: &Path, session_id: &str) -> Result<ParsedJournal> {
+	let file = File::open(path).map_err(io_error)?;
+	let metadata = file.metadata().map_err(io_error)?;
+	if metadata.len() > MAX_JOURNAL_BYTES {
+		return Err(ApiError::new(ErrorCode::Corrupt, "session journal is too large"));
+	}
+	// Streaming parse: header + body lines through capped, reused
+	// buffers — never a whole-file Vec (up to the 256 MiB cap).
+	let mut reader = BufReader::with_capacity(64 * 1024, file);
+	parse_journal(&mut reader, session_id)
+}
+/// Streaming body parse shared by the strict journal parse and the
+/// salvage path. Seq continuity (1..=N) is enforced; a malformed
+/// (unparsable / invalid-UTF-8 / over-cap) FINAL line — terminated by
+/// `\n` or not — is a recoverable torn tail (`recover_len` = its start
+/// offset, valid prefix kept, `corrupt` stays false), while a bad line
+/// with anything after it, a blank line, or a seq gap/dup is corrupt.
+/// An unterminated final fragment is torn even when it happens to
+/// parse (its event was never acked): dropped, `recover_len` its start.
+/// `valid_end` is the offset just past the last valid event line.
+struct BodyParse {
+	events: Vec<JournalEvent>,
+	corrupt: bool,
+	recover_len: Option<u64>,
+	valid_end: u64,
+}
+
+fn parse_body<R: BufRead>(reader: &mut R, start_offset: u64, cap: usize) -> BodyParse {
+	let mut events: Vec<JournalEvent> = Vec::new();
+	let mut expected_seq: u64 = 1;
+	let mut corrupt = false;
+	let mut recover_len: Option<u64> = None;
+	let mut offset = start_offset;
+	let mut valid_end = start_offset;
+	let mut pending_bad: Option<u64> = None;
+	let mut buf: Vec<u8> = Vec::new();
+	loop {
+		let line_start = offset;
+		let Some(line) = read_line_into(reader, cap, &mut buf) else {
+			break;
+		};
+		offset += line.consumed();
+		if pending_bad.is_some() {
+			corrupt = true;
+			break;
+		}
+		if !line.terminated() {
+			recover_len = Some(line_start);
+			break;
+		}
+		if line.too_long() {
+			pending_bad = Some(line_start);
+			continue;
+		}
+		let mut content: &[u8] = &buf;
+		if content.last() == Some(&b'\n') {
+			content = &content[..content.len() - 1];
+		}
+		if content.last() == Some(&b'\r') {
+			content = &content[..content.len() - 1];
+		}
+		if content.is_empty() {
+			corrupt = true;
+			break;
+		}
+		match std::str::from_utf8(content)
+			.ok()
+			.and_then(|text| serde_json::from_str::<JournalEvent>(text).ok())
+		{
+			Some(event) => {
+				if event.seq != expected_seq {
+					corrupt = true;
+					break;
+				}
+				expected_seq += 1;
+				valid_end = offset;
+				events.push(event);
+			},
+			None => pending_bad = Some(line_start),
+		}
+	}
+	if !corrupt {
+		if let Some(start) = pending_bad {
+			recover_len = Some(start);
+		}
+	}
+	BodyParse { events, corrupt, recover_len, valid_end }
+}
+fn parse_journal<R: BufRead>(reader: &mut R, session_id: &str) -> Result<ParsedJournal> {
+	let mut buf: Vec<u8> = Vec::new();
+	let header_len = match read_line_into(reader, MAX_HEADER_BYTES as usize, &mut buf) {
+		None => {
+			return Err(ApiError::new(ErrorCode::Corrupt, "empty session journal"));
+		},
+		Some(CappedLine::TooLong { .. }) => {
+			return Err(ApiError::new(ErrorCode::Corrupt, "session journal header is too large"));
+		},
+		Some(CappedLine::Line { consumed, terminated }) => {
+			if !terminated {
+				return Err(ApiError::new(ErrorCode::Corrupt, "incomplete session header"));
+			}
+			consumed
+		},
+	};
+	let mut content: &[u8] = &buf;
+	if content.last() == Some(&b'\n') {
+		content = &content[..content.len() - 1];
+	}
+	if content.last() == Some(&b'\r') {
+		content = &content[..content.len() - 1];
+	}
+	let header_line = std::str::from_utf8(content)
+		.map_err(|_| ApiError::new(ErrorCode::Corrupt, "session journal is not UTF-8"))?;
+	let header: SessionHeader = serde_json::from_str(header_line).map_err(serialize_error)?;
+	header.validate(session_id)?;
+	let body = parse_body(reader, header_len, MAX_EVENT_LINE_BYTES);
+	Ok(ParsedJournal {
+		header,
+		events: body.events,
+		recover_len: body.recover_len,
+		corrupt: body.corrupt,
+	})
+}

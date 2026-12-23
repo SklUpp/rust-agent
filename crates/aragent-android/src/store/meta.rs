@@ -1,0 +1,260 @@
+use std::{
+	fs::{self, File, OpenOptions},
+	io::BufReader,
+	path::{Path, PathBuf},
+};
+
+use aragent_engine::{EventKind, JournalEvent, SessionHeader, SessionSummary};
+use serde::{Deserialize, Serialize};
+
+use super::journal::{
+	MAX_EVENT_LINE_BYTES, read_header_bounded, read_line_capped, read_line_into,
+	salvage_header_value,
+};
+use super::{MAX_HEADER_BYTES, MAX_JOURNAL_BYTES, file_modified_ms, set_file_mode, sync_dir};
+/// Aggregated list metadata cached next to the journal (`<id>.meta.json`).
+/// Written at create/open/rewind/fork and by the `session.list` heal path;
+/// `session.list` trusts it only when its `journal_len` matches the journal
+/// file size, otherwise the aggregates are recomputed with a bounded
+/// streaming scan and the cache is rewritten. Appends advance only the
+/// in-memory copy, so a stale sidecar self-heals on the next list.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SessionMeta {
+	pub(crate) journal_len: u64,
+	pub(crate) title: Option<String>,
+	pub(crate) first_user_title: Option<String>,
+	pub(crate) last_activity_at: Option<u64>,
+	pub(crate) message_count: u64,
+	pub(crate) model: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) corrupt: Option<bool>,
+}
+
+impl SessionMeta {
+	pub(crate) fn empty(journal_len: u64) -> Self {
+		Self {
+			journal_len,
+			title: None,
+			first_user_title: None,
+			last_activity_at: None,
+			message_count: 0,
+			model: None,
+			corrupt: None,
+		}
+	}
+
+	pub(crate) fn apply(&mut self, kind: &EventKind, ts: u64) {
+		self.last_activity_at = Some(ts);
+		match kind {
+			EventKind::UserMessage { data, .. } => {
+				self.message_count += 1;
+				if self.first_user_title.is_none() {
+					self.first_user_title = title_from_user_text(&data.text);
+				}
+			},
+			EventKind::AssistantMessage { data, .. } => {
+				self.message_count += 1;
+				if data.model.is_some() {
+					self.model = data.model.clone();
+				}
+			},
+			EventKind::SessionRenamed { title } => {
+				let title = title.trim();
+				if !title.is_empty() {
+					self.title = Some(title.to_string());
+				}
+			},
+			EventKind::ToolResult { .. }
+			| EventKind::TurnFinished { .. }
+			| EventKind::ContextCompacted { .. } => {},
+		}
+	}
+
+	pub(crate) fn summary_title(&self) -> Option<String> {
+		self.title.clone().or_else(|| self.first_user_title.clone())
+	}
+}
+
+pub(crate) fn meta_from_events(events: &[JournalEvent], journal_len: u64) -> SessionMeta {
+	let mut meta = SessionMeta::empty(journal_len);
+	for event in events {
+		meta.apply(&event.kind, event.ts);
+	}
+	meta
+}
+
+pub(crate) fn meta_path_for(sessions_dir: &Path, session_id: &str) -> PathBuf {
+	sessions_dir.join(format!("{session_id}.meta.json"))
+}
+
+pub(crate) fn read_meta(path: &Path) -> Option<SessionMeta> {
+	let data = fs::read(path).ok()?;
+	serde_json::from_slice(&data).ok()
+}
+pub(crate) fn write_meta(path: &Path, meta: &SessionMeta) -> std::io::Result<()> {
+	let tmp_path = path.with_extension("meta.tmp");
+	let data = serde_json::to_string(meta)
+		.map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+	fs::write(&tmp_path, data.as_bytes())?;
+	OpenOptions::new().write(true).open(&tmp_path)?.sync_all()?;
+	set_file_mode(&tmp_path);
+	fs::rename(&tmp_path, path)?;
+	set_file_mode(path);
+	if let Some(parent) = path.parent() {
+		let _ = sync_dir(parent);
+	}
+	Ok(())
+}
+/// Bounded streaming recomputation of list aggregates (self-heal path when
+/// the sidecar cache is missing or stale): header and every event line are
+/// read through caps, unparsable/oversized lines are skipped instead of
+/// hiding the whole session. Aggregate semantics: latest rename wins, else
+/// first user line as title, model of the last assistant that carries one;
+/// latest-rename replay adapted from legacy title_change handling
+/// (crates/aragent/src/rpc/session.rs:4015-4017).
+pub(crate) fn compute_meta_parts(
+	path: &Path,
+	session_id: &str,
+) -> Option<(SessionHeader, SessionMeta, bool)> {
+	let journal_len = fs::metadata(path).map(|metadata| metadata.len()).ok()?;
+	let file = File::open(path).ok()?;
+	let mut reader = BufReader::with_capacity(64 * 1024, file);
+	let header_line = read_line_capped(&mut reader, MAX_HEADER_BYTES as usize)??;
+	let header: SessionHeader = serde_json::from_slice(&header_line).ok()?;
+	header.validate(session_id).ok()?;
+	if journal_len > MAX_JOURNAL_BYTES {
+		// Over-cap journals cannot open (read_journal rejects them):
+		// list them corrupt without scanning an unbounded body.
+		return Some((header, SessionMeta::empty(journal_len), true));
+	}
+	let mut meta = SessionMeta::empty(journal_len);
+	let mut expected_seq: u64 = 1;
+	let mut corrupt = false;
+	// An unparsable/over-cap line is only torn-tail (recoverable) when
+	// final; the next line's arrival proves it corrupt-middle. Aggregates
+	// stay best-effort (later valid events still fold), seq continuity
+	// (1..=N, no gaps/dups) decides the corrupt flag.
+	let mut pending_bad = false;
+	let mut buf: Vec<u8> = Vec::new();
+	loop {
+		let Some(line) = read_line_into(&mut reader, MAX_EVENT_LINE_BYTES, &mut buf) else {
+			break;
+		};
+		if pending_bad {
+			corrupt = true;
+			pending_bad = false;
+		}
+		if line.too_long() {
+			pending_bad = true;
+			continue;
+		}
+		let mut content: &[u8] = &buf;
+		if content.last() == Some(&b'\n') {
+			content = &content[..content.len() - 1];
+		}
+		if content.last() == Some(&b'\r') {
+			content = &content[..content.len() - 1];
+		}
+		if content.is_empty() {
+			corrupt = true;
+			continue;
+		}
+		match std::str::from_utf8(content)
+			.ok()
+			.and_then(|text| serde_json::from_str::<JournalEvent>(text).ok())
+		{
+			Some(event) => {
+				if event.seq != expected_seq {
+					corrupt = true;
+					if event.seq >= expected_seq {
+						expected_seq = event.seq.saturating_add(1);
+					}
+				} else {
+					expected_seq += 1;
+				}
+				meta.apply(&event.kind, event.ts);
+			},
+			None => pending_bad = true,
+		}
+	}
+	Some((header, meta, corrupt))
+}
+
+/// Fast path for `session.list`: bounded header read + sidecar aggregates
+/// when the sidecar journal length matches the file size; otherwise the
+/// bounded streaming recomputation above (and the sidecar is rewritten).
+/// The returned flag marks journals that would not open cleanly (seq
+/// gaps/dups, corrupt-middle lines, over-cap size); a torn final line
+/// alone stays healthy.
+pub(crate) fn load_meta_parts(
+	sessions_dir: &Path,
+	path: &Path,
+	session_id: &str,
+) -> Option<(SessionHeader, SessionMeta, Option<u64>, bool)> {
+	let file_size_bytes = fs::metadata(path).map(|metadata| metadata.len()).ok();
+	let oversized = file_size_bytes.is_some_and(|size| size > MAX_JOURNAL_BYTES);
+	let meta_path = meta_path_for(sessions_dir, session_id);
+	if let (Some(size), Some(meta)) = (file_size_bytes, read_meta(&meta_path)) {
+		if meta.journal_len == size {
+			if let Some(header) = read_header_bounded(path, session_id) {
+				// Legacy sidecars (written before the corrupt verdict was
+				// persisted) carry None: fall through to recomputation,
+				// which rewrites the sidecar with the verdict known.
+				if let Some(cached_corrupt) = meta.corrupt {
+					return Some((header, meta, file_size_bytes, cached_corrupt || oversized));
+				}
+			}
+		}
+	}
+	let (header, mut meta, corrupt) = compute_meta_parts(path, session_id)?;
+	meta.corrupt = Some(corrupt);
+	if !oversized {
+		let _ = write_meta(&meta_path, &meta);
+	}
+	Some((header, meta, file_size_bytes, corrupt || oversized))
+}
+/// Summary for a header-corrupt journal: identity from the (validated)
+/// filename, timestamps/size from file metadata, title/activity/model
+/// best-effort from the sidecar cache. Never reads the whole journal.
+pub(crate) fn corrupt_summary(
+	sessions_dir: &Path,
+	path: &Path,
+	session_id: &str,
+) -> SessionSummary {
+	let metadata = fs::metadata(path).ok();
+	let file_size_bytes = metadata.as_ref().map(|metadata| metadata.len());
+	let modified_ms = file_modified_ms(path);
+	let salvaged = salvage_header_value(path);
+	let workspace = salvaged
+		.as_ref()
+		.and_then(|value| value.get("workspace"))
+		.and_then(serde_json::Value::as_str)
+		.unwrap_or_default()
+		.to_string();
+	let created_at = salvaged
+		.as_ref()
+		.and_then(|value| value.get("created_at"))
+		.and_then(serde_json::Value::as_u64)
+		.filter(|created_at| *created_at > 0)
+		.unwrap_or(modified_ms);
+	let meta = read_meta(&meta_path_for(sessions_dir, session_id));
+	SessionSummary {
+		id: session_id.to_string(),
+		created_at,
+		workspace,
+		title: meta.as_ref().and_then(SessionMeta::summary_title),
+		last_activity_at: meta
+			.as_ref()
+			.and_then(|meta| meta.last_activity_at)
+			.filter(|ts| *ts > 0)
+			.or_else(|| (modified_ms > 0).then_some(modified_ms)),
+		file_size_bytes,
+		message_count: meta.as_ref().map(|meta| meta.message_count),
+		model: meta.and_then(|meta| meta.model),
+		corrupt: true,
+	}
+}
+fn title_from_user_text(text: &str) -> Option<String> {
+	let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+	Some(line.chars().take(80).collect())
+}
