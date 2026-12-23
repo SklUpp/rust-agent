@@ -4,7 +4,7 @@ use std::{
 	pin::Pin,
 	sync::{
 		Arc, Mutex,
-		atomic::{AtomicBool, AtomicU32, Ordering},
+		atomic::{AtomicBool, Ordering},
 	},
 	time::{Duration, Instant},
 };
@@ -30,10 +30,10 @@ use crate::{
 		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, StagedAstEdit,
 		StagedAstEditFile, ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolProgress,
 		ToolProgressBuffer, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
-		WebSearchRequest, Workspace, MAX_NESTED_DEPTH, add_usage, apply_history_event,
+		WebSearchRequest, Workspace, MAX_NESTED_DEPTH, apply_history_event,
 		ensure_known_tool, evict_oldest_prompt_records, history_snapshot_from_events,
 		interrupted_tool_calls, interrupted_turns, is_cancelled, sanitize_history_with_seqs,
-		stable_text_hash, todo_phases_from_events, tool_definitions, wait_cancelled,
+		stable_text_hash, todo_phases_from_events, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, QueueDropParams, QueueListParams,
@@ -43,6 +43,7 @@ use crate::{
 	},
 	todo::*,
 	tools::{execute_todo_with_state, parse_ask_questions, shared_registry},
+	turn_loop::{AssistantOutcome, AttemptOutcome, BatchOutcome, TurnState},
 };
 
 /// Todo state-machine types live in `ports` (shared with the todo
@@ -246,7 +247,7 @@ struct ActiveSession {
 /// writer, so switching or deleting a session deterministically releases the
 /// sidecar lock.
 pub(crate) struct SessionActor {
-	session_id: String,
+	pub(crate) session_id: String,
 	writer: Box<dyn SessionWriter>,
 	pub(crate) history: Vec<Message>,
 	/// Journal seq parallel to `history` (invariant maintained by the
@@ -260,7 +261,7 @@ pub(crate) struct SessionActor {
 	/// call id, and restored when the pending tool batch completes
 	/// cleanly or by an in-place sanitize at the next request build.
 	/// Clean histories skip the per-step full sanitize in `run_turn`.
-	history_clean: bool,
+	pub(crate) history_clean: bool,
 	/// Calls of the latest assistant append whose tool results have not
 	/// all been journaled yet. While nonzero the history tail is
 	/// unpaired (results append one by one in `run_turn`); reaching
@@ -290,7 +291,7 @@ pub(crate) struct SessionActor {
 	prompt_records: HashMap<String, PromptRecord>,
 	pub(crate) model: Arc<dyn ModelGateway>,
 	workspace: Arc<dyn Workspace>,
-	workspace_name: String,
+	pub(crate) workspace_name: String,
 	shell: Arc<dyn Shell>,
 	file_search: Arc<dyn FileSearch>,
 	policy: Arc<dyn Policy>,
@@ -301,7 +302,7 @@ pub(crate) struct SessionActor {
 	/// (session-scoped like the legacy PendingStore; newest applies first —
 	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`).
 	ast_pending: Arc<Mutex<Vec<StagedAstEdit>>>,
-	sink: Arc<dyn EventSink>,
+	pub(crate) sink: Arc<dyn EventSink>,
 	pub(crate) config: EngineConfig,
 	/// In-memory todo phases (crates/pi-agent/src/tools/todo.rs state machine,
 	/// adapted): restored from durable todo tool results on open
@@ -389,7 +390,7 @@ impl SessionActor {
 	/// Sanitize the stored history in place (seqs rebuilt parallel)
 	/// and reset the clean-tracking state: used at the request build
 	/// when live appends dirtied the history, and after a rewind fold.
-	fn sanitize_in_place(&mut self) {
+	pub(crate) fn sanitize_in_place(&mut self) {
 		let (messages, seqs) = sanitize_history_with_seqs(&self.history, &self.history_seqs);
 		self.history = messages;
 		self.history_seqs = seqs;
@@ -875,7 +876,7 @@ impl SessionActor {
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 	}
 
-	fn emit(&self, event: AgentEvent) {
+	pub(crate) fn emit(&self, event: AgentEvent) {
 		self.sink.emit(event);
 	}
 
@@ -980,7 +981,7 @@ impl SessionActor {
 	/// for a regular assistant row whose journaled usage may also carry
 	/// folded pending attempts: context percent describes that one
 	/// request, exactly like OMP's last-assistant-message usage.
-	async fn append_event_with_context(
+	pub(crate) async fn append_event_with_context(
 		&mut self,
 		kind: EventKind,
 		context_usage: Option<ModelUsage>,
@@ -1095,7 +1096,7 @@ impl SessionActor {
 		}
 	}
 
-	async fn finish_turn(
+	pub(crate) async fn finish_turn(
 		&mut self,
 		turn_id: &str,
 		status: TurnStatus,
@@ -1120,7 +1121,7 @@ impl SessionActor {
 	/// record (still seq=None) is dropped from both record maps so the
 	/// prompt_id may be retried, unabsorbed steers are requeued in FIFO
 	/// order ahead of newer arrivals, and the error fails the turn.
-	async fn absorb_steers(
+	pub(crate) async fn absorb_steers(
 		&mut self,
 		turn_id: &str,
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
@@ -1209,7 +1210,7 @@ impl SessionActor {
 
 	/// Whether a steer is queued right now (mid-batch skip probe; the
 	/// queue itself is drained only at the loop-top boundary).
-	fn has_pending_steer(&self) -> bool {
+	pub(crate) fn has_pending_steer(&self) -> bool {
 		!self
 			.pending_followups
 			.lock()
@@ -1220,7 +1221,7 @@ impl SessionActor {
 	/// Usage a gateway attached to a failed attempt's error details as
 	/// typed `{"usage": {...}}` JSON (router stream errors): billed
 	/// tokens the provider already reported before the failure.
-	fn usage_from_error_details(error: &ApiError) -> Option<ModelUsage> {
+	pub(crate) fn usage_from_error_details(error: &ApiError) -> Option<ModelUsage> {
 		let usage: ModelUsage = serde_json::from_value(error.details.as_ref()?.get("usage")?.clone()).ok()?;
 		(usage.has_token_counts() || usage.cost.is_some() || usage.premium_requests.is_some())
 			.then_some(usage)
@@ -1231,7 +1232,7 @@ impl SessionActor {
 	/// failure, so journal folds count tokens the provider billed even
 	/// though no actionable reply was produced. No-op when nothing was
 	/// billed and no reasoning is carried.
-	async fn journal_pending_attempt_usage(
+	pub(crate) async fn journal_pending_attempt_usage(
 		&mut self,
 		turn_id: &str,
 		model: &str,
@@ -1267,14 +1268,7 @@ impl SessionActor {
 		cancel: CancelSignal,
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
-		let max_steps = self.config.max_steps.max(1);
-		let mut steps = 0usize;
-		let mut empty_stops = 0usize;
-		// Usage billed by failed/empty attempts in this turn, folded
-		// into the next journaled assistant (or a terminal-failure
-		// assistant) so journal folds count every billed token.
-		let mut pending_usage: Option<ModelUsage> = None;
-		let mut pending_reasoning = String::new();
+		let mut state = TurnState::new(self.config.max_steps.max(1));
 		let context_blocks = Self::build_context_blocks(
 			Arc::clone(&self.workspace),
 			&self.config,
@@ -1287,517 +1281,66 @@ impl SessionActor {
 			.map(|block| u64::try_from(block.len() / 4).unwrap_or(u64::MAX))
 			.sum();
 		loop {
-			if is_cancelled(&cancel) {
-				self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
-				return self
-					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
-					.await;
-			}
-			if steps >= max_steps {
-				self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
-				return self
-					.finish_turn(turn_id, TurnStatus::Failed, None, Some("max_steps".to_string()))
-					.await;
-			}
-			steps += 1;
-			// Steer boundary (OMP TS `agent-loop.ts:1040-1044,1449-1458`):
-			// fold queued steers in before this model call, after the
-			// previous tool batch. Cancel/max-steps above leave the queue
-			// intact for the follow-up drain at the actor loop top.
-			self.absorb_steers(turn_id, shared_records, &cancel).await?;
-			if is_cancelled(&cancel) {
-				self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
-				return self
-					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
-					.await;
-			}
-			// Compaction boundary: previous step's tool batch is done and
-			// the last assistant usage may have crossed the threshold —
-			// never mid-tool-execution. Cheap no-op below threshold.
-			self
-				.maybe_compact_history(&input.model, &cancel, system_tokens)
-				.await;
-			if is_cancelled(&cancel) {
-				self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
-				return self
-					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
-					.await;
-			}
-
-			let mut messages: Vec<Message> = context_blocks
-				.iter()
-				.map(|block| Message::system(block.clone()))
-				.collect();
-			// Sanitize-once: the stored history is sanitized at open
-			// and re-sanitized in place only after a dirtying live
-			// append (see `apply_history` tracking); clean histories
-			// go to the request as-is (still cloned once for the
-			// owned `ModelRequest` / `prepend_date_cwd` mutation).
-			if !self.history_clean {
-				self.sanitize_in_place();
-			}
-			let mut history = self.history.clone();
-			// Date/cwd reminder is unconditional (OMP `date-cwd-reminder.ts`
-			// behavior via `prepend_date_cwd`): it must not depend on any
-			// context block existing.
-			prepend_date_cwd(&mut history, &self.workspace_name);
-			messages.extend(history);
-			let request =
-				ModelRequest { model: input.model.clone(), messages, tools: tool_definitions() };
-			let attempt_reasoning = Arc::new(std::sync::Mutex::new(String::new()));
-			// Retry attempt counter shared with the delta closure: a
-			// retried stream reuses tool slots, so `tool.arguments_delta`
-			// previews are keyed by attempt as well as slot.
-			let stream_attempt = Arc::new(AtomicU32::new(0));
-			// Any live delta emitted by the current attempt (text,
-			// reasoning, or tool-arguments preview): a retryable error
-			// after emission must not replay the request, because the
-			// already-emitted deltas cannot be retracted (OMP TS
-			// `turn-recovery.ts:1091` replay-unsafe veto).
-			let attempt_emitted = Arc::new(AtomicBool::new(false));
-			// First-delta stamp for this step's attempts (reset per
-			// attempt below); measured TTFT is attempt-start → first
-			// `on_delta` fire (OMP TS usage-row.ts:61-63).
-			let first_delta_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
-			let on_delta: DeltaCallback = {
-				let sink = self.sink.clone();
-				let session_id = self.session_id.clone();
-				let attempt_reasoning = Arc::clone(&attempt_reasoning);
-				let stream_attempt = Arc::clone(&stream_attempt);
-				let attempt_emitted = Arc::clone(&attempt_emitted);
-				let first_delta_at = Arc::clone(&first_delta_at);
-				let turn_id = turn_id.to_string();
-				Arc::new(move |delta: ModelDelta| {
-					{
-						let mut slot = first_delta_at
-							.lock()
-							.unwrap_or_else(std::sync::PoisonError::into_inner);
-						if slot.is_none() {
-							*slot = Some(Instant::now());
-						}
-					}
-					match delta {
-					ModelDelta::Text(text) => {
-						if !text.is_empty() {
-								attempt_emitted.store(true, Ordering::Relaxed);
-							sink.emit(AgentEvent::AssistantDelta {
-								session_id: session_id.clone(),
-								turn_id: turn_id.clone(),
-								text,
-							});
-						}
-					},
-					ModelDelta::Reasoning(text) => {
-						if !text.is_empty() {
-								attempt_emitted.store(true, Ordering::Relaxed);
-								attempt_reasoning
-									.lock()
-									.unwrap_or_else(std::sync::PoisonError::into_inner)
-									.push_str(&text);
-							sink.emit(AgentEvent::AssistantReasoningDelta {
-								session_id: session_id.clone(),
-								turn_id: turn_id.clone(),
-								text,
-							});
-						}
-					},
-					ModelDelta::ToolArguments { slot, id, name, arguments_delta } => {
-						// Ephemeral preview only (see the variant docs):
-						// forward identity + raw fragment; the parsed
-						// arguments in the final response supersede it.
-						if !arguments_delta.is_empty()
-							|| id.as_ref().is_some_and(|value| !value.is_empty())
-							|| name.as_ref().is_some_and(|value| !value.is_empty())
-						{
-								attempt_emitted.store(true, Ordering::Relaxed);
-							sink.emit(AgentEvent::ToolArgumentsDelta {
-								session_id: session_id.clone(),
-								turn_id: turn_id.clone(),
-								slot,
-								attempt: stream_attempt.load(Ordering::Relaxed),
-								call_id: id.unwrap_or_default(),
-								name: name.unwrap_or_default(),
-								arguments_delta,
-							});
-						}
-					},
-					}
-				})
-			};
-			let mut attempt = 0u32;
-			let mut attempt_started_at = Instant::now();
-			let mut response = loop {
-				attempt_reasoning
-					.lock()
-					.unwrap_or_else(std::sync::PoisonError::into_inner)
-					.clear();
-				*first_delta_at
-					.lock()
-					.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-				attempt_emitted.store(false, Ordering::Relaxed);
-				attempt_started_at = Instant::now();
-				match self
-					.model
-					.stream(request.clone(), cancel.clone(), on_delta.clone())
-					.await
-				{
-					Ok(response) => break response,
-					Err(error) => {
-						// Billed usage/reasoning from this failed attempt
-						// (attached to the error by the gateway) joins the
-						// pending fold so retry/terminal paths count it.
-						if let Some(usage) = Self::usage_from_error_details(&error) {
-							add_usage(&mut pending_usage, &usage);
-						}
-						{
-							let reasoning = attempt_reasoning
-								.lock()
-								.unwrap_or_else(std::sync::PoisonError::into_inner)
-								.clone();
-							if !reasoning.trim().is_empty() {
-								pending_reasoning = reasoning;
-							}
-						}
-						if is_cancelled(&cancel) || error.code == ErrorCode::Cancelled {
-							self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
-							return self
-								.finish_turn(
-									turn_id,
-									TurnStatus::Cancelled,
-									None,
-									Some("cancelled".to_string()),
-								)
-								.await;
-						}
-						// OMP parity (narrower): retry transient provider
-						// errors before anything is journaled, with
-						// exponential backoff; auth/protocol failures
-						// surface immediately. A retry after any live
-						// delta was emitted is vetoed (OMP TS
-						// `turn-recovery.ts:1091`): emitted deltas are
-						// irreversible on the wire and carry no attempt
-						// discriminator for text/reasoning, so replaying
-						// the request would splice both attempts live.
-						let retryable = matches!(
-							error.code,
-							ErrorCode::Network
-								| ErrorCode::RateLimited
-								| ErrorCode::Timeout
-								| ErrorCode::Unavailable
-								| ErrorCode::Conflict
-						);
-						let retry_after =
-							std::time::Duration::from_millis(error.retry_after_ms.unwrap_or(0));
-						if attempt_emitted.load(Ordering::Relaxed)
-							|| !retryable || attempt >= self.config.stream_retries
-						{
-							// Billed usage from earlier empty attempts and
-							// this failed attempt belongs in the journal.
-							self
-								.journal_pending_attempt_usage(
-									turn_id,
-									&input.model,
-									&pending_usage,
-									&pending_reasoning,
-								)
-								.await?;
-							return self
-								.finish_turn(turn_id, TurnStatus::Failed, Some(error), None)
-								.await;
-						}
-						attempt += 1;
-						stream_attempt.store(attempt, Ordering::Relaxed);
-						let backoff = std::time::Duration::from_millis(500u64 << (attempt - 1).min(4))
-							.max(retry_after);
-						let mut cancel_wait = cancel.clone();
-						tokio::select! {
-							_ = tokio::time::sleep(backoff) => {},
-							_ = wait_cancelled(&mut cancel_wait) => {
-								self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
-								return self
-									.finish_turn(
-										turn_id,
-										TurnStatus::Cancelled,
-										None,
-										Some("cancelled".to_string()),
-									)
-									.await;
-							},
-						}
-					},
-				}
-			};
-			if is_cancelled(&cancel) {
-				if let Some(usage) = &response.usage {
-					add_usage(&mut pending_usage, usage);
-				}
-				if pending_reasoning.trim().is_empty() {
-					pending_reasoning = if !response.reasoning.trim().is_empty() {
-						response.reasoning.clone()
-					} else {
-						attempt_reasoning
-							.lock()
-							.unwrap_or_else(std::sync::PoisonError::into_inner)
-							.clone()
-					};
-				}
-				self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
-				return self
-					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
-					.await;
-			}
-			let truncated = response.finish_reason.as_deref().is_some_and(|reason| {
-				reason.eq_ignore_ascii_case("length") || reason.eq_ignore_ascii_case("max_tokens")
-			});
-			// Per-request timing (OMP TS usage-row.ts:61-69): stamp the
-			// successful attempt's TTFT/duration onto its usage so turn
-			// folds can sum durations and footers can show TTFT when
-			// measured. A usage-less response gains a timing-only record
-			// (measured values only — no token counts are invented).
-			let first_delta = *first_delta_at.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-			let usage = response.usage.get_or_insert_with(ModelUsage::default);
-			if usage.ttft_ms.is_none() {
-				usage.ttft_ms = first_delta.map(|at| {
-					u64::try_from(at.duration_since(attempt_started_at).as_millis()).unwrap_or(u64::MAX)
-				});
-			}
-			if usage.duration_ms.is_none() {
-				usage.duration_ms =
-					Some(u64::try_from(attempt_started_at.elapsed().as_millis()).unwrap_or(u64::MAX));
-			}
-
-			let mut assistant_data = AssistantMessageData {
-				text: response.text,
-				tool_calls: response.tool_calls,
-				reasoning: if response.reasoning.trim().is_empty() {
-					attempt_reasoning
-						.lock()
-						.unwrap_or_else(std::sync::PoisonError::into_inner)
-						.clone()
-				} else {
-					response.reasoning
-				},
-				usage: response.usage,
-				model: Some(input.model.clone()),
-				synthetic: false,
-			};
-			// Actionable = visible text or tool calls (OMP TS
-			// `turn-recovery.ts:666-674`): reasoning alone is an empty
-			// stop (no signature-backed thinking exists on this wire),
-			// retried a few times, then terminal — never a silent
-			// successful completion (`turn-recovery.ts:675-750`).
-			if assistant_data.text.trim().is_empty() && assistant_data.tool_calls.is_empty() {
-				if let Some(usage) = &assistant_data.usage {
-					add_usage(&mut pending_usage, usage);
-				}
-				if !assistant_data.reasoning.trim().is_empty() {
-					pending_reasoning = assistant_data.reasoning.clone();
-				}
-				empty_stops += 1;
-				if empty_stops < 3 {
-					continue;
-				}
-				// Stop boundary: a queued steer forces another model call
-				// in this turn (OMP TS `agent-loop.ts:1455-1458,1478-1483`).
-				if self.absorb_steers(turn_id, shared_records, &cancel).await? {
-					continue;
-				}
-				if is_cancelled(&cancel) {
-					self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
-					return self
-						.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
-						.await;
-				}
-				self
-					.journal_pending_attempt_usage(
-						turn_id,
-						&input.model,
-						&pending_usage,
-						&pending_reasoning,
-					)
-					.await?;
-				return self
-					.finish_turn(
-						turn_id,
-						TurnStatus::Failed,
-						Some(ApiError::new(
-							ErrorCode::Protocol,
-							"provider returned an empty response (no text or tool calls) 3 times; giving up",
-						)),
-						Some("empty_stop".to_string()),
-					)
-					.await;
-			}
-			// Fold billed usage from earlier empty attempts into this
-			// journaled assistant so turn/session folds count it. The
-			// pre-fold clone is this attempt's own usage: it (not the
-			// folded sum) drives context percent/compaction.
-			let response_usage = assistant_data.usage.clone();
-			if let Some(pending) = pending_usage.take() {
-				add_usage(&mut assistant_data.usage, &pending);
-			}
-			pending_reasoning.clear();
-			empty_stops = 0;
-			self
-				.append_event_with_context(
-					EventKind::AssistantMessage {
-						turn_id: turn_id.to_string(),
-						data: assistant_data.clone(),
-					},
-					response_usage,
+			if let Some(result) = self
+				.turn_step_boundary(
+					&mut state,
+					&input.model,
+					turn_id,
+					&cancel,
+					shared_records,
+					system_tokens,
 				)
-				.await?;
-
-			if assistant_data.tool_calls.is_empty() {
-				// Post-assistant compaction check (last usage just
-				// journaled): runs before turn.finished so a crossing
-				// compacts this turn, not the next one.
-				self
-					.maybe_compact_history(&input.model, &cancel, system_tokens)
-					.await;
-				// Stop boundary (OMP TS `agent-loop.ts:1455-1458,1478-1483`):
-				// steering forces another turn in the same run; without a
-				// steer the turn completes. A late steer landing after this
-				// check but before turn.finished is drained as a follow-up
-				// by the actor loop top.
-				if self.absorb_steers(turn_id, shared_records, &cancel).await? {
-					continue;
-				}
-				if is_cancelled(&cancel) {
-					self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
+				.await?
+			{
+				return result;
+			}
+			let request = self.build_model_request(&input.model, &context_blocks);
+			let receipt = match self.consume_attempt(turn_id, &cancel, &request, &mut state).await {
+				AttemptOutcome::Response(receipt) => receipt,
+				AttemptOutcome::Cancelled => {
+					return self.finish_cancelled(turn_id, &input.model, &state).await;
+				},
+				AttemptOutcome::Terminal { error } => {
 					return self
-						.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
+						.finish_failed_pending(turn_id, &input.model, &state, Some(error), None)
 						.await;
-				}
-				return self
-					.finish_turn(turn_id, TurnStatus::Completed, None, None)
-					.await;
-			}
-			if truncated {
-				// OMP parity: a length-truncated response may carry partial
-				// tool calls — never execute them; journal skipped results
-				// with guidance and let the model continue with smaller pieces.
-				let guidance = "tool call skipped: response truncated (finish_reason=length); do not re-emit the same large payload — split it into smaller pieces";
-				for call in &assistant_data.tool_calls {
-					self.append_tool_result(
-						turn_id,
-						call,
-						&ToolExecution::failed(ApiError::invalid_request(guidance)),
-					)
-					.await?;
-				}
-				continue;
-			}
-
-			let mut cancelled = false;
-			let tool_calls = &assistant_data.tool_calls;
-			let mut call_index = 0usize;
-			while call_index < tool_calls.len() {
-				let call = &tool_calls[call_index];
-				if cancelled || is_cancelled(&cancel) {
-					cancelled = true;
-					self
-						.append_tool_result(turn_id, call, &ToolExecution::failed(ApiError::cancelled()))
-						.await?;
-					call_index += 1;
-					continue;
-				}
-
-				// Steer mid-batch (OMP TS `agent.ts:994-998`,
-				// `agent-loop.ts:2447`): once at least one tool ran, a
-				// pending steer skips every not-yet-started call in
-				// this batch (journaled as skipped, in call order) and
-				// ends the batch; the steer is absorbed at the loop-top
-				// boundary as usual. The running tool is never aborted
-				// for a steer.
-				if call_index > 0 && self.has_pending_steer() {
-					let guidance = "tool call skipped: new user message arrived before this call ran; remaining tools in this batch were not executed";
-					for remaining in &tool_calls[call_index..] {
-						let execution = ToolExecution {
-							ok: false,
-							content: Some(guidance.to_string()),
-							error: Some(ApiError::invalid_request(guidance)),
-							truncated: false,
-							edit_context_before: None,
-							edit_context_after: None,
-							details: None,
-						};
-						self
-							.append_tool_result(turn_id, remaining, &execution)
-							.await?;
-					}
-					break;
-				}
-
-				// A maximal run of consecutive shared-concurrency calls
-				// (registry `Tool::concurrency`) that all pass the
-				// `execute_call` preflight runs concurrently, bounded by
-				// `MAX_CONCURRENT_READ_ONLY_TOOLS`. Anything else —
-				// mutating tools, a run of one, ineligible calls
-				// (`Ask`/`Deny`/invalid) — falls through to the unchanged
-				// sequential `execute_call` path below, so mixed batches
-				// keep their relative order and sequential semantics.
-				if is_shared_tool(&call.name) {
-					let mut run_end = call_index;
-					while run_end < tool_calls.len()
-						&& is_shared_tool(&tool_calls[run_end].name)
-						&& self.read_only_call_is_concurrent_eligible(&tool_calls[run_end])
+				},
+			};
+			match self
+				.journal_assistant_response(
+					receipt,
+					&mut state,
+					&input.model,
+					turn_id,
+					&cancel,
+					shared_records,
+					system_tokens,
+				)
+				.await?
+			{
+				AssistantOutcome::Continue => continue,
+				AssistantOutcome::Finished(result) => return result,
+				AssistantOutcome::Tools { tool_calls, truncated } => {
+					match self
+						.run_tool_batch(
+							turn_id,
+							&input.model,
+							&cancel,
+							&tool_calls,
+							truncated,
+							&state,
+						)
+						.await?
 					{
-						run_end += 1;
+						BatchOutcome::Continue => continue,
+						BatchOutcome::Finished(result) => return result,
 					}
-					if run_end - call_index > 1 {
-						let run = &tool_calls[call_index..run_end];
-						// `ToolStarted` in call order, before any execution
-						// (all of them, like tools a model listed together).
-						for run_call in run {
-							self.emit(AgentEvent::ToolStarted {
-								session_id: self.session_id.clone(),
-								call_id: run_call.id.clone(),
-								name: run_call.name.clone(),
-								arguments: run_call.arguments.clone(),
-								args_summary: summarize_tool(&run_call.name, &run_call.arguments),
-							});
-						}
-						let ctx = self.make_tool_context(&cancel, None);
-						let executions = Self::execute_read_only_run_concurrent(ctx, run, &cancel).await;
-						// Append results in CALL order, not completion
-						// order: the journal pairs each result with its
-						// assistant call, and history/timeline folds assume
-						// results follow the calls in emitted order.
-						for (run_call, execution) in run.iter().zip(executions) {
-							// Completed executions keep their real result
-							// even if cancel landed while they ran; the
-							// batch still ends cancelled before the next
-							// not-started tool.
-							if execution
-								.error
-								.as_ref()
-								.is_some_and(|error| error.code == ErrorCode::Cancelled)
-							{
-								cancelled = true;
-							}
-							self.append_tool_result(turn_id, run_call, &execution).await?;
-						}
-						call_index = run_end;
-						continue;
-					}
-				}
-
-				let execution = self.execute_call(call, &cancel, &mut cancelled).await?;
-				self.append_tool_result(turn_id, call, &execution).await?;
-				call_index += 1;
-			}
-
-			if cancelled || is_cancelled(&cancel) {
-				self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
-				return self
-					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
-					.await;
+				},
 			}
 		}
 	}
 
-	async fn append_tool_result(
+	pub(crate) async fn append_tool_result(
 		&mut self,
 		turn_id: &str,
 		call: &ToolCall,
@@ -1822,7 +1365,7 @@ impl SessionActor {
 			.map(|_| ())
 	}
 
-	async fn execute_call(
+	pub(crate) async fn execute_call(
 		&mut self,
 		call: &ToolCall,
 		cancel: &CancelSignal,
@@ -1905,7 +1448,7 @@ impl SessionActor {
 	/// verdict. `Ask` (interactive approval) and `Deny` calls stay on the
 	/// sequential path, which re-checks them and preserves their exact
 	/// legacy result/event behavior.
-	fn read_only_call_is_concurrent_eligible(&self, call: &ToolCall) -> bool {
+	pub(crate) fn read_only_call_is_concurrent_eligible(&self, call: &ToolCall) -> bool {
 		!call.id.trim().is_empty()
 			&& validate_tool_arguments(&call.name, &call.arguments, &self.config).is_ok()
 			&& self.policy.evaluate(&call.name, &call.arguments) == PolicyAction::Allow
@@ -1921,7 +1464,7 @@ impl SessionActor {
 	/// directly, while the `Workspace::read_text` port takes no signal, so
 	/// the race is what drops an in-flight read promptly on cancellation
 	/// (shutdown drops the `JoinSet`, aborting any stragglers).
-	async fn execute_read_only_run_concurrent(
+	pub(crate) async fn execute_read_only_run_concurrent(
 		ctx_template: ToolContext<'static>,
 		calls: &[ToolCall],
 		cancel: &CancelSignal,
@@ -1998,7 +1541,7 @@ impl SessionActor {
 	/// a non-empty `call_id` wires the buffered live-progress sink
 	/// (flushed by `execute_tool_inner` after exec, so an update
 	/// always precedes its `tool.result`).
-	fn make_tool_context(
+	pub(crate) fn make_tool_context(
 		&self,
 		cancel: &CancelSignal,
 		call_id: Option<String>,
@@ -2149,7 +1692,7 @@ fn validate_prompt(input: &TurnPromptInput, max_text_bytes: usize) -> Result<()>
 /// Whether `name` is a migrated tool whose registry concurrency is
 /// `Shared` (replaces the former `is_read_only_tool` name list:
 /// eligibility is the tool's own declared class).
-fn is_shared_tool(name: &str) -> bool {
+pub(crate) fn is_shared_tool(name: &str) -> bool {
 	matches!(
 		shared_registry()
 			.by_name(name)
