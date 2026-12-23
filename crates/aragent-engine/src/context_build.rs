@@ -1,0 +1,238 @@
+use std::sync::Arc;
+
+use crate::{
+	domain::{Message, MessageRole},
+	engine::{EngineConfig, SessionActor},
+	ports::Workspace,
+};
+
+/// Context-file assembly caps (minimal-adapter decisions, no TS equivalent
+/// bound exists upstream; these only guard prompt size): at most 8 files,
+/// 16 KiB per file, 64 KiB of context-file content per request.
+pub(crate) const MAX_CONTEXT_FILES: usize = 8;
+pub(crate) const MAX_CONTEXT_FILE_BYTES: usize = 16 * 1024;
+const MAX_CONTEXT_TOTAL_BYTES: usize = 64 * 1024;
+
+fn civil_from_days(z_in: i64) -> (i64, u32, u32) {
+	// Howard Hinnant's civil_from_days algorithm (public domain formula).
+	let z = z_in + 719_468;
+	let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+	let doe = (z - era * 146_097) as u64;
+	let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+	let y = yoe as i64 + era * 400;
+	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	let mp = (5 * doy + 2) / 153;
+	let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+	let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+	(y + if month <= 2 { 1 } else { 0 }, month, d)
+}
+
+fn current_date_ymd() -> String {
+	let days = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map(|d| d.as_secs() / 86400)
+		.unwrap_or(0) as i64;
+	let (year, month, day) = civil_from_days(days);
+	format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Prepends the deterministic date/cwd reminder to a copy of the first user
+/// message (OMP TS `date-cwd-reminder.ts` behavior): never journaled, keeps
+/// the system blocks byte-stable across steps of a turn.
+pub(crate) fn prepend_date_cwd(history: &mut [Message], cwd: &str) {
+	if let Some(first) = history.iter_mut().find(|m| m.role == MessageRole::User) {
+		first.text =
+			format!("Date (UTC): {}\nWorkspace: {}\n\n{}", current_date_ymd(), cwd, first.text);
+	}
+}
+
+fn truncate_context_bytes(text: &str, max: usize) -> String {
+	if text.len() <= max {
+		return text.to_string();
+	}
+	let mut end = max;
+	while end > 0 && !text.is_char_boundary(end) {
+		end -= 1;
+	}
+	format!("{}[...truncated]", &text[..end])
+}
+
+fn context_paragraphs(text: &str) -> Vec<String> {
+	// Fence-aware block split (OMP parity): blank lines inside ``` fences
+	// do not split blocks; blocks compare trim-only, not whitespace-joined.
+	let mut blocks: Vec<String> = Vec::new();
+	let mut current: Vec<&str> = Vec::new();
+	let mut in_fence = false;
+	for line in text.lines() {
+		if line.trim_start().starts_with("```") {
+			in_fence = !in_fence;
+		}
+		if line.trim().is_empty() && !in_fence {
+			if !current.is_empty() {
+				blocks.push(current.join("\n"));
+				current.clear();
+			}
+		} else {
+			current.push(line);
+		}
+	}
+	if !current.is_empty() {
+		blocks.push(current.join("\n"));
+	}
+	blocks
+		.into_iter()
+		.map(|block| block.trim().to_string())
+		.filter(|block| !block.is_empty())
+		.collect()
+}
+
+impl SessionActor {
+	async fn read_context_file(workspace: &Arc<dyn Workspace>, path: &str) -> Option<String> {
+		match workspace.read_text(path, None, None).await {
+			Ok(content) if !content.trim().is_empty() => Some(content),
+			_ => None,
+		}
+	}
+
+	/// Builds the ordered system blocks for one turn (adapted observable
+	/// behavior from OMP TS `system-prompt.ts` build order, narrowed to the
+	/// workspace port): base block, then one workspace block holding cwd,
+	/// model, context files and the append prompt. A non-blank config
+	/// prompt wins and the workspace `.omp/SYSTEM.md` is added as a
+	/// customization block after it; a blank config prompt falls through to
+	/// base block (existing host/test semantics). Out-of-workspace context
+	/// files come from the host adapter (`external_context_files` port):
+	/// user-level files first (least authoritative), then ancestor
+	/// AGENTS.md-family files farthest → nearest, then this workspace's own
+	/// files — cumulative per OMP depth semantics
+	/// (`system-prompt.ts:451-490` depth sort, closer last; legacy ancestor
+	/// walk `crates/aragent/src/prompts.rs:572-601`), with paragraph
+	/// containment dedupe below keeping the nearest restatement. Skills
+	/// listing (OMP `loadSkills`, `system-prompt.ts:786-806,956` filter) is
+	/// omitted: no skills source exists in the engine host crates
+	/// (`aragent-engine`/`aragent-android` have no skills discovery); legacy
+	/// `crates/aragent` skills code is not wired to this host — documented
+	/// gap, no listing invented here.
+	async fn build_context_blocks(
+		workspace: Arc<dyn Workspace>,
+		config: &EngineConfig,
+		workspace_name: &str,
+		model: &str,
+	) -> Vec<String> {
+		let system_prompt = config.system_prompt.clone();
+		let context_files = config.context_files;
+		let append_config = config.append_system_prompt.clone();
+		let workspace_name = workspace_name.to_string();
+		let mut blocks = Vec::new();
+		let config_blank = system_prompt.trim().is_empty();
+		let base = if !config_blank {
+			Some(system_prompt)
+		} else {
+			Self::read_context_file(&workspace, ".omp/SYSTEM.md").await
+		};
+		if let Some(base) = base {
+			blocks.push(base);
+		}
+		// OMP parity: a workspace SYSTEM.md customizes the base prompt
+		// rather than replacing it, so it is added as its own block when
+		// the config prompt is in use (blank-config fallback keeps the
+		// existing host/test semantics above).
+		if !config_blank {
+			if let Some(custom) = Self::read_context_file(&workspace, ".omp/SYSTEM.md").await {
+				if !custom.trim().is_empty() {
+					blocks.push(custom);
+				}
+			}
+		}
+		let mut files: Vec<(String, String)> = Vec::new();
+		if context_files {
+			// Host-resolved external chain (user-level, then ancestors
+			// far → near); blank contents render as absent.
+			for (path, content) in workspace.external_context_files().await {
+				if !content.trim().is_empty() {
+					files.push((path, content));
+				}
+			}
+			let pairs =
+				[(".aragent/RULES.md", ".omp/RULES.md"), (".aragent/AGENTS.md", ".omp/AGENTS.md")];
+			for (first, second) in pairs {
+				if let Some(content) = Self::read_context_file(&workspace, first).await {
+					files.push((first.to_string(), content));
+				} else if let Some(content) = Self::read_context_file(&workspace, second).await {
+					files.push((second.to_string(), content));
+				}
+			}
+			if let Some(content) = Self::read_context_file(&workspace, "AGENTS.md").await {
+				files.push(("AGENTS.md".to_string(), content));
+			}
+			for extra in ["CLAUDE.md", "GEMINI.md"] {
+				if let Some(content) = Self::read_context_file(&workspace, extra).await {
+					files.push((extra.to_string(), content));
+				}
+			}
+			// Dedupe by paragraph containment: an earlier (less
+			// authoritative) file whose paragraphs all reappear in a
+			// later file is dropped (legacy `dedupe_context_files`).
+			let paragraphs: Vec<Vec<String>> = files
+				.iter()
+				.map(|(_, content)| context_paragraphs(content))
+				.collect();
+			let mut kept: Vec<(String, String)> = Vec::new();
+			for (index, (path, content)) in files.into_iter().enumerate() {
+				let mine = &paragraphs[index];
+				let contained = !mine.is_empty()
+					&& paragraphs.iter().skip(index + 1).any(|later| {
+						later.len() >= mine.len()
+							&& later.windows(mine.len()).any(|window| window == mine.as_slice())
+					});
+				if !contained {
+					kept.push((path, content));
+				}
+			}
+			// Caps keep the most authoritative tail (list order is
+			// least → most authoritative): drop from the front to fit the
+			// file count, then spend the byte budget from the tail back.
+			// When caps do not bind (the common case) output is unchanged.
+			if kept.len() > MAX_CONTEXT_FILES {
+				kept.drain(..kept.len() - MAX_CONTEXT_FILES);
+			}
+			let mut total = 0usize;
+			let mut chosen: Vec<(String, String)> = Vec::new();
+			for (path, content) in kept.into_iter().rev() {
+				let text = truncate_context_bytes(&content, MAX_CONTEXT_FILE_BYTES);
+				if total + text.len() > MAX_CONTEXT_TOTAL_BYTES {
+					break;
+				}
+				total += text.len();
+				chosen.push((path, text));
+			}
+			chosen.reverse();
+			files = chosen;
+		}
+		let mut append = match &append_config {
+			Some(value) if !value.trim().is_empty() => Some(value.clone()),
+			_ => None,
+		};
+		if append.is_none() {
+			append = Self::read_context_file(&workspace, ".aragent/APPEND_SYSTEM.md").await;
+		}
+		if append.is_none() {
+			append = Self::read_context_file(&workspace, ".omp/APPEND_SYSTEM.md").await;
+		}
+		if !blocks.is_empty() || !files.is_empty() || append.is_some() {
+			let mut block = format!("## Workspace\n- workspace: {}\n\nThe following project context files are part of the workspace instructions and MUST be followed:", workspace_name);
+			if !model.trim().is_empty() {
+				block.push_str(&format!("\n- Model: {}", model.trim()));
+			}
+			for (path, content) in &files {
+				block.push_str(&format!("\n<file path=\"{}\">\n{}\n</file>", path, content.trim()));
+			}
+			if let Some(append) = &append {
+				block.push_str("\n\n");
+				block.push_str(append.trim());
+			}
+			blocks.push(block);
+		}
+		blocks
+	}
+}
