@@ -519,8 +519,10 @@ private fun collapsedInputLine(
         "web_search" -> verbatimStringArg(args, "query")
             ?: partialStringField(tool.args, "query")
             ?: partialStringField(tool.argsPreview, "query")
-        "eval" -> verbatimStringArg(args, "language")
-            ?.replaceFirstChar { it.uppercase() }
+        "eval" -> verbatimStringArg(args, "title")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: partialStringField(tool.args, "title")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: verbatimStringArg(args, "language")
+                ?.replaceFirstChar { it.uppercase() }
             ?: partialStringField(tool.args, "language")
         "ask" -> toolTargetSummary(toolName, args)
             ?: partialStringField(tool.args, "question")
@@ -986,7 +988,6 @@ private fun factsPresentation(
             factIf("async") { it == "true" },
         )
         "eval" -> listOfNotNull(
-            fact("title"),
             factIf("timeout") { it.trim() != "120" },
             factIf("reset") { it == "true" },
         )
@@ -1036,6 +1037,11 @@ internal fun headerDeclaredArgKeys(
         "todo", "think" -> emptySet()
         "bash", "shell" -> setOf("command", "cmd")
         "web_search" -> setOf("query")
+        "eval" -> if ((args["title"] as? JsonValue.Str)?.value?.isNotBlank() == true) {
+            setOf("title")
+        } else {
+            setOf("language")
+        }
         "ask" -> setOf("questions", "question")
         "edit", "apply_patch", "read", "write" -> pathKeys
         "ast_edit" -> {
@@ -1266,12 +1272,20 @@ internal fun splitVerbatimLines(text: String): List<String> {
 
 /** Expanded Target row visibility: shown when the full target carries
  *  information the collapsed header does not — a different segment
- *  (glob/ast_grep `pattern in path`, ast_edit joined paths, bash `$ `
- *  prefix) or the header's 52-char middle-truncation clipped it. */
-internal fun shouldShowExpandedTarget(presentation: ToolPresentation, isShell: Boolean): Boolean {
+ *  (glob/ast_grep `pattern in path`, ast_edit joined paths) or the
+ *  header's 52-char middle-truncation clipped it. Read/bash/shell never
+ *  show it: the header already carries the target (full text stays
+ *  available via the copy menu), even when truncation clipped it. */
+internal fun shouldShowExpandedTarget(
+    presentation: ToolPresentation,
+    isShell: Boolean,
+    toolName: String = "",
+): Boolean {
+    val name = toolName.lowercase()
+    if (isShell || name == "read" || name == "bash" || name == "shell") return false
     val target = presentation.targetLine
     if (target.isBlank()) return false
-    val headerSegment = if (isShell) "$ " + presentation.collapsedInput else presentation.collapsedInput
+    val headerSegment = presentation.collapsedInput
     val headerTruncated = middleTruncate(presentation.collapsedInput) != presentation.collapsedInput
     return target != headerSegment || headerTruncated
 }

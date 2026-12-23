@@ -246,4 +246,42 @@ class ChatUiMachinesTest {
         )
         assertEquals(0f, gate.accumulatedPx)
     }
+
+    // ---- turn digest: flat list, single-open inline expansion ----
+
+    @Test
+    fun digestToolLineComposesVerbCollapsedAndElapsed() {
+        val tool = ToolRun(
+            id = "t1",
+            name = "read",
+            args = """{"path":"/ws/src/Foo.kt"}""",
+            output = "content",
+            running = false,
+            startedAt = 1_000L,
+            finishedAt = 2_500L,
+        )
+        assertEquals(
+            "Read · src/Foo.kt · 1.5s",
+            digestToolLine(tool, buildToolPresentation(tool), workspaceRoot = "/ws"),
+        )
+    }
+
+    @Test
+    fun digestListsEveryToolOnceInOriginalOrder() {
+        val tools = listOf(
+            ToolRun(id = "t1", name = "read", args = """{"path":"a.kt"}""", output = "x", running = false),
+            ToolRun(id = "t2", name = "bash", args = """{"command":"ls"}""", output = "x", running = false),
+            ToolRun(id = "t3", name = "eval", args = """{"language":"py","code":"x","title":"Check"}""", output = "x", running = false),
+        )
+        val lines = tools.map { digestToolLine(it, buildToolPresentation(it), workspaceRoot = "") }
+        assertEquals(listOf("Read · a.kt", "Bash · ls", "Eval · Check"), lines)
+        assertEquals(listOf("t1", "t2", "t3"), tools.map { it.id })
+    }
+
+    @Test
+    fun digestExpansionIsSingleOpenAndTogglesClosed() {
+        assertEquals("t1", digestExpandedToolOnTap(null, "t1"))
+        assertEquals("t2", digestExpandedToolOnTap("t1", "t2"))
+        assertEquals(null, digestExpandedToolOnTap("t1", "t1"))
+    }
 }

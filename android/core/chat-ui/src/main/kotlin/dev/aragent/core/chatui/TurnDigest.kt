@@ -137,17 +137,41 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
     )
 }
 
+/** Tap on a digest tool row: single-open — tapping another tool switches
+ *  the open card, tapping the open tool closes it. */
+internal fun digestExpandedToolOnTap(currentId: String?, tappedId: String): String? =
+    if (currentId == tappedId) null else tappedId
+
+/** One-line digest row text: verb header (without its diff-stats suffix)
+ *  + collapsed input segment (52-char middle-truncated, workspace root
+ *  stripped) + elapsed label when finished cleanly. */
+internal fun digestToolLine(tool: ToolRun, presentation: ToolPresentation, workspaceRoot: String): String {
+    val verb = presentation.header.dropLast(formatDiffStatsSuffix(presentation.diffLines).length)
+    return buildString {
+        append(verb)
+        if (presentation.collapsedInput.isNotBlank()) {
+            append(" · ")
+            append(middleTruncate(presentation.collapsedInput.withoutWorkspaceRoot(workspaceRoot)))
+        }
+        toolElapsedLabel(tool)?.let { elapsed ->
+            append(" · ")
+            append(elapsed)
+        }
+    }
+}
+
 /**
  * Inline expandable digest at the end of a completed turn: the summary
- * row toggles verb rows in place (no sheet). State is saveable per turn.
+ * row toggles a flat list of every tool in original order (no category
+ * buckets); tapping a row opens that tool's card inline directly below
+ * it, single-open at a time. State is saveable per turn.
  */
 @Composable
 fun TurnDigestRow(
     turnKey: String,
     tools: List<ToolRun>,
-    /** Renders the tool cards of the tapped verb category inside the
-     *  expanded digest (completed turns visually live here, not as
-     *  loose feed cards). */
+    /** Renders one tool's card inside the expanded digest (completed
+     *  turns visually live here, not as loose feed cards). */
     toolCardsContent: @Composable (List<ToolRun>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -156,26 +180,7 @@ fun TurnDigestRow(
         summarizeTurnDigest(tools)
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
-    var expandedCategory by rememberSaveable(turnKey) { mutableStateOf<String?>(null) }
-    val studiedTools = remember(tools) { tools.filter { isContextToolName(it.name) } }
-    val changedTools = remember(tools) { tools.filter { it.name.lowercase() in DIGEST_CHANGED_NAMES } }
-    val ranTools = remember(tools) {
-        tools.filter { it.name.equals("bash", true) || it.name.equals("shell", true) }
-    }
-    val codeTools = remember(tools) { tools.filter { it.name.equals("eval", true) } }
-    val errorTools = remember(tools, digest.fixedErrorIds) {
-        tools.filter { it.id in digest.fixedErrorIds }
-    }
-    val otherTools = remember(tools) {
-        tools.filter { tool ->
-            val n = tool.name.lowercase()
-            !isContextToolName(tool.name) && n !in DIGEST_CHANGED_NAMES &&
-                n != "bash" && n != "shell" && n != "eval"
-        }
-    }
-    fun toggleCategory(category: String) {
-        expandedCategory = if (expandedCategory == category) null else category
-    }
+    var expandedToolId by rememberSaveable(turnKey) { mutableStateOf<String?>(null) }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -200,23 +205,16 @@ fun TurnDigestRow(
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
             Text(
-                text = pluralStringResource(R.plurals.turn_digest_actions, digest.toolCount, digest.toolCount),
+                text = stringResource(R.string.turn_digest_completed),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f, fill = false),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (digest.changedFiles.isNotEmpty() || digest.added > 0 || digest.removed > 0) {
-                val chipParts = ArrayList<String>(2)
-                if (digest.changedFiles.isNotEmpty()) {
-                    chipParts += pluralStringResource(R.plurals.turn_digest_files, digest.changedFiles.size, digest.changedFiles.size)
-                }
-                if (digest.added > 0 || digest.removed > 0) {
-                    chipParts += stringResource(R.string.turn_digest_diff_totals, digest.added, digest.removed)
-                }
+            if (digest.changedFiles.isNotEmpty()) {
                 Text(
-                    text = chipParts.joinToString(" · "),
+                    text = pluralStringResource(R.plurals.turn_digest_files, digest.changedFiles.size, digest.changedFiles.size),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -239,76 +237,19 @@ fun TurnDigestRow(
                 modifier = Modifier.fillMaxWidth().padding(top = LocalAragentSpacingTokens.current.xs),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             ) {
-                if (studiedTools.isNotEmpty()) {
-                    DigestVerbRow(
-                        title = stringResource(R.string.turn_digest_studied),
-                        detail = studiedDetail(digest),
-                        expanded = expandedCategory == "studied",
-                        onClick = { toggleCategory("studied") },
+                tools.forEach { tool ->
+                    DigestToolRow(
+                        tool = tool,
+                        isExpanded = expandedToolId == tool.id,
+                        onClick = { expandedToolId = digestExpandedToolOnTap(expandedToolId, tool.id) },
                     )
-                }
-                if (changedTools.isNotEmpty()) {
-                    DigestVerbRow(
-                        title = stringResource(R.string.turn_digest_changed),
-                        detail = changedDetail(digest),
-                        expanded = expandedCategory == "changed",
-                        onClick = { toggleCategory("changed") },
-                    )
-                }
-                if (ranTools.isNotEmpty()) {
-                    DigestVerbRow(
-                        title = stringResource(R.string.turn_digest_ran),
-                        detail = ranDetail(digest),
-                        expanded = expandedCategory == "ran",
-                        onClick = { toggleCategory("ran") },
-                    )
-                }
-                if (codeTools.isNotEmpty()) {
-                    DigestVerbRow(
-                        title = stringResource(R.string.turn_digest_executed),
-                        detail = codeDetail(digest),
-                        expanded = expandedCategory == "code",
-                        onClick = { toggleCategory("code") },
-                    )
-                }
-                if (digest.errorsFixed > 0) {
-                    DigestVerbRow(
-                        title = stringResource(
-                            if (digest.errorsFixed == 1) {
-                                R.string.turn_digest_error_fixed_one
-                            } else {
-                                R.string.turn_digest_error_fixed_many
-                            },
-                            digest.errorsFixed,
-                        ),
-                        detail = "",
-                        expanded = expandedCategory == "errors",
-                        onClick = { toggleCategory("errors") },
-                    )
-                }
-                if (otherTools.isNotEmpty()) {
-                    DigestVerbRow(
-                        title = stringResource(R.string.turn_digest_other),
-                        detail = pluralStringResource(R.plurals.turn_digest_actions, otherTools.size, otherTools.size),
-                        expanded = expandedCategory == "other",
-                        onClick = { toggleCategory("other") },
-                    )
-                }
-                val categoryTools = when (expandedCategory) {
-                    "studied" -> studiedTools
-                    "changed" -> changedTools
-                    "ran" -> ranTools
-                    "code" -> codeTools
-                    "errors" -> errorTools
-                    "other" -> otherTools
-                    else -> emptyList()
-                }
-                FoldVisibility(visible = categoryTools.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(top = LocalAragentSpacingTokens.current.xs),
-                        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                    ) {
-                        toolCardsContent(categoryTools)
+                    FoldVisibility(visible = expandedToolId == tool.id) {
+                        androidx.compose.foundation.layout.Box(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(start = LocalAragentSpacingTokens.current.lg),
+                        ) {
+                            toolCardsContent(listOf(tool))
+                        }
                     }
                 }
             }
@@ -317,93 +258,57 @@ fun TurnDigestRow(
 }
 
 @Composable
-private fun DigestVerbRow(title: String, detail: String, expanded: Boolean = false, onClick: (() -> Unit)? = null) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable(enabled = onClick != null) { onClick?.invoke() },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+private fun DigestToolRow(
+    tool: ToolRun,
+    isExpanded: Boolean,
+    onClick: () -> Unit,
+) {
+    val presentation = remember(
+        tool.id,
+        tool.name,
+        tool.args,
+        tool.output,
+        tool.partialOutput,
+        tool.argsPreview,
+        tool.running,
+        tool.detailsJson,
+        tool.isError,
+        tool.errorCode,
+        tool.editContextBefore,
+        tool.editContextAfter,
     ) {
+        buildToolPresentation(tool)
+    }
+    val failed = tool.isError && !tool.isBenignSkip()
+    val tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+    val workspaceRoot = LocalWorkspaceRoot.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+            .clickable { onClick() },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+    ) {
+        Icon(
+            imageVector = toolIconFor(tool.name),
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+        )
         Text(
-            text = title,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface,
+            text = digestToolLine(tool, presentation, workspaceRoot),
+            style = MaterialTheme.typography.labelMedium,
+            color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(0.55f),
+            modifier = Modifier.weight(1f),
         )
-        if (detail.isNotEmpty()) {
-            Text(
-                text = detail,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(0.45f),
-            )
-        }
-        if (onClick != null) {
-            Icon(
-                imageVector = if (expanded) {
-                    AragentIcons.Outlined.ExpandLess
-                } else {
-                    AragentIcons.Outlined.ExpandMore
-                },
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-            )
-        }
-    }
-}
-
-@Composable
-private fun studiedDetail(digest: TurnDigest): String {
-    val parts = ArrayList<String>(2)
-    if (digest.readCount > 0) {
-        parts += pluralStringResource(R.plurals.turn_digest_reads, digest.readCount, digest.readCount)
-    }
-    if (digest.searchCount > 0) {
-        parts += pluralStringResource(R.plurals.turn_digest_searches, digest.searchCount, digest.searchCount)
-    }
-    return parts.joinToString(" · ")
-}
-
-@Composable
-private fun changedDetail(digest: TurnDigest): String {
-    val files = if (digest.changedFiles.size > 3) {
-        digest.changedFiles.take(3).joinToString(", ") + " " +
-            stringResource(R.string.turn_digest_more_files, digest.changedFiles.size - 3)
-    } else {
-        digest.changedFiles.joinToString(", ")
-    }
-    val totals = stringResource(R.string.turn_digest_diff_totals, digest.added, digest.removed)
-    return if (files.isBlank() && digest.added == 0 && digest.removed == 0) "" else if (files.isBlank()) totals else "$files · $totals"
-}
-
-@Composable
-private fun ranDetail(digest: TurnDigest): String {
-    if (digest.bashSucceeded == 0 && digest.bashFailed == 0) return ""
-    return if (digest.bashFailed > 0) {
-        stringResource(
-            R.string.turn_digest_commands_mixed,
-            digest.bashSucceeded,
-            digest.bashFailed,
+        Icon(
+            imageVector = if (isExpanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
+            contentDescription = stringResource(if (isExpanded) R.string.tool_collapse_details else R.string.tool_expand_details),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
         )
-    } else {
-        stringResource(R.string.turn_digest_commands_ok, digest.bashSucceeded)
-    }
-}
-
-@Composable
-private fun codeDetail(digest: TurnDigest): String {
-    if (digest.codeSucceeded == 0 && digest.codeFailed == 0) return ""
-    return if (digest.codeFailed > 0) {
-        stringResource(
-            R.string.turn_digest_commands_mixed,
-            digest.codeSucceeded,
-            digest.codeFailed,
-        )
-    } else {
-        stringResource(R.string.turn_digest_commands_ok, digest.codeSucceeded)
     }
 }
