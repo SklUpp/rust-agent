@@ -653,7 +653,7 @@ private fun structuredTodoText(detailsJson: String): String? {
 
 private data class GrepLineParts(val file: String, val no: String, val marker: String, val text: String)
 
-private val GREP_LINE_REGEX = Regex("""^(.+?)[:\-](\d+)[:\-]\s?(.*)$""")
+private val GREP_LINE_REGEX = Regex("""^(.+?)[:\-](\d+)([:\-])\s?(.*)$""")
 
 private fun parseGrepLine(line: String): GrepLineParts? {
     val match = GREP_LINE_REGEX.find(line) ?: return null
