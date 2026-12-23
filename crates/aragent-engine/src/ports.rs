@@ -271,6 +271,14 @@ impl ToolProgress {
 			callback(chunk);
 		}
 	}
+
+	/// The raw shell-progress callback, if this sink carries one (the
+	/// engine wires it only for live top-level calls; nested calls keep
+	/// the buffered path via a noop sink).
+	#[must_use]
+	pub fn callback(&self) -> Option<ShellProgressCallback> {
+		self.callback.clone()
+	}
 }
 
 impl Default for ToolProgress {
@@ -288,21 +296,36 @@ impl std::fmt::Debug for ToolProgress {
 }
 
 /// Invocation context for one tool call: the ports a tool may use, its
-/// cancellation signal, and nesting state. Only the ports the migrated
-/// read-only tools need are present (`workspace`, `file_search`,
-/// `max_output_bytes` output cap); `invoker` stays `None` in 2a (nested
-/// invocation is wired in 2b). All fields are owned, so the lifetime is
-/// a phantom tie to the executing future.
+/// cancellation signal, and nesting state. Phase 2b adds the mutating
+/// tools' ports (`shell`, `ask`, `web_search`), the shared session
+/// tool state (`todo_state`, `ast_state` — the actor owns the single
+/// `Arc` for each and clones it into every context), and the nested
+/// invocation seam (`invoker`, `depth`, `parent_call_id`,
+/// `outer_approved`). All fields are owned `Arc`s, so the lifetime is
+/// a phantom tie to the executing future. [`ToolContext::new`] fills
+/// unavailable defaults; the engine overrides every field per call.
 #[derive(Clone)]
 pub struct ToolContext<'a> {
 	pub workspace: Arc<dyn Workspace>,
 	pub file_search: Arc<dyn FileSearch>,
+	pub shell: Arc<dyn Shell>,
+	pub ask: Arc<dyn AskPort>,
+	pub web_search: Arc<dyn WebSearchPort>,
+	pub todo_state: Arc<std::sync::Mutex<Vec<TodoPhase>>>,
+	pub ast_state: Arc<std::sync::Mutex<Vec<StagedAstEdit>>>,
+	pub model: Option<String>,
+	pub session_id: String,
+	pub call_id: Option<String>,
+	pub cancel_slot: Option<Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>>,
 	pub cancel: CancelSignal,
 	pub progress: ToolProgress,
-	pub invoker: Option<Arc<dyn ToolInvoker>>,
+	pub progress_buffer: Option<Arc<std::sync::Mutex<ToolProgressBuffer>>>,
+	pub invoker: Arc<dyn ToolInvoker>,
 	pub depth: u32,
 	pub parent_call_id: Option<String>,
+	pub outer_approved: bool,
 	pub max_output_bytes: usize,
+	pub max_text_bytes: usize,
 	_marker: PhantomData<&'a ()>,
 }
 
@@ -316,19 +339,160 @@ impl<'a> ToolContext<'a> {
 		Self {
 			workspace,
 			file_search,
+			shell: Arc::new(UnavailableShell),
+			ask: Arc::new(UnavailableAskPort),
+			web_search: Arc::new(UnavailableWebSearchPort),
+			todo_state: Arc::new(std::sync::Mutex::new(Vec::new())),
+			ast_state: Arc::new(std::sync::Mutex::new(Vec::new())),
+			model: None,
+			session_id: String::new(),
+			call_id: None,
+			cancel_slot: None,
 			cancel,
 			progress: ToolProgress::noop(),
-			invoker: None,
+			progress_buffer: None,
+			invoker: Arc::new(NoopToolInvoker),
 			depth: 0,
 			parent_call_id: None,
+			outer_approved: false,
 			max_output_bytes,
+			max_text_bytes: usize::MAX,
 			_marker: PhantomData,
 		}
 	}
 }
 
-/// Nested tool invocation seam (2b): a running tool may invoke another
-/// tool through the engine, depth-bounded. Defined in 2a, wired in 2b.
+/// Maximum `xd://` nesting depth: a tool at this depth may not invoke
+/// another tool (the engine's `ActorToolInvoker` enforces it).
+pub const MAX_NESTED_DEPTH: u32 = 8;
+
+/// Default shell for contexts built without a host shell.
+pub struct UnavailableShell;
+
+#[async_trait]
+impl Shell for UnavailableShell {
+	async fn exec(
+		&self,
+		_command: &str,
+		_timeout: Option<std::time::Duration>,
+		_cancel: CancelSignal,
+	) -> Result<ShellOutput> {
+		Err(ApiError::new(ErrorCode::Unavailable, "shell is not configured in this host"))
+	}
+}
+
+/// Buffered live-progress state for one bash call (moved from
+/// `engine.rs`): the progress callback appends chunks and emits at
+/// most once per `TOOL_UPDATE_MIN_INTERVAL`; the engine flushes the
+/// tail after exec returns.
+pub struct ToolProgressBuffer {
+	pub pending: String,
+	pub last_emit: Option<std::time::Instant>,
+}
+
+/// One staged ast_edit file awaiting `write xd://resolve` (legacy
+/// PendingStore/staged_ops shape, crates/pi-agent/src/tools/pending.rs:1-12):
+/// the preview-time content hash gates the apply.
+#[derive(Debug, Clone)]
+pub struct StagedAstEditFile {
+	pub path: String,
+	pub before_hash: u64,
+	pub before: String,
+	pub after: String,
+	pub replacements: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct StagedAstEdit {
+	pub label: String,
+	pub files: Vec<StagedAstEditFile>,
+}
+
+/// Phase name used by a flat `items` init when no `phase` is given
+/// (crates/pi-agent/src/tools/todo.rs DEFAULT_INIT_PHASE).
+pub(crate) const DEFAULT_TODO_INIT_PHASE: &str = "Tasks";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TodoStatus {
+	Pending,
+	InProgress,
+	Completed,
+	Abandoned,
+	Blocked,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TodoItem {
+	pub(crate) content: String,
+	pub(crate) status: TodoStatus,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) blocker: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TodoPhase {
+	pub(crate) name: String,
+	pub(crate) tasks: Vec<TodoItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TodoOp {
+	Init,
+	Start,
+	Done,
+	Rm,
+	Drop,
+	Block,
+	Unblock,
+	Append,
+	View,
+}
+
+impl TodoOp {
+	pub(crate) fn as_str(self) -> &'static str {
+		match self {
+			Self::Init => "init",
+			Self::Start => "start",
+			Self::Done => "done",
+			Self::Rm => "rm",
+			Self::Drop => "drop",
+			Self::Block => "block",
+			Self::Unblock => "unblock",
+			Self::Append => "append",
+			Self::View => "view",
+		}
+	}
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct TodoCompletionTransition {
+	pub(crate) phase: String,
+	pub(crate) content: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub(crate) struct TodoInitListEntry {
+	pub(crate) phase: String,
+	pub(crate) items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub(crate) struct TodoParams {
+	pub(crate) op: Option<TodoOp>,
+	pub(crate) list: Option<Vec<TodoInitListEntry>>,
+	pub(crate) task: Option<String>,
+	pub(crate) phase: Option<String>,
+	pub(crate) items: Option<Vec<String>>,
+	pub(crate) reason: Option<String>,
+}
+
+/// Nested tool invocation seam: a running tool invokes another tool
+/// through the engine, depth-bounded by [`MAX_NESTED_DEPTH`]. The
+/// engine's implementation validates+executes directly (policy and
+/// approval already ran at depth 0 on the outer call; the child
+/// context records `outer_approved`).
 pub trait ToolInvoker: Send + Sync {
 	fn invoke<'a>(
 		&'a self,
@@ -336,6 +500,30 @@ pub trait ToolInvoker: Send + Sync {
 		args: Value,
 		ctx: ToolContext<'a>,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>>;
+}
+
+/// Default invoker for contexts built without an engine: nested
+/// dispatch is unavailable rather than silently dropped.
+pub struct NoopToolInvoker;
+
+impl ToolInvoker for NoopToolInvoker {
+	fn invoke<'a>(
+		&'a self,
+		name: &'a str,
+		_args: Value,
+		_ctx: ToolContext<'a>,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			Err(api_error_unavailable_nested(name))
+		})
+	}
+}
+
+fn api_error_unavailable_nested(name: &str) -> ApiError {
+	ApiError::new(
+		ErrorCode::Unavailable,
+		format!("nested tool invocation is not available in this host (xd://{name})"),
+	)
 }
 
 /// Result of one tool execution, journaled as the call's tool result.
@@ -407,7 +595,7 @@ pub trait Tool: Send + Sync {
 	fn concurrency(&self) -> ToolConcurrency {
 		ToolConcurrency::Exclusive
 	}
-	fn validate(&self, _args: &Value) -> Result<()> {
+	fn validate(&self, _args: &Value, _max_text_bytes: usize) -> Result<()> {
 		Ok(())
 	}
 	fn execute<'a>(
@@ -662,11 +850,8 @@ pub trait Policy: Send + Sync {
 /// Tool definitions advertised to an OpenAI-compatible model.
 #[must_use]
 pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
-	use serde_json::json;
-
-	// Migrated read-only tools derive their definitions from their
-	// `Tool` impls (single schema source); unmigrated tools keep the
-	// literals below. Order matches the pre-migration list exactly.
+	// Every tool derives its definition from its `Tool` impl (single
+	// schema source). Order matches the pre-migration list exactly.
 	let registry = crate::tools::shared_registry();
 	let migrated = |name: &str| {
 		registry
@@ -677,231 +862,24 @@ pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
 
 	vec![
 		migrated("read"),
-		crate::domain::ToolDefinition {
-			name: "write".to_string(),
-			description: "Atomically write a UTF-8 text file inside the workspace.".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"path": {"type": "string"},
-					"content": {"type": "string"}
-				},
-				"required": ["path", "content"]
-			}),
-		},
-		crate::domain::ToolDefinition {
-			name: "edit".to_string(),
-			description: "Replace exactly one occurrence of old text in a file.".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"path": {"type": "string"},
-					"old": {"type": "string"},
-					"new": {"type": "string"}
-				},
-				"required": ["path", "old", "new"]
-			}),
-		},
-		crate::domain::ToolDefinition {
-			name: "bash".to_string(),
-			description: "Run a shell command in the workspace with output limits. `cwd` runs the command in that directory (absolute, or relative to the workspace root) inside a subshell, leaving the persistent shell cwd unchanged. `pty`/`async` are not supported by this host and are rejected when true.".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"command": {"type": "string"},
-					"timeout": {"type": "number", "description": "seconds; 0 disables the timeout (clamped 1..=3600), default 300"},
-					"cwd": {"type": "string", "description": "working directory for this call only (absolute, or relative to the workspace root); the persistent shell cwd is unchanged"},
-					"pty": {"type": "boolean", "description": "not supported by this host; rejected when true"},
-					"async": {"type": "boolean", "description": "not supported by this host; rejected when true"}
-				},
-				"required": ["command"]
-			}),
-		},
-		// Schemas below are the legacy ones verbatim (todo:
-		// crates/pi-agent/src/tools/todo.rs schema(); think:
-		// crates/pi-agent/src/tools/think.rs:37-49), minus the hashline
-		// knobs this slice does not wire. glob/grep/ast_grep schemas now
-		// live in their `Tool` impls under `crate::tools`.
+		migrated("write"),
+		migrated("edit"),
+		migrated("bash"),
 		migrated("glob"),
 		migrated("grep"),
 		migrated("ast_grep"),
-		crate::domain::ToolDefinition {
-			name: "todo".to_string(),
-			description: "Track multi-step work with a phased todo list. One operation per call: init|start|done|rm|drop|block|unblock|append|view. Call init first with list=[{phase,items}]; deep tasks are split into phases, not one flat list. Keep exactly one task in_progress and mark tasks done as you finish them; block only when external input is required. Tasks are addressed by exact content, never by IDs, so keep task content and phase names stable.".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"op": {
-						"type": "string",
-						"enum": ["init", "start", "done", "rm", "drop", "block", "unblock", "append", "view"],
-						"description": "operation to apply"
-					},
-					"list": {
-						"type": "array",
-						"description": "phased task list (init)",
-						"items": {
-							"type": "object",
-							"properties": {
-								"phase": {"type": "string", "description": "phase name"},
-								"items": {
-									"type": "array",
-									"items": {"type": "string", "description": "task content"},
-									"minItems": 1,
-									"description": "tasks for this phase"
-								}
-							},
-							"required": ["phase", "items"]
-						}
-					},
-					"task": {"type": "string", "description": "task content"},
-					"phase": {"type": "string", "description": "phase name"},
-					"items": {
-						"type": "array",
-						"items": {"type": "string", "description": "task content"},
-						"description": "tasks for single-phase init or append"
-					},
-					"reason": {"type": "string", "description": "blocker note (block op)"}
-				},
-				"required": ["op"],
-				"description": "apply a single todo operation"
-			}),
-		},
-		crate::domain::ToolDefinition {
-			// Legacy registers think as hidden (crates/pi-agent/src/tools/think.rs:1-11);
-			// in this slice it is advertised like any other tool and the UI
-			// renders the generic card.
-			name: "think".to_string(),
-			description: "private scratchpad; not shown to user".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"thoughts": {
-						"type": "string",
-						"description": "private scratchpad; not shown to user"
-					}
-				},
-				"required": ["thoughts"],
-				"additionalProperties": false
-			}),
-		},
-		// Slice-2 tools. Schemas follow OMP TS (web/search/index.ts:41-48,
-		// tools/ask.ts askSchema, tools/ast-edit.ts ops/paths) narrowed to
-		// what this host wires: web_search forwards query/recency/limit to
-		// the configured gateway; ask is single-surface (exclusive); ast_edit
-		// is preview-then-resolve via write xd://resolve|reject; eval is a
-		// stateless python3 cell through the shell port (no persistence).
-		crate::domain::ToolDefinition {
-			name: "web_search".to_string(),
-			description: "Web search: current information beyond the knowledge cutoff. Prefer primary sources and link cited sources in the final response. Never use for known URLs (use read directly).".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"query": {"type": "string", "description": "search query; Google-style site:/after:/inurl:/filetype: operators are forwarded to the search backend"},
-					"recency": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "restrict results by publication window"},
-					"limit": {"type": "number", "description": "maximum number of sources to return (clamped 1-20, default 10)"},
-					"max_tokens": {"type": "number", "description": "OMP alias; accepted, output is still bounded by the engine cap"},
-					"temperature": {"type": "number", "description": "accepted for schema parity; ignored by this gateway"},
-					"num_search_results": {"type": "number", "description": "alias for limit"}
-				},
-				"required": ["query"],
-				"additionalProperties": false
-			}),
-		},
-		crate::domain::ToolDefinition {
-			name: "ask".to_string(),
-			description: "Ask the user for clarification/input during task execution. Default to action and exhaust repo sources before asking; ask only when options have materially different tradeoffs the user must decide. Provide 2-5 concise distinct options per question; do not include an Other option (the UI adds free text). Use questions for related questions, not one at a time.".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"questions": {
-						"type": "array",
-						"minItems": 1,
-						"description": "questions to ask",
-						"items": {
-							"type": "object",
-							"properties": {
-								"id": {"type": "string", "description": "question id"},
-								"question": {"type": "string", "description": "question text"},
-								"header": {"type": "string", "description": "optional short display chip"},
-								"options": {
-									"type": "array",
-									"description": "available options",
-									"items": {
-										"type": "object",
-										"properties": {
-											"label": {"type": "string", "description": "display label"},
-											"description": {"type": "string", "description": "optional explanatory text displayed below the label"},
-											"preview": {"type": "string", "description": "optional rich preview content"}
-										},
-										"required": ["label"]
-									}
-								},
-								"multi": {"type": "boolean", "description": "allow multiple selections"},
-								"recommended": {"type": "number", "description": "recommended option index (0-based)"}
-							},
-							"required": ["id", "question", "options"]
-						}
-					}
-				},
-				"required": ["questions"],
-				"additionalProperties": false
-			}),
-		},
-		crate::domain::ToolDefinition {
-			name: "ast_edit".to_string(),
-			description: "Perform AST-aware structural rewrites. Always returns a staged preview (files are NOT modified); apply it by writing a one-sentence reason to xd://resolve with the write tool, discard with xd://reject.".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"ops": {
-						"type": "array",
-						"minItems": 1,
-						"description": "rewrite ops",
-						"items": {
-							"type": "object",
-							"properties": {
-								"pat": {"type": "string", "description": "ast pattern"},
-								"out": {"type": "string", "description": "replacement template; reuse named captures such as $NAME from pat"}
-							},
-							"required": ["pat", "out"]
-						}
-					},
-					"paths": {
-						"type": "array",
-						"minItems": 1,
-						"description": "files, directories, or globs to rewrite",
-						"items": {"type": "string"}
-					}
-				},
-				"required": ["ops", "paths"],
-				"additionalProperties": false
-			}),
-		},
-		crate::domain::ToolDefinition {
-			name: "eval".to_string(),
-			description: "Execute one stateless python3 cell and return its stdout/stderr. State does not persist across calls (use bash for shell work). Only language py is available in this host.".to_string(),
-			parameters: json!({
-				"type": "object",
-				"properties": {
-					"language": {"type": "string", "enum": ["py"], "description": "cell language (only py is wired)"},
-					"code": {"type": "string", "description": "python code to execute"},
-					"title": {"type": "string", "description": "optional short cell title"},
-					"timeout": {"type": "number", "description": "seconds; 0 disables the timeout, otherwise clamped 1..=3600, default 120"},
-					"reset": {"type": "boolean", "description": "accepted for compatibility; stateless eval has no kernel state to reset"}
-				},
-				"required": ["language", "code"],
-				"additionalProperties": false
-			}),
-		},
+		migrated("todo"),
+		migrated("think"),
+		migrated("web_search"),
+		migrated("ask"),
+		migrated("ast_edit"),
+		migrated("eval"),
 	]
 }
 
 /// Returns an error rather than guessing when a model requests an unknown tool.
 pub fn ensure_known_tool(name: &str) -> Result<()> {
-	if matches!(
-		name,
-		"read" | "write" | "edit" | "bash" | "glob" | "grep" | "ast_grep" | "todo" | "think" | "web_search" | "ask" | "ast_edit" | "eval"
-	) {
+	if crate::tools::shared_registry().by_name(name).is_some() {
 		Ok(())
 	} else {
 		Err(ApiError::invalid_request(format!("unknown tool: {name}")))

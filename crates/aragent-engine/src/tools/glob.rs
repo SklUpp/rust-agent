@@ -47,7 +47,7 @@ impl Tool for GlobTool {
 		ToolConcurrency::Shared
 	}
 
-	fn validate(&self, args: &Value) -> Result<()> {
+	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(args, &["pattern", "path", "hidden", "gitignore", "limit"])?;
 		let _ = required_nonempty_str(args, "pattern")?;
 		let _ = optional_str(args, "path")?;

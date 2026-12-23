@@ -37,7 +37,7 @@ impl Tool for ReadTool {
 		ToolConcurrency::Shared
 	}
 
-	fn validate(&self, args: &Value) -> Result<()> {
+	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(args, &["path", "offset", "limit"])?;
 		let _ = required_nonempty_str(args, "path")?;
 		let _ = optional_usize(args, "offset")?;

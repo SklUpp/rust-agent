@@ -1,0 +1,162 @@
+use std::{future::Future, pin::Pin};
+
+use serde_json::{Value, json};
+
+use crate::{
+	args::{ensure_only_keys, required_nonempty_str, required_str, truncate_head},
+	diff::details_with_diff,
+	domain::{ApiError, Result},
+	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
+};
+
+/// Size gate for write-overwrite diffs (moved from `engine.rs`):
+/// mirrors the host workspace read cap (4 MiB). Past it the host
+/// returns a windowed (partial) read, so a diff would be wrong;
+/// oversized sides skip the diff instead.
+const MAX_DIFF_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+
+/// `write` tool: atomic UTF-8 file write, plus generic `xd://` device
+/// dispatch (OMP `tools/write.ts`/`xdev.ts`): `path` `xd://<tool>`
+/// invokes `<tool>` through the context invoker with the JSON args
+/// object parsed from `content`; `xd://resolve`/`xd://reject` route
+/// to the `ast_edit` tool's staged-preview handling (the plain-text
+/// reason becomes its `reason` arg). Nested results fold into the
+/// outer `details["nested"]`.
+pub struct WriteTool;
+
+impl Tool for WriteTool {
+	fn name(&self) -> &str {
+		"write"
+	}
+
+	fn description(&self) -> &str {
+		"Atomically write a UTF-8 text file inside the workspace."
+	}
+
+	fn schema(&self) -> Value {
+		json!({
+			"type": "object",
+			"properties": {
+				"path": {"type": "string"},
+				"content": {"type": "string"}
+			},
+			"required": ["path", "content"]
+		})
+	}
+
+	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
+		ensure_only_keys(args, &["path", "content"])?;
+		let _ = required_nonempty_str(args, "path")?;
+		let content = required_str(args, "content")?;
+		if content.len() > max_text_bytes {
+			return Err(ApiError::invalid_request("file content exceeds maximum size"));
+		}
+		Ok(())
+	}
+
+	fn execute<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			if is_cancelled(&ctx.cancel) {
+				return Err(ApiError::cancelled());
+			}
+			let path = required_nonempty_str(&args, "path")?;
+			let content = required_str(&args, "content")?;
+			let device = path.trim();
+			let device_name = device
+				.get(..5)
+				.filter(|prefix| prefix.eq_ignore_ascii_case("xd://"))
+				.map(|_| device[5..].trim());
+			if let Some(name) = device_name {
+				if name.is_empty() {
+					return Err(ApiError::invalid_request(
+						"xd:// device requires a tool name (xd://<tool>)",
+					));
+				}
+				// Resolution devices: the staged ast_edit preview is
+				// applied/discarded by the ast_edit tool itself; the
+				// plain-text content is its reason.
+				if name.eq_ignore_ascii_case("resolve") || name.eq_ignore_ascii_case("reject") {
+					let op = if name.eq_ignore_ascii_case("resolve") { "resolve" } else { "reject" };
+					let inner = ctx
+						.invoker
+						.invoke("ast_edit", json!({"op": op, "reason": content}), ctx.clone())
+						.await?;
+					return Ok(wrap_nested(ctx, "ast_edit", inner));
+				}
+				// Generic device dispatch (OMP parseDeviceArgs): content
+				// is the JSON args object for the named tool.
+				let parsed: Value = serde_json::from_str(content).map_err(|error| {
+					ApiError::invalid_request(format!(
+						"xd://{name} expects a JSON args object as content ({error})"
+					))
+				})?;
+				if !parsed.is_object() {
+					return Err(ApiError::invalid_request(format!(
+						"xd://{name} content must be a JSON object"
+					)));
+				}
+				let inner = ctx.invoker.invoke(name, parsed, ctx.clone()).await?;
+				return Ok(wrap_nested(ctx, name, inner));
+			}
+			// Overwrite diff (mirror of the edit tool): pre-read the
+			// current content so the result can carry a numbered
+			// diff. Bounded by MAX_DIFF_SOURCE_BYTES on both sides.
+			let pre_write = if content.len() <= MAX_DIFF_SOURCE_BYTES {
+				ctx.workspace
+					.read_text(path, None, None)
+					.await
+					.ok()
+					.filter(|pre| pre.len() <= MAX_DIFF_SOURCE_BYTES)
+			} else {
+				None
+			};
+			ctx.workspace.write_text(path, content).await?;
+			Ok(match pre_write {
+				Some(pre_write) => ToolExecution::success("ok".to_string(), false)
+					.with_details(Some(details_with_diff(path, &pre_write, content))),
+				None => ToolExecution::success("ok".to_string(), false),
+			})
+		})
+	}
+}
+
+/// Fold one nested execution into the outer result: content/error pass
+/// through verbatim, and the inner outcome is recorded under
+/// `details["nested"][0]` (merged into the inner details object when
+/// it is one, mirroring OMP's `details.xdev.inner` shape).
+fn wrap_nested(ctx: &ToolContext<'_>, name: &str, inner: ToolExecution) -> ToolExecution {
+	let content = inner.content.clone().unwrap_or_default();
+	let (nested_content, nested_truncated) = truncate_head(&content, ctx.max_output_bytes);
+	let mut entry = json!({
+		"name": name,
+		"ok": inner.ok,
+		"content": nested_content,
+		"truncated": inner.truncated || nested_truncated,
+		"details": inner.details.clone(),
+	});
+	if let Some(error) = &inner.error {
+		entry["error"] = json!({"code": format!("{:?}", error.code), "message": error.message});
+	}
+	let mut details = match inner.details.clone() {
+		Some(Value::Object(mut map)) => {
+			map.insert("nested".to_string(), json!([entry]));
+			Value::Object(map)
+		},
+		other => json!({"inner": other, "nested": [entry]}),
+	};
+	// Keep the merged details node referenced from the result below.
+	let details = Some(std::mem::take(&mut details));
+	ToolExecution {
+		ok: inner.ok,
+		content: inner.content,
+		error: inner.error,
+		truncated: inner.truncated,
+		edit_context_before: inner.edit_context_before,
+		edit_context_after: inner.edit_context_after,
+		details,
+	}
+}

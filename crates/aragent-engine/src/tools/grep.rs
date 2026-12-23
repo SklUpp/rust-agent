@@ -50,7 +50,7 @@ impl Tool for GrepTool {
 		ToolConcurrency::Shared
 	}
 
-	fn validate(&self, args: &Value) -> Result<()> {
+	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
 		ensure_only_keys(
 			args,
 			&["pattern", "path", "case", "multiline", "context", "limit", "skip", "gitignore"],

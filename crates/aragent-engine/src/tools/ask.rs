@@ -1,0 +1,264 @@
+use std::{future::Future, pin::Pin};
+
+use serde_json::{Value, json};
+
+use crate::{
+	args::{
+		ensure_only_keys, optional_bool, optional_str, required_nonempty_str, truncate_text,
+	},
+	domain::{ApiError, AskAnswer, AskOption, AskQuestion, Result},
+	ports::{AskOutcome, AskPrompt, Tool, ToolContext, ToolExecution, is_cancelled},
+};
+
+/// Option labels the ask UI owns itself (OMP TS ask.ts:18-25; legacy
+/// crates/pi-agent/src/tools/ask.rs:18-25).
+const RESERVED_ASK_LABELS: [&str; 3] = ["Other (type your own)", "Chat about this", "Next →"];
+
+/// `ask` tool: exclusive interactive round-trip (OMP ask.ts; legacy
+/// crates/pi-agent/src/tools/ask.rs:408-518 narrowed to
+/// selected/custom answers).
+pub struct AskTool;
+
+impl Tool for AskTool {
+	fn name(&self) -> &str {
+		"ask"
+	}
+
+	fn description(&self) -> &str {
+		"Ask the user for clarification/input during task execution. Default to action and exhaust repo sources before asking; ask only when options have materially different tradeoffs the user must decide. Provide 2-5 concise distinct options per question; do not include an Other option (the UI adds free text). Use questions for related questions, not one at a time."
+	}
+
+	fn schema(&self) -> Value {
+		json!({
+			"type": "object",
+			"properties": {
+				"questions": {
+					"type": "array",
+					"minItems": 1,
+					"description": "questions to ask",
+					"items": {
+						"type": "object",
+						"properties": {
+							"id": {"type": "string", "description": "question id"},
+							"question": {"type": "string", "description": "question text"},
+							"header": {"type": "string", "description": "optional short display chip"},
+							"options": {
+								"type": "array",
+								"description": "available options",
+								"items": {
+									"type": "object",
+									"properties": {
+										"label": {"type": "string", "description": "display label"},
+										"description": {"type": "string", "description": "optional explanatory text displayed below the label"},
+										"preview": {"type": "string", "description": "optional rich preview content"}
+									},
+									"required": ["label"]
+								}
+							},
+							"multi": {"type": "boolean", "description": "allow multiple selections"},
+							"recommended": {"type": "number", "description": "recommended option index (0-based)"}
+						},
+						"required": ["id", "question", "options"]
+					}
+				}
+			},
+			"required": ["questions"],
+			"additionalProperties": false
+		})
+	}
+
+	fn validate(&self, args: &Value, _max_text_bytes: usize) -> Result<()> {
+		ensure_only_keys(args, &["questions"])?;
+		// Full shape/reserved-label validation lives in
+		// parse_ask_questions, shared with execution so the two
+		// cannot drift.
+		let _ = parse_ask_questions(args)?;
+		Ok(())
+	}
+
+	fn execute<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			if is_cancelled(&ctx.cancel) {
+				return Err(ApiError::cancelled());
+			}
+			let max = ctx.max_output_bytes;
+			let questions = parse_ask_questions(&args)?;
+			let prompt = AskPrompt {
+				session_id: ctx.session_id.clone(),
+				call_id: ctx.call_id.clone().unwrap_or_default(),
+				questions: questions.clone(),
+			};
+			match ctx.ask.ask(prompt, ctx.cancel.clone()).await {
+				AskOutcome::Cancelled => {
+					// Dismissed/unavailable ask aborts the turn (OMP
+					// TS `ask.ts` `context.abort()`): signal the
+					// running turn's cancel watch via the slot so the
+					// batch ends instead of executing remaining tools.
+					// No-op outside a live turn (direct test calls).
+					if let Some(slot) = &ctx.cancel_slot
+						&& let Some(cancel) = slot
+							.lock()
+							.unwrap_or_else(std::sync::PoisonError::into_inner)
+							.as_ref()
+					{
+						let _ = cancel.send(true);
+					}
+					Ok(ToolExecution {
+						ok: false,
+						content: Some("(cancelled)".to_string()),
+						error: Some(ApiError::cancelled()),
+						truncated: false,
+						edit_context_before: None,
+						edit_context_after: None,
+						details: Some(json!({"cancelled": true})),
+					})
+				},
+				AskOutcome::Answered(answers) => {
+					if answers.len() != questions.len()
+						|| answers.iter().zip(&questions).any(|(a, q)| a.id != q.id)
+					{
+						return Err(ApiError::internal(
+							"ask dialog returned answers that do not match the requested questions",
+						));
+					}
+					let content = format_ask_answers(&questions, &answers);
+					let details = json!({
+						"questions": serde_json::to_value(&questions).unwrap_or(Value::Null),
+						"answers": serde_json::to_value(&answers).unwrap_or(Value::Null),
+					});
+					let (content, truncated) = truncate_text(&content, max);
+					Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
+				},
+			}
+		})
+	}
+}
+
+/// Parse + normalize `ask` arguments (OMP TS ask.ts schema narrowing;
+/// legacy parse_questions/normalize_questions,
+/// crates/pi-agent/src/tools/ask.rs:176-222): at least one question and
+/// at least one option each, with no upper caps; reserved runtime labels
+/// and duplicate option labels are rejected, blank ids/questions/labels
+/// are rejected. Duplicate question ids are allowed (the UI keys answers
+/// positionally).
+pub(crate) fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
+	let raw = args
+		.get("questions")
+		.and_then(Value::as_array)
+		.ok_or_else(|| ApiError::invalid_request("missing questions array"))?;
+	if raw.is_empty() {
+		return Err(ApiError::invalid_request("questions must contain at least one entry"));
+	}
+	let mut questions = Vec::with_capacity(raw.len());
+	for (index, entry) in raw.iter().enumerate() {
+		ensure_only_keys(entry, &["id", "question", "header", "options", "multi", "recommended"])?;
+		let id = required_nonempty_str(entry, "id")?.trim().to_string();
+		let question = required_nonempty_str(entry, "question")?.to_string();
+		let header = optional_str(entry, "header")?
+			.map(str::trim)
+			.filter(|text| !text.is_empty())
+			.map(str::to_string);
+		let raw_options = entry
+			.get("options")
+			.and_then(Value::as_array)
+			.ok_or_else(|| {
+				ApiError::invalid_request(format!("questions[{index}].options must be an array"))
+			})?;
+		if raw_options.is_empty() {
+			return Err(ApiError::invalid_request(format!(
+				"questions[{index}].options must contain at least one entry"
+			)));
+		}
+		let mut seen_labels: Vec<String> = Vec::new();
+		let mut options = Vec::with_capacity(raw_options.len());
+		for option in raw_options {
+			ensure_only_keys(option, &["label", "description", "preview"])?;
+			let label = required_nonempty_str(option, "label")?.trim().to_string();
+			if RESERVED_ASK_LABELS.contains(&label.as_str()) {
+				return Err(ApiError::invalid_request(format!(
+					"question \"{id}\": option label \"{label}\" is reserved by the runtime"
+				)));
+			}
+			if seen_labels.contains(&label) {
+				return Err(ApiError::invalid_request(format!(
+					"question \"{id}\": duplicate option label \"{label}\""
+				)));
+			}
+			seen_labels.push(label.clone());
+			let description = optional_str(option, "description")?
+				.map(str::trim)
+				.filter(|text| !text.is_empty())
+				.map(str::to_string);
+			let preview = optional_str(option, "preview")?
+				.filter(|text| !text.trim().is_empty())
+				.map(str::to_string);
+			options.push(AskOption { label, description, preview });
+		}
+		let multi = optional_bool(entry, "multi")?.unwrap_or(false);
+		let recommended = match entry.get("recommended") {
+			None | Some(Value::Null) => None,
+			Some(value) => Some(
+				value
+					.as_f64()
+					.filter(|n| n.is_finite() && n.fract() == 0.0)
+					.map(|n| n as i64)
+					.ok_or_else(|| ApiError::invalid_request("recommended must be an integer index"))?,
+			),
+		};
+		questions.push(AskQuestion { id, question, header, options, multi, recommended });
+	}
+	Ok(questions)
+}
+
+/// Format ask answers for the model (legacy format_question_result /
+/// format_single_question_response, crates/pi-agent/src/tools/ask.rs:252-326
+/// narrowed: no note, no timed_out suffix).
+pub(crate) fn format_ask_answers(questions: &[AskQuestion], answers: &[AskAnswer]) -> String {
+	fn one(question: &AskQuestion, answer: &AskAnswer) -> String {
+		if let Some(custom) = answer.custom_input.as_deref().filter(|text| !text.trim().is_empty()) {
+			return format!("{}: \"{}\"", question.id, custom.trim());
+		}
+		if answer.selected_options.is_empty() {
+			return if question.multi {
+				format!("{}: []", question.id)
+			} else {
+				format!("{}: (cancelled)", question.id)
+			};
+		}
+		if question.multi {
+			format!("{}: [{}]", question.id, answer.selected_options.join(", "))
+		} else {
+			format!("{}: {}", question.id, answer.selected_options[0])
+		}
+	}
+	if questions.len() == 1 {
+		let question = &questions[0];
+		let answer = &answers[0];
+		let mut parts: Vec<String> = Vec::new();
+		if !answer.selected_options.is_empty() {
+			parts.push(format!("User selected: {}", answer.selected_options.join(", ")));
+		}
+		if let Some(custom) = answer.custom_input.as_deref().filter(|text| !text.trim().is_empty()) {
+			parts.push(format!("User provided custom input: {}", custom.trim()));
+		}
+		if parts.is_empty() {
+			one(question, answer)
+		} else {
+			parts.join("\n")
+		}
+	} else {
+		format!(
+			"User answers:\n{}",
+			questions
+				.iter()
+				.zip(answers)
+				.map(|(q, a)| one(q, a))
+				.collect::<Vec<_>>()
+				.join("\n")
+		)
+	}
+}

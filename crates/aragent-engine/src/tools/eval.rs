@@ -1,0 +1,180 @@
+use std::{future::Future, pin::Pin, time::Duration};
+
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+use crate::{
+	args::{
+		command_timeout_notice, combine_output, ensure_only_keys, eval_timeout_duration, optional_bool,
+		optional_str, optional_usize, required_nonempty_str, required_str, shell_single_quote,
+		truncate_text,
+	},
+	domain::{ApiError, ErrorCode, Result, unique_id},
+	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
+};
+
+/// `eval` tool: stateless python3 cell via Workspace+Shell ports
+/// (OMP eval py backend narrowed: no persistent kernel, no js/rb/jl,
+/// reset is a no-op — see tool description). The pi-shell `tool.<name>()`
+/// bridge inside cells is a separate host mechanism, unchanged here.
+pub struct EvalTool;
+
+impl Tool for EvalTool {
+	fn name(&self) -> &str {
+		"eval"
+	}
+
+	fn description(&self) -> &str {
+		"Execute one stateless python3 cell and return its stdout/stderr. State does not persist across calls (use bash for shell work). Only language py is available in this host."
+	}
+
+	fn schema(&self) -> Value {
+		json!({
+			"type": "object",
+			"properties": {
+				"language": {"type": "string", "enum": ["py"], "description": "cell language (only py is wired)"},
+				"code": {"type": "string", "description": "python code to execute"},
+				"title": {"type": "string", "description": "optional short cell title"},
+				"timeout": {"type": "number", "description": "seconds; 0 disables the timeout, otherwise clamped 1..=3600, default 120"},
+				"reset": {"type": "boolean", "description": "accepted for compatibility; stateless eval has no kernel state to reset"}
+			},
+			"required": ["language", "code"],
+			"additionalProperties": false
+		})
+	}
+
+	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
+		ensure_only_keys(args, &["language", "code", "title", "timeout", "reset"])?;
+		let language = required_nonempty_str(args, "language")?;
+		if language != "py" {
+			return Err(ApiError::invalid_request(format!(
+				"unknown eval language `{language}` (expected py; js/rb/jl are not wired in this host)"
+			)));
+		}
+		let code = required_str(args, "code")?;
+		if code.len() > max_text_bytes {
+			return Err(ApiError::invalid_request("eval code exceeds maximum size"));
+		}
+		let _ = optional_str(args, "title")?;
+		let _ = optional_usize(args, "timeout")?;
+		let _ = optional_bool(args, "reset")?;
+		Ok(())
+	}
+
+	fn execute<'a>(
+		&'a self,
+		ctx: &'a ToolContext<'a>,
+		args: Value,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			if is_cancelled(&ctx.cancel) {
+				return Err(ApiError::cancelled());
+			}
+			let max = ctx.max_output_bytes;
+			let code = required_str(&args, "code")?;
+			// OMP parity (eval.ts:97): timeout 0 disables the cell
+			// deadline (Duration::ZERO = no deadline in the shell port).
+			let timeout = eval_timeout_duration(&args)?;
+			let file = format!("{}{}", ".aragent-eval-", unique_id("e"));
+			let file = format!("{file}.py");
+			ctx.workspace.write_text(&file, code).await?;
+			// The shared shell's cwd drifts after `cd`, so run the
+			// cell by absolute path when the workspace exposes its
+			// root; rm runs even when python3 is missing/fails so no
+			// temp cell is left behind on a shell that supports rm.
+			let target = ctx
+				.workspace
+				.root()
+				.map(|root| root.join(&file).to_string_lossy().into_owned())
+				.unwrap_or_else(|| file.clone());
+			let quoted = shell_single_quote(&target);
+			let command = format!("python3 -u {quoted}; __ec=$?; rm -f {quoted}; exit $__ec");
+			let outcome = ctx.shell.exec(&command, Some(timeout), ctx.cancel.clone()).await;
+			// Cleanup runs on a fresh uncancelled token: with the
+			// turn's token the shell would refuse to start after a
+			// cancel and the temp cell would survive.
+			let cleanup_cancel = watch::channel(false).1;
+			if outcome.is_err() {
+				let _ = ctx
+					.shell
+					.exec(
+						&format!("rm -f {quoted}"),
+						Some(Duration::from_secs(10)),
+						cleanup_cancel.clone(),
+					)
+					.await;
+			}
+			let output = outcome?;
+			if output.timed_out || is_cancelled(&ctx.cancel) {
+				let _ = ctx
+					.shell
+					.exec(
+						&format!("rm -f {quoted}"),
+						Some(Duration::from_secs(10)),
+						cleanup_cancel.clone(),
+					)
+					.await;
+			}
+			let combined = combine_output(&output);
+			let (mut content, truncated) = truncate_text(&combined, max);
+			// OMP eval.ts append rules: a nonzero exit appends
+			// `\n\nCommand exited with code {n}` to real output, or
+			// stands alone when there is none (no "(no output)"
+			// placeholder); timeouts append the bracketed line.
+			if output.timed_out {
+				let notice = command_timeout_notice(Some(timeout));
+				if content.is_empty() {
+					content = notice;
+				} else {
+					content.push_str("\n\n");
+					content.push_str(&notice);
+				}
+			} else if let Some(code) = output.exit_code {
+				if code != 0 {
+					if content.is_empty() {
+						content = format!("Command exited with code {code}");
+					} else {
+						content.push_str(&format!("\n\nCommand exited with code {code}"));
+					}
+					if code == 127 {
+						content.push_str("\nbundled python3 unavailable in this build");
+					}
+				} else if content.is_empty() {
+					content = "(no output)".to_string();
+				}
+			} else {
+				if content.is_empty() {
+					content = "(no output)".to_string();
+				}
+				content.push_str("\n[Exit code: unknown]");
+			}
+			let mut details = json!({"language": "py", "stateless": true});
+			if let Some(code) = output.exit_code {
+				details["exit_code"] = json!(code);
+			}
+			if output.timed_out {
+				details["timed_out"] = json!(true);
+			}
+			let mut execution = ToolExecution {
+				ok: true,
+				content: Some(content),
+				error: None,
+				truncated: truncated || output.truncated,
+				edit_context_before: None,
+				edit_context_after: None,
+				details: Some(details),
+			};
+			if output.timed_out {
+				execution.ok = false;
+				execution.error = Some(ApiError::new(ErrorCode::Timeout, "eval timed out"));
+			} else if output.exit_code != Some(0) {
+				execution.ok = false;
+				execution.error = Some(ApiError::new(
+					ErrorCode::CommandFailed,
+					format!("eval exited with {:?}", output.exit_code),
+				));
+			}
+			Ok(execution)
+		})
+	}
+}

@@ -1,5 +1,7 @@
 use std::{
 	collections::{HashMap, HashSet},
+	future::Future,
+	pin::Pin,
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicBool, AtomicU32, Ordering},
@@ -25,12 +27,13 @@ use crate::{
 	ports::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal,
 		DeltaCallback, EventSink, FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy,
-		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, ToolConcurrency,
-		ToolContext, ToolExecution, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
-		WebSearchRequest, Workspace, add_usage, apply_history_event, ensure_known_tool,
-		evict_oldest_prompt_records, history_snapshot_from_events, interrupted_tool_calls,
-		interrupted_turns, is_cancelled, sanitize_history_with_seqs, stable_text_hash,
-		todo_phases_from_events, tool_definitions, wait_cancelled,
+		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, StagedAstEdit,
+		StagedAstEditFile, ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolProgress,
+		ToolProgressBuffer, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
+		WebSearchRequest, Workspace, MAX_NESTED_DEPTH, add_usage, apply_history_event,
+		ensure_known_tool, evict_oldest_prompt_records, history_snapshot_from_events,
+		interrupted_tool_calls, interrupted_turns, is_cancelled, sanitize_history_with_seqs,
+		stable_text_hash, todo_phases_from_events, tool_definitions, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, QueueDropParams, QueueListParams,
@@ -39,7 +42,15 @@ use crate::{
 		parse_params,
 	},
 	todo::*,
-	tools::shared_registry,
+	tools::{execute_todo_with_state, parse_ask_questions, shared_registry},
+};
+
+/// Todo state-machine types live in `ports` (shared with the todo
+/// tool's `ToolContext` state); re-exported here for `crate::todo`
+/// and the actor's own uses.
+pub(crate) use crate::ports::{
+	DEFAULT_TODO_INIT_PHASE, TodoCompletionTransition, TodoInitListEntry, TodoItem, TodoOp,
+	TodoParams, TodoPhase, TodoStatus,
 };
 
 pub use crate::compaction::{COMPACTION_KEEP_RECENT_TOKENS, COMPACTION_THRESHOLD_PERCENT};
@@ -100,52 +111,16 @@ const TOOL_UPDATE_MIN_INTERVAL: Duration = Duration::from_millis(100);
 /// the coalesced buffer without bound between timed emits.
 const TOOL_UPDATE_CAP: usize = 64 * 1024;
 
-/// Buffered live-progress state for one bash call. The progress
-/// callback appends chunks and emits at most once per
-/// [`TOOL_UPDATE_MIN_INTERVAL`]; the engine flushes the tail after
-/// exec returns, so an update always precedes its `tool.result` on
-/// the same ordered sink queue (pi-agent `report_progress` ordering
-/// guarantee, crates/pi-agent/src/state.rs:1813-1819).
-struct ToolProgressBuffer {
-	pending: String,
-	last_emit: Option<Instant>,
-}
 
 /// Max consecutive read-only tool calls from one assistant step executed
 /// concurrently (bounded in-flight window in
 /// `execute_read_only_run_concurrent`).
 const MAX_CONCURRENT_READ_ONLY_TOOLS: usize = 4;
-
-/// Slice-2 caps (OMP/legacy schemas carry no explicit ceilings; these bound
-/// prompt/answer payloads): ast_edit ops/paths, and the default
-/// web_search/eval limits (legacy web_search.rs:53-55 defaults).
-const MAX_AST_EDIT_OPS: usize = 16;
-const MAX_AST_EDIT_PATHS: usize = 64;
-const DEFAULT_WEB_SEARCH_LIMIT: usize = 10;
-const MAX_WEB_SEARCH_LIMIT: usize = 20;
+/// Eval timeout bounds (OMP eval.ts:97), shared with `args`.
 pub(crate) const DEFAULT_EVAL_TIMEOUT_SECS: usize = 30;
 pub(crate) const MAX_EVAL_TIMEOUT_SECS: usize = 3600;
-/// Option labels the ask UI owns itself (OMP TS ask.ts:18-25; legacy
-/// crates/pi-agent/src/tools/ask.rs:18-25).
-const RESERVED_ASK_LABELS: [&str; 3] = ["Other (type your own)", "Chat about this", "Next →"];
 
-/// One staged ast_edit file awaiting `write xd://resolve` (legacy
-/// PendingStore/staged_ops shape, crates/pi-agent/src/tools/pending.rs:1-12):
-/// the preview-time content hash gates the apply.
-#[derive(Debug, Clone)]
-struct StagedAstEditFile {
-	path: String,
-	before_hash: u64,
-	before: String,
-	after: String,
-	replacements: u32,
-}
 
-#[derive(Debug, Clone)]
-struct StagedAstEdit {
-	label: String,
-	files: Vec<StagedAstEditFile>,
-}
 
 fn signal_cancel(cancel_slot: &CancelSlot) {
 	if let Some(cancel) = cancel_slot
@@ -325,13 +300,13 @@ pub(crate) struct SessionActor {
 	/// Staged ast_edit previews awaiting write xd://resolve|reject
 	/// (session-scoped like the legacy PendingStore; newest applies first —
 	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`).
-	ast_pending: Vec<StagedAstEdit>,
+	ast_pending: Arc<Mutex<Vec<StagedAstEdit>>>,
 	sink: Arc<dyn EventSink>,
 	pub(crate) config: EngineConfig,
 	/// In-memory todo phases (crates/pi-agent/src/tools/todo.rs state machine,
 	/// adapted): restored from durable todo tool results on open
 	/// (`ports::todo_phases_from_events`), then kept in memory.
-	todo_phases: Vec<TodoPhase>,
+	todo_phases: Arc<Mutex<Vec<TodoPhase>>>,
 	model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
 	running: Arc<AtomicBool>,
 	cancel_slot: CancelSlot,
@@ -342,11 +317,6 @@ pub(crate) struct SessionActor {
 }
 
 
-/// Size gate for write-overwrite diffs: mirrors the host workspace read
-/// cap (`MAX_READ_BYTES` in aragent-android's workspace, 4 MiB). Past it
-/// the host returns a windowed (partial) read, so a diff would be wrong;
-/// oversized sides skip the diff instead.
-const MAX_DIFF_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 
 impl SessionActor {
 	fn new(
@@ -393,13 +363,13 @@ impl SessionActor {
 			workspace_name,
 			shell,
 			file_search,
-			todo_phases,
+			todo_phases: Arc::new(Mutex::new(todo_phases)),
 			model_windows,
 			policy,
 			approval,
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
-			ast_pending: Vec::new(),
+			ast_pending: Arc::new(Mutex::new(Vec::new())),
 			sink,
 			config,
 			running,
@@ -632,10 +602,11 @@ impl SessionActor {
 		let folded = history_snapshot_from_events(&rewound.events);
 		self.history = folded.messages;
 		self.prompt_records = folded.prompt_records;
-		self.todo_phases = todo_phases_from_events(&rewound.events)
-			.into_iter()
-			.filter_map(|value| serde_json::from_value(value).ok())
-			.collect();
+		*self.todo_phases.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+			todo_phases_from_events(&rewound.events)
+				.into_iter()
+				.filter_map(|value| serde_json::from_value(value).ok())
+				.collect();
 		// Keep history_seqs parallel to history (the compaction guard
 		// compares lengths) and drop pre-rewind context/pending state:
 		// the discarded tail must not feed the next compaction cut.
@@ -645,7 +616,7 @@ impl SessionActor {
 		self.sanitize_in_place();
 		self.last_context = None;
 		self.compaction_in_flight = false;
-		self.ast_pending.clear();
+		self.ast_pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 		self.emit(AgentEvent::SessionRewound {
 			session_id: self.session_id.clone(),
 			target_seq: seq,
@@ -2023,12 +1994,14 @@ impl SessionActor {
 	}
 
 	/// Builds the `ToolContext` for one (possibly nested) tool call:
-	/// ports cloned from the actor, no progress sink and no invoker in
-	/// 2a (nested invocation lands in 2b).
+	/// ports and shared state cloned from the actor's single owners;
+	/// a non-empty `call_id` wires the buffered live-progress sink
+	/// (flushed by `execute_tool_inner` after exec, so an update
+	/// always precedes its `tool.result`).
 	fn make_tool_context(
 		&self,
 		cancel: &CancelSignal,
-		parent_call_id: Option<String>,
+		call_id: Option<String>,
 	) -> ToolContext<'static> {
 		let mut ctx = ToolContext::new(
 			Arc::clone(&self.workspace),
@@ -2036,13 +2009,31 @@ impl SessionActor {
 			cancel.clone(),
 			self.config.max_output_bytes,
 		);
-		ctx.parent_call_id = parent_call_id;
+		ctx.shell = Arc::clone(&self.shell);
+		ctx.ask = Arc::clone(&self.ask);
+		ctx.web_search = Arc::clone(&self.web_search);
+		ctx.todo_state = Arc::clone(&self.todo_phases);
+		ctx.ast_state = Arc::clone(&self.ast_pending);
+		ctx.session_id = self.session_id.clone();
+		ctx.model = None;
+		ctx.call_id = call_id.clone().filter(|id| !id.is_empty());
+		ctx.parent_call_id = ctx.call_id.clone();
+		ctx.cancel_slot = Some(Arc::clone(&self.cancel_slot));
+		ctx.max_text_bytes = self.config.max_text_bytes;
+		ctx.invoker = Arc::new(ActorToolInvoker);
+		if let Some(id) = &ctx.call_id {
+			let (callback, buffer) = self.tool_progress_callback(id);
+			ctx.progress = ToolProgress::from_callback(callback);
+			ctx.progress_buffer = Some(buffer);
+		}
 		ctx
 	}
 
-	/// A non-empty `call_id` (the live `execute_call` path) wires shell
-	/// progress to `tool.update` events in the bash branch; direct
-	/// callers pass "" and keep the buffered path.
+	/// Registry dispatch for every tool (Phase 2b: the former
+	/// `execute_tool_inner` match arms live in `crate::tools`). A
+	/// non-empty `call_id` (the live `execute_call` path) wires shell
+	/// progress to `tool.update` events; direct callers pass "" and
+	/// keep the buffered path.
 	async fn execute_tool_inner(
 		&mut self,
 		name: &str,
@@ -2053,731 +2044,69 @@ impl SessionActor {
 		if is_cancelled(cancel) {
 			return Err(ApiError::cancelled());
 		}
-		if let Some(tool) = shared_registry().by_name(name) {
-			let ctx =
-				self.make_tool_context(cancel, Some(call_id.to_string()).filter(|id| !id.is_empty()));
-			return tool.execute(&ctx, args.clone()).await;
+		let Some(tool) = shared_registry().by_name(name) else {
+			return Err(ApiError::invalid_request(format!("unknown tool: {name}")));
+		};
+		let ctx =
+			self.make_tool_context(cancel, Some(call_id.to_string()).filter(|id| !id.is_empty()));
+		let buffer = ctx.progress_buffer.clone();
+		let result = tool.execute(&ctx, args.clone()).await;
+		if let Some(buffer) = &buffer {
+			self.flush_tool_progress(buffer, call_id);
 		}
-		let max = self.config.max_output_bytes;
-		match name {
-			"write" => {
-				let path = required_nonempty_str(args, "path")?;
-				let content = required_str(args, "content")?;
-				// Staged-action devices (legacy pending.rs RESOLVE/REJECT):
-				// writing a reason to xd://resolve applies the head staged
-				// ast_edit preview; xd://reject discards it. Neither ever
-				// touches a workspace file at that literal path.
-				let device = path.trim();
-				if device.eq_ignore_ascii_case("xd://resolve") {
-					return self.execute_ast_edit_resolve(content).await;
-				}
-				if device.eq_ignore_ascii_case("xd://reject") {
-					return Ok(self.execute_ast_edit_reject(content));
-				}
-				// Overwrite diff (mirror of the edit arm): pre-read the
-				// current content so the result can carry a numbered
-				// diff. Bounded by MAX_DIFF_SOURCE_BYTES on both sides —
-				// an oversized pre-read (the host workspace window-reads
-				// past its read cap, so the text would be partial) or an
-				// oversized new content skips the diff silently, and a
-				// failed pre-read (new file) keeps the plain `ok` result.
-				let pre_write = if content.len() <= MAX_DIFF_SOURCE_BYTES {
-					self.workspace
-						.read_text(path, None, None)
-						.await
-						.ok()
-						.filter(|pre| pre.len() <= MAX_DIFF_SOURCE_BYTES)
-				} else {
-					None
-				};
-				self.workspace.write_text(path, content).await?;
-				Ok(match pre_write {
-					Some(pre_write) => ToolExecution::success("ok".to_string(), false)
-						.with_details(Some(details_with_diff(path, &pre_write, content))),
-					None => ToolExecution::success("ok".to_string(), false),
-				})
-			},
-			"edit" => {
-				let path = required_nonempty_str(args, "path")?;
-				let old = required_present_str(args, "old")?;
-				let new = required_str(args, "new")?;
-				let pre_edit = self.workspace.read_text(path, None, None).await?;
-				self.workspace.edit_text(path, old, new).await?;
-				let (edit_context_before, edit_context_after) = edit_context(&pre_edit, old);
-				// Numbered diff (OMP TS generateDiffString shaped, see
-				// numbered_diff): prefer the post-edit bytes over an
-				// args-synthesized diff; a failed re-read synthesizes the
-				// post-edit bytes in memory instead (`edit_text` guarantees
-				// exactly one occurrence, so `replacen` reproduces it) —
-				// no extra IO and the diff is never dropped silently.
-				let post_edit = match self.workspace.read_text(path, None, None).await {
-					Ok(post_edit) => post_edit,
-					Err(_) => pre_edit.replacen(old, new, 1),
-				};
-				let details = details_with_diff(path, &pre_edit, &post_edit);
-				Ok(ToolExecution::success("ok".to_string(), false)
-					.with_edit_context(edit_context_before, edit_context_after)
-					.with_details(Some(details)))
-			},
-			"bash" => {
-				let command = required_nonempty_str(args, "command")?;
-				// OMP parity (bash.ts:319-342): `cwd` is always in the schema
-				// and runs the command in a subshell, so the persistent
-				// shell's cwd is untouched. `pty`/`async` are documented
-				// remaining gaps: true values are rejected explicitly, not
-				// silently ignored (false keeps the default behavior).
-				ensure_bash_pty_async_supported(args)?;
-				let cwd = optional_str(args, "cwd")?;
-				if cwd.is_some_and(|value| value.trim().is_empty()) {
-					return Err(ApiError::invalid_request("bash cwd must not be empty"));
-				}
-				let wrapped;
-				let command = if let Some(cwd) = cwd {
-					wrapped = bash_command_with_cwd(command, cwd, self.workspace.root());
-					wrapped.as_str()
-				} else {
-					command
-				};
-				// OMP parity: model-settable timeout in seconds, clamped
-				// 1..=3600 (TOOL_TIMEOUTS.bash); 0 disables; absent = host default.
-				let timeout = optional_usize(args, "timeout")?.map(|seconds| {
-					if seconds == 0 {
-						std::time::Duration::ZERO
-					} else {
-						std::time::Duration::from_secs(u64::try_from(seconds.min(3600)).unwrap_or(3600))
-					}
-				});
-				let (progress, progress_buffer) = if call_id.is_empty() {
-					(None, None)
-				} else {
-					let (callback, buffer) = self.tool_progress_callback(call_id);
-					(Some(callback), Some(buffer))
-				};
-				let outcome = self
-					.shell
-					.exec_with_progress(command, timeout, cancel.clone(), progress)
-					.await;
-				if let Some(buffer) = &progress_buffer {
-					self.flush_tool_progress(buffer, call_id);
-				}
-				let output = outcome?;
-				// Completed output keeps its real result even if cancel
-				// landed while the command ran (entry check above stays).
-				let combined = combine_output(&output);
-				let (mut content, truncated) = truncate_text(&combined, max);
-				if content.is_empty() {
-					content = "(no output)".to_string();
-				}
-				// OMP bash.ts append rules: the (possibly "(no output)")
-				// body always gains `\n\nCommand exited with code {n}` on
-				// nonzero exit; timeouts gain the bracketed seconds line.
-				if output.timed_out {
-					content.push_str("\n\n");
-					content.push_str(&command_timeout_notice(timeout));
-				} else if let Some(code) = output.exit_code {
-					if code != 0 {
-						content.push_str(&format!("\n\nCommand exited with code {code}"));
-					}
-				} else {
-					content.push_str("\n[Exit code: unknown]");
-				}
-				let mut execution = ToolExecution {
-					ok: true,
-					content: Some(content),
-					error: None,
-					truncated,
-					edit_context_before: None,
-					edit_context_after: None,
-					details: None,
-				};
-				execution.truncated = execution.truncated || output.truncated;
-				if output.timed_out {
-					execution.ok = false;
-					execution.error = Some(ApiError::new(ErrorCode::Timeout, "command timed out"));
-				} else if output.exit_code != Some(0) {
-					execution.ok = false;
-					execution.error = Some(ApiError::new(
-						ErrorCode::CommandFailed,
-						format!("command exited with {:?}", output.exit_code),
-					));
-				}
-				Ok(execution)
-			},
-			// todo: state machine adapted from crates/pi-agent/src/tools/todo.rs
-			// (phases init/start/done/block/append/view and friends); state is
-			// the actor's in-memory Vec, result is the JSON phases text.
-			"todo" => Ok(self.execute_todo(args)),
-			// think: stateless scratchpad adapted from
-			// crates/pi-agent/src/tools/think.rs:51-62 — the result is the
-			// opaque legacy marker and the thoughts are never stored.
-			"think" => {
-				let _ = required_str(args, "thoughts")?;
-				Ok(ToolExecution::success("------".to_string(), false)
-					.with_details(Some(json!({"recorded": true}))))
-			},
-			// web_search: one configured gateway via the WebSearchPort
-			// (legacy gateway_search, crates/pi-agent/src/tools/web_search.rs
-			// :644-695; OMP formatForLLM shape comes from the adapter).
-			// Sequential path on purpose: network latency must not hold a
-			// concurrent read-only slot.
-			"web_search" => {
-				let query = required_nonempty_str(args, "query")?.trim().to_string();
-				let recency = optional_str(args, "recency")?.map(str::to_string);
-				// OMP schema aliases (web/search/index.ts:42-48):
-				// `num_search_results` aliases `limit` (explicit `limit` wins);
-				// `max_tokens` is accepted for schema parity — this host's
-				// gateway has no token knob to forward, and engine output
-				// truncation still bounds the result.
-				let _ = optional_usize(args, "max_tokens")?;
-				// `temperature` likewise: accepted, validated as a number, ignored.
-				let _ = optional_f64(args, "temperature")?;
-				let limit = optional_usize(args, "limit")?
-					.or(optional_usize(args, "num_search_results")?)
-					.map(|value| {
-						if value == 0 {
-							DEFAULT_WEB_SEARCH_LIMIT
-						} else {
-							value.clamp(1, MAX_WEB_SEARCH_LIMIT)
-						}
-					})
-					.unwrap_or(DEFAULT_WEB_SEARCH_LIMIT);
-				let request =
-					WebSearchRequest { query: query.clone(), recency: recency.clone(), limit };
-				let text = self.web_search.search(&request, cancel.clone()).await?;
-				// Completed search keeps its real result even if cancel
-				// landed while it ran (entry check above stays).
-				let (content, truncated) = truncate_head(&text, max);
-				let mut details = json!({"query": query, "backend": "gateway"});
-				if let Some(recency) = recency {
-					details["recency"] = json!(recency);
-				}
-				Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
-			},
-			// ask: exclusive interactive round-trip (OMP ask.ts; legacy
-			// crates/pi-agent/src/tools/ask.rs:408-518 narrowed to
-			// selected/custom answers — no note/timed_out/chat-redirect).
-			"ask" => {
-				let questions = parse_ask_questions(args)?;
-				let prompt = AskPrompt {
-					session_id: self.session_id.clone(),
-					call_id: call_id.to_string(),
-					questions: questions.clone(),
-				};
-				match self.ask.ask(prompt, cancel.clone()).await {
-					AskOutcome::Cancelled => {
-						// Dismissed/unavailable ask aborts the turn (OMP
-						// TS `ask.ts` `context.abort()`): signal the
-						// running turn's cancel watch via the slot so the
-						// batch ends instead of executing remaining tools.
-						// No-op outside a live turn (direct test calls).
-						signal_cancel(&self.cancel_slot);
-						Ok(ToolExecution {
-						ok: false,
-						content: Some("(cancelled)".to_string()),
-						error: Some(ApiError::cancelled()),
-						truncated: false,
-						edit_context_before: None,
-						edit_context_after: None,
-						details: Some(json!({"cancelled": true})),
-						})
-					},
-					AskOutcome::Answered(answers) => {
-						if answers.len() != questions.len()
-							|| answers.iter().zip(&questions).any(|(a, q)| a.id != q.id)
-						{
-							return Err(ApiError::internal(
-								"ask dialog returned answers that do not match the requested questions",
-							));
-						}
-						let content = format_ask_answers(&questions, &answers);
-						let details = json!({
-							"questions": serde_json::to_value(&questions).unwrap_or(Value::Null),
-							"answers": serde_json::to_value(&answers).unwrap_or(Value::Null),
-						});
-						let (content, truncated) = truncate_text(&content, max);
-						Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
-					},
-				}
-			},
-			// ast_edit: dry-run preview staged in-session (legacy
-			// crates/pi-agent/src/tools/ast_edit.rs:137-382 plain-line
-			// rendering; no hashline tags in this slice).
-			"ast_edit" => {
-				let ops = parse_ast_edit_ops(args)?;
-				let paths = parse_ast_edit_paths(args)?;
-				let preview = self.file_search.ast_edit_preview(&ops, &paths, cancel.clone()).await?;
-				Ok(self.stage_ast_edit(preview, max))
-			},
-			// eval: stateless python3 cell via Workspace+Shell ports
-			// (OMP eval py backend narrowed: no persistent kernel, no
-			// js/rb/jl, reset is a no-op — see tool description).
-			"eval" => {
-				let code = required_str(args, "code")?;
-				// OMP parity (eval.ts:97): timeout 0 disables the cell
-				// deadline (Duration::ZERO = no deadline in the shell port).
-				let timeout = eval_timeout_duration(args)?;
-				let file = format!("{}{}", ".aragent-eval-", unique_id("e"));
-				let file = format!("{file}.py");
-				self.workspace.write_text(&file, code).await?;
-				// The shared shell's cwd drifts after `cd`, so run the
-				// cell by absolute path when the workspace exposes its
-				// root; rm runs even when python3 is missing/fails so no
-				// temp cell is left behind on a shell that supports rm.
-				let target = self
-					.workspace
-					.root()
-					.map(|root| root.join(&file).to_string_lossy().into_owned())
-					.unwrap_or_else(|| file.clone());
-				let quoted = shell_single_quote(&target);
-				let command = format!("python3 -u {quoted}; __ec=$?; rm -f {quoted}; exit $__ec");
-				let outcome = self.shell.exec(&command, Some(timeout), cancel.clone()).await;
-				// Cleanup runs on a fresh uncancelled token: with the
-				// turn's token the shell would refuse to start after a
-				// cancel and the temp cell would survive.
-				let cleanup_cancel = watch::channel(false).1;
-				if outcome.is_err() {
-					let _ = self
-						.shell
-						.exec(
-							&format!("rm -f {quoted}"),
-							Some(Duration::from_secs(10)),
-							cleanup_cancel.clone(),
-						)
-						.await;
-				}
-				let output = outcome?;
-				if output.timed_out || is_cancelled(cancel) {
-					let _ = self
-						.shell
-						.exec(
-							&format!("rm -f {quoted}"),
-							Some(Duration::from_secs(10)),
-							cleanup_cancel.clone(),
-						)
-						.await;
-				}
-				let combined = combine_output(&output);
-				let (mut content, truncated) = truncate_text(&combined, max);
-				// OMP eval.ts append rules: a nonzero exit appends
-				// `\n\nCommand exited with code {n}` to real output, or
-				// stands alone when there is none (no "(no output)"
-				// placeholder); timeouts append the bracketed line.
-				if output.timed_out {
-					let notice = command_timeout_notice(Some(timeout));
-					if content.is_empty() {
-						content = notice;
-					} else {
-						content.push_str("\n\n");
-						content.push_str(&notice);
-					}
-				} else if let Some(code) = output.exit_code {
-					if code != 0 {
-						if content.is_empty() {
-							content = format!("Command exited with code {code}");
-						} else {
-							content.push_str(&format!("\n\nCommand exited with code {code}"));
-						}
-						if code == 127 {
-							content.push_str("\nbundled python3 unavailable in this build");
-						}
-					} else if content.is_empty() {
-						content = "(no output)".to_string();
-					}
-				} else {
-					if content.is_empty() {
-						content = "(no output)".to_string();
-					}
-					content.push_str("\n[Exit code: unknown]");
-				}
-				let mut details = json!({"language": "py", "stateless": true});
-				if let Some(code) = output.exit_code {
-					details["exit_code"] = json!(code);
-				}
-				if output.timed_out {
-					details["timed_out"] = json!(true);
-				}
-				let mut execution = ToolExecution {
-					ok: true,
-					content: Some(content),
-					error: None,
-					truncated: truncated || output.truncated,
-					edit_context_before: None,
-					edit_context_after: None,
-					details: Some(details),
-				};
-				if output.timed_out {
-					execution.ok = false;
-					execution.error = Some(ApiError::new(ErrorCode::Timeout, "eval timed out"));
-				} else if output.exit_code != Some(0) {
-					execution.ok = false;
-					execution.error = Some(ApiError::new(
-						ErrorCode::CommandFailed,
-						format!("eval exited with {:?}", output.exit_code),
-					));
-				}
-				Ok(execution)
-			},
-			_ => Err(ApiError::invalid_request(format!("unknown tool: {name}"))),
-		}
+		result
 	}
 
-	/// Adapted from the legacy `TodoTool::execute`
-	/// (crates/pi-agent/src/tools/todo.rs execute): resolve params (with the
-	/// missing-`op` inference), apply to a clone, discard the whole batch on
-	/// any error, normalize the single in-progress pointer, and commit only
-	/// on success. The result content is the JSON details text (legacy
-	/// `details`) including the rendered summary, so generic tool cards show
-	/// phases/statuses verbatim; storage is `session` (OMP todo.ts:61,868:
-	/// the actor is journal-backed and todo results are restored on reopen
-	/// via `todo_phases_from_events`).
-	fn execute_todo(&mut self, args: &Value) -> ToolExecution {
-		let previous = self.todo_phases.clone();
-		let params = match resolve_todo_params(args, !previous.is_empty()) {
-			Ok(params) => params,
-			Err(message) => {
-				let details = json!({"op": args.get("op").and_then(Value::as_str).unwrap_or("view"), "phases": previous, "storage": "session", "error": message});
-				let content = serde_json::to_string(&details).unwrap_or_default();
-				let message = details["error"]
-					.as_str()
-					.unwrap_or("invalid todo arguments")
-					.to_string();
-				return ToolExecution {
-					ok: false,
-					content: Some(content),
-					error: Some(ApiError::invalid_request(message)),
-					truncated: false,
-					edit_context_before: None,
-					edit_context_after: None,
-					details: Some(details),
-				};
-			},
-		};
-		let op = params.op.unwrap_or(TodoOp::View);
-		let read_only = op == TodoOp::View;
-		let (updated, errors) = if read_only {
-			(Vec::new(), Vec::new())
-		} else {
-			apply_todo_params(&previous, &params)
-		};
-		let failed = !errors.is_empty();
-		let changed = !read_only && !failed;
-		let effective = if changed { &updated } else { &previous };
-		let summary = format_todo_summary(effective, &errors, read_only);
-		let mut details = json!({
-			"op": op.as_str(),
-			"phases": effective,
-			"storage": "session",
-			"summary": summary,
-		});
-		if changed {
-			let completed = todo_completion_transitions(&previous, &updated);
-			if !completed.is_empty() {
-				details["completedTasks"] = serde_json::to_value(&completed).unwrap_or(Value::Null);
-			}
-			self.todo_phases = updated;
-		}
-		let content = serde_json::to_string(&details).unwrap_or_default();
-		if failed {
-			ToolExecution {
-				ok: false,
-				content: Some(content),
-				error: Some(ApiError::invalid_request(format!(
-					"todo operation failed: {}",
-					errors.join("; ")
-				))),
-				truncated: false,
-				edit_context_before: None,
-				edit_context_after: None,
-				details: Some(details),
-			}
-		} else {
-			ToolExecution::success(content, false).with_details(Some(details))
-		}
+	/// Todo execution over the shared state (the `TodoTool` impl in
+	/// `crate::tools::todo`); kept for the actor tests that drive the
+	/// state machine directly.
+	fn execute_todo(&self, args: &Value) -> ToolExecution {
+		execute_todo_with_state(&self.todo_phases, args)
 	}
 
-	/// Stage a dry-run ast_edit preview for a later write xd://resolve
-	/// (legacy preview_pending_notice + plain-line rendering,
-	/// crates/pi-agent/src/tools/ast_edit.rs:60-66,814-859 narrowed: no
-	/// hashline tags). An unchanged preview stages nothing.
-	fn stage_ast_edit(
-		&mut self,
-		preview: crate::ports::AstEditPreview,
-		max: usize,
-	) -> ToolExecution {
-		let total_replacements: u32 = preview.files.iter().map(|f| f.replacements).sum();
-		let mut details = json!({
-			"applied": false,
-			"totalReplacements": total_replacements,
-			"filesTouched": preview.files.len(),
-			"filesSearched": preview.files_searched,
-			"files": preview.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
-		});
-		if !preview.parse_errors.is_empty() {
-			details["parseErrors"] = json!(preview.parse_errors);
-		}
-		if preview.files.is_empty() {
-			let content = truncate_head("No replacements made", max).0;
-			return ToolExecution::success(content, false).with_details(Some(details));
-		}
-		let label = format!(
-			"AST Edit: {} replacement{} in {} file{}",
-			total_replacements,
-			if total_replacements == 1 { "" } else { "s" },
-			preview.files.len(),
-			if preview.files.len() == 1 { "" } else { "s" },
-		);
-		let mut lines = vec![
-			"Staged as a proposal — files NOT modified yet. To apply: write a one-sentence reason to xd://resolve. To discard: write to xd://reject.".to_string(),
-			String::new(),
-			label.clone(),
-		];
-		let mut staged_files = Vec::with_capacity(preview.files.len());
-		let mut diff_parts: Vec<String> = Vec::with_capacity(preview.files.len());
-		for file in &preview.files {
-			lines.push(String::new());
-			lines.push(format!(
-				"{} ({} replacement{}):",
-				file.path,
-				file.replacements,
-				if file.replacements == 1 { "" } else { "s" }
-			));
-			let ops = diff_ops(&file.before, &file.after);
-			lines.extend(diff_lines_from_ops(&ops));
-			let (file_diff, _) = numbered_diff_from_ops(&ops);
-			if !file_diff.is_empty() {
-				diff_parts.push(format!("{}\n{file_diff}", file.path));
-			}
-			staged_files.push(StagedAstEditFile {
-				path: file.path.clone(),
-				before_hash: file.before_hash,
-				before: file.before.clone(),
-				after: file.after.clone(),
-				replacements: file.replacements,
-			});
-		}
-		// Multi-file details.diff: per-file numbered blocks joined under a
-		// bare path header line (choice: no angle brackets/count suffix, so
-		// headers stay distinguishable from `-n|`/`+n|`/` n|` rows).
-		if !diff_parts.is_empty() {
-			details["diff"] = json!(diff_parts.join("\n\n"));
-		}
-		if !preview.parse_errors.is_empty() {
-			lines.push(String::new());
-			lines.push("Parse issues:".to_string());
-			for error in &preview.parse_errors {
-				lines.push(format!("- {error}"));
-			}
-		}
-		self.ast_pending.push(StagedAstEdit { label, files: staged_files });
-		let (content, truncated) = truncate_head(&lines.join("\n"), max);
-		ToolExecution::success(content, truncated).with_details(Some(details))
-	}
+}
 
-	fn execute_ast_edit_reject(&mut self, reason: &str) -> ToolExecution {
-		// Legacy pending.rs reject: discard the newest staged preview;
-		// with nothing pending this succeeds (the requested end-state
-		// already holds) instead of erroring.
-		let reason = reason.trim();
-		let Some(staged) = self.ast_pending.pop() else {
-			return ToolExecution::success(
-				"Nothing to reject; no pending action remains.".to_string(),
-				false,
-			)
-			.with_details(Some(json!({"discarded": false, "action": "discard", "reason": reason})));
-		};
-		let content = if reason.is_empty() {
-			format!("Discarded: {}.", staged.label)
-		} else {
-			format!("Discarded: {}. Reason: {reason}", staged.label)
-		};
-		ToolExecution::success(content, false)
-			.with_details(Some(json!({"discarded": true, "label": staged.label})))
-	}
+/// Engine-side `ToolInvoker` for `xd://` dispatch: the passed context
+/// already carries the actor's ports/state `Arc`s (built by
+/// `make_tool_context`), so the invoker only adds the registry
+/// lookup, argument validation, and the depth guard. Policy and
+/// approval ran once on the outer (depth-0) call in `execute_call`;
+/// nested calls execute directly with `outer_approved` recorded on
+/// the child context (OMP `xdevApproved` parity), and the outer
+/// call id is reused as the nested call's id.
+struct ActorToolInvoker;
 
-	/// Apply the newest staged preview (legacy pending.rs resolve,
-	/// crates/pi-agent/src/tools/pending.rs:267-295): each file's hash is
-	/// re-verified immediately before that file is written (TOCTOU); a
-	/// stale file is retained as failed while the others proceed. A
-	/// failure mid-apply is reported as a partial apply (never a
-	/// transaction) and the failed files stay pending for retry or a
-	/// later reject.
-	async fn execute_ast_edit_resolve(&mut self, reason: &str) -> Result<ToolExecution> {
-		let Some(staged) = self.ast_pending.last().cloned() else {
-			return Ok(ToolExecution {
-				ok: false,
-				content: Some("No staged ast_edit preview to apply.".to_string()),
-				error: Some(ApiError::invalid_request("no staged ast_edit preview")),
-				truncated: false,
-				edit_context_before: None,
-				edit_context_after: None,
-				details: None,
-			});
-		};
-		let mut applied: Vec<String> = Vec::new();
-		let mut diff_parts: Vec<String> = Vec::new();
-		let mut failed: Vec<String> = Vec::new();
-		let mut failed_files: Vec<StagedAstEditFile> = Vec::new();
-		for file in &staged.files {
-			// Re-verify this file's hash immediately before writing it:
-			// a change since the preview (or an unreadable file) makes
-			// only this file failed/retained; the rest still proceed.
-			let fresh = matches!(
-				self.workspace.read_text(&file.path, None, None).await,
-				Ok(current) if stable_text_hash(&current) == file.before_hash
-			);
-			if !fresh {
-				failed.push(format!("{}: changed since preview (stale)", file.path));
-				failed_files.push(file.clone());
-				continue;
+impl ToolInvoker for ActorToolInvoker {
+	fn invoke<'a>(
+		&'a self,
+		name: &'a str,
+		args: Value,
+		ctx: ToolContext<'a>,
+	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
+		Box::pin(async move {
+			if ctx.depth >= MAX_NESTED_DEPTH {
+				return Err(ApiError::invalid_request(format!(
+					"xd:// nesting depth exceeds maximum ({MAX_NESTED_DEPTH})"
+				)));
 			}
-			match self.workspace.write_text(&file.path, &file.after).await {
-				Ok(()) => {
-					applied.push(file.path.clone());
-					let (file_diff, _) = numbered_diff(&file.before, &file.after);
-					if !file_diff.is_empty() {
-						diff_parts.push(format!("{}\n{file_diff}", file.path));
-					}
-				},
-				Err(error) => {
-					failed.push(format!("{}: {error}", file.path));
-					failed_files.push(file.clone());
-				},
+			if is_cancelled(&ctx.cancel) {
+				return Err(ApiError::cancelled());
 			}
-		}
-		if failed_files.is_empty() {
-			self.ast_pending.pop();
-		} else if let Some(pending) = self.ast_pending.last_mut() {
-			// Applied files are done; only the failed remainder stays staged.
-			pending.files = failed_files;
-		}
-		let reason = reason.trim();
-		let mut content = format!(
-			"Applied: {} ({} file{}). Reason: {reason}",
-			staged.label,
-			applied.len(),
-			if applied.len() == 1 { "" } else { "s" }
-		);
-		if !failed.is_empty() {
-			content.push_str(&format!(
-				"\nPartial apply — {} file(s) failed to write: {}. The failed files remain staged; retry with xd://resolve or discard with xd://reject.",
-				failed.len(),
-				failed.join("; ")
-			));
-		}
-		let ok = failed.is_empty();
-		let mut details = json!({
-			"applied": applied,
-			"failed": failed,
-			"retained": !ok,
-			"label": staged.label,
-		});
-		if !diff_parts.is_empty() {
-			details["diff"] = json!(diff_parts.join("\n\n"));
-		}
-		Ok(ToolExecution {
-			ok,
-			content: Some(content),
-			error: if ok {
-				None
-			} else {
-				Some(ApiError::internal("ast_edit apply partially failed"))
-			},
-			truncated: false,
-			edit_context_before: None,
-			edit_context_after: None,
-			details: Some(details),
+			let tool = shared_registry().by_name(name).ok_or_else(|| {
+				ApiError::invalid_request(format!("unknown tool: {name}"))
+			})?;
+			tool.validate(&args, ctx.max_text_bytes)?;
+			let mut child = ctx.clone();
+			child.depth = ctx.depth + 1;
+			child.parent_call_id = ctx.call_id.clone().or_else(|| ctx.parent_call_id.clone());
+			child.outer_approved = true;
+			child.progress = ToolProgress::noop();
+			child.progress_buffer = None;
+			tool.execute(&child, args).await
 		})
 	}
 }
 
-// ── Todo state machine ────────────────────────────────────────────────────
-// Adapted from crates/pi-agent/src/tools/todo.rs (types :29-95, helpers
-// :97-360, apply/summary :361-600, params resolution :595-660): phased
-// tasks addressed by exact content, one in-progress task at a time, whole
-// batch discarded on any error. Dropped from legacy: RwLock storage wrapper
-// and session restore/journaling (this slice is in-memory on the actor).
-// The legacy `details` value is threaded as structured `details` on the
-// tool result and also folded into the JSON content text for the model.
-
-/// Phase name used by a flat `items` init when no `phase` is given
-/// (crates/pi-agent/src/tools/todo.rs DEFAULT_INIT_PHASE).
-pub(crate) const DEFAULT_TODO_INIT_PHASE: &str = "Tasks";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum TodoStatus {
-	Pending,
-	InProgress,
-	Completed,
-	Abandoned,
-	Blocked,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct TodoItem {
-	pub(crate) content: String,
-	pub(crate) status: TodoStatus,
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) blocker: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct TodoPhase {
-	pub(crate) name: String,
-	pub(crate) tasks: Vec<TodoItem>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum TodoOp {
-	Init,
-	Start,
-	Done,
-	Rm,
-	Drop,
-	Block,
-	Unblock,
-	Append,
-	View,
-}
-
-impl TodoOp {
-	pub(crate) fn as_str(self) -> &'static str {
-		match self {
-			Self::Init => "init",
-			Self::Start => "start",
-			Self::Done => "done",
-			Self::Rm => "rm",
-			Self::Drop => "drop",
-			Self::Block => "block",
-			Self::Unblock => "unblock",
-			Self::Append => "append",
-			Self::View => "view",
-		}
-	}
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct TodoCompletionTransition {
-	pub(crate) phase: String,
-	pub(crate) content: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct TodoInitListEntry {
-	pub(crate) phase: String,
-	pub(crate) items: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub(crate) struct TodoParams {
-	pub(crate) op: Option<TodoOp>,
-	pub(crate) list: Option<Vec<TodoInitListEntry>>,
-	pub(crate) task: Option<String>,
-	pub(crate) phase: Option<String>,
-	pub(crate) items: Option<Vec<String>>,
-	pub(crate) reason: Option<String>,
-}
 
 // Borrowed/adapted from crates/aragent/src/rpc/session.rs:4008-4013 (legacy aragent, kept in place).
 fn clean_title(name: &str) -> String {
@@ -2834,337 +2163,13 @@ fn validate_tool_arguments(name: &str, args: &Value, config: &EngineConfig) -> R
 	if !args.is_object() {
 		return Err(ApiError::invalid_request("tool arguments must be an object"));
 	}
-	// Migrated tools validate via their `Tool` impl (same messages).
-	if let Some(tool) = shared_registry().by_name(name) {
-		return tool.validate(args);
-	}
-	match name {
-		"write" => {
-			ensure_only_keys(args, &["path", "content"])?;
-			let _ = required_nonempty_str(args, "path")?;
-			let content = required_str(args, "content")?;
-			if content.len() > config.max_text_bytes {
-				return Err(ApiError::invalid_request("file content exceeds maximum size"));
-			}
-		},
-		"edit" => {
-			ensure_only_keys(args, &["path", "old", "new"])?;
-			let _ = required_nonempty_str(args, "path")?;
-			let old = required_present_str(args, "old")?;
-			let new = required_str(args, "new")?;
-			if old.len() > config.max_text_bytes || new.len() > config.max_text_bytes {
-				return Err(ApiError::invalid_request("edit text exceeds maximum size"));
-			}
-		},
-		"bash" => {
-			ensure_only_keys(args, &["command", "timeout", "cwd", "pty", "async"])?;
-			let _ = required_nonempty_str(args, "command")?;
-			let _ = optional_usize(args, "timeout")?;
-			if let Some(cwd) = optional_str(args, "cwd")?
-				&& cwd.trim().is_empty()
-			{
-				return Err(ApiError::invalid_request("bash cwd must not be empty"));
-			}
-			ensure_bash_pty_async_supported(args)?;
-		},
-		// Argument shapes follow the legacy schemas (see tool_definitions in
-		// ports.rs); malformed shapes fail as InvalidRequest before policy,
-		// deeper semantic errors (unknown task/phase, bad regex) surface from
-		// execution like the legacy tool results.
-		"todo" => {
-			ensure_only_keys(args, &["op", "list", "task", "phase", "items", "reason"])?;
-			if let Some(op) = args.get("op").filter(|value| !value.is_null()) {
-				let op = op
-					.as_str()
-					.ok_or_else(|| ApiError::invalid_request("\"op\" must be a valid operation"))?;
-				if !matches!(
-					op,
-					"init" | "start" | "done" | "rm" | "drop" | "block" | "unblock" | "append" | "view"
-				) {
-					return Err(ApiError::invalid_request("\"op\" must be a valid operation"));
-				}
-			}
-			let _ = optional_str(args, "task")?;
-			let _ = optional_str(args, "phase")?;
-			let _ = optional_str(args, "reason")?;
-			if let Some(items) = args.get("items").filter(|value| !value.is_null()) {
-				let items = items
-					.as_array()
-					.ok_or_else(|| ApiError::invalid_request("\"items\" must be an array of strings"))?;
-				// OMP todo.ts:83-86: a stray empty `items` on an op that
-				// ignores it (e.g. `view`) must not hard-reject.
-				if items.is_empty()
-					&& args.get("op").and_then(Value::as_str) != Some("view")
-				{
-					return Err(ApiError::invalid_request("\"items\" must contain at least one item"));
-				}
-				if items.iter().any(|item| !item.is_string()) {
-					return Err(ApiError::invalid_request("\"items\" must be an array of strings"));
-				}
-			}
-			if let Some(list) = args.get("list").filter(|value| !value.is_null()) {
-				let list = list
-					.as_array()
-					.ok_or_else(|| ApiError::invalid_request("\"list\" must be an array of phases"))?;
-				for entry in list {
-					ensure_only_keys(entry, &["phase", "items"])?;
-					// An empty phase name is allowed; the per-entry
-					// items rules below still apply.
-					let _ = required_str(entry, "phase")?;
-					let entry_items = entry
-						.get("items")
-						.and_then(Value::as_array)
-						.ok_or_else(|| {
-							ApiError::invalid_request("\"items\" must be an array of strings")
-						})?;
-					if entry_items.is_empty() {
-						return Err(ApiError::invalid_request(
-							"\"items\" must contain at least one item",
-						));
-					}
-					if entry_items.iter().any(|item| !item.is_string()) {
-						return Err(ApiError::invalid_request("\"items\" must be an array of strings"));
-					}
-				}
-			}
-		},
-		"think" => {
-			ensure_only_keys(args, &["thoughts"])?;
-			let _ = required_str(args, "thoughts")?;
-		},
-		"web_search" => {
-			ensure_only_keys(args, &["query", "recency", "limit", "max_tokens", "num_search_results", "temperature"])?;
-			let query = required_nonempty_str(args, "query")?;
-			if query.len() > config.max_text_bytes {
-				return Err(ApiError::invalid_request("search query exceeds maximum size"));
-			}
-			if let Some(recency) = optional_str(args, "recency")? {
-				if !matches!(recency, "day" | "week" | "month" | "year") {
-					return Err(ApiError::invalid_request(
-						"recency must be one of day, week, month, year",
-					));
-				}
-			}
-			let _ = optional_usize(args, "limit")?;
-			let _ = optional_usize(args, "max_tokens")?;
-			let _ = optional_usize(args, "num_search_results")?;
-			// `temperature` is accepted for schema parity and ignored.
-			let _ = optional_f64(args, "temperature")?;
-		},
-		"ask" => {
-			ensure_only_keys(args, &["questions"])?;
-			// Full shape/reserved-label validation lives in
-			// parse_ask_questions, shared with execution so the two
-			// cannot drift.
-			let _ = parse_ask_questions(args)?;
-		},
-		"ast_edit" => {
-			ensure_only_keys(args, &["ops", "paths"])?;
-			let _ = parse_ast_edit_ops(args)?;
-			let _ = parse_ast_edit_paths(args)?;
-		},
-		"eval" => {
-			ensure_only_keys(args, &["language", "code", "title", "timeout", "reset"])?;
-			let language = required_nonempty_str(args, "language")?;
-			if language != "py" {
-				return Err(ApiError::invalid_request(format!(
-					"unknown eval language `{language}` (expected py; js/rb/jl are not wired in this host)"
-				)));
-			}
-			let code = required_str(args, "code")?;
-			if code.len() > config.max_text_bytes {
-				return Err(ApiError::invalid_request("eval code exceeds maximum size"));
-			}
-			let _ = optional_str(args, "title")?;
-			let _ = optional_usize(args, "timeout")?;
-			let _ = optional_bool(args, "reset")?;
-		},
-		_ => return Err(ApiError::invalid_request(format!("unknown tool: {name}"))),
-	}
-	Ok(())
+	// All tools validate via their `Tool` impl (same messages).
+	let tool = shared_registry()
+		.by_name(name)
+		.ok_or_else(|| ApiError::invalid_request(format!("unknown tool: {name}")))?;
+	tool.validate(args, config.max_text_bytes)
 }
 
-/// Parse + normalize `ask` arguments (OMP TS ask.ts schema narrowing;
-/// legacy parse_questions/normalize_questions,
-/// crates/pi-agent/src/tools/ask.rs:176-222): at least one question and
-/// at least one option each, with no upper caps; reserved runtime labels
-/// and duplicate option labels are rejected, blank ids/questions/labels
-/// are rejected. Duplicate question ids are allowed (the UI keys answers
-/// positionally).
-fn parse_ask_questions(args: &Value) -> Result<Vec<AskQuestion>> {
-	let raw = args
-		.get("questions")
-		.and_then(Value::as_array)
-		.ok_or_else(|| ApiError::invalid_request("missing questions array"))?;
-	if raw.is_empty() {
-		return Err(ApiError::invalid_request("questions must contain at least one entry"));
-	}
-	let mut questions = Vec::with_capacity(raw.len());
-	for (index, entry) in raw.iter().enumerate() {
-		ensure_only_keys(entry, &["id", "question", "header", "options", "multi", "recommended"])?;
-		let id = required_nonempty_str(entry, "id")?.trim().to_string();
-		let question = required_nonempty_str(entry, "question")?.to_string();
-		let header = optional_str(entry, "header")?
-			.map(str::trim)
-			.filter(|text| !text.is_empty())
-			.map(str::to_string);
-		let raw_options = entry
-			.get("options")
-			.and_then(Value::as_array)
-			.ok_or_else(|| {
-				ApiError::invalid_request(format!("questions[{index}].options must be an array"))
-			})?;
-		if raw_options.is_empty() {
-			return Err(ApiError::invalid_request(format!(
-				"questions[{index}].options must contain at least one entry"
-			)));
-		}
-		let mut seen_labels: Vec<String> = Vec::new();
-		let mut options = Vec::with_capacity(raw_options.len());
-		for option in raw_options {
-			ensure_only_keys(option, &["label", "description", "preview"])?;
-			let label = required_nonempty_str(option, "label")?.trim().to_string();
-			if RESERVED_ASK_LABELS.contains(&label.as_str()) {
-				return Err(ApiError::invalid_request(format!(
-					"question \"{id}\": option label \"{label}\" is reserved by the runtime"
-				)));
-			}
-			if seen_labels.contains(&label) {
-				return Err(ApiError::invalid_request(format!(
-					"question \"{id}\": duplicate option label \"{label}\""
-				)));
-			}
-			seen_labels.push(label.clone());
-			let description = optional_str(option, "description")?
-				.map(str::trim)
-				.filter(|text| !text.is_empty())
-				.map(str::to_string);
-			let preview = optional_str(option, "preview")?
-				.filter(|text| !text.trim().is_empty())
-				.map(str::to_string);
-			options.push(AskOption { label, description, preview });
-		}
-		let multi = optional_bool(entry, "multi")?.unwrap_or(false);
-		let recommended = match entry.get("recommended") {
-			None | Some(Value::Null) => None,
-			Some(value) => Some(
-				value
-					.as_f64()
-					.filter(|n| n.is_finite() && n.fract() == 0.0)
-					.map(|n| n as i64)
-					.ok_or_else(|| ApiError::invalid_request("recommended must be an integer index"))?,
-			),
-		};
-		questions.push(AskQuestion { id, question, header, options, multi, recommended });
-	}
-	Ok(questions)
-}
-
-/// Format ask answers for the model (legacy format_question_result /
-/// format_single_question_response, crates/pi-agent/src/tools/ask.rs:252-326
-/// narrowed: no note, no timed_out suffix).
-fn format_ask_answers(questions: &[AskQuestion], answers: &[AskAnswer]) -> String {
-	fn one(question: &AskQuestion, answer: &AskAnswer) -> String {
-		if let Some(custom) = answer.custom_input.as_deref().filter(|text| !text.trim().is_empty()) {
-			return format!("{}: \"{}\"", question.id, custom.trim());
-		}
-		if answer.selected_options.is_empty() {
-			return if question.multi {
-				format!("{}: []", question.id)
-			} else {
-				format!("{}: (cancelled)", question.id)
-			};
-		}
-		if question.multi {
-			format!("{}: [{}]", question.id, answer.selected_options.join(", "))
-		} else {
-			format!("{}: {}", question.id, answer.selected_options[0])
-		}
-	}
-	if questions.len() == 1 {
-		let question = &questions[0];
-		let answer = &answers[0];
-		let mut parts: Vec<String> = Vec::new();
-		if !answer.selected_options.is_empty() {
-			parts.push(format!("User selected: {}", answer.selected_options.join(", ")));
-		}
-		if let Some(custom) = answer.custom_input.as_deref().filter(|text| !text.trim().is_empty()) {
-			parts.push(format!("User provided custom input: {}", custom.trim()));
-		}
-		if parts.is_empty() {
-			one(question, answer)
-		} else {
-			parts.join("\n")
-		}
-	} else {
-		format!(
-			"User answers:\n{}",
-			questions
-				.iter()
-				.zip(answers)
-				.map(|(q, a)| one(q, a))
-				.collect::<Vec<_>>()
-				.join("\n")
-		)
-	}
-}
-
-/// Parse ast_edit ops (legacy parse_ops,
-/// crates/pi-agent/src/tools/ast_edit.rs:434-476): 1..=16 entries,
-/// non-empty unique patterns.
-fn parse_ast_edit_ops(args: &Value) -> Result<Vec<(String, String)>> {
-	let entries = args
-		.get("ops")
-		.and_then(Value::as_array)
-		.ok_or_else(|| ApiError::invalid_request("missing 'ops' parameter"))?;
-	if entries.is_empty() || entries.len() > MAX_AST_EDIT_OPS {
-		return Err(ApiError::invalid_request(format!(
-			"`ops` must include 1..={MAX_AST_EDIT_OPS} op entries"
-		)));
-	}
-	let mut seen: Vec<String> = Vec::new();
-	let mut ops = Vec::with_capacity(entries.len());
-	for (index, entry) in entries.iter().enumerate() {
-		ensure_only_keys(entry, &["pat", "out"])?;
-		let pat = required_nonempty_str(entry, "pat")?.to_string();
-		let out = entry
-			.get("out")
-			.and_then(Value::as_str)
-			.ok_or_else(|| ApiError::invalid_request(format!("`ops[{index}].out` must be a string")))?
-			.to_string();
-		if seen.contains(&pat) {
-			return Err(ApiError::invalid_request(format!("Duplicate rewrite pattern: {pat}")));
-		}
-		seen.push(pat.clone());
-		ops.push((pat, out));
-	}
-	Ok(ops)
-}
-
-/// Parse ast_edit paths (legacy parse_paths,
-/// crates/pi-agent/src/tools/ast_edit.rs:478-501): 1..=64 non-blank strings.
-fn parse_ast_edit_paths(args: &Value) -> Result<Vec<String>> {
-	let entries = args
-		.get("paths")
-		.and_then(Value::as_array)
-		.ok_or_else(|| ApiError::invalid_request("missing 'paths' parameter"))?;
-	if entries.is_empty() || entries.len() > MAX_AST_EDIT_PATHS {
-		return Err(ApiError::invalid_request(format!(
-			"`paths` must include 1..={MAX_AST_EDIT_PATHS} entries"
-		)));
-	}
-	let mut paths = Vec::with_capacity(entries.len());
-	for (index, entry) in entries.iter().enumerate() {
-		let path = entry
-			.as_str()
-			.ok_or_else(|| ApiError::invalid_request(format!("`paths[{index}]` must be a string")))?;
-		if path.trim().is_empty() {
-			return Err(ApiError::invalid_request(format!("`paths[{index}]` must be a non-empty path")));
-		}
-		paths.push(path.to_string());
-	}
-	Ok(paths)
-}
 
 /// Application service: owns session lifecycle and dispatches protocol commands.
 pub struct AppHost {
@@ -4726,7 +3731,7 @@ mod tests {
 			.execute_tool_inner("ast_edit", &stage("baz", "qux", "b.txt"), &cancel, "")
 			.await
 			.expect("stage b");
-		assert_eq!(actor.ast_pending.len(), 2);
+		assert_eq!(actor.ast_pending.lock().unwrap().len(), 2);
 		// Resolve applies the newest (b) first, not the oldest staged (a).
 		let resolved = actor
 			.execute_tool_inner(
@@ -4744,13 +3749,13 @@ mod tests {
 			"foo",
 			"older preview still staged"
 		);
-		assert_eq!(actor.ast_pending.len(), 1);
+		assert_eq!(actor.ast_pending.lock().unwrap().len(), 1);
 		let rejected = actor
 			.execute_tool_inner("write", &json!({"path": "xd://reject", "content": "no"}), &cancel, "")
 			.await
 			.expect("reject");
 		assert!(rejected.ok);
-		assert_eq!(actor.ast_pending.len(), 0);
+		assert_eq!(actor.ast_pending.lock().unwrap().len(), 0);
 		// Reject with an empty queue succeeds (legacy pending.rs).
 		let rejected_empty = actor
 			.execute_tool_inner("write", &json!({"path": "xd://reject", "content": ""}), &cancel, "")
@@ -4791,9 +3796,9 @@ mod tests {
 		assert!(!partial.ok, "partial apply fails: {partial:?}");
 		assert_eq!(workspace.files.lock().expect("files")["a.txt"], "bar");
 		assert_eq!(workspace.files.lock().expect("files")["b.txt"], "foo");
-		assert_eq!(actor.ast_pending.len(), 1, "failed preview retained");
-		assert_eq!(actor.ast_pending[0].files.len(), 1, "only failed file retained");
-		assert_eq!(actor.ast_pending[0].files[0].path, "b.txt");
+		assert_eq!(actor.ast_pending.lock().unwrap().len(), 1, "failed preview retained");
+		assert_eq!(actor.ast_pending.lock().unwrap()[0].files.len(), 1, "only failed file retained");
+		assert_eq!(actor.ast_pending.lock().unwrap()[0].files[0].path, "b.txt");
 		workspace.write_failures.lock().expect("failures").clear();
 		let retried = actor
 			.execute_tool_inner(
@@ -4806,7 +3811,7 @@ mod tests {
 			.expect("retry resolve");
 		assert!(retried.ok, "retry ok: {retried:?}");
 		assert_eq!(workspace.files.lock().expect("files")["b.txt"], "bar");
-		assert!(actor.ast_pending.is_empty());
+		assert!(actor.ast_pending.lock().unwrap().is_empty());
 	}
 
 	#[tokio::test]
@@ -5071,9 +4076,9 @@ mod tests {
 		assert!(!resolved.ok, "stale file makes apply partial: {resolved:?}");
 		assert_eq!(workspace.files.lock().expect("files")["a.txt"], "bar", "fresh file applied");
 		assert_eq!(workspace.files.lock().expect("files")["b.txt"], "changed", "stale file untouched");
-		assert_eq!(actor.ast_pending.len(), 1, "preview retained");
-		assert_eq!(actor.ast_pending[0].files.len(), 1, "only the stale file retained");
-		assert_eq!(actor.ast_pending[0].files[0].path, "b.txt");
+		assert_eq!(actor.ast_pending.lock().unwrap().len(), 1, "preview retained");
+		assert_eq!(actor.ast_pending.lock().unwrap()[0].files.len(), 1, "only the stale file retained");
+		assert_eq!(actor.ast_pending.lock().unwrap()[0].files[0].path, "b.txt");
 		let content = resolved.content.expect("content");
 		assert!(content.contains("changed since preview"), "stale reason named: {content}");
 	}
