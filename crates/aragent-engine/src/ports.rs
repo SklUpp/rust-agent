@@ -777,6 +777,7 @@ pub fn turn_summaries(events: &[JournalEvent]) -> Vec<TurnSummary> {
 			| EventKind::ToolResult { turn_id, .. }
 			| EventKind::TurnFinished { turn_id, .. } => turn_id,
 			EventKind::SessionRenamed { .. } => continue,
+			EventKind::ContextCompacted { .. } => continue,
 		};
 		let index = match index_by_id.get(turn_id) {
 			Some(&index) => index,

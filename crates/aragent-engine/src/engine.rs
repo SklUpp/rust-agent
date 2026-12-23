@@ -1026,7 +1026,7 @@ impl SessionActor {
 			return None;
 		}
 		let usage = data.usage.as_ref().filter(|usage| usage.has_token_counts())?;
-		Some(self.context_for_usage(usage, data.model.as_deref()))
+		self.context_for_usage(usage, data.model.as_deref())
 	}
 
 	fn context_for_usage(&self, usage: &ModelUsage, model: Option<&str>) -> Option<ContextUsage> {
