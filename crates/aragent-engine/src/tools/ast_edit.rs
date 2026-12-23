@@ -86,6 +86,15 @@ impl Tool for AstEditTool {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
+			// Internal staged-op shape is only reachable via the write
+			// tool's xd:// dispatch (depth ≥ 1, where the outer write
+			// already passed policy/approval). A direct depth-0 call
+			// must not apply/reject staged edits behind that gate.
+			if ctx.depth == 0 && args.get("op").is_some() {
+				return Err(ApiError::invalid_request(
+					"\"op\" is internal: resolve staged edits via write xd://resolve",
+				));
+			}
 			// Staged-op routing (xd://resolve|reject via the write
 			// tool's generic dispatch): handled here over ast_state.
 			match args.get("op").and_then(Value::as_str) {
