@@ -309,12 +309,11 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun evalTitleBecomesCollapsedInputWithLanguageFallback() {
+    fun evalTitleBecomesCollapsedInput() {
         val titled = presentation("eval", """{"language":"py","code":"x","title":"Run checks"}""")
         assertEquals("Run checks", titled.collapsedInput)
+        assertEquals("Run checks", titled.targetLine)
         assertEquals(emptyList<String>(), titled.factsLines)
-        val untitled = presentation("eval", """{"language":"py","code":"x"}""")
-        assertEquals("Py", untitled.collapsedInput)
         assertEquals(
             setOf("title"),
             headerDeclaredArgKeys(
@@ -323,6 +322,30 @@ class ToolPresentationTest {
                 "Run checks",
             ),
         )
+    }
+
+    @Test
+    fun evalNoTitleHasNoHeaderSegment() {
+        val untitled = presentation("eval", """{"language":"py","code":"x"}""")
+        assertEquals("", untitled.collapsedInput)
+        assertEquals("", untitled.targetLine)
+        val blankTitle = presentation("eval", """{"language":"py","code":"x","title":"   "}""")
+        assertEquals("", blankTitle.collapsedInput)
+        // Language is not declared by the header when there is no title.
+        assertEquals(
+            emptySet<String>(),
+            headerDeclaredArgKeys("eval", strArgs("language" to "py", "code" to "x"), ""),
+        )
+        assertEquals(
+            emptySet<String>(),
+            headerDeclaredArgKeys("eval", strArgs("language" to "py", "code" to "x"), "Py"),
+        )
+    }
+
+    @Test
+    fun factsGenericBlankValuesDroppedNoDanglingSegment() {
+        val p = presentation("custom_tool", """{"path":"src/Foo.kt","mode":"","count":3}""")
+        assertEquals(listOf("3"), p.factsLines)
     }
 
     @Test

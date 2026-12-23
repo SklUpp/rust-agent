@@ -5,6 +5,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -245,6 +248,51 @@ class ChatUiMachinesTest {
             androidx.compose.ui.unit.Velocity.Zero,
         )
         assertEquals(0f, gate.accumulatedPx)
+    }
+
+    // ---- grouped child label + realtime elapsed ----
+
+    @Test
+    fun groupedTodoChildLabelUsesFactsWhenCollapsedBlank() {
+        fun todo(id: String, args: String, detailsJson: String) = buildToolPresentation(
+            ToolRun(id = id, name = "todo", args = args, running = false, detailsJson = detailsJson),
+        )
+        val append = todo(
+            "1",
+            """{"op":"append","items":["x"]}""",
+            """{"phases":[{"name":"P","tasks":[{"content":"x","status":"completed"},{"content":"y","status":"pending"}]}]}""",
+        )
+        val start = todo(
+            "2",
+            """{"op":"start","task":"x"}""",
+            """{"phases":[{"name":"P","tasks":[{"content":"x","status":"pending"}]}]}""",
+        )
+        assertEquals("append | 1/2", groupedChildLabel("todo", append))
+        assertEquals("start | 0/1", groupedChildLabel("todo", start))
+        assertNotEquals(groupedChildLabel("todo", append), groupedChildLabel("todo", start))
+        val read = buildToolPresentation(
+            ToolRun(id = "3", name = "read", args = """{"path":"src/Foo.kt"}""", running = false),
+        )
+        assertEquals("src/Foo.kt", groupedChildLabel("read", read))
+        val evalNoTitle = buildToolPresentation(
+            ToolRun(id = "4", name = "eval", args = """{"language":"py","code":"x"}""", running = false),
+        )
+        assertEquals("Eval", groupedChildLabel("eval", evalNoTitle))
+    }
+
+    @Test
+    fun runningElapsedLabelFormatsAndGatesTicker() {
+        val running = ToolRun(id = "r", name = "bash", args = "{}", running = true, startedAt = 1_000L)
+        assertTrue(runningElapsedTickEnabled(running))
+        assertEquals("0ms", runningElapsedLabel(running, nowMs = 1_000L))
+        assertEquals("1.5s", runningElapsedLabel(running, nowMs = 2_500L))
+        assertNull(runningElapsedLabel(running, nowMs = 500L))
+        assertNull(runningElapsedLabel(running.copy(startedAt = null), nowMs = 2_500L))
+        assertFalse(runningElapsedTickEnabled(running.copy(startedAt = null)))
+        val finished = running.copy(running = false, finishedAt = 3_500L)
+        assertFalse(runningElapsedTickEnabled(finished))
+        assertNull(runningElapsedLabel(finished, nowMs = 9_000L))
+        assertEquals("2.5s", toolElapsedLabel(finished))
     }
 
 }

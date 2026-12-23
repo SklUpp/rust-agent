@@ -74,8 +74,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.SpanStyle
@@ -110,6 +110,51 @@ internal fun toolElapsedLabel(tool: ToolRun): String? {
     val elapsedMs = finish - start
     if (elapsedMs <= 0) return null
     return formatDuration(elapsedMs)
+}
+
+/** Ticking elapsed label for a still-running tool, same [formatDuration]
+ *  scale as the finished [toolElapsedLabel]; null when not running, when
+ *  the start instant is missing, or when [nowMs] precedes it. */
+internal fun runningElapsedLabel(tool: ToolRun, nowMs: Long): String? {
+    if (!tool.running) return null
+    val start = tool.startedAt ?: return null
+    val elapsedMs = nowMs - start
+    if (elapsedMs < 0) return null
+    return formatDuration(elapsedMs)
+}
+
+/** Whether the realtime elapsed ticker should run for [tool]. */
+internal fun runningElapsedTickEnabled(tool: ToolRun): Boolean =
+    tool.running && tool.startedAt != null
+
+/** Wall clock ticking once per second while [ticking]; frozen otherwise
+ *  (the loop is cancelled with the effect when ticking stops). */
+@Composable
+internal fun rememberRunningElapsedNow(ticking: Boolean): Long {
+    var nowMs by remember(ticking) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(ticking) {
+        if (ticking) {
+            nowMs = System.currentTimeMillis()
+            while (true) {
+                kotlinx.coroutines.delay(1_000L)
+                nowMs = System.currentTimeMillis()
+            }
+        }
+    }
+    return nowMs
+}
+
+/** Label of a grouped child row: its collapsed input when present; a todo
+ *  (blank collapsed input by design) falls back to its facts (`op`,
+ *  progress) joined ` | ` so grouped todo calls stay distinguishable;
+ *  anything else falls back to the header verb. */
+internal fun groupedChildLabel(toolName: String, presentation: ToolPresentation): String {
+    if (presentation.collapsedInput.isNotBlank()) return presentation.collapsedInput
+    if (toolName.equals("todo", ignoreCase = true)) {
+        val facts = presentation.factsLines.filter { it.isNotBlank() }
+        if (facts.isNotEmpty()) return facts.joinToString(" | ")
+    }
+    return presentation.header
 }
 
 
@@ -309,6 +354,7 @@ fun ToolExecutionCard(
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val runningAlpha = rememberRunningTitleAlpha(tool.running)
+    val runningNowMs = rememberRunningElapsedNow(runningElapsedTickEnabled(tool))
     val titleColor = accent
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
@@ -329,9 +375,9 @@ fun ToolExecutionCard(
                 .padding(horizontal = LocalAragentSpacingTokens.current.md),
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
-            val expandContentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
+            val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
             Row(
-                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget).semantics { contentDescription = expandContentDescription },
+                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget).semantics { stateDescription = expandStateDescription },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
@@ -357,7 +403,7 @@ fun ToolExecutionCard(
                             append(" | ")
                             append(fact)
                         }
-                        toolElapsedLabel(tool)?.let {
+                        (toolElapsedLabel(tool) ?: runningElapsedLabel(tool, runningNowMs))?.let {
                             withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
                                 append(" | ")
                                 append(it)
@@ -468,6 +514,7 @@ fun GroupedToolExecutionCard(
         MaterialTheme.colorScheme.onSurfaceVariant
     }
     val runningAlpha = rememberRunningTitleAlpha(tools.any { it.running })
+    val groupNowMs = rememberRunningElapsedNow(tools.any { runningElapsedTickEnabled(it) })
     val groupDiffStats = presentations.fold(DiffStats(0, 0)) { acc, presentation ->
         val stats = diffStatsOf(presentation.diffLines)
         DiffStats(added = acc.added + stats.added, removed = acc.removed + stats.removed)
@@ -487,9 +534,9 @@ fun GroupedToolExecutionCard(
             .padding(horizontal = LocalAragentSpacingTokens.current.md),
         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
     ) {
-        val groupExpandContentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
+        val groupExpandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
         Row(
-            modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget).semantics { contentDescription = groupExpandContentDescription },
+            modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget).semantics { stateDescription = groupExpandStateDescription },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
@@ -523,10 +570,10 @@ fun GroupedToolExecutionCard(
             tools.forEachIndexed { index, tool ->
                 val presentation = presentations[index]
                 val branch = if (index < tools.lastIndex) "├─" else "└─"
-                val labelText = presentation.collapsedInput.ifBlank { presentation.header }
+                val labelText = groupedChildLabel(tool.name, presentation)
                 val label = if (tool.name.equals("todo", ignoreCase = true)) endTruncate(labelText) else middleTruncate(labelText)
                 val childOpen = tool.id in expandedChildren
-                val childExpandContentDescription = stringResource(if (childOpen) R.string.tool_collapse_details else R.string.tool_expand_details)
+                val childStateDescription = stringResource(if (childOpen) R.string.tool_collapse_details else R.string.tool_expand_details)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -534,12 +581,12 @@ fun GroupedToolExecutionCard(
                         .clickable {
                             expansion = groupExpansionOnChildTap(expansion, tool.id)
                         }
-                        .semantics { contentDescription = childExpandContentDescription },
+                        .semantics { stateDescription = childStateDescription },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (!(expanded && childOpen)) {
                         Text(
-                            text = "$branch $label",
+                            text = "$branch $label" + runningElapsedLabel(tool, groupNowMs)?.let { " | $it" }.orEmpty(),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

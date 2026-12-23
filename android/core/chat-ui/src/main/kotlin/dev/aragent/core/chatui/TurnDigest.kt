@@ -117,7 +117,11 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
             // A failure counts as fixed only when the SAME tool on the
             // SAME target later succeeds (an unrelated success after an
             // intentional probe failure is not a fix).
-            val failureTarget = if (name == "eval") tool.args else presentation.collapsedInput
+            val failureTarget = when (name) {
+                "eval" -> tool.args
+                "todo" -> todoFailureTarget(tool)
+                else -> presentation.collapsedInput
+            }
             val failureKey = name + "|" + failureTarget
             if (tool.isError && !tool.isBenignSkip()) {
                 pendingFailureIds.getOrPut(failureKey) { ArrayList() } += tool.id

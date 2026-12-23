@@ -106,6 +106,23 @@ class PrototypeLogicTest {
     }
 
     @Test
+    fun digestTodoFailureFixedOnlyBySameTaskSuccess() {
+        val failing = tool("1", "todo", """{"op":"start","task":"Fix lint"}""", isError = true)
+        val otherTask = tool("2", "todo", """{"op":"start","task":"Fix tests"}""")
+        val sameRetry = tool("3", "todo", """{"op":"start","task":"Fix lint"}""")
+        assertEquals(0, summarizeTurnDigest(listOf(failing, otherTask)).errorsFixed)
+        assertEquals(
+            setOf("1"),
+            summarizeTurnDigest(listOf(failing, otherTask, sameRetry)).fixedErrorIds,
+        )
+        val appendFail = tool("4", "todo", """{"op":"append","items":["Ship A"]}""", isError = true)
+        val appendOther = tool("5", "todo", """{"op":"append","items":["Ship B"]}""")
+        val appendSame = tool("6", "todo", """{"op":"append","items":["Ship A"]}""")
+        assertEquals(0, summarizeTurnDigest(listOf(appendFail, appendOther)).errorsFixed)
+        assertEquals(1, summarizeTurnDigest(listOf(appendFail, appendOther, appendSame)).errorsFixed)
+    }
+
+    @Test
     fun digestBenignSkippedBashCountsNeitherWay() {
         val digest = summarizeTurnDigest(
             listOf(

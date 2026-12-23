@@ -539,9 +539,6 @@ private fun collapsedInputLine(
             ?: partialStringField(tool.argsPreview, "query")
         "eval" -> verbatimStringArg(args, "title")?.trim()?.takeIf { it.isNotEmpty() }
             ?: partialStringField(tool.args, "title")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: verbatimStringArg(args, "language")
-                ?.replaceFirstChar { it.uppercase() }
-            ?: partialStringField(tool.args, "language")
         "ask" -> toolTargetSummary(toolName, args)
             ?: partialStringField(tool.args, "question")
             ?: partialStringField(tool.argsPreview, "question")
@@ -558,6 +555,53 @@ private fun collapsedInputLine(
             ?: partialStringField(tool.args, "path", "pattern", "query", "pat")
     }
     return raw?.replace('\n', ' ')?.trim().orEmpty()
+}
+
+/** Stable same-target key for a finished todo call: `op` (+`phase`) and
+ *  the targeted task/item texts from its args (singular `task`/`item`,
+ *  `items`/`list`/`tasks` entries, string or content-bearing objects).
+ *  Todo's collapsed header input is blank by design, so digest failure
+ *  matching cannot reuse it; texts are whitespace-collapsed and bounded
+ *  so retries of the same operation match while different tasks do not.
+ *  Falls back to the bounded raw args when nothing structured parses. */
+internal fun todoFailureTarget(tool: ToolRun): String {
+    val args = parseToolArgs(tool.args)
+    fun bounded(raw: String?): String? =
+        raw?.replace(Regex("\\s+"), " ")?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+    val op = bounded(
+        verbatimStringArg(args, "op")
+            ?: partialStringField(tool.args, "op")
+            ?: partialStringField(tool.argsPreview, "op"),
+    )
+    val phase = bounded(verbatimStringArg(args, "phase"))
+    val texts = ArrayList<String>()
+    fun collect(value: JsonValue?) {
+        when (value) {
+            is JsonValue.Str -> bounded(value.value)?.let { texts += it }
+            is JsonValue.Arr -> value.items.forEach { collect(it) }
+            is JsonValue.Obj -> {
+                val direct = listOf("content", "name", "title", "task", "item")
+                    .firstNotNullOfOrNull { key -> (value.entries[key] as? JsonValue.Str)?.value }
+                if (direct != null) {
+                    bounded(direct)?.let { texts += it }
+                } else {
+                    collect(value.entries["items"])
+                    collect(value.entries["list"])
+                    collect(value.entries["tasks"])
+                }
+            }
+            else -> Unit
+        }
+    }
+    bounded(verbatimStringArg(args, "task") ?: partialStringField(tool.args, "task"))
+        ?.let { texts += it }
+    bounded(verbatimStringArg(args, "item"))?.let { texts += it }
+    collect(args?.get("items"))
+    collect(args?.get("list"))
+    collect(args?.get("tasks"))
+    val parts = listOfNotNull(op?.let { "op:$it" }, phase?.let { "phase:$it" }) + texts
+    val target = parts.joinToString("|").take(240)
+    return target.ifEmpty { tool.args.trim().take(200) }
 }
 
 
@@ -1008,7 +1052,7 @@ private fun factsPresentation(
             val declared = headerDeclaredArgKeys(toolName, args, collapsedInput)
             args.entries
                 .filter { it.key !in declared }
-                .map { (_, value) -> inlineValue(value) }
+                .mapNotNull { (_, value) -> inlineValue(value).takeIf { it.isNotBlank() } }
         }
     }
 }
@@ -1029,7 +1073,7 @@ internal fun headerDeclaredArgKeys(
         "eval" -> if ((args["title"] as? JsonValue.Str)?.value?.isNotBlank() == true) {
             setOf("title")
         } else {
-            setOf("language")
+            emptySet()
         }
         "ask" -> setOf("questions", "question")
         "edit", "apply_patch", "read", "write" -> pathKeys
