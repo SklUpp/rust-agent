@@ -46,7 +46,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import kotlinx.serialization.json.putJsonArray
 
 data class UiSession(
     val id: String,
@@ -239,22 +238,8 @@ class AgentChatViewModel(
 
     private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
-    // Sessions mid-rewind: live events are dropped in applyEvent until
-    // the reload lands and the bridge queue is drained (rewind reuses
-    // seqs, so stale cancelled-turn events would pass the watermark).
-    private val rewindSuppressedSessionIds = mutableSetOf<String>()
-    // Bumped when a session enters rewind suppression. A poll batch
-    // captures the epoch at drainEvents; a batch still in flight when
-    // suppression begins (parsed during suspension) carries the old
-    // epoch, so applyEvents drops its durable events for the session.
-    @Volatile
-    private var rewindEpoch = 0L
-    // Session targeted by the latest rewind (set with the epoch bump,
-    // kept after suppression ends): applyEvents must still drop a
-    // stale-epoch batch's events for this session even though it is
-    // no longer in rewindSuppressedSessionIds.
-    @Volatile
-    private var rewindTargetSessionId: String? = null
+    // Rewind suppression set/epoch/target + drain: see RewindController.
+    private val rewindController = RewindController()
     private var connectJob: Job? = null
     private var routerPollJob: Job? = null
     private var routerRefreshJob: Job? = null
@@ -267,19 +252,22 @@ class AgentChatViewModel(
      *  `turn_id|attempt|slot` until the provider identity resolves;
      *  dropped when the call binds or the turn finishes. */
     private val pendingPartialArgs = mutableMapOf<String, String>()
-    /** Per-session composer drafts (input + staged attachments), saved
-     *  on switch/create/delete/disconnect and restored on open; an
-     *  absent entry means an empty draft (new session). */
-    private val sessionDrafts = mutableMapOf<String, Pair<String, List<UiAttachment>>>()
+    // Per-session composer drafts: see DraftStore.
+    private val draftStore = DraftStore()
+    // Approval/ask pending-state + respond round-trips: see AskCoordinator.
+    private val askCoordinator = AskCoordinator(
+        state = _state,
+        scope = viewModelScope,
+        sendRequest = { method, params -> sendRequest(method, params) },
+        responseError = { response -> responseError(response) },
+        responseErrorCode = { response -> responseErrorCode(response) },
+        toolArgs = { callId -> knownToolCalls[callId]?.args.orEmpty() },
+    )
 
-    private fun saveCurrentDraft() {
-        val snapshot = _state.value
-        val sessionId = snapshot.sessionId?.takeIf { it.isNotBlank() } ?: return
-        sessionDrafts[sessionId] = snapshot.input to snapshot.pendingAttachments
-    }
+    private fun saveCurrentDraft() = draftStore.saveCurrent(_state.value)
 
     private fun savedDraft(sessionId: String): Pair<String, List<UiAttachment>> =
-        sessionDrafts[sessionId] ?: ("" to emptyList())
+        draftStore.saved(sessionId)
     private var foreground = false
     private val pollWake = Channel<Unit>(Channel.CONFLATED)
     private var activeTurnStarted = false
@@ -987,7 +975,7 @@ class AgentChatViewModel(
                 } else {
                     fetchSessions()
                 }
-                sessionDrafts.remove(id)
+                draftStore.remove(id)
             }
             return
         }
@@ -997,7 +985,7 @@ class AgentChatViewModel(
         } else {
             fetchSessions()
         }
-        sessionDrafts.remove(id)
+        draftStore.remove(id)
     }
 
     /**
@@ -1100,9 +1088,7 @@ class AgentChatViewModel(
         val inputAtStart = snapshot.input
         val attachmentsAtStart = snapshot.pendingAttachments.toList()
         _state.update { it.copy(sessionBusy = true) }
-        rewindSuppressedSessionIds.add(sessionId)
-        rewindEpoch++
-        rewindTargetSessionId = sessionId
+        rewindController.begin(sessionId)
         viewModelScope.launch {
             var rewound = false
             try {
@@ -1144,12 +1130,8 @@ class AgentChatViewModel(
                 // suppressed window may have dropped legit events, so
                 // resync from a fresh snapshot before unsuppressing.
                 if (!rewound) runCatching { openSessionInternal(sessionId) }
-                runCatching {
-                    var drains = 0
-                    while (runtime.drainEvents().isNotEmpty() && drains++ < 100) {
-                    }
-                }
-                rewindSuppressedSessionIds.remove(sessionId)
+                runCatching { rewindController.drain(runtime) }
+                rewindController.end(sessionId)
                 _state.update { it.copy(sessionBusy = false) }
             }
         }
@@ -2101,94 +2083,11 @@ class AgentChatViewModel(
         }
     }
 
-    fun respondApproval(allow: Boolean) {
-        val snapshot = _state.value
-        val approval = snapshot.approval ?: return
-        if (snapshot.approvalSubmitting) return
-        _state.update { it.copy(approvalSubmitting = true) }
-        viewModelScope.launch {
-            val response = sendRequest(
-                "approval.respond",
-                buildJsonObject {
-                    put("request_id", approval.requestId)
-                    put("allow", allow)
-                },
-            )
-            val ok = response.boolOrNull("ok") == true
-            if (ok) {
-                _state.update { state ->
-                    if (state.approval?.requestId == approval.requestId) {
-                        state.copy(approval = null, approvalSubmitting = false)
-                    } else {
-                        state.copy(approvalSubmitting = false)
-                    }
-                }
-            } else if (responseErrorCode(response) == "NotFound") {
-                _state.update { state ->
-                    if (state.approval?.requestId == approval.requestId) {
-                        state.copy(approval = null, approvalSubmitting = false)
-                    } else {
-                        state.copy(approvalSubmitting = false)
-                    }
-                }
-            } else {
-                _state.update {
-                    it.copy(approvalSubmitting = false, error = responseError(response))
-                }
-            }
-        }
-    }
+    fun respondApproval(allow: Boolean) = askCoordinator.respondApproval(allow)
 
     /** Answer the pending `ask` prompt (mirrors respondApproval). */
-    fun respondAsk(answers: List<UiAskAnswer>, cancelled: Boolean) {
-        val snapshot = _state.value
-        val ask = snapshot.ask ?: return
-        if (snapshot.askSubmitting) return
-        _state.update { it.copy(askSubmitting = true) }
-        launchAskResponse(ask.requestId, answers, cancelled)
-    }
-
-    private fun launchAskResponse(requestId: String, answers: List<UiAskAnswer>, cancelled: Boolean) {
-        viewModelScope.launch {
-            val response = sendRequest(
-                "ask.respond",
-                buildJsonObject {
-                    put("request_id", requestId)
-                    put("cancelled", cancelled)
-                    putJsonArray("answers") {
-                        answers.forEach { answer ->
-                            add(
-                                buildJsonObject {
-                                    put("id", answer.id)
-                                    putJsonArray("selected_options") {
-                                        answer.selectedOptions.forEach { add(JsonPrimitive(it)) }
-                                    }
-                                    val custom = answer.customInput.trim()
-                                    if (custom.isNotEmpty()) {
-                                        put("custom_input", custom)
-                                    }
-                                },
-                            )
-                        }
-                    }
-                },
-            )
-            val ok = response.boolOrNull("ok") == true
-            if (ok || responseErrorCode(response) == "NotFound") {
-                _state.update { state ->
-                    if (state.ask?.requestId == requestId) {
-                        state.copy(ask = null, askSubmitting = false)
-                    } else {
-                        state.copy(askSubmitting = false)
-                    }
-                }
-            } else {
-                _state.update {
-                    it.copy(askSubmitting = false, error = responseError(response))
-                }
-            }
-        }
-    }
+    fun respondAsk(answers: List<UiAskAnswer>, cancelled: Boolean) =
+        askCoordinator.respondAsk(answers, cancelled)
 
     private suspend fun start() {
         saveCurrentDraft()
@@ -2433,7 +2332,7 @@ class AgentChatViewModel(
                     handleDisconnected()
                     break
                 }
-                val batchEpoch = rewindEpoch
+                val batchEpoch = rewindController.epoch
                 val batchSessionId = _state.value.sessionId
                 val rawEvents = runtime.drainEvents()
                 var malformedDurable = false
@@ -2555,11 +2454,7 @@ class AgentChatViewModel(
             }
             flushDeltas()
             val eventSession = event.stringOrNull("session_id")
-            if (
-                batchEpoch != rewindEpoch &&
-                eventSession != null &&
-                eventSession == rewindTargetSessionId
-            ) {
+            if (rewindController.isStaleBatch(batchEpoch, eventSession)) {
                 // Batch was drained before suppression began (parsed
                 // during suspension): its events — durable
                 // (assistant.message, tool.result, …) and ephemeral
@@ -2707,7 +2602,7 @@ class AgentChatViewModel(
     private fun applyEvent(event: JsonObject) {
         val eventSession = event.stringOrNull("session_id")
         if (eventSession != null && eventSession != _state.value.sessionId) return
-        if (eventSession != null && eventSession in rewindSuppressedSessionIds) return
+        if (rewindController.isSuppressed(eventSession)) return
         val type = event.stringOrNull("type") ?: return
         if (isDurableEventType(type) && !acceptDurableEvent(event)) return
         when (type) {
@@ -3223,67 +3118,8 @@ class AgentChatViewModel(
                     )
                 }
             }
-            "approval.requested" -> {
-                val requestId = event.stringOrNull("request_id") ?: return
-                val callId = event.stringOrNull("call_id").orEmpty()
-                val tool = event.stringOrNull("tool") ?: "tool"
-                val summary = event.stringOrNull("summary") ?: ""
-                val eventArgs = event.objectOrNull("arguments")?.toString().orEmpty()
-                val args = eventArgs.ifBlank { knownToolCalls[callId]?.args.orEmpty() }
-                _state.update {
-                    it.copy(
-                        approval = UiApproval(
-                            requestId = requestId,
-                            tool = tool,
-                            summary = summary,
-                            callId = callId,
-                            args = args,
-                        ),
-                        approvalSubmitting = false,
-                    )
-                }
-            }
-            "ask.requested" -> {
-                val requestId = event.stringOrNull("request_id") ?: return
-                val callId = event.stringOrNull("call_id").orEmpty()
-                val rawQuestions = event["questions"] as? kotlinx.serialization.json.JsonArray
-                val questions = rawQuestions?.mapNotNull { element ->
-                    val obj = element as? JsonObject ?: return@mapNotNull null
-                    val qid = obj.stringOrNull("id") ?: return@mapNotNull null
-                    val qtext = obj.stringOrNull("question") ?: return@mapNotNull null
-                    val rawOptions = obj["options"] as? kotlinx.serialization.json.JsonArray
-                    val options = rawOptions?.mapNotNull { opt ->
-                        val o = opt as? JsonObject ?: return@mapNotNull null
-                        val label = o.stringOrNull("label") ?: return@mapNotNull null
-                        UiAskOption(
-                            label = label,
-                            description = o.stringOrNull("description").orEmpty(),
-                            preview = o.stringOrNull("preview").orEmpty(),
-                        )
-                    }.orEmpty()
-                    UiAskQuestion(
-                        id = qid,
-                        question = qtext,
-                        header = obj.stringOrNull("header").orEmpty(),
-                        options = options,
-                        multi = obj.boolOrNull("multi") ?: false,
-                        recommended = obj.doubleOrNull("recommended")?.toInt(),
-                    )
-                }.orEmpty()
-                if (questions.isNotEmpty()) {
-                    _state.update {
-                        it.copy(
-                            ask = UiAsk(requestId = requestId, callId = callId, questions = questions),
-                            askSubmitting = false,
-                        )
-                    }
-                } else {
-                    // No parsable questions: no card can be shown, so cancel
-                    // immediately instead of leaving the engine waiting.
-                    Log.w(TAG, "ask.requested with no parsable questions; cancelling request_id=$requestId")
-                    launchAskResponse(requestId, emptyList(), cancelled = true)
-                }
-            }
+            "approval.requested" -> askCoordinator.onApprovalRequested(event)
+            "ask.requested" -> askCoordinator.onAskRequested(event)
             "turn.finished" -> {
                 val status = event.stringOrNull("status") ?: "completed"
                 val error = event.objectOrNull("error")
@@ -3553,10 +3389,10 @@ class AgentChatViewModel(
 
 internal fun isRouterStopSuccessful(resultCode: Int): Boolean = resultCode == 0
 
-private fun JsonObject.stringOrNull(key: String): String? =
+internal fun JsonObject.stringOrNull(key: String): String? =
     (this[key] as? JsonPrimitive)?.contentOrNull
 
-private fun JsonObject.boolOrNull(key: String): Boolean? =
+internal fun JsonObject.boolOrNull(key: String): Boolean? =
     (this[key] as? JsonPrimitive)?.booleanOrNull
 
 private fun JsonObject.longOrNull(key: String): Long? {
@@ -3564,12 +3400,12 @@ private fun JsonObject.longOrNull(key: String): Long? {
     return primitive.longOrNull ?: primitive.contentOrNull?.toLongOrNull()
 }
 
-private fun JsonObject.doubleOrNull(key: String): Double? {
+internal fun JsonObject.doubleOrNull(key: String): Double? {
     val primitive = this[key] as? JsonPrimitive ?: return null
     return primitive.doubleOrNull ?: primitive.contentOrNull?.toDoubleOrNull()
 }
 
-private fun JsonObject.objectOrNull(key: String): JsonObject? = this[key] as? JsonObject
+internal fun JsonObject.objectOrNull(key: String): JsonObject? = this[key] as? JsonObject
 
 private fun JsonObject.validTimestampOrNull(key: String = "ts"): Long? =
     longOrNull(key)?.takeIf { it > 0L }
