@@ -1,6 +1,6 @@
 use std::{
 	fs::{self, File},
-	io::{BufRead, BufReader, Seek, SeekFrom, Write},
+	io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
 	path::{Path, PathBuf},
 };
 

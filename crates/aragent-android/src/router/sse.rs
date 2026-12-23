@@ -88,6 +88,7 @@ mod tests {
 
 	use aragent_engine::{DeltaCallback, ErrorCode, ModelDelta};
 	use serde_json::json;
+	use futures::StreamExt;
 
 	use super::*;
 
