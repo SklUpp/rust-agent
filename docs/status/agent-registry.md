@@ -150,6 +150,7 @@ domain: core
 | ClosureCardsA / ClosureApprovalA | Requirements closure: плоский digest-список инструментов + inline-раскрытие, collapsed edit без строк, eval-title/diff full-view; Stopped kind + approval receipt (`f7f132b`, `af5216c`, merge `0bebafd`) |
 | FixRoundA | Fix-раунд по QA с устройства: 48dp-шапки, digest группы без вложенности, статус без дублей, отмена ×1, Ask auto-expand, нейтральные заголовки, xd-имена, разделители `\|`, diff в конец edit |
 | MockupElabA-2 (v9–v10) | Мокапы v9 (research adoption) → v10 (requirements closure: flat digest, header-only collapsed, diff full-view, approval receipt) |
+| DigestFlatA / HeaderDiffEndA | Плоский digest без группировки/автораскрытия; diff-stats в конец заголовка |
 
 ## Ревьюеры (по областям)
 

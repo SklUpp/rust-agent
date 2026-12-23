@@ -406,9 +406,9 @@ fun ToolExecutionCard(
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                 )
             }
-            Box(modifier = Modifier.padding(start = 18.dp, bottom = if (expanded) LocalAragentSpacingTokens.current.xs else 0.dp)) {
-                Column {
-                    FoldVisibility(visible = expanded) {
+            FoldVisibility(visible = expanded) {
+                Box(modifier = Modifier.padding(start = 18.dp, bottom = LocalAragentSpacingTokens.current.xs)) {
+                    Column {
                         ExpandedToolPreview(
                             presentation = presentation,
                             isError = failed,
