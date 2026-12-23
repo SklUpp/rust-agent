@@ -1294,6 +1294,12 @@ impl SessionActor {
 			{
 				return result;
 			}
+			// Sanitize-once gate (see `build_model_request`): re-sanitize
+			// in place only after a dirtying append, before the request
+			// borrows the stored history for this step.
+			if !self.history_clean {
+				self.sanitize_in_place();
+			}
 			let request = self.build_model_request(&input.model, &context_blocks);
 			let receipt = match self.consume_attempt(turn_id, &cancel, &request, &mut state).await {
 				AttemptOutcome::Response(receipt) => receipt,
@@ -2752,18 +2758,18 @@ mod tests {
 
 	struct ScriptedModel {
 		responses: Mutex<std::collections::VecDeque<ModelResponse>>,
-		requests: Arc<Mutex<Vec<ModelRequest>>>,
+		requests: Arc<Mutex<Vec<Vec<Message>>>>,
 	}
 
 	#[async_trait::async_trait]
 	impl ModelGateway for ScriptedModel {
 		async fn stream(
 			&self,
-			request: ModelRequest,
+			request: ModelRequest<'_>,
 			_cancel: CancelSignal,
 			_on_delta: DeltaCallback,
 		) -> Result<ModelResponse> {
-			self.requests.lock().expect("requests").push(request);
+			self.requests.lock().expect("requests").push(request.materialized_messages());
 			Ok(self
 				.responses
 				.lock()
@@ -3730,7 +3736,7 @@ mod tests {
 		wait_for_terminal(&sink_events, 2).await;
 		let recorded = requests.lock().expect("requests");
 		assert_eq!(recorded.len(), 6);
-		let second_messages = &recorded[3].messages;
+		let second_messages = &recorded[3];
 		assert!(
 			second_messages
 				.iter()
@@ -3783,7 +3789,7 @@ mod tests {
 		impl ModelGateway for EmitThenFail {
 			async fn stream(
 				&self,
-				_request: ModelRequest,
+				_request: ModelRequest<'_>,
 				_cancel: CancelSignal,
 				on_delta: DeltaCallback,
 			) -> Result<ModelResponse> {
@@ -3847,7 +3853,7 @@ mod tests {
 		impl ModelGateway for ConflictThenOk {
 			async fn stream(
 				&self,
-				_request: ModelRequest,
+				_request: ModelRequest<'_>,
 				_cancel: CancelSignal,
 				_on_delta: DeltaCallback,
 			) -> Result<ModelResponse> {
@@ -4297,13 +4303,13 @@ mod tests {
 		struct GatedFirstModel {
 			release: Arc<tokio::sync::Notify>,
 			calls: Arc<Mutex<usize>>,
-			requests: Arc<Mutex<Vec<ModelRequest>>>,
+			requests: Arc<Mutex<Vec<Vec<Message>>>>,
 		}
 		#[async_trait::async_trait]
 		impl ModelGateway for GatedFirstModel {
 			async fn stream(
 				&self,
-				request: ModelRequest,
+				request: ModelRequest<'_>,
 				_cancel: CancelSignal,
 				_on_delta: DeltaCallback,
 			) -> Result<ModelResponse> {
@@ -4313,7 +4319,7 @@ mod tests {
 					*calls += 1;
 					call
 				};
-				self.requests.lock().expect("requests").push(request);
+				self.requests.lock().expect("requests").push(request.materialized_messages());
 				if call == 0 {
 					self.release.notified().await;
 				}
@@ -4402,14 +4408,14 @@ mod tests {
 		let recorded = requests.lock().expect("requests");
 		assert_eq!(recorded.len(), 2, "steer absorbed into exactly one extra model call");
 		assert!(
-			format!("{:?}", recorded[1].messages).contains("second"),
+			format!("{:?}", recorded[1]).contains("second"),
 			"second model call sees steer text: {:?}",
-			recorded[1].messages
+			recorded[1]
 		);
 		assert!(
-			format!("{:?}", recorded[1].messages).contains("one"),
+			format!("{:?}", recorded[1]).contains("one"),
 			"second model call sees first answer: {:?}",
-			recorded[1].messages
+			recorded[1]
 		);
 		drop(recorded);
 		// One turn total: both user messages journaled under the running
@@ -4448,13 +4454,13 @@ mod tests {
 		struct GateFirstModel {
 			release: Arc<tokio::sync::Notify>,
 			calls: Arc<Mutex<usize>>,
-			requests: Arc<Mutex<Vec<ModelRequest>>>,
+			requests: Arc<Mutex<Vec<Vec<Message>>>>,
 		}
 		#[async_trait::async_trait]
 		impl ModelGateway for GateFirstModel {
 			async fn stream(
 				&self,
-				request: ModelRequest,
+				request: ModelRequest<'_>,
 				_cancel: CancelSignal,
 				_on_delta: DeltaCallback,
 			) -> Result<ModelResponse> {
@@ -4464,7 +4470,7 @@ mod tests {
 					*calls += 1;
 					call
 				};
-				self.requests.lock().expect("requests").push(request);
+				self.requests.lock().expect("requests").push(request.materialized_messages());
 				if call == 0 {
 					self.release.notified().await;
 				}
@@ -4547,9 +4553,9 @@ mod tests {
 		let recorded = requests.lock().expect("requests");
 		assert_eq!(recorded.len(), 2, "cancelled turn plus retried prompt call");
 		assert!(
-			format!("{:?}", recorded[1].messages).contains("second"),
+			format!("{:?}", recorded[1]).contains("second"),
 			"retried call sees steer text: {:?}",
-			recorded[1].messages
+			recorded[1]
 		);
 		drop(recorded);
 		let events = stored_events(&store, &session_id);
@@ -4584,13 +4590,13 @@ mod tests {
 		struct GateFirstModel {
 			release: Arc<tokio::sync::Notify>,
 			calls: Arc<Mutex<usize>>,
-			requests: Arc<Mutex<Vec<ModelRequest>>>,
+			requests: Arc<Mutex<Vec<Vec<Message>>>>,
 		}
 		#[async_trait::async_trait]
 		impl ModelGateway for GateFirstModel {
 			async fn stream(
 				&self,
-				request: ModelRequest,
+				request: ModelRequest<'_>,
 				_cancel: CancelSignal,
 				_on_delta: DeltaCallback,
 			) -> Result<ModelResponse> {
@@ -4600,7 +4606,7 @@ mod tests {
 					*calls += 1;
 					call
 				};
-				self.requests.lock().expect("requests").push(request);
+				self.requests.lock().expect("requests").push(request.materialized_messages());
 				if call == 0 {
 					self.release.notified().await;
 				}
@@ -4738,7 +4744,7 @@ mod tests {
 		impl ModelGateway for GatedModel {
 			async fn stream(
 				&self,
-				_request: ModelRequest,
+				_request: ModelRequest<'_>,
 				_cancel: CancelSignal,
 				_on_delta: DeltaCallback,
 			) -> Result<ModelResponse> {
@@ -4832,7 +4838,7 @@ mod tests {
 		impl ModelGateway for GatedModel {
 			async fn stream(
 				&self,
-				_request: ModelRequest,
+				_request: ModelRequest<'_>,
 				_cancel: CancelSignal,
 				_on_delta: DeltaCallback,
 			) -> Result<ModelResponse> {
@@ -4905,7 +4911,7 @@ mod tests {
 		impl ModelGateway for FlakyModel {
 			async fn stream(
 				&self,
-				_request: ModelRequest,
+				_request: ModelRequest<'_>,
 				_cancel: CancelSignal,
 				_on_delta: DeltaCallback,
 			) -> Result<ModelResponse> {
@@ -5805,13 +5811,13 @@ mod tests {
 		struct GateFirstModel {
 			release: Arc<tokio::sync::Notify>,
 			calls: Arc<Mutex<usize>>,
-			requests: Arc<Mutex<Vec<ModelRequest>>>,
+			requests: Arc<Mutex<Vec<Vec<Message>>>>,
 		}
 		#[async_trait::async_trait]
 		impl ModelGateway for GateFirstModel {
 			async fn stream(
 				&self,
-				request: ModelRequest,
+				request: ModelRequest<'_>,
 				_cancel: CancelSignal,
 				_on_delta: DeltaCallback,
 			) -> Result<ModelResponse> {
@@ -5821,7 +5827,7 @@ mod tests {
 					*calls += 1;
 					call
 				};
-				self.requests.lock().expect("requests").push(request);
+				self.requests.lock().expect("requests").push(request.materialized_messages());
 				if call == 0 {
 					self.release.notified().await;
 				}

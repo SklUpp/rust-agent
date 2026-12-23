@@ -161,7 +161,12 @@ impl SessionActor {
 		self.compaction_in_flight = true;
 		let request = ModelRequest {
 			model: model_id.to_string(),
-			messages: vec![Message::system(COMPACTION_SYSTEM_PROMPT), Message::user(user_prompt)],
+			system_messages: Vec::new(),
+			messages: std::borrow::Cow::Owned(vec![
+				Message::system(COMPACTION_SYSTEM_PROMPT),
+				Message::user(user_prompt),
+			]),
+			first_user_override: None,
 			tools: Vec::new(),
 		};
 		let result = self

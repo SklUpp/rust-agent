@@ -172,7 +172,7 @@ impl RouterModelGateway {
 
 	async fn stream_inner(
 		&self,
-		request: ModelRequest,
+		request: ModelRequest<'_>,
 		cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse> {
@@ -246,12 +246,11 @@ impl RouterModelGateway {
 	/// fetch is honored immediately; a cancelled fetch caches nothing.
 	async fn resolve_supports_images(
 		&self,
-		request: &ModelRequest,
+		request: &ModelRequest<'_>,
 		cancel: &CancelSignal,
 	) -> bool {
 		let has_image = request
-			.messages
-			.iter()
+			.iter_messages()
 			.flat_map(|message| message.attachments.iter())
 			.any(|attachment| attachment.is_image());
 		if !has_image {
@@ -421,7 +420,7 @@ impl ModelGateway for RouterModelGateway {
 
 	async fn stream(
 		&self,
-		request: ModelRequest,
+		request: ModelRequest<'_>,
 		cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse> {
@@ -980,13 +979,12 @@ fn status_error_with_detail(
 	error
 }
 
-fn chat_request_body(request: &ModelRequest, supports_images: bool) -> Result<Value> {
+fn chat_request_body(request: &ModelRequest<'_>, supports_images: bool) -> Result<Value> {
 	if request.model.trim().is_empty() {
 		return Err(ApiError::invalid_request("model must not be empty"));
 	}
 	let messages = request
-		.messages
-		.iter()
+		.iter_messages()
 		.map(|message| wire_message(message, supports_images))
 		.collect::<Vec<_>>();
 	let tools = request
@@ -1232,7 +1230,9 @@ mod tests {
 	fn streaming_request_asks_for_usage_trailer() {
 		let request = ModelRequest {
 			model: "m".to_string(),
-			messages: vec![Message::user("hi")],
+			system_messages: Vec::new(),
+			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
+			first_user_override: None,
 			tools: Vec::new(),
 		};
 		let body = chat_request_body(&request, false).expect("body");
@@ -1540,7 +1540,8 @@ mod tests {
 		use aragent_engine::Attachment;
 		ModelRequest {
 			model: model.to_string(),
-			messages: vec![Message::user_with_attachments(
+			system_messages: Vec::new(),
+			messages: std::borrow::Cow::Owned(vec![Message::user_with_attachments(
 				"look",
 				vec![Attachment {
 					kind: "image".to_string(),
@@ -1548,7 +1549,8 @@ mod tests {
 					name: None,
 					data_base64: "aGVsbG8=".to_string(),
 				}],
-			)],
+			)]),
+			first_user_override: None,
 			tools: Vec::new(),
 		}
 	}

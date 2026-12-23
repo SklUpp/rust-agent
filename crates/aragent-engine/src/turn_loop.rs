@@ -9,7 +9,7 @@ use std::{
 
 use crate::{
 	args::summarize_tool,
-	context_build::prepend_date_cwd,
+	context_build::prepended_first_user,
 	domain::{
 		AgentEvent, ApiError, AssistantMessageData, ErrorCode, EventKind, Message, ModelDelta,
 		ModelRequest, ModelResponse, ModelUsage, Result, ToolCall, TurnStatus,
@@ -291,33 +291,32 @@ impl SessionActor {
 		Ok(None)
 	}
 
-	/// Builds one step's model request: system context blocks, then the
-	/// stored history behind the sanitize-once gate (clean histories go
-	/// as-is), with the date/cwd reminder prepended to its copy.
+	/// Builds one step's model request: owned system context blocks
+	/// plus a borrow of the stored (sanitized-by-caller) history,
+	/// with the date/cwd reminder carried as a first-user override.
 	pub(crate) fn build_model_request(
-		&mut self,
+		&self,
 		model: &str,
 		context_blocks: &[String],
-	) -> ModelRequest {
-		let mut messages: Vec<Message> = context_blocks
+	) -> ModelRequest<'_> {
+		let system_messages: Vec<Message> = context_blocks
 			.iter()
 			.map(|block| Message::system(block.clone()))
 			.collect();
-		// Sanitize-once: the stored history is sanitized at open
-		// and re-sanitized in place only after a dirtying live
-		// append (see `apply_history` tracking); clean histories
-		// go to the request as-is (still cloned once for the
-		// owned `ModelRequest` / `prepend_date_cwd` mutation).
-		if !self.history_clean {
-			self.sanitize_in_place();
+		// Sanitize-once gate is the caller's (`run_turn`): the stored
+		// history is sanitized at open and re-sanitized in place only
+		// after a dirtying live append, so this build borrows it
+		// as-is. The date/cwd reminder is unconditional (OMP
+		// `date-cwd-reminder.ts` behavior via `prepended_first_user`):
+		// exactly one message — the first user copy — is cloned per
+		// step instead of the whole history.
+		ModelRequest {
+			model: model.to_string(),
+			system_messages,
+			messages: std::borrow::Cow::Borrowed(&self.history),
+			first_user_override: prepended_first_user(&self.history, &self.workspace_name),
+			tools: tool_definitions(),
 		}
-		let mut history = self.history.clone();
-		// Date/cwd reminder is unconditional (OMP `date-cwd-reminder.ts`
-		// behavior via `prepend_date_cwd`): it must not depend on any
-		// context block existing.
-		prepend_date_cwd(&mut history, &self.workspace_name);
-		messages.extend(history);
-		ModelRequest { model: model.to_string(), messages, tools: tool_definitions() }
 	}
 
 	/// Consumes one step's stream with the retry policy: transient
@@ -326,10 +325,10 @@ impl SessionActor {
 	/// outcomes return for the caller to journal and finish. Billed
 	/// usage/reasoning from failed attempts folds into `state`.
 	pub(crate) async fn consume_attempt(
-		&mut self,
+		&self,
 		turn_id: &str,
 		cancel: &CancelSignal,
-		request: &ModelRequest,
+		request: &ModelRequest<'_>,
 		state: &mut TurnState,
 	) -> AttemptOutcome {
 		let collector = DeltaCollector::new(

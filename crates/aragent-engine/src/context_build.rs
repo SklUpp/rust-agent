@@ -39,10 +39,17 @@ fn current_date_ymd() -> String {
 /// Prepends the deterministic date/cwd reminder to a copy of the first user
 /// message (OMP TS `date-cwd-reminder.ts` behavior): never journaled, keeps
 /// the system blocks byte-stable across steps of a turn.
+pub(crate) fn prepended_first_user(history: &[Message], cwd: &str) -> Option<(usize, Message)> {
+	let index = history.iter().position(|message| message.role == MessageRole::User)?;
+	let mut message = history[index].clone();
+	message.text =
+		format!("Date (UTC): {}\nWorkspace: {}\n\n{}", current_date_ymd(), cwd, message.text);
+	Some((index, message))
+}
+
 pub(crate) fn prepend_date_cwd(history: &mut [Message], cwd: &str) {
-	if let Some(first) = history.iter_mut().find(|m| m.role == MessageRole::User) {
-		first.text =
-			format!("Date (UTC): {}\nWorkspace: {}\n\n{}", current_date_ymd(), cwd, first.text);
+	if let Some((index, message)) = prepended_first_user(history, cwd) {
+		history[index] = message;
 	}
 }
 

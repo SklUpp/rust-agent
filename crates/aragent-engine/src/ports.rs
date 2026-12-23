@@ -724,7 +724,7 @@ pub trait Shell: Send + Sync {
 pub trait ModelGateway: Send + Sync {
 	async fn stream(
 		&self,
-		request: ModelRequest,
+		request: ModelRequest<'_>,
 		cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse>;

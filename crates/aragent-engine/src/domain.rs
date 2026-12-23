@@ -823,10 +823,37 @@ pub struct ModelCost {
 }
 
 #[derive(Debug, Clone)]
-pub struct ModelRequest {
+pub struct ModelRequest<'a> {
 	pub model: String,
-	pub messages: Vec<Message>,
+	/// Owned system-context prefix, sent before `messages`.
+	pub system_messages: Vec<Message>,
+	/// History messages: borrowed from the actor's stored history on
+	/// the per-step path, owned for one-off requests (compaction).
+	pub messages: std::borrow::Cow<'a, [Message]>,
+	/// Date/cwd-prepended replacement for `messages[index]` (the first
+	/// user message): only this one clone is built per step, the
+	/// stored history is never mutated for the wire.
+	pub first_user_override: Option<(usize, Message)>,
 	pub tools: Vec<ToolDefinition>,
+}
+
+impl<'a> ModelRequest<'a> {
+	/// Wire-order messages: system prefix, then history with the
+	/// first-user override substituted at its index.
+	pub fn iter_messages(&self) -> impl Iterator<Item = &Message> {
+		let override_ref = self.first_user_override.as_ref();
+		let history = self.messages.iter().enumerate().map(move |(index, message)| match override_ref {
+			Some((override_index, override_message)) if *override_index == index => override_message,
+			_ => message,
+		});
+		self.system_messages.iter().chain(history)
+	}
+
+	/// Owned wire-order copy (recording test fakes cannot hold the
+	/// borrowed history slice).
+	pub fn materialized_messages(&self) -> Vec<Message> {
+		self.iter_messages().cloned().collect()
+	}
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
