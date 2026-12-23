@@ -340,6 +340,12 @@ const MAX_CONTEXT_FILES: usize = 8;
 const MAX_CONTEXT_FILE_BYTES: usize = 16 * 1024;
 const MAX_CONTEXT_TOTAL_BYTES: usize = 64 * 1024;
 
+/// Size gate for write-overwrite diffs: mirrors the host workspace read
+/// cap (`MAX_READ_BYTES` in aragent-android's workspace, 4 MiB). Past it
+/// the host returns a windowed (partial) read, so a diff would be wrong;
+/// oversized sides skip the diff instead.
+const MAX_DIFF_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+
 fn civil_from_days(z_in: i64) -> (i64, u32, u32) {
 	// Howard Hinnant's civil_from_days algorithm (public domain formula).
 	let z = z_in + 719_468;
@@ -2259,8 +2265,30 @@ impl SessionActor {
 				if device.eq_ignore_ascii_case("xd://reject") {
 					return Ok(self.execute_ast_edit_reject(content));
 				}
+				// Overwrite diff (mirror of the edit arm): pre-read the
+				// current content so the result can carry a numbered
+				// diff. Bounded by MAX_DIFF_SOURCE_BYTES on both sides —
+				// an oversized pre-read (the host workspace window-reads
+				// past its read cap, so the text would be partial) or an
+				// oversized new content skips the diff silently, and a
+				// failed pre-read (new file) keeps the plain `ok` result.
+				let pre_write = if content.len() <= MAX_DIFF_SOURCE_BYTES {
+					self.workspace
+						.read_text(path, None, None)
+						.await
+						.ok()
+						.filter(|pre| pre.len() <= MAX_DIFF_SOURCE_BYTES)
+				} else {
+					None
+				};
 				self.workspace.write_text(path, content).await?;
-				Ok(ToolExecution::success("ok".to_string(), false))
+				Ok(match pre_write {
+					Some(pre_write) => {
+						ToolExecution::success("ok".to_string(), false)
+							.with_details(Some(details_with_diff(path, &pre_write, content)))
+					},
+					None => ToolExecution::success("ok".to_string(), false),
+				})
 			},
 			"edit" => {
 				let path = required_nonempty_str(args, "path")?;
@@ -2271,16 +2299,15 @@ impl SessionActor {
 				let (edit_context_before, edit_context_after) = edit_context(&pre_edit, old);
 				// Numbered diff (OMP TS generateDiffString shaped, see
 				// numbered_diff): prefer the post-edit bytes over an
-				// args-synthesized diff; a failed re-read keeps the edit
-				// successful but omits diff details.
-				let mut details = json!({"path": path});
-				if let Ok(post_edit) = self.workspace.read_text(path, None, None).await {
-					let (diff, first_changed_line) = numbered_diff(&pre_edit, &post_edit);
-					details["diff"] = json!(diff);
-					if let Some(first_changed_line) = first_changed_line {
-						details["firstChangedLine"] = json!(first_changed_line);
-					}
-				}
+				// args-synthesized diff; a failed re-read synthesizes the
+				// post-edit bytes in memory instead (`edit_text` guarantees
+				// exactly one occurrence, so `replacen` reproduces it) —
+				// no extra IO and the diff is never dropped silently.
+				let post_edit = match self.workspace.read_text(path, None, None).await {
+					Ok(post_edit) => post_edit,
+					Err(_) => pre_edit.replacen(old, new, 1),
+				};
+				let details = details_with_diff(path, &pre_edit, &post_edit);
 				Ok(ToolExecution::success("ok".to_string(), false)
 					.with_edit_context(edit_context_before, edit_context_after)
 					.with_details(Some(details)))
@@ -4253,6 +4280,18 @@ fn diff_lines_from_ops(ops: &[DiffOp<'_>]) -> Vec<String> {
 		out.push(format!("… [diff truncated: showing {MAX_DIFF_LINES} of {total} changed lines]"));
 	}
 	out
+}
+
+/// `details` payload for a file-mutating tool: `{path, diff}` plus
+/// `firstChangedLine` when any line changed (mirrors the edit arm).
+fn details_with_diff(path: &str, before: &str, after: &str) -> Value {
+	let (diff, first_changed_line) = numbered_diff(before, after);
+	let mut details = json!({"path": path});
+	details["diff"] = json!(diff);
+	if let Some(first_changed_line) = first_changed_line {
+		details["firstChangedLine"] = json!(first_changed_line);
+	}
+	details
 }
 
 /// Numbered diff string shaped after OMP TS
@@ -9492,6 +9531,127 @@ mod tests {
 		let details = edited.details.expect("edit details");
 		assert_eq!(details["path"], json!("src/a.txt"));
 		assert_eq!(details["diff"], json!(" 1|one\n 2|two\n-3|three\n+3|THREE\n 4|four\n 5|five"));
+		assert_eq!(details["firstChangedLine"], json!(3));
+	}
+
+	#[tokio::test]
+	async fn execute_write_overwrite_attaches_numbered_diff_details() {
+		let mut actor = test_actor(&[]);
+		let (_tx, cancel) = watch::channel(false);
+		actor
+			.workspace
+			.write_text("src/a.txt", "one\ntwo\nthree\nfour\nfive\nsix\n")
+			.await
+			.expect("seed");
+		let written = actor
+			.execute_tool(
+				"write",
+				&json!({"path": "src/a.txt", "content": "one\ntwo\nTHREE\nfour\nfive\nsix\n"}),
+				&cancel,
+			)
+			.await
+			.expect("write executes");
+		assert!(written.ok, "write must succeed: {:?}", written.error);
+		let details = written.details.expect("overwrite details");
+		assert_eq!(details["path"], json!("src/a.txt"));
+		assert_eq!(
+			details["diff"],
+			json!(" 1|one\n 2|two\n-3|three\n+3|THREE\n 4|four\n 5|five")
+		);
+		assert_eq!(details["firstChangedLine"], json!(3));
+	}
+
+	#[tokio::test]
+	async fn execute_write_create_has_no_diff_details() {
+		let mut actor = test_actor(&[]);
+		let (_tx, cancel) = watch::channel(false);
+		let written = actor
+			.execute_tool(
+				"write",
+				&json!({"path": "src/new.txt", "content": "hello\n"}),
+				&cancel,
+			)
+			.await
+			.expect("write executes");
+		assert!(written.ok, "write must succeed: {:?}", written.error);
+		assert!(
+			written.details.is_none(),
+			"create keeps the plain ok result (no pre content to diff): {:?}",
+			written.details
+		);
+		assert_eq!(
+			actor.workspace.read_text("src/new.txt", None, None).await.expect("read back"),
+			"hello\n"
+		);
+	}
+
+	/// Workspace double that fails the second read of each path, so the
+	/// edit arm's post-edit re-read errors while its pre-read succeeds.
+	struct FailSecondReadWorkspace {
+		inner: MemoryWorkspace,
+		reads: Mutex<HashMap<String, usize>>,
+	}
+
+	#[async_trait::async_trait]
+	impl Workspace for FailSecondReadWorkspace {
+		async fn read_text(
+			&self,
+			path: &str,
+			offset: Option<usize>,
+			limit: Option<usize>,
+		) -> Result<String> {
+			let count = {
+				let mut reads = self.reads.lock().expect("reads");
+				let count = reads.entry(path.to_string()).or_insert(0);
+				*count += 1;
+				*count
+			};
+			if count == 2 {
+				return Err(ApiError::internal("injected post-edit read failure"));
+			}
+			self.inner.read_text(path, offset, limit).await
+		}
+
+		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
+			self.inner.write_text(path, content).await
+		}
+
+		async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()> {
+			self.inner.edit_text(path, old, new).await
+		}
+	}
+
+	#[tokio::test]
+	async fn execute_edit_attaches_diff_when_post_read_fails() {
+		let mut actor = test_actor(&[]);
+		let (_tx, cancel) = watch::channel(false);
+		let mut files = HashMap::new();
+		files.insert(
+			"src/a.txt".to_string(),
+			"one\ntwo\nthree\nfour\nfive\nsix\n".to_string(),
+		);
+		actor.workspace = Arc::new(FailSecondReadWorkspace {
+			inner: MemoryWorkspace {
+				files: Mutex::new(files),
+				external: Vec::new(),
+				write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+			},
+			reads: Mutex::new(HashMap::new()),
+		});
+		let edited = actor
+			.execute_tool(
+				"edit",
+				&json!({"path": "src/a.txt", "old": "three", "new": "THREE"}),
+				&cancel,
+			)
+			.await
+			.expect("edit executes");
+		assert!(edited.ok, "edit must succeed: {:?}", edited.error);
+		let details = edited.details.expect("edit details despite failed re-read");
+		assert_eq!(
+			details["diff"],
+			json!(" 1|one\n 2|two\n-3|three\n+3|THREE\n 4|four\n 5|five")
+		);
 		assert_eq!(details["firstChangedLine"], json!(3));
 	}
 
