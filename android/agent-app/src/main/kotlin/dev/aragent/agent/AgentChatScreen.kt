@@ -893,22 +893,48 @@ private fun ChatContent(
             }
         }
         val approval = state.approval
-        if (approval != null) {
-            ApprovalCard(
-                approval = approval,
-                error = state.error,
-                submitting = state.approvalSubmitting,
-                onRespond = viewModel::respondApproval,
-            )
-        }
         val ask = state.ask
+        // Approval/Ask exclusivity: never two full faces. Approval wins by
+        // default; tapping the folded row swaps focus to the other face.
+        var approvalFocused by rememberSaveable(approval?.requestId, ask?.requestId) { mutableStateOf(true) }
+        val pendingApprovals = state.pendingApprovals.ifEmpty { listOfNotNull(approval) }
+        if (approval != null) {
+            if (ask == null || approvalFocused) {
+                ApprovalCard(
+                    approval = approval,
+                    error = state.error,
+                    submitting = state.approvalSubmitting,
+                    onRespond = viewModel::respondApproval,
+                    queuePosition = 1,
+                    queueTotal = pendingApprovals.size,
+                )
+            } else {
+                FoldedApprovalRow(
+                    approval = approval,
+                    queuePosition = 1,
+                    queueTotal = pendingApprovals.size,
+                    onClick = { approvalFocused = true },
+                )
+            }
+            pendingApprovals.drop(1).forEachIndexed { index, queued ->
+                FoldedApprovalRow(
+                    approval = queued,
+                    queuePosition = index + 2,
+                    queueTotal = pendingApprovals.size,
+                )
+            }
+        }
         if (ask != null) {
-            AskCard(
-                ask = ask,
-                error = state.error,
-                submitting = state.askSubmitting,
-                onRespond = viewModel::respondAsk,
-            )
+            if (approval == null || !approvalFocused) {
+                AskCard(
+                    ask = ask,
+                    error = state.error,
+                    submitting = state.askSubmitting,
+                    onRespond = viewModel::respondAsk,
+                )
+            } else {
+                FoldedAskRow(ask = ask, onClick = { approvalFocused = false })
+            }
         }
         if (state.queuedPrompts.isNotEmpty()) {
             Column(

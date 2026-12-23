@@ -38,16 +38,27 @@ internal class AskCoordinator(
         val summary = event.stringOrNull("summary") ?: ""
         val eventArgs = event.objectOrNull("arguments")?.toString().orEmpty()
         val args = eventArgs.ifBlank { toolArgs(callId) }
-        state.update {
-            it.copy(
-                approval = UiApproval(
-                    requestId = requestId,
-                    tool = tool,
-                    summary = summary,
-                    callId = callId,
-                    args = args,
-                ),
-                approvalSubmitting = false,
+        val approval = UiApproval(
+            requestId = requestId,
+            tool = tool,
+            summary = summary,
+            callId = callId,
+            args = args,
+            requestedAtMs = System.currentTimeMillis(),
+        )
+        state.update { current ->
+            // Engine holds up to MAX_PENDING_APPROVALS concurrently
+            // (aragent-android approval.rs); enqueue in receipt order so
+            // no request is overwritten, head stays in `approval`.
+            val queued = enqueueApproval(current.pendingApprovals, approval)
+            current.copy(
+                pendingApprovals = queued,
+                approval = queued.firstOrNull(),
+                approvalSubmitting = if (queued.firstOrNull()?.requestId == approval.requestId) {
+                    false
+                } else {
+                    current.approvalSubmitting
+                },
             )
         }
     }
@@ -82,7 +93,7 @@ internal class AskCoordinator(
         if (questions.isNotEmpty()) {
             state.update {
                 it.copy(
-                    ask = UiAsk(requestId = requestId, callId = callId, questions = questions),
+                    ask = UiAsk(requestId = requestId, callId = callId, questions = questions, requestedAtMs = System.currentTimeMillis()),
                     askSubmitting = false,
                 )
             }
@@ -107,22 +118,16 @@ internal class AskCoordinator(
                     put("allow", allow)
                 },
             )
-            val ok = response.boolOrNull("ok") == true
-            if (ok) {
+            val resolved = response.boolOrNull("ok") == true || responseErrorCode(response) == "NotFound"
+            if (resolved) {
                 state.update { state ->
-                    if (state.approval?.requestId == approval.requestId) {
-                        state.copy(approval = null, approvalSubmitting = false)
-                    } else {
-                        state.copy(approvalSubmitting = false)
-                    }
-                }
-            } else if (responseErrorCode(response) == "NotFound") {
-                state.update { state ->
-                    if (state.approval?.requestId == approval.requestId) {
-                        state.copy(approval = null, approvalSubmitting = false)
-                    } else {
-                        state.copy(approvalSubmitting = false)
-                    }
+                    val effective = state.pendingApprovals.ifEmpty { listOfNotNull(state.approval) }
+                    val queued = dequeueApproval(effective, approval.requestId)
+                    state.copy(
+                        pendingApprovals = queued,
+                        approval = queued.firstOrNull(),
+                        approvalSubmitting = false,
+                    )
                 }
             } else {
                 state.update {
@@ -187,3 +192,15 @@ internal class AskCoordinator(
         const val TAG = "AragentAgent"
     }
 }
+
+/** Append [approval] unless its requestId is already queued (receipt order). */
+internal fun enqueueApproval(queue: List<UiApproval>, approval: UiApproval): List<UiApproval> =
+    if (queue.any { it.requestId == approval.requestId }) queue else queue + approval
+
+/** Drop the entry for [requestId]; unknown ids leave the queue unchanged. */
+internal fun dequeueApproval(queue: List<UiApproval>, requestId: String): List<UiApproval> =
+    queue.filterNot { it.requestId == requestId }
+
+/** Drop entries bound to [callId] (e.g. resolved by a tool result); blank callId is a no-op. */
+internal fun removeApprovalsForCall(queue: List<UiApproval>, callId: String): List<UiApproval> =
+    if (callId.isBlank()) queue else queue.filterNot { it.callId == callId }

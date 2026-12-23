@@ -65,6 +65,8 @@ data class UiApproval(
     val summary: String,
     val callId: String = "",
     val args: String = "",
+    /** Receipt wall-clock ms; 0 = unknown (waiting-age tag hidden). */
+    val requestedAtMs: Long = 0L,
 )
 
 /** One selectable option in an `ask` question (engine `ask.requested`). */
@@ -89,6 +91,8 @@ data class UiAsk(
     val requestId: String,
     val callId: String = "",
     val questions: List<UiAskQuestion> = emptyList(),
+    /** Receipt wall-clock ms; 0 = unknown (waiting-age tag hidden). */
+    val requestedAtMs: Long = 0L,
 )
 
 /** One answer submitted for an `ask` prompt (selected labels and/or free text). */
@@ -173,6 +177,8 @@ data class AgentChatUiState(
     val input: String = "",
     val running: Boolean = false,
     val approval: UiApproval? = null,
+    /** All pending approvals in receipt order; [approval] is the head. */
+    val pendingApprovals: List<UiApproval> = emptyList(),
     val approvalSubmitting: Boolean = false,
     val ask: UiAsk? = null,
     val askSubmitting: Boolean = false,
@@ -636,7 +642,7 @@ class AgentChatViewModel(
         if (active && !wasForeground) {
             pollWake.trySend(Unit)
         } else if (!active) {
-            _state.update { it.copy(approval = null, approvalSubmitting = false, ask = null, askSubmitting = false) }
+            _state.update { it.copy(approval = null, pendingApprovals = emptyList(), approvalSubmitting = false, ask = null, askSubmitting = false) }
         }
         viewModelScope.launch { runtime.setForeground(active) }
     }
@@ -900,6 +906,7 @@ class AgentChatViewModel(
                 timeline = replay.timeline,
                 queuedPrompts = emptyList(),
                 approval = null,
+                pendingApprovals = emptyList(),
                 approvalSubmitting = false,
                 ask = null,
                 askSubmitting = false,
@@ -1185,6 +1192,7 @@ class AgentChatViewModel(
                 timeline = emptyList(),
                 queuedPrompts = emptyList(),
                 approval = null,
+                pendingApprovals = emptyList(),
                 approvalSubmitting = false,
                 ask = null,
                 askSubmitting = false,
@@ -1737,6 +1745,7 @@ class AgentChatViewModel(
                     running = true,
                     cancelling = false,
                     approval = null,
+                    pendingApprovals = emptyList(),
                     ask = null,
                     askSubmitting = false,
                     error = null,
@@ -2133,6 +2142,7 @@ class AgentChatViewModel(
                 running = false,
                 cancelling = false,
                 approval = null,
+                pendingApprovals = emptyList(),
                 approvalSubmitting = false,
                 ask = null,
                 askSubmitting = false,
@@ -2321,6 +2331,7 @@ class AgentChatViewModel(
                 timeline = emptyList(),
                 queuedPrompts = emptyList(),
                 approval = null,
+                pendingApprovals = emptyList(),
                 approvalSubmitting = false,
                 ask = null,
                 askSubmitting = false,
@@ -2429,6 +2440,7 @@ class AgentChatViewModel(
                 running = false,
                 cancelling = false,
                 approval = null,
+                pendingApprovals = emptyList(),
                 approvalSubmitting = false,
                 ask = null,
                 askSubmitting = false,
@@ -3132,11 +3144,14 @@ class AgentChatViewModel(
                             errorCode = errorCode,
                         )
                     }
-                    val clearApproval = state.approval?.callId == callId
+                    val effectiveApprovals = state.pendingApprovals.ifEmpty { listOfNotNull(state.approval) }
+                    val remainingApprovals = removeApprovalsForCall(effectiveApprovals, callId)
+                    val headRemoved = remainingApprovals.firstOrNull()?.requestId != effectiveApprovals.firstOrNull()?.requestId
                     state.copy(
                         timeline = upsertTool(state.timeline, tool),
-                        approval = if (clearApproval) null else state.approval,
-                        approvalSubmitting = if (clearApproval) false else state.approvalSubmitting,
+                        pendingApprovals = remainingApprovals,
+                        approval = remainingApprovals.firstOrNull(),
+                        approvalSubmitting = if (headRemoved) false else state.approvalSubmitting,
                         ask = if (state.ask?.callId == callId) null else state.ask,
                         askSubmitting = if (state.ask?.callId == callId) false else state.askSubmitting,
                     )
@@ -3194,6 +3209,7 @@ class AgentChatViewModel(
                             else -> UiPhase.Ready
                         },
                         approval = null,
+                        pendingApprovals = emptyList(),
                         approvalSubmitting = false,
                         ask = null,
                         askSubmitting = false,
@@ -3260,6 +3276,7 @@ class AgentChatViewModel(
                         cancelling = false,
                         queuedPrompts = emptyList(),
                         approval = null,
+                        pendingApprovals = emptyList(),
                         approvalSubmitting = false,
                         ask = null,
                         askSubmitting = false,

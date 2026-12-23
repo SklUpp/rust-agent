@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,14 +72,177 @@ import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.formatCost
+import kotlinx.coroutines.delay
 
 import dev.aragent.core.chatui.ApprovalArgsPreview
+
+/**
+ * Ticking waiting-age tag for a pending approval/ask: `waiting Ns` below a
+ * minute, `waiting Nm` above. Hidden when [requestedAtMs] is 0 (unknown).
+ */
+@Composable
+internal fun WaitingAgeTag(requestedAtMs: Long) {
+    var nowMs by remember(requestedAtMs) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(requestedAtMs) {
+        if (requestedAtMs > 0L) {
+            while (true) {
+                delay(1_000)
+                nowMs = System.currentTimeMillis()
+            }
+        }
+    }
+    if (requestedAtMs <= 0L) return
+    val elapsedSeconds = ((nowMs - requestedAtMs).coerceAtLeast(0L) / 1_000L)
+    Text(
+        text = if (elapsedSeconds < 60L) {
+            stringResource(R.string.approval_waiting_seconds, elapsedSeconds)
+        } else {
+            stringResource(R.string.approval_waiting_minutes, elapsedSeconds / 60L)
+        },
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+    )
+}
+
+/** One-line folded approval (queued behind the head, or unfocused face). */
+@Composable
+internal fun FoldedApprovalRow(
+    approval: UiApproval,
+    queuePosition: Int = 1,
+    queueTotal: Int = 1,
+    onClick: (() -> Unit)? = null,
+) {
+    val statusColors = LocalStatusColors.current
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense)
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.dense),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+        ) {
+            Icon(
+                imageVector = AragentIcons.Outlined.Security,
+                contentDescription = null,
+                tint = statusColors.warning,
+                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = approval.tool.ifBlank { stringResource(R.string.approval_required) },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (approval.summary.isNotBlank()) {
+                    Text(
+                        text = approval.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (queueTotal > 1) {
+                Text(
+                    text = stringResource(R.string.approval_queue_counter, queuePosition, queueTotal),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            WaitingAgeTag(approval.requestedAtMs)
+            if (onClick != null) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                )
+            }
+        }
+    }
+}
+
+/** One-line folded ask prompt (unfocused face); tap swaps focus to it. */
+@Composable
+internal fun FoldedAskRow(
+    ask: UiAsk,
+    onClick: () -> Unit,
+) {
+    val firstQuestion = ask.questions.firstOrNull()
+    val subtitle = firstQuestion?.let { it.header.ifBlank { it.question } }.orEmpty()
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = MaterialTheme.shapes.medium,
+        tonalElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense)
+            .clickable { onClick() },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.dense),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+        ) {
+            Icon(
+                imageVector = AragentIcons.AutoMirrored.Outlined.Chat,
+                contentDescription = null,
+                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.ask_required),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            WaitingAgeTag(ask.requestedAtMs)
+            Icon(
+                imageVector = AragentIcons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+            )
+        }
+    }
+}
+
 @Composable
 internal fun ApprovalCard(
     approval: UiApproval,
     error: String?,
     submitting: Boolean,
     onRespond: (Boolean) -> Unit,
+    queuePosition: Int = 1,
+    queueTotal: Int = 1,
 ) {
     val statusColors = LocalStatusColors.current
     Surface(
@@ -93,9 +257,15 @@ internal fun ApprovalCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 280.dp)
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+        ) {
+        // Scrollable body (capped); Deny/Allow row below stays pinned.
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 280.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             Row(
@@ -115,6 +285,15 @@ internal fun ApprovalCard(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
+                if (queueTotal > 1) {
+                    Text(
+                        text = stringResource(R.string.approval_queue_counter, queuePosition, queueTotal),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+                WaitingAgeTag(approval.requestedAtMs)
                 if (submitting) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
@@ -176,6 +355,7 @@ internal fun ApprovalCard(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+        }
             if (error != null) {
                 Text(
                     text = error,
@@ -243,9 +423,15 @@ internal fun AskCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 420.dp)
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+        ) {
+        // Scrollable answers (capped); Cancel/Answer row below stays pinned.
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             Row(
@@ -264,6 +450,7 @@ internal fun AskCard(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
+                WaitingAgeTag(ask.requestedAtMs)
                 if (submitting) {
                     CircularProgressIndicator(modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm), strokeWidth = 2.dp)
                 }
@@ -336,6 +523,7 @@ internal fun AskCard(
                     enabled = !submitting,
                 )
             }
+        }
             if (error != null) {
                 Text(
                     text = error,
