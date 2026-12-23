@@ -966,19 +966,25 @@ private fun detailsDiffLines(detailsJson: String): List<DiffLine>? {
     val diff = (root.entries["diff"] as? JsonValue.Str)?.value ?: return null
     if (diff.isBlank()) return null
     val allLines = splitVerbatimLines(diff)
-    // Only leading unified-diff file headers (`--- a/x`, `+++ b/x`) are
-    // stripped; a content line starting with `--- `/`+++ ` mid-diff is real
-    // removed/added text and must survive.
-    var headerEnd = 0
-    while (headerEnd < allLines.size) {
-        val trimmed = allLines[headerEnd].trimEnd()
-        if (trimmed == "---" || trimmed == "+++" || trimmed.startsWith("--- ") || trimmed.startsWith("+++ ")) {
-            headerEnd++
+    // Unified-diff file headers (`--- a/x`, `+++ b/x`) are stripped only
+    // where a hunk follows: at the start, or right before an `@@` line
+    // (multi-file patches repeat the pair per file). A content line that
+    // merely starts with `--- `/`+++ ` mid-hunk is real removed/added text
+    // and survives, since the next line is content, not `@@`.
+    fun isFileHeader(line: String): Boolean {
+        val trimmed = line.trimEnd()
+        return trimmed == "---" || trimmed == "+++" || trimmed.startsWith("--- ") || trimmed.startsWith("+++ ")
+    }
+    val rawLines = allLines.filterIndexed { index, line ->
+        if (!isFileHeader(line)) {
+            true
         } else {
-            break
+            val nextIsHunk = allLines.getOrNull(index + 1)?.startsWith("@@") == true
+            val pairThenHunk = isFileHeader(allLines.getOrNull(index + 1).orEmpty()) &&
+                allLines.getOrNull(index + 2)?.startsWith("@@") == true
+            !(nextIsHunk || pairThenHunk)
         }
     }
-    val rawLines = allLines.drop(headerEnd)
     if (rawLines.isEmpty()) return null
     return rawLines.map { line ->
         val kind = when (line.firstOrNull()) {

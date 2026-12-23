@@ -99,7 +99,7 @@ internal fun TerminalToolLine(tool: ToolRun) {
                     // Header summary declares one arg; raw JSON repeats it. Drop the
                     // JSON only when the summary covers the sole argument — secondary
                     // args (eval code, bash cwd/timeout, read offset/limit) stay visible.
-                    val argKeyCount = Regex("\"[A-Za-z_][A-Za-z0-9_]*\"\\s*:").findAll(tool.args).count()
+                    val argKeyCount = Regex("\"[^\"\\n]+\"\\s*:").findAll(tool.args).count()
                     if (tool.args.isNotBlank() && (tool.argsSummary.isBlank() || argKeyCount > 1)) {
                         CodeBlockCard(code = tool.args, language = "args")
                     }
