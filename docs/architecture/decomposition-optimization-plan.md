@@ -21,6 +21,16 @@ domain: core
 `history://UnconsciousSawfish` (карта ours vs OMP),
 `history://PainfulGuan` (легаси-паттерны).
 
+Статус реализации (2026-12-23): фаза 1 выполнена (todo/diff/
+context_build/args, ports split, ToolPresentation + тесты,
+RichContent split), perf-1/2 выполнена (sanitize-once с
+clean-трекингом, estimate без аллокаций, компакция без двойной
+работы), разрезы store/sse и VM-коллабораторы (DraftStore,
+RewindController, AskCoordinator) выполнены; фаза 2 (tool-реестр,
+generic `xd://`) и фаза 3 (`run_turn` → `turn_loop.rs`, компакция →
+`compaction.rs`) выполнены. VM PollEngine/EventReducer осознанно
+не вынесены (сцепление дороже выигрыша).
+
 ## Масштаб проблемы
 
 | Файл | Строк | Prod | Диагноз |

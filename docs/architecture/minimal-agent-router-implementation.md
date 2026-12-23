@@ -1521,6 +1521,30 @@ python3 .github/scripts/check-docs.py
   продублирован в двух workflow (ручная синхронизация скриптов,
   APK ждёт 45-мин сборку CPython); `$ORIGIN`/symlink load-path
   интерпретатора требует on-device проверки (`python3 -c 'import sys'`).
+- Пакет декомпозиции/оптимизации (2026-12-23, по проекту
+  `decomposition-optimization-plan.md`): фаза 1 — move-only
+  извлечения (`todo.rs`/`diff.rs`/`context_build.rs`/`args.rs`,
+  `ports/{sanitize,history,folds}.rs`, `ToolPresentation.kt` +
+  первые JVM-тесты презентации, `RichContent` split); perf —
+  sanitize-once с clean-трекингом на append-сайтах актора,
+  оценка токенов без аллокаций (`json_len` walk, base64
+  `len*3/4`), компакция без двойной оценки хвоста и с
+  инкрементальным капом входной строки; разрезы `store/{journal,
+  meta}` и `router/sse/{framing,accumulator,usage}`; VM —
+  `DraftStore`/`RewindController`/`AskCoordinator` (PollEngine и
+  EventReducer не вынесены: сцепление с `_state`/каналами
+  дороже выигрыша — осознанный остаток); фаза 2b — tool-реестр:
+  `trait Tool` в ports (по образцу легаси `pi-agent/src/tool.rs`
+  и OMP `AgentTool`), все 13 инструментов мигрированы,
+  `concurrency` из трейта вместо name-match'ей, generic
+  `xd://<tool>` через `ToolInvoker` (глубина ≤8, вложенное в
+  `details.nested`/`details.xdev.inner`, policy только на
+  depth 0); фаза 3 — `run_turn` 536→78 строк, хелперы в
+  `turn_loop.rs`, `maybe_compact_history` → `compaction.rs`.
+  Легаси удалялось пакетом S0–S3 и возвращено целиком по слову
+  пользователя (revert одним коммитом; git-история сохраняла
+  всё в любом случае). Provenance-комментарии на удалённые
+  было пути легаси при восстановлении снова валидны.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

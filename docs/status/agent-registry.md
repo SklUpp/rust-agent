@@ -104,6 +104,15 @@ domain: core
 | SensitiveKite | Удаление легаси S2 Rust (откачено) |
 | ZippyMacaw | Удаление легаси S3 Android (откачено) |
 | (parent) | Collapsed diff preview; откат удаления легаси |
+| UnacceptableQuail | Perf: sanitize-once, estimate без аллокаций, компакция |
+| RepulsiveLemur | Разрез store.rs → journal/meta |
+| RegulatoryVole | Разрез sse.rs → framing/accumulator/usage |
+| ImpossibleCoral | VM-сплит: DraftStore/RewindController/AskCoordinator |
+| NutritiousThrush | Фаза 2a: tool-реестр (read-only) + compaction.rs |
+| RoyalPigeon | Фаза 2b: реестр мутирующих инструментов + generic xd:// |
+| WhisperingPrawn | Фаза 3: декомпозиция run_turn → turn_loop.rs |
+| ChronicWolverine | Perf: Cow-overlay ModelRequest (оценка/реализация) |
+| SelectHornet | JVM-тесты DraftStore/RewindController |
 
 ## Ревьюеры (по областям)
 
