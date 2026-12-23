@@ -8,7 +8,6 @@ browser = "1.10.0"
 webkit = "1.18.0"
 serializationJson = "1.13.0"
 coroutines = "1.11.0"
-baselineProfile = "1.5.0"
 junit = "4.13.2"
 
 [libraries]
@@ -32,11 +31,6 @@ kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-t
 junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]
-# Retained (not used by kept modules): referenced `apply false` in android/build.gradle.kts (root).
-# Prune together with that file if/when root aliases are dropped.
-androidx-baselineprofile = { id = "androidx.baselineprofile", version.ref = "baselineProfile" }
-android-test = { id = "com.android.test", version.ref = "agp" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
-kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
