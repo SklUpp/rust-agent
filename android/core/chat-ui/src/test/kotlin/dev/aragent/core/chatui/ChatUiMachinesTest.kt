@@ -192,9 +192,9 @@ class ChatUiMachinesTest {
             override fun canBeSaved(value: Any): Boolean = true
         }
         val original = GroupExpansion(parentOpen = true, openChildren = setOf("a", "b"))
-        assertEquals(original, saver.restore(saver.run { with(scope) { save(original) } }))
+        assertEquals(original, saver.restore(saver.run { with(scope) { save(original) } }!!))
         val closed = GroupExpansion()
-        assertEquals(closed, saver.restore(saver.run { with(scope) { save(closed) } }))
+        assertEquals(closed, saver.restore(saver.run { with(scope) { save(closed) } }!!))
     }
 
     // ---- scroll connection: fling sources never feed the gate ----
