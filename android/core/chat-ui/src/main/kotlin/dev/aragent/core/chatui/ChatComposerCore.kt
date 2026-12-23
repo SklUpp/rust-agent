@@ -31,7 +31,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.LocalAragentDimensTokens
+import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
 
 import androidx.compose.foundation.layout.Column
@@ -67,15 +68,15 @@ fun ChatComposerCore(
             Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense),
             verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
         ) {
             if (onAttachClick != null) {
                 IconButton(
                     onClick = onAttachClick,
                     enabled = enabled,
-                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                 ) {
                     Icon(
                         imageVector = AragentIcons.Outlined.AddPhotoAlternate,
@@ -111,12 +112,12 @@ fun ChatComposerCore(
                         IconButton(
                             onClick = { onDraftChange("") },
                             enabled = enabled,
-                            modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
                                 contentDescription = stringResource(R.string.clear),
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
                             )
                         }
                     }
@@ -130,7 +131,7 @@ fun ChatComposerCore(
                     onClick = onAbort,
                     enabled = enabled && !cancelling,
                     modifier = Modifier
-                        .size(AragentDimensTokens.touchTarget)
+                        .size(LocalAragentDimensTokens.current.touchTarget)
                         .then(
                             if (cancelling) {
                                 Modifier.semantics {
@@ -149,7 +150,7 @@ fun ChatComposerCore(
                 ) {
                     if (cancelling) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -161,7 +162,7 @@ fun ChatComposerCore(
                 FilledIconButton(
                     onClick = onSend,
                     enabled = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments),
-                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.send))
                 }

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
+use crate::domain::{ApiError, Result};
 
 use crate::engine::{
 	DEFAULT_TODO_INIT_PHASE, TodoCompletionTransition, TodoInitListEntry, TodoItem, TodoOp,
@@ -502,28 +503,28 @@ fn infer_todo_op(raw: &Value, has_existing_phases: bool) -> Option<TodoOp> {
 	None
 }
 
-fn validate_todo_list(params: &TodoParams) -> Result<(), String> {
+fn validate_todo_list(params: &TodoParams) -> Result<()> {
 	if let Some(list) = &params.list
 		&& list.iter().any(|entry| entry.items.is_empty())
 	{
-		return Err(
-			"Invalid todo arguments: each phase in `list` needs at least one task".to_string(),
-		);
+		return Err(ApiError::invalid_request(
+			"Invalid todo arguments: each phase in `list` needs at least one task",
+		));
 	}
 	Ok(())
 }
 
-pub(crate) fn resolve_todo_params(raw: &Value, has_existing_phases: bool) -> Result<TodoParams, String> {
+pub(crate) fn resolve_todo_params(raw: &Value, has_existing_phases: bool) -> Result<TodoParams> {
 	match serde_json::from_value::<TodoParams>(raw.clone()) {
 		Ok(mut params) => {
 			if params.op.is_none() {
 				if raw.get("op").is_some() {
-					return Err("Invalid todo arguments: \"op\" must be a valid operation".to_string());
+					return Err(ApiError::invalid_request("Invalid todo arguments: \"op\" must be a valid operation"));
 				}
 				match infer_todo_op(raw, has_existing_phases) {
 					Some(op) => params.op = Some(op),
 					None => {
-						return Err("Invalid todo arguments: missing \"op\" parameter".to_string());
+						return Err(ApiError::invalid_request("Invalid todo arguments: missing \"op\" parameter"));
 					},
 				}
 			}
@@ -541,7 +542,7 @@ pub(crate) fn resolve_todo_params(raw: &Value, has_existing_phases: bool) -> Res
 					}
 				}
 			}
-			Err(format!("Invalid todo arguments: {err}"))
+			Err(ApiError::invalid_request(format!("Invalid todo arguments: {err}")))
 		},
 	}
 }

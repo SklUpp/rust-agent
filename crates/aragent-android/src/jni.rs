@@ -56,8 +56,16 @@ fn respond<'local>(
 fn respond_void(unowned: &mut EnvUnowned<'_>, run: impl FnOnce()) {
 	unowned
 		.with_env(|_env| -> JniResult<()> {
-			if catch_unwind(AssertUnwindSafe(run)).is_err() {
-				// Panic must not cross the JNI boundary; operation is logged by Kotlin host.
+			if let Err(payload) = catch_unwind(AssertUnwindSafe(run)) {
+				// A panic must not cross the JNI boundary. There is no
+				// logger in this crate yet (CI builds `--locked`), so the
+				// payload goes to stderr, which the host bridges to logcat.
+				let detail = payload
+					.downcast_ref::<&str>()
+					.map(|text| (*text).to_string())
+					.or_else(|| payload.downcast_ref::<String>().cloned())
+					.unwrap_or_else(|| "unknown panic payload".to_string());
+				eprintln!("[aragent-android] panic in void JNI operation swallowed: {detail}");
 			}
 			Ok(())
 		})

@@ -38,6 +38,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.LoadingRow
+import dev.aragent.core.ui.LocalAragentDimensTokens
+import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.formatTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -69,8 +71,8 @@ fun ModelPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(horizontal = LocalAragentSpacingTokens.current.lg)
+                .padding(bottom = LocalAragentSpacingTokens.current.xl),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -80,13 +82,13 @@ fun ModelPickerSheet(
             ) {
                 Text(stringResource(R.string.select_model), style = MaterialTheme.typography.titleMedium)
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = onRefresh, enabled = !loading) {
                         if (loading) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                                 strokeWidth = 2.dp,
                             )
                         } else {
@@ -110,7 +112,7 @@ fun ModelPickerSheet(
                     placeholder = { Text(stringResource(R.string.search_model_or_provider)) },
                     singleLine = true,
                     leadingIcon = {
-                        Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd))
                     },
                     trailingIcon = if (query.isNotEmpty()) {
                         {
@@ -151,7 +153,7 @@ fun ModelPickerSheet(
             } else {
                 LazyColumn(
                     modifier = Modifier.heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                 ) {
                     itemsIndexed(
                         items = filteredModels,

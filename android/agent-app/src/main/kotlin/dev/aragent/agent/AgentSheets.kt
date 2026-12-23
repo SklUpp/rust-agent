@@ -62,9 +62,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.isBenignSkip
-import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.AragentIcons
-import dev.aragent.core.ui.AragentSpacingTokens
+import dev.aragent.core.ui.LocalAragentDimensTokens
+import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.LocalStatusColors
@@ -84,26 +85,26 @@ internal fun ApprovalCard(
         tonalElevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 280.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
             ) {
                 Icon(
                     imageVector = AragentIcons.Outlined.Security,
                     contentDescription = null,
                     tint = statusColors.warning,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
                 )
                 Text(
                     text = stringResource(R.string.approval_required),
@@ -113,7 +114,7 @@ internal fun ApprovalCard(
                 )
                 if (submitting) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                         strokeWidth = 2.dp,
                     )
                 }
@@ -121,7 +122,7 @@ internal fun ApprovalCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
                 Text(
                     text = stringResource(R.string.approval_tool_label),
@@ -184,7 +185,7 @@ internal fun ApprovalCard(
                                 .fillMaxWidth()
                                 .heightIn(max = 96.dp)
                                 .verticalScroll(rememberScrollState())
-                                .padding(AragentSpacingTokens.sm),
+                                .padding(LocalAragentSpacingTokens.current.sm),
                         ) {
                             Text(
                                 text = approval.args,
@@ -196,14 +197,14 @@ internal fun ApprovalCard(
                 }
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                 verticalAlignment = Alignment.Top,
             ) {
                 Icon(
                     imageVector = AragentIcons.Outlined.ErrorOutline,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                 )
                 Text(
                     text = stringResource(R.string.approval_mutation_warning),
@@ -223,14 +224,14 @@ internal fun ApprovalCard(
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
             ) {
                 OutlinedButton(
                     onClick = { onRespond(false) },
                     enabled = !submitting,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = AragentDimensTokens.touchTarget),
+                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                 ) {
                     Text(stringResource(R.string.approval_deny))
                 }
@@ -239,7 +240,7 @@ internal fun ApprovalCard(
                     enabled = !submitting,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = AragentDimensTokens.touchTarget),
+                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                 ) {
                     Text(stringResource(R.string.approval_allow))
                 }
@@ -274,25 +275,25 @@ internal fun AskCard(
         tonalElevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 420.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
             ) {
                 Icon(
                     imageVector = AragentIcons.AutoMirrored.Outlined.Chat,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
                 )
                 Text(
                     text = stringResource(R.string.ask_required),
@@ -301,7 +302,7 @@ internal fun AskCard(
                     modifier = Modifier.weight(1f),
                 )
                 if (submitting) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm), strokeWidth = 2.dp)
                 }
             }
             ask.questions.forEach { question ->
@@ -383,14 +384,14 @@ internal fun AskCard(
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
             ) {
                 OutlinedButton(
                     onClick = { onRespond(emptyList(), true) },
                     enabled = !submitting,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = AragentDimensTokens.touchTarget),
+                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                 ) {
                     Text(stringResource(R.string.ask_cancel))
                 }
@@ -410,7 +411,7 @@ internal fun AskCard(
                     enabled = allAnswered && !submitting,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = AragentDimensTokens.touchTarget),
+                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                 ) {
                     Text(stringResource(R.string.ask_answer))
                 }
@@ -467,18 +468,18 @@ internal fun SessionsSheet(
                 .fillMaxWidth()
                 .imePadding(),
             contentPadding = PaddingValues(
-                start = 12.dp,
-                top = AragentSpacingTokens.sm,
-                end = 12.dp,
-                bottom = AragentSpacingTokens.xl,
+                start = LocalAragentSpacingTokens.current.md,
+                top = LocalAragentSpacingTokens.current.sm,
+                end = LocalAragentSpacingTokens.current.md,
+                bottom = LocalAragentSpacingTokens.current.xl,
             ),
-            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
         ) {
             item(key = "sessions-header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                 ) {
                     Text(
                         text = stringResource(R.string.sessions_title),
@@ -488,11 +489,11 @@ internal fun SessionsSheet(
                     IconButton(
                         onClick = viewModel::refreshSessions,
                         enabled = canRefresh,
-                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                     ) {
                         if (state.sessionsLoading) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                                 strokeWidth = 2.dp,
                             )
                         } else {
@@ -504,7 +505,7 @@ internal fun SessionsSheet(
                     }
                     IconButton(
                         onClick = onOpenSessionInfo,
-                        modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Info,
@@ -514,16 +515,16 @@ internal fun SessionsSheet(
                     TextButton(
                         onClick = viewModel::newSession,
                         enabled = canMutate,
-                        modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                        modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Add,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                         )
                         Text(
                             text = stringResource(R.string.sessions_new),
-                            modifier = Modifier.padding(start = AragentSpacingTokens.xs),
+                            modifier = Modifier.padding(start = LocalAragentSpacingTokens.current.xs),
                         )
                     }
                 }
@@ -538,14 +539,14 @@ internal fun SessionsSheet(
                         Icon(
                             imageVector = Icons.Outlined.Search,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                         )
                     },
                     trailingIcon = if (query.isNotEmpty()) {
                         {
                             IconButton(
                                 onClick = { query = "" },
-                                modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Close,
@@ -563,20 +564,20 @@ internal fun SessionsSheet(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                 ) {
                     FilterChip(
                         selected = !useCurrentFolder,
                         onClick = { currentFolderOnly = false },
                         label = { Text(stringResource(R.string.sessions_filter_all)) },
-                        modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                        modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                     )
                     FilterChip(
                         selected = useCurrentFolder,
                         onClick = { currentFolderOnly = true },
                         enabled = canFilterCurrentFolder,
                         label = { Text(stringResource(R.string.sessions_filter_current)) },
-                        modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                        modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                     )
                 }
             }
@@ -604,7 +605,7 @@ internal fun SessionsSheet(
                 }
                 filteredSessions.isEmpty() -> {
                     item(key = "sessions-no-match") {
-                        Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs)) {
                             EmptySheetMessage(
                                 title = stringResource(R.string.sessions_no_match_title),
                                 body = stringResource(R.string.sessions_no_match_body),
@@ -614,7 +615,7 @@ internal fun SessionsSheet(
                                     query = ""
                                     currentFolderOnly = false
                                 },
-                                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                             ) {
                                 Text(stringResource(R.string.sessions_clear_search))
                             }
@@ -709,7 +710,7 @@ private fun SessionRow(
     val openDescription = stringResource(R.string.sessions_open_description, title)
     Surface(
         color = if (isCurrent) {
-            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = AragentAlpha.alpha50)
         } else {
             Color.Transparent
         },
@@ -728,16 +729,16 @@ private fun SessionRow(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                    .padding(horizontal = 10.dp, vertical = LocalAragentSpacingTokens.current.sm),
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                 ) {
                     Box(
-                        modifier = Modifier.width(12.dp),
+                        modifier = Modifier.width(LocalAragentSpacingTokens.current.md),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (isCurrent) {
@@ -844,7 +845,7 @@ private fun RenameSessionDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.sessions_rename_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm)) {
+            Column(verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm)) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -858,7 +859,7 @@ private fun RenameSessionDialog(
             TextButton(
                 onClick = { onConfirm(trimmed) },
                 enabled = trimmed.isNotEmpty(),
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             ) {
                 Text(stringResource(R.string.sessions_rename_save))
             }
@@ -866,7 +867,7 @@ private fun RenameSessionDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             ) {
                 Text(stringResource(R.string.cancel))
             }
@@ -910,7 +911,7 @@ private fun DeleteSessionDialog(
             TextButton(
                 onClick = onConfirm,
                 enabled = canDelete,
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             ) {
                 Text(
                     text = stringResource(R.string.sessions_delete_confirm),
@@ -925,7 +926,7 @@ private fun DeleteSessionDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             ) {
                 Text(stringResource(R.string.cancel))
             }
@@ -948,9 +949,9 @@ internal fun SessionInfoSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = AragentSpacingTokens.lg)
-                .padding(bottom = AragentSpacingTokens.xl),
-            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.md),
+                .padding(horizontal = LocalAragentSpacingTokens.current.lg)
+                .padding(bottom = LocalAragentSpacingTokens.current.xl),
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -963,7 +964,7 @@ internal fun SessionInfoSheet(
                 )
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
@@ -971,7 +972,7 @@ internal fun SessionInfoSheet(
                     )
                 }
             }
-            InfoSection(title = stringResource(R.string.session_info_status_section)) {
+            SheetSection(title = stringResource(R.string.session_info_status_section)) {
                 InfoRow(
                     label = stringResource(R.string.session_info_connection),
                     value = connectionLabel(state),
@@ -988,7 +989,7 @@ internal fun SessionInfoSheet(
                     body = stringResource(R.string.session_info_empty_body),
                 )
             } else {
-                InfoSection(title = stringResource(R.string.session_info_session_section)) {
+                SheetSection(title = stringResource(R.string.session_info_session_section)) {
                     CopyableInfoRow(
                         label = stringResource(R.string.session_info_session_id),
                         value = sessionId,
@@ -1042,7 +1043,7 @@ internal fun SessionInfoSheet(
                 val counts = remember(state.timeline) {
                     TimelineCounts.from(state.timeline)
                 }
-                InfoSection(title = stringResource(R.string.session_info_transcript_section)) {
+                SheetSection(title = stringResource(R.string.session_info_transcript_section)) {
                     InfoRow(
                         label = stringResource(R.string.session_info_user_messages),
                         value = counts.userMessages.toString(),
@@ -1070,11 +1071,11 @@ internal fun SessionInfoSheet(
 }
 
 @Composable
-private fun InfoSection(
+private fun SheetSection(
     title: String,
     content: @Composable () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs)) {
+    Column(verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs)) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
@@ -1087,10 +1088,10 @@ private fun InfoSection(
         ) {
             Column(
                 modifier = Modifier.padding(
-                    horizontal = AragentSpacingTokens.md,
-                    vertical = AragentSpacingTokens.sm,
+                    horizontal = LocalAragentSpacingTokens.current.md,
+                    vertical = LocalAragentSpacingTokens.current.sm,
                 ),
-                verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
                 content()
             }
@@ -1106,7 +1107,7 @@ private fun InfoRow(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
     ) {
         Text(
             text = label,
@@ -1135,11 +1136,11 @@ private fun CopyableInfoRow(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
     ) {
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xxs),
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
         ) {
             Text(
                 text = label,
@@ -1180,7 +1181,7 @@ private fun CopyIconButton(
             copied = true
         },
         enabled = enabled,
-        modifier = modifier.size(AragentDimensTokens.touchTarget),
+        modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget),
     ) {
         Icon(
             imageVector = if (copied) Icons.Outlined.Check else AragentIcons.Outlined.ContentCopy,
@@ -1189,7 +1190,7 @@ private fun CopyIconButton(
             } else {
                 description
             },
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
         )
     }
 }
@@ -1202,8 +1203,8 @@ private fun EmptySheetMessage(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = AragentSpacingTokens.lg),
-        verticalArrangement = Arrangement.spacedBy(AragentSpacingTokens.xs),
+            .padding(vertical = LocalAragentSpacingTokens.current.lg),
+        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
     ) {
         Text(
             text = title,

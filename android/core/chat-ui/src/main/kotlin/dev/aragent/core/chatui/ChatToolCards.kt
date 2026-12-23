@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Search
@@ -64,8 +63,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.AragentAlpha
+import dev.aragent.core.ui.LocalAragentDimensTokens
+import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentIcons
@@ -222,26 +222,26 @@ fun ToolExecutionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
+                .clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainer)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
                 .combinedClickable(
                     onClick = { expanded = !expanded },
                     onLongClick = { menuExpanded = true },
                 )
                 .heightIn(min = 20.dp)
-                .padding(horizontal = 6.dp, vertical = 1.dp),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
+                .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.hairline),
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
                 Icon(
                     imageVector = toolIconFor(tool.name),
                     contentDescription = null,
                     tint = titleColor,
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                 )
                 val diffStats = diffStatsOf(presentation.diffLines)
                 val diffSuffix = formatDiffStatsSuffix(diffStats)
@@ -272,11 +272,7 @@ fun ToolExecutionCard(
                             append(it)
                         }
                     },
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 15.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -286,7 +282,7 @@ fun ToolExecutionCard(
                     imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                     contentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                 )
             }
             Box(modifier = Modifier.padding(start = 18.dp)) {
@@ -301,7 +297,7 @@ fun ToolExecutionCard(
                                 text = stringResource(R.string.tool_output_truncated),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 2.dp),
+                                modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xxs),
                             )
                         }
                     } else if (!presentation.diffLines.isNullOrEmpty()) {
@@ -327,7 +323,7 @@ fun ToolExecutionCard(
                     menuExpanded = false
                 },
                 enabled = presentation.inputText.isNotEmpty(),
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             )
             DropdownMenuItem(
                 text = {
@@ -341,7 +337,7 @@ fun ToolExecutionCard(
                     menuExpanded = false
                 },
                 enabled = presentation.outputText.isNotEmpty(),
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             )
         }
     }
@@ -378,31 +374,27 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
             .clickable { expansion = groupExpansionOnParentTap(expansion) }
             .heightIn(min = 20.dp)
-            .padding(horizontal = 6.dp, vertical = 1.dp),
-        verticalArrangement = Arrangement.spacedBy(1.dp),
+            .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.hairline),
+        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
             Icon(
                 imageVector = toolIconFor(first.name),
                 contentDescription = null,
                 tint = titleColor.copy(alpha = runningAlpha),
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
             Text(
                 text = groupTitle,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = titleColor.copy(alpha = runningAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -412,7 +404,7 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
                 imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                 contentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
             )
         }
         Column(modifier = Modifier.fillMaxWidth().padding(start = 18.dp)) {
@@ -435,7 +427,7 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
                     if (!(expanded && childOpen)) {
                         Text(
                             text = "$branch $label",
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -449,12 +441,12 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
                             imageVector = if (childOpen) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
                         )
                     }
                 }
                 if (expanded && childOpen) {
-                    Box(modifier = Modifier.padding(start = 18.dp, bottom = 2.dp)) {
+                    Box(modifier = Modifier.padding(start = 18.dp, bottom = LocalAragentSpacingTokens.current.xxs)) {
                         ExpandedToolPreview(
                             presentation = presentation,
                             isError = tool.isError && !tool.isBenignSkip(),
@@ -504,11 +496,11 @@ private fun ExpandedToolPreview(
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val diffLines = presentation.diffLines
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
         if (!headerLine.isNullOrBlank()) {
             Text(
                 text = middleTruncate(headerLine),
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -527,7 +519,7 @@ private fun ExpandedToolPreview(
             DiffLinesView(lines = diffLines)
         } else if (presentation.primaryText.isNotEmpty()) {
             if (presentation.argsText.isNotBlank()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
             }
             VerbatimSection(
                 text = presentation.primaryText,
@@ -624,8 +616,8 @@ internal fun decodeToolImage(data: String): ImageBitmap? = runCatching {
 fun ToolResultImages(images: List<ToolImageBlock>) {
     if (images.isEmpty()) return
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xxs),
+        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
     ) {
         images.forEach { image -> ToolResultImage(image) }
     }
@@ -653,7 +645,7 @@ private fun ToolResultImage(image: ToolImageBlock) {
         modifier = Modifier
             .widthIn(max = 320.dp)
             .heightIn(max = 240.dp)
-            .clip(RoundedCornerShape(8.dp)),
+            .clip(MaterialTheme.shapes.small)),
     )
 }
 
@@ -670,7 +662,7 @@ private fun VerbatimSection(
                 lines.forEach { line ->
                     Text(
                         text = line.ifEmpty { " " },
-                        style = AragentMono.label.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                        style = AragentMono.label,
                         color = color,
                         softWrap = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -703,14 +695,14 @@ private fun DiffLinesView(
             Row(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = gutter,
-                    style = AragentMono.label.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                    style = AragentMono.label,
                     color = color,
                     softWrap = false,
                     modifier = Modifier.width(if (numbered) 44.dp else 12.dp),
                 )
                 Text(
                     text = line.text.ifEmpty { " " },
-                    style = AragentMono.label.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                    style = AragentMono.label,
                     color = color,
                     softWrap = true,
                     modifier = Modifier.weight(1f),

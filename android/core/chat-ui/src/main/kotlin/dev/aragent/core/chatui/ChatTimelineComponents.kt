@@ -5,7 +5,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.Image
 import android.graphics.BitmapFactory
@@ -51,34 +50,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.LocalAragentDimensTokens
+import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
+import dev.aragent.core.ui.formatChatTime
+import dev.aragent.core.ui.formatCost
 import dev.aragent.core.ui.formatDuration
+import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
-// Expanded thinking caps at 280dp; collapsed thinking is not rendered at all.
-private val THINKING_EXPANDED_MAX_HEIGHT = 280.dp
+// Expanded thinking caps at the `thinkingMaxHeight` dimens token; collapsed
+// thinking is not rendered at all.
 
 /** Drag distance the expanded thinking preview absorbs before the outer
  *  timeline starts scrolling (see [ThresholdScrollGate]). */
 private val THINKING_SCROLL_PARENT_THRESHOLD = 120.dp
 
-/** Local yyyy-MM-dd HH:mm:ss for turn timestamps; null when absent or unparsable. */
-internal fun formatChatTime(createdAt: Long?): String? {
-    if (createdAt == null || createdAt <= 0L) return null
-    return runCatching {
-        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-            .format(Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault()))
-    }.getOrNull()
-}
 
 /** Bounded thumbnail decode for a base64 image attachment: bounds-first
  *  sampling keeps the decoded bitmap at most [maxPx] on its long edge
@@ -155,9 +145,9 @@ fun UserMessageBubble(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .widthIn(max = 360.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
                 .combinedClickable(
                     onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
                     onLongClick = {
@@ -168,16 +158,16 @@ fun UserMessageBubble(
                         }
                     },
                 )
-                .heightIn(min = 32.dp)
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+                .heightIn(min = LocalAragentDimensTokens.current.chip)
+                .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.xxs),
         ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             ) {
                 if (!compact) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                     ) {
                         Text(
                             text = message.role.replaceFirstChar { it.uppercase() },
@@ -188,12 +178,12 @@ fun UserMessageBubble(
                         )
                         IconButton(
                             onClick = { onContextRequest(message) },
-                            modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.MoreVert,
                                 contentDescription = stringResource(R.string.message_actions),
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -215,8 +205,8 @@ fun UserMessageBubble(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
                                     .clickable(role = Role.Button) { textExpanded = !textExpanded }
-                                    .padding(16.dp)
-                                    .size(16.dp),
+                                    .padding(LocalAragentSpacingTokens.current.lg)
+                                    .size(LocalAragentSpacingTokens.current.lg),
                             )
                         }
                     } else {
@@ -293,15 +283,15 @@ fun AssistantMessageCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 2.dp, vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                    .padding(horizontal = LocalAragentSpacingTokens.current.xxs, vertical = LocalAragentSpacingTokens.current.xxs),
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             ) {
                 if (compact) {
                     if (isAdvisor || hasStatus) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
                         ) {
                             if (isAdvisor) {
                                 Text(
@@ -318,12 +308,12 @@ fun AssistantMessageCard(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                     ) {
                         Row(
                             modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
                         ) {
                             Text(
                                 text = if (isAdvisor) {
@@ -340,7 +330,7 @@ fun AssistantMessageCard(
                         if (message.text.isNotEmpty()) {
                             IconButton(
                                 onClick = { onCopyRequest(message) },
-                                modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                             ) {
                                 Icon(
                                     imageVector = AragentIcons.Outlined.ContentCopy,
@@ -352,13 +342,13 @@ fun AssistantMessageCard(
                         }
                         IconButton(
                             onClick = { onContextRequest(message) },
-                            modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.MoreVert,
                                 contentDescription = stringResource(R.string.message_actions),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
                             )
                         }
                     }
@@ -444,11 +434,11 @@ private fun ThinkingBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+            .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
             .heightIn(min = 20.dp)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.xxs),
     ) {
         Row(
             modifier = Modifier
@@ -475,16 +465,16 @@ private fun ThinkingBlock(
                     if (expanded) R.string.chat_thinking_collapse else R.string.chat_thinking_expand,
                 ),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
             )
         }
         if (expanded) {
             val bodyModifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = THINKING_EXPANDED_MAX_HEIGHT)
+                .heightIn(max = LocalAragentDimensTokens.current.thinkingMaxHeight)
                 .nestedScroll(rememberThresholdScrollConnection(scrollGate))
                 .verticalScroll(scrollState)
-                .padding(start = 2.dp, end = 2.dp, bottom = 2.dp)
+        .padding(start = LocalAragentSpacingTokens.current.xxs, end = LocalAragentSpacingTokens.current.xxs, bottom = LocalAragentSpacingTokens.current.xxs)
             if (selectable) {
                 SelectionContainer {
                     Box(modifier = bodyModifier) {
@@ -504,7 +494,7 @@ private fun ThinkingBlock(
 private fun ThinkingText(message: ChatMessage) {
     Text(
         text = message.thinking,
-        style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic, lineHeight = 16.sp),
+        style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth(),
     )
@@ -529,7 +519,7 @@ private fun MessageDropdownMenu(
                     onDismiss()
                     actions.onCopy(message)
                 },
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             )
             actions.onQuote?.takeIf { message.text.isNotBlank() }?.let { onQuote ->
                 DropdownMenuItem(
@@ -538,7 +528,7 @@ private fun MessageDropdownMenu(
                         onDismiss()
                         onQuote(message)
                     },
-                    modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                 )
             }
             DropdownMenuItem(
@@ -547,7 +537,7 @@ private fun MessageDropdownMenu(
                     onDismiss()
                     actions.onFork(message)
                 },
-                modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             )
             actions.onRewind?.takeIf { message.role == "user" }?.let { onRewind ->
                 DropdownMenuItem(
@@ -556,7 +546,7 @@ private fun MessageDropdownMenu(
                         onDismiss()
                         onRewind(message)
                     },
-                    modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                 )
             }
         }
@@ -570,7 +560,7 @@ private fun LegacyMessageFooter(message: ChatMessage) {
     if (time == null && metrics.isEmpty()) return
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
     ) {
         if (time != null) {
             Text(
@@ -636,7 +626,7 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
         message.durationMs?.takeIf { it > 0L }?.let {
             parts += formatDuration(it)
         }
-        message.tokensPerSecond?.takeIf { it > 0.0 }?.let { parts += "%.1f tok/s".format(it) }
+        message.tokensPerSecond?.takeIf { it > 0.0 }?.let { parts += "${formatRate(it)} tok/s" }
         message.ttftMs?.takeIf { it > 0L }?.let {
             parts += stringResource(
                 R.string.chat_metrics_ttft,
@@ -646,7 +636,7 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
         message.cost?.takeIf { it > 0.0 }?.let {
             parts += stringResource(
                 R.string.chat_metrics_cost,
-                String.format(Locale.US, "%.4f", it).trimEnd('0').trimEnd('.'),
+                formatCost(it, withSymbol = false),
             )
         }
         message.premiumRequests?.takeIf { it > 0L }?.let {

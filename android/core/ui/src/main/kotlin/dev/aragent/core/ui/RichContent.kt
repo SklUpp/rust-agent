@@ -45,7 +45,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 @Composable
 fun MarkdownText(
@@ -62,7 +61,7 @@ fun MarkdownText(
 
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
     ) {
         visibleBlocks.forEach { block ->
             when (block) {
@@ -79,8 +78,8 @@ fun MarkdownText(
                 }
                 is MarkdownBlock.Bullet -> {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = LocalAragentSpacingTokens.current.xs),
+                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                     ) {
                         Text(
                             text = block.prefix,
@@ -126,7 +125,7 @@ fun MarkdownText(
                                 text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
                             )
                         }
                     }
@@ -140,7 +139,7 @@ fun MarkdownText(
                 }
                 MarkdownBlock.Divider -> {
                     HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 4.dp),
+                        modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xs),
                         color = MaterialTheme.colorScheme.outlineVariant,
                     )
                 }
@@ -170,7 +169,7 @@ private fun TableBlock(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(LocalAragentSpacingTokens.current.hairline, borderColor),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -188,7 +187,7 @@ private fun TableBlock(
                 inlineCodeFg = inlineCodeFg,
             )
             table.rows.forEach { row ->
-                HorizontalDivider(color = borderColor.copy(alpha = 0.6f))
+                HorizontalDivider(color = borderColor.copy(alpha = AragentAlpha.alpha60))
                 MarkdownTableRow(
                     cells = row,
                     widths = columnWidths,
@@ -213,7 +212,7 @@ private fun MarkdownTableRow(
     inlineCodeBg: androidx.compose.ui.graphics.Color,
     inlineCodeFg: androidx.compose.ui.graphics.Color,
 ) {
-    val dividerColor = borderColor.copy(alpha = 0.6f)
+    val dividerColor = borderColor.copy(alpha = AragentAlpha.alpha60)
     Row(
         modifier = Modifier
             .then(if (isHeader) Modifier.background(headerColor) else Modifier)
@@ -243,7 +242,7 @@ private fun MarkdownTableRow(
                 fontWeight = if (isHeader) FontWeight.SemiBold else null,
                 modifier = Modifier
                     .width(widths.getOrElse(index) { 120.dp })
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
             )
         }
     }
@@ -284,7 +283,7 @@ internal fun renderInlineMarkdown(
                     withStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
+                            fontSize = AragentMono.label.fontSize,
                             background = codeBg,
                             color = codeFg,
                         ),
@@ -336,7 +335,7 @@ fun CodeBlockCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    .padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.xs, top = LocalAragentSpacingTokens.current.xxs, bottom = LocalAragentSpacingTokens.current.xxs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -355,27 +354,24 @@ fun CodeBlockCard(
                     Icon(
                         imageVector = if (copied) Icons.Outlined.Check else AragentIcons.Outlined.ContentCopy,
                         contentDescription = "Copy code",
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                     )
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(LocalAragentSpacingTokens.current.xs))
                     Text(
                         text = if (copied) "Copied" else "Copy",
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
             SelectionContainer {
                 Text(
                     text = code,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        lineHeight = 16.sp,
-                    ),
+                    style = AragentMono.body,
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(8.dp),
+                        .padding(LocalAragentSpacingTokens.current.sm),
                 )
             }
         }

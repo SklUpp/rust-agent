@@ -29,7 +29,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.AragentAlpha
+import dev.aragent.core.ui.LocalAragentDimensTokens
+import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.StatusTone
@@ -112,22 +114,22 @@ fun ChatStatusBar(
     }
     val showSessionOnSecondLine = workspace.isNotBlank() && session.isNotBlank()
     val modelDescription = stringResource(R.string.chat_status_model_description, model)
-    val separatorColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+    val separatorColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
+        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             if (statusKind == ChatStatusKind.Working) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
                     color = statusTint,
                     strokeWidth = 2.dp,
                 )
@@ -136,7 +138,7 @@ fun ChatStatusBar(
                     imageVector = statusIcon,
                     contentDescription = statusDescription,
                     tint = statusTint,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                 )
             }
             Text(
@@ -170,12 +172,12 @@ fun ChatStatusBar(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             if (model.isNotBlank()) {
                 Box(
                     modifier = Modifier
-                        .heightIn(min = AragentDimensTokens.touchTarget)
+                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                         .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
                         .semantics { contentDescription = modelDescription },
                     contentAlignment = Alignment.Center,
@@ -192,7 +194,7 @@ fun ChatStatusBar(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .widthIn(max = 200.dp)
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                .padding(horizontal = 10.dp, vertical = LocalAragentSpacingTokens.current.xs),
                         )
                     }
                 }

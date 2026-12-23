@@ -493,6 +493,9 @@ pub(crate) struct TodoParams {
 /// engine's implementation validates+executes directly (policy and
 /// approval already ran at depth 0 on the outer call; the child
 /// context records `outer_approved`).
+/// Boxed futures (`Pin<Box<dyn Future>>`) keep this trait object-safe
+/// for `Arc<dyn ToolInvoker>` dispatch, unlike the `async_trait` ports
+/// below which never need trait-object storage.
 pub trait ToolInvoker: Send + Sync {
 	fn invoke<'a>(
 		&'a self,
@@ -588,6 +591,8 @@ impl ToolExecution {
 /// the engine's `validate_tool_arguments` produced for migrated
 /// tools), and boxed-future execution so `Arc<dyn Tool>` stays
 /// object-safe without `async_trait`.
+/// Unlike the `async_trait` ports this trait is stored as
+/// `Arc<dyn Tool>`, so execution stays a boxed future.
 pub trait Tool: Send + Sync {
 	fn name(&self) -> &str;
 	fn description(&self) -> &str;

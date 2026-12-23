@@ -104,12 +104,13 @@ import dev.aragent.core.chatui.GroupedToolExecutionCard
 import dev.aragent.core.chatui.UserMessageBubble
 import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.routerui.RouterScreen
-import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
-import dev.aragent.core.ui.AragentSpacingTokens
+import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ErrorStateCard
 import dev.aragent.core.ui.StatusTone
+import dev.aragent.core.ui.formatCost
 import kotlinx.coroutines.launch
 
 @Composable
@@ -185,7 +186,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                             }
                         })
                     },
-                    modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                 ) {
                     Text(
                         text = stringResource(R.string.message_rewind_confirm),
@@ -196,7 +197,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
             dismissButton = {
                 TextButton(
                     onClick = { rewindTarget = null },
-                    modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                 ) {
                     Text(stringResource(R.string.cancel))
                 }
@@ -268,22 +269,22 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = AragentDimensTokens.touchTarget)
-                            .padding(horizontal = 4.dp),
+                            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                            .padding(horizontal = LocalAragentSpacingTokens.current.xs),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TextButton(
                             onClick = viewModel::closeProviders,
-                            modifier = Modifier.heightIn(min = AragentDimensTokens.touchTarget),
+                            modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                             )
                             Text(
                                 text = stringResource(R.string.back),
-                                modifier = Modifier.padding(start = AragentSpacingTokens.xs),
+                                modifier = Modifier.padding(start = LocalAragentSpacingTokens.current.xs),
                             )
                         }
                         Text(
@@ -318,12 +319,12 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(
                                 modifier = Modifier
-                                    .size(AragentSpacingTokens.xxl)
+                                    .size(LocalAragentSpacingTokens.current.xxl)
                                     .semantics { contentDescription = connectingDescription },
                             )
                             Text(
                                 text = stringResource(R.string.connecting_text),
-                                modifier = Modifier.padding(top = AragentSpacingTokens.md),
+                                modifier = Modifier.padding(top = LocalAragentSpacingTokens.current.md),
                             )
                         }
                     }
@@ -531,8 +532,8 @@ private fun ChatContent(
                 actionLabel = retryLabel,
                 onAction = viewModel::reconnect,
                 modifier = Modifier.padding(
-                    horizontal = 8.dp,
-                    vertical = 6.dp,
+                    horizontal = LocalAragentSpacingTokens.current.sm,
+                    vertical = LocalAragentSpacingTokens.current.dense,
                 ),
             )
         } else if (error != null) {
@@ -540,8 +541,8 @@ private fun ChatContent(
                 errorText = error,
                 onDismiss = viewModel::dismissError,
                 modifier = Modifier.padding(
-                    horizontal = 8.dp,
-                    vertical = 4.dp,
+                    horizontal = LocalAragentSpacingTokens.current.sm,
+                    vertical = LocalAragentSpacingTokens.current.xs,
                 ),
             )
         }
@@ -552,12 +553,12 @@ private fun ChatContent(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    start = 8.dp,
-                    end = 8.dp,
+                    start = LocalAragentSpacingTokens.current.sm,
+                    end = LocalAragentSpacingTokens.current.sm,
                     top = 56.dp,
-                    bottom = 8.dp,
+                    bottom = LocalAragentSpacingTokens.current.sm,
                 ),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
                 if (turnRows.isEmpty()) {
                     item(key = "empty-state") {
@@ -566,8 +567,8 @@ private fun ChatContent(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(
-                                horizontal = 4.dp,
-                                vertical = 4.dp,
+                                horizontal = LocalAragentSpacingTokens.current.xs,
+                                vertical = LocalAragentSpacingTokens.current.xs,
                             ),
                         )
                     }
@@ -597,7 +598,7 @@ private fun ChatContent(
                 },
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.sm),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
@@ -612,14 +613,14 @@ private fun ChatContent(
                     items = todoItems,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 56.dp, top = 8.dp, end = 56.dp),
+                        .padding(start = 56.dp, top = LocalAragentSpacingTokens.current.sm, end = 56.dp),
                 )
             }
             SessionStatsFloatingButton(
                 state = state,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 8.dp, top = 8.dp)
+                    .padding(end = LocalAragentSpacingTokens.current.sm, top = LocalAragentSpacingTokens.current.sm)
                     .fillMaxWidth(),
             )
         }
@@ -644,10 +645,10 @@ private fun ChatContent(
         if (state.queuedPrompts.isNotEmpty()) {
             Column(
                 modifier = Modifier.padding(
-                    horizontal = 8.dp,
-                    vertical = 4.dp,
+                    horizontal = LocalAragentSpacingTokens.current.sm,
+                    vertical = LocalAragentSpacingTokens.current.xs,
                 ),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
                 state.queuedPrompts.forEach { queued ->
                     QueuedPromptChip(
@@ -729,8 +730,8 @@ private fun PendingAttachmentStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
     ) {
         attachments.forEachIndexed { index, attachment ->
             Box {
@@ -747,11 +748,11 @@ private fun PendingAttachmentStrip(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .size(56.dp)
-                            .clip(RoundedCornerShape(8.dp)),
+                            .clip(MaterialTheme.shapes.small)),
                     )
                 } else {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.size(56.dp),
                     ) {
@@ -773,7 +774,7 @@ private fun PendingAttachmentStrip(
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = stringResource(R.string.attachment_remove_description),
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                     )
                 }
             }
@@ -794,7 +795,7 @@ private fun QueuedPromptChip(text: String, onRemove: () -> Unit) {
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 12.dp, end = 4.dp),
+            modifier = Modifier.padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.xs),
         ) {
             Text(
                 text = text,
@@ -805,12 +806,12 @@ private fun QueuedPromptChip(text: String, onRemove: () -> Unit) {
             )
             IconButton(
                 onClick = onRemove,
-                modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
                     contentDescription = stringResource(R.string.queued_remove_description),
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                 )
             }
         }
@@ -919,7 +920,7 @@ private fun TimelineNotice(message: ChatMessage) {
                 vertical = 3.dp,
             ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
         ) {
             Icon(
                 imageVector = when {
@@ -928,7 +929,7 @@ private fun TimelineNotice(message: ChatMessage) {
                     else -> AragentIcons.Outlined.ErrorOutline
                 },
                 contentDescription = null,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
             )
             Text(
                 text = label,
@@ -1023,7 +1024,7 @@ private fun formatSessionBytes(bytes: Long): String {
 private fun SessionStatRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
     ) {
         Text(
             text = label,
@@ -1050,11 +1051,11 @@ private fun InterruptedBanner(state: AgentChatUiState) {
     if ((calls > 0 || turns > 0) && !dismissed) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth(),
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs).fillMaxWidth(),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -1067,7 +1068,7 @@ private fun InterruptedBanner(state: AgentChatUiState) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = stringResource(R.string.chat_interrupted_dismiss),
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                     )
                 }
             }
@@ -1080,14 +1081,14 @@ private fun CorruptBanner(state: AgentChatUiState) {
     if (state.sessionInfo.corrupt) {
         Surface(
             color = MaterialTheme.colorScheme.errorContainer,
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth(),
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs).fillMaxWidth(),
         ) {
             Text(
                 text = stringResource(R.string.chat_corrupt_readonly),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
             )
         }
     }
@@ -1126,7 +1127,7 @@ private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifi
         if (open) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(8.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 52.dp)
@@ -1134,7 +1135,7 @@ private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifi
             ) {
                 Column(
                     modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
                 ) {
                     SessionStatRow(
                         label = stringResource(R.string.chat_stats_session),
@@ -1203,8 +1204,7 @@ private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifi
                         stats.cost?.takeIf { it > 0.0 }?.let { billed ->
                             SessionStatRow(
                                 label = stringResource(R.string.chat_stats_cost),
-                                value = "$" + String.format(Locale.US, "%.4f", billed)
-                                    .trimEnd('0').trimEnd('.'),
+                                value = formatCost(billed),
                             )
                         }
                         stats.premiumRequests?.takeIf { it > 0L }?.let { premium ->
@@ -1241,13 +1241,13 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
     val doneCount = items.count { it.status == "completed" || it.status == "abandoned" }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(8.dp),
+        shape = MaterialTheme.shapes.small,
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = LocalAragentSpacingTokens.current.sm),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             Text(
                 text = current?.content ?: stringResource(R.string.chat_todo_done),

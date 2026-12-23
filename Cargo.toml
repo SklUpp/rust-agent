@@ -135,6 +135,8 @@ suspicious = { level = "deny", priority = -1 }
 # Meta: Lint Attributes
 # ──────────────────────────────────────────────────────────────────────────────
 allow_attributes_without_reason = "warn" # Enforce reason for all #[allow]
+unwrap_used = "warn" # Production code must not unwrap; tests opt out crate-wide.
+expect_used = "warn" # Production expect needs a documented invariant; tests opt out crate-wide.
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Safety & Unsafe Code

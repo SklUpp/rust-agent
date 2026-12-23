@@ -11,12 +11,19 @@ fun formatTokens(count: Long): String = when {
     else -> String.format(Locale.US, "%.1fB", count / 1_000_000_000.0)
 }
 
-/** Dollar cost with enough precision for sub-cent turns. */
-fun formatCost(cost: Double): String = when {
-    !cost.isFinite() || cost <= 0.0 -> "$0.00"
-    cost < 0.01 -> String.format(Locale.US, "$%.4f", cost)
-    cost < 1.0 -> String.format(Locale.US, "$%.3f", cost)
-    else -> String.format(Locale.US, "$%.2f", cost)
+/**
+ * Dollar cost with enough precision for sub-cent turns. With
+ * [withSymbol] = false the bare number is returned for call sites whose
+ * string resource already carries the `$` prefix.
+ */
+fun formatCost(cost: Double, withSymbol: Boolean = true): String {
+    val prefix = if (withSymbol) "$" else ""
+    return when {
+        !cost.isFinite() || cost <= 0.0 -> "${prefix}0.00"
+        cost < 0.01 -> String.format(Locale.US, "${prefix}%.4f", cost)
+        cost < 1.0 -> String.format(Locale.US, "${prefix}%.3f", cost)
+        else -> String.format(Locale.US, "${prefix}%.2f", cost)
+    }
 }
 
 /** Duration in OMP `formatDuration` shape (packages/utils/src/format.ts:10-27):
@@ -56,4 +63,20 @@ fun formatElapsed(millis: Long): String = formatDuration(millis)
 fun formatPercent(fraction: Double): String {
     val clamped = fraction.coerceIn(0.0, 1.0)
     return "${(clamped * 100).toInt()}%"
+}
+
+/**
+ * Throughput as a bare `%.1f` number; callers append their unit
+ * (`tok/s` inline, `/s` via the metrics string resources).
+ */
+fun formatRate(tokensPerSecond: Double): String =
+    String.format(Locale.US, "%.1f", tokensPerSecond)
+
+/** Local yyyy-MM-dd HH:mm:ss for turn timestamps; null when absent or unparsable. */
+fun formatChatTime(createdAt: Long?): String? {
+    if (createdAt == null || createdAt <= 0L) return null
+    return runCatching {
+        java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+            .format(java.time.Instant.ofEpochMilli(createdAt).atZone(java.time.ZoneId.systemDefault()))
+    }.getOrNull()
 }

@@ -23,9 +23,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.AragentIcons
-import dev.aragent.core.ui.AragentSpacingTokens
+import dev.aragent.core.ui.LocalAragentDimensTokens
+import dev.aragent.core.ui.LocalAragentSpacingTokens
 
 /**
  * Side navigation menu replacing the old three-dot status-bar menu.
@@ -47,16 +48,16 @@ internal fun AgentSidebar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = AragentSpacingTokens.md),
+                .padding(top = LocalAragentSpacingTokens.current.md),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(
-                        horizontal = AragentSpacingTokens.lg,
-                        vertical = AragentSpacingTokens.sm,
+                        horizontal = LocalAragentSpacingTokens.current.lg,
+                        vertical = LocalAragentSpacingTokens.current.sm,
                     ),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             ) {
                 Text(
                     text = stringResource(R.string.app_title),
@@ -73,8 +74,8 @@ internal fun AgentSidebar(
                 )
             }
             HorizontalDivider(
-                modifier = Modifier.padding(vertical = AragentSpacingTokens.sm),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.sm),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha60),
             )
             SidebarMenuItem(
                 label = stringResource(R.string.menu_sessions),
@@ -110,20 +111,20 @@ private fun SidebarMenuItem(
     destructive: Boolean = false,
 ) {
     val contentColor = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha45)
         destructive -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurface
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = AragentSpacingTokens.sm, vertical = 2.dp)
-            .heightIn(min = AragentDimensTokens.touchTarget)
+            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xxs)
+            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
             .clip(MaterialTheme.shapes.medium)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = AragentSpacingTokens.md, vertical = AragentSpacingTokens.sm),
+            .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.md),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
     ) {
         Icon(
             imageVector = icon,

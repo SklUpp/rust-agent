@@ -521,7 +521,7 @@ impl Drop for AbortGuard {
 			cancelled.store(true, Ordering::SeqCst);
 		}
 		if let Some(state) = self.state.take() {
-			let mut lock = state.lock().unwrap_or_else(|p| p.into_inner());
+			let mut lock = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 			if lock.committed {
 				return;
 			}
@@ -632,7 +632,7 @@ fn write_atomic_sync(
 	}
 
 	{
-		let mut lock = commit_state.lock().unwrap_or_else(|p| p.into_inner());
+		let mut lock = commit_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 		if lock.cancelled || cancelled.load(Ordering::SeqCst) {
 			return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
 		}

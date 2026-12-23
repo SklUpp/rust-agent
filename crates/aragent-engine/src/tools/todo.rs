@@ -161,17 +161,14 @@ pub(crate) fn execute_todo_with_state(
 	let previous = guard.clone();
 	let params = match resolve_todo_params(args, !previous.is_empty()) {
 		Ok(params) => params,
-		Err(message) => {
+		Err(error) => {
+			let message = error.message.clone();
 			let details = json!({"op": args.get("op").and_then(Value::as_str).unwrap_or("view"), "phases": previous, "storage": "session", "error": message});
 			let content = serde_json::to_string(&details).unwrap_or_default();
-			let message = details["error"]
-				.as_str()
-				.unwrap_or("invalid todo arguments")
-				.to_string();
 			return ToolExecution {
 				ok: false,
 				content: Some(content),
-				error: Some(ApiError::invalid_request(message)),
+				error: Some(error),
 				truncated: false,
 				edit_context_before: None,
 				edit_context_after: None,

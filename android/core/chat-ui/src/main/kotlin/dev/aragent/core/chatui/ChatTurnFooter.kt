@@ -27,9 +27,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.util.Locale
 import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.LocalAragentDimensTokens
+import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.formatChatTime
+import dev.aragent.core.ui.formatCost
 import dev.aragent.core.ui.formatDuration
+import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
 enum class ChatTurnOutcome {
     Completed,
@@ -106,18 +110,18 @@ fun ChatTurnFooter(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 0.dp, bottom = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(top = 0.dp, bottom = LocalAragentSpacingTokens.current.xxs),
+        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
         ) {
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
             ) {
                 if (showOutcome) {
                     Text(
@@ -148,9 +152,6 @@ fun ChatTurnFooter(
         }
     }
 }
-
-private fun formatCost(cost: Double): String =
-    String.format(Locale.US, "%.4f", cost).trimEnd('0').trimEnd('.')
 
 /** One footer metric: optional leading vector icon, value text, and a
  *  labeled accessibility description (icon segments default to their text). */
@@ -214,7 +215,7 @@ private fun TurnMetricsRow(
     val tokensOut = summary.tokensOut
     if (requestDurationMs != null && requestDurationMs > 100L && tokensOut != null && tokensOut > 0L) {
         val rate = tokensOut * 1000.0 / requestDurationMs.toDouble()
-        val rateText = String.format(Locale.US, "%.1f", rate)
+        val rateText = formatRate(rate)
         segments += TurnMetricSegment(
             AragentIcons.Outlined.Bolt,
             stringResource(R.string.chat_metrics_throughput, rateText),
@@ -224,7 +225,7 @@ private fun TurnMetricsRow(
     summary.cost?.takeIf { it > 0.0 }?.let { cost ->
         segments += TurnMetricSegment(
             null,
-            stringResource(R.string.chat_metrics_cost, formatCost(cost)),
+            stringResource(R.string.chat_metrics_cost, formatCost(cost, withSymbol = false)),
         )
     }
     summary.premiumRequests?.takeIf { it > 0L }?.let { premium ->
@@ -238,7 +239,7 @@ private fun TurnMetricsRow(
     // segments to zero width instead), and one semantics node carries
     // labeled descriptions (in/out/cache/duration/rate) for TalkBack.
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
-    val iconSize = with(LocalDensity.current) { 14.dp.toSp() }
+    val iconSize = with(LocalDensity.current) { LocalAragentDimensTokens.current.iconSm.toSp() }
     val inlineContent = segments.mapIndexedNotNull { index, segment ->
         segment.icon?.let { icon ->
             "icon-$index" to InlineTextContent(
@@ -248,7 +249,7 @@ private fun TurnMetricsRow(
                     imageVector = icon,
                     contentDescription = null,
                     tint = tint,
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                 )
             }
         }

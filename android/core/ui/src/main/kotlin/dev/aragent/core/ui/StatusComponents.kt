@@ -88,9 +88,9 @@ fun StatusPill(
         modifier = modifier,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = LocalAragentSpacingTokens.current.xxs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             if (loading) {
                 CircularProgressIndicator(
@@ -175,20 +175,20 @@ fun ErrorBannerCard(
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(LocalAragentSpacingTokens.current.md),
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
             ) {
                 Icon(
                     imageVector = AragentIcons.Outlined.ErrorOutline,
                     contentDescription = null,
-                    modifier = Modifier.padding(top = 2.dp).size(18.dp),
+                    modifier = Modifier.padding(top = LocalAragentSpacingTokens.current.xxs).size(LocalAragentDimensTokens.current.iconMd),
                 )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs)) {
                     Text(
                         text = parsed.title,
                         style = MaterialTheme.typography.titleSmall,
@@ -202,19 +202,19 @@ fun ErrorBannerCard(
                 }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = "Dismiss error",
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
                     )
                 }
             }
 
             AnimatedVisibility(visible = expanded) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = AragentAlpha.alpha55),
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -236,7 +236,7 @@ fun ErrorBannerCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (parsed.hasDetails) {
@@ -249,9 +249,9 @@ fun ErrorBannerCard(
                         Icon(
                             imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
                         )
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(LocalAragentSpacingTokens.current.xs))
                         Text(if (expanded) "Hide details" else "Details")
                     }
                 }
@@ -269,7 +269,7 @@ fun ErrorBannerCard(
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
                     )
-                    Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(LocalAragentSpacingTokens.current.xs))
                     Text(if (copied) "Copied" else "Copy")
                 }
                 Spacer(Modifier.weight(1f))
@@ -296,14 +296,14 @@ fun NoticeBanner(
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Info,
                 contentDescription = null,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
             )
             Text(
                 text = text,
@@ -312,7 +312,7 @@ fun NoticeBanner(
             )
             IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(AragentDimensTokens.touchTarget),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
@@ -340,7 +340,7 @@ fun EmptyStateCard(
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier.padding(LocalAragentSpacingTokens.current.xl),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -348,13 +348,13 @@ fun EmptyStateCard(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 shape = CircleShape,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconLg),
                     )
                 }
             }
@@ -370,7 +370,7 @@ fun EmptyStateCard(
             if (actionLabel != null && onAction != null) {
                 Button(
                     onClick = onAction,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = LocalAragentSpacingTokens.current.xs),
                 ) {
                     Text(actionLabel)
                 }

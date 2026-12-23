@@ -155,23 +155,31 @@ private val LightExtended = AragentExtendedColors(
 val LocalStatusColors = staticCompositionLocalOf { DarkStatusColors }
 val LocalAragentColors = staticCompositionLocalOf { DarkExtended }
 
+/** Named alpha steps for token colours; replaces ad-hoc `copy(alpha = …)` literals. */
+object AragentAlpha {
+    const val alpha45 = 0.45f
+    const val alpha50 = 0.5f
+    const val alpha55 = 0.55f
+    const val alpha60 = 0.6f
+}
+
 /** Monospace styles for terminal surfaces, tool output and code cells. */
 object AragentMono {
     val body = TextStyle(
         fontFamily = FontFamily.Monospace,
-        fontSize = 12.sp,
-        lineHeight = 18.sp,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
     )
     val label = TextStyle(
         fontFamily = FontFamily.Monospace,
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
         fontWeight = FontWeight.Medium,
     )
     val title = TextStyle(
         fontFamily = FontFamily.Monospace,
-        fontSize = 12.sp,
-        lineHeight = 18.sp,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
         fontWeight = FontWeight.SemiBold,
     )
 }
@@ -252,53 +260,53 @@ private val BrandLightColors = lightColorScheme(
 
 private val AragentTypography = Typography(
     titleLarge = TextStyle(
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
+        fontSize = 22.sp,
+        lineHeight = 29.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = (-0.2).sp,
     ),
     titleMedium = TextStyle(
+        fontSize = 18.sp,
+        lineHeight = 25.sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
+    titleSmall = TextStyle(
         fontSize = 16.sp,
         lineHeight = 22.sp,
         fontWeight = FontWeight.SemiBold,
     ),
-    titleSmall = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        fontWeight = FontWeight.SemiBold,
-    ),
     bodyLarge = TextStyle(
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
     ),
     bodyMedium = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 18.sp,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
     ),
     bodySmall = TextStyle(
-        fontSize = 12.sp,
-        lineHeight = 17.sp,
+        fontSize = 14.sp,
+        lineHeight = 19.sp,
     ),
     labelLarge = TextStyle(
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
         fontWeight = FontWeight.Medium,
     ),
     labelMedium = TextStyle(
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
         fontWeight = FontWeight.Medium,
     ),
     labelSmall = TextStyle(
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
+        fontSize = 13.sp,
+        lineHeight = 17.sp,
         fontWeight = FontWeight.Medium,
     ),
 )
 
 private val AragentShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(14.dp),
     large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp),
@@ -333,6 +341,8 @@ fun AragentTheme(
     CompositionLocalProvider(
         LocalStatusColors provides statusColors,
         LocalAragentColors provides extended,
+        LocalAragentSpacingTokens provides AragentSpacing.Default,
+        LocalAragentDimensTokens provides AragentDimens.Default,
     ) {
         MaterialTheme(
             colorScheme = colors,
