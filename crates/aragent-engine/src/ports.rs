@@ -29,7 +29,7 @@ pub use history::{
 	todo_phases_from_events, tool_result_text, HistorySnapshot, PromptRecord,
 	COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_UNAVAILABLE, MAX_PROMPT_RECORDS,
 };
-pub use sanitize::sanitize_history;
+pub use sanitize::{sanitize_history, sanitize_history_with_seqs};
 
 pub type CancelSignal = tokio::sync::watch::Receiver<bool>;
 pub type DeltaCallback = Arc<dyn Fn(ModelDelta) + Send + Sync>;

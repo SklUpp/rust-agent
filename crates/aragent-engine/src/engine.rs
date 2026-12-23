@@ -1,5 +1,5 @@
 use std::{
-	collections::HashMap,
+	collections::{HashMap, HashSet},
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicBool, AtomicU32, Ordering},
@@ -27,10 +27,10 @@ use crate::{
 		COMPACTION_SUMMARY_PREFIX, CancelSignal, DeltaCallback, EventSink, FileSearch, GrepRequest,
 		ModelGateway, OpenedSession, Policy, PromptRecord, SessionLog, SessionWriter, Shell,
 		ShellProgressCallback, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
-		WebSearchRequest, Workspace, add_usage, apply_history_event, compaction_summary_message,
+		WebSearchRequest, Workspace, add_usage, apply_history_event,
 		ensure_known_tool, estimate_message_tokens, evict_oldest_prompt_records,
 		history_snapshot_from_events, interrupted_tool_calls, interrupted_turns, is_cancelled,
-		sanitize_history, stable_text_hash, todo_phases_from_events, tool_definitions,
+		sanitize_history_with_seqs, stable_text_hash, todo_phases_from_events, tool_definitions,
 		wait_cancelled,
 	},
 	protocol::{
@@ -299,6 +299,31 @@ pub(crate) struct SessionActor {
 	/// single `apply_history_event` fold): compaction cuts and the
 	/// journaled `compacted_until_seq` read this vector.
 	history_seqs: Vec<u64>,
+	/// Whether `history` already equals its sanitized form (see
+	/// `ports::sanitize_history`): set at open/rewind (the snapshot fold
+	/// is sanitized once in `new`/`apply_rewind`), cleared transiently
+	/// by live appends that leave the history unpaired or duplicate a
+	/// call id, and restored when the pending tool batch completes
+	/// cleanly or by an in-place sanitize at the next request build.
+	/// Clean histories skip the per-step full sanitize in `run_turn`.
+	history_clean: bool,
+	/// Calls of the latest assistant append whose tool results have not
+	/// all been journaled yet. While nonzero the history tail is
+	/// unpaired (results append one by one in `run_turn`); reaching
+	/// zero via `ToolResult` appends may restore `history_clean`.
+	pending_tool_calls: usize,
+	/// Whether draining `pending_tool_calls` to zero restores
+	/// `history_clean`: false when the batch started from a dirty
+	/// history, a batch was already pending, a call id repeats one
+	/// already in the history (or within the batch), or a user message
+	/// landed mid-batch (breaking result contiguity).
+	pending_batch_clean: bool,
+	/// Every tool-call id present in `history` (sanitized forms after
+	/// a sanitize pass, originals for live appends): O(1) duplicate
+	/// detection on assistant appends. Entries drained by a
+	/// compaction fold stay (a later reuse then just re-dirties the
+	/// history and takes the sanitize path, never a wrong skip).
+	seen_call_ids: HashSet<String>,
 	/// Context load of the latest assistant reply (or of the latest
 	/// compaction's summary+tail estimate), rebuilt on open. The
 	/// compaction trigger reads its percent.
@@ -366,11 +391,21 @@ impl SessionActor {
 		running: Arc<AtomicBool>,
 		cancel_slot: CancelSlot,
 	) -> Self {
+		// Sanitize-once at open: the journal fold (snapshot /
+		// `apply_history_event`) stays journal-true, and the actor's
+		// stored history + seqs become the sanitized pair here, so
+		// later steps only re-sanitize after a dirtying append.
+		let (history, history_seqs) = sanitize_history_with_seqs(&history, &history_seqs);
+		let seen_call_ids = Self::collect_call_ids(&history);
 		Self {
 			session_id,
 			writer,
 			history,
 			history_seqs,
+			history_clean: true,
+			pending_tool_calls: 0,
+			pending_batch_clean: false,
+			seen_call_ids,
 			prompt_records,
 			last_context,
 			compaction_in_flight: false,
@@ -393,6 +428,26 @@ impl SessionActor {
 			pending_followups: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
 			pending_rename: Arc::new(std::sync::Mutex::new(None)),
 		}
+	}
+
+	fn collect_call_ids(history: &[Message]) -> HashSet<String> {
+		history
+			.iter()
+			.flat_map(|message| message.tool_calls.iter().map(|call| call.id.clone()))
+			.collect()
+	}
+
+	/// Sanitize the stored history in place (seqs rebuilt parallel)
+	/// and reset the clean-tracking state: used at the request build
+	/// when live appends dirtied the history, and after a rewind fold.
+	fn sanitize_in_place(&mut self) {
+		let (messages, seqs) = sanitize_history_with_seqs(&self.history, &self.history_seqs);
+		self.history = messages;
+		self.history_seqs = seqs;
+		self.history_clean = true;
+		self.pending_tool_calls = 0;
+		self.pending_batch_clean = false;
+		self.seen_call_ids = Self::collect_call_ids(&self.history);
 	}
 
 	async fn run(mut self, mut rx: mpsc::Receiver<ActorCommand>) {
@@ -606,6 +661,9 @@ impl SessionActor {
 		// compares lengths) and drop pre-rewind context/pending state:
 		// the discarded tail must not feed the next compaction cut.
 		self.history_seqs = folded.history_seqs;
+		// Re-sanitize the folded prefix once and reset clean-tracking
+		// (pending batch of the discarded tail must not leak).
+		self.sanitize_in_place();
 		self.last_context = None;
 		self.compaction_in_flight = false;
 		self.ast_pending.clear();
@@ -1015,6 +1073,72 @@ impl SessionActor {
 			&mut self.prompt_records,
 			event,
 		);
+		// Clean-tracking for the sanitize-once request build. Every
+		// live append funnels through here (`append_event_with_context`
+		// is the sole journal writer); the kinds and their effect:
+		// - UserMessage (idle prompt, queued follow-up, absorbed
+		//   steer): a user row needs no pairing, so a clean history
+		//   stays clean; mid-batch it breaks result contiguity, so a
+		//   pending batch can then no longer complete cleanly.
+		// - AssistantMessage, non-synthetic, no calls: stays clean
+		//   unless blank (sanitize drops blank assistants).
+		// - AssistantMessage with calls: transiently unpaired, so
+		//   dirty until its results drain `pending_tool_calls`;
+		//   cleanliness is restored only for a batch that started
+		//   clean with no pending batch and no repeated call id
+		//   (`seen_call_ids` covers history and within-batch repeats).
+		// - ToolResult: drains the pending batch; with none pending
+		//   it is an orphan sanitize would drop, so dirty. A batch
+		//   left pending by an error/cancel `?` path never drains,
+		//   so the next request build sanitizes.
+		// - ContextCompacted: drains a prefix and heads the tail
+		//   with a user summary row; a clean, batch-free history
+		//   stays clean, a pending batch is invalidated by the cut.
+		// - synthetic AssistantMessage / TurnFinished / SessionRenamed:
+		//   the fold pushes nothing, tracking unchanged.
+		match &event.kind {
+			EventKind::UserMessage { .. } => {
+				if self.pending_tool_calls > 0 {
+					self.pending_batch_clean = false;
+				}
+			},
+			EventKind::AssistantMessage { data, .. } if !data.synthetic => {
+				if data.tool_calls.is_empty() {
+					if data.text.trim().is_empty() && data.reasoning.trim().is_empty() {
+						self.history_clean = false;
+					}
+				} else {
+					let mut batch_clean = self.history_clean && self.pending_tool_calls == 0;
+					for call in &data.tool_calls {
+						if !self.seen_call_ids.insert(call.id.clone()) {
+							batch_clean = false;
+						}
+					}
+					self.pending_batch_clean = batch_clean;
+					self.pending_tool_calls = data.tool_calls.len();
+					self.history_clean = false;
+				}
+			},
+			EventKind::ToolResult { .. } => {
+				if self.pending_tool_calls == 0 {
+					self.history_clean = false;
+					self.pending_batch_clean = false;
+				} else {
+					self.pending_tool_calls -= 1;
+					if self.pending_tool_calls == 0 && self.pending_batch_clean {
+						self.history_clean = true;
+					}
+				}
+			},
+			EventKind::ContextCompacted { .. } => {
+				if self.pending_tool_calls > 0 {
+					self.pending_tool_calls = 0;
+					self.pending_batch_clean = false;
+					self.history_clean = false;
+				}
+			},
+			_ => {},
+		}
 	}
 
 	/// Automatic history compaction, run only at step boundaries (loop
@@ -1069,10 +1193,14 @@ impl SessionActor {
 			.min((window / 4).max(1));
 		let mut acc = 0u64;
 		let mut cut_idx = None;
+		let mut tail_tokens = 0u64;
 		for idx in (0..self.history.len()).rev() {
 			acc = acc.saturating_add(estimate_message_tokens(&self.history[idx]));
 			if acc >= keep_recent && self.history[idx].role == MessageRole::User && idx > 0 {
 				cut_idx = Some(idx);
+				// `acc` is exactly Σ estimate(history[cut_idx..]): reuse
+				// it as the kept-tail tokens instead of re-estimating.
+				tail_tokens = acc;
 				break;
 			}
 		}
@@ -1088,7 +1216,27 @@ impl SessionActor {
 		let compacted_until_seq = self.history_seqs[cut_idx - 1];
 		let mut previous_summary: Option<String> = None;
 		let mut conversation = String::new();
-		for message in &self.history[..cut_idx] {
+		let mut input_truncated = false;
+		// Build the summarizer input incrementally, stopping at the
+		// cap: a chunk that crosses it contributes only its fitting
+		// prefix (char-boundary adjusted), matching the old
+		// build-unbounded-then-truncate output without ever holding
+		// more than one chunk past the cap.
+		let push_capped = |conversation: &mut String, chunk: &str| -> bool {
+			let remaining = MAX_COMPACTION_INPUT_CHARS.saturating_sub(conversation.len());
+			if chunk.len() <= remaining {
+				conversation.push_str(chunk);
+				true
+			} else {
+				let mut end = remaining;
+				while end > 0 && !chunk.is_char_boundary(end) {
+					end -= 1;
+				}
+				conversation.push_str(&chunk[..end]);
+				false
+			}
+		};
+		'build: for message in &self.history[..cut_idx] {
 			if message.text.starts_with(COMPACTION_SUMMARY_PREFIX) {
 				previous_summary = Some(Self::unwrap_summary_fence(
 					message.text[COMPACTION_SUMMARY_PREFIX.len()..].trim(),
@@ -1101,20 +1249,19 @@ impl SessionActor {
 				MessageRole::Assistant => "assistant",
 				MessageRole::Tool => "tool",
 			};
-			conversation.push_str(&format!("[{role}] {}\n", message.text));
+			if !push_capped(&mut conversation, &format!("[{role}] {}\n", message.text)) {
+				input_truncated = true;
+				break 'build;
+			}
 			for call in &message.tool_calls {
-				conversation.push_str(&format!(
-					"[tool call] {} {}\n",
-					call.name, call.arguments
-				));
+				let chunk = format!("[tool call] {} {}\n", call.name, call.arguments);
+				if !push_capped(&mut conversation, &chunk) {
+					input_truncated = true;
+					break 'build;
+				}
 			}
 		}
-		if conversation.len() > MAX_COMPACTION_INPUT_CHARS {
-			let mut end = MAX_COMPACTION_INPUT_CHARS;
-			while end > 0 && !conversation.is_char_boundary(end) {
-				end -= 1;
-			}
-			conversation.truncate(end);
+		if input_truncated {
 			conversation.push_str("\n[…truncated for summarization]");
 		}
 		let mut user_prompt = String::new();
@@ -1127,10 +1274,6 @@ impl SessionActor {
 			"<conversation>\n{conversation}\n</conversation>\n\nWrite the structured summary now (Goals / Decisions / Files and commands / Current state / Next steps)."
 		));
 		let tokens_before = ctx.used_tokens;
-		let tail_tokens: u64 = self.history[cut_idx..]
-			.iter()
-			.map(estimate_message_tokens)
-			.sum();
 		self.compaction_in_flight = true;
 		let request = ModelRequest {
 			model: model_id.to_string(),
@@ -1154,7 +1297,16 @@ impl SessionActor {
 			self.compaction_in_flight = false;
 			return;
 		}
-		let tokens_after = estimate_message_tokens(&compaction_summary_message(&summary))
+		// `estimate_message_tokens(compaction_summary_message(&summary))`
+		// without building the framed message: that message is text-only,
+		// so its estimate is framed-length/4 + 1.
+		let summary_chars = COMPACTION_SUMMARY_PREFIX
+			.len()
+			.saturating_add("\n<summary>\n".len())
+			.saturating_add(summary.len())
+			.saturating_add("\n</summary>".len());
+		let tokens_after = u64::try_from(summary_chars / 4 + 1)
+			.unwrap_or(u64::MAX)
 			.saturating_add(tail_tokens)
 			.saturating_add(system_tokens);
 		let appended = self
@@ -1428,7 +1580,15 @@ impl SessionActor {
 				.iter()
 				.map(|block| Message::system(block.clone()))
 				.collect();
-			let mut history = sanitize_history(&self.history);
+			// Sanitize-once: the stored history is sanitized at open
+			// and re-sanitized in place only after a dirtying live
+			// append (see `apply_history` tracking); clean histories
+			// go to the request as-is (still cloned once for the
+			// owned `ModelRequest` / `prepend_date_cwd` mutation).
+			if !self.history_clean {
+				self.sanitize_in_place();
+			}
+			let mut history = self.history.clone();
 			// Date/cwd reminder is unconditional (OMP `date-cwd-reminder.ts`
 			// behavior via `prepend_date_cwd`): it must not depend on any
 			// context block existing.
