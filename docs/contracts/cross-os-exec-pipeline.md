@@ -3,7 +3,7 @@ title: "Кросс-платформенный пайплайн изоляции 
 kind: contract
 status: draft
 date: 2026-11-27
-updated: 2026-12-09
+updated: 2026-12-23
 domain: cross-platform
 ---
 
@@ -22,7 +22,7 @@ domain: cross-platform
 - Единый бэкенд-шов процессов: `ProcessBackend` (`crates/pi-agent/src/tools/process.rs:403-458`) + `ProcessManager::start` (`:1217`) + `LazyProcessBackend` (`crates/aragent/src/runtime.rs:661,7211-7268`).
 - Каноническая остановка дерева процессов: `Process::terminate_tree` и `kill_process_group` (`crates/pi-shell/src/process.rs:1421-1432,1659-1678`).
 - **Пробелы текущего кода:**
-  - `crates/pi-sys` (`Caps` / `ExecPlan`) в дереве пока отсутствует; пробы `unshare`/`PR_SET_NO_NEW_PRIVS`/Landlock/seccomp живут только в `crates/aragent/src/doctor.rs:2488-2570`.
+  - `crates/pi-sys` существует (`lib.rs`, `env.rs`, `process.rs`, `dir.rs`; `platform_env` реэкспортируется в `pi-agent`), но `Caps`/`ExecPlan`/`run_bounded` пайплайна (§2/§4) в дереве нет — предложение; пробы `unshare`/`PR_SET_NO_NEW_PRIVS`/Landlock/seccomp живут в `crates/aragent/src/doctor.rs:2488-2570` и частично в `pi-sys`.
   - `sandbox` ключ конфигурации схемой/doctor принимается, но `config.rs` парсит только `task.isolation.*` (`1096-1103,2687-2705`); `PathMap` явно не является границей сдерживания (`config.rs:2101`).
   - `LazyProcessBackend` при недоступном брокере тихо переключается на in-process `ProcessManager` (`runtime.rs:7253,7264`) вместо возврата `UnknownOutcome`.
   - Дублируются `kill(-pgid)` (`tools/process.rs:2776`, `aragent/src/rpc/mode.rs:401-403` и др.), `Command::new` (~19 мест), а на Windows `group_id()` = `None` (`pi-shell/src/process.rs:1024,1274`).
@@ -59,7 +59,7 @@ S6 kill/cleanup   KillPlan::{HostTree{pgid,identity} | ContainerScope{scope_id} 
 | **Linux host ≥5.13** | `Landlock` (probe-gated `v1..v7` LTS / до `v12` по kernel.org) + `seccompiler` + `NNP` + `rlimits` | `Native` (`pgid` + `(pid, start_time)`) | Landlock — deny-policy, не rootfs. ABI v6 (`6.12` `SCOPE_SIGNAL`/`ABSTRACT_UNIX`) рвёт IPC/аддоны — маскировать `handled & allowed`, пустые правила пропускать; seccomp запрещает `ptrace` (`SECCOMP_RET_TRACE` escape) | Разрешено встраивать: `rustix`, `landlock`, `seccompiler` (MIT/Apache/BSD) |
 | **Linux в Docker / Ubuntu 24.04** | In-process `Landlock` + `seccomp` без mount-ns | `Native` | Docker default seccomp (`SCMP_ACT_ERRNO`) режет `mount`/`pivot_root`/`unshare`, `setns` gated `CAP_SYS_ADMIN` (выход `--security-opt seccomp=unconfined`); `kernel.apparmor_restrict_unprivileged_userns=1` блокирует и host `bwrap`; rootless cgroups v2 требует systemd delegation | `bwrap` / `libseccomp` (LGPL-2.1) — **не встраивать**, только внешний бинарь |
 | **Android Termux (текущий хост `5.4.147`)** | `Native` + `PR_SET_NO_NEW_PRIVS` + stacked `seccomp-BPF` (без `ptrace`) + `rlimits` + env/FD scrub (`/proc/self/fd`, т.к. `close_range` с `5.9`) | `fastproot` (только compat, `sandbox: false`); `LKL` отдельным процессом (не граница) | `mount`/`umount2`/`chroot` режутся `SECCOMP_BLOCKLIST_APP.TXT` (`SIGSYS`), а `unshare(CLONE_NEWUSER)`/`setns` — отдельно `CONFIG_USER_NS`/SELinux; Landlock нет (`<5.13`); `pidfd` `<31` даёт `SIGSYS` (`pi-shell/src/process.rs:42-61`); NNP не блокирует `proot`, его ломают Phantom Killer (глобальный лимит 32) и W^X `execve` | `fastproot` без LICENSE до фикса не отгружать; `liblkl`/`kbox`/`proot` (GPL-2.0) — **исключены из бинаря** |
-| **Android APK** | `android:isolatedProcess="true"` (+ `useAppZygote` API 29+) | `fastproot` через `jniLibs`, `LKL` отдельным `.so`; иначе только approval gate | UID `90000..99999`, только Binder+FD, без сети/каталога данных; в репо нет `cdylib`/JNI/манифеста; AVF/pKVM ARM64-only + Google/vendor-signed images (`MANAGE_VIRTUAL_MACHINE` вне публичного `Manifest.permission`, `@SystemApi` по AOSP-коду) | Apache-2.0 для AOSP API; исключение GPL для LKL сохраняется |
+| **Android APK** | `android:isolatedProcess="true"` (+ `useAppZygote` API 29+) | `fastproot` через `jniLibs`, `LKL` отдельным `.so`; иначе только approval gate | UID `90000..99999`, только Binder+FD, без сети/каталога данных; `cdylib`+JNI в репо есть (`crates/aragent-android`, `jni.rs`), манифест и `RouterService` (`:router`) поставляются в APK; `isolatedProcess` остаётся открытым вопросом; AVF/pKVM ARM64-only + Google/vendor-signed images (`MANAGE_VIRTUAL_MACHINE` вне публичного `Manifest.permission`, `@SystemApi` по AOSP-коду) | Apache-2.0 для AOSP API; исключение GPL для LKL сохраняется |
 | **macOS** | `Virtualization.framework` (`com.apple.security.virtualization`) или внешний `apple/container` | `Native` (`setpgid`/`kill(-pgid)`, `proc_bsdinfo` `pi-shell/src/process.rs:520-537`) | `sandbox-exec`/Seatbelt deprecated (подтверждение: форумы Apple + KEXT deprecation, без старого man); `EndpointSecurity` требует Apple entitlement + root; `clonefile(2)` — только FS CoW | Apple APIs совместимы; без GPL-рантаймов |
 | **Windows** | `CreateJobObject` (`KILL_ON_JOB_CLOSE`) + `AppContainer`/LPAC (`STARTUPINFOEX`) | `Native` (`TerminateProcess` + Toolhelp snapshot) | Обычный Restricted Token / Low IL не блокирует чтение; нет `pgid` (`group_id()` = `None`, `pi-shell/src/process.rs:1024,1274`) — Job Object нужен и для `KillPlan::HostTree` | `windows-sys` (MIT/Apache) |
 

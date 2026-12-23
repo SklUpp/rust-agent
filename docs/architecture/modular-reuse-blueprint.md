@@ -3,7 +3,7 @@ title: "Модульное переиспользование: автономн�
 kind: architecture
 status: active
 date: 2026-11-20
-updated: 2026-12-09
+updated: 2026-12-23
 domain: core
 ---
 
@@ -14,6 +14,8 @@ domain: core
 Цель: мощный автономный tool-first агент на Linux и Termux/Android (Bionic arm64) на базе `~/rust-agent` без переписывания ядра, без потери возможностей (`bash`, тулы, `eval`, субагенты) и с выносом тяжёлого нецелевого балласта под Cargo features.
 
 > **Оговорка 2026-11-29:** упоминания «9Router как дефолт» и feature `direct-providers` — инженерная фиксация на дату, не действующая цель. [Журнал](../decisions/omp-discussion-2026-11-29.md) оставляет только OpenAI-compatible API: OpenAI-compatible endpoint можно использовать напрямую; внешний gateway отдельным процессом нужен для иных протоколов, `arag` его не запускает и не преобразует, выбор gateway отложен (`:40-41`). Факты о зависимостях и лицензиях сохраняются.
+
+> **Актуализация 2026-12-23:** документ — исторический снимок legacy-`arag` (HEAD `36c0fe3` на дату). Активный контур — `aragent-engine`/`aragent-android`/`android/agent-app` (см. [decomposition-optimization-plan](decomposition-optimization-plan.md) и implementation §14). Features из §2 и единый `reqwest 0.13` уже реализованы (см. ниже); legacy-крейты заморожены.
 
 ## 1. Канонический выбор по подсистемам
 
@@ -34,9 +36,9 @@ domain: core
 | TUI | Оставить ручной ANSI `tui.rs` + перенести inline-viewport reflow из `codex-tui` | `~/rust-agent/crates/aragent/src/tui.rs`; паттерн `openai/codex` (`codex-rs/tui/src/tui.rs`) | MIT / Apache-2.0 | Keep + Port | Без зависимости `ratatui`; корректный resize/reflow при открытии и скрытии экранной клавиатуры Termux с сохранением нативного scrollback. |
 | Верификация автономности | Внешний benchmark-контур `metaharness` (вне бинарника `arag`) | `~/omp-work/packages/metaharness` | MIT | External | Регрессионные прогоны `experiment → run → trace` и сравнение `arag` против эталонного `omp`. |
 
-## 2. Целевые Cargo features (план внедрения — сейчас не настроены)
+## 2. Целевые Cargo features (реализованы; исходный план — на дату HEAD `36c0fe3` features отсутствовали)
 
-На HEAD `36c0fe3` в `pi-ast/Cargo.toml`, `pi-agent/Cargo.toml` и `aragent/Cargo.toml` секция `[features]` отсутствует; все грамматики, `dap`, `eval`, `lsp`, `security` и провайдеры компилируются безусловно. Целевой расклад двух профилей (`default` / `termux-slim` и `full`):
+На 2026-12-23 секция `[features]` присутствует: `pi-ast` — `core-grammars` (`crates/pi-ast/Cargo.toml:12`); `pi-agent` — `full-grammars`, `android-grammars`, `utok-all-families`, `direct-providers` (`crates/pi-agent/Cargo.toml:53-68`); `aragent` — собственные профили (`crates/aragent/Cargo.toml:64-76`). Таблица ниже — исходный целевой расклад двух профилей (`default` / `termux-slim` и `full`):
 
 | Feature | Целевой `default` | Что включает / выключает и сложность врезки |
 |---|---|---|
@@ -57,7 +59,7 @@ domain: core
 
 ## 4. Привязка к плану `R0–R12`
 
-1. **Подготовка / `R0–R2`:** мигрировать workspace с `reqwest 0.12` на единый `reqwest 0.13` (`rustls-no-provider`) + `rustls::crypto::ring::default_provider().install_default()` (удаляет `aws-lc-sys` и `cmake`), закрыть хвост `R1` и `R2`, внедрить Cargo features (`core-grammars`/`full-grammars`, `direct-providers`, `dap`, `security-scan`).
+1. **Подготовка / `R0–R2`:** workspace уже на едином `reqwest 0.13` (`rustls-no-provider`; потребители через `workspace = true`, `ring` provider install на хосте — удаляет `aws-lc-sys`/`cmake`), закрыть хвост `R1` и `R2`, внедрить Cargo features (`core-grammars`/`full-grammars`, `direct-providers`, `dap`, `security-scan`).
 2. **`R3`:** опереться на уже существующие `pi-shell/src/process.rs` и `workspace_writer.rs`, подключить `process-wrap` + `crash_handler.rs` (переименовав `.omp`/`PI_*`) + прямой `termux-wake-lock`, затем портировать matcher `prefix_rule`/`host_executable` (без `starlark`) + базовый MIT-набор правил деструктивных команд поверх `brush-parser`, добавить seccomp-BPF network kill-switch (`seccompiler`, работает и на Android, и на Linux) и `landlock`/`bwrap` строго под `#[cfg(target_os = "linux")]` (на Android `landlock_*` даёт `SIGSYS`).
 3. **`R4–R5`:** извлечь `utok/` (с `utok-all-families` под feature), портировать Aider RepoMap поверх `pi-ast` + ленивый LSP (`R4`), портировать `mnemopi` на `rusqlite` FTS5 (со скоупами `global`/`project`/`session`) + `vectors.rs` + опциональный 9Router `/v1/embeddings` (`R5`).
 4. **`R7–R8`:** перенести `pi-vcs/src/git` (без `jj-lib`) + `diffy::merge` 3-way merge + `[PENDING_APPLY]` поверх готового `conflict://` + size cap на не-git `Rcopy` (`R7`); нейтральные subprocess JSON hooks (`R8`).

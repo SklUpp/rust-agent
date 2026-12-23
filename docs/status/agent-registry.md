@@ -67,6 +67,9 @@ domain: core
 | BackendPatterns | Инвентарь паттернов бэкенда (ошибки, unwrap, логи) |
 | RustStyleResearch | Rust API Guidelines/clippy чеклист |
 | DetailedMockingbird | OpenCode web UI pattern inventory |
+| ScoutDocsArch | Аудит актуальности §§1–13 implementation-документа и minimal-agent-router.md (2026-12-23) |
+| ScoutDocsDecisions | Аудит architecture-decisions/implementation-plan/omp-discussion (2026-12-23) |
+| ScoutDocsPatterns | Аудит patterns/ui-plan/registry/contracts/blueprint/decomposition/roadmap (2026-12-23) |
 
 Ранние безымянные сессии (батчи 1–28): `AttractiveTakin`,
 `DangerousPlatypus`, `FewCrow`, `OldWhippet`, `DefeatedFrog`,
@@ -132,6 +135,8 @@ domain: core
 | StyleUnify | Унификация стиля UI (токены/типографика) и паттернов backend |
 | ComposePrototypeImpl | Assembled prototype UI: icon actions, inline digest, context groups, jump pill |
 | (parent) | Crash-fix grep regex, CI single-APK/crypto slimming, видимый и mockup-essence проходы UI |
+| MockupWebA | Веб-мокапы с нуля A Ledger/B Sheet/C Console (`~/tmp/mockups-web/index.html`) |
+| (parent) | Feedback-пакеты `3875d12`/`4d50e60`, Compose-мокапы, глубокий аудит и обновление документации (2026-12-23) |
 
 ## Ревьюеры (по областям)
 
@@ -149,3 +154,4 @@ domain: core
 | AttractiveLobster | Prototype package review: grep/rate-limit blockers |
 | ReviewerFixRound | Ревью crash-fix + CI-слимминга (APPROVE-WITH-NITS, P3×2 закрыты до пуша) |
 | ReviewerStackA | Ревью стека a236708..5657e04: P2 jump-target → фикс → re-review APPROVE |
+| ReviewerFeedbackA | Ревью feedback-пакета 3875d12: REQUEST-CHANGES (скобки/гейтинг/Popup) → фикс 4d50e60 → APPROVE |

@@ -3,13 +3,13 @@ title: "Provider/MCP: контракт интеграции"
 kind: contract
 status: draft
 date: 2026-11-06
-updated: 2026-12-09
+updated: 2026-12-23
 domain: router
 ---
 
 # Provider/MCP: контракт интеграции
 
-Статус: предложение реализации, не новые accepted defaults. Основа D20/D27/D30/D39/D41/D42/D54/D80. Source evidence — архив вне git: `docs/archive/research-2026-11-06-providers-mcp.md`, `docs/architecture/core-extraction-design.md`. Runtime/build проверки не выполнялись.
+Статус: предложение реализации, не новые accepted defaults. Основа D20/D27/D30/D39/D41/D42/D54/D80. Source evidence — архив вне git: `docs/archive/research-2026-11-06-providers-mcp.md`, `docs/architecture/core-extraction-design.md`. Фикстуры и CI-контур provider/MCP существуют (см. ниже); живой Termux transport smoke не выполнялся.
 
 > **Статус 2026-11-29.** Целевые решения пользователя — в [журнале](../decisions/omp-discussion-2026-11-29.md). Ниже: **цель** — обязательство, **факт** — текущий код, **историческое** — прежнее решение/реализация, **отложено** — решения нет. Целевые пункты не доказывают реализацию.
 
@@ -50,6 +50,8 @@ Cancel запроса и фактическое завершение remote effe
 
 Миграция Streamable HTTP на штатный rmcp **закоммичена** (`3ef4a36`, `c127f51`, `7f90830`; CI `44388709069` зелёный, включая HTTP-фикстуры `mcp.rs`, `mcp_boundaries.rs`, `mcp_http_cancel.rs`, `mcp_redirect_contract.rs`). Живой smoke на Termux после этих коммитов не повторялся, поэтому HTTP подтверждён тестами против локальных фикстур, а не внешним сервером. Пользователь согласовал запрет всех HTTP redirects, включая same-origin, и штатный лимит тела HTTP-ошибки 64 КиБ вместо прежних 16 МиБ. Успешный JSON и SSE event ограничены SDK значением 16 МиБ. Для конфигурации reqwest transport согласована отдельная зависимость reqwest 0.13 рядом с существующей 0.12. SDK сохраняет первоначальный session ID и не принимает обновлённый ID из обычного ответа; это изменение согласовано. Автоматическое восстановление session в SDK отключается, чтобы не повторять неизвестный tool effect; отмена запроса не гарантирует отмену удалённого действия. Legacy SSE остаётся отдельным транспортом.
 
+**Уточнение 2026-12-23:** workspace уже на едином `reqwest 0.13` (workspace-зависимость корневого `Cargo.toml`; потребители через `workspace = true`) — отдельная зависимость рядом с 0.12 не требуется и отсутствует.
+
 HTTP-ошибка во время инициализации может возвращаться как `McpError::Protocol` вместо прежнего структурированного `McpError::Http`: публичный SDK передаёт transport-ошибку без доступного структурированного HTTP status. Пользователь согласовал это изменение.
 
 Согласованы штатные ошибки rmcp: оборванный ответ принятого `tools/call` классифицируется как `UnknownOutcome` вместо `AcceptedStreamError`, без автоматического повтора; ответ с несовпадающим request ID игнорируется до `Timeout` вместо немедленного `Protocol`.
@@ -69,4 +71,4 @@ HTTP-ошибка во время инициализации может возв
 
 ## Проверки перед принятой реализацией
 
-Throwaway provider server: early HTTP error, fragmented UTF-8/SSE/tool args, многоблочный ответ, EOF без завершения, partial content после ошибки, cancel, usage snapshot, повтор после частичного потока без смешивания попыток. MCP fixture: stdio spawn denied до запуска, names collision, negotiation, бинарный resource, error result, sampling/elicitation denied без разрешения, cancel/connection-loss unknown outcome. Реальный Linux/Termux transport smoke — после разрешения, тяжёлые сборки CI. Пока не выполнялись.
+Throwaway provider server: early HTTP error, fragmented UTF-8/SSE/tool args, многоблочный ответ, EOF без завершения, partial content после ошибки, cancel, usage snapshot, повтор после частичного потока без смешивания попыток. MCP fixture: stdio spawn denied до запуска, names collision, negotiation, бинарный resource, error result, sampling/elicitation denied без разрешения, cancel/connection-loss unknown outcome. Реальный Linux/Termux transport smoke — после разрешения, тяжёлые сборки CI. Fixture-проверки зелёны в CI (см. выше); реальный Linux/Termux transport smoke остаётся открытым.

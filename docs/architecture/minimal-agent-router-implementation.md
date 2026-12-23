@@ -3,7 +3,7 @@ title: "Реализация минимального агента с роуте
 kind: architecture
 status: draft
 date: 2026-12-21
-updated: 2026-12-22
+updated: 2026-12-23
 domain: core
 ---
 
@@ -31,11 +31,11 @@ atomic-write helpers — локально адаптированные копи�
 | Новый Android-код | Новый модуль `android/agent-app` (`dev.aragent.agent`) + `android/core/chat-ui` + `android/core/router-ui` в существующем Gradle-проекте | Переиспользовать Gradle wrapper, version catalog, `compileSdk`, `:core:ui` |
 | Роутер | Использовать существующий `router-android`/`librouter.so` без изменений | Отдельный процесс; Go-код не связывать с Rust |
 | Небольшие router-классы Kotlin (`RouterJni`, `RouterService`, `RouterClient`, `RouterIpc`, `NativeLog`) | Скопировать в `agent-app` (с сохранением JNI-пакета `dev.aragent.core.nativebridge`), оригиналы не перемещать | JNI-символы `librouter.so` привязаны к имени пакета/класса; копия изолирует новый APK от `:core:native` |
-| Существующие файлы, которые всё же меняются | `Cargo.toml`/`Cargo.lock`, `crates/aragent-android/Cargo.toml` (workspace `pi-shell`/`flume`), `android/settings.gradle.kts` (`:agent-app`, `:core:chat-ui`, `:core:router-ui`), `android/feature/chat/**`, `android/feature/router/**` и `AppNavHost.kt` (переход на общие UI-типы), `.github/workflows/android-apk.yml` | Минимальный diff в общих точках; legacy-поведение сохраняется |
+| Существующие файлы, которые всё же меняются | `Cargo.toml`/`Cargo.lock`, `crates/aragent-android/Cargo.toml` (workspace `pi-shell`/`flume`), `android/settings.gradle.kts` (`:agent-app`, `:core:chat-ui`, `:core:router-ui`), `android/feature/chat/**`, `android/feature/router/**` и `AppNavHost.kt` (переход на общие UI-типы), `.github/workflows/agent-ci.yml` (agent-джобы; `android-apk.yml` остаётся legacy-only) | Минимальный diff в общих точках; legacy-поведение сохраняется |
 
 Новых внешних зависимостей в v0 не добавляется: используются уже объявленные workspace-крейты
 (`serde`, `serde_json`, `tokio`, `reqwest`, `futures`, `thiserror`, `libc`, `jni`, `pi-shell`,
-`flume`) и уже подключённые Android-библиотеки Compose/Lifecycle/Coroutines/Serialization.
+`flume`, `async-trait`, `pi-walker`, `pi-ast`, `regex`) и уже подключённые Android-библиотеки Compose/Lifecycle/Coroutines/Serialization.
 ID генерируются из времени/pid/атомарного счётчика (без `ulid`/`rand`).
 
 ## 2. Изменения существующих файлов (исчерпывающий список)
@@ -54,9 +54,9 @@ ID генерируются из времени/pid/атомарного счё�
    старого чата и legacy `RouterViewModel` не менять. `feature/chat/build.gradle.kts` подключает
    `:core:chat-ui`, а `feature/router/build.gradle.kts` — `:core:router-ui` как `api` (общие
    типы входят в публичный API feature).
-6. `.github/workflows/android-apk.yml`: добавить сборку `aragent-android`, upload
-   `libaragent_android.so` и отдельную джобу `agent-apk` (см. §10). Существующие джобы и `:app` не
-   ломать.
+6. `.github/workflows/agent-ci.yml`: сборка `aragent-android`, upload
+   `libaragent_android.so` и отдельная джоба `agent-apk` (см. §10). Legacy-воркфлоу
+   `android-apk.yml` агентные джобы не содержит и не меняется.
 7. Документация: эта страница, архитектурный документ, C4-карта и запись в worklog; код старых
    агентных крейтов/модулей не редактируется, кроме перехода UI-импортов.
 
@@ -68,19 +68,21 @@ ID генерируются из времени/pid/атомарного счё�
 ### 3.1 `crates/aragent-engine/` (L0–L2, без I/O и Android)
 
 ```text
-crates/aragent-engine/Cargo.toml        serde, serde_json, thiserror, tokio (mpsc/select only)
+crates/aragent-engine/Cargo.toml        serde, serde_json, thiserror, tokio (mpsc/select only), async-trait
 src/lib.rs                          публичные модули; реэкспорт ключевых типов
 src/domain.rs                       SessionId/EventId/TurnId, Message, ToolCall, ToolResult,
                                     TurnStatus, ErrorCode, TurnError
-src/ports.rs                        async traits: SessionLog, SessionWriter, WorkspacePort,
-                                    ShellPort, ModelGateway, ApprovalPort, PolicyPort, EventSink
-src/policy.rs                       default policy: allow read; write/edit/bash по D04 + ask
-                                    override; deny>ask>allow; approval request типизирован
+src/ports.rs                        async traits: SessionLog, SessionWriter, Workspace,
+                                    Shell, ModelGateway, Approval, Policy, EventSink
+src/policy.rs                       default policy: YOLO — все 13 tools Allow; Ask/Deny
+                                    только через явный PolicyConfig; deny>ask>allow; approval request типизирован
 src/protocol.rs                     WireCommand/WireResponse/WireEvent + JSON-схема v=1
-src/engine.rs                       SessionActor + AppHost: один активный actor, turn-loop,
-                                    команды, отмена, approval routing, recovery-проекция
-tests/engine.rs                     fake ports: порядок событий, cancel, policy, prompt_id,
-                                    max_steps, interrupted tool, switch/delete
+src/engine.rs                       SessionActor + AppHost: один активный actor, команды,
+                                    отмена, approval routing, recovery-проекция; turn-loop,
+                                    compaction, context build, todo, diff, args — отдельными модулями
+                                    (turn_loop.rs, compaction.rs, context_build.rs, todo.rs, diff.rs, args.rs, tools/)
+тесты: inline в модулях (отдельного tests/ нет): fake ports, порядок событий, cancel,
+                                    policy, prompt_id, max_steps, interrupted tool, switch/delete
 ```
 
 Правила внутри крейта:
@@ -97,10 +99,11 @@ tests/engine.rs                     fake ports: порядок событий, c
 ```text
 crates/aragent-android/Cargo.toml    aragent-engine, pi-shell, flume, tokio, reqwest, rustls,
                                     webpki-roots, futures, serde, serde_json, libc,
-                                    thiserror, jni (cfg android)
+                                    thiserror, jni (cfg android), async-trait, pi-walker, pi-ast, regex
 src/lib.rs                          модули; pub use bridge::Bridge
 src/store.rs                        JsonlSessionStore: list/open_writer/replay/delete,
                                     SessionWriter, flock-lease, fsync, partial-tail recovery
+                                    (+ store/journal.rs, store/meta.rs)
 src/workspace.rs                    AppPrivateWorkspace: root guard, path normalization,
                                     symlink containment, bounded read/edit, atomic write
                                     helpers adapted from pi-agent
@@ -110,13 +113,15 @@ src/policy.rs                       BashAwarePolicy: ToolPolicy + pi_shell BashP
 src/router.rs                       RouterModelGateway: loopback reqwest client, /v1/models,
                                     stream/error mapping, key redaction
 src/router/tls.rs                   adapted pi-agent rustls/webpki client helper
-src/router/sse.rs                   adapted pi-agent OpenAI SSE parser/accumulator + bounds
+src/router/sse.rs                   точка входа SSE (+ sse/framing.rs, sse/accumulator.rs, sse/usage.rs)
 src/approval.rs                     ApprovalQueue/oneshot + foreground gate (DeniedUnattended)
+src/ask.rs                          AskCoordinator-адаптер (ask tool)
+src/file_search.rs / web_search.rs  адаптеры glob/grep/ast и web_search
 src/bridge.rs                       pure-Rust host bridge (no JNI): init/send_command/
                                     set_foreground_active/shutdown; protocol dispatch + sink queue
 src/jni.rs                          #[cfg(target_os = "android")] JNI methods for
                                     dev.aragent.agent.AgentNative; catch_unwind, redaction
-tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
+тесты: inline в модулях (отдельного tests/ нет)
 ```
 
 `crates/aragent-android` **не зависит** от `aragent`, `pi-agent`, `aragent-jni` или
@@ -165,10 +170,12 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
 - `session.delete` — закрывает actor, если id совпадает, затем удаляет `.jsonl` и lock; если
   файл уже отсутствует, возвращает успех (идемпотентно); если lock занят сторонним writer —
   `Conflict`;
-- `turn.prompt` — только в idle; идемпотентность по `prompt_id` в пределах истории сессии:
-  повтор с тем же текстом возвращает существующий `turn_id` (в том числе пока turn ещё
-  выполняется), другой текст — `Conflict`; зарегистрированный prompt восстанавливается из
-  журнала. Повторный `turn.prompt` без известного `prompt_id`, пока turn активен, — `Conflict`;
+- `turn.prompt` — в idle выполняется сразу; во время активного хода новый prompt
+  ставится в FIFO-очередь/steer (не отклоняется): ход подхватывает steer на границе
+  шага; очередь видна в UI (`queue.list`/`queue.drop`). Идемпотентность по `prompt_id`
+  в пределах истории сессии: повтор с тем же текстом возвращает существующий `turn_id`
+  (в том числе пока turn ещё выполняется), другой текст — `Conflict`;
+  зарегистрированный prompt восстанавливается из журнала.
 - `session.open` возвращает `session`, `interrupted_calls` (незавершённые `call_id`) и
   `interrupted_turns` (turn без terminal-события); UI показывает их без автоповтора.
 
@@ -187,7 +194,7 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
 5. Для каждого tool_call по порядку: проверить имя, только известные ключи и типы/лимиты
    аргументов **до** policy/approval; policy; при `ask` запросить approval; выполнить; записать
    `tool.result` (успех или `ok:false` с каноническим кодом); следующая итерация модели.
-6. `max_steps` (по умолчанию 8) → `turn.finished { failed, reason: "max_steps" }`; ошибка
+6. `max_steps` (по умолчанию 50) → `turn.finished { failed, reason: "max_steps" }`; ошибка
    провайдера → `turn.finished { failed, code/message }`; cancel → убить процесс группы,
    записать `Cancelled` для незавершённых tool_call’ов и `turn.finished { cancelled }`.
 7. Durable live-события (`assistant.message`, `tool.result`, `turn.finished`) несут `ts` из
@@ -203,8 +210,9 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
 
 - Каталоги: `<filesDir>/agent/sessions/` и `<filesDir>/agent/workspace/default/`; создаются с
   правами `0700`, файлы — `0600`.
-- Формат и пять типов событий — как в [дизайне](minimal-agent-router.md#42-jsonl-журнал);
-  заголовок один, `seq` с 1 без разрывов.
+- Формат и durable-виды событий — как в [дизайне](minimal-agent-router.md#42-jsonl-журнал):
+  заголовок + шесть видов (сообщения, завершение хода, результат тула, переименование
+  сессии, compaction); `seq` с 1 без разрывов.
 - Запись события: одна строка JSON + `\n`; `write_all` + `sync_data` (в v0 допустимо
   `sync_data` на каждое событие; групповой commit — открытый вопрос для оптимизации позже).
 - При ошибке append/sync writer откатывает файл к прежнему размеру (`set_len` + `sync_data`);
@@ -219,7 +227,7 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
 
 ### 4.2 Workspace
 
-- `WorkspacePort` принимает только относительный путь; запрещены `..`, абсолютный путь, NUL,
+- `Workspace` принимает только относительный путь; запрещены `..`, абсолютный путь, NUL,
   выход за root после `canonicalize`. Root canonicalize’ится при открытии.
 - Для существующего файла `canonicalize` обязан начинаться с canonical root; для нового —
   проверяется canonical родительского каталога и отсутствие symlink-компонентов. Атомарная
@@ -248,8 +256,9 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
   команды не оставляет последующие команды в default cwd процесса. После clean completion
   persistent `cd`/export сохраняются; после cancel/timeout/session reset следующий вызов снова
   пиннит workspace.
-- Timeout по умолчанию 30 с передаётся в `ShellRunOptions.timeout_ms` и `CancelToken`;
-  отмена из `aragent_engine::wait_cancelled` переводится в `AbortToken::Signal`. `result.cancelled`
+- Timeout по умолчанию 300 с (хост `PiShellAdapter`; аргумент тула может переопределить)
+  передаётся в `ShellRunOptions.timeout_ms` и `CancelToken`; отмена из
+  `aragent_engine::wait_cancelled` переводится в `AbortToken::Signal`. `result.cancelled`
   → `Cancelled`, `result.timed_out` → `ShellOutput.timed_out`.
 - Вывод собирается через bounded `flume` канал в `BoundedText` (адаптирован из
   `pi-agent/src/tools/mod.rs`): хранится tail до `max_output_bytes` (256 KiB) с явным маркером
@@ -265,7 +274,8 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
   не используется, HTTP/1.1 rustls-клиент собран через helper, адаптированный из
   `pi-agent/src/tls.rs` (ring provider + webpki-roots).
 - Запрос: `model` из конфига, `messages` (system prompt + durable history), `tools` (OpenAI
-  function schema для 4 tools), `tool_choice: "auto"`, `stream: true`,
+  function schema для 13 tools: read, write, edit, bash, glob, grep, ast_grep, todo, think,
+  web_search, ask, ast_edit, eval), `tool_choice: "auto"`, `stream: true`,
   `stream_options: {"include_usage": true}`; заголовок `Authorization: Bearer <key>`.
   Транслятор `stream_options` просит роутер прислать финальный usage chunk; ответ без него
   остаётся валидным (метрики показываются как `—`).
@@ -298,12 +308,12 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
   ответа 4 MiB, длина provider error ограничивается после redaction. Framing читает полные
   строки индексами из буфера и дренирует префикс один раз за chunk; delta-content передаётся
   owned-строкой без лишней копии.
-- `/v1/models`: только `GET /v1/models`; тело ограничено 4 МиБ; возвращаются ID в порядке
-  роутера без сортировки/дедупликации/подмены (весь ответ — данные модели; пустые ID не
-  считаются валидной моделью в UI).
+- `/v1/models`: только `GET /v1/models`; тело ограничено 4 МиБ; backend дедуплицирует ID
+  по id (последний выигрывает); UI сортирует естественным порядком и берёт первый
+  отсортированным как default (пустые ID не считаются валидной моделью в UI).
 - Ошибки: 401/403 → `AuthRejected`; 404 → `NotFound`; 409 → `Conflict`; 408/504/таймаут →
-  `Timeout`; 429 → `RateLimited`; прочие 4xx → `InvalidRequest`; 5xx/сетевые →
-  `Unavailable`/`Network`. Retry/fallback отсутствуют (только новое действие пользователя).
+  `Unavailable`/`Network`. Router-level retry/fallback нет; engine повторяет стрим
+  ограниченно (default 2, exponential backoff; в журнал пишется только финальный провал).
   Для non-2xx тело читается ограниченно (16 KiB, deadline 2 с, отмена), редактируется ключ и
   control-символы, обрезается до 500 символов и попадает в `ApiError.details`; при ошибке
   чтения остаётся базовый HTTP-статус.
@@ -313,7 +323,7 @@ tests/store.rs, tests/workspace.rs, tests/router.rs, tests/bridge.rs
 
 ### 4.5 Policy/approval
 
-- `PolicyPort` возвращает `Allow | Ask | Deny`; порядок `deny > ask > allow`.
+- Трейт `Policy` возвращает `Allow | Ask | Deny`; порядок `deny > ask > allow`.
 - default (с 2026-12-22, выбор пользователя): **yolo** — все инструменты `Allow` без
   подтверждения (supersedes прежний `read=Allow`, `write/edit/bash=Ask` от 2026-12-21);
   явный `PolicyConfig` с `Ask`/`Deny` по-прежнему поддерживается. `Ask` без активного UI
@@ -360,9 +370,10 @@ closing-bracket-only строкам (упрощённая лексическая
 без tree-sitter enclosing-opener границ и без gap-rows). Transient события
 (`assistant.delta`, `assistant.reasoning_delta`, `tool.started`, `approval.requested`) — без
 `seq` и `ts`.
-Методы/ошибки — строго из дизайна (`session.list/create/open/delete`, `turn.prompt/cancel`,
-`approval.respond`; `InvalidRequest`, `NotFound`, `Conflict`, `Cancelled`, `Timeout`, `Network`,
-`AuthRejected`, `RateLimited`, `Unavailable`, `Denied`, `Protocol`, `Internal`).
+Методы — из дизайна плюс реализованные расширения (`session.list/create/open/delete/rename/
+fork/rewind`, `turn.prompt/cancel`, `approval.respond`, `ask.respond`, `queue.list/drop`,
+`models.list`; ошибки `InvalidRequest`, `NotFound`, `Conflict`, `Cancelled`, `Timeout`,
+`Network`, `AuthRejected`, `RateLimited`, `Unavailable`, `Denied`, `Protocol`, `Internal`).
 
 `bridge::Bridge` реализует:
 
@@ -380,7 +391,7 @@ closing-bracket-only строкам (упрощённая лексическая
 - Класс Kotlin: `package dev.aragent.agent; internal object AgentNative` с методами
   `initRuntime(sessionsDir, workspaceDir, routerUrl, apiKey): String`,
   `request(raw): String`, `drainEvents(): String`, `setForeground(active)`, `shutdown()`.
-- `libaragent_android.so` экспортирует символы `Java_dev_aragent_mini_AgentNative_native*`.
+- `libaragent_android.so` экспортирует символы `Java_dev_aragent_agent_AgentNative_*`.
 - JNI-модуль повторяет проверенный паттерн `crates/aragent-jni`: статический `Mutex<Option<Arc<Bridge>>>`,
   `with_env` + `catch_unwind` на каждом входе, `ThrowRuntimeExAndDefault`, panic не пересекает
   JNI. События актора складываются в std `mpsc` внутри `Bridge`; `drainEvents` отдаёт
@@ -404,11 +415,11 @@ closing-bracket-only строкам (упрощённая лексическая
   `AragentTheme`/`Tokens`/базовых примитивов, `:core:chat-ui` для общих компонентов чата и
   `:core:router-ui` для management-панели провайдеров. Не подключать `:core:native`,
   `:core:data`, `:feature:*`, `:app`.
-- `AndroidManifest.xml`: `allowBackup=false`, `INTERNET` + `FOREGROUND_SERVICE` +
+- `AndroidManifest.xml`: `allowBackup=false`, `INTERNET` + `POST_NOTIFICATIONS` + `FOREGROUND_SERVICE` +
   `FOREGROUND_SERVICE_SPECIAL_USE` (без storage/legacy permissions), cleartext только для
   `127.0.0.1`/`localhost`, `MainActivity` exported, `AgentService` и `RouterService`
   exported=false; `AgentService` — FGS `specialUse` с property
-  `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`; `RouterService` — `android:process=":router"`.
+  `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` (значение `coding_agent`); `RouterService` — `android:process=":router"`.
 - `jniLibs/arm64-v8a/` не коммитить бинарники: CI копирует `libaragent_android.so` и `librouter.so`.
 
 ### 7.2 Общий UI `android/core/chat-ui` и `android/core/router-ui`
@@ -430,9 +441,10 @@ closing-bracket-only строкам (упрощённая лексическая
   `ModelPickerSheet` сохраняет порядок переданных моделей и фильтрует только по
   пользовательскому поиску; при `onOpenRouter=null` router-кнопки скрыты.
 - `ToolExecutionCard` — OMP-стиль без нормализации текста: заголовок только название
-  инструмента; статус выполнения — только цветом заголовка/иконки инструмента (running —
-  primary с pulse, failed — error, success — обычный onSurface, benign-interrupted —
-  onSurfaceVariant), без иконок-галочек/спиннеров и без текстов статуса/времени/`Truncated`;
+  инструмента; акцент заголовка/иконки по смыслу: running — primary, правки
+  (write/edit/apply_patch/ast_edit) — success, чтение/поиск — нейтральный onSurfaceVariant,
+  failed — error, benign-interrupted — onSurfaceVariant; без иконок-галочек/спиннеров
+  и без текстов статуса/времени/`Truncated`;
   для `edit` заголовок `edit:<path> [diff]` (fallback `edit [diff]`, путь также из legacy
   hashline/patch payloads). Секции ввода/вывода динамические до предела: в свёрнутом виде
   каждая занимает высоту контента до равной capped-высоты (56dp; при превышении обеими —
@@ -444,10 +456,12 @@ closing-bracket-only строкам (упрощённая лексическая
   Copy output. Отображение: `bash` — точная команда, `write` — точный `content`, `edit` — одна
   diff-секция (context-before, `-old`, `+new`, context-after; failed edit дополнительно
   показывает output-секцию с ошибкой), остальные инструменты — сырые args JSON и сырой
-  output. Backend v0 отдаёт только `read`/`write`/`edit`/`bash`; рендереры прочих OMP/brush-имён
-  (grep/glob/fetch/web_search/eval/task/todo/lsp/github/browser/ask/ast_grep/ast_edit/goal/hub/
-  job/notebook/inspect_image/recall/retain/reflect/yield) — generic-заглушки до появления
-  backend-событий. Параметр `showTimestamp` сохранён для совместимости вызовов, но в новом
+  `eval` — только язык в свёрнутом виде. Backend отдаёт 13 tools (read/write/edit/bash/
+  glob/grep/ast_grep/todo/think/web_search/ask/ast_edit/eval); рендереры покрывают все
+  имена registry, generic-форма — только fallback для неизвестных имён. В завершённом
+  turn карточки живут внутри раскрывающегося `TurnDigest` над финальным ответом
+  (категории studied/changed/ran/executed-code/other/errors-fixed; running-turn
+  сохраняет живые карточки); пути показываются относительно workspace (`LocalWorkspaceRoot`).
   стиле время не рисуется. Ошибки запросов, failed turn и failed tool results пишутся в logcat
   (`AragentAgent`: Log.e для request/turn failed, Log.w для cancelled/interrupted и tool
   failures) без prompt/args/output; live `assistant.message` дополнительно fallback-ится на
@@ -461,25 +475,28 @@ closing-bracket-only строкам (упрощённая лексическая
   `menuActions == null` сохраняются прежние заголовок, `SelectionContainer` и
   `LegacyMessageFooter` с временем/токенами сообщения. Long-press по сообщению открывает
   anchored `DropdownMenu` с **Copy**, **Quote** (optional `onQuote`), **Fork from message** и
-  **Roll back to here**; Copy/Quote работают локально, Fork/Roll back — честные UI-заглушки со
-  snackbar (backend-команды v0 отсутствуют). `AssistantMessageCard` показывает `ThinkingBlock`
+  **Roll back to here**; Copy/Quote работают локально, Fork/Roll back — реализованные
+  backend-команды (`session.fork`/`session.rewind`; rewind с подтверждением усекает журнал).
   (свёрнут до 64dp / развёрнут до 280dp, внутренний `verticalScroll`, автоскролл к последнему
   reasoning при стриме) и не рисует пустые tool-call-only assistant сообщения. В `agent-app`
   время и токены вынесены в `ChatTurnFooter`: один footer на turn после завершения активного
   turn (время старта + длительность, агрегированные in/out/cache read/write, `—` при
   отсутствии usage, outcome Completed/Cancelled/Interrupted/Failed); активность определяется
   флагом `state.running` для последнего turn, поэтому оборванный tool не подавляет footer.
-  `ChatStatusBar` — **двухстрочный** бар под composer: первая строка содержит одну из трёх
-  статусных иконок (`Ready`/`Working`/`Paused`), текущую папку/репозиторий, вертикальный
-  разделитель `|` и `ctx <N>%` (или `ctx —`, пока backend не отдаёт context window); вторая
-  строка — кликабельный model pill, `|`, короткий id сессии и trailing slot. Текстовый статус и
-  агрегированные `in/out` токены в баре заменены на иконки/контекст; legacy-параметры
-  `status`/`active`/`tokensIn`/`tokensOut`/`cacheRead`/`cacheWrite` сохранены в сигнатуре для
-  совместимости. Публичные сигнатуры общих компонентов сохранены для legacy.
-- Хром экрана чата в `agent-app`: верхний анимированный progress-bar (`LinearProgressIndicator`
-  при `state.running`) удалён — прогресс показывают `ChatActivityBar` и статус-бар; FAB
-  бокового меню при открытии прячет клавиатуру (`LocalSoftwareKeyboardController.hide()`
-  перед `onOpenSidebar()`). Отступы приведены к минимальной шкале: гаттеры экрана 8dp,
+  `ChatStatusBar` — **однострачный** бар под composer: статусная иконка, кликабельная
+  модель, короткий workspace (fallback — короткий id сессии), текст активности и
+  `ctx <N>%` только когда backend отдаёт процент (при неизвестном ctx сегмент скрыт,
+  без `ctx —`). Composer caption с моделью убран — модель больше не дублируется внизу
+  экрана. Текстовый статус и агрегированные `in/out` токены в баре заменены на
+  иконки/контекст; legacy-параметры `status`/`active`/`tokensIn`/`tokensOut`/`cacheRead`/
+  `cacheWrite` сохранены в сигнатуре для совместимости. Публичные сигнатуры общих
+  компонентов сохранены для legacy.
+- Хром экрана чата в `agent-app`: непрозрачный top bar (кнопка меню + статистика сессии
+  в `Popup` — панель не растягивает хедер) вместо плавающих FAB; live-строка хода
+  (spinner + Running `<tool>`/Thinking) в конце ленты при `state.running`; кнопка меню
+  прячет клавиатуру (`LocalSoftwareKeyboardController.hide()`) перед `onOpenSidebar()`.
+  Send остаётся доступен при streaming (очередь steer в VM) рядом с отдельной Stop.
+  Отступы приведены к минимальной шкале: гаттеры экрана 8dp,
   внутренности карточек 10dp по горизонтали / 6dp по вертикали, секции инструментов 10dp,
   футер turn без горизонтального паддинга (выравнивание по гаттеру); touch targets >=48dp и
   одноразовый `imePadding` колонки сохранены.
@@ -510,6 +527,7 @@ Hermes Android (chat-presentation/Talaria), opencode web (`sst/opencode` `packag
 | opencode web | turn как контейнер с per-turn footer (статус, время, длительность, токены); tool row с running-title, компактным subtitle/аргументами, отдельной error-оформленной карточкой и сохранением expand; визуальная идея per-turn summary | правые user-бабблы, hover-only действия, web message-nav и сводка changed files без backend diff-статистики |
 
 Этап 1 (реализовано 2026-12-22, только UI на текущем backend, без новых wire-полей):
+**Статус 2026-12-23:** пункт 1 (`ChatActivityBar`) superseded feedback-проходом — компонент удалён, активность показывают live-строка хода в ленте и однострачный статус-бар; пункты 2–5 действуют (см. §7.2).
 1. `ChatActivityBar.kt` (`ChatActivity`, `ChatActivityBar`) над composer: выводится из
    `state.running`, `state.cancelling`, активного `ToolRun.running` и streaming-сообщения
    (`text` → `Responding…`, иначе `Thinking…`); при approval заменяется inline-карточкой,
@@ -537,8 +555,7 @@ Hermes Android (chat-presentation/Talaria), opencode web (`sst/opencode` `packag
 
 Backend-гейтированные паттерны (не имитируются фиктивно): todo/steps checklist и scoped
 approval требуют событий/полей backend; changed-files summary и per-turn model metadata
-требуют diff/model данных; fork/rewind остаются заглушками до реализации по семантике
-OMP/`crates/aragent`. `ChatTurnFooter` и общие компоненты сохраняют legacy-сигнатуры.
+требуют diff/model данных; fork/rewind реализованы backend+UI (см. §7.2).
 
 ### 7.3 Router-классы
 
@@ -556,7 +573,7 @@ APK попадают только эти минимальные классы и 
 ### 7.4 Activity/UI/Service
 
 - `AgentService : Service()` в отдельном процессе `:server` (`android:process=":server"`):
-  - FGS `specialUse` (`PROPERTY_SPECIAL_USE_FGS_SUBTYPE=minimal_coding_agent`) с
+  - FGS `specialUse` (`PROPERTY_SPECIAL_USE_FGS_SUBTYPE=coding_agent`) с
     `startForeground` в `onStartCommand`;
   - `onCreate`/lazy init: `AgentNative.initRuntime(sessionsDir, workspaceDir, routerUrl, apiKey)`
     по вызову `IAgentService.initRuntime`;
@@ -588,9 +605,9 @@ APK попадают только эти минимальные классы и 
   `setForeground(true/false)` (fail-closed approval); `onDestroy` при `isFinishing` закрывает
   runtime; ViewModel создаётся через `ViewModelProvider` (без лишних Activity-ktx зависимостей).
 - `AgentChatViewModel` (`StateFlow<AgentChatUiState>`):
-  - на старте: `connect()`, `models.list` (ID моделей из `/v1/models` в порядке роутера, без
-    сортировки/подмены; выбранная модель — из списка через `ModelPickerSheet`, без free-text
-    поля и hardcoded chips), `session.create`, затем цикл `drainEvents` с адаптивной задержкой:
+  - на старте: `connect()`, `models.list` (backend дедуплицирует ID по id; UI сортирует
+    естественным порядком, выбранная по умолчанию — первая отсортированная; выбор модели —
+    через `ModelPickerSheet`, без free-text поля и hardcoded chips), `session.create`, затем цикл `drainEvents` с адаптивной задержкой:
     120 мс в foreground при активном turn/approval/Providers/`sessionBusy`, 400 мс в idle,
     1000 мс в background (опрос не отменяется, входящие события не теряются; `pollWake`
     просыпает цикл при возврате foreground); события парсятся из JSON на `Dispatchers.IO`,
@@ -616,14 +633,14 @@ APK попадают только эти минимальные классы и 
     `ToolRun.truncated` и `editContextBefore`/`editContextAfter` переносятся из
     `tool.result`, `UiApproval.args` заполняется аргументами соответствующего call из
     `knownToolCalls` для inline approval-карточки;
-  - действия: `newSession`, `openSession`, `deleteSession`, `renameSessionLocally`, `reconnect`,
+  - действия: `newSession`, `openSession`, `deleteSession`, `renameSession`, `reconnect`,
     `sendMessage`, `cancelTurn`, `respondApproval`, `quoteMessage`, `setForeground`, `disconnect`,
     `refreshModels`, `openProviders`/`closeProviders`; после create/open/delete список сессий
     перечитывается через `session.list`; `session.open` восстанавливает историю из
     durable-событий и показывает прерванные tool calls; при удалении текущей сессии создаётся
-    новая; `NotFound` при open/delete освежает список; `renameSessionLocally` обновляет
-    `UiSession.title` и запоминает override в памяти ViewModel до перезагрузки приложения
-    (backend-команды rename нет);
+    новая; `NotFound` при open/delete освежает список; `renameSession` отправляет durable
+    backend-команду `session.rename` (live-событие `session.renamed`, журнал) — локального
+    in-memory override больше нет.
   - Providers flow: `router: RouterUiState` с `expectedPort = RouterConfig.DEFAULT_PORT`
     (8299) и `providerOpen`; `refreshRouterStatus`/`startRouter`/`stopRouter`/`dismissRouterError`
     повторяют legacy-семантику (`RouterStatusParser`, poll до 30×500 мс, коды
@@ -654,34 +671,36 @@ APK попадают только эти минимальные классы и 
 - `AgentChatScreen` (экран Material 3, `AgentSheets.kt` — sheet-компоненты и inline
   `ApprovalCard`, `AgentSidebar.kt` — боковое меню) использует `:core:chat-ui`:
   `UserMessageBubble`, `AssistantMessageCard`, `ToolExecutionCard`, `ModelPickerSheet`,
-  `ChatComposerCore`, `ChatActivityBar`, `ChatTurnFooter`, `ChatStatusBar` и
-  `MessageMenuActions`. **Верхнего top bar нет**; вверху слева поверх ленты плавающая
-  `SmallFloatingActionButton` с иконкой `Menu` открывает `ModalNavigationDrawer`/`AgentSidebar`
-  (боковое меню). В меню перенесено всё содержимое бывшего overflow-меню: Sessions, Providers,
-  Cancel turn (во время running); пункты Refresh models, New session и Session info из меню
-  удалены. New session и Session info встроены в `SessionsSheet` (header), Refresh models
-  остаётся только в `ModelPickerSheet`. Под composer расположен **двухстрочный**
-  `ChatStatusBar`: первая строка — статусная иконка (`Ready`/`Working`/`Paused`; Paused при
-  открытом inline approval), папка/репозиторий текущей сессии, вертикальный разделитель `|` и
-  контекст `ctx <N>%`; вторая строка — кликабельный model pill, разделитель `|`, короткий id
-  сессии и trailing slot. Текстовый статус и старые `in/out` токены в баре не выводятся
+  `ChatComposerCore`, `ChatTurnFooter`, `ChatStatusBar` и `MessageMenuActions` (standalone
+  `ChatActivityBar` удалён: активность показывают live-строка хода в ленте и статус-бар).
+  Вверху — непрозрачный top bar: кнопка `Menu` открывает `ModalNavigationDrawer`/
+  `AgentSidebar` (прячет IME перед открытием), справа — статистика сессии в `Popup`
+  (панель не растягивает хедер). В меню перенесено всё содержимое бывшего overflow-меню:
+  Sessions, Providers, Cancel turn (во время running); пункты Refresh models, New session
+  и Session info из меню удалены. New session и Session info встроены в `SessionsSheet`
+  (header), Refresh models остаётся только в `ModelPickerSheet`. Под composer расположен
+  **однострачный** `ChatStatusBar`: статусная иконка (`Ready`/`Working`/`Paused`; Paused при
+  открытом inline approval), кликабельная модель, короткий workspace (fallback — короткий
+  id сессии), текст активности и `ctx <N>%` только при известном проценте (сегмент скрыт,
+  пока backend его не отдаёт). Текстовый статус и старые `in/out` токены в баре не выводятся
   (параметры `status`/`active`/`tokensIn`/`tokensOut`/`cacheRead`/`cacheWrite` сохранены для
-  совместимости). `Timeline` группируется по turn (начало — `user` message); после завершённого
-  turn добавляется `ChatTurnFooter` с outcome/временем/длительностью и агрегированными токенами,
-  а per-message время/токены не показываются; разделители внутри футера — вертикальные `|`, не
-  точки. Над composer показывается `ChatActivityBar` (`Thinking…`/`Responding…`/`Using <tool>`/
-  `Cancelling…`) либо inline `ApprovalCard` с args-copy и Allow/Deny. Long-press сообщения
-  открывает anchored меню Copy/Quote/Fork/Roll back, а не модальный диалог; Copy и Quote
-  работают локально, Fork/Roll back — заглушки со snackbar. `SessionsSheet` (`ModalBottomSheet`)
+  совместимости).
+  `Timeline` группируется по turn (начало — `user` message); после завершённого
+  turn добавляется `ChatTurnFooter` с outcome/временем/длительностью и агрегированными
+  токенами, а per-message время/токены не показываются; разделители внутри футера —
+  вертикальные `|`, не точки. Live-строка хода в конце ленты при `state.running`
+  показывает spinner и `Running <tool>…`/`Thinking…`; над composer — только inline
+  `ApprovalCard` с args-copy и Allow/Deny. Long-press сообщения открывает anchored меню
+  Copy/Quote/Fork/Roll back, а не модальный диалог; Copy и Quote работают локально,
+  Fork/Roll back — реализованные backend-команды. `SessionsSheet` (`ModalBottomSheet`)
   — единый прокручиваемый `LazyColumn` с header (refresh, Session info, New session),
   поиском по id/workspace/title, переключателем **All projects / Current folder** (фильтр по
   workspace текущей сессии клиентский), error/loading/empty/no-match и строками сессий.
   Строка сессии показывает: название (title или имя папки/короткий id), путь workspace,
-  `Last activity <время> | Size <размер>`, `Model <модель>`, badge Current и три иконочные
-  кнопки с touch target 48dp — **Open** (`OpenInNew`), **Rename** (`Edit`), **Delete**
-  (`Delete`, error tint). Все три иконки есть в `material-icons-core`/`AragentIcons`, поэтому
-  текстовые кнопки-фолбэки не понадобились. Открытие/удаление идут через существующие
-  `session.open`/`session.delete`; переименование пока локальное (см. backend-ограничения).
+  `Last activity <время> | Size <размер>`, `Model <модель>`, badge Current. Действия —
+  long-press по строке открывает меню **Rename**/**Delete** (пункты 48dp); отдельных
+  иконочных кнопок в строке нет. Открытие/удаление идут через существующие
+  `session.open`/`session.delete`; переименование — durable backend-команда `session.rename`.
   `SessionInfoSheet` открывается из header `SessionsSheet`, показывает connection/status, id и
   workspace с copy-кнопками, created time, `lastSeq`, interrupted counts и live-счётчики
   транскрипта (user/assistant/tool/failed/truncated) из `state.timeline`; `failedTools` не
@@ -710,23 +729,18 @@ APK попадают только эти минимальные классы и 
   Провайдеры авторизуются через переиспользованную loopback WebView-панель роутера
   (OAuth-ссылки — во внешний браузер); management secret передаётся только в заголовок
   загрузки панели.
-- Backend-ограничения v0: `Fork from message` и `Roll back to here` не имеют команд в
-  `aragent-engine`/`aragent-android` (ветвление/fork/rewind исключены из v0 в §1 дизайна);
-  UI честно показывает snackbar о недоступности. Будущая реализация должна переиспользовать
-  семантику fork/rewind оригинального OMP/`crates/aragent` (session store, fork provenance,
-  branch/rewind boundary), а не проектировать новый формат журнала с нуля. `session.list`
-  сейчас возвращает только `id`/`created_at`/`workspace`, поэтому `title`, `last_activity_at`,
-  `file_size_bytes` и `model` парсятся опционально и до расширения backend отображаются
-  fallback-значения; `session.rename` отсутствует — кнопка Rename и диалог работают локально
-  в памяти приложения (подпись в диалоге и эта запись фиксируют ограничение). В `models.list`
-  и событиях engine/router нет context window / max context tokens, поэтому `ChatStatusBar`
-  принимает `contextPercent: Int?`, но экран передаёт `null` и показывает `ctx —`; после
-  добавления поля (или расчёта по usage/model context) достаточно передать процент в
-  `contextPercent`. Refresh models намеренно оставлен только в `ModelPickerSheet` (кнопка
-  refresh в header `SessionsSheet` обновляет только список сессий); New session и Session
-  info доступны из header `SessionsSheet`. `Refresh models`, `New session`, `Session info`
-  удалены из бокового меню согласно дизайну; `Cancel turn` остаётся в меню только при
-  `state.running`.
+- Backend-ограничения v0: fork/rewind реализованы (`session.fork`/`session.rewind`;
+  rewind усекает журнал от точки сообщения) — UI вызывает backend-команды, snackbar-заглушек
+  нет. `session.list` возвращает `id`/`created_at`/`workspace`/`title`/`last_activity_at`/
+  `file_size_bytes`/`model`; отсутствующие опциональные поля UI показывает
+  fallback-значениями. `session.rename` — durable-команда (live `session.renamed`);
+  переименование не является локальным. `models.list` несёт metadata моделей (context
+  window, display name, owner), engine считает ctx% в снапшот/live-события; `ChatStatusBar`
+  показывает ctx-сегмент только при известном проценте. Refresh models намеренно оставлен
+  только в `ModelPickerSheet` (кнопка refresh в header `SessionsSheet` обновляет только
+  список сессий); New session и Session info доступны из header `SessionsSheet`.
+  `Refresh models`, `New session`, `Session info` удалены из бокового меню согласно
+  дизайну; `Cancel turn` остаётся в меню только при `state.running`.
 
 ## 7.5. Стабильность кода и типизированные границы
 
@@ -736,7 +750,7 @@ APK попадают только эти минимальные классы и 
 - **A — стабильные контракты:** `crates/aragent-engine/src/{domain,ports,protocol}.rs`,
   `android/core/router-ui` (`RouterUrlGuard`, `RouterStatusParser`, `RouterStatusSnapshot`,
   `RouterErrorCodes`), `AgentRuntime`; публичные модели/сигнатуры `core/chat-ui`.
-  `ports::ModelGateway/Shell/Workspace/Policy/ApprovalPort` не знают о JNI, деталях транспорта
+  `ports::ModelGateway/Shell/Workspace/Policy/Approval` не знают о JNI, деталях транспорта
   или Compose. Wire/JSON декодируется на границе в типы портов/событий; наружу не отдаётся
   неструктурированный JSON, кроме аргументов инструментов.
 - **B — переиспользуемые механизмы/адаптеры:** `PiShellAdapter` (`pi-shell`), TLS/SSE-код
@@ -768,14 +782,15 @@ apiKey        = случайный 256-bit ключ, зашифрованный 
 ```
 
 Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace`,
-`PiShellAdapter(30_000 ms, 256 KiB)` поверх `pi_shell::Shell`, `RouterModelGateway` и
+`PiShellAdapter(300_000 ms, 256 KiB)` поверх `pi_shell::Shell`, `RouterModelGateway` и
 `BashAwarePolicy` (`ToolPolicy` + `pi_shell::policy::BashPolicy`) с дефолтами:
 
-- `max_steps = 8`, `max_output_bytes = 262144`, `max_text_bytes = 1048576`;
+- `max_steps = 50`, `stream_retries = 2`, `max_output_bytes = 262144`, `max_text_bytes = 1048576`;
 - policy: yolo по умолчанию (все инструменты `Allow`); destructive bash дополнительно
   запрещён `BashPolicy` (`Forbidden`); при фоне `ApprovalQueue` отвечает отказом явному `Ask`;
-- список моделей запрашивается только через `models.list` → `GET /v1/models`; приложение не
-  хардкодит, не сортирует и не подменяет ID моделей, выбор идёт через общий `ModelPickerSheet`.
+- список моделей запрашивается только через `models.list` → `GET /v1/models`; backend
+  дедуплицирует ID по id, UI сортирует естественным порядком (default — первый
+  отсортированный), приложение не хардкодит ID моделей, выбор идёт через общий `ModelPickerSheet`.
 
 `api_key` не логируется и редактируется до обрезки текста ошибок. Временный порт/ключ роутера
 создаётся agent-app при первом запуске; если роутер не поднят,
@@ -853,12 +868,14 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
 - `android-unit-tests` запускает только новые модули:
   `:agent-app:testDebugUnitTest`, `:core:chat-ui:testDebugUnitTest`,
   `:core:router-ui:testDebugUnitTest`, `:core:ui:testDebugUnitTest`;
-- `agent-apk` (`needs: [agent-engine-tests, agent-native, router-android, android-unit-tests]`)
-  скачивает оба native-артефакта одним шагом (`pattern: "*-lib"`, `merge-multiple: true`),
-  копирует их в `android/agent-app/src/main/jniLibs/arm64-v8a/`, собирает
-  только `:agent-app:assembleRelease`; проверяет наличие
-  `libaragent_android.so`, `librouter.so`, `classes.dex` и sha256; загружает release APK
-  (`agent-apk`) и sha256;
+- `agent-apk` (`needs: [agent-engine-tests, agent-native, build-native-eval, router-android,
+  android-unit-tests]`) скачивает native-артефакты одним шагом (`pattern: "*-lib"`,
+  `merge-multiple: true`), копирует их в `android/agent-app/src/main/jniLibs/arm64-v8a/`
+  (только `*_python`-суффиксные crypto-копии: наличие `libcrypto_python.so`/`libssl_python.so`
+  обязательно — стейджинг падает без них; plain-копии не поставляются), собирает только
+  `:agent-app:assembleRelease`; проверяет наличие `libaragent_android.so`, `librouter.so`,
+  `libaragent_py.so`, `libaragent_qjs.so`, `libpython3.14.so`, `assets/python314.zip`,
+  `classes.dex` и sha256; загружает release APK (`agent-apk`, единственный APK-артефакт) и sha256;
 - оптимизации CI (проверены по GitHub/Gradle docs и release notes на 2026-12-21):
   - все actions обновлены на Node 24-совместимые majors (`checkout@v7`, `cache@v6`,
     `setup-java@v6`, `setup-go@v7`, `upload-artifact@v7`, `download-artifact@v8`,
@@ -876,8 +893,9 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
     запуски;
   - `docs-lint.yml` запускается только при изменениях `docs/**`, `*.md`, `check-docs.py` или
     самого workflow; `agent-ci.yml` пропускает docs-only изменения;
-- legacy `rust-host-tests`, `build-android-apk`, `build-native-eval` и `license-audit` в
-  `agent-ci.yml` не входят и остаются в `feat/android-apk`.
+- legacy `rust-host-tests`, `build-android-apk` и `license-audit` в
+  `agent-ci.yml` не входят и остаются в `feat/android-apk`; `build-native-eval` входит в
+  `agent-ci.yml` как зависимость `agent-apk`.
 
 ## 11. Проверки и критерии готовности
 
@@ -887,7 +905,7 @@ cargo fmt --check -p aragent-engine -p aragent-android   # или rustfmt на �
 cargo test -p aragent-engine
 cargo test -p aragent-android
 # Android — только в CI/где разрешён Gradle
-./gradlew :agent-app:testDebugUnitTest :agent-app:assembleDebug
+./gradlew :agent-app:testDebugUnitTest :agent-app:assembleRelease
 # документация
 python3 .github/scripts/check-docs.py
 ```
@@ -903,8 +921,8 @@ python3 .github/scripts/check-docs.py
   approval, `BashAwarePolicy` + `pi-shell` forbidden commands;
 - workspace: `..`/absolute/symlink/path traversal, атомарный `write`, `edit` 0/2 вхождений,
   range-read без лишних аллокаций;
-- router: SSE fixture, ошибки 401/429/5xx/таймаут, отсутствие retry/redirect, redaction ключа
-  в Debug/сообщениях/деталях/SSE, bounded error body, лимиты SSE;
+- router: SSE fixture, ошибки 401/429/5xx/таймаут, отсутствие redirect (engine retry стрима
+  ограничен — default 2, см. §4.4), redaction ключа
 - Android JVM (реализовано): `RouterConfigTest` (loopback/status/config/секрет),
   `RouterUrlGuardTest` и `RouterLogSanitizerTest` (санитизация заголовков, cookies, data/blob);
   reducer по `seq`/watermark, refresh списка после delete и типизированные ошибки UI-состояния
@@ -919,17 +937,20 @@ python3 .github/scripts/check-docs.py
   разрешено: `pi-shell` как dependency, локально адаптированные копии TLS/SSE/atomic helpers,
   общий `:core:chat-ui` для UI.
 - Не добавлять `material-icons-extended`, свободный WebView вне `:core:router-ui` (панель
-  провайдеров), SAF/pickers, notification actions с approval-кнопкой, SQLite, compaction,
-  subagents, MCP/LSP/произвольные plugins/hooks, eval, прямые провайдеры, catalog, свободный ввод model ID в
-  обход router-списка.
+  провайдеров), SAF/pickers, notification actions с approval-кнопкой, SQLite-индекс,
+  subagents, MCP/LSP/произвольные plugins/hooks, прямые провайдеры, свободный ввод model ID в
+  обход router-списка. (Auto-compaction, eval и model catalog реализованы последующими
+  пакетами — см. §14; ручной `/compact` по-прежнему отложен.)
 - Не менять AI-ключи/модели и не зашивать секреты в ресурсы, журнал, тесты или логи.
-- Backend-разрывы с OMP TS (аудит 2026-12-22, не реализованы; wire-методы сейчас только
-  `session.list/create/open/delete`, `turn.prompt/cancel`, `approval.respond`, `models.list`):
-  P0 — `context_window` в `models.list` (иначе `ctx —` в статус-баре), per-turn model в
-  событиях turn, метаданные `session.list` (title/activity/size/model уже парсятся оппортунистически
-  в UI, но backend их не отдаёт) и durable rename, scoped approvals (сейчас только foreground
-  fail-closed), tool details/diff-stats и tool progress. Fork/rewind/branch и compaction —
-  отдельные backend-команды, UI-пункты пока честные заглушки.
+- Backend-разрывы с OMP TS (аудит 2026-12-22; закрыто последующими пакетами, см. §14):
+  wire-методы сейчас `session.list/create/open/delete/rename/fork/rewind`,
+  `turn.prompt/cancel`, `approval.respond`, `ask.respond`, `queue.list/drop`, `models.list`.
+  Реализованы: context window в `models.list` + ctx% в снапшоте, per-turn model metadata,
+  метаданные `session.list` (title/activity/size/model), durable rename, fork/rewind,
+  auto-compaction, tool details/diff-stats. Остаётся отложенным (parked, решения
+  пользователя нет): scoped approvals/tier-таксономия (дефолт YOLO, Ask только явным
+  конфигом), ручной `/compact`, `/v1/search` в Go-роутере, `followUpMode`, cost price
+  table, CAS blob-store вложений, skills wiring, UI framework switch (Jetpack Compose).
 
 ## 13. Решения (согласованы и реализованы)
 
@@ -940,13 +961,16 @@ python3 .github/scripts/check-docs.py
 - [x] Копирование 5 минимальных router-классов в `agent-app` вместо зависимости от
       `:core:native`.
 - [x] `:agent-app` applicationId `dev.aragent.agent`, `allowBackup=false`.
-- [x] Политика v0: `read=Allow`, `write/edit/bash=Ask`; при фоне/отсутствии UI — немедленный
-      `DeniedUnattended`; лимиты `max_steps=8`, `bash_timeout_ms=30000`,
+- [x] Политика v0: изначально `read=Allow`, `write/edit/bash=Ask` (2026-12-21); superseded
+      2026-12-22 выбором пользователя — YOLO (все 13 tools `Allow`, Ask/Deny только явным
+      `PolicyConfig`); при фоне/отсутствии явного `Ask` — немедленный `DeniedUnattended`;
+      лимиты `max_steps=50`, `stream_retries=2`, `bash_timeout_ms=300000`,
       `max_output_bytes=262144`.
 - [x] Engine в отдельном процессе `:server` через AIDL (`IAgentService`); `:router` — отдельный
       процесс с `librouter.so`.
 - [x] Модель не хардкодится и не подменяется приложением: `models.list` запрашивает
-      `/v1/models` у локального роутера и возвращает ID в порядке ответа; UI выбирает модель
+      `/v1/models` у локального роутера, backend дедуплицирует ID по id, UI сортирует
+      естественным порядком (default — первый отсортированный); UI выбирает модель
       через общий `ModelPickerSheet` (без free-text поля и hardcoded chips).
 - [x] Точечное переиспользование: `pi-shell` для persistent shell; адаптированные TLS/SSE/
       atomic-write helpers из `pi-agent` без линковки `pi-agent`; `:core:chat-ui` из
@@ -958,10 +982,10 @@ python3 .github/scripts/check-docs.py
 - [x] Стандартный нейминг нового контура (2026-12-21, вариант A): `crates/aragent-engine`,
       `crates/aragent-android` (`libaragent_android.so`), `:agent-app` /
       `dev.aragent.agent`; legacy-модули не переименовываются.
-- [x] Хранилище сессий остаётся JSONL-канон на сессию + пересобираемый SQLite-индекс
-      (вариант A 2026-12-21); SQLite-per-session не используется как канон.
-- [x] Для v0 принята доверенная same-UID модель shell (вариант A): `write/edit/bash=Ask`,
-      fail-closed в фоне; sandbox/broker — следующий слой.
+- [x] Хранилище сессий — JSONL-канон на сессию (вариант A 2026-12-21); SQLite-индекс не
+      реализован и не является каноном (journal-only); SQLite-per-session не используется.
+- [x] Для v0 принята доверенная same-UID модель shell (вариант A): политика YOLO
+      (2026-12-22), явный `Ask` в фоне fail-closed; sandbox/broker — следующий слой.
 - [x] Workspace v0 — только app-private (`<filesDir>/agent/...`, вариант A); shared-storage
       и SAF-импорт отложены.
 
@@ -1617,6 +1641,45 @@ python3 .github/scripts/check-docs.py
   micro-fixes. CI `51275275899` green; single APK verified by
   sha256. Residual: on-device smoke pending (grep card, python
   eval, router key flow).
+- Device-feedback pass (2026-12-23): user device complaints addressed in
+  `3875d12` + review fixes `4d50e60` — completed-turn tool cards live
+  inside the digest above the answer (expandable categories
+  studied/changed/ran/executed-code/other/errors-fixed, English plurals,
+  eval no longer lost from counts); single-line status bar (status ·
+  clickable model · workspace · activity · ctx%, ctx hidden when unknown,
+  composer caption removed); opaque top bar replaces floating menu/stats
+  buttons (stats panel in Popup); live running/thinking row at feed end;
+  Send visible next to Stop while streaming (existing VM steer queue);
+  meaning-based category accents (running=primary, edits=success,
+  reads=neutral, errors=red); 48dp card/thinking headers, quiet borderless
+  thinking, 24dp turn gap; bash/eval bodies horizontal-scroll without
+  wrap; workspace-relative paths via `LocalWorkspaceRoot`; recursive
+  inline markdown (code inside bold/italic); ttft/duration/rate moved
+  into turn-footer details (tokens tap to expand), legacy per-message
+  duration/ttft dropped; today timestamps `HH:mm`; attach disabled only
+  for known text-only models (empty modalities = allowed). ReviewerFeedbackA:
+  REQUEST-CHANGES (two lost closing braces, failing new test predicate,
+  stats panel growing the header, empty-modality attach regression,
+  benign tools hidden by count gating, eval language-only failure key,
+  menu not hiding IME, stale todo insets) → all fixed → APPROVE. CI
+  `51293042848` green; APK `~/apk/agent-4d50e60` sha256 verified.
+  Residual: on-device visual smoke pending.
+- From-scratch mockups + deep docs audit (2026-12-23): by direct user order, three new
+  chat UI directions designed independently of the assembled prototype and OMP screenshots —
+  A Ledger (Swiss editorial), B Sheet (soft M3 sheets), C Console (terminal). Deliverables
+  outside the repo: Compose source `~/tmp/compose-mockups/ChatMockups.kt` (394 lines,
+  foundation/material3 only, not compiled — no Android SDK on Termux; Android Studio
+  previews render it) and web page `~/tmp/mockups-web/index.html` (MockupWebA, 515 lines,
+  self-contained, interactive). Nothing implemented in the app; direction pick pending with
+  the user (implementation-plan R16). Same day: deep documentation audit against HEAD
+  `4d50e60` (three read-only scouts) — normative §§1–13 of this document and
+  `minimal-agent-router.md` corrected (13 tools, YOLO default, `max_steps=50`, bash
+  timeout 300 s, stream retries=2, queued steer prompts, `agent-ci.yml` topology with
+  `build-native-eval`/`agent-cli`, single release APK, digest-contained cards, single-line
+  status bar, opaque top bar with stats Popup, durable rename/fork/rewind, models metadata
+  with ctx%); decisions/plan/contracts/patterns/ui-plan/roadmap/blueprint/decomposition
+  re-dated or annotated with dated supersessions. Journal entries above unchanged.
+  Residual: docs delta awaits reviewer APPROVE before push; on-device smoke still pending.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

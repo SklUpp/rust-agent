@@ -3,13 +3,13 @@ title: "Исполнение: контракт реализации на сог�
 kind: contract
 status: draft
 date: 2026-11-06
-updated: 2026-12-09
+updated: 2026-12-23
 domain: runtime
 ---
 
 # Исполнение: контракт реализации на согласование
 
-Статус: предложение, не новая принятая архитектура. Основа: D23/D26/D29/D38/D39/D44/D47/D59/D67/D68/D76/D80–D82; исследования execution/shared-fs от 2026-11-06. Реализации, сборок и runtime-проверок нет.
+Статус: предложение, не новая принятая архитектура. Основа: D23/D26/D29/D38/D39/D44/D47/D59/D67/D68/D76/D80–D82; исследования execution/shared-fs от 2026-11-06. Предложение не принято как действующая архитектура; legacy-реализация существует и покрыта тестами (заморожена), минимальный Android-контур реализует свои контракты (implementation §3–§5).
 
 **Целевой слой 2026-11-29:** при запуске/восстановлении работа автоматически не начинается и не продолжается; восстанавливается только сохранённое состояние (запросы, сообщения, tool calls, результаты). Отсутствующие данные не выдумываются; специальный пользовательский статус «исход неизвестен» не вводится; уже выполненные инструменты не запускаются повторно. Низкоуровневые `StoreError`/MCP/process `UnknownOutcome` — отдельные факты слоёв, не тождественные целевому восстановлению (`agent-omp-discussion-2026-11-29.md:100-101`). Пункты контракта ниже, ссылающиеся на D47, исторические; контракт не считать действующим target без отдельного согласования.
 
@@ -78,4 +78,4 @@ Edit, formatter и merge используют один контракт верс
 
 ## Proof до принятия реализации
 
-Нужен runnable smoke с fake backend для orchestration boundaries и настоящими subprocess для lifecycle, не source-text assertions: queued cancel; deny после ожидания; persistence failure до запуска; crash после эффекта до outcome; отдельные cwd/env; долгий процесс после ответа; stop ветви без stop соседа; stale edit и partial multi-file outcome; cross-runtime writer exclusion; dirty/non-Git snapshot integration. Проверки engines на Bionic и тяжёлые builds — CI, не телефон. Эти проверки пока не запускались.
+Нужен runnable smoke с fake backend для orchestration boundaries и настоящими subprocess для lifecycle, не source-text assertions: queued cancel; deny после ожидания; persistence failure до запуска; crash после эффекта до outcome; отдельные cwd/env; долгий процесс после ответа; stop ветви без stop соседа; stale edit и partial multi-file outcome; cross-runtime writer exclusion; dirty/non-Git snapshot integration. Проверки engines на Bionic и тяжёлые builds — CI, не телефон. Часть проверок выполнена CI legacy/Android-контуров (`agent-ci.yml`); живой Termux smoke набора целиком остаётся открытым.

@@ -26,7 +26,7 @@ domain: core
 - Единственный тип ошибки новых крейтов — `ApiError` (`domain.rs`); хелперы `new/cancelled/internal/invalid_request/conflict`, голый `new(ErrorCode, …)` — только для кодов без хелпера. `Result<_, String>` во внутренних слоях запрещён (прецедент `todo.rs` переведён на domain::Result).
 - `unwrap` в прод-коде запрещён; `expect` — только доказанный инвариант с сообщением. Workspace clippy `unwrap_used` / `expect_used` = warn; в тестах allow через `cfg_attr(test, …)` в `lib.rs`.
 - Poison-lock канон: `PoisonError::into_inner`. Исключение по дизайну: journal writer при poisoned lock возвращает `ApiError::internal` (fail-fast ради durable-консистентности) — в recover не «чинить» без отдельного решения.
-- Логирование: CI собирает с `--locked`, поэтому `log`-фасад отложен до первого обновления `Cargo.lock` (триггер пересмотра). До него `eprintln!` допустим только в `compaction.rs` и `jni.rs#respond_void` с комментарием; `println!` в библиотеках запрещён. При разрешении lock: `log` в оба крейта, init только на хосте (JNI_OnLoad), `env_logger` только в android-крейте; там же удалить мёртвый dep `thiserror` (0 использований в `aragent-engine` / `aragent-android`).
+- Логирование: `Cargo.lock` обновлён 2026-12-22 (`5d0488f`) — прежний триггер пересмотра сработал, но `log`-фасад осознанно отложен повторно (2026-12-23): `eprintln!` допустим только в `compaction.rs` и `jni.rs#respond_void` с комментарием; `println!` в библиотеках запрещён. Новый триггер — правка, трогающая логирование по иной причине, или явное решение. Мёртвый dep `thiserror` (0 использований в `aragent-engine` / `aragent-android`) — кандидат на удаление при ближайшей правке обоих `Cargo.toml`.
 - Async-стили (задокументировано в `ports.rs`): порты — `#[async_trait]`; `Tool` / `ToolInvoker` — boxed futures ради object-safety (`Arc<dyn Tool>`).
 
 ## Usage-семантика токенов
@@ -36,3 +36,14 @@ domain: core
 - Аккумулятор стрима merge-ит usage по полям, не replace (Anthropic message_start + message_delta).
 - Отображение: футер и карточка сообщения — `↘ = in + W` (OMP usage-row); session info — `total = in+out+R+W` (OMP session-stats); context% — `in+R+W` последнего одиночного ответа.
 - Открытый вопрос B1: `prompt_tokens` трактуется как inclusive на всех виденных вирках; exclusive-ветка — только по захвату сырого CPA-фрейма с устройства (точное условие в комментарии `usage.rs#parse_usage`).
+
+## UI: лента, дайджест и навигация (feedback-проход 2026-12-23)
+
+- Завершённый turn: карточки тулов живут внутри раскрывающегося `TurnDigest` над финальным ответом; running-turn — живые карточки. Категории: studied/changed/ran/code(eval)/other/errors-fixed. Строки категорий гейтятся по НЕпустоте списка тулов категории, не по счётчикам успеха (benign-skipped остаются достижимыми); detail-хелперы при нулевых счётчиках возвращают пустую строку. Eval failure matching — по полным `args`, не по свёрнутому языку, иначе разные скрипты одного языка ложно матчатся как «fixed».
+- Оверлейные панели — `Popup`/`DropdownMenu`, не layout-дети: панель не должна растягивать контейнер (статистика сессии не растит top bar). Кнопка меню прячет IME перед открытием drawer.
+- Пути в карточках — относительно workspace через `LocalWorkspaceRoot` (`ToolPresentation.kt`): провайдер вокруг ленты, `withoutWorkspaceRoot` — единственная точка стриппинга.
+- Статус-бар однострачный: иконка · модель (клик = пикер) · workspace/id сессии · активность · ctx% только если известен (без `ctx —`). Live-строка хода — последняя запись ленты при running. Send при streaming доступен (steer-очередь VM) рядом с отдельной Stop.
+- Акценты карточек по смыслу: running = primary, правки = success, чтение/поиск = нейтральный, failed = error, benign = onSurfaceVariant. Тела bash/eval — горизонтальный скролл без переноса; хедеры карточек и thinking — min 48dp.
+- Markdown inline — рекурсивно (`appendInlineSegment`): код внутри bold/italic обязан парситься; инлайн-код и маркеры списков — спокойные токены (`onSurfaceVariant`), не акцент.
+- Review-before-push: любой push — только после APPROVE ревьюера на точном SHA (last-reviewed SHA отслеживается явно); CI-green ревью не заменяет. Поставка: единственный release APK (`agent-apk`), crypto только в `*_python`-суффиксе, `librouter.so` стрипится Go `-s -w`.
+- Parked (решения пользователя нет, не выдавать за принятое): approval tiers, `/v1/search` в Go-роутере, `followUpMode`, skills wiring, cost price table, CAS blob-store вложений, ручной `/compact`, смена UI framework (остаёмся на Jetpack Compose).

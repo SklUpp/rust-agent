@@ -31,16 +31,18 @@ generic `xd://`) и фаза 3 (`run_turn` → `turn_loop.rs`, компакци�
 `compaction.rs`) выполнены. VM PollEngine/EventReducer осознанно
 не вынесены (сцепление дороже выигрыша).
 
+**Перемер 2026-12-23:** таблица «Масштаб проблемы» ниже переизмерена по коду HEAD; диагнозы монолитов описывают состояние до извлечений фаз 1–3.
+
 ## Масштаб проблемы
 
 | Файл | Строк | Prod | Диагноз |
 |---|---|---|---|
-| `crates/aragent-engine/src/engine.rs` | 9,802 | ~5,430 + тесты 4,336 | god-file: actor, loop, 10 tool-arms, compaction, context, todo-машина, валидация, diff |
-| `crates/aragent-engine/src/ports.rs` | 2,583 | ~1,478 | трейты + sanitize + фолды + estimate + tool_definitions (279) |
-| `android/agent-app/.../AgentChatViewModel.kt` | 3,665 | весь | один класс ~90 методов: события, drafts, rewind, ask, поллинг |
-| `android/core/chat-ui/.../ChatToolCards.kt` | 1,597 | весь | ~49% — чистая presentation-логика без Compose, запертая в UI-файле |
-| `crates/aragent-android/src/router/sse.rs` | 2,846 | ~1,683 | framing + accumulator + usage в одном файле |
-| `crates/aragent-android/src/store.rs` | 2,048 | ~1,336 | journal IO + meta/list + salvage + writer |
+| `crates/aragent-engine/src/engine.rs` | 6,827 (2026-12-23) | — | Остаток после извлечений: actor, команды, approval routing; todo/diff/context_build/args/compaction/turn_loop — отдельными модулями, tool-dispatch — через registry |
+| `crates/aragent-engine/src/ports.rs` | 1,998 | — | трейты + подмодули folds/history/sanitize с re-export |
+| `android/agent-app/.../AgentChatViewModel.kt` | 3,538 | весь | коллабораторы вынесены (DraftStore, RewindController, AskCoordinator); PollEngine/EventReducer осознанно не вынесены |
+| `android/core/chat-ui/.../ChatToolCards.kt` | 954 | весь | presentation вынесена в `ToolPresentation.kt`, дайджест — в `TurnDigest.kt` |
+| `crates/aragent-android/src/router/sse.rs` | 1,315 | — | разрезан: `sse/{framing,accumulator,usage}.rs` |
+| `crates/aragent-android/src/store.rs` | 1,146 | — | разрезан: `store/{journal,meta}.rs` |
 
 НЕ трогаем: `domain.rs` (1,391 — типы связны, размер оправдан),
 крейт-границы (omp2-стиль 75 крейтов не нужен), god-object'ы OMP
@@ -97,9 +99,11 @@ generic `xd://`) и фаза 3 (`run_turn` → `turn_loop.rs`, компакци�
     явным `TurnState`; `on_delta` closure (80 строк инлайн) выносится.
 12. `maybe_compact_history` (140) → `compaction.rs` с явным срезом
     состояния (history/cut/tokens) вместо `&mut self` целиком.
-13. `AgentChatViewModel` (3,665) → `EventReducer` (apply-событий,
+13. `AgentChatViewModel` (3,538 на 2026-12-23) → `EventReducer` (apply-событий,
     чистый тестируемый), `DraftStore`, `RewindController`,
     `PollEngine`; VM остаётся тонкой координацией + StateFlow.
+    **Статус:** DraftStore/RewindController/AskCoordinator вынесены; EventReducer/PollEngine
+    осознанно не вынесены (сцепление дороже выигрыша, см. статус выше).
 
 ## Оптимизация производительности (независимые фазы, low-risk первыми)
 

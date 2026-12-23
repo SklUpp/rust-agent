@@ -21,6 +21,7 @@ domain: core
 
 ## Батч I — мёртвые концы и корректность (делать первыми)
 
+> Статус на 2026-12-23: I-7 реализован, I-10 частично; остальные пункты открыты (проверено по коду).
 | # | Что | Где | Эффект |
 |---|---|---|---|
 | I-1 | Overflow → force-compact → retry шага один раз (`ContextOverflow` дискриминант в ошибках роутера по evidence-паттернам легаси `error_flags`) | `router.rs` маппинг + `turn_loop.rs` | Чинит терминальный InvalidRequest на переполнении контекста |
@@ -29,10 +30,10 @@ domain: core
 | I-4 | `serialize_for_summary`: подписанные части, кап 2 KiB/tool-result, reasoning + плейсхолдеры вложений, экранирование fence, детерминированный `<files>` | `compaction.rs` (`serialize_for_summary` чистая) | Summary перестаёт терять reasoning/файлы/хвост |
 | I-5 | Empty-stop: ephemeral developer-напоминание на ретрае, кап 3; кеп retry-wait 60 с (`Retry-After` сегодня безграничен) | `turn_loop.rs` | Детерминированно-пустой провайдер не жжёт ретраи вхолостую |
 | I-6 | Length-truncated text-only ответ: bounded continue ≤2 | `turn_loop.rs` | Обрыв посреди предложения не завершает ход |
-| I-7 | Re-poll steer-очереди на stop-границе перед `finish_turn` | `turn_loop.rs` | Поздний steer не уходит в новый ход |
+| I-7 | Re-poll steer-очереди на stop-границе перед `finish_turn` — **реализовано** (`turn_loop.rs`: `absorb_steers` на stop-границе + post-assistant проверка) | `turn_loop.rs` | Поздний steer не уходит в новый ход |
 | I-8 | Исключить голову summary из date/cwd-препенда | `context_build.rs` | Summary не получает чужой префикс |
 | I-9 | Stats split: `session_stats_active` (после компакционного капа) рядом с lifetime | `ports/folds.rs` | «400 msgs» после компакции перестаёт врать |
-| I-10 | `sync_dir` единая политика (7 разбросанных `let _ =` → один враппер) | `store/` | Durability-политика в одном месте |
+| I-10 | `sync_dir` единая политика — **частично**: враппер есть (`store.rs`), места вызова по-прежнему отбрасывают ошибки индивидуально | `store/` | Durability-политика в одном месте |
 | I-11 | Footer overflow: priority-drop метрик <~360dp (скриншот: клиппинг) | `ChatTurnFooter.kt` | Метрики не режутся по краю |
 | I-12 | Collapsed diff preview = первая изменённая строка ±1 вместо первых 3 | `ToolPresentation.kt` | Свёрнутый edit информативен |
 | I-13 | Raw-JSON echo в expanded grep/ast_grep/bash убрать (header уже декларирует) | `ToolPresentation.kt` | Шум на скринах |
@@ -50,8 +51,7 @@ domain: core
 7. Bash `env` аргумент (ISP: Shell-порт +1 опциональный параметр).
 8. Fetch-инструмент (один бэкенд): обещание «use read for URLs»
    сейчас невыполнимо — `read` URL не умеет.
-9. Eval: persistent py kernel (донор легаси `eval/kernel.rs`);
-   js/rb/jl и `tool.<name>()` мост — reject.
+9. Eval: persistent py kernel — **отклонено сужением движка** (`tools/eval.rs`: stateless, persistent kernel сознательно не нужен); пересмотр — только по наблюдаемой потребности в состоянии между eval-вызовами. js/rb/jl и `tool.<name>()` мост — reject.
 10. Engine details supply для UI: счётчики grep/ast_grep/glob,
     bash `exitCode/wallTimeMs/timedOut`, read resolvedPath,
     thinking `reasoningTokens` (без этого UI-строки 3/7 мертвы).
@@ -62,7 +62,7 @@ domain: core
 |---|---|---|
 | III-1 | Слияние фолдов открытия сессии в один проход (`ports/folds`: сейчас 7–9 проходов + удержание events+history+timeline ⇒ ~3× payload RSS; 50 MiB журнал ≈ LMK на 2–3 GB) | Пик RSS ~3×→~1×, открытие ~2× быстрее |
 | III-2 | Router: прямая сериализация wire без промежуточного `Value`-дерева; не-картиночные вложения — один раз в текст при apply истории (сейчас base64-декод 8 MiB на КАЖДЫЙ шаг) | ~2–3× меньше аллокаций/попытку |
-| III-3 | Heal-cursor в sidecar (инкрементальный): открыть пикер после хода сейчас = полный скан журнала; + `parent_session_id` в summary (одной миграцией) | Пикер O(unchanged) вместо O(file) |
+| III-3 | Heal-cursor в sidecar — **в основном реализовано**: `parent_session_id` в domain/summary есть, sidecar fast-path (bounded header + агрегаты, пересчёт при несовпадении) есть в `store/meta.rs`; остался только инкрементальный heal-cursor | Пикер O(unchanged) вместо O(file) |
 | III-4 | TTL/эвикшн двух кэшовых мест (`image_cache`, `model_windows`) + SRP-вынос каталога | Устаревший/фейлящий каталог не пинится навсегда |
 | III-5 | `spawn_blocking` для синхронных сканов (2 воркера tokio) — если Tier-1 открытие >~200 ms | Без голодания стрима |
 
@@ -177,7 +177,7 @@ orphan-stop блокирует следующий старт), `path:line` prove
 |---|---|---|
 | Syntax highlighting diff/read | Цвет gutter уже несёт сигнал; подсветка стоит перфа скролла на слабом телефоне | Жалобы читаемости |
 | Thinking pulse-анимация, expand/collapse motion | Полировка без нужды; на слабых телефонах мгновенное состояние правильно (reduced-motion гейт принят отдельно) | Запрос пользователя |
-| Клон OMP read-tool-group (per-file code cells) | Generic same-name группировка уже покрывает burst; per-file cells дублируют expanded-карточки | — (агрегат-мета закрыта II-10) |
+| Клон OMP read-tool-group (per-file code cells) | Generic same-name группировка уже покрывает burst; per-file cells дублируют expanded-карточки | Появление aggregate-мета по жалобам читаемости (supply II-10 открыт: engine `exitCode`/`wallTimeMs`/`resolvedPath`/`reasoningTokens` не эмитит) |
 | Fuzzy session search | Substring+recency достаточно для телефонного списка | Жалобы на поиск |
 | Переписывание settings на статические defs OMP | Наш catalog-driven глубже; риск — полнота каталога (supply), не UI | — |
 | Composer editor shapes / snapcompact превью | Desktop-TUI концепции без телефонной нужды | — |

@@ -3,13 +3,13 @@ title: "Preliminary implementation plan — Rust runtime (предложение
 kind: status
 status: active
 date: 2026-11-06
-updated: 2026-12-09
+updated: 2026-12-23
 domain: core
 ---
 
 # Preliminary implementation plan — Rust runtime (предложение planner)
 
-Актуальный статус: нормативный план работ R0–R12; действующие критерии — в разделе «Актуальный план» и состояниях R0/R1 ниже. Первый абзац о «предложении planner» и ограничении «не разрешение кодировать» описывает 2026-11-06 и заменён историей исполнения; он сохранён как provenance, а не как текущее ограничение.
+Актуальный статус: нормативный план работ R0–R16; действующие критерии — в разделе «Актуальный план» и состояниях R0/R1 ниже. Android APK-контур (`agent/main`) ведётся по implementation-документу и его §14; срезы R13+ ниже фиксируют его состояние. Первый абзац о «предложении planner» и ограничении «не разрешение кодировать» описывает 2026-11-06 и заменён историей исполнения; он сохранён как provenance, а не как текущее ограничение.
 
 > **Статус 2026-11-29.** План описывает порядок работ и исторические срезы; целевые решения пользователя — в [журнале](../decisions/omp-discussion-2026-11-29.md), не здесь. R0–R12 ниже — **факты исполнения/CI**, а не автоматическое подтверждение действующих целей. Историческими/фактическими, не целями, являются: R9 dual-read/копия `~/.omp` → `~/.aragent`, R10 предупреждение `UnknownOutcome`, R8 `trust.json`/project trust, `direct-providers`/9Router-путь. Журнал откладывает автоматический перенос и чтение личных настроек OMP, отдельную проверку project trust и выбор gateway; немедленная миграция не предписана. Целевые изменения (CLI `arag "запрос"`/`-p`, endpoint-модели, ZIP-экспорт, fork всего журнала, compaction с одним повтором) требуют отдельного согласования реализации.
 
@@ -22,6 +22,7 @@ domain: core
 ## Актуальный план
 
 > **Временный сдвиг фокуса 2026-12-08 (согласовано `1a/2a/3b/4a`):** утверждена к планированию спецификация Android APK-агента (архив вне git: `docs/architecture/android-apk-agent-design.md`). Закрытые срезы `R0–R8`, `R11` (`SessionStore` v7, `RpcMode`/`RpcSession`, `known_secrets`, `pi-vcs`/`pi-iso`/`pi-shell`) переиспользуются как база (pure-Rust v1 без внешних `git`/`sh` и без PCRE2 JIT на Android); рефакторинг на одну SQLite-БД на сессию, `fastproot`/LKL, R3 kernel sandbox и закрытие `R12` (`v0.2.0`) откладываются до завершения APK-этапа.
+> **Уточнение 2026-12-23:** APK-этап не завершён; закрытие R12 (`v0.2.0`) по сдвигу выше отложено до его завершения. Фокус работ — минимальный Android-агент в `agent/main` (R13+).
 
 Первый сквозной путь закрыт: **9Router → агент → инструмент → SQLite → CLI**. Проверено в CI (`44388709069`, затем `e272f2c`: полный host-набор тестов, persistent shell, CLI против локального OpenAI-compatible фикстура, сборка `aarch64-linux-android`) и вживую на Termux бинарником из CI при живом 9Router: `read` вернул точное содержимое, сессия сохранена (`sessions`/`branches`/`messages`/`executions`), `--resume` без повторного инструмента, SIGINT оставил черновик 2628 символов, следующий ход показал баннер и очистил черновик.
 
@@ -46,7 +47,11 @@ domain: core
 | R9 | **Исторический срез, не действующая цель:** миграция `~/.omp` → `~/.aragent` (копия, без удаления источника, dual-read) и license/NOTICE audit | старый каталог не изменяется; обе схемы читаются; записи идут только в новый каталог | **Код + CI E2E зелёные (`7c77191`, `d188c2f`, `dcf8e27`, CI `45956391946`)**: `migration.rs`, `cargo-deny`/`cargo-about`, `e2e-runtime-smoke.py`; ожидает живой прогон на Termux. Журнал 2026-11-29 откладывает автоматический перенос/чтение личных настроек OMP и требует отдельного плана; факт не делает dual-read целью |
 | R10 | **Исторический UI/низкоуровневый факт, не целевой статус:** `/retry` и `Alt+R`: ручной повтор по решению пользователя, предупреждение о прерванном ходе/команде и о неопределённом низкоуровневом исходе инструмента | **Исторический критерий:** автоповтора нет; для неизвестного исхода требуется подтверждение пользователем; предупреждение остаётся в контексте следующего хода. Это факт проверенного поведения, не текущая цель | **Код + CI E2E зелёные (`8b120d3`, `dcf8e27`, CI `45956391946`)**: `tui.rs`, `repl.rs`, `session.rs`, PTY E2E (`/retry`, `Alt+R`, `UnknownOutcome [y/N]`); ожидает живой прогон. Журнал 2026-11-29 не вводит целевой пользовательский статус «исход неизвестен»; UI-текст — факт кода |
 | R11 | `arag doctor` и `--fix` для безопасных действий (функционал ниже) | отчёт `--json` и человекочитаемый; exit codes 0/1/2; `--fix` не удаляет данные | **Закрыт (`0b482f0`, `ee6a738`, CI `45956391946`)**: `doctor.rs`, `tests/doctor.rs`, `e2e-runtime-smoke.py` |
-| R12 | Релиз `0.2.0`: pre-release цепочка `-dev/–alpha/–beta`, артефакты со SHA и `arag.sha256` | тег соответствует `README.md` §Versioning; `MAJOR` остаётся 0 до закрытия R7; артефакт воспроизводим из CI | **В работе (`0.2.0-dev.1`)**: `release` job в `.github/workflows/standalone-runtime.yml`, `COMMIT_SHA.txt`, `THIRD-PARTY-NOTICES.txt`, `arag.sha256`; ожидает зелёный CI + живой smoke до тега `v0.2.0` |
+| R12 | Релиз `0.2.0`: pre-release цепочка `-dev/–alpha/–beta`, артефакты со SHA и `arag.sha256` | тег соответствует `README.md` §Versioning; `MAJOR` остаётся 0 до закрытия R7; артефакт воспроизводим из CI | **Отложен решением 2026-12-08 (`0.2.0-dev.1`)**: ожидает завершения APK-этапа, затем зелёный CI + живой smoke до тега `v0.2.0` |
+| R13 | Минимальный Android-агент (`aragent-engine`/`aragent-android`, `:agent-app`, `:core:chat-ui`, `:core:router-ui`): протокол/JNI/UI/CI, tools registry 13, sessions/fork/rewind/compaction | single release APK (`agent-apk`) зелёный в `agent-ci.yml`; unit-тесты chat-ui в CI | **Закрыт по срезам (implementation §14)**: Context/Models/Tools/Attachments/Rewind/Compaction; on-device smoke ожидает |
+| R14 | CI-слимминг и поставка: только release APK, `*_python` crypto, stripped `librouter.so`, debug APK убран | APK ~53 MB, один артефакт + sha256 | **Закрыт (`64a6dfb`)** |
+| R15 | Device-feedback UI-проход: digest-контейнер карточек, однострачный статус-бар, top bar, live-строка, Send+Stop | ревью APPROVE, CI green, APK sha256 | **Закрыт (`3875d12`+`4d50e60`, CI `51293042848`)**; визуальный smoke на устройстве ожидает |
+| R16 | Мокапы чата с нуля (A Ledger/B Sheet/C Console), exploration вне репозитория | выбор направления пользователем | **Открыт (ожидает выбора)**; Compose-код `~/tmp/compose-mockups/ChatMockups.kt`, веб `~/tmp/mockups-web/index.html` |
 > **Оговорка 2026-11-29 (R9 и связанные):** R9 `~/.omp` → `~/.aragent` (копия, dual-read) — исторически реализованный срез и факт CI, но не действующая целевая установка. [Журнал](../decisions/omp-discussion-2026-11-29.md) откладывает автоматический перенос/чтение личных настроек OMP и требует отдельного плана без уничтожения данных; dual-read не переписывать как реализованную цель, только как исторический факт. R10 `/retry` и предупреждение `UnknownOutcome` — исторический UI/низкоуровневый факт; журнал не вводит целевой статус «исход неизвестен».
 
 **Состояние R0 на 2026-11-26.** R0.1 закрыт: redaction добавлен в `executions.intent_json/outcome_json`, `deliveries.payload_json`, `worker_completions`, `sessions.payload_json` (включая заголовок) и метаданные артефактов; идемпотентность повторов сохраняется для строк, записанных до слоя. R0.2 закрыт (`1fdae76`): `HandshakeDropGuard`, `CancellableSseStream` и `CancellableHttpClient` в `rmcp_adapter.rs` закрывают недоинициализированный транспорт; регрессионные тесты `mcp_http_cancel` зелёные в CI run `45293757271`. R0.3 закрыт: `map_initialize_error` сохраняет шаг rmcp и категорию, но не URL/тело; статус берётся из `HttpStatus` и reqwest-ошибки редиректа. R0.4: тест `crates/aragent/tests/mcp_filesystem_smoke.rs` написан (`cf1e673`) и закрыт за `ARAGENT_LIVE_FILESYSTEM_SMOKE`, CI его пропускает; живой прогон на Termux ещё не выполнялся.
@@ -220,6 +225,7 @@ domain: core
 
 ### S3. Исполнение: per-agent shell, процессы, FS-policy, writer coordinator
 **Статус 2026-11-18: partial.** `brush` (vendored) + `pi-shell`/`pi-builtins`, persistent shell и env allowlist проверяются в CI; writer coordinator и version token есть в `pi-agent`. Не доказано: TERM→KILL для всех потомков, межпроцессный lease.
+**Superseded (2026-12-23):** TERM→KILL потомков, writer lease и policy доказаны закрытием R3 (`c309722`) — см. таблицу R выше; статус «partial» относится к срезу 2026-11-18.
 - Файлы: `tools/mod.rs:654-685` BashTool → per-agent shell handle (donor — выбор между original `Session` (pin `035e4f9`) и fork `Shell` (pin `3008cfd`), не взаимозаменяемые); `tools/process.rs:403-459` ProcessBackend reuse; `omp-cli` — shell_state модуль (D76), fs_policy (D82 visibility всех проектов; vault exclusion D27; aliases/symlink/rename проверка), writer coordinator (межпроцессный lease D23), version token (strong full raw-file hash, proposal; не CAS) в write/edit/formatter путях.
 - Donor API: `Session/RunOptions/RunOutcome` (original) и/или `Shell::{new,run,abort}` (fork); portable-pty + cancel-контракт; Bashkit Fs-adapter — implementation detail поверх реальных shared files (не вторая namespace).
 - Acceptance: две shell делят файлы, но не cwd/env (state не течёт между агентами); stale edit → reject/перечитывание (D44), никакого silent fuzzy rebase; TERM→grace→KILL; второй writer блокируется coordinator-ом; shell env — allowlist; exit in-process не валит runtime.
@@ -227,6 +233,7 @@ domain: core
 
 ### S4. Workers + durable delivery + артефакты
 **Статус 2026-11-18: partial.** Субагенты, delivery и артефакты работают; durable `task` остаётся fail-closed до доказанных admission и crash recovery, cached durable revive — до producer generation и FIFO barrier.
+**Superseded (2026-12-23):** durable `task` закрыт R1 (`0ec6d99`: admission, producer generation, barrier, SIGKILL-тесты) — см. таблицу R выше.
 - Файлы: product-side supervisor (сборка из `supervisor.rs` донора без LSP/DAP/eval), delivery-consumers (durable pending queue вместо in-memory `take_*`), адаптация `tools/agent_output.rs` под D81 (см. §2.4).
 - **Ограничение до S11:** параллельных пишущих workers нет — workers read-only либо последовательные под workspace-owner; полная acceptance параллельной записи/iso-writer — в S11.
 - Donor API: `ChildRecord`/`BackgroundResultSink`/`BackgroundDelivery`, `finalizeSubprocessOutput` (TS executor) как шаблон D79, `Mailbox` типы.
@@ -234,11 +241,13 @@ domain: core
 
 ### S5. Batch/бюджеты/координация ресурсов
 **Статус 2026-11-18: partial.** Admission и лимиты есть; SQLITE_BUSY retry не реализован — повтор вокруг неоднозначного commit недопустим, нужна граница до statements.
+**Superseded (2026-12-23):** SQLITE_BUSY-протокол закрыт R2 (`6828ab0`: `BEGIN IMMEDIATE`, `StoreError::Busy`, cancellation-aware tracked calls) — см. таблицу R выше.
 - Файлы: расширение admission (перепроверка после ожиданий, dependency-группировка batch), бюджеты D26 (steps/time/tokens/parallel/depth/output), agent-slot limiter + очередь D67 (лишние слоты не занимают сохранённые агенты), provider request limiter — отдельный счётчик; явный SQLITE_BUSY retry/backoff протокол store (busy-free не гарантирован ни topology, ни одним writer — см. §7.4).
 - Acceptance: mixed failure/cancel сохраняет call/result pairing и порядок; queued-cancel до старта → «не запускался»; зависимые вызовы не параллелятся; лимиты/очередь видны parent и пользователю; overrun → сохранить состояние + причина + продолжение с новым бюджетом (D26), не вечный auto-retry; busy-события видимы и обработаны, не «timeout скрывает».
 
 ### S6. Конфиг/инструкции/роли/trust + hooks-seams
 **Статус 2026-11-18: partial.** Слои конфига, generated settings schema, `arag config get/set/list` и reload есть; hooks-seams и исполняемый hooks runtime не сделаны.
+**Уточнение (2026-12-23):** исполняемый hooks runtime частично реализован как legacy-факт R8 (subprocess JSON hooks + trust); целевой автообнаруженный runtime по-прежнему отложен (§6 ниже).
 - Файлы: config layering (D15: встроенные → user → project → запуск → сессия; LLM-инструкции отдельно от машинного конфига), instruction scopes D48 (общий/project/частный; nested-каталоги), role profiles D51 (Markdown+YAML), trust store D20 (project hooks/MCP/commands — только после явного trust; сохраняемое решение; revoke), policy recheck D29 (новые deny — перед каждым действием, включая субагентов; effective versions в store), hooks **lifecycle seams** (точки расширения pre/post tool, turn, delivery).
 - **Hooks staging:** S6 = только seams; **исполняемый hooks runtime (D57 целиком) — отдельный этап после выбора пользователем runtime/формата** (gate, §6). Seams ≠ «hooks done»: D57 не объявляется выполненным по одним seams.
 - Donor API: original discovery/settings/role loader semantics; fork Markdown/YAML profiles + config_cmd + schema metadata; `HookToolWrapper` — reference preexec/revalidation. Не переносить: basename-фильтр AGENTS.md, unconditional project hooks.
@@ -257,16 +266,19 @@ domain: core
 
 ### S9. Память + skills (параллелимо)
 **Статус 2026-11-18: partial.** Память, skills и CLI есть; extraction/consolidation pipeline целиком не реализован.
+**Superseded (2026-12-23):** memory store v2 + consolidation pipeline закрыты R5 (`d25f2c3..87d82d2`) — см. таблицу R выше.
 - Файлы: memory tables (scope: общий/проектный; source: user-asserted vs agent-inferred), CRUD + просмотр/удаление (D53), skills catalog (D52: names+descriptions → lazy full text; ручной вызов; загрузка не исполняет), custom commands = skills (D58), **полный extraction/learning pipeline** (D14: фоновое извлечение опыта, consolidation, генерация переиспользуемых skills из опыта — автоматизация настраивается; Mem0 — reference алгоритмов, не обязательный runtime).
 - Acceptance: **pipeline целиком, не только CRUD**: extraction quality на примерах; provenance user vs inferred; consolidation/derived propagation; жизненный цикл сгенерированного skill (создание → проверка → использование → удаление/пересмотр); удаление memory не трогает историю; skill collision/traversal отклоняются; retrieval baseline — lexical (FTS5 gate G-fts; fallback exact/substring search; lexical baseline ≠ запрет vectors D89), vectors (lancedb embedded) — optional supplement; derived-индекс rebuildable и синхронизирован с deletion/retention.
 
 ### S10. TUI/CLI/headless + UI-поверхность
 **Статус 2026-11-18: partial.** Один runtime для TUI/CLI/headless/RPC/ACP; headless `-p`, resume, `/history` и configurator есть. Export/import и inspector не проверены.
+**Superseded (2026-12-23):** export/import/inspector закрыты R6 (`ebce4aa`, loss-free JSON bundle v7) — см. таблицу R выше.
 - Файлы: adapters к command/event контракту D37; TUI renderer (Ratatui-кандидат, gate G-tui; не port ANSI renderer original); CLI D62 (text/JSON/NDJSON stream; stderr служебное, stdout данные); worker viewer D63; display modes D25; configurator D69 (TUI + текстовый конфиг + read-only CLI view); session list/search D73 (FTS по истории — derived); context inspector D74 (оценка токенов ≠ usage); export/import D55 (версия формата; credentials не экспортируются).
 - Acceptance: один runtime loop во всех режимах; detach не останавливает runtime (D08); чистый NDJSON stdout; resize/Unicode/IME/long output на Termux smoke; секреты скрыты в inspector; один активный клиент (D56).
 
 ### S11. Изоляция/интеграция/merge/checkpoints
 **Статус 2026-11-18: partial.** StagedApply, checkpoints, auto-apply и конфликт-flow есть; параллельные пишущие workers и merge engine не доказаны.
+**Superseded (2026-12-23):** параллельные писатели/merge закрыты R7 (`ce27d22`/`70183b2`/`14ad1a5`: `pi-vcs`+`pi-iso`, 3-way merge, conflict-flow) — см. таблицу R выше.
 - Файлы: isolation snapshot (D28: база — внутренний snapshot фактических файлов, не HEAD/index), integration (base/current/result, проверка версии target, bounded recompute D11), ветвление диалога + restore D17/D64, конфликт-flow к parent (D28).
 - **Precondition:** iso-часть этого среза открывает параллельных пишущих workers (снятие ограничения S4).
 - Donor API: `OutputIdAllocator`-паттерн no-clobber для snapshot-объектов; движок — **gate G-jj / G-merge** (§5, D85: jj vs own store остаётся gate); imara-diff только для отображения diff.
@@ -299,6 +311,8 @@ Proof-политика: тяжёлые сборки/полные suites — **CI
 ## 6. Отложенные решения (не выбираются молча)
 
 Не решать в реализации без parent/user: выбор Chat Completions/Responses и точный wire-format; выбор proxy/gateway, способ добавления/автообнаружения endpoint, имя env-переменной для ключа (D30); retry/backoff/timeouts/effort/token limits (provider); **hooks runtime/язык/формат/синхронность (D57 — исполняемый runtime только после выбора; seams недостаточно; автообнаружение — цель, реализация отложена)**; формат конфига и schema подсказок (D69); формат/пути role profiles и precedence контекст-файлов (D48; в донорах docs/source расходятся); определения active/waiting для лимита агентов (D67); default shell: live vs serialized (G-shell); Android backend изоляции (текущий `Rcopy` не менять); SQLite schema/migrations/fsync/WAL tuning; URI spelling resource router (D21/D79/D81); границы project trust (сейчас не применяется) и config-reload reaction (D20/D29); детали ZIP/JSONL OMP (D55): совместимость, ссылки на artifacts, коллизии; способ подсчёта размера сессии; протокол `/move` между SQLite-базами и crash recovery; каналы/defaults уведомлений (D65); retention defaults (D24); memory extraction/consolidation финальные алгоритмы и retrieval backend (D14); dangerous-command pre-intercept критерии (D39 — предложение не принято); шифрование/master key/unlock (D27 — отложено пользователем); multi-client (D56); обновления агента (отложены); @files/клавиши UX; OS-изоляция внешних программ (явно отложена); значения budgets; состав безопасного payload отчёта (D72 — redaction обязательна, состав открыт); toolchain/NDK/API floor (compatibility proof при реализации); точные версии всех библиотек-кандидатов.
+
+**Факт hooks (2026-12-23):** R8 реализовал subprocess hooks как legacy-факт; отложен именно целевой runtime выбора/автообнаружения (D57), а не seams/runners.
 
 **D84–D93: parent-triage получен, accepted journal НЕ изменён; фиксация — за parent/user.** План закладывает только triage-направления, не package defaults:
 - **D86**: conceptual split **реального disk workspace/snapshot/integration vs synthetic resource URI router** — совпадает с fixed assumption 1; generic VFS proxy для обычных файлов не требуется.
@@ -338,9 +352,9 @@ Provenance: `crates/...` — WT форка `3008cfd`; original OMP — pin `035e
 
 ## 9. Critical gaps
 
-1. Всё source-only: extraction diff/compilation/smoke — не выполнялись (ограничение read-only); «runtime готовность» ничем не доказана.
+1. Историческая provenance-запись (2026-11-06): на дату плана всё source-only. Актуально на 2026-12-23: extraction/compilation/smoke выполнены (CI по R0–R16, живые Termux-прогоны legacy-срезов); on-device smoke минимального Android APK-контура ещё ожидает (см. R13/R15).
 2. Bionic/NDK evidence нет ни для одной C-зависимости (rusqlite bundled, TLS, грамматики); compatibility proof toolchain — обязательный первый шаг любого gate (конкретная NDK/API floor не предрешена).
 3. ACP persistence path не прослежен целиком (session-ownership-cut R7) — не переносить его совместимость молча.
 4. D84–D93: triage parent есть, фиксации user нет; до неё внутренние решения S3 (shell default), S5 (busy/deadlock протокол), S11 (merge engine) остаются двухветочными — но не блокируют S1–S10.
 5. Мобильная стоимость jj-snapshot и FTS-индекса не измерена (обе ветки storage стоят); gates ставят замер до выбора. Межпроцессный writer lease (D23) не выбран.
-6. Донорские API original `Session` vs fork `Shell` не сверены по совместимости — выбор engine и мост состояния остаётся за S3-реализацией (G-shell).
+6. Донорские API original `Session` vs fork `Shell` не сверены по совместимости — выбор engine и мост состояния остаётся за S3-реализацией (G-shell). **Уточнение 2026-12-23:** для минимального Android-контура shell — `pi-shell` persistent brush (implementation §4.3); вопрос legacy S3 APK-контур не блокирует.
