@@ -12,6 +12,8 @@ import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -99,6 +101,7 @@ import dev.aragent.core.chatui.ChatStatusKind
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.chatui.ChatTurnFooter
+import dev.aragent.core.chatui.LocalWorkspaceRoot
 import dev.aragent.core.chatui.ChatTurnOutcome
 import dev.aragent.core.chatui.ChatTurnSummary
 import dev.aragent.core.chatui.MessageMenuActions
@@ -578,14 +581,30 @@ private fun ChatContent(
         }
         InterruptedBanner(state)
         CorruptBanner(state)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(horizontal = LocalAragentSpacingTokens.current.xxs, vertical = LocalAragentSpacingTokens.current.xxs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onOpenSidebar) {
+                Icon(
+                    imageVector = Icons.Outlined.Menu,
+                    contentDescription = stringResource(R.string.open_menu),
+                )
+            }
+            SessionStatsFloatingButton(state = state, modifier = Modifier.weight(1f))
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            CompositionLocalProvider(LocalWorkspaceRoot provides state.sessionInfo.workspace) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = LocalAragentSpacingTokens.current.sm,
                     end = LocalAragentSpacingTokens.current.sm,
-                    top = 56.dp,
+                    top = LocalAragentSpacingTokens.current.sm,
                     bottom = LocalAragentSpacingTokens.current.sm,
                 ),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
@@ -629,55 +648,56 @@ private fun ChatContent(
                             )
                             is ChatTimelineItem.BashResult -> Unit
                         }
-                        is TimelineRow.TurnFooter -> Column {
-                            if (row.summary.outcome == ChatTurnOutcome.Completed && row.tools.isNotEmpty()) {
-                                TurnDigestRow(
-                                    turnKey = row.key,
-                                    tools = row.tools,
-                                    durationMs = row.summary.requestDurationMs
-                                        ?: (row.summary.startedAt?.let { start ->
-                                            row.summary.finishedAt?.let { finish -> finish - start }
-                                        }),
-                                    onJumpToFirstTool = { ids ->
-                                        val targetIndex = turnRows.indexOfFirst { candidate ->
-                                            when (candidate) {
-                                                is TimelineRow.Entry ->
-                                                    (candidate.entry as? ChatTimelineItem.Tool)?.tool?.id?.let { it in ids } == true
-                                                is TimelineRow.ToolGroup ->
-                                                    candidate.tools.any { it.tool.id in ids }
-                                                is TimelineRow.TurnFooter -> false
-                                            }
-                                        }
-                                        if (targetIndex >= 0) {
-                                            attachScope.launch { listState.animateScrollToItem(targetIndex) }
-                                        }
-                                    },
-                                )
-                            }
-                            ChatTurnFooter(summary = row.summary)
-                        }
+                        is TimelineRow.TurnDigest -> TurnDigestRow(
+                            turnKey = row.key,
+                            tools = row.tools,
+                            durationMs = row.summary.requestDurationMs
+                                ?: (row.summary.startedAt?.let { start ->
+                                    row.summary.finishedAt?.let { finish -> finish - start }
+                                }),
+                            toolCardsContent = { categoryTools ->
+                                categoryTools.forEach { tool ->
+                                    ToolExecutionCard(
+                                        tool = tool,
+                                        showTimestamp = false,
+                                        onStopTurn = { viewModel.cancelTurn() },
+                                    )
+                                }
+                            },
+                        )
+                        is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)
                         is TimelineRow.ToolGroup -> GroupedToolExecutionCard(
                             tools = row.tools.map { it.tool },
                             onStopTurn = { viewModel.cancelTurn() },
                         )
                     }
                 }
+                if (state.running) {
+                    item(key = "live-status") {
+                        val runningToolName = remember(state.timeline) {
+                            state.timeline.filterIsInstance<ChatTimelineItem.Tool>()
+                                .lastOrNull { it.tool.running }?.tool?.name
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = LocalAragentSpacingTokens.current.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = runningToolName?.let { stringResource(R.string.live_status_running, it) }
+                                    ?: stringResource(R.string.live_status_thinking),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
-            SmallFloatingActionButton(
-                onClick = {
-                    keyboardController?.hide()
-                    onOpenSidebar()
-                },
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.sm),
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Menu,
-                    contentDescription = stringResource(R.string.open_menu),
-                )
             }
             val todoItems = remember(state.timeline) { latestTodoItems(state.timeline) }
             if (todoItems.any { it.status == "in_progress" || it.status == "pending" || it.status == "blocked" }) {
@@ -688,13 +708,6 @@ private fun ChatContent(
                         .padding(start = 56.dp, top = LocalAragentSpacingTokens.current.sm, end = 56.dp),
                 )
             }
-            SessionStatsFloatingButton(
-                state = state,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = LocalAragentSpacingTokens.current.sm, top = LocalAragentSpacingTokens.current.sm)
-                    .fillMaxWidth(),
-            )
             if (showJumpToLatest && turnRows.isNotEmpty()) {
                 val unseenBelow = (turnRows.lastIndex -
                     (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: turnRows.lastIndex))
@@ -869,6 +882,11 @@ private fun ChatContent(
                 }
             }
         }
+        val currentModelOption = state.modelOptions.firstOrNull {
+            it.modelId == state.model || it.label == state.model || "${it.provider}/${it.modelId}" == state.model
+        }
+        val modelSupportsImages = currentModelOption == null ||
+            currentModelOption.inputModalities.any { it.equals("image", true) }
         ChatComposerCore(
             draft = state.input,
             streaming = state.running,
@@ -880,7 +898,7 @@ private fun ChatContent(
             onAbort = viewModel::cancelTurn,
             aborting = state.cancelling,
             applyImePadding = false,
-            onAttachClick = if (state.connected && state.sessionId != null) {
+            onAttachClick = if (state.connected && state.sessionId != null && modelSupportsImages) {
                 { pickImage.launch("image/*") }
             } else {
                 null
@@ -891,12 +909,6 @@ private fun ChatContent(
                     attachments = state.pendingAttachments,
                     onRemove = viewModel::removePendingAttachment,
                 )
-            },
-            modelCaption = state.model.takeIf { it.isNotBlank() },
-            onModelCaptionClick = if (state.connected && !state.connecting) {
-                onOpenModelPicker
-            } else {
-                null
             },
         )
         statusBar()
@@ -1223,6 +1235,16 @@ internal sealed interface TimelineRow {
         val tools: List<ToolRun> = emptyList(),
     ) : TimelineRow {
         override val key: String get() = "turn-meta-$lastEntryKey"
+    }
+
+    /** Completed-turn digest placed before the final assistant text;
+     *  its expanded categories render the turn's tool cards. */
+    data class TurnDigest(
+        val turnKey: String,
+        val summary: ChatTurnSummary,
+        val tools: List<ToolRun>,
+    ) : TimelineRow {
+        override val key: String get() = "turn-digest-$turnKey"
     }
 
     /** Consecutive same-name tool calls merged into one `Name (N)` row. */
@@ -1594,6 +1616,20 @@ internal fun buildTimelineRows(
                     !candidate.message.streaming
             } ?: -1
         }
+        val backend = if (active) null else turn.firstOrNull {
+            it is ChatTimelineItem.Message && it.message.role == "user"
+        }?.let { (it as ChatTimelineItem.Message).message.turnId }
+            ?.takeIf { it.isNotBlank() }
+            ?.let { tid -> summaries.firstOrNull { it.turnId == tid } }
+        val segmentSummary = if (active) null else summarizeTurn(turn, backend)
+        val segmentTools = turn.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool }
+        // Completed turns: tool cards move inside the digest row above
+        // the final answer instead of duplicating as loose feed cards.
+        // Running turns keep live cards; non-completed outcomes keep
+        // their cards + outcome footer visible.
+        val hideToolCards = !active && segmentSummary != null &&
+            segmentSummary.outcome == ChatTurnOutcome.Completed && segmentTools.isNotEmpty()
+        var digestEmitted = false
         var i = 0
         while (i < turn.size) {
             val entry = turn[i]
@@ -1613,7 +1649,9 @@ internal fun buildTimelineRows(
                 // Accepted morph: a lone expanded context tool collapses
                 // when the 2nd run member lands (single-card saveable slot
                 // differs from the group slot). Stable after grouping.
-                if (j - i >= 2) {
+                if (hideToolCards) {
+                    i = j
+                } else if (j - i >= 2) {
                     rows += TimelineRow.ToolGroup(turn.subList(i, j).filterIsInstance<ChatTimelineItem.Tool>())
                     i = j
                 } else {
@@ -1621,21 +1659,31 @@ internal fun buildTimelineRows(
                     i++
                 }
             } else {
+                if (hideToolCards && !digestEmitted && lastAssistantTextIndex >= 0 && i == lastAssistantTextIndex) {
+                    rows += TimelineRow.TurnDigest(
+                        turnKey = turn.last().key,
+                        summary = segmentSummary!!,
+                        tools = segmentTools,
+                    )
+                    digestEmitted = true
+                }
                 rows += TimelineRow.Entry(entry, isLastAssistantText = i == lastAssistantTextIndex)
                 i++
             }
         }
         if (!active) {
-            val backend = turn.firstOrNull {
-                it is ChatTimelineItem.Message && it.message.role == "user"
-            }?.let { (it as ChatTimelineItem.Message).message.turnId }
-                ?.takeIf { it.isNotBlank() }
-                ?.let { tid -> summaries.firstOrNull { it.turnId == tid } }
-            summarizeTurn(turn, backend)?.let { summary ->
+            if (hideToolCards && !digestEmitted) {
+                rows += TimelineRow.TurnDigest(
+                    turnKey = turn.last().key,
+                    summary = segmentSummary!!,
+                    tools = segmentTools,
+                )
+            }
+            segmentSummary?.let { summary ->
                 rows += TimelineRow.TurnFooter(
                     turn.last().key,
                     summary,
-                    tools = turn.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool },
+                    tools = segmentTools,
                 )
             }
         }

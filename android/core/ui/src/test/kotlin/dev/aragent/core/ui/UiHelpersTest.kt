@@ -26,6 +26,21 @@ class UiHelpersTest {
     }
 
     @Test
+    fun inlineMarkdownParsesCodeInsideBold() {
+        val rendered = renderInlineMarkdown(
+            "Use **`bash`** and `glob` now",
+            androidx.compose.ui.graphics.Color.Unspecified,
+            androidx.compose.ui.graphics.Color.Unspecified,
+        )
+        assertEquals("Use bash and glob now", rendered.text)
+        assertTrue(
+            rendered.spanStyles.any {
+                it.item.fontFamily == androidx.compose.ui.text.font.FontFamily.Monospace
+            },
+        )
+    }
+
+    @Test
     fun summarizeErrorExtractsHttp429AndModel() {
         val raw = """pi-agent run failed: Model provider error: HTTP status 429: {"error":{"code":429,"message":"You exceeded your current quota.\nMore details","model":"gemini-3.5-flash-lite"}}"""
         val parsed = summarizeError(raw)

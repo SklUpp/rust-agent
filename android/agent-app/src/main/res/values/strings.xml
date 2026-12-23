@@ -66,6 +66,8 @@
     <string name="assistant_responding">Assistant is responding</string>
     <string name="cancelling_indicator">Cancelling the current turn</string>
     <string name="chat_empty_state">No messages yet — type below to start</string>
+    <string name="live_status_running">Running %1$s…</string>
+    <string name="live_status_thinking">Thinking…</string>
     <string name="composer_placeholder_no_model">Select a model to send</string>
     <string name="composer_placeholder_message">Message</string>
     <string name="queued_remove_description">Remove queued message</string>

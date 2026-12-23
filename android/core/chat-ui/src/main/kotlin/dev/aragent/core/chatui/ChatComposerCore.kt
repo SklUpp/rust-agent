@@ -131,6 +131,15 @@ fun ChatComposerCore(
             )
             if (streaming) {
                 val cancelling = aborting
+                // Sends while a turn runs queue in the VM (steer); Stop
+                // stays its own button next to Send.
+                FilledIconButton(
+                    onClick = onSend,
+                    enabled = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.send))
+                }
                 FilledIconButton(
                     onClick = onAbort,
                     enabled = enabled && !cancelling,

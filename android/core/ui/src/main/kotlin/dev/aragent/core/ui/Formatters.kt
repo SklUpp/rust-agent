@@ -72,11 +72,17 @@ fun formatPercent(fraction: Double): String {
 fun formatRate(tokensPerSecond: Double): String =
     String.format(Locale.US, "%.1f", tokensPerSecond)
 
-/** Local yyyy-MM-dd HH:mm:ss for turn timestamps; null when absent or unparsable. */
+/** Local turn timestamp: today renders `HH:mm` only; older days render
+ *  `dd MMM HH:mm` (no seconds). Null when absent or unparsable. */
 fun formatChatTime(createdAt: Long?): String? {
     if (createdAt == null || createdAt <= 0L) return null
     return runCatching {
-        java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-            .format(java.time.Instant.ofEpochMilli(createdAt).atZone(java.time.ZoneId.systemDefault()))
+        val dateTime = java.time.Instant.ofEpochMilli(createdAt).atZone(java.time.ZoneId.systemDefault())
+        val pattern = if (dateTime.toLocalDate() == java.time.LocalDate.now()) {
+            "HH:mm"
+        } else {
+            "dd MMM HH:mm"
+        }
+        java.time.format.DateTimeFormatter.ofPattern(pattern, Locale.getDefault()).format(dateTime)
     }.getOrNull()
 }

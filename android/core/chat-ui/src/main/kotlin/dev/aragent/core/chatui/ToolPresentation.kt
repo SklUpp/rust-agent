@@ -1,4 +1,5 @@
 package dev.aragent.core.chatui
+import androidx.compose.runtime.compositionLocalOf
 
 /** Char budget for the single collapsed input line (variant A). */
 private const val COLLAPSED_INPUT_MAX_CHARS = 52
@@ -27,6 +28,19 @@ internal fun middleTruncate(text: String, maxChars: Int = COLLAPSED_INPUT_MAX_CH
         }
     }
     return text.substring(0, headLen) + "…" + text.substring(text.length - tailLen)
+}
+/** Workspace root for display-relative paths in tool headers; "" = unknown. */
+val LocalWorkspaceRoot = compositionLocalOf { "" }
+
+/** Strips a leading workspace root (plus separator) for display. */
+internal fun String.withoutWorkspaceRoot(root: String): String {
+    if (root.isBlank()) return this
+    val prefix = root.trimEnd('/')
+    return when {
+        startsWith("$prefix/") -> removePrefix("$prefix/")
+        startsWith(prefix) -> removePrefix(prefix).trimStart('/')
+        else -> this
+    }
 }
 
 internal sealed interface JsonValue {
@@ -448,6 +462,9 @@ private fun collapsedInputLine(
         "web_search" -> verbatimStringArg(args, "query")
             ?: partialStringField(tool.args, "query")
             ?: partialStringField(tool.argsPreview, "query")
+        "eval" -> verbatimStringArg(args, "language")
+            ?.replaceFirstChar { it.uppercase() }
+            ?: partialStringField(tool.args, "language")
         "ask" -> toolTargetSummary(toolName, args)
             ?: partialStringField(tool.args, "question")
             ?: partialStringField(tool.argsPreview, "question")

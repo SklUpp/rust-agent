@@ -57,7 +57,7 @@ fun MarkdownText(
     LaunchedEffect(blocks.size, blockLimit) { onTruncated(blocks.size > blockLimit) }
     val visibleBlocks = if (blocks.size > blockLimit) blocks.take(blockLimit) else blocks
     val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHighest
-    val inlineCodeFg = MaterialTheme.colorScheme.primary
+    val inlineCodeFg = MaterialTheme.colorScheme.onSurfaceVariant
 
     Column(
         modifier = modifier,
@@ -84,7 +84,7 @@ fun MarkdownText(
                         Text(
                             text = block.prefix,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
@@ -262,14 +262,32 @@ internal fun renderInlineMarkdown(
     codeBg: androidx.compose.ui.graphics.Color,
     codeFg: androidx.compose.ui.graphics.Color,
 ): AnnotatedString = buildAnnotatedString {
+    appendInlineSegment(text, codeBg, codeFg, bold = false, italic = false)
+}
+
+/** Recursive inline pass: bold/italic segments re-parse nested inline
+ *  code (and each other) instead of appending raw text — bold-wrapped
+ *  code previously rendered literal backticks. */
+private fun AnnotatedString.Builder.appendInlineSegment(
+    text: String,
+    codeBg: androidx.compose.ui.graphics.Color,
+    codeFg: androidx.compose.ui.graphics.Color,
+    bold: Boolean,
+    italic: Boolean,
+) {
     var i = 0
     while (i < text.length) {
         when {
             text.startsWith("**", i) -> {
                 val end = text.indexOf("**", i + 2)
                 if (end > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                        append(text.substring(i + 2, end))
+                    withStyle(
+                        SpanStyle(
+                            fontWeight = FontWeight.SemiBold,
+                            fontStyle = if (italic) FontStyle.Italic else null,
+                        ),
+                    ) {
+                        appendInlineSegment(text.substring(i + 2, end), codeBg, codeFg, bold = true, italic = italic)
                     }
                     i = end + 2
                 } else {
@@ -299,8 +317,13 @@ internal fun renderInlineMarkdown(
             text[i] == '*' && i + 1 < text.length && text[i + 1] != ' ' -> {
                 val end = text.indexOf('*', i + 1)
                 if (end > i + 1) {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        append(text.substring(i + 1, end))
+                    withStyle(
+                        SpanStyle(
+                            fontStyle = FontStyle.Italic,
+                            fontWeight = if (bold) FontWeight.SemiBold else null,
+                        ),
+                    ) {
+                        appendInlineSegment(text.substring(i + 1, end), codeBg, codeFg, bold = bold, italic = true)
                     }
                     i = end + 1
                 } else {

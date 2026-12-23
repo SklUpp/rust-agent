@@ -13,6 +13,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
@@ -260,13 +262,10 @@ fun ToolExecutionCard(
     val accent = when {
         failed -> MaterialTheme.colorScheme.error
         benign -> MaterialTheme.colorScheme.onSurfaceVariant
-        else -> when (tool.name.lowercase()) {
-            "read", "glob", "grep", "ast_grep", "web_search", "ask" -> MaterialTheme.colorScheme.primary
-            "write" -> MaterialTheme.colorScheme.tertiary
-            "edit", "apply_patch", "ast_edit" -> MaterialTheme.colorScheme.secondary
-            "bash", "shell" -> MaterialTheme.colorScheme.onSurface
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
-        }
+        tool.running -> MaterialTheme.colorScheme.primary
+        tool.name.lowercase() in setOf("write", "edit", "apply_patch", "ast_edit") ->
+            LocalStatusColors.current.success
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val runningAlpha = rememberRunningTitleAlpha(tool.running)
     val titleColor = accent.copy(alpha = runningAlpha)
@@ -290,6 +289,7 @@ fun ToolExecutionCard(
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline),
         ) {
             Row(
+                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
@@ -321,7 +321,7 @@ fun ToolExecutionCard(
                         }
                         if (presentation.collapsedInput.isNotBlank()) {
                             append(" · ")
-                            append(middleTruncate(presentation.collapsedInput))
+                            append(middleTruncate(presentation.collapsedInput.withoutWorkspaceRoot(LocalWorkspaceRoot.current)))
                         }
                         toolElapsedLabel(tool)?.let {
                             withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
@@ -880,21 +880,27 @@ private fun VerbatimSection(
 ) {
     Box(modifier = modifier) {
         if (text.isNotEmpty()) {
-            val lines = remember(text) { splitVerbatimLines(text) }
-            Column(modifier = Modifier.fillMaxWidth()) {
-                lines.forEach { line ->
-                    Text(
-                        text = line.ifEmpty { " " },
-                        style = AragentMono.label,
-                        color = color,
-                        softWrap = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+            val rootPrefix = LocalWorkspaceRoot.current.trimEnd('/')
+            val lines = remember(text, rootPrefix) {
+                splitVerbatimLines(text).map { line ->
+                    if (rootPrefix.isBlank()) line else line.replace("$rootPrefix/", "")
+                }
+            }
+            val scrollState = rememberScrollState()
+            Box(modifier = Modifier.fillMaxWidth().horizontalScroll(scrollState)) {
+                Column {
+                    lines.forEach { line ->
+                        Text(
+                            text = line.ifEmpty { " " },
+                            style = AragentMono.label,
+                            color = color,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }
     }
-}
 
 @Composable
 private fun DiffLinesView(

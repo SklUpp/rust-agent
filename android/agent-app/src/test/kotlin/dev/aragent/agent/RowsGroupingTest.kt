@@ -25,7 +25,7 @@ class RowsGroupingTest {
     fun consecutiveContextToolsMergeIntoOneGroup() {
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), tool("t2", "grep"), assistant("a1")),
-            running = false,
+            running = true,
         )
         val groups = groupsOf(rows)
         assertEquals(1, groups.size)
@@ -36,7 +36,7 @@ class RowsGroupingTest {
     fun singleContextToolStaysSingleEntry() {
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), assistant("a1")),
-            running = false,
+            running = true,
         )
         assertTrue(groupsOf(rows).isEmpty())
         assertTrue(
@@ -51,7 +51,7 @@ class RowsGroupingTest {
                 user("u1"), tool("t1", "read"), tool("t2", "grep"),
                 tool("t3", "bash"), tool("t4", "read"), assistant("a1"),
             ),
-            running = false,
+            running = true,
         )
         val groups = groupsOf(rows)
         assertEquals(1, groups.size)
@@ -62,7 +62,7 @@ class RowsGroupingTest {
     fun sameNameNonContextRunStillGroups() {
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "bash"), tool("t2", "bash"), assistant("a1")),
-            running = false,
+            running = true,
         )
         val groups = groupsOf(rows)
         assertEquals(1, groups.size)
@@ -73,8 +73,25 @@ class RowsGroupingTest {
     fun runBreaksAtMessage() {
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), assistant("a1"), tool("t2", "grep")),
+            running = true,
+        )
+        assertTrue(groupsOf(rows).isEmpty())
+    }
+
+    @Test
+    fun completedTurnHidesToolCardsBehindDigestAboveAnswer() {
+        val rows = buildTimelineRows(
+            listOf(user("u1"), tool("t1", "read"), tool("t2", "grep"), assistant("a1")),
             running = false,
         )
         assertTrue(groupsOf(rows).isEmpty())
+        assertTrue(rows.none { it is TimelineRow.Entry && it.entry is ChatTimelineItem.Tool })
+        val digestIndex = rows.indexOfFirst { it is TimelineRow.TurnDigest }
+        val answerIndex = rows.indexOfFirst {
+            it is TimelineRow.Entry && it.entry is ChatTimelineItem.Message
+        }
+        assertTrue(digestIndex >= 0 && answerIndex > digestIndex)
+        val digest = rows.filterIsInstance<TimelineRow.TurnDigest>().single()
+        assertEquals(listOf("t1", "t2"), digest.tools.map { it.id })
     }
 }

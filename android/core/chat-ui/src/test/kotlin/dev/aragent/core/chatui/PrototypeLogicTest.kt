@@ -60,6 +60,22 @@ class PrototypeLogicTest {
     }
 
     @Test
+    fun digestCountsEvalSeparatelyFromBash() {
+        val digest = summarizeTurnDigest(
+            listOf(
+                tool("1", "eval", """{"code":"print(1)","language":"python"}"""),
+                tool("2", "eval", """{"code":"1/0","language":"python"}""", isError = true),
+                tool("3", "todo", """{"op":"view"}"""),
+            ),
+        )
+        assertEquals(3, digest.toolCount)
+        assertEquals(1, digest.codeSucceeded)
+        assertEquals(1, digest.codeFailed)
+        assertEquals(0, digest.bashSucceeded)
+        assertEquals(0, digest.bashFailed)
+    }
+
+    @Test
     fun digestDurationFallsBackToToolSpan() {
         val digest = summarizeTurnDigest(
             listOf(

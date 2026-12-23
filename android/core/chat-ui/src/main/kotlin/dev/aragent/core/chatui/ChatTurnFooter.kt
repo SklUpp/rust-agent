@@ -6,11 +6,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -107,10 +112,12 @@ fun ChatTurnFooter(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
+    var metricsExpanded by rememberSaveable(startedAt ?: 0L, finishedAt ?: 0L) { mutableStateOf(false) }
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 0.dp, bottom = LocalAragentSpacingTokens.current.xxs),
+            .clickable { metricsExpanded = !metricsExpanded }
+            .padding(top = 0.dp, bottom = LocalAragentSpacingTokens.current.xxl),
         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
     ) {
         Row(
@@ -146,9 +153,9 @@ fun ChatTurnFooter(
                 TurnMetricsRow(
                     summary = summary,
                     durationMs = durationMs,
+                    showDetails = metricsExpanded,
                     modifier = Modifier.weight(1.2f),
                 )
-            }
         }
     }
 }
@@ -165,6 +172,7 @@ private data class TurnMetricSegment(
 private fun TurnMetricsRow(
     summary: ChatTurnSummary,
     durationMs: Long?,
+    showDetails: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     if (!summary.hasAssistant) return
@@ -193,6 +201,7 @@ private fun TurnMetricsRow(
             stringResource(R.string.chat_metrics_cache_read, cacheText),
         )
     }
+    val coreSegmentCount = segments.size
     summary.ttftMs?.takeIf { it > 0L }?.let { ttft ->
         segments += TurnMetricSegment(
             null,
@@ -238,9 +247,13 @@ private fun TurnMetricsRow(
     // guaranteed by the text layout (segment Rows could measure later
     // segments to zero width instead), and one semantics node carries
     // labeled descriptions (in/out/cache/duration/rate) for TalkBack.
+    // Collapsed shows core tokens only; ttft/duration/rate/cost/premium
+    // are details behind the footer tap.
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
     val iconSize = with(LocalDensity.current) { LocalAragentDimensTokens.current.iconSm.toSp() }
-    val inlineContent = segments.mapIndexedNotNull { index, segment ->
+    val coreSegments = segments.take(coreSegmentCount)
+    val detailSegments = segments.drop(coreSegmentCount)
+    val inlineContent = coreSegments.mapIndexedNotNull { index, segment ->
         segment.icon?.let { icon ->
             "icon-$index" to InlineTextContent(
                 Placeholder(iconSize, iconSize, PlaceholderVerticalAlign.Center),
@@ -255,7 +268,7 @@ private fun TurnMetricsRow(
         }
     }.toMap()
     val annotated = buildAnnotatedString {
-        segments.forEachIndexed { index, segment ->
+        coreSegments.forEachIndexed { index, segment ->
             if (index > 0) append(" ")
             if (segment.icon != null) {
                 appendInlineContent("icon-$index")
@@ -265,16 +278,28 @@ private fun TurnMetricsRow(
         }
     }
     val description = segments.joinToString(", ") { it.description }
-    Text(
-        text = annotated,
-        inlineContent = inlineContent,
-        style = MaterialTheme.typography.labelSmall,
-        color = tint,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        textAlign = TextAlign.End,
-        modifier = modifier.semantics(mergeDescendants = true) {
-            contentDescription = description
-        },
-    )
+    Column(modifier = modifier, horizontalAlignment = Alignment.End) {
+        Text(
+            text = annotated,
+            inlineContent = inlineContent,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.semantics(mergeDescendants = true) {
+                contentDescription = description
+            },
+        )
+        if (showDetails && detailSegments.isNotEmpty()) {
+            Text(
+                text = detailSegments.joinToString(" · ") { it.text },
+                style = MaterialTheme.typography.labelSmall,
+                color = tint,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+            )
+        }
+    }
 }

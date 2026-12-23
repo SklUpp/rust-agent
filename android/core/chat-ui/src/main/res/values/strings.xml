@@ -49,15 +49,17 @@
     <string name="copied_button">Copied</string>
     <string name="stop_command">Stop command</string>
     <string name="tool_show_all_lines">Show all %1$d lines</string>
-    <string name="turn_digest_actions">%1$d actions</string>
-    <string name="turn_digest_files_count">%1$d files</string>
+    <plurals name="turn_digest_actions"><item quantity="one">%1$d action</item><item quantity="other">%1$d actions</item></plurals>
+    <plurals name="turn_digest_files"><item quantity="one">%1$d file</item><item quantity="other">%1$d files</item></plurals>
     <string name="turn_digest_studied">Studied code</string>
     <string name="turn_digest_changed">Changed</string>
     <string name="turn_digest_ran">Ran commands</string>
+    <string name="turn_digest_executed">Executed code</string>
+    <string name="turn_digest_other">Other</string>
     <string name="turn_digest_error_fixed_one">One error, fixed</string>
     <string name="turn_digest_error_fixed_many">%1$d errors, fixed</string>
-    <string name="turn_digest_reads">%1$d reads</string>
-    <string name="turn_digest_searches">%1$d searches</string>
+    <plurals name="turn_digest_reads"><item quantity="one">%1$d read</item><item quantity="other">%1$d reads</item></plurals>
+    <plurals name="turn_digest_searches"><item quantity="one">%1$d search</item><item quantity="other">%1$d searches</item></plurals>
     <string name="turn_digest_diff_totals">+%1$d −%2$d</string>
     <string name="turn_digest_commands_ok">%1$d succeeded</string>
     <string name="turn_digest_commands_mixed">%1$d succeeded · %2$d failed</string>

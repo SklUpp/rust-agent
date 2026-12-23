@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
@@ -43,9 +44,11 @@ internal data class TurnDigest(
     val removed: Int,
     val bashSucceeded: Int,
     val bashFailed: Int,
+    val codeSucceeded: Int,
+    val codeFailed: Int,
     val errorsFixed: Int,
     /** Ids of failures later matched by a same-target success (the
-     *  "errors fixed" jump targets); empty when nothing was fixed. */
+     *  "errors fixed" category targets); empty when nothing fixed. */
     val fixedErrorIds: Set<String> = emptySet(),
 )
 
@@ -59,6 +62,8 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
     var removed = 0
     var bashOk = 0
     var bashFail = 0
+    var codeOk = 0
+    var codeFail = 0
     var errorsFixed = 0
     val pendingFailureIds = HashMap<String, MutableList<String>>()
     val fixedErrorIds = LinkedHashSet<String>()
@@ -82,6 +87,11 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
         if (name == "bash" || name == "shell") {
             if (!tool.running) {
                 if (tool.isError && !tool.isBenignSkip()) bashFail++ else if (!tool.isBenignSkip()) bashOk++
+            }
+        }
+        if (name == "eval") {
+            if (!tool.running) {
+                if (tool.isError && !tool.isBenignSkip()) codeFail++ else if (!tool.isBenignSkip()) codeOk++
             }
         }
         val started = tool.startedAt
@@ -117,6 +127,8 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
         removed = removed,
         bashSucceeded = bashOk,
         bashFailed = bashFail,
+        codeSucceeded = codeOk,
+        codeFailed = codeFail,
         errorsFixed = errorsFixed,
         fixedErrorIds = fixedErrorIds,
     )
@@ -131,9 +143,10 @@ fun TurnDigestRow(
     turnKey: String,
     tools: List<ToolRun>,
     durationMs: Long? = null,
-    /** Jump callback: the parent scrolls to the first tool whose id is
-     *  in the set (verb rows pass their category ids). Null = passive. */
-    onJumpToFirstTool: ((Set<String>) -> Unit)? = null,
+    /** Renders the tool cards of the tapped verb category inside the
+     *  expanded digest (completed turns visually live here, not as
+     *  loose feed cards). */
+    toolCardsContent: @Composable (List<ToolRun>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (tools.isEmpty()) return
@@ -142,16 +155,26 @@ fun TurnDigestRow(
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
     val durationLabel = digest.durationMs?.let { formatDuration(it) }
-    val studiedIds = remember(tools) {
-        tools.filter { isContextToolName(it.name) }.map { it.id }.toSet()
+    var expandedCategory by rememberSaveable(turnKey) { mutableStateOf<String?>(null) }
+    val studiedTools = remember(tools) { tools.filter { isContextToolName(it.name) } }
+    val changedTools = remember(tools) { tools.filter { it.name.lowercase() in DIGEST_CHANGED_NAMES } }
+    val ranTools = remember(tools) {
+        tools.filter { it.name.equals("bash", true) || it.name.equals("shell", true) }
     }
-    val changedIds = remember(tools) {
-        tools.filter { it.name.lowercase() in DIGEST_CHANGED_NAMES }.map { it.id }.toSet()
+    val codeTools = remember(tools) { tools.filter { it.name.equals("eval", true) } }
+    val errorTools = remember(tools, digest.fixedErrorIds) {
+        tools.filter { it.id in digest.fixedErrorIds }
     }
-    val bashIds = remember(tools) {
-        tools.filter { it.name.equals("bash", true) || it.name.equals("shell", true) }.map { it.id }.toSet()
+    val otherTools = remember(tools) {
+        tools.filter { tool ->
+            val n = tool.name.lowercase()
+            !isContextToolName(tool.name) && n !in DIGEST_CHANGED_NAMES &&
+                n != "bash" && n != "shell" && n != "eval"
+        }
     }
-    val firstErrorIds = digest.fixedErrorIds
+    fun toggleCategory(category: String) {
+        expandedCategory = if (expandedCategory == category) null else category
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -175,7 +198,7 @@ fun TurnDigestRow(
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
             )
             Text(
-                text = stringResource(R.string.turn_digest_actions, digest.toolCount),
+                text = pluralStringResource(R.plurals.turn_digest_actions, digest.toolCount, digest.toolCount),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f, fill = false),
@@ -183,7 +206,7 @@ fun TurnDigestRow(
             if (digest.changedFiles.isNotEmpty() || digest.added > 0 || digest.removed > 0) {
                 val chipParts = ArrayList<String>(2)
                 if (digest.changedFiles.isNotEmpty()) {
-                    chipParts += stringResource(R.string.turn_digest_files_count, digest.changedFiles.size)
+                    chipParts += pluralStringResource(R.plurals.turn_digest_files, digest.changedFiles.size, digest.changedFiles.size)
                 }
                 if (digest.added > 0 || digest.removed > 0) {
                     chipParts += stringResource(R.string.turn_digest_diff_totals, digest.added, digest.removed)
@@ -223,21 +246,32 @@ fun TurnDigestRow(
                     DigestVerbRow(
                         title = stringResource(R.string.turn_digest_studied),
                         detail = studiedDetail(digest),
-                        onClick = onJumpToFirstTool?.let { jump -> { jump(studiedIds) } },
+                        expanded = expandedCategory == "studied",
+                        onClick = { toggleCategory("studied") },
                     )
                 }
                 if (digest.changedFiles.isNotEmpty() || digest.added > 0 || digest.removed > 0) {
                     DigestVerbRow(
                         title = stringResource(R.string.turn_digest_changed),
                         detail = changedDetail(digest),
-                        onClick = onJumpToFirstTool?.let { jump -> { jump(changedIds) } },
+                        expanded = expandedCategory == "changed",
+                        onClick = { toggleCategory("changed") },
                     )
                 }
                 if (digest.bashSucceeded > 0 || digest.bashFailed > 0) {
                     DigestVerbRow(
                         title = stringResource(R.string.turn_digest_ran),
                         detail = ranDetail(digest),
-                        onClick = onJumpToFirstTool?.let { jump -> { jump(bashIds) } },
+                        expanded = expandedCategory == "ran",
+                        onClick = { toggleCategory("ran") },
+                    )
+                }
+                if (digest.codeSucceeded > 0 || digest.codeFailed > 0) {
+                    DigestVerbRow(
+                        title = stringResource(R.string.turn_digest_executed),
+                        detail = codeDetail(digest),
+                        expanded = expandedCategory == "code",
+                        onClick = { toggleCategory("code") },
                     )
                 }
                 if (digest.errorsFixed > 0) {
@@ -251,8 +285,34 @@ fun TurnDigestRow(
                             digest.errorsFixed,
                         ),
                         detail = "",
-                        onClick = onJumpToFirstTool?.let { jump -> { jump(firstErrorIds) } },
+                        expanded = expandedCategory == "errors",
+                        onClick = { toggleCategory("errors") },
                     )
+                }
+                if (otherTools.isNotEmpty()) {
+                    DigestVerbRow(
+                        title = stringResource(R.string.turn_digest_other),
+                        detail = pluralStringResource(R.plurals.turn_digest_actions, otherTools.size, otherTools.size),
+                        expanded = expandedCategory == "other",
+                        onClick = { toggleCategory("other") },
+                    )
+                }
+                val categoryTools = when (expandedCategory) {
+                    "studied" -> studiedTools
+                    "changed" -> changedTools
+                    "ran" -> ranTools
+                    "code" -> codeTools
+                    "errors" -> errorTools
+                    "other" -> otherTools
+                    else -> emptyList()
+                }
+                if (categoryTools.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(top = LocalAragentSpacingTokens.current.xs),
+                        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                    ) {
+                        toolCardsContent(categoryTools)
+                    }
                 }
             }
         }
@@ -260,7 +320,7 @@ fun TurnDigestRow(
 }
 
 @Composable
-private fun DigestVerbRow(title: String, detail: String, onClick: (() -> Unit)? = null) {
+private fun DigestVerbRow(title: String, detail: String, expanded: Boolean = false, onClick: (() -> Unit)? = null) {
     Row(
         modifier = Modifier.fillMaxWidth().clickable(enabled = onClick != null) { onClick?.invoke() },
         verticalAlignment = Alignment.CenterVertically,
@@ -281,7 +341,11 @@ private fun DigestVerbRow(title: String, detail: String, onClick: (() -> Unit)? 
         }
         if (onClick != null) {
             Icon(
-                imageVector = AragentIcons.Outlined.ChevronRight,
+                imageVector = if (expanded) {
+                    AragentIcons.Outlined.ExpandLess
+                } else {
+                    AragentIcons.Outlined.ExpandMore
+                },
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
@@ -294,10 +358,10 @@ private fun DigestVerbRow(title: String, detail: String, onClick: (() -> Unit)? 
 private fun studiedDetail(digest: TurnDigest): String {
     val parts = ArrayList<String>(2)
     if (digest.readCount > 0) {
-        parts += stringResource(R.string.turn_digest_reads, digest.readCount)
+        parts += pluralStringResource(R.plurals.turn_digest_reads, digest.readCount, digest.readCount)
     }
     if (digest.searchCount > 0) {
-        parts += stringResource(R.string.turn_digest_searches, digest.searchCount)
+        parts += pluralStringResource(R.plurals.turn_digest_searches, digest.searchCount, digest.searchCount)
     }
     return parts.joinToString(" · ")
 }
@@ -324,5 +388,18 @@ private fun ranDetail(digest: TurnDigest): String {
         )
     } else {
         stringResource(R.string.turn_digest_commands_ok, digest.bashSucceeded)
+    }
+}
+
+@Composable
+private fun codeDetail(digest: TurnDigest): String {
+    return if (digest.codeFailed > 0) {
+        stringResource(
+            R.string.turn_digest_commands_mixed,
+            digest.codeSucceeded,
+            digest.codeFailed,
+        )
+    } else {
+        stringResource(R.string.turn_digest_commands_ok, digest.codeSucceeded)
     }
 }
