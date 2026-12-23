@@ -1,6 +1,6 @@
 package dev.aragent.core.chatui
 
-import androidx.compose.runtime.saveable.SaveScope
+import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import kotlinx.coroutines.runBlocking
@@ -186,9 +186,9 @@ class ChatUiMachinesTest {
     // ---- group expansion saver round-trip ----
 
     @Test
-    fun groupExpansionSaverRoundTripsOpenChildren() {
+    fun groupExpansionSaverRoundTripsOpenChildren() = runBlocking {
         val saver = groupExpansionSaver()
-        val scope = object : SaveScope {
+        val scope = object : SaverScope {
             override fun canBeSaved(value: Any): Boolean = true
         }
         val original = GroupExpansion(parentOpen = true, openChildren = setOf("a", "b"))
