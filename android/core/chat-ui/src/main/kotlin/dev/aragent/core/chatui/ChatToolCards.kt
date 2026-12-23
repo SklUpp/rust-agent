@@ -237,9 +237,11 @@ fun ToolExecutionCard(
                                 modifier = Modifier.padding(vertical = 2.dp),
                             )
                         }
-                    }
+                    } else if (!presentation.diffLines.isNullOrEmpty()) {
+                        DiffLinesView(lines = presentation.diffLines.take(3))
                 }
             }
+        }
         }
 
         DropdownMenu(
@@ -377,10 +379,14 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
                             headerLine = label,
                         )
                     }
-                }
+                } else if (!presentation.diffLines.isNullOrEmpty()) {
+                    Box(modifier = Modifier.padding(start = 18.dp)) {
+                        DiffLinesView(lines = presentation.diffLines.take(2))
+                    }
             }
         }
     }
+}
 }
 
 @Composable
