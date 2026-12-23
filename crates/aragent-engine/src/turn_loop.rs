@@ -336,12 +336,17 @@ impl SessionActor {
 			self.session_id.clone(),
 			turn_id,
 		);
+		// Hoist everything needed across awaits: holding `&self` itself
+		// across the stream await would make the actor future !Send
+		// (SessionActor is not Sync — writer is Send-only).
+		let model = Arc::clone(&self.model);
+		let stream_retries = self.config.stream_retries;
 		let on_delta = collector.callback();
 		let mut attempt = 0u32;
 		let mut attempt_started_at = Instant::now();
 		loop {
 			attempt_started_at = collector.begin_attempt();
-			match self.model.stream(request.clone(), cancel.clone(), on_delta.clone()).await {
+			match model.stream(request.clone(), cancel.clone(), on_delta.clone()).await {
 				Ok(response) => {
 					return AttemptOutcome::Response(ResponseReceipt {
 						response,
@@ -385,8 +390,7 @@ impl SessionActor {
 					);
 					let retry_after =
 						std::time::Duration::from_millis(error.retry_after_ms.unwrap_or(0));
-					if collector.emitted() || !retryable || attempt >= self.config.stream_retries
-					{
+					if collector.emitted() || !retryable || attempt >= stream_retries {
 						// Billed usage from earlier empty attempts and
 						// this failed attempt belongs in the journal.
 						return AttemptOutcome::Terminal { error };
