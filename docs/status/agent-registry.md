@@ -152,6 +152,7 @@ domain: core
 | MockupElabA-2 (v9–v10) | Мокапы v9 (research adoption) → v10 (requirements closure: flat digest, header-only collapsed, diff full-view, approval receipt) |
 | DigestFlatA / HeaderDiffEndA | Плоский digest без группировки/автораскрытия; diff-stats в конец заголовка |
 | QaFollowA | QA followup: copy/chevron removal, todo header dedupe, gathered-context rename removed, completed file segments, composer flattened |
+| FixRoundB | Fix wave: todo failure-target, grouped todo labels, TalkBack stateDescription, eval title-only naming, realtime running elapsed |
 
 ## Ревьюеры (по областям)
 

@@ -63,9 +63,9 @@ domain: core
   model picker favorites/recents; группировка сессий Right-now/Recent/Earlier;
   статус Unreachable «Not answering».
 - [ ] Мокапы на основе текущего интерфейса по рекомендациям Compose/Kotlin
-  (2026-12-23): exploration вне репозитория, актуальна v13 (`~/tmp/mockups-web-v13/index.html`,
+  (2026-12-23): exploration вне репозитория, актуальна v14 (`~/tmp/mockups-web-v14/index.html`,
   MockupWebB→MockupElabA→MockupElabA-2); унификация spec U уже внедрена в приложение, прочее —
-  proposal; набор «с нуля» v1 и промежуточные v2–v12 superseded.
+  proposal; набор «с нуля» v1 и промежуточные v2–v13 superseded.
 - [x] Requirements closure (2026-12-24): digest — плоский список конкретных инструментов
   с inline-раскрытием сразу под строкой (без корзин actions/other и diff-тоталов);
   свёрнутый edit — только заголовок; eval `title` в заголовке; read/bash без дубля
@@ -81,6 +81,8 @@ domain: core
   todo — только прогресс в заголовке; «Gathered context» убран (группы как обычные
   карточки); completed дополнен сегментами файлов (changed/studied distinct);
   composer без обособленного поля.
+- [x] Fix-волна (2026-12-24): todo failure-target/labels, TalkBack stateDescription,
+  eval title-only (нет имени — нет сегмента), realtime elapsed у running-карточек.
 - Аргументы модели не сырой JSON: collapsed — inline-строка, expanded —
   читаемые строки `key: value` (bash/write/think — дословно).
 - Вложенный скролл не тянет ленту на своих границах.
