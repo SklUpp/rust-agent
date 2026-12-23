@@ -10,7 +10,7 @@ domain: core
 # Минимальный агент с роутером (`aragent-engine`)
 
 Статус: **draft / проект первого вертикального среза**. Это не замена
-[слоистой архитектуры](native-android-agent-architecture.md) и не нормативное решение до
+слоистой архитектуры (архив вне git: `docs/architecture/native-android-agent-architecture.md`) и не нормативное решение до
 утверждения пользователем. Цель — минимальный, но корректный агент, который можно собрать,
 проверить и расширять, **точечно переиспользуя** проверенные части существующего кода вместо
 написания дубликатов с нуля.
@@ -538,6 +538,6 @@ brush-shell выполняется с cwd в workspace; при отмене/time
       `:core:chat-ui` из `feature:chat` как общая UI-база.
 
 Связанные документы:
-[слоистая архитектура](native-android-agent-architecture.md),
+слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),
 [решения D04/D50](../decisions/architecture-decisions.md),
-[Android APK design](android-apk-agent-design.md).
+Android APK design (архив вне git: `docs/architecture/android-apk-agent-design.md`).

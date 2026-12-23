@@ -104,18 +104,97 @@ orphan-stop блокирует следующий старт), `path:line` prove
 | V-6 | `form:` dimension опционально (reference/explanation/plan/snapshot/ledger) — только на новых/тронутых, без bulk-миграции | lint + конвенция |
 | V-7 | `specs/` якоря — на heading-anchors, верификация в lint | `specs/*.yaml` + lint |
 
-## YAGNI-reject (не строить без нового доказательства)
+## YAGNI-reject — явно, с причиной и триггером переоткрытия
 
-Стратегии компакции как реестр/enum (shake/prune/snapcompact/remote/
-handoff), настоящий токенизатор как порт, retry-classifier/credential-
-rotation/model-fallback швы, steer modes/asides/interruptible abort,
-OMP tree-journal и labels (нет потребителя — гипотетический шов),
-gist-share инфра, hashline-движок целиком, patch-mode wire-инструменты,
-bash pty/async, eval js/rb/jl + tool-мост, read images/PDF/archive/
-sqlite/delimited-recursion, custom tool loading, syntax highlighting
-диффов/кода, fuzzy session search, editor shapes, restore токенов в
-статус-бар, пустые микро-оптимизации перфа за пределами III-1/III-2 без
-замеров. Каждый пункт переоткрывается названным в отчёте триггером.
+Правило (`yagni` + one-adapter тест из `codebase-design`): пункт
+строится только при названном триггере. «Причина» — почему сейчас
+нет; «триггер» — наблюдаемое событие, которое переоткрывает пункт.
+
+### Loop/context/compaction
+
+| Пункт | Причина отказа сейчас | Триггер переоткрытия |
+|---|---|---|
+| Стратегии компакции shake/prune/snapcompact/OpenAI-remote/V2/handoff + enum/registry стратегий | Ноль текущих адаптеров; extension-point ради ничего (OCP-for-nothing); prune к тому же мутирует журналированное — конфликт с append-only fold | Вторая реализованная стратегия с реальным потребителем |
+| Настоящий токенизатор (cl100k/o200k) как порт | Новый native-dep на одного потребителя; эвристики (I/9a/9b) закрывают решающую точность | Замеренная доминирующая ошибка cut-point после I-2/9b |
+| Halve-and-replan summarizer (полная машина OMP) | Один overflow-retry достаточен; рекурсивный реплан — спекуляция | Третье наблюдённое переполнение (three strikes) |
+| Credential rotation / model fallback / usage-limit saga | Нет второго креда, фолбэк-модели и quota-стора ни за одним портом | Теелеметрия: повторные quota-429 на одном ключе |
+| Reasoning-only retry-исключение | Вето-на-любой-дельте безопасно; нет доказательства replay-безопасности per-provider | Инцидент/тест: reasoning-only ретраи ошибочно ветятся |
+| Steer modes (all/one-at-a-time), asides, interruptible-tool abort, pause gate | Нет продюсера asides, кооперативного cancel-контракта и UI-запроса режимов | Конкретное требование хоста/UI |
+| Unexpected-stop LLM-классификатор | Провайдеры не эмитят pause-семантику; лишний LLM-вызов на каждый стоп | Гейтвей реально отдаёт pause-подобные сигналы |
+| Dialect/Harmony рендер summary, useless-фильтр, read-selector grammar в summary | Нашего wire/домена эта проблема не касается (нет диалект-рендерера и флага `useless`) | Тест компакции покажет selector-дубли в summary |
+| Branch summarization | Нет tree-навигации в сторе (см. sessions) | Появление branching в продукте |
+| Skills listing в system prompt (сейчас) | Нужен host/skills-discovery seam — проектировать оттуда, не из промпта | Появление skills-механизма |
+| Tool-projected templating промпта, reset-boundary fold | Статический промпт без tool-условной подсказки; линейный журнал без reset | Вторая конкретная ветка промпта |
+
+### Инструменты
+
+| Пункт | Причина отказа сейчас | Триггер переоткрытия |
+|---|---|---|
+| Hashline-движок целиком | Другой интерфейс (anchored edits), не фолбэк; сначала sloppy (батч II-1) | Замерянный failure rate sloppy недостаточен |
+| `apply_patch`/`patch` как отдельные wire-инструменты | Один edit с фолбэком покрывает; лишние инструменты стоят токенов и путают выбор | Модель явно требует patch-форму |
+| Bash pty | Нет интерактивного потребителя на headless Android | Интерактивная TUI-сессия в продукте |
+| Bash async background jobs | Нет названного застрявшего сценария (dev-серверы) | Конкретный заблокированный воркфлоу |
+| Eval js/rb/jl kernels | Нет нужды в не-py ячейках; OMP сам держит rb/jl off | Пользовательская задача на другом языке |
+| Eval `tool.<name>()` мост из ячеек | Гипотетический шов: ни один воркфлоу не зовёт инструменты из ячейки | Конкретная оркестрация из ячейки |
+| Read images/PDF/archive/sqlite/summary/URL routing | Нет падающего потребителя; vision не гарантирован хостом | Пользователь суёт PDF/URL агенту (URL — в fetch II-8) |
+| Read delimited multi-path self-recursion | Модель может N read'ов параллельно (Shared); механизм OMP — для его TUI-группировки | — (UI-группировка закрыта generic-группами) |
+| Grep before/after split, column-truncation метаданные, virtual resources | Нет модельно-видимой ошибки от симметричного `-C` | Наблюдаемая путаница модели |
+| Glob timeout-partial + mtime-sort notices | Наш walk ограничен и быстр в масштабе воркспейса | Замеренные таймауты на больших деревьях |
+| Ast_grep настраиваемый limit | Фиксированный 50 не давал промахов | Реальный усечённый поиск посреди ответа |
+| Ast_edit conflict-detect view | Hash-гейт уже fail-safe; UI без инцидента — спекуляция | Инцидент stale-preview |
+| Todo ID-адресация | Exact-content addressing работает; rename-фейлов не было | Наблюдаемые rename-ошибки |
+| Custom/extension tool loading | Нет кастомных инструментов и sandbox-истории на Android | Появление доверенных кастомных инструментов |
+| `convertToToolPayload`, обогащение trait рендерерами/approval | В OMP-чек-ауте такого нет (0 совпадений); потребителя нет, текущий `definition()` проходит deletion test при N=13 | Второй потребитель (напр. renderer-реестр) |
+| Зоопарк недостающих инструментов (browser/computer/tts/debug/gh*/lsp/memory) | Ни для одного не назван заблокированный сценарий | Именованная потребность на каждый |
+
+### Wire/providers
+
+| Пункт | Причина отказа сейчас | Триггер переоткрытия |
+|---|---|---|
+| Bundled models.dev снапшот + `(models, Source, stale)` интерфейс | Нет свидетельства модели в реальном использовании с `context_window=None` от CPA | Пустое окно/контекст-% для реальной модели в пикере |
+| `UsageLimit` дискриминант (non-retryable) | Ущерб ограничен бюджетом ретраев; CPA может ротировать креды сам upstream | Лог повторных quota-429 ретраев |
+| `reasoning_effort`/`max_tokens`/`cache_control` на проводе | Нет полей в `ModelRequest` и настройки в UI — интерфейс без вызывающих; `max_tokens` дополнительно рискует резать reasoning | Настройка effort в UI или замер `cache_write≡0` у Anthropic-семьи через CPA |
+| Rust OAuth целиком | CPA уже проксирует auth; дублирование | CPA не покрывает провайдера |
+| Derived cost из `ModelCost` rates | UI-потребителя нет; провайдерный cost уже течёт в usage | Появление cost-бейджа в UI |
+| Webpki-каденс/«bad record mac» ретрай-текст | Рутина зависимостей, не архитектура; TLS-транзиенты на loopback-леге невидимы | Наблюдаемый TLS-обрыв на Rust↔CPA |
+
+### Сессии/стора
+
+| Пункт | Причина отказа сейчас | Триггер переоткрытия |
+|---|---|---|
+| Tree-journal (`parent_seq`+leaf вместо truncation) |Sibling-exploration UX — продуктовый коммит, не неизбежность; journal-миграция с одним адаптером = гипотетический шов | Продукт называет sibling-ответы/навигацию по дереву |
+| Labels как события | Нет потребителя (ни picker, ни checkpoint UI) | Именованный UI-потребитель |
+| Branch-summary маркер на rewind | Зависит от labels/tree; у rewind семантика — draft-restore, summary читать некому | Появление дерева |
+| Sealed gist-share (AES-GCM+relay+obfuscator) | Нет relay-инфры, gist-auth и запроса; 687 строк OMP ради нуля спроса | Продуктовый запрос шаринга + инфра |
+| Warning-поле на create/fork RPC при фейле sync_dir | Поверхность без потребителя; внутреннее логирование достаточно | Наблюдаемые потери durability |
+| Search-корпус `allMessagesText` в sidecar | Нет full-text поиска; корпус растёт без-bound | Появление поиска по сессиям |
+| Compaction-title fallback | Непринятое продуктовое решение (summary — не title) | Решение владельца |
+| Расширение `SessionLog` интерфейса (export/branch/labels методами) | Один адаптер (Jsonl) заплатил бы за все; новые возможности — новыми fold'ами (OCP политикой) | Второй реальный бэкенд |
+
+### UI
+
+| Пункт | Причина отказа сейчас | Триггер переоткрытия |
+|---|---|---|
+| Syntax highlighting diff/read | Цвет gutter уже несёт сигнал; подсветка стоит перфа скролла на слабом телефоне | Жалобы читаемости |
+| Thinking pulse-анимация, expand/collapse motion | Полировка без нужды; на слабых телефонах мгновенное состояние правильно (reduced-motion гейт принят отдельно) | Запрос пользователя |
+| Клон OMP read-tool-group (per-file code cells) | Generic same-name группировка уже покрывает burst; per-file cells дублируют expanded-карточки | — (агрегат-мета закрыта II-10) |
+| Fuzzy session search | Substring+recency достаточно для телефонного списка | Жалобы на поиск |
+| Переписывание settings на статические defs OMP | Наш catalog-driven глубже; риск — полнота каталога (supply), не UI | — |
+| Composer editor shapes / snapcompact превью | Desktop-TUI концепции без телефонной нужды | — |
+| Возврат токенов в статус-бар | Info-sheet уже служит; сдержанность бара — фича (restraint) | Перепроектирование статус-бара целиком |
+| Bash notice-stripping в UI | Движок не эмиттит exit/wall notices — стрипить нечего | Появление полей в details (II-10) |
+| Tap-to-open картинок на полный экран | Low priority без жалоб (borderline YAGNI) | Пользователь не может рассмотреть скриншот |
+
+### Perf/документация
+
+| Пункт | Причина отказа сейчас | Триггер переоткрытия |
+|---|---|---|
+| Async-инициализация старта | Нет замеров (`StartupBenchmark` есть — мерить раньше) | `Bridge::new` >~50 ms по бенчмарку |
+| Fold-during-parse журнала (Tier-2) | Средне-высокий риск при неизвестном выигрыше после III-1 | RSS Tier-1 всё ещё убивает |
+| Микро-оптимизации за пределами III-1/III-2 (spawn_blocking, markdown lock, image LRU) | Measure-first: без замеров — спекуляция (YAGNI) | Замер >порога из отчёта perf-scout |
+| Полная Diátaxis-перекладка доков (tutorial/how-to/…) | Churn раскладки, ломает все ссылки; проблему чинит дешевле поле `form:` (V-6) | Наблюдаемые сбои маршрутизации читателей |
+| Генерация доков из кода оптом | Корпус — решения и леджер; код их не эмитит (генерировать только индекс/якоря — V-1/V-2) | — |
+| Переписывание `path:line` в архиве | Замороженные свидетельства; braid exempt point-in-time записей | Только баннер при риске путаницы |
 
 Связанные документы:
 [проект декомпозиции](decomposition-optimization-plan.md),

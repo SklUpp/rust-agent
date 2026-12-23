@@ -74,7 +74,7 @@ Edit, formatter и merge используют один контракт верс
 - Fork `pi_shell::Shell::{new,run,abort}`: API постоянного состояния; current foreground tool wiring не доказывает его применение.
 - Session owner и durable deliveries — собственная интеграция SQLite, не донорский in-memory mailbox.
 
-Подробные pins/source: [execution research](../archive/research-2026-11-06-execution.md), [core extraction](../architecture/core-extraction-design.md), [shared FS](../archive/agent-shared-fs-research-2026-11-06.md).
+Подробные pins/source — архив вне git: `docs/archive/research-2026-11-06-execution.md`, `docs/architecture/core-extraction-design.md`, `docs/archive/agent-shared-fs-research-2026-11-06.md`.
 
 ## Proof до принятия реализации
 

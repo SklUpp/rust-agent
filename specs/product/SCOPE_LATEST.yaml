@@ -265,4 +265,3 @@ references:
   - "docs/status/implementation-plan.md"
   - "docs/decisions/architecture-decisions.md"
   - "docs/architecture/modular-reuse-blueprint.md"
-  - "docs/architecture/android-apk-agent-design.md"

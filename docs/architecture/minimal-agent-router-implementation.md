@@ -1553,5 +1553,5 @@ python3 .github/scripts/check-docs.py
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
-[слоистая архитектура](native-android-agent-architecture.md),
+слоистая архитектура (архив вне git: `docs/architecture/native-android-agent-architecture.md`),
 [решения D04/D50](../decisions/architecture-decisions.md).

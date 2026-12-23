@@ -131,5 +131,5 @@ generic `xd://`) и фаза 3 (`run_turn` → `turn_loop.rs`, компакци�
   требует подтверждения пользователя — удаление не в этом плане).
 
 Связанные документы:
-[архитектура агента](agent-architecture.md),
+архитектура агента (архив вне git: `docs/architecture/agent-architecture.md`),
 [минимальная реализация](minimal-agent-router-implementation.md).

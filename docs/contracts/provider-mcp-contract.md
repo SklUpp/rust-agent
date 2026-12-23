@@ -9,7 +9,7 @@ domain: router
 
 # Provider/MCP: контракт интеграции
 
-Статус: предложение реализации, не новые accepted defaults. Основа D20/D27/D30/D39/D41/D42/D54/D80. Source evidence: [provider/MCP research](../archive/research-2026-11-06-providers-mcp.md), [core extraction](../architecture/core-extraction-design.md). Runtime/build проверки не выполнялись.
+Статус: предложение реализации, не новые accepted defaults. Основа D20/D27/D30/D39/D41/D42/D54/D80. Source evidence — архив вне git: `docs/archive/research-2026-11-06-providers-mcp.md`, `docs/architecture/core-extraction-design.md`. Runtime/build проверки не выполнялись.
 
 > **Статус 2026-11-29.** Целевые решения пользователя — в [журнале](../decisions/omp-discussion-2026-11-29.md). Ниже: **цель** — обязательство, **факт** — текущий код, **историческое** — прежнее решение/реализация, **отложено** — решения нет. Целевые пункты не доказывают реализацию.
 

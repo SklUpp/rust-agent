@@ -9,8 +9,8 @@ domain: cross-platform
 
 # Кросс-платформенный пайплайн изоляции и запуска команд (`pi-sys`)
 
-Дата: 2026-11-27 (опора: разведка `ScoutCrossOsExecPipeline` по состоянию `HEAD 932c434`, а также [research-2026-11-27-10](../archive/research-2026-11-27-10-platform-hal-tool-availability.md), [research-2026-11-27-22](../archive/research-2026-11-27-22-multi-os-containment.md), [research-2026-11-27-23](../archive/research-2026-11-27-23-agent-containment-architecture.md)).
-Статус: **Предложение** (не нормативно до фиксации в [agent-architecture-decisions.md](../decisions/architecture-decisions.md)). Развивает `ExecPlan` из [agent-reuse-and-templates-plan.md](../architecture/reuse-and-templates-plan.md).
+Дата: 2026-11-27 (опора: разведка `ScoutCrossOsExecPipeline` по состоянию `HEAD 932c434`, а также research-2026-11-27-10/22/23 — архив вне git: `docs/archive/`).
+Статус: **Предложение** (не нормативно до фиксации в [agent-architecture-decisions.md](../decisions/architecture-decisions.md)). Развивает `ExecPlan` из agent-reuse-and-templates-plan (архив вне git: `docs/architecture/reuse-and-templates-plan.md`).
 
 > **Граница 2026-11-29:** выбор Android backend изоляции отложен; текущий `Rcopy` не менять. Отдельная project trust не применяется как текущая цель; явные policy/запреты остаются. `UnknownOutcome` ниже — низкоуровневый `ExecOutcome`, не целевой пользовательский статус; восстановление — только сохранённого состояния без автоматического продолжения (`agent-omp-discussion-2026-11-29.md:86,100-101`).
 
