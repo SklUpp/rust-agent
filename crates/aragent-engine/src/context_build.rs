@@ -113,7 +113,7 @@ impl SessionActor {
 	/// (`aragent-engine`/`aragent-android` have no skills discovery); legacy
 	/// `crates/aragent` skills code is not wired to this host — documented
 	/// gap, no listing invented here.
-	async fn build_context_blocks(
+	pub(crate) async fn build_context_blocks(
 		workspace: Arc<dyn Workspace>,
 		config: &EngineConfig,
 		workspace_name: &str,
