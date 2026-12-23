@@ -151,6 +151,7 @@ domain: core
 | FixRoundA | Fix-раунд по QA с устройства: 48dp-шапки, digest группы без вложенности, статус без дублей, отмена ×1, Ask auto-expand, нейтральные заголовки, xd-имена, разделители `\|`, diff в конец edit |
 | MockupElabA-2 (v9–v10) | Мокапы v9 (research adoption) → v10 (requirements closure: flat digest, header-only collapsed, diff full-view, approval receipt) |
 | DigestFlatA / HeaderDiffEndA | Плоский digest без группировки/автораскрытия; diff-stats в конец заголовка |
+| QaFollowA | QA followup: copy/chevron removal, todo header dedupe, gathered-context rename removed, completed file segments, composer flattened |
 
 ## Ревьюеры (по областям)
 
