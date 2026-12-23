@@ -666,7 +666,7 @@ class AgentChatViewModel(
         if (active && !wasForeground) {
             pollWake.trySend(Unit)
         } else if (!active) {
-            _state.update { it.copy(approval = null, pendingApprovals = emptyList(), approvalSubmitting = false, ask = null, askSubmitting = false) }
+            _state.update { it.copy(approval = null, pendingApprovals = emptyList(), approvalReceipt = null, approvalSubmitting = false, ask = null, askSubmitting = false) }
         }
         viewModelScope.launch { runtime.setForeground(active) }
     }
@@ -934,6 +934,7 @@ class AgentChatViewModel(
                 queuedPrompts = emptyList(),
                 approval = null,
                 pendingApprovals = emptyList(),
+                approvalReceipt = null,
                 approvalSubmitting = false,
                 ask = null,
                 askSubmitting = false,
@@ -1220,6 +1221,7 @@ class AgentChatViewModel(
                 queuedPrompts = emptyList(),
                 approval = null,
                 pendingApprovals = emptyList(),
+                approvalReceipt = null,
                 approvalSubmitting = false,
                 ask = null,
                 askSubmitting = false,
@@ -1773,6 +1775,7 @@ class AgentChatViewModel(
                     cancelling = false,
                     approval = null,
                     pendingApprovals = emptyList(),
+                    approvalReceipt = null,
                     ask = null,
                     askSubmitting = false,
                     error = null,
@@ -2377,6 +2380,7 @@ class AgentChatViewModel(
                 queuedPrompts = emptyList(),
                 approval = null,
                 pendingApprovals = emptyList(),
+                approvalReceipt = null,
                 approvalSubmitting = false,
                 ask = null,
                 askSubmitting = false,

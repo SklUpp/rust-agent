@@ -375,7 +375,8 @@ class ToolPresentationTest {
             "eval",
             """{"language":"py","code":"print(1)","title":"Cell","timeout":120,"reset":true}""",
         )
-        assertEquals(listOf("Cell", "reset"), p.factsLines)
+        assertEquals(listOf("reset"), p.factsLines)
+        assertEquals("Cell", p.collapsedInput)
     }
 
     @Test

@@ -1791,8 +1791,9 @@ python3 .github/scripts/check-docs.py
   есть `MainActivity.onDestroy` при finishing); approval receipt-morph (лицо
   Sent на 1.2 c перед следующей головой очереди). Sessions/picker заморожены
   по указанию пользователя («пока не брать») — inline-Ask из строки сессии снят
-  вместе с заморозкой. Остаток: on-device smoke (APK `258c831`+) ожидает; полный
-  локальный checkout mobile-next идёт фоном (sparse-клон завершён первым).
+  вместе с заморозкой. Остаток: on-device smoke (APK `258c831`+) ожидает;
+  локально оставлен sparse-снимок mobile-next @ `c9ef9ec` (полный checkout
+  остановлен по указанию пользователя — исследование самодостаточно).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
