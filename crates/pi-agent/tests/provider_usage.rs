@@ -353,6 +353,51 @@ fn cache_read_spellings_and_deepseek_pair_normalize_without_double_count() {
 	assert!(no_reasoning.presence.reasoning, "explicit zero is still known");
 }
 
+	#[test]
+	fn anthropic_spellings_top_level_reasoning_and_zero_detail_write() {
+		// Anthropic-style without `prompt_tokens`: `input_tokens` already
+		// excludes caches and is kept as-is; top-level reasoning counts.
+		let via_input = normalize_usage(
+			&serde_json::from_value::<OpenAiUsage>(json!({
+				"input_tokens": 50,
+				"output_tokens": 20,
+				"cache_read_input_tokens": 30,
+				"cache_creation_input_tokens": 20,
+				"reasoning_tokens": 7,
+			}))
+			.expect("anthropic shape"),
+		);
+		assert_eq!(via_input, TokenUsage { reasoning_tokens: Some(7), ..usage(50, 20, 30, 20) });
+		assert!(via_input.presence.input);
+		assert!(via_input.presence.output);
+		assert!(via_input.presence.cache_read);
+		assert!(via_input.presence.cache_write);
+		assert!(via_input.presence.reasoning);
+		// Anthropic spellings under an inclusive `prompt_tokens` total.
+		let via_prompt = normalize_usage(
+			&serde_json::from_value::<OpenAiUsage>(json!({
+				"prompt_tokens": 100,
+				"completion_tokens": 20,
+				"cache_read_input_tokens": 30,
+				"cache_creation_input_tokens": 20,
+			}))
+			.expect("prompt shape"),
+		);
+		assert_eq!(via_prompt, usage(50, 20, 30, 20));
+		// A defined zero detail write blocks the DeepSeek miss fallback.
+		let zero_detail = normalize_usage(
+			&serde_json::from_value::<OpenAiUsage>(json!({
+				"prompt_tokens": 100,
+				"completion_tokens": 5,
+				"prompt_cache_hit_tokens": 80,
+				"prompt_cache_miss_tokens": 20,
+				"prompt_tokens_details": { "cached_tokens": 80, "cache_write_tokens": 0 },
+			}))
+			.expect("zero detail shape"),
+		);
+		assert_eq!(zero_detail, usage(20, 5, 80, 0));
+	}
+
 #[test]
 fn malformed_usage_counters_never_fail_the_stream() {
 	let Some(Ok(chunk)) = parse_sse_line(

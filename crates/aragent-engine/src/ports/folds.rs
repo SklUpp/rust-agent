@@ -225,13 +225,20 @@ pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
 		stats.cache_read_tokens = total.cache_read_tokens;
 		stats.cache_write_tokens = total.cache_write_tokens;
 		stats.reasoning_tokens = total.reasoning_tokens;
-		// Total excludes cache-read (see `SessionStats::total_tokens`)
-		// and reasoning (already inside output).
-		let total_tokens = [total.input_tokens, total.output_tokens, total.cache_write_tokens]
-			.into_iter()
-			.fold(None, |acc: Option<u64>, value| {
-				value.map(|value| acc.unwrap_or(0).saturating_add(value)).or(acc)
-			});
+		// Session total sums every disjoint counter the session
+		// rows show (OMP session-stats.ts:103): input + output +
+		// cache-read + cache-write. Reasoning stays excluded: it
+		// is already inside output.
+		let total_tokens = [
+			total.input_tokens,
+			total.output_tokens,
+			total.cache_read_tokens,
+			total.cache_write_tokens,
+		]
+		.into_iter()
+		.fold(None, |acc: Option<u64>, value| {
+			value.map(|value| acc.unwrap_or(0).saturating_add(value)).or(acc)
+		});
 		stats.total_tokens = total_tokens;
 		stats.cost = total.cost;
 		stats.premium_requests = total.premium_requests;

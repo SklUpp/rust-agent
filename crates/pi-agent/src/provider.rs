@@ -1011,16 +1011,35 @@ pub struct OpenAiStreamFunctionCall {
 pub struct OpenAiUsage {
 	#[serde(default, deserialize_with = "lenient_count")]
 	pub prompt_tokens: Option<u64>,
+	/// Anthropic-style input counter (excludes caches), reported by
+	/// gateways fronting Anthropic models instead of `prompt_tokens`.
+	#[serde(default, deserialize_with = "lenient_count")]
+	pub input_tokens: Option<u64>,
 	#[serde(default, deserialize_with = "lenient_count")]
 	pub completion_tokens: Option<u64>,
+	/// Anthropic-style output counter, the `output_tokens` spelling.
+	#[serde(default, deserialize_with = "lenient_count")]
+	pub output_tokens: Option<u64>,
 	#[serde(default, deserialize_with = "lenient_count")]
 	pub cached_tokens: Option<u64>,
+	/// Anthropic-style cache-read counter.
+	#[serde(default, deserialize_with = "lenient_count")]
+	pub cache_read_input_tokens: Option<u64>,
+	/// Anthropic-style cache-write counter.
+	#[serde(default, deserialize_with = "lenient_count")]
+	pub cache_creation_input_tokens: Option<u64>,
+	/// Top-level cache-write counter (OpenRouter-style spelling).
+	#[serde(default, deserialize_with = "lenient_count")]
+	pub cache_write_tokens: Option<u64>,
 	/// DeepSeek-shaped cache read counter.
 	#[serde(default, deserialize_with = "lenient_count")]
 	pub prompt_cache_hit_tokens: Option<u64>,
 	/// DeepSeek-shaped cache write counter.
 	#[serde(default, deserialize_with = "lenient_count")]
 	pub prompt_cache_miss_tokens: Option<u64>,
+	/// Top-level reasoning counter (subset of output).
+	#[serde(default, deserialize_with = "lenient_count")]
+	pub reasoning_tokens: Option<u64>,
 	/// Vertex/Gemini cache read counter behind an OpenAI-compatible gateway.
 	#[serde(
 		default,
@@ -1030,6 +1049,8 @@ pub struct OpenAiUsage {
 	pub cached_content_token_count: Option<u64>,
 	#[serde(default)]
 	pub prompt_tokens_details: Option<OpenAiPromptTokenDetails>,
+	#[serde(default)]
+	pub input_tokens_details: Option<OpenAiPromptTokenDetails>,
 	#[serde(default)]
 	pub completion_tokens_details: Option<OpenAiCompletionTokenDetails>,
 }
@@ -1065,46 +1086,61 @@ where
 /// Normalize a reported usage payload into disjoint [`TokenUsage`] counters.
 ///
 /// Port of TS `calculateOpenAIUsageAccounting`
-/// (`packages/ai/src/providers/openai-shared.ts`): `input` is the prefill total
-/// minus cache reads and cache writes, cache reads arrive under four vendor
-/// spellings, and DeepSeek reports the write side as `prompt_cache_miss_tokens`
-/// (already included in `prompt_tokens`, so it is not charged twice).
+/// (`packages/ai/src/providers/openai-shared.ts`), aligned with the
+/// router `parse_usage`: `input` is the prefill total minus cache
+/// reads and cache writes, cache reads arrive under several vendor
+/// spellings (including Anthropic `cache_read_input_tokens` /
+/// `cache_creation_input_tokens`), and DeepSeek reports the write
+/// side as `prompt_cache_miss_tokens` (already included in
+/// `prompt_tokens`, so it is not charged twice). Without
+/// `prompt_tokens`, Anthropic-style `input_tokens` is kept as-is.
 pub fn normalize_usage(raw: &OpenAiUsage) -> TokenUsage {
-	let prompt = raw.prompt_tokens.unwrap_or(0);
-	let output = raw.completion_tokens.unwrap_or(0);
+	let output = raw.completion_tokens.or(raw.output_tokens).unwrap_or(0);
 	let details = raw.prompt_tokens_details.as_ref();
+	let input_details = raw.input_tokens_details.as_ref();
 	let cache_read = [
 		raw.cached_tokens,
 		raw.prompt_cache_hit_tokens,
 		details.and_then(|details| details.cached_tokens),
+		input_details.and_then(|details| details.cached_tokens),
 		raw.cached_content_token_count,
+		raw.cache_read_input_tokens,
 	]
 	.into_iter()
 	.flatten()
 	.find(|value| *value > 0)
 	.unwrap_or(0);
-
-	let write_reported = details.and_then(|details| details.cache_write_tokens);
-	let write_deepseek = raw.prompt_cache_miss_tokens;
 	let cache_read_reported = raw.cached_tokens.is_some()
 		|| raw.prompt_cache_hit_tokens.is_some()
 		|| details.and_then(|details| details.cached_tokens).is_some()
-		|| raw.cached_content_token_count.is_some();
+		|| input_details.and_then(|details| details.cached_tokens).is_some()
+		|| raw.cached_content_token_count.is_some()
+		|| raw.cache_read_input_tokens.is_some();
+	let write_detail = details
+		.and_then(|details| details.cache_write_tokens)
+		.or_else(|| input_details.and_then(|details| details.cache_write_tokens));
+	let write_top = raw.cache_creation_input_tokens.or(raw.cache_write_tokens);
+	let write_deepseek = raw.prompt_cache_miss_tokens;
+	// TS `isDeepSeekUsage`: both DeepSeek counters present, no explicit
+	// write counter (detail, including a defined zero, or top-level),
+	// and a positive miss count.
+	let deepseek_style = raw.prompt_cache_hit_tokens.is_some()
+		&& write_deepseek.is_some()
+		&& write_detail.is_none()
+		&& write_top.is_none()
+		&& write_deepseek.unwrap_or(0) > 0;
+	// A defined detail count (including 0) blocks the miss fallback
+	// through the `or` chain, matching OMP `openai-shared.ts:436-444`.
+	let write = write_detail.or(write_top).or(write_deepseek).unwrap_or(0);
 	let reasoning = raw
 		.completion_tokens_details
 		.as_ref()
-		.and_then(|details| details.reasoning_tokens);
-	// TS `isDeepSeekUsage`: both DeepSeek counters present, no explicit write
-	// counter, and a positive miss count.
-	let deepseek_style = raw.prompt_cache_hit_tokens.is_some()
-		&& write_deepseek.is_some()
-		&& write_reported.is_none()
-		&& write_deepseek.unwrap_or(0) > 0;
-	let write = write_reported.or(write_deepseek).unwrap_or(0);
-	let input = if deepseek_style {
-		prompt.saturating_sub(cache_read)
-	} else {
-		prompt.saturating_sub(cache_read).saturating_sub(write)
+		.and_then(|details| details.reasoning_tokens)
+		.or(raw.reasoning_tokens);
+	let input = match raw.prompt_tokens {
+		Some(prompt) if deepseek_style => prompt.saturating_sub(cache_read),
+		Some(prompt) => prompt.saturating_sub(cache_read).saturating_sub(write),
+		None => raw.input_tokens.unwrap_or(0),
 	};
 	let cache_write = if deepseek_style { 0 } else { write };
 
@@ -1118,10 +1154,10 @@ pub fn normalize_usage(raw: &OpenAiUsage) -> TokenUsage {
 		// value; explicit zero is carried by `presence.reasoning` for diagnostics.
 		reasoning_tokens: reasoning.filter(|tokens| *tokens > 0),
 		presence: UsagePresence {
-			input:       raw.prompt_tokens.is_some(),
-			output:      raw.completion_tokens.is_some(),
+			input:       raw.prompt_tokens.is_some() || raw.input_tokens.is_some(),
+			output:      raw.completion_tokens.is_some() || raw.output_tokens.is_some(),
 			cache_read:  cache_read_reported,
-			cache_write: write_reported.is_some() || write_deepseek.is_some(),
+			cache_write: write_detail.is_some() || write_top.is_some() || write_deepseek.is_some(),
 			reasoning:   reasoning.is_some(),
 		},
 		// OpenAI reports no Anthropic cache-ttl/server-tool breakdown.

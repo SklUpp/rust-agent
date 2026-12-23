@@ -126,15 +126,30 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	let cache_write_tokens = if deepseek_style {
 		None
 	} else {
-		// OMP `cacheWriteOpenRouter ?? cacheWriteDeepSeek`, with a zero
-		// detail count treated as absent so it cannot block the
-		// top-level fallback (and a miss-only report still lands here).
-		[write_detail, cache_write_top, deepseek_miss]
+		// A defined detail write count (including 0, e.g. a
+		// translator-synthesized `cache_write_tokens: 0`) blocks
+		// the DeepSeek miss fallback (OMP openai-shared.ts:436-444):
+		// the miss is already the uncached remainder of
+		// `prompt_tokens`, so charging it as write would zero
+		// `input`. A zero detail still cannot shadow a positive
+		// top-level write counter.
+		let miss_fallback = if write_detail.is_some() { None } else { deepseek_miss };
+		[write_detail, cache_write_top, miss_fallback]
 			.into_iter()
 			.flatten()
 			.find(|value| *value > 0)
-			.or_else(|| write_detail.or(cache_write_top).or(deepseek_miss))
+			.or_else(|| write_detail.or(cache_write_top).or(miss_fallback))
 	};
+	// `prompt_tokens` is treated as inclusive (prompt =
+	// input + cache-read + cache-write) on every wire seen in
+	// this repo. Switch this branch to exclusive form only on
+	// captured evidence: a raw CPA frame that carries
+	// `input_tokens` with `prompt_tokens == input_tokens` while
+	// Anthropic-style cache counters are also present (so
+	// prompt != input + cache-read + cache-write). No such
+	// fixture exists in `router-android/patches/cpa` or the
+	// router tests today; capture raw SSE usage frames from the
+	// CPA localhost port (one OpenCode Go turn) to decide.
 	let input_tokens = match prompt_tokens {
 		Some(prompt) if deepseek_style => Some(prompt.saturating_sub(cache_read_tokens.unwrap_or(0))),
 		Some(prompt) => Some(

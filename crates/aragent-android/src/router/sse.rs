@@ -796,6 +796,41 @@ mod tests {
 	}
 
 	#[test]
+	fn accumulator_merges_split_usage_frames_per_field() {
+		let delta = delta_sink();
+		let mut accumulator = StreamAccumulator::default();
+		accumulator
+			.push(
+				parse(
+					r#"data: {"usage":{"prompt_tokens":10,"prompt_tokens_details":{"cached_tokens":3},"cache_creation_input_tokens":2}}"#,
+				),
+				&delta,
+			)
+			.expect("input frame");
+		accumulator
+			.push(
+				parse(
+					r#"data: {"usage":{"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":1}}}"#,
+				),
+				&delta,
+			)
+			.expect("output frame");
+		accumulator.push(parse("data: [DONE]"), &delta).expect("done");
+		let response = accumulator.finish().expect("response");
+		assert_eq!(
+			response.usage,
+			Some(ModelUsage {
+				input_tokens: Some(5),
+				output_tokens: Some(5),
+				cache_read_tokens: Some(3),
+				cache_write_tokens: Some(2),
+				reasoning_tokens: Some(1),
+				..Default::default()
+			})
+		);
+	}
+
+	#[test]
 	fn parse_usage_maps_all_supported_aliases() {
 		let anthropic = parse_usage(Some(&json!({
 			"prompt_tokens": 20,
@@ -938,6 +973,20 @@ mod tests {
 		.expect("zero-detail usage");
 		assert_eq!(zero_detail.cache_write_tokens, Some(100));
 		assert_eq!(zero_detail.input_tokens, Some(100));
+		// A defined zero detail write blocks the DeepSeek miss
+		// fallback: cache_write stays 0 and input is prompt-cached,
+		// not prompt-cached-miss ≈ 0.
+		let deepseek_zero_detail = parse_usage(Some(&json!({
+			"prompt_tokens": 1000,
+			"completion_tokens": 5,
+			"prompt_cache_hit_tokens": 800,
+			"prompt_cache_miss_tokens": 200,
+			"prompt_tokens_details": {"cached_tokens": 800, "cache_write_tokens": 0},
+		})))
+		.expect("deepseek zero-detail usage");
+		assert_eq!(deepseek_zero_detail.cache_read_tokens, Some(800));
+		assert_eq!(deepseek_zero_detail.cache_write_tokens, Some(0));
+		assert_eq!(deepseek_zero_detail.input_tokens, Some(200));
 	}
 
 

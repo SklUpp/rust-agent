@@ -125,6 +125,46 @@ fn safe_reason_detail(reason: &str) -> String {
 	}
 }
 
+/// Per-field usage merge across frames of one response: a `Some`
+/// counter overwrites, a `None` keeps the earlier value. Hosts that
+/// split usage across frames (Anthropic-style `message_start` carries
+/// input/cache, `message_delta` only the growing output) would lose
+/// every earlier counter under a whole-snapshot replace.
+fn merge_usage(slot: &mut Option<ModelUsage>, incoming: ModelUsage) {
+	match slot {
+		None => *slot = Some(incoming),
+		Some(slot) => {
+			if incoming.input_tokens.is_some() {
+				slot.input_tokens = incoming.input_tokens;
+			}
+			if incoming.output_tokens.is_some() {
+				slot.output_tokens = incoming.output_tokens;
+			}
+			if incoming.cache_read_tokens.is_some() {
+				slot.cache_read_tokens = incoming.cache_read_tokens;
+			}
+			if incoming.cache_write_tokens.is_some() {
+				slot.cache_write_tokens = incoming.cache_write_tokens;
+			}
+			if incoming.reasoning_tokens.is_some() {
+				slot.reasoning_tokens = incoming.reasoning_tokens;
+			}
+			if incoming.ttft_ms.is_some() {
+				slot.ttft_ms = incoming.ttft_ms;
+			}
+			if incoming.duration_ms.is_some() {
+				slot.duration_ms = incoming.duration_ms;
+			}
+			if incoming.cost.is_some() {
+				slot.cost = incoming.cost;
+			}
+			if incoming.premium_requests.is_some() {
+				slot.premium_requests = incoming.premium_requests;
+			}
+		},
+	}
+}
+
 /// Accumulates router stream deltas into the final [`ModelResponse`].
 ///
 /// Tool calls are joined by explicit `index` (or id/array position when the
@@ -390,7 +430,7 @@ impl StreamAccumulator {
 		if let Some(usage) = usage
 			&& has_usage(&usage)
 		{
-			self.usage = Some(usage);
+			merge_usage(&mut self.usage, usage);
 		}
 		if let Some(reasoning) = reasoning
 			&& !reasoning.is_empty()

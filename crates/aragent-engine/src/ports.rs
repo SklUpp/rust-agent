@@ -1761,8 +1761,8 @@ mod tests {
 		assert_eq!(stats.tokens_out, Some(5));
 		assert_eq!(stats.cache_read_tokens, Some(2));
 		assert_eq!(stats.cache_write_tokens, Some(1));
-		// total = in(13) + out(5) + cache-write(1); cache-read(2) excluded.
-		assert_eq!(stats.total_tokens, Some(19));
+		// total = in(13) + out(5) + cache-read(2) + cache-write(1).
+		assert_eq!(stats.total_tokens, Some(21));
 		assert_eq!(stats.ttft_ms, Some(120));
 		assert_eq!(stats.duration_ms, Some(1000));
 		assert_eq!(stats.premium_requests, Some(1));
