@@ -1,0 +1,37 @@
+---
+title: "Паттерны кода и UI (конвенции)"
+kind: status
+status: active
+date: 2026-12-23
+updated: 2026-12-23
+domain: core
+---
+
+# Паттерны кода и UI
+
+Канон по проекту (закреплён 2026-12-23 после пакета UI-долгов, токенов и унификации стиля). Отступление — осознанное и комментированное в коде; молчаливый дрейф запрещён. Факты реализации по-прежнему подтверждают только код и тесты.
+
+## UI: токены и типографика
+
+- Доступ к spacing/dimens — только `LocalAragentSpacingTokens.current` / `LocalAragentDimensTokens.current` (`Tokens.kt`, провайдеры в `AragentTheme`). Объекты `AragentSpacingTokens` / `AragentDimensTokens` — plain-легаси-геттеры default-токенов только для модулей вне agent-app/chat-ui; новый код их не использует.
+- Шкала размеров — `AragentTheme.kt#Typography` + `AragentMono`; ad-hoc `fontSize=` в компонентах запрещён. `copy()` допустим только для веса (заголовки карточек — SemiBold); lineHeight локально не урезать.
+- Значение без токена не округлять молча: завести токен в `Tokens.kt` или оставить литерал осознанно (разовые max-width/height, пороги жестов).
+- Радиусы — `MaterialTheme.shapes` (small = 8dp); hex-цвета только в `AragentTheme.kt`; `.copy(alpha=…)` на токен-цветах только через `AragentAlpha`.
+- Форматтеры — единственный дом `Formatters.kt`: `formatTokens`, `formatDuration`, `formatPercent`, `formatCost(cost, withSymbol)`, `formatRate`, `formatChatTime`. Приватные дубли форматтеров запрещены. Символ валюты добавляет ресурс строки у футера (`withSymbol=false` там); канон — с символом.
+- Карточки: клик по всей карточке; состояние раскрытия группы — редуktor `GroupExpansion` в `ChatToolCards.kt` + `stateSaver =` (не `saver =`); вложенный скролл — `ThresholdScrollGate`: гейт кормит только `NestedScrollSource.UserInput`, reset на обеих fling-границах.
+
+## Backend (Rust)
+
+- Единственный тип ошибки новых крейтов — `ApiError` (`domain.rs`); хелперы `new/cancelled/internal/invalid_request/conflict`, голый `new(ErrorCode, …)` — только для кодов без хелпера. `Result<_, String>` во внутренних слоях запрещён (прецедент `todo.rs` переведён на domain::Result).
+- `unwrap` в прод-коде запрещён; `expect` — только доказанный инвариант с сообщением. Workspace clippy `unwrap_used` / `expect_used` = warn; в тестах allow через `cfg_attr(test, …)` в `lib.rs`.
+- Poison-lock канон: `PoisonError::into_inner`. Исключение по дизайну: journal writer при poisoned lock возвращает `ApiError::internal` (fail-fast ради durable-консистентности) — в recover не «чинить» без отдельного решения.
+- Логирование: CI собирает с `--locked`, поэтому `log`-фасад отложен до первого обновления `Cargo.lock` (триггер пересмотра). До него `eprintln!` допустим только в `compaction.rs` и `jni.rs#respond_void` с комментарием; `println!` в библиотеках запрещён. При разрешении lock: `log` в оба крейта, init только на хосте (JNI_OnLoad), `env_logger` только в android-крейте; там же удалить мёртвый dep `thiserror` (0 использований в `aragent-engine` / `aragent-android`).
+- Async-стили (задокументировано в `ports.rs`): порты — `#[async_trait]`; `Tool` / `ToolInvoker` — boxed futures ради object-safety (`Arc<dyn Tool>`).
+
+## Usage-семантика токенов
+
+- Хранилище — disjoint counter `ModelUsage`: input, output, cacheRead, cacheWrite; reasoning — подмножество output, никогда не прибавляется. Канон парсинга — `sse/usage.rs#parse_usage`; легаси `normalize_usage` обязан совпадать (тесты `crates/pi-agent/tests/provider_usage.rs` зеркалят роутерные кейсы, включая zero-detail/zero-top write и алиас `cache_read_tokens`).
+- Определённый (включая 0) write-счётчик на любом уровне блокирует DeepSeek miss-fallback; цепочка выбора — первый положительный, иначе первый определённый.
+- Аккумулятор стрима merge-ит usage по полям, не replace (Anthropic message_start + message_delta).
+- Отображение: футер и карточка сообщения — `↘ = in + W` (OMP usage-row); session info — `total = in+out+R+W` (OMP session-stats); context% — `in+R+W` последнего одиночного ответа.
+- Открытый вопрос B1: `prompt_tokens` трактуется как inclusive на всех виденных вирках; exclusive-ветка — только по захвату сырого CPA-фрейма с устройства (точное условие в комментарии `usage.rs#parse_usage`).

@@ -60,6 +60,12 @@ domain: core
 | FederalHawk | Улучшения UI vs OMP TUI |
 | DistantCricket | Остаточные оптимизации (perf) |
 | VagueHorse | Аудит документации (структура/содержание/сетевые паттерны) |
+| CardsAudit | Аудит карточек/футера: паддинги, раскрытие, скролл, размеры, diff |
+| TokensAudit | Свежий аудит токенов in/out/cache vs OMP (B1–B6) |
+| StyleResearch | Нормы M3/Compose из официальных источников |
+| ThemeInventory | Инвентарь темы/токенов/литералов по android-проекту |
+| BackendPatterns | Инвентарь паттернов бэкенда (ошибки, unwrap, логи) |
+| RustStyleResearch | Rust API Guidelines/clippy чеклист |
 
 Ранние безымянные сессии (батчи 1–28): `AttractiveTakin`,
 `DangerousPlatypus`, `FewCrow`, `OldWhippet`, `DefeatedFrog`,
@@ -120,6 +126,9 @@ domain: core
 | WhisperingPrawn | Фаза 3: декомпозиция run_turn → turn_loop.rs |
 | ChronicWolverine | Perf: Cow-overlay ModelRequest (оценка/реализация) |
 | SelectHornet | JVM-тесты DraftStore/RewindController |
+| UiCardsFix | UI-долги: отступы, дифф-цифры, раскрытие группы, скролл-гейт, футер |
+| TokensFix | Токены: B2/B3/B5 фиксы + B4 legacy, B1/B6a диагностика |
+| StyleUnify | Унификация стиля UI (токены/типографика) и паттернов backend |
 
 ## Ревьюеры (по областям)
 
@@ -132,3 +141,5 @@ domain: core
 | UiReviewerA | Ревью `android/**` Kotlin |
 | BroadAlligator | Ревью UI аудит-фиксов и пакета жалоб |
 | MightyCarp | Ревью backend аудит-фиксов и пакета жалоб |
+| FreshUiReview | Ревью UI-пакета: saver-блокер + scroll-gate P2 |
+| FreshBackendReview | Ревью токен-пакета: usage P2/P3 |

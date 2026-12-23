@@ -1550,6 +1550,24 @@ python3 .github/scripts/check-docs.py
   user-сообщения под date/cwd-препенд, `first_user_override`);
   `consume_attempt` без `&self` ради `Send`-future актора
   (writer `Send`-only).
+- Пакет UI-долгов/токенов/стиля (2026-12-23): карточки
+  (minHeight 36→20dp, заголовки SemiBold 15sp, mono 13/18,
+  `[+N/−M]` вместо слова diff, редуktor группы + `stateSaver`,
+  пороговый скролл-гейт thinking 120dp, статус-бар — один
+  левый индикатор, токен-строка карточки = футер `↘=in+W`);
+  токены (B2 zero-write детект на обоих уровнях, B3 merge
+  usage по полям, B5 session total = in+out+R+W, B6a billed
+  usage компакции Err/empty через `turn_id` в synthetic ряд,
+  B4 legacy `normalize_usage` выровнен с роутером); стиль
+  (типографика поднята по шкале темы, токены → CompositionLocal,
+  dp-литералы в 11 файлах chat-ui/core-ui/agent 221→69,
+  `Formatters` дедуплицирован, `AragentAlpha`; backend: todo
+  Result→ApiError, poison-стиль, clippy warn unwrap/expect).
+  Конвенции закреплены в `docs/status/patterns.md`. Остатки:
+  B1 inclusive-`prompt_tokens` ждёт захвата сырого CPA-фрейма
+  с устройства; `log`-фасад и удаление мёртвого `thiserror`
+  заблокированы CI `--locked` до первого обновления
+  `Cargo.lock`; Err-ветка B6a без теста (empty покрыта).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
