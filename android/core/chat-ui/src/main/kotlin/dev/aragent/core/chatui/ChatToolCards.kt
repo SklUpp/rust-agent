@@ -248,6 +248,28 @@ internal fun CopyIconButton(
     }
 }
 
+/** Trailing ` | [+N/−M]` header segment with colored parts; no-op when empty. */
+private fun AnnotatedString.Builder.appendDiffStats(
+    stats: DiffStats,
+    addedColor: Color,
+    removedColor: Color,
+) {
+    if (stats.added <= 0 && stats.removed <= 0) return
+    append(" | [")
+    if (stats.added > 0) {
+        withStyle(SpanStyle(color = addedColor)) {
+            append("+${stats.added}")
+        }
+    }
+    if (stats.added > 0 && stats.removed > 0) append("/")
+    if (stats.removed > 0) {
+        withStyle(SpanStyle(color = removedColor)) {
+            append("−${stats.removed}")
+        }
+    }
+    append("]")
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ToolExecutionCard(
@@ -323,21 +345,6 @@ fun ToolExecutionCard(
                         withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface.copy(alpha = runningAlpha))) {
                             append(presentation.header.dropLast(diffSuffix.length))
                         }
-                        if (diffSuffix.isNotEmpty()) {
-                            append(" [")
-                            if (diffStats.added > 0) {
-                                withStyle(SpanStyle(color = statusColors.success)) {
-                                    append("+${diffStats.added}")
-                                }
-                            }
-                            if (diffStats.added > 0 && diffStats.removed > 0) append("/")
-                            if (diffStats.removed > 0) {
-                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) {
-                                    append("−${diffStats.removed}")
-                                }
-                            }
-                            append("]")
-                        }
                         if (presentation.collapsedInput.isNotBlank()) {
                             append(" | ")
                             append(middleTruncate(presentation.collapsedInput.withoutWorkspaceRoot(LocalWorkspaceRoot.current)))
@@ -352,6 +359,11 @@ fun ToolExecutionCard(
                                 append(it)
                             }
                         }
+                        appendDiffStats(
+                            stats = diffStats,
+                            addedColor = statusColors.success,
+                            removedColor = MaterialTheme.colorScheme.error,
+                        )
                     },
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
@@ -475,13 +487,11 @@ fun GroupedToolExecutionCard(
         val stats = diffStatsOf(presentation.diffLines)
         DiffStats(added = acc.added + stats.added, removed = acc.removed + stats.removed)
     }
-    val groupTitle = (contextGroupLabel(tools) ?: (presentations.first().header
-        .dropLast(formatDiffStatsSuffix(presentations.first().diffLines).length) +
-        formatDiffStatsSuffix(groupDiffStats) +
-        " (${tools.size})")) +
-        groupProgressLabel(tools)?.let { " | $it" }.orEmpty()
-    val groupVerb = contextGroupLabel(tools) ?: presentations.first().header
+    val statusColors = LocalStatusColors.current
+    val contextLabel = contextGroupLabel(tools)
+    val groupVerb = contextLabel ?: presentations.first().header
         .dropLast(formatDiffStatsSuffix(presentations.first().diffLines).length)
+    val groupProgress = groupProgressLabel(tools)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -509,7 +519,15 @@ fun GroupedToolExecutionCard(
                     withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface.copy(alpha = runningAlpha))) {
                         append(groupVerb)
                     }
-                    append(groupTitle.removePrefix(groupVerb))
+                    if (contextLabel == null) {
+                        append(" (${tools.size})")
+                    }
+                    groupProgress?.let { append(" | $it") }
+                    appendDiffStats(
+                        stats = groupDiffStats,
+                        addedColor = statusColors.success,
+                        removedColor = MaterialTheme.colorScheme.error,
+                    )
                 },
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface,
