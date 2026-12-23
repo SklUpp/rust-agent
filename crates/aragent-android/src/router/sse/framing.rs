@@ -1,0 +1,898 @@
+//! SSE framing and payload parsing: data-line reading, multi-`data:`
+//! event assembly, choice/tool-delta payload parsing, the
+//! non-streaming JSON body fallback, and the byte-stream state
+//! machine that dispatches parsed chunks.
+
+use std::collections::VecDeque;
+
+use aragent_engine::{ApiError, ErrorCode, Result};
+use futures::{Stream, StreamExt};
+use serde_json::{Map, Value, json};
+
+use super::{
+	ChunkStream, MAX_SSE_ACCUMULATED_BYTES, MAX_SSE_LINE_BYTES, StopReason, StreamChunk,
+	ToolCallDelta,
+};
+use super::usage::{integral_count, parse_usage};
+
+pub(super) fn empty_chunk(is_done: bool) -> StreamChunk {
+	StreamChunk {
+		content: None,
+		reasoning: None,
+		refusal: None,
+		tool_call_deltas: Vec::new(),
+		usage: None,
+		is_done,
+		stop_reason: None,
+		finish_reason: None,
+		error_message: None,
+		embedded_error: None,
+	}
+}
+
+fn nonempty_string(value: Option<&Value>) -> Option<String> {
+	value
+		.and_then(Value::as_str)
+		.map(str::trim)
+		.filter(|text| !text.is_empty())
+		.map(str::to_string)
+}
+
+fn first_reasoning_text(object: &Map<String, Value>) -> Option<String> {
+	// Array-of-parts reasoning (some gateways) is joined like content
+	// parts; dropping it would glue the surrounding chunks together.
+	["reasoning_content", "reasoning", "reasoning_text"]
+		.into_iter()
+		.find_map(|key| extract_content(object.get(key)).or_else(|| nonempty_string(object.get(key))))
+}
+
+/// Normalize OpenAI `content` shapes: plain strings, nulls and arrays of text
+/// parts are all accepted so an unusual content shape cannot discard a valid
+/// tool call emitted in the same delta/frame.
+fn extract_content(value: Option<&Value>) -> Option<String> {
+	match value? {
+		Value::String(text) => (!text.is_empty()).then(|| text.clone()),
+		Value::Array(parts) => {
+			let mut text = String::new();
+			for part in parts {
+				match part {
+					Value::String(chunk) => text.push_str(chunk),
+					Value::Object(object) => {
+						if let Some(part_text) = object.get("text").and_then(Value::as_str) {
+							text.push_str(part_text);
+						}
+					},
+					_ => {},
+				}
+			}
+			(!text.is_empty()).then_some(text)
+		},
+		Value::Object(object) => nonempty_string(object.get("text")),
+		_ => None,
+	}
+}
+
+fn extract_refusal(value: Option<&Value>) -> Option<String> {
+	match value? {
+		Value::String(text) => (!text.is_empty()).then(|| text.clone()),
+		_ => None,
+	}
+}
+
+/// Split one `arguments` wire value into its string fragment and its
+/// formed-value fragment (exactly one is `Some`). Some
+/// OpenAI-compatible hosts stream an already-formed JSON value instead
+/// of a string fragment (OMP `openai-completions.ts:1282-1305`): the
+/// accumulator deep-merges those instead of concatenating bare JSON
+/// texts into invalid JSON.
+fn arguments_fragment(value: Option<&Value>) -> (Option<String>, Option<Value>) {
+	match value {
+		None | Some(Value::Null) => (None, None),
+		Some(Value::String(text)) => ((!text.is_empty()).then(|| text.clone()), None),
+		Some(other) => (None, Some(other.clone())),
+	}
+}
+
+fn describe_error_object(object: &Map<String, Value>) -> String {
+	let message = object
+		.get("message")
+		.and_then(Value::as_str)
+		.map(str::trim)
+		.filter(|text| !text.is_empty());
+	let kind = ["type", "code", "kind"]
+		.into_iter()
+		.find_map(|key| match object.get(key) {
+			Some(Value::String(value)) if !value.trim().is_empty() => Some(value.trim().to_string()),
+			Some(Value::Number(value)) => Some(value.to_string()),
+			_ => None,
+		});
+	match (kind, message) {
+		(Some(kind), Some(message)) => format!("{kind}: {message}"),
+		(Some(kind), None) => kind,
+		(None, Some(message)) => message.to_string(),
+		(None, None) => "provider returned an error".to_string(),
+	}
+}
+
+fn describe_error(error: &Value) -> Option<String> {
+	match error {
+		Value::Null => None,
+		Value::String(text) => {
+			let text = text.trim();
+			(!text.is_empty()).then(|| text.to_string())
+		},
+		Value::Object(object) => Some(describe_error_object(object)),
+		Value::Array(items) => {
+			let joined = items
+				.iter()
+				.filter_map(describe_error)
+				.collect::<Vec<_>>()
+				.join("; ");
+			(!joined.is_empty()).then_some(joined)
+		},
+		other => Some(other.to_string()),
+	}
+}
+
+/// Attach a bounded body snippet to a non-SSE JSON parse error. A body over
+/// the cap only records its size, so a credential can never survive as a
+/// truncated prefix; router-level redaction runs on the string value.
+fn with_json_body_detail(mut error: ApiError, body: &[u8]) -> ApiError {
+	let mut details = match error.details.take() {
+		Some(Value::Object(map)) => map,
+		Some(other) => {
+			let mut map = Map::new();
+			map.insert("context".to_string(), other);
+			map
+		},
+		None => Map::new(),
+	};
+	if body.len() <= 2048 {
+		details.insert("body".to_string(), Value::String(String::from_utf8_lossy(body).into_owned()));
+	} else {
+		details.insert("body_bytes".to_string(), json!(body.len()));
+	}
+	error.details = Some(Value::Object(details));
+	error
+}
+
+/// Retry delay carried inside an error object, when present:
+/// `retry_after_ms` verbatim, `retry_after` as seconds (OMP
+/// `turn-recovery.ts:1872-1877` parses both spellings off the wire).
+fn embedded_retry_after_ms(error: &Value) -> Option<u64> {
+	let object = error.as_object()?;
+	if let Some(ms) = ["retry_after_ms", "retryAfterMs"].into_iter().find_map(|key| object.get(key)).and_then(integral_count) {
+		return Some(ms);
+	}
+	let seconds = ["retry_after", "retryAfter"].into_iter().find_map(|key| object.get(key)).and_then(|value| match value {
+		Value::Number(number) => number.as_f64(),
+		Value::String(text) => text.trim().parse::<f64>().ok(),
+		_ => None,
+	})?;
+	(seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1000.0) as u64)
+}
+
+/// Map an in-band error's `type`/`code`/`status` to a retry class (OMP
+/// `openai-completions.ts:589-630`: `SERVICE_UNAVAILABLE`/`INTERNAL` →
+/// 503-class, `TOO_MANY_REQUESTS` → 429-class, `REQUEST_TIMEOUT` →
+/// 408-class, numeric codes in 400..=599 pass through; anything else
+/// stays a non-retryable protocol/runtime error).
+fn embedded_error_code(object: &Map<String, Value>) -> ErrorCode {
+	let tokens: Vec<String> = ["type", "code", "status", "status_code", "kind"]
+		.into_iter()
+		.filter_map(|key| object.get(key))
+		.filter_map(|value| match value {
+			Value::String(text) => Some(text.trim().to_ascii_lowercase()),
+			Value::Number(number) => Some(number.to_string()),
+			_ => None,
+		})
+		.collect();
+	for token in &tokens {
+		if token == "429" || token.contains("rate_limit") || token.contains("ratelimit") || token.contains("too_many") {
+			return ErrorCode::RateLimited;
+		}
+		if matches!(token.as_str(), "408" | "504") || token.contains("timeout") || token.contains("timed_out") {
+			return ErrorCode::Timeout;
+		}
+		if matches!(token.as_str(), "500" | "502" | "503" | "529")
+			|| token.contains("unavailable")
+			|| token.contains("internal")
+			|| token.contains("server_error")
+			|| token.contains("overload")
+			|| token.contains("capacity")
+		{
+			return ErrorCode::Unavailable;
+		}
+	}
+	ErrorCode::Protocol
+}
+
+/// Return an error carried in-band by a provider payload, if any.
+/// Transient classes map to their retryable codes instead of flattening
+/// everything to `Protocol` (which the engine loop never retries):
+/// `SERVICE_UNAVAILABLE`/`INTERNAL` → `Unavailable`, rate-limit →
+/// `RateLimited`, timeout → `Timeout` (OMP
+/// `openai-completions.ts:603-630`).
+fn embedded_error(object: &Map<String, Value>) -> Option<ApiError> {
+	if let Some(error) = object.get("error").filter(|value| !value.is_null()) {
+		let message =
+			describe_error(error).unwrap_or_else(|| "provider returned an error".to_string());
+		let mut api_error = ApiError::new(embedded_error_code(error.as_object().unwrap_or(object)), message);
+		api_error.retry_after_ms = embedded_retry_after_ms(error);
+		return Some(api_error);
+	}
+	let error_type = object
+		.get("type")
+		.and_then(Value::as_str)
+		.is_some_and(|kind| kind.eq_ignore_ascii_case("error"));
+	if error_type && !object.contains_key("choices") {
+		let mut api_error = ApiError::new(embedded_error_code(object), describe_error_object(object));
+		api_error.retry_after_ms = embedded_retry_after_ms(&Value::Object(object.clone()));
+		return Some(api_error);
+	}
+	None
+}
+
+fn primary_choice(choices: &[Value]) -> Result<Option<&Map<String, Value>>> {
+	if choices.is_empty() {
+		return Ok(None);
+	}
+	let mut first = None;
+	for choice in choices {
+		let object = choice.as_object().ok_or_else(|| {
+			ApiError::new(ErrorCode::Protocol, "router choice must be a JSON object")
+		})?;
+		if first.is_none() {
+			first = Some(object);
+		}
+		if object.get("index").and_then(Value::as_u64) == Some(0) {
+			return Ok(Some(object));
+		}
+	}
+	Ok(first)
+}
+
+fn parse_tool_call_deltas(value: Option<&Value>, streaming: bool) -> Result<Vec<ToolCallDelta>> {
+	let Some(value) = value.filter(|value| !value.is_null()) else {
+		return Ok(Vec::new());
+	};
+	let calls = value
+		.as_array()
+		.ok_or_else(|| ApiError::new(ErrorCode::Protocol, "router tool_calls must be an array"))?;
+	let batch_len = calls.len();
+	let mut deltas = Vec::with_capacity(calls.len());
+	for (position, call) in calls.iter().enumerate() {
+		let Some(call) = call.as_object() else {
+			return Err(ApiError::new(ErrorCode::Protocol, "router tool call must be a JSON object"));
+		};
+		let raw_index = call
+			.get("index")
+			.and_then(Value::as_u64)
+			.and_then(|index| usize::try_from(index).ok());
+		let (index, fallback_index) = if streaming {
+			match raw_index {
+				Some(index) => (Some(index), None),
+				None if batch_len > 1 => (None, Some(position)),
+				None => (None, None),
+			}
+		} else {
+			(raw_index.or(Some(position)), None)
+		};
+		let id = nonempty_string(call.get("id"));
+		let function = match call.get("function") {
+			None | Some(Value::Null) => None,
+			Some(Value::Object(function)) => Some(function),
+			Some(_) => {
+				return Err(ApiError::new(
+					ErrorCode::Protocol,
+					"router tool call function must be a JSON object",
+				));
+			},
+		};
+		let name = function
+			.and_then(|function| nonempty_string(function.get("name")))
+			.or_else(|| nonempty_string(call.get("name")));
+		let (arguments_delta, arguments_object) = match function
+			.and_then(|function| function.get("arguments"))
+			.map(|value| arguments_fragment(Some(value)))
+			.filter(|(text, object)| text.is_some() || object.is_some())
+		{
+			Some(parts) => parts,
+			None => arguments_fragment(call.get("arguments")),
+		};
+		deltas.push(ToolCallDelta { index, fallback_index, id, name, arguments_delta, arguments_object });
+	}
+	Ok(deltas)
+}
+
+struct ParsedMessageFields {
+	content: Option<String>,
+	reasoning: Option<String>,
+	refusal: Option<String>,
+	tool_call_deltas: Vec<ToolCallDelta>,
+}
+
+fn parse_message_fields(
+	object: &Map<String, Value>,
+	streaming: bool,
+) -> Result<ParsedMessageFields> {
+	Ok(ParsedMessageFields {
+		content: extract_content(object.get("content")),
+		reasoning: first_reasoning_text(object),
+		refusal: extract_refusal(object.get("refusal")),
+		tool_call_deltas: parse_tool_call_deltas(object.get("tool_calls"), streaming)?,
+	})
+}
+
+fn parse_choice(choice: &Map<String, Value>, streaming: bool) -> Result<StreamChunk> {
+	let delta = match choice.get("delta") {
+		None | Some(Value::Null) => None,
+		Some(Value::Object(delta)) => Some(delta),
+		Some(_) => {
+			return Err(ApiError::new(
+				ErrorCode::Protocol,
+				"router choice delta must be a JSON object",
+			));
+		},
+	};
+	let message = match choice.get("message") {
+		None | Some(Value::Null) => None,
+		Some(Value::Object(message)) => Some(message),
+		Some(_) => {
+			return Err(ApiError::new(
+				ErrorCode::Protocol,
+				"router choice message must be a JSON object",
+			));
+		},
+	};
+	let payload = match delta.or(message) {
+		Some(payload) => parse_message_fields(payload, streaming)?,
+		None => ParsedMessageFields {
+			content: None,
+			reasoning: None,
+			refusal: None,
+			tool_call_deltas: Vec::new(),
+		},
+	};
+	let finish_reason = choice
+		.get("finish_reason")
+		.and_then(Value::as_str)
+		.map(str::to_string);
+	let (stop_reason, error_message) = match finish_reason.as_deref() {
+		Some(reason) => {
+			let (mapped, message) = map_openai_finish_reason(reason);
+			(Some(mapped), message)
+		},
+		None => (None, None),
+	};
+	Ok(StreamChunk {
+		content: payload.content,
+		reasoning: payload.reasoning,
+		refusal: payload.refusal,
+		tool_call_deltas: payload.tool_call_deltas,
+		usage: None,
+		is_done: false,
+		stop_reason,
+		finish_reason,
+		error_message,
+		embedded_error: None,
+	})
+}
+
+/// Map an OpenAI-compatible `finish_reason` to a local stop reason.
+///
+/// Mirrors `map_openai_finish_reason` in `crates/pi-agent/src/provider.rs`:
+/// reasons are folded to lowercase because some gateways fronting Gemini emit
+/// `STOP`/`MAX_TOKENS`, and error-like/unknown reasons stay terminal errors.
+fn map_openai_finish_reason(reason: &str) -> (StopReason, Option<String>) {
+	match reason.to_ascii_lowercase().as_str() {
+		"stop" | "end" => (StopReason::Stop, None),
+		"length" | "max_tokens" => (StopReason::Length, None),
+		"function_call" | "tool_calls" => (StopReason::ToolUse, None),
+		"content_filter" => {
+			(StopReason::Error, Some("Provider finish_reason: content_filter".to_string()))
+		},
+		"network_error" => {
+			(StopReason::Error, Some("Provider finish_reason: network_error".to_string()))
+		},
+		"error" => (StopReason::Error, Some("Provider returned error finish_reason".to_string())),
+		"insufficient_system_resource" => (
+			StopReason::Error,
+			Some("Provider returned error finish_reason: insufficient_system_resource".to_string()),
+		),
+		_ => (StopReason::Error, Some(format!("Provider finish_reason: {reason}"))),
+	}
+}
+
+/// Parse one dispatched SSE event payload (the joined `data:` lines of
+/// one event, OMP `utils/stream.ts:340-365`).
+///
+/// Returns `None` for frames that carry nothing the completions loop
+/// consumes — `{}` pings and other choice-less, usage-less objects are
+/// skipped, not protocol errors (OMP `openai-completions.ts:1120-1133`).
+/// A frame carrying both an in-band error and choices/usage parses to a
+/// chunk with `embedded_error` set so the accumulator can apply its
+/// content/usage before raising; a pure error frame errors directly.
+/// Malformed JSON and non-object frames stay protocol errors.
+fn parse_sse_data(data: &str) -> Option<Result<StreamChunk>> {
+	let data = data.trim();
+	if data == "[DONE]" {
+		return Some(Ok(empty_chunk(true)));
+	}
+	let value: Value = match serde_json::from_str(data) {
+		Ok(value) => value,
+		Err(_) => {
+			return Some(Err(ApiError::new(ErrorCode::Protocol, "invalid router SSE JSON frame")));
+		},
+	};
+	let Some(object) = value.as_object() else {
+		return Some(Err(ApiError::new(
+			ErrorCode::Protocol,
+			"router SSE frame must be a JSON object",
+		)));
+	};
+	let embedded = embedded_error(object);
+	let recognized =
+		object.contains_key("choices") || object.get("usage").is_some_and(Value::is_object);
+	if !recognized {
+		return match embedded {
+			Some(error) => Some(Err(error)),
+			None => None,
+		};
+	}
+	let choices: &[Value] = match object.get("choices") {
+		None | Some(Value::Null) => &[][..],
+		Some(Value::Array(choices)) => choices.as_slice(),
+		Some(_) => {
+			return Some(Err(ApiError::new(
+				ErrorCode::Protocol,
+				"router SSE choices must be an array",
+			)));
+		},
+	};
+	let mut chunk = match primary_choice(choices) {
+		Ok(Some(choice)) => match parse_choice(choice, true) {
+			Ok(mut chunk) => {
+				// Fall back to `choices[0].usage` when the top-level usage
+				// is absent (vLLM-style hosts; OMP
+				// `openai-completions.ts:1134-1140`).
+				chunk.usage = parse_usage(object.get("usage"))
+					.or_else(|| parse_usage(choice.get("usage")));
+				chunk
+			},
+			Err(error) => return Some(Err(error)),
+		},
+		Ok(None) => {
+			let mut chunk = empty_chunk(false);
+			chunk.usage = parse_usage(object.get("usage"));
+			chunk
+		},
+		Err(error) => return Some(Err(error)),
+	};
+	chunk.embedded_error = embedded;
+	Some(Ok(chunk))
+}
+
+/// Parse one SSE line (`data: {...}` / `data: [DONE]`).
+///
+/// Returns `None` for lines that carry no payload (blank lines, `:`
+/// comments, `event:`/`id:`/`retry:` fields and any other unknown field
+/// line, which the SSE framing rules simply ignore — OMP
+/// `utils/stream.ts:340-365`). Multi-`data:` events are joined by
+/// [`sse_stream`] before dispatch; this single-line entry point remains
+/// for direct `data:` lines and tests.
+pub(crate) fn parse_sse_line(line: &str) -> Option<Result<StreamChunk>> {
+	let trimmed = line.trim();
+	trimmed.strip_prefix("data:").and_then(|data| parse_sse_data(data.trim()))
+}
+
+/// Parse a non-streaming OpenAI chat-completion JSON body (or an in-band error
+/// payload returned despite `stream: true`) into one synthetic terminal chunk.
+///
+/// Secret redaction happens in the router (which holds the API key); this
+/// parser itself adds no body snippet, while the non-SSE fallback in
+/// [`sse_stream`] and the router attach a bounded raw body snippet on errors.
+pub(crate) fn parse_completion_json(body: &[u8]) -> Result<StreamChunk> {
+	if body.iter().all(|byte| byte.is_ascii_whitespace()) {
+		return Err(ApiError::new(ErrorCode::Protocol, "router returned an empty response body"));
+	}
+	let value: Value = serde_json::from_slice(body)
+		.map_err(|_| ApiError::new(ErrorCode::Protocol, "router returned invalid JSON response"))?;
+	let Some(object) = value.as_object() else {
+		return Err(ApiError::new(ErrorCode::Protocol, "router JSON response must be an object"));
+	};
+	let embedded = embedded_error(object);
+	let Some(choices_value) = object.get("choices") else {
+		if let Some(error) = embedded {
+			return Err(error);
+		}
+		if let Some(message) = ["message", "detail"]
+			.into_iter()
+			.find_map(|key| nonempty_string(object.get(key)))
+		{
+			return Err(ApiError::new(ErrorCode::Protocol, format!("provider error: {message}")));
+		}
+		return Err(ApiError::new(ErrorCode::Protocol, "router JSON response has no choices"));
+	};
+	let choices = choices_value
+		.as_array()
+		.ok_or_else(|| ApiError::new(ErrorCode::Protocol, "router choices must be an array"))?;
+	let choice = primary_choice(choices)?.ok_or_else(|| {
+		ApiError::new(ErrorCode::Protocol, "router returned a completion without choices")
+	})?;
+	let mut chunk = parse_choice(choice, false)?;
+	chunk.is_done = true;
+	chunk.usage = parse_usage(object.get("usage")).or_else(|| parse_usage(choice.get("usage")));
+	chunk.embedded_error = embedded;
+	Ok(chunk)
+}
+
+
+/// A body whose first meaningful byte is `{` or `[` is a non-SSE JSON
+/// response (some routers ignore `stream: true`), not an SSE record.
+fn line_looks_like_json(line: &[u8]) -> bool {
+	let Some(offset) = line.iter().position(|byte| !byte.is_ascii_whitespace()) else {
+		return false;
+	};
+	matches!(line[offset], b'{' | b'[')
+}
+
+/// Turn a raw byte stream of SSE records into parsed chunks.
+///
+/// Adapted from `sse_stream` in `crates/pi-agent/src/provider.rs`.
+/// Transport-agnostic: any `Stream` of byte-ish `Result` items works, which
+/// keeps the framing logic testable without a network.
+///
+/// Records may be split across transport chunks and the stream may end without
+/// a trailing newline; both are handled by buffering until `\n` and flushing
+/// the tail on EOF. Events are framed by blank lines: successive `data:`
+/// lines join with `\n` before dispatch, and unknown field lines are
+/// ignored (OMP `utils/stream.ts:340-365`). `[DONE]` terminates the
+/// stream. EOF after a `finish_reason` also terminates it: the final
+/// reason is carried on a synthetic done chunk.
+pub(crate) fn sse_stream<S, B>(body: S) -> ChunkStream
+where
+	S: Stream<Item = Result<B>> + Send + Unpin + 'static,
+	B: AsRef<[u8]> + Send + 'static,
+{
+	struct State<S> {
+		body: S,
+		buf: Vec<u8>,
+		/// Start offset of the next unconsumed line in `buf`.
+		start: usize,
+		pending: VecDeque<StreamChunk>,
+		done: bool,
+		/// Last terminal reason seen, used to close an EOF without `[DONE]`.
+		stop_reason: Option<StopReason>,
+		finish_reason: Option<String>,
+		error_message: Option<String>,
+		/// True once any non-empty SSE transcript line has been seen.
+		seen_line: bool,
+		/// Buffered non-SSE JSON body after detecting a `{`/`[` first line.
+		json: Option<Vec<u8>>,
+		/// `data:` payloads of the event currently being framed; joined
+		/// with `\n` and dispatched on the blank line (OMP
+		/// `utils/stream.ts:340-365`).
+		event_data: Vec<String>,
+	}
+
+	/// Remember the terminal reason a parsed chunk carried.
+	fn record_terminal(
+		chunk: &StreamChunk,
+		stop_reason: &mut Option<StopReason>,
+		finish_reason: &mut Option<String>,
+		error_message: &mut Option<String>,
+	) {
+		if chunk.stop_reason.is_some()
+			|| chunk.finish_reason.is_some()
+			|| chunk.error_message.is_some()
+		{
+			*stop_reason = chunk.stop_reason;
+			*finish_reason = chunk.finish_reason.clone();
+			*error_message = chunk.error_message.clone();
+		}
+	}
+
+	/// Synthetic terminal chunk for a body that ended after `finish_reason`.
+	fn terminal_chunk(
+		stop_reason: Option<StopReason>,
+		finish_reason: Option<String>,
+		error_message: Option<String>,
+	) -> StreamChunk {
+		StreamChunk {
+			content: None,
+			reasoning: None,
+			refusal: None,
+			tool_call_deltas: Vec::new(),
+			usage: None,
+			is_done: true,
+			stop_reason,
+			finish_reason,
+			error_message,
+			embedded_error: None,
+		}
+	}
+
+	/// Payload of one `data:` line (one optional leading space is
+	/// framing, not payload), or `None` for any other field line.
+	fn data_value(line: &str) -> Option<String> {
+		let rest = line.trim_start().strip_prefix("data:")?;
+		Some(rest.strip_prefix(' ').unwrap_or(rest).to_string())
+	}
+
+	/// Join the framed `data:` lines of one event with `\n` and parse
+	/// the dispatched payload (OMP `utils/stream.ts:340-365`).
+	fn dispatch_event(event_data: &mut Vec<String>) -> Option<Result<StreamChunk>> {
+		if event_data.is_empty() {
+			return None;
+		}
+		let data = event_data.join("\n");
+		event_data.clear();
+		parse_sse_data(&data)
+	}
+
+	futures::stream::unfold(
+		State {
+			body,
+			buf: Vec::new(),
+			start: 0,
+			pending: VecDeque::new(),
+			done: false,
+			stop_reason: None,
+			finish_reason: None,
+			error_message: None,
+			seen_line: false,
+			json: None,
+			event_data: Vec::new(),
+		},
+		|mut st| async move {
+			loop {
+				if let Some(chunk) = st.pending.pop_front() {
+					if chunk.is_done {
+						st.done = true;
+					}
+					return Some((Ok(chunk), st));
+				}
+				if st.done {
+					return None;
+				}
+
+				if st.json.is_some() {
+					match st.body.next().await {
+						Some(Ok(bytes)) => {
+							let bytes = bytes.as_ref();
+							let buffered = st.json.as_ref().map_or(0, |json| json.len());
+							if buffered.saturating_add(bytes.len()) > MAX_SSE_ACCUMULATED_BYTES {
+								st.done = true;
+								return Some((
+									Err(ApiError::new(
+										ErrorCode::Protocol,
+										format!(
+											"router JSON response exceeded {MAX_SSE_ACCUMULATED_BYTES} bytes"
+										),
+									)),
+									st,
+								));
+							}
+							if let Some(json) = st.json.as_mut() {
+								json.extend_from_slice(bytes);
+							}
+							continue;
+						},
+						Some(Err(err)) => {
+							st.done = true;
+							return Some((Err(err), st));
+						},
+						None => {
+							let json = st.json.take().expect("json mode");
+							match parse_completion_json(&json) {
+								Ok(chunk) => {
+									record_terminal(
+										&chunk,
+										&mut st.stop_reason,
+										&mut st.finish_reason,
+										&mut st.error_message,
+									);
+									st.pending.push_back(chunk);
+								},
+								Err(err) => {
+									st.done = true;
+									return Some((Err(with_json_body_detail(err, &json)), st));
+								},
+							}
+							continue;
+						},
+					}
+				}
+
+				if let Some(relative) = st.buf[st.start..].iter().position(|byte| *byte == b'\n') {
+					let line_start = st.start;
+					let line_end = line_start + relative;
+					if !st.seen_line && line_looks_like_json(&st.buf[line_start..=line_end]) {
+						let json = st.buf[line_start..].to_vec();
+						if json.len() > MAX_SSE_ACCUMULATED_BYTES {
+							st.done = true;
+							return Some((
+								Err(ApiError::new(
+									ErrorCode::Protocol,
+									format!(
+										"router JSON response exceeded {MAX_SSE_ACCUMULATED_BYTES} bytes"
+									),
+								)),
+								st,
+							));
+						}
+						st.buf.clear();
+						st.start = 0;
+						st.seen_line = true;
+						st.json = Some(json);
+						continue;
+					}
+					let line_bytes = st.buf[line_start..line_end].to_vec();
+					let line_text = match std::str::from_utf8(&line_bytes) {
+						Ok(text) => text.to_string(),
+						Err(_) => {
+							st.done = true;
+							return Some((
+								Err(ApiError::new(
+									ErrorCode::Protocol,
+									"router SSE line is not UTF-8",
+								)),
+								st,
+							));
+						},
+					};
+					if line_bytes.iter().any(|byte| !byte.is_ascii_whitespace()) {
+						st.seen_line = true;
+					}
+					st.start = line_end + 1;
+					if st.start == st.buf.len() {
+						st.buf.clear();
+						st.start = 0;
+					}
+					let content = line_text.strip_suffix('\r').unwrap_or(&line_text);
+					if content.trim().is_empty() {
+						// Blank line dispatches the framed event.
+						match dispatch_event(&mut st.event_data) {
+							None => {},
+							Some(Ok(chunk)) => {
+								record_terminal(
+									&chunk,
+									&mut st.stop_reason,
+									&mut st.finish_reason,
+									&mut st.error_message,
+								);
+								st.pending.push_back(chunk);
+							},
+							Some(Err(err)) => {
+								st.done = true;
+								return Some((Err(err), st));
+							},
+						}
+					} else if let Some(value) = data_value(content) {
+						st.event_data.push(value);
+					}
+					// Any other field line (`event:`/`id:`/`retry:`/unknown)
+					// is framing metadata and is ignored.
+					continue;
+				}
+
+				// All complete lines are consumed; drop the consumed prefix once
+				// before polling for another transport chunk.
+				if st.start > 0 {
+					st.buf.drain(..st.start);
+					st.start = 0;
+				}
+
+				match st.body.next().await {
+					Some(Ok(bytes)) => {
+						let bytes = bytes.as_ref();
+						// Each newline starts a fresh line: the first segment
+						// continues the pending line in `buf`, later segments
+						// are whole lines inside this chunk. Every one must fit.
+						let mut pending = st.buf.len();
+						for segment in bytes.split(|byte| *byte == b'\n') {
+							if pending + segment.len() > MAX_SSE_LINE_BYTES {
+								st.done = true;
+								return Some((
+									Err(ApiError::new(
+										ErrorCode::Protocol,
+										format!("router SSE line exceeded {MAX_SSE_LINE_BYTES} bytes"),
+									)),
+									st,
+								));
+							}
+							pending = 0;
+						}
+						st.buf.extend_from_slice(bytes);
+					},
+					Some(Err(err)) => {
+						st.done = true;
+						return Some((Err(err), st));
+					},
+					None => {
+						st.done = true;
+						// Flush the tail record first: it may carry the terminal
+						// reason or trailing usage trailer.
+						let mut tail_done = false;
+						if st.start < st.buf.len() {
+							let tail = st.buf[st.start..].to_vec();
+							if !st.seen_line && line_looks_like_json(&tail) {
+								match parse_completion_json(&tail) {
+									Ok(chunk) => {
+										record_terminal(
+											&chunk,
+											&mut st.stop_reason,
+											&mut st.finish_reason,
+											&mut st.error_message,
+										);
+										tail_done = chunk.is_done;
+										st.pending.push_back(chunk);
+									},
+									Err(err) => {
+										let error = with_json_body_detail(err, &tail);
+										return Some((Err(error), st));
+									},
+								}
+							} else {
+								match std::str::from_utf8(&tail) {
+									Err(_) => {
+										return Some((
+											Err(ApiError::new(
+												ErrorCode::Protocol,
+												"router SSE line is not UTF-8",
+											)),
+											st,
+										));
+									},
+									Ok(text) => {
+										let content = text.strip_suffix('\r').unwrap_or(text);
+										if let Some(value) = data_value(content) {
+											st.event_data.push(value);
+										}
+									},
+								}
+							}
+							st.buf.clear();
+							st.start = 0;
+						}
+						// Dispatch any event still framed at EOF (the stream
+						// ended without its blank line).
+						match dispatch_event(&mut st.event_data) {
+							None => {},
+							Some(Ok(chunk)) => {
+								record_terminal(
+									&chunk,
+									&mut st.stop_reason,
+									&mut st.finish_reason,
+									&mut st.error_message,
+								);
+								tail_done = chunk.is_done;
+								st.pending.push_back(chunk);
+							},
+							Some(Err(err)) => return Some((Err(err), st)),
+						}
+						// A closed body after `finish_reason` is a complete turn;
+						// synthesize the terminator so the router sees `is_done`.
+						if !tail_done
+							&& (st.stop_reason.is_some()
+								|| st.finish_reason.is_some()
+								|| st.error_message.is_some())
+						{
+							st.pending.push_back(terminal_chunk(
+								st.stop_reason,
+								st.finish_reason.clone(),
+								st.error_message.clone(),
+							));
+						}
+						if st.pending.is_empty() {
+							return None;
+						}
+						continue;
+					},
+				}
+			}
+		},
+	)
+	.boxed()
+}
