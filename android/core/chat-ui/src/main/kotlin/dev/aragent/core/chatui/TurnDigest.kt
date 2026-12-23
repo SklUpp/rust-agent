@@ -234,7 +234,7 @@ fun TurnDigestRow(
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
         }
-        if (expanded) {
+        FoldVisibility(visible = expanded) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(top = LocalAragentSpacingTokens.current.xs),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
@@ -303,7 +303,7 @@ fun TurnDigestRow(
                     "other" -> otherTools
                     else -> emptyList()
                 }
-                if (categoryTools.isNotEmpty()) {
+                FoldVisibility(visible = categoryTools.isNotEmpty()) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(top = LocalAragentSpacingTokens.current.xs),
                         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),

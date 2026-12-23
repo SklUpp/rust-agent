@@ -238,8 +238,8 @@ internal data class ToolPresentation(
      *  `$ ` copy-text prefix; ast_edit joins its `paths` (see
      *  [targetLinePresentation]). */
     val targetLine: String = "",
-    /** Scalar non-default metadata facts for the expanded row
-     *  (`key: value` segments); empty = row omitted. */
+    /** Scalar non-default metadata facts shown as header segments after
+     *  the collapsed input (`key: value` segments); empty = none. */
     val factsLines: List<String> = emptyList(),
     val images: List<ToolImageBlock> = emptyList(),
     /** Grep matches grouped by file (expanded view); empty for non-grep
@@ -918,16 +918,17 @@ private fun targetLinePresentation(
     return if (toolName == "bash" || toolName == "shell") "$ $collapsedInput" else collapsedInput
 }
 
-/** Expanded facts row segments (bare values joined by ` · ` at render),
- *  scalar metadata only, present-and-non-default only (defaults pinned
- *  to the engine schema: bash timeout 300, eval timeout 120,
- *  web_search limit 10, grep/glob gitignore true, grep case true,
- *  read offset / grep context+skip / ast_grep skip 0). Segment forms:
- *  string/number = bare value, timeout = value+`s`, true-flag = bare key,
- *  false-fact = `!`key. Whitelist per tool; edit-family, write and think
- *  carry none (diff stats / path / payload already declare it).
- *  Default/custom tools fall back to bare generic values (header-declared
- *  keys dropped). Unparseable args are silently empty — never raw JSON. */
+/** Header facts segments (bare values joined by ` · ` at render in the
+ *  collapsed card header), scalar metadata only, present-and-non-default
+ *  only (defaults pinned to the engine schema: bash timeout 300,
+ *  eval timeout 120, web_search limit 10, grep/glob gitignore true,
+ *  grep case true, read offset / grep context+skip / ast_grep skip 0).
+ *  Segment forms: string/number = bare value, timeout = value+`s`,
+ *  true-flag = bare key, false-fact = `!`key. Whitelist per tool;
+ *  edit-family, write and think carry none (diff stats / path / payload
+ *  already declare it). Default/custom tools fall back to bare generic
+ *  values (header-declared keys dropped). Unparseable args are silently
+ *  empty — never raw JSON. */
 private fun factsPresentation(
     toolName: String,
     args: Map<String, JsonValue>?,
@@ -1261,6 +1262,92 @@ internal fun splitVerbatimLines(text: String): List<String> {
     if (text.isEmpty()) return emptyList()
     val lines = text.split('\n')
     return if (lines.size > 1 && lines.last().isEmpty()) lines.dropLast(1) else lines
+}
+
+/** Expanded Target row visibility: shown only when the full target line
+ *  carries information the collapsed header segment does not (glob /
+ *  ast_grep `pattern in path`, ast_edit joined paths). Bash/shell targets
+ *  carry the `$ ` copy prefix, so they compare against `"$ " + collapsed`. */
+internal fun shouldShowExpandedTarget(presentation: ToolPresentation, isShell: Boolean): Boolean {
+    val target = presentation.targetLine
+    if (target.isBlank()) return false
+    val headerSegment = if (isShell) "$ " + presentation.collapsedInput else presentation.collapsedInput
+    return target != headerSegment
+}
+
+/** Lines visible in a capped verbatim section: head-kept by default,
+ *  tail-kept (shell output) when [keepTail]; all lines when [showAll]
+ *  or the text already fits [cap]. */
+internal fun visibleVerbatimLines(
+    allLines: List<String>,
+    showAll: Boolean,
+    keepTail: Boolean = false,
+    cap: Int = 40,
+): List<String> = when {
+    showAll || allLines.size <= cap -> allLines
+    keepTail -> allLines.takeLast(cap)
+    else -> allLines.take(cap)
+}
+
+/** Context lines kept on each side of a folded diff gap. */
+internal const val DIFF_CONTEXT_KEEP = 4
+
+/** Unchanged runs longer than this fold into a gap bar. */
+internal const val DIFF_FOLD_THRESHOLD = 8
+
+/** Extra hidden lines revealed per gap-bar tap. */
+internal const val DIFF_GAP_EXPAND_STEP = 20
+
+/** One rendered row of a diff: a source line, or a folded unchanged gap
+ *  hiding [DiffDisplayRow.Gap.hidden] lines behind a tappable bar. */
+internal sealed interface DiffDisplayRow {
+    data class Line(val line: DiffLine) : DiffDisplayRow
+    data class Gap(val gapIndex: Int, val hidden: Int) : DiffDisplayRow
+}
+
+/** Fold unchanged runs longer than [DIFF_FOLD_THRESHOLD]: keep
+ *  [DIFF_CONTEXT_KEEP] lines adjacent to a neighboring change (4 head +
+ *  4 tail for a mid-diff run; the change-adjacent side only for a
+ *  leading/trailing run) and collapse the rest into a
+ *  [DiffDisplayRow.Gap]. [gapExpanded] maps gap index to extra hidden
+ *  lines already revealed (shown contiguously after the kept head). */
+internal fun diffDisplayRows(
+    lines: List<DiffLine>,
+    gapExpanded: Map<Int, Int> = emptyMap(),
+): List<DiffDisplayRow> {
+    val rows = ArrayList<DiffDisplayRow>(lines.size)
+    var gapIndex = 0
+    var i = 0
+    while (i < lines.size) {
+        if (lines[i].kind != DiffKind.Context) {
+            rows += DiffDisplayRow.Line(lines[i])
+            i++
+            continue
+        }
+        var j = i + 1
+        while (j < lines.size && lines[j].kind == DiffKind.Context) j++
+        val runLength = j - i
+        if (runLength <= DIFF_FOLD_THRESHOLD) {
+            for (k in i until j) rows += DiffDisplayRow.Line(lines[k])
+        } else {
+            val hasBefore = i > 0
+            val hasAfter = j < lines.size
+            val prefix = if (hasBefore || !hasAfter) DIFF_CONTEXT_KEEP else 0
+            val suffix = if (hasAfter || !hasBefore) DIFF_CONTEXT_KEEP else 0
+            val hiddenTotal = runLength - prefix - suffix
+            val extra = (gapExpanded[gapIndex] ?: 0).coerceIn(0, hiddenTotal)
+            val headEnd = i + prefix + extra
+            for (k in i until headEnd) rows += DiffDisplayRow.Line(lines[k])
+            val remainingHidden = hiddenTotal - extra
+            if (remainingHidden > 0) {
+                rows += DiffDisplayRow.Gap(gapIndex = gapIndex, hidden = remainingHidden)
+            }
+            for (k in j - suffix until j) rows += DiffDisplayRow.Line(lines[k])
+            gapIndex++
+        }
+        i = j
+    }
+    return rows
 }
 
 private fun pathFromPatch(raw: String): String? {

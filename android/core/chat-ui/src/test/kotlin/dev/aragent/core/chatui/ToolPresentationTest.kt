@@ -460,4 +460,101 @@ class ToolPresentationTest {
         assertEquals("", p.argsText)
         assertEquals(listOf("5"), p.factsLines)
     }
+    // ---- shouldShowExpandedTarget / visibleVerbatimLines ----
+
+    @Test
+    fun expandedTargetHiddenWhenHeaderAlreadyShowsIt() {
+        val bash = presentation("bash", """{"command":"ls -la"}""")
+        assertEquals("$ ls -la", bash.targetLine)
+        assertEquals(false, shouldShowExpandedTarget(bash, isShell = true))
+        assertEquals(true, shouldShowExpandedTarget(bash, isShell = false))
+        val read = presentation("read", """{"path":"x.kt"}""")
+        assertEquals(false, shouldShowExpandedTarget(read, isShell = false))
+    }
+
+    @Test
+    fun expandedTargetShownWhenItDiffersFromCollapsedSegment() {
+        val glob = presentation("glob", """{"pattern":"*.kt","path":"src"}""")
+        assertEquals("*.kt in src", glob.targetLine)
+        assertEquals(true, shouldShowExpandedTarget(glob, isShell = false))
+        val blank = presentation("think", """{"thoughts":"hi"}""")
+        assertEquals(false, shouldShowExpandedTarget(blank, isShell = false))
+    }
+
+    @Test
+    fun visibleVerbatimLinesHeadKeepsFirstAndTailKeepsLast() {
+        val lines = (1..50).map { "l$it" }
+        val head = visibleVerbatimLines(lines, showAll = false)
+        assertEquals(40, head.size)
+        assertEquals("l1", head.first())
+        assertEquals("l40", head.last())
+        val tail = visibleVerbatimLines(lines, showAll = false, keepTail = true)
+        assertEquals(40, tail.size)
+        assertEquals("l11", tail.first())
+        assertEquals("l50", tail.last())
+        assertEquals(lines, visibleVerbatimLines(lines, showAll = true, keepTail = true))
+        assertEquals(listOf("a", "b"), visibleVerbatimLines(listOf("a", "b"), showAll = false, keepTail = true))
+    }
+
+    // ---- diffDisplayRows ----
+
+    private fun ctxRun(count: Int, offset: Int = 0): List<DiffLine> =
+        (1..count).map { DiffLine(text = "c${offset + it}", kind = DiffKind.Context) }
+
+    private fun rowTexts(rows: List<DiffDisplayRow>): List<String> = rows.map { row ->
+        when (row) {
+            is DiffDisplayRow.Line -> row.line.text
+            is DiffDisplayRow.Gap -> "hidden:${row.hidden}"
+        }
+    }
+
+    @Test
+    fun diffDisplayRowsFoldsLongMiddleContextRun() {
+        val lines = listOf(DiffLine("+new", DiffKind.Added)) + ctxRun(20) +
+            listOf(DiffLine("-old", DiffKind.Removed))
+        val rows = diffDisplayRows(lines)
+        assertEquals(
+            listOf("+new", "c1", "c2", "c3", "c4", "hidden:12", "c17", "c18", "c19", "c20", "-old"),
+            rowTexts(rows),
+        )
+        assertEquals(0, (rows[5] as DiffDisplayRow.Gap).gapIndex)
+    }
+
+    @Test
+    fun diffDisplayRowsKeepsShortContextRunsUnfolded() {
+        val lines = listOf(DiffLine("+new", DiffKind.Added)) + ctxRun(8) +
+            listOf(DiffLine("-old", DiffKind.Removed))
+        val rows = diffDisplayRows(lines)
+        assertEquals(10, rows.size)
+        assertTrue(rows.none { it is DiffDisplayRow.Gap })
+    }
+
+    @Test
+    fun diffDisplayRowsGapTapRevealsMoreLinesAndCapsAtRunEnd() {
+        val lines = listOf(DiffLine("+new", DiffKind.Added)) + ctxRun(20) +
+            listOf(DiffLine("-old", DiffKind.Removed))
+        val partial = diffDisplayRows(lines, gapExpanded = mapOf(0 to 5))
+        assertEquals(
+            listOf("+new") + (1..9).map { "c$it" } + listOf("hidden:7") +
+                listOf("c17", "c18", "c19", "c20", "-old"),
+            rowTexts(partial),
+        )
+        val full = diffDisplayRows(lines, gapExpanded = mapOf(0 to 20))
+        assertEquals(22, full.size)
+        assertTrue(full.none { it is DiffDisplayRow.Gap })
+    }
+
+    @Test
+    fun diffDisplayRowsLeadingAndTrailingRunsKeepChangeAdjacentSide() {
+        val leading = ctxRun(12) + listOf(DiffLine("+new", DiffKind.Added))
+        assertEquals(
+            listOf("hidden:8", "c9", "c10", "c11", "c12", "+new"),
+            rowTexts(diffDisplayRows(leading)),
+        )
+        val trailing = listOf(DiffLine("+new", DiffKind.Added)) + ctxRun(12)
+        assertEquals(
+            listOf("+new", "c1", "c2", "c3", "c4", "hidden:8"),
+            rowTexts(diffDisplayRows(trailing)),
+        )
+    }
 }

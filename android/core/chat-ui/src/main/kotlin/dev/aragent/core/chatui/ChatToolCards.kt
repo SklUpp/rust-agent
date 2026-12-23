@@ -7,6 +7,13 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
@@ -49,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -273,7 +281,7 @@ fun ToolExecutionCard(
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val runningAlpha = rememberRunningTitleAlpha(tool.running)
-    val titleColor = accent.copy(alpha = runningAlpha)
+    val titleColor = accent
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val statusColors = LocalStatusColors.current
@@ -308,7 +316,9 @@ fun ToolExecutionCard(
                 val diffSuffix = formatDiffStatsSuffix(diffStats)
                 Text(
                     text = buildAnnotatedString {
-                        append(presentation.header.dropLast(diffSuffix.length))
+                        withStyle(SpanStyle(color = accent.copy(alpha = runningAlpha))) {
+                            append(presentation.header.dropLast(diffSuffix.length))
+                        }
                         if (diffSuffix.isNotEmpty()) {
                             append(" [")
                             if (diffStats.added > 0) {
@@ -327,6 +337,10 @@ fun ToolExecutionCard(
                         if (presentation.collapsedInput.isNotBlank()) {
                             append(" · ")
                             append(middleTruncate(presentation.collapsedInput.withoutWorkspaceRoot(LocalWorkspaceRoot.current)))
+                        }
+                        presentation.factsLines.forEach { fact ->
+                            append(" · ")
+                            append(fact)
                         }
                         toolElapsedLabel(tool)?.let {
                             withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
@@ -378,15 +392,20 @@ fun ToolExecutionCard(
             }
             Box(modifier = Modifier.padding(start = 18.dp)) {
                 Column {
-                    if (expanded) {
+                    FoldVisibility(visible = expanded) {
                         ExpandedToolPreview(
                             presentation = presentation,
                             isError = failed,
                             truncated = tool.truncated,
                             toolId = tool.id,
+                            isShell = tool.name.equals("bash", ignoreCase = true) ||
+                                tool.name.equals("shell", ignoreCase = true),
+                            toolRunning = tool.running,
                         )
-                    } else if (!presentation.diffLines.isNullOrEmpty()) {
+                    }
+                    if (!expanded && !presentation.diffLines.isNullOrEmpty()) {
                         DiffLinesView(lines = presentation.diffLines.take(3))
+                    }
                 }
             }
         }
@@ -460,6 +479,8 @@ fun GroupedToolExecutionCard(
         formatDiffStatsSuffix(groupDiffStats) +
         " (${tools.size})")) +
         groupProgressLabel(tools)?.let { " · $it" }.orEmpty()
+    val groupVerb = contextGroupLabel(tools) ?: presentations.first().header
+        .dropLast(formatDiffStatsSuffix(presentations.first().diffLines).length)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -478,13 +499,18 @@ fun GroupedToolExecutionCard(
             Icon(
                 imageVector = toolIconFor(first.name),
                 contentDescription = null,
-                tint = titleColor.copy(alpha = runningAlpha),
+                tint = titleColor,
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
             Text(
-                text = groupTitle,
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = titleColor.copy(alpha = runningAlpha))) {
+                        append(groupVerb)
+                    }
+                    append(groupTitle.removePrefix(groupVerb))
+                },
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = titleColor.copy(alpha = runningAlpha),
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -550,23 +576,48 @@ fun GroupedToolExecutionCard(
                         )
                     }
                 }
-                if (expanded && childOpen) {
+                FoldVisibility(visible = expanded && childOpen) {
                     Box(modifier = Modifier.padding(start = 18.dp, bottom = LocalAragentSpacingTokens.current.xxs)) {
                         ExpandedToolPreview(
                             presentation = presentation,
                             isError = tool.isError && !tool.isBenignSkip(),
                             truncated = tool.truncated,
                             toolId = tool.id,
+                            isShell = tool.name.equals("bash", ignoreCase = true) ||
+                                tool.name.equals("shell", ignoreCase = true),
+                            toolRunning = tool.running,
                         )
                     }
-                } else if (!presentation.diffLines.isNullOrEmpty()) {
+                }
+                if (!(expanded && childOpen) && !presentation.diffLines.isNullOrEmpty()) {
                     Box(modifier = Modifier.padding(start = 18.dp)) {
                         DiffLinesView(lines = presentation.diffLines.take(2))
                     }
+                }
             }
         }
     }
 }
+}
+
+/** Shared expand/collapse fold for card bodies: spring height change with
+ *  a slim fade; content stays mounted through the exit animation. */
+@Composable
+internal fun FoldVisibility(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) +
+            fadeIn(animationSpec = tween(durationMillis = 150)),
+        exit = shrinkVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) +
+            fadeOut(animationSpec = tween(durationMillis = 120)),
+    ) {
+        content()
+    }
 }
 
 @Composable
@@ -587,14 +638,17 @@ private fun rememberRunningTitleAlpha(running: Boolean): Float {
 
 
 /** Expanded body, unified for single cards, grouped children and
- *  digest-hosted cards. Sections in order: target (full untruncated
- *  [ToolPresentation.targetLine], workspace-root stripped, bash `$ `
- *  prefixed), facts row (`key: value` segments joined ` · `), payload
- *  ([ToolPresentation.argsText] — write content / think thoughts /
- *  eval code / apply_patch input — capped like the primary body,
- *  divider above when target/facts present), then the existing body
- *  views (diff / grep groups / primary text). Payload and diff are
- *  capped at [EXPANDED_LINE_CAP] lines with a ShowAll disclosure.
+ *  digest-hosted cards. Sections in order: target row ONLY when the full
+ *  [ToolPresentation.targetLine] differs from the collapsed header segment
+ *  ([shouldShowExpandedTarget]; workspace-root stripped, bash `$ `
+ *  prefixed), payload ([ToolPresentation.argsText] — write content /
+ *  think thoughts / eval code / apply_patch input — capped like the
+ *  primary body, divider above iff the Target row is present), then the
+ *  existing body views (diff / grep groups / primary text). Facts live in
+ *  the collapsed header, not here. Shell primary output is tail-kept;
+ *  payloads stay head-kept. Payload and diff are capped at
+ *  [EXPANDED_LINE_CAP] lines with a ShowAll disclosure; diff context gaps
+ *  fold only while the tool is not running.
  *  A failed diff edit whose primary text differs from the diff
  *  rendering shows that text under a divider after the diff.
  *  Images and the truncated-output notice close the preview. */
@@ -604,15 +658,19 @@ private fun ExpandedToolPreview(
     isError: Boolean,
     truncated: Boolean = false,
     toolId: String? = null,
+    isShell: Boolean = false,
+    toolRunning: Boolean = false,
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val diffLines = presentation.diffLines
     var showAllLines by rememberSaveable(toolId, presentation.outputText.length) { mutableStateOf(false) }
     var showAllPayload by rememberSaveable(toolId, presentation.argsText.length) { mutableStateOf(false) }
     var showAllDiff by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
-    val hasHeaderSection = presentation.targetLine.isNotBlank() || presentation.factsLines.isNotEmpty()
+    var diffGapExpanded by remember(toolId, presentation.diffLines) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
+    val showTarget = shouldShowExpandedTarget(presentation, isShell)
+    val hasHeaderSection = showTarget
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
-        if (presentation.targetLine.isNotBlank()) {
+        if (showTarget) {
             val root = LocalWorkspaceRoot.current
             val displayTarget = if (presentation.targetLine.startsWith("$ ")) {
                 "$ " + presentation.targetLine.removePrefix("$ ").withoutWorkspaceRoot(root)
@@ -626,14 +684,6 @@ private fun ExpandedToolPreview(
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 softWrap = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (presentation.factsLines.isNotEmpty()) {
-            Text(
-                text = presentation.factsLines.joinToString(" · "),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -651,6 +701,12 @@ private fun ExpandedToolPreview(
         if (!diffLines.isNullOrEmpty()) {
             DiffLinesView(
                 lines = if (showAllDiff || diffLines.size <= EXPANDED_LINE_CAP) diffLines else diffLines.take(EXPANDED_LINE_CAP),
+                foldContext = !toolRunning,
+                gapExpanded = diffGapExpanded,
+                onGapExpanded = { index ->
+                    diffGapExpanded = diffGapExpanded +
+                        (index to ((diffGapExpanded[index] ?: 0) + DIFF_GAP_EXPAND_STEP))
+                },
             )
             if (!showAllDiff && diffLines.size > EXPANDED_LINE_CAP) {
                 ShowAllLinesRow(total = diffLines.size) { showAllDiff = true }
@@ -700,6 +756,7 @@ private fun ExpandedToolPreview(
                 color = outputColor,
                 showAll = showAllLines,
                 onShowAll = { showAllLines = true },
+                keepTail = isShell,
             )
         }
         ToolResultImages(presentation.images)
@@ -716,21 +773,19 @@ private fun ExpandedToolPreview(
 
 /** Verbatim text capped at [EXPANDED_LINE_CAP] lines unless [showAll],
  *  with the shared ShowAll disclosure (used for payload, primary body,
- *  and the failed-edit secondary text). */
+ *  and the failed-edit secondary text). [keepTail] shows the last lines
+ *  instead of the first (shell output). */
 @Composable
 private fun CappedVerbatimSection(
     text: String,
     color: Color,
     showAll: Boolean,
     onShowAll: () -> Unit,
+    keepTail: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val allLines = remember(text) { splitVerbatimLines(text) }
-    val visibleText = if (showAll || allLines.size <= EXPANDED_LINE_CAP) {
-        text
-    } else {
-        allLines.take(EXPANDED_LINE_CAP).joinToString("\n")
-    }
+    val visibleText = visibleVerbatimLines(allLines, showAll, keepTail, EXPANDED_LINE_CAP).joinToString("\n")
     VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth())
     if (!showAll && allLines.size > EXPANDED_LINE_CAP) {
         ShowAllLinesRow(total = allLines.size) { onShowAll() }
@@ -980,37 +1035,80 @@ private fun VerbatimSection(
 private fun DiffLinesView(
     lines: List<DiffLine>,
     modifier: Modifier = Modifier,
+    foldContext: Boolean = true,
+    gapExpanded: Map<Int, Int> = emptyMap(),
+    onGapExpanded: ((Int) -> Unit)? = null,
 ) {
     if (lines.isEmpty()) return
     val statusColors = LocalStatusColors.current
     val numbered = lines.any { it.number != null }
+    // Callers (expanded preview) may hoist gap state; otherwise keep it
+    // here keyed by the diff lines (approval preview).
+    val internalGaps = remember(lines) { mutableStateMapOf<Int, Int>() }
+    val effectiveGaps: Map<Int, Int> = if (onGapExpanded != null) gapExpanded else internalGaps
+    val gapSnapshot = effectiveGaps.toMap()
+    val rows = remember(lines, foldContext, gapSnapshot) {
+        if (foldContext) diffDisplayRows(lines, gapSnapshot) else lines.map { DiffDisplayRow.Line(it) }
+    }
+    val expandGap: (Int) -> Unit = { index ->
+        if (onGapExpanded != null) {
+            onGapExpanded(index)
+        } else {
+            internalGaps[index] = (internalGaps[index] ?: 0) + DIFF_GAP_EXPAND_STEP
+        }
+    }
     Column(modifier = modifier.fillMaxWidth()) {
-        lines.forEach { line ->
-            val gutter = when (line.kind) {
-                DiffKind.Added -> "+"
-                DiffKind.Removed -> "-"
-                DiffKind.Context -> " "
-            } + (line.number?.let { "$it|" } ?: "")
-            val color = when (line.kind) {
-                DiffKind.Added -> statusColors.success
-                DiffKind.Removed -> MaterialTheme.colorScheme.error
-                DiffKind.Context -> MaterialTheme.colorScheme.onSurface
-            }
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = gutter,
-                    style = AragentMono.label,
-                    color = color,
-                    softWrap = false,
-                    modifier = Modifier.width(if (numbered) 44.dp else 12.dp),
-                )
-                Text(
-                    text = line.text.ifEmpty { " " },
-                    style = AragentMono.label,
-                    color = color,
-                    softWrap = true,
-                    modifier = Modifier.weight(1f),
-                )
+        rows.forEach { row ->
+            when (row) {
+                is DiffDisplayRow.Gap -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { expandGap(row.gapIndex) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "hidden: ${row.hidden}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                is DiffDisplayRow.Line -> {
+                    val line = row.line
+                    val gutter = when (line.kind) {
+                        DiffKind.Added -> "+"
+                        DiffKind.Removed -> "-"
+                        DiffKind.Context -> " "
+                    } + (line.number?.let { "$it|" } ?: "")
+                    val semanticColor = when (line.kind) {
+                        DiffKind.Added -> statusColors.success
+                        DiffKind.Removed -> MaterialTheme.colorScheme.error
+                        DiffKind.Context -> MaterialTheme.colorScheme.onSurface
+                    }
+                    val rowBackground = when (line.kind) {
+                        DiffKind.Added -> statusColors.success.copy(alpha = 0.10f)
+                        DiffKind.Removed -> MaterialTheme.colorScheme.error.copy(alpha = 0.10f)
+                        DiffKind.Context -> Color.Transparent
+                    }
+                    Row(modifier = Modifier.fillMaxWidth().background(rowBackground)) {
+                        Text(
+                            text = gutter,
+                            style = AragentMono.label,
+                            color = semanticColor,
+                            softWrap = false,
+                            modifier = Modifier.width(if (numbered) 44.dp else 12.dp),
+                        )
+                        Text(
+                            text = line.text.ifEmpty { " " },
+                            style = AragentMono.label,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
         }
     }
