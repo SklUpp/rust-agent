@@ -66,6 +66,7 @@ domain: core
 | ThemeInventory | Инвентарь темы/токенов/литералов по android-проекту |
 | BackendPatterns | Инвентарь паттернов бэкенда (ошибки, unwrap, логи) |
 | RustStyleResearch | Rust API Guidelines/clippy чеклист |
+| DetailedMockingbird | OpenCode web UI pattern inventory |
 
 Ранние безымянные сессии (батчи 1–28): `AttractiveTakin`,
 `DangerousPlatypus`, `FewCrow`, `OldWhippet`, `DefeatedFrog`,
@@ -129,6 +130,7 @@ domain: core
 | UiCardsFix | UI-долги: отступы, дифф-цифры, раскрытие группы, скролл-гейт, футер |
 | TokensFix | Токены: B2/B3/B5 фиксы + B4 legacy, B1/B6a диагностика |
 | StyleUnify | Унификация стиля UI (токены/типографика) и паттернов backend |
+| ComposePrototypeImpl | Assembled prototype UI: icon actions, inline digest, context groups, jump pill |
 
 ## Ревьюеры (по областям)
 
@@ -143,3 +145,4 @@ domain: core
 | MightyCarp | Ревью backend аудит-фиксов и пакета жалоб |
 | FreshUiReview | Ревью UI-пакета: saver-блокер + scroll-gate P2 |
 | FreshBackendReview | Ревью токен-пакета: usage P2/P3 |
+| AttractiveLobster | Prototype package review: grep/rate-limit blockers |

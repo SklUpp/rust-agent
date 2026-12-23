@@ -535,7 +535,12 @@ private fun ChatContent(
             }
             Triple(isLastVisible, distancePx, info.viewportEndOffset - info.viewportStartOffset)
         }.collect { (isLastVisible, distancePx, viewportPx) ->
-            showJumpToLatest = shouldShowJumpToLatest(isLastVisible, distancePx, viewportPx)
+            showJumpToLatest = shouldShowJumpToLatest(
+                isLastVisible = isLastVisible,
+                distanceFromBottomPx = distancePx,
+                viewportHeightPx = viewportPx,
+                totalItemsCount = listState.layoutInfo.totalItemsCount,
+            )
         }
     }
     val emptyLabel = stringResource(R.string.chat_empty_state)
@@ -605,7 +610,7 @@ private fun ChatContent(
                                 message = entry.message,
                                 menuActions = menuActions,
                                 showTurnMeta = row.isLastAssistantText,
-                                modelName = state.model,
+                                modelName = entry.message.model,
                             )
                             is ChatTimelineItem.Tool -> ToolExecutionCard(
                                 tool = entry.tool,
@@ -1163,7 +1168,7 @@ private fun TimelineNotice(message: ChatMessage) {
     }
 }
 
-private sealed interface TimelineRow {
+internal sealed interface TimelineRow {
     val key: String
 
     data class Entry(
@@ -1489,25 +1494,24 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
 }
 
 /** Jump-to-latest pill visibility: shown when the last item is not
- *  visible or the distance from the viewport end exceeds ~1 viewport. */
+ *  visible (and the list is non-empty) or the distance from the
+ *  viewport end exceeds ~1 viewport. */
 internal fun shouldShowJumpToLatest(
     isLastItemVisible: Boolean,
     distanceFromBottomPx: Int,
     viewportHeightPx: Int,
+    totalItemsCount: Int,
 ): Boolean {
-    if (viewportHeightPx <= 0) return false
-    return !isLastItemVisible || distanceFromBottomPx > viewportHeightPx
+    if (viewportHeightPx <= 0 || totalItemsCount <= 0) return false
+    return !isLastItemVisible || distanceFromBottomPx.coerceAtLeast(0) > viewportHeightPx
 }
-
-private fun isContextToolName(name: String): Boolean =
-    name.lowercase() in setOf("read", "glob", "grep", "ast_grep")
 /**
  * Splits a flat timeline into turns beginning at each user message. A turn's
  * metadata footer is emitted after its last entry once the turn is inactive.
  * Leading non-user entries share a leading turn so replayed/legacy timelines
  * still show their metadata.
  */
-private fun buildTimelineRows(
+internal fun buildTimelineRows(
     timeline: List<ChatTimelineItem>,
     running: Boolean,
     summaries: List<UiTurnSummary> = emptyList(),
@@ -1555,18 +1559,21 @@ private fun buildTimelineRows(
         while (i < turn.size) {
             val entry = turn[i]
             if (entry is ChatTimelineItem.Tool) {
-                val contextRun = isContextToolName(entry.tool.name)
+                val contextRun = dev.aragent.core.chatui.isContextToolName(entry.tool.name)
                 var j = i + 1
                 while (j < turn.size) {
                     val next = turn[j] as? ChatTimelineItem.Tool ?: break
                     val continues = if (contextRun) {
-                        isContextToolName(next.tool.name)
+                        dev.aragent.core.chatui.isContextToolName(next.tool.name)
                     } else {
                         next.tool.name.equals(entry.tool.name, ignoreCase = true)
                     }
                     if (!continues) break
                     j++
                 }
+                // Accepted morph: a lone expanded context tool collapses
+                // when the 2nd run member lands (single-card saveable slot
+                // differs from the group slot). Stable after grouping.
                 if (j - i >= 2) {
                     rows += TimelineRow.ToolGroup(turn.subList(i, j).filterIsInstance<ChatTimelineItem.Tool>())
                     i = j

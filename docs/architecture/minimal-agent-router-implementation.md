@@ -1568,6 +1568,27 @@ python3 .github/scripts/check-docs.py
   с устройства; `log`-фасад и удаление мёртвого `thiserror`
   заблокированы CI `--locked` до первого обновления
   `Cargo.lock`; Err-ветка B6a без теста (empty покрыта).
+- Prototype package (2026-12-23): assembled interface from the user
+  mockup set implemented in Compose — icon-only card actions
+  (Copy→Check 2s feedback, Bash Stop/Copy, error expand), inline turn
+  digest (verb aggregation, same-target errors-fixed rule, span
+  duration fallback), context-group label (Gathered context ·
+  N reads · M searches) with maximal consecutive context-run merging,
+  group running progress N/M, grep expanded grouping + highlight +
+  trailer with 40-line cap and Show-all disclosure, long-press user
+  menu (Copy/Quote/Edit (rewind)/Branch via fork/Share), jump-to-latest
+  pill, composer model caption, turn-end meta (per-message model +
+  duration + Copy), compaction divider, rate-limit card
+  (`retry_after_ms` anchored to local receipt, ticking countdown,
+  switch-model), context ≥90% warn (no compress button — parked),
+  disconnect card icon retry. OpenCode web UI patterns reviewed
+  (anomalyco/opencode v1.19.6). Reviewer blockers fixed (grep regex
+  context lines, rate-limit session-switch leak, server-ts deadline
+  anchor). Residuals: error-card Retry skipped (no resend-last-user
+  API in VM); per-tool stop is turn-level; single→group expansion
+  morph loses state at the grouping moment (documented, stable
+  after); paced streaming deferred (VM risk); Share chooser
+  title/flags and copy live-region polish deferred.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

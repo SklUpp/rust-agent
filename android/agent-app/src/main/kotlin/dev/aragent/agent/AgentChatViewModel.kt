@@ -915,6 +915,8 @@ class AgentChatViewModel(
                     corrupt = session.boolOrNull("corrupt") == true,
                 ),
                 error = null,
+                rateLimitRetryAfterMs = null,
+                rateLimitDeadlineMs = null,
                 contextPercent = session.objectOrNull("context")?.longOrNull("percent")?.toInt(),
                 sessionStats = session.objectOrNull("stats")?.let { stats ->
                     UiSessionStats(
@@ -1310,6 +1312,7 @@ class AgentChatViewModel(
                                 cacheWrite = usage?.cacheWriteTokens,
                                 ttftMs = usage?.ttftMs,
                                 durationMs = usage?.durationMs,
+                                model = data?.stringOrNull("model")?.takeIf { it.isNotBlank() },
                                 cost = usage?.cost,
                                 premiumRequests = usage?.premiumRequests,
                                 createdAt = eventTs ?: nowMs(),
@@ -1492,6 +1495,7 @@ class AgentChatViewModel(
                             cacheWrite = usage?.cacheWriteTokens,
                             ttftMs = usage?.ttftMs,
                             durationMs = usage?.durationMs,
+                            model = item.stringOrNull("model")?.takeIf { it.isNotBlank() },
                             cost = usage?.cost,
                             premiumRequests = usage?.premiumRequests,
                             createdAt = ts ?: nowMs(),
@@ -2842,6 +2846,8 @@ class AgentChatViewModel(
                                     cacheWrite = usage?.cacheWriteTokens,
                                     ttftMs = usage?.ttftMs,
                                     durationMs = usage?.durationMs,
+                                    model = (data?.stringOrNull("model") ?: event.stringOrNull("model"))
+                                        ?.takeIf { it.isNotBlank() },
                                     cost = usage?.cost,
                                     premiumRequests = usage?.premiumRequests,
                                     createdAt = ts ?: nowMs(),
@@ -3199,7 +3205,9 @@ class AgentChatViewModel(
                         },
                         rateLimitDeadlineMs = if (status.equals("failed", ignoreCase = true)) {
                             error?.longOrNull("retry_after_ms")?.takeIf { it > 0L }
-                                ?.let { noticeCreatedAt + it }
+                                // Anchor to local receipt time: server ts vs
+                                // device clock skew must not expire/inflate it.
+                                ?.let { nowMs() + it }
                         } else {
                             null
                         },

@@ -603,7 +603,7 @@ private fun ExpandedToolPreview(
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val diffLines = presentation.diffLines
-    var showAllLines by rememberSaveable(toolId) { mutableStateOf(false) }
+    var showAllLines by rememberSaveable(toolId, presentation.outputText.length) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
         if (!headerLine.isNullOrBlank()) {
             Text(
@@ -628,9 +628,15 @@ private fun ExpandedToolPreview(
         } else if (presentation.grepGroups.isNotEmpty()) {
             GrepGroupsView(
                 groups = presentation.grepGroups,
+                trailer = presentation.grepTrailer,
                 query = presentation.grepQuery,
                 color = outputColor,
+                showAll = showAllLines,
             )
+            val totalMatches = presentation.grepGroups.sumOf { it.matches.size }
+            if (!showAllLines && totalMatches > EXPANDED_LINE_CAP) {
+                ShowAllLinesRow(total = totalMatches) { showAllLines = true }
+            }
         } else if (presentation.primaryText.isNotEmpty()) {
             if (presentation.argsText.isNotBlank()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
@@ -649,26 +655,7 @@ private fun ExpandedToolPreview(
                 modifier = Modifier.fillMaxWidth(),
             )
             if (!showAllLines && allLines.size > EXPANDED_LINE_CAP) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showAllLines = true }
-                        .padding(vertical = LocalAragentSpacingTokens.current.xxs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.ExpandMore,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                    )
-                    Text(
-                        text = stringResource(R.string.tool_show_all_lines, allLines.size),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                ShowAllLinesRow(total = allLines.size) { showAllLines = true }
             }
         }
         ToolResultImages(presentation.images)
@@ -678,18 +665,49 @@ private fun ExpandedToolPreview(
 /** Expanded lines shown before the "Show all N lines" disclosure. */
 private const val EXPANDED_LINE_CAP = 40
 
+/** Disclosure row revealing all lines past [EXPANDED_LINE_CAP]; full
+ *  touch-target height, chevron + count label. */
+@Composable
+private fun ShowAllLinesRow(total: Int, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+            .clickable { onClick() },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+    ) {
+        Icon(
+            imageVector = AragentIcons.Outlined.ExpandMore,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+        )
+        Text(
+            text = stringResource(R.string.tool_show_all_lines, total),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 /** Grep expanded body: per-file header with match count, matches under
- *  it with the literal query substring highlighted. */
+ *  it with the literal query substring highlighted, capped at
+ *  [EXPANDED_LINE_CAP] match lines unless [showAll]; trailer lines
+ *  (notices) render verbatim after the groups. */
 @Composable
 private fun GrepGroupsView(
     groups: List<GrepFileGroup>,
+    trailer: List<String>,
     query: String?,
     color: Color,
+    showAll: Boolean,
 ) {
     val highlightStyle = SpanStyle(
         background = MaterialTheme.colorScheme.tertiaryContainer,
         color = MaterialTheme.colorScheme.onTertiaryContainer,
     )
+    var renderedMatches = 0
     Column(modifier = Modifier.fillMaxWidth()) {
         groups.forEach { group ->
             Text(
@@ -701,6 +719,8 @@ private fun GrepGroupsView(
                 modifier = Modifier.fillMaxWidth(),
             )
             group.matches.forEach { match ->
+                if (!showAll && renderedMatches >= EXPANDED_LINE_CAP) return@forEach
+                renderedMatches++
                 val lineText = "${match.lineNo}${match.marker} ${match.text}"
                 val annotated = remember(lineText, query) {
                     buildAnnotatedString {
@@ -719,6 +739,15 @@ private fun GrepGroupsView(
                     modifier = Modifier.fillMaxWidth().padding(start = LocalAragentSpacingTokens.current.lg),
                 )
             }
+        }
+        trailer.forEach { line ->
+            Text(
+                text = line,
+                style = AragentMono.label,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                softWrap = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

@@ -54,14 +54,16 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
     var bashFail = 0
     var errorsFixed = 0
     val pendingFailures = HashMap<String, Int>()
-    var toolDurationSum = 0L
-    var hasToolDuration = false
+    var spanStart: Long? = null
+    var spanEnd: Long? = null
     for (tool in tools) {
         val name = tool.name.lowercase()
         val presentation = buildToolPresentation(tool)
-        val stats = diffStatsOf(presentation.diffLines)
-        added += stats.added
-        removed += stats.removed
+        if (name in DIGEST_CHANGED_NAMES) {
+            val stats = diffStatsOf(presentation.diffLines)
+            added += stats.added
+            removed += stats.removed
+        }
         when {
             name == "read" -> reads++
             name in CONTEXT_TOOL_NAMES -> searches++
@@ -71,28 +73,32 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
         }
         if (name == "bash" || name == "shell") {
             if (!tool.running) {
-                if (tool.isError && !tool.isBenignSkip()) bashFail++ else bashOk++
+                if (tool.isError && !tool.isBenignSkip()) bashFail++ else if (!tool.isBenignSkip()) bashOk++
             }
         }
         val started = tool.startedAt
         val finished = tool.finishedAt
         if (started != null && finished != null && finished > started) {
-            toolDurationSum += finished - started
-            hasToolDuration = true
+            spanStart = spanStart?.let { minOf(it, started) } ?: started
+            spanEnd = spanEnd?.let { maxOf(it, finished) } ?: finished
         }
         if (!tool.running) {
+            // A failure counts as fixed only when the SAME tool on the
+            // SAME target later succeeds (an unrelated success after an
+            // intentional probe failure is not a fix).
+            val failureKey = name + "|" + presentation.collapsedInput
             if (tool.isError && !tool.isBenignSkip()) {
-                pendingFailures[name] = (pendingFailures[name] ?: 0) + 1
-            } else if ((pendingFailures[name] ?: 0) > 0) {
-                pendingFailures[name] = (pendingFailures[name] ?: 1) - 1
+                pendingFailures[failureKey] = (pendingFailures[failureKey] ?: 0) + 1
+            } else if ((pendingFailures[failureKey] ?: 0) > 0) {
+                pendingFailures[failureKey] = (pendingFailures[failureKey] ?: 1) - 1
                 errorsFixed++
             }
         }
     }
+    val spanMs = spanStart?.let { start -> spanEnd?.let { end -> (end - start).takeIf { it > 0L } } }
     return TurnDigest(
         toolCount = tools.size,
-        durationMs = durationMs?.takeIf { it > 0L }
-            ?: toolDurationSum.takeIf { hasToolDuration && it > 0L },
+        durationMs = durationMs?.takeIf { it > 0L } ?: spanMs,
         readCount = reads,
         searchCount = searches,
         changedFiles = changedFiles.toList(),
@@ -234,7 +240,12 @@ private fun studiedDetail(digest: TurnDigest): String {
 
 @Composable
 private fun changedDetail(digest: TurnDigest): String {
-    val files = digest.changedFiles.joinToString(", ")
+    val files = if (digest.changedFiles.size > 3) {
+        digest.changedFiles.take(3).joinToString(", ") + " " +
+            stringResource(R.string.turn_digest_more_files, digest.changedFiles.size - 3)
+    } else {
+        digest.changedFiles.joinToString(", ")
+    }
     val totals = stringResource(R.string.turn_digest_diff_totals, digest.added, digest.removed)
     return if (files.isBlank()) totals else "$files · $totals"
 }

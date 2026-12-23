@@ -224,6 +224,9 @@ internal data class ToolPresentation(
     /** Grep query substring highlighted in expanded matches; null when
      *  the pattern is unknown or is a regex fragment. */
     val grepQuery: String? = null,
+    /** Non-matching trailer lines of grep output (notices, counts),
+     *  rendered verbatim under the groups in the expanded view. */
+    val grepTrailer: List<String> = emptyList(),
 )
 
 internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
@@ -303,6 +306,7 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
     )
     val displayName = toolName.replaceFirstChar { it.uppercase() }
     val header = displayName + formatDiffStatsSuffix(allDiffLines)
+    val grepParsed = if (toolName == "grep") grepGroupsOf(outputText) else null
     return ToolPresentation(
         header = header,
         inputText = inputText,
@@ -312,8 +316,9 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         argsText = argsText,
         diffLines = allDiffLines,
         images = if ("\"images\"" in tool.detailsJson) toolImagesFromDetails(tool.detailsJson) else emptyList(),
-        grepGroups = if (toolName == "grep") grepGroupsOf(outputText).groups else emptyList(),
+        grepGroups = grepParsed?.groups ?: emptyList(),
         grepQuery = if (toolName == "grep") grepQueryOf(args, tool) else null,
+        grepTrailer = grepParsed?.trailer ?: emptyList(),
     )
 }
 
@@ -648,7 +653,7 @@ private fun structuredTodoText(detailsJson: String): String? {
 
 private data class GrepLineParts(val file: String, val no: String, val marker: String, val text: String)
 
-private val GREP_LINE_REGEX = Regex("""^(.+?):(\d+)([:\-])\s?(.*)$""")
+private val GREP_LINE_REGEX = Regex("""^(.+?)[:\-](\d+)[:\-]\s?(.*)$""")
 
 private fun parseGrepLine(line: String): GrepLineParts? {
     val match = GREP_LINE_REGEX.find(line) ?: return null
@@ -698,13 +703,14 @@ internal fun grepQueryOf(args: Map<String, JsonValue>?, tool: ToolRun): String? 
 }
 
 /** Non-overlapping literal occurrence ranges of [query] in [text]
- *  (case-insensitive); empty for a blank query. */
+ *  (case-sensitive, mirroring engine grep semantics); empty for a
+ *  blank query. */
 internal fun highlightRanges(text: String, query: String?): List<IntRange> {
     if (query.isNullOrBlank() || text.isEmpty()) return emptyList()
     val ranges = ArrayList<IntRange>()
     var from = 0
     while (from < text.length) {
-        val hit = text.indexOf(query, from, ignoreCase = true)
+        val hit = text.indexOf(query, from, ignoreCase = false)
         if (hit < 0) break
         ranges += hit until (hit + query.length)
         from = hit + query.length
@@ -731,9 +737,9 @@ private fun grepTreeText(text: String): String? {
 }
 
 /** Tools that only gather context (read/glob/grep family). */
-internal fun isContextToolName(name: String): Boolean = name.lowercase() in CONTEXT_TOOL_NAMES
+fun isContextToolName(name: String): Boolean = name.lowercase() in CONTEXT_TOOL_NAMES
 
-internal val CONTEXT_TOOL_NAMES = setOf("read", "glob", "grep", "ast_grep")
+val CONTEXT_TOOL_NAMES = setOf("read", "glob", "grep", "ast_grep")
 
 /**
  * Header label for a consecutive context-tool group: "Gathering context"

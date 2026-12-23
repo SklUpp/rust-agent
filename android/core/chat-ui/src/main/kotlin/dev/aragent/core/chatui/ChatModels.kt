@@ -21,6 +21,8 @@ data class ChatMessage(
     val createdAt: Long? = null,
     val seq: Long? = null,
     val turnId: String = "",
+    /** Model that produced this message (assistant only); null on legacy rows without event model. */
+    val model: String? = null,
     val attachments: List<ChatAttachment> = emptyList(),
 )
 

@@ -14,6 +14,7 @@ class PrototypeLogicTest {
         output: String = "ok",
         running: Boolean = false,
         isError: Boolean = false,
+        errorCode: String = "",
         startedAt: Long? = null,
         finishedAt: Long? = null,
     ): ToolRun = ToolRun(
@@ -23,8 +24,7 @@ class PrototypeLogicTest {
         output = output,
         running = running,
         isError = isError,
-        startedAt = startedAt,
-        finishedAt = finishedAt,
+        errorCode = errorCode,
     )
 
     // ---- turn digest ----
@@ -58,27 +58,38 @@ class PrototypeLogicTest {
     }
 
     @Test
-    fun digestDurationFallsBackToToolDurationSum() {
+    fun digestDurationFallsBackToToolSpan() {
         val digest = summarizeTurnDigest(
             listOf(
                 tool("1", "read", startedAt = 1_000L, finishedAt = 2_500L),
                 tool("2", "bash", startedAt = 3_000L, finishedAt = 4_000L),
             ),
         )
-        assertEquals(2_500L, digest.durationMs)
+        // Wall-clock span first-start..last-finish, not summed durations.
+        assertEquals(3_000L, digest.durationMs)
     }
 
     @Test
-    fun digestErrorsFixedRequiresSameKindSuccessAfterFailure() {
+    fun digestErrorsFixedRequiresSameTargetSuccessAfterFailure() {
+        val failing = tool("1", "bash", """{"command":"make test"}""", isError = true)
+        val sameRetry = tool("2", "bash", """{"command":"make test"}""")
+        val otherSuccess = tool("3", "bash", """{"command":"make lint"}""")
+        assertEquals(1, summarizeTurnDigest(listOf(failing, sameRetry)).errorsFixed)
+        assertEquals(0, summarizeTurnDigest(listOf(failing, otherSuccess)).errorsFixed)
+        assertEquals(0, summarizeTurnDigest(listOf(tool("1", "bash"))).errorsFixed)
+    }
+
+    @Test
+    fun digestBenignSkippedBashCountsNeitherWay() {
         val digest = summarizeTurnDigest(
             listOf(
-                tool("1", "bash", isError = true),
-                tool("2", "read"),
-                tool("3", "bash"),
+                tool("1", "bash", """{"command":"sleep 5"}""", isError = true, errorCode = "cancelled"),
+                tool("2", "bash", """{"command":"make test"}"""),
             ),
         )
-        assertEquals(1, digest.errorsFixed)
-        assertEquals(0, summarizeTurnDigest(listOf(tool("1", "bash"))).errorsFixed)
+        assertEquals(1, digest.bashSucceeded)
+        assertEquals(0, digest.bashFailed)
+        assertEquals(0, digest.errorsFixed)
     }
 
     // ---- grep grouping + highlight ----
@@ -99,9 +110,11 @@ class PrototypeLogicTest {
     }
 
     @Test
-    fun highlightRangesFindsCaseInsensitiveOccurrences() {
+    fun highlightRangesFindsCaseSensitiveOccurrences() {
+        // Engine grep is case-sensitive for literal patterns: only the
+        // lowercase occurrence highlights.
         val ranges = highlightRanges("TODO: fix the todo", "todo")
-        assertEquals(listOf(0..3, 15..18), ranges)
+        assertEquals(listOf(15..18), ranges)
         assertTrue(highlightRanges("nothing", "todo").isEmpty())
         assertTrue(highlightRanges("todo", null).isEmpty())
         assertTrue(highlightRanges("todo", "").isEmpty())

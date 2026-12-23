@@ -42,7 +42,7 @@
     <string name="message_menu_fork">Fork from message</string>
     <string name="message_menu_rewind">Rewind to message</string>
     <string name="message_menu_quote">Quote</string>
-    <string name="message_menu_edit_resend">Edit and resend</string>
+    <string name="message_menu_edit_resend">Edit (rewind)</string>
     <string name="message_menu_branch">Branch from here</string>
     <string name="message_menu_share">Share</string>
     <string name="copy_button">Copy</string>
@@ -60,6 +60,7 @@
     <string name="turn_digest_diff_totals">+%1$d −%2$d</string>
     <string name="turn_digest_commands_ok">%1$d succeeded</string>
     <string name="turn_digest_commands_mixed">%1$d succeeded · %2$d failed</string>
+    <string name="turn_digest_more_files">+%1$d more</string>
     <string name="jump_to_latest">Jump to latest</string>
     <string name="message_copied_meta">Copied</string>
     <string name="message_streaming">Streaming</string>
