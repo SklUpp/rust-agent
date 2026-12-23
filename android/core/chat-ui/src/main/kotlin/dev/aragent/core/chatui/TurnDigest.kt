@@ -104,7 +104,8 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
             // A failure counts as fixed only when the SAME tool on the
             // SAME target later succeeds (an unrelated success after an
             // intentional probe failure is not a fix).
-            val failureKey = name + "|" + presentation.collapsedInput
+            val failureTarget = if (name == "eval") tool.args else presentation.collapsedInput
+            val failureKey = name + "|" + failureTarget
             if (tool.isError && !tool.isBenignSkip()) {
                 pendingFailureIds.getOrPut(failureKey) { ArrayList() } += tool.id
             } else {
@@ -242,7 +243,7 @@ fun TurnDigestRow(
                 modifier = Modifier.fillMaxWidth().padding(top = LocalAragentSpacingTokens.current.xs),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             ) {
-                if (digest.readCount > 0 || digest.searchCount > 0) {
+                if (studiedTools.isNotEmpty()) {
                     DigestVerbRow(
                         title = stringResource(R.string.turn_digest_studied),
                         detail = studiedDetail(digest),
@@ -250,7 +251,7 @@ fun TurnDigestRow(
                         onClick = { toggleCategory("studied") },
                     )
                 }
-                if (digest.changedFiles.isNotEmpty() || digest.added > 0 || digest.removed > 0) {
+                if (changedTools.isNotEmpty()) {
                     DigestVerbRow(
                         title = stringResource(R.string.turn_digest_changed),
                         detail = changedDetail(digest),
@@ -258,7 +259,7 @@ fun TurnDigestRow(
                         onClick = { toggleCategory("changed") },
                     )
                 }
-                if (digest.bashSucceeded > 0 || digest.bashFailed > 0) {
+                if (ranTools.isNotEmpty()) {
                     DigestVerbRow(
                         title = stringResource(R.string.turn_digest_ran),
                         detail = ranDetail(digest),
@@ -266,7 +267,7 @@ fun TurnDigestRow(
                         onClick = { toggleCategory("ran") },
                     )
                 }
-                if (digest.codeSucceeded > 0 || digest.codeFailed > 0) {
+                if (codeTools.isNotEmpty()) {
                     DigestVerbRow(
                         title = stringResource(R.string.turn_digest_executed),
                         detail = codeDetail(digest),
@@ -375,11 +376,12 @@ private fun changedDetail(digest: TurnDigest): String {
         digest.changedFiles.joinToString(", ")
     }
     val totals = stringResource(R.string.turn_digest_diff_totals, digest.added, digest.removed)
-    return if (files.isBlank()) totals else "$files · $totals"
+    return if (files.isBlank() && digest.added == 0 && digest.removed == 0) "" else if (files.isBlank()) totals else "$files · $totals"
 }
 
 @Composable
 private fun ranDetail(digest: TurnDigest): String {
+    if (digest.bashSucceeded == 0 && digest.bashFailed == 0) return ""
     return if (digest.bashFailed > 0) {
         stringResource(
             R.string.turn_digest_commands_mixed,
@@ -393,6 +395,7 @@ private fun ranDetail(digest: TurnDigest): String {
 
 @Composable
 private fun codeDetail(digest: TurnDigest): String {
+    if (digest.codeSucceeded == 0 && digest.codeFailed == 0) return ""
     return if (digest.codeFailed > 0) {
         stringResource(
             R.string.turn_digest_commands_mixed,

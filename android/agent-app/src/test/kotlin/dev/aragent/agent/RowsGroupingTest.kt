@@ -88,7 +88,7 @@ class RowsGroupingTest {
         assertTrue(rows.none { it is TimelineRow.Entry && it.entry is ChatTimelineItem.Tool })
         val digestIndex = rows.indexOfFirst { it is TimelineRow.TurnDigest }
         val answerIndex = rows.indexOfFirst {
-            it is TimelineRow.Entry && it.entry is ChatTimelineItem.Message
+            it is TimelineRow.Entry && (it.entry as? ChatTimelineItem.Message)?.message?.role == "assistant"
         }
         assertTrue(digestIndex >= 0 && answerIndex > digestIndex)
         val digest = rows.filterIsInstance<TimelineRow.TurnDigest>().single()

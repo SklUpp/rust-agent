@@ -156,6 +156,7 @@ fun ChatTurnFooter(
                     showDetails = metricsExpanded,
                     modifier = Modifier.weight(1.2f),
                 )
+            }
         }
     }
 }

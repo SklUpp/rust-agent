@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.window.Popup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -588,7 +589,7 @@ private fun ChatContent(
                 .padding(horizontal = LocalAragentSpacingTokens.current.xxs, vertical = LocalAragentSpacingTokens.current.xxs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onOpenSidebar) {
+            IconButton(onClick = { keyboardController?.hide(); onOpenSidebar() }) {
                 Icon(
                     imageVector = Icons.Outlined.Menu,
                     contentDescription = stringResource(R.string.open_menu),
@@ -705,7 +706,7 @@ private fun ChatContent(
                     items = todoItems,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 56.dp, top = LocalAragentSpacingTokens.current.sm, end = 56.dp),
+                        .padding(start = LocalAragentSpacingTokens.current.sm, top = LocalAragentSpacingTokens.current.sm, end = LocalAragentSpacingTokens.current.sm),
                 )
             }
             if (showJumpToLatest && turnRows.isNotEmpty()) {
@@ -886,6 +887,7 @@ private fun ChatContent(
             it.modelId == state.model || it.label == state.model || "${it.provider}/${it.modelId}" == state.model
         }
         val modelSupportsImages = currentModelOption == null ||
+            currentModelOption.inputModalities.isEmpty() ||
             currentModelOption.inputModalities.any { it.equals("image", true) }
         ChatComposerCore(
             draft = state.input,
@@ -1412,13 +1414,16 @@ private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifi
             )
         }
         if (open) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 52.dp)
-                    .width(264.dp),
+            Popup(
+                alignment = Alignment.TopEnd,
+                onDismissRequest = { open = false },
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .padding(top = LocalAragentDimensTokens.current.touchTarget)
+                        .width(264.dp),
             ) {
                 Column(
                     modifier = Modifier.padding(10.dp),
@@ -1512,6 +1517,7 @@ private fun SessionStatsFloatingButton(state: AgentChatUiState, modifier: Modifi
                         value = updatedLabel,
                     )
                 }
+            }
             }
         }
     }

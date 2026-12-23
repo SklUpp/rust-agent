@@ -901,6 +901,7 @@ private fun VerbatimSection(
             }
         }
     }
+}
 
 @Composable
 private fun DiffLinesView(
