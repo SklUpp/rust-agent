@@ -16,7 +16,7 @@ use crate::{
 	},
 	engine::{SessionActor, is_shared_tool},
 	ports::{
-		CancelSignal, DeltaCallback, EventSink, PromptRecord, ToolExecution, add_usage,
+		CancelSignal, DeltaCallback, EventSink, ModelGateway, PromptRecord, ToolExecution, add_usage,
 		is_cancelled, tool_definitions, wait_cancelled,
 	},
 };
@@ -325,22 +325,20 @@ impl SessionActor {
 	/// outcomes return for the caller to journal and finish. Billed
 	/// usage/reasoning from failed attempts folds into `state`.
 	pub(crate) async fn consume_attempt(
-		&self,
+		model: Arc<dyn ModelGateway>,
+		sink: Arc<dyn EventSink>,
+		session_id: &str,
+		stream_retries: u32,
 		turn_id: &str,
 		cancel: &CancelSignal,
 		request: &ModelRequest<'_>,
 		state: &mut TurnState,
 	) -> AttemptOutcome {
-		let collector = DeltaCollector::new(
-			Arc::clone(&self.sink),
-			self.session_id.clone(),
-			turn_id,
-		);
-		// Hoist everything needed across awaits: holding `&self` itself
-		// across the stream await would make the actor future !Send
-		// (SessionActor is not Sync — writer is Send-only).
-		let model = Arc::clone(&self.model);
-		let stream_retries = self.config.stream_retries;
+		// No `&self`: the actor future must stay `Send`, and
+		// SessionActor is not Sync (writer is Send-only), so nothing
+		// actor-borrowed may live across the stream await. The
+		// request's borrowed history slice (`&[Message]`) is Send.
+		let collector = DeltaCollector::new(sink, session_id.to_owned(), turn_id);
 		let on_delta = collector.callback();
 		let mut attempt = 0u32;
 		let mut attempt_started_at = Instant::now();

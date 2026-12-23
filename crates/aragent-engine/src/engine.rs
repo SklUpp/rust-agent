@@ -1301,7 +1301,18 @@ impl SessionActor {
 				self.sanitize_in_place();
 			}
 			let request = self.build_model_request(&input.model, &context_blocks);
-			let receipt = match self.consume_attempt(turn_id, &cancel, &request, &mut state).await {
+			let receipt = match Self::consume_attempt(
+				Arc::clone(&self.model),
+				Arc::clone(&self.sink),
+				&self.session_id,
+				self.config.stream_retries,
+				turn_id,
+				&cancel,
+				&request,
+				&mut state,
+			)
+			.await
+			{
 				AttemptOutcome::Response(receipt) => receipt,
 				AttemptOutcome::Cancelled => {
 					return self.finish_cancelled(turn_id, &input.model, &state).await;
