@@ -748,7 +748,7 @@ private fun PendingAttachmentStrip(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .size(56.dp)
-                            .clip(MaterialTheme.shapes.small)),
+                            .clip(MaterialTheme.shapes.small),
                     )
                 } else {
                     Surface(

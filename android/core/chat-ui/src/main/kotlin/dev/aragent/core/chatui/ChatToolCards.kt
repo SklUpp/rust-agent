@@ -132,7 +132,7 @@ internal fun thresholdScrollConnectionFor(gate: ThresholdScrollGate) =
             Offset.Zero
         }
 
-        override fun onPreFling(available: Velocity): Velocity {
+        override suspend fun onPreFling(available: Velocity): Velocity {
             gate.reset()
             return Velocity.Zero
         }
@@ -654,7 +654,7 @@ private fun ToolResultImage(image: ToolImageBlock) {
         modifier = Modifier
             .widthIn(max = 320.dp)
             .heightIn(max = 240.dp)
-            .clip(MaterialTheme.shapes.small)),
+            .clip(MaterialTheme.shapes.small),
     )
 }
 
