@@ -5387,6 +5387,7 @@ fn project_journal_event(
 			prompt_id: data.prompt_id.clone(),
 			attachments: data.attachments.clone(),
 		}),
+		EventKind::AssistantMessage { data, .. } if data.synthetic => None,
 		EventKind::AssistantMessage { turn_id, data } => Some(AgentEvent::AssistantMessage {
 			session_id: session_id.to_string(),
 			seq: event.seq,
