@@ -168,7 +168,7 @@ fun TurnDigestRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                .clickable { expanded = !expanded }
+                .clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {

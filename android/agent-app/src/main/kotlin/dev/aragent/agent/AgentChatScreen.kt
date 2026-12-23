@@ -432,7 +432,7 @@ internal fun agentStatusLabel(state: AgentChatUiState): String {
             UiPhase.Ready -> stringResource(R.string.status_ready)
             UiPhase.Thinking -> stringResource(R.string.status_thinking)
             UiPhase.Completed -> stringResource(R.string.status_completed)
-            UiPhase.Cancelled -> stringResource(R.string.status_ready)
+            UiPhase.Cancelled -> stringResource(R.string.status_cancelled)
             UiPhase.Error -> stringResource(R.string.status_error)
             UiPhase.Connecting -> stringResource(R.string.status_connecting)
             UiPhase.Disconnected -> stringResource(R.string.status_disconnected)

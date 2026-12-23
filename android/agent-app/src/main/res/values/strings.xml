@@ -16,6 +16,7 @@
     <string name="status_ready">Ready</string>
     <string name="status_thinking">Thinking…</string>
     <string name="status_completed">Completed</string>
+    <string name="status_cancelled">Cancelled</string>
     <string name="status_error">Error</string>
     <string name="chat_todo_done">All tasks done</string>
     <string name="chat_todo_expand">Show task list</string>
