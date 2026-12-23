@@ -129,55 +129,48 @@ fun ChatComposerCore(
                     null
                 },
             )
-            if (streaming) {
-                val cancelling = aborting
-                // Sends while a turn runs queue in the VM (steer); Stop
-                // stays its own button next to Send.
-                FilledIconButton(
-                    onClick = onSend,
-                    enabled = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments),
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.steer_message))
-                }
-                FilledIconButton(
-                    onClick = onAbort,
-                    enabled = enabled && !cancelling,
-                    modifier = Modifier
-                        .size(LocalAragentDimensTokens.current.touchTarget)
-                        .then(
-                            if (cancelling) {
-                                Modifier.semantics {
-                                    contentDescription = cancellingDescription
-                                }
-                            } else {
-                                Modifier
-                            },
-                        ),
-                    colors = IconButtonDefaults.filledIconButtonColors(
+            val cancelling = streaming && aborting
+            val showStop = !cancelling && streaming && draft.isBlank() && !hasAttachments
+            FilledIconButton(
+                onClick = if (showStop) onAbort else onSend,
+                enabled = when {
+                    cancelling -> enabled && !cancelling
+                    showStop -> enabled
+                    else -> canSend
+                },
+                modifier = Modifier
+                    .size(LocalAragentDimensTokens.current.touchTarget)
+                    .then(
+                        if (cancelling) {
+                            Modifier.semantics {
+                                contentDescription = cancellingDescription
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+                colors = if (cancelling || showStop) {
+                    IconButtonDefaults.filledIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
                         disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
-                ) {
-                    if (cancelling) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Icon(AragentIcons.Outlined.Stop, contentDescription = stringResource(R.string.stop_turn))
-                    }
-                }
-            } else {
-                FilledIconButton(
-                    onClick = onSend,
-                    enabled = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments),
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.send))
+                    )
+                } else {
+                    IconButtonDefaults.filledIconButtonColors()
+                },
+            ) {
+                when {
+                    cancelling -> CircularProgressIndicator(
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    showStop -> Icon(AragentIcons.Outlined.Stop, contentDescription = stringResource(R.string.stop_turn))
+                    else -> Icon(
+                        Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = stringResource(if (streaming) R.string.steer_message else R.string.send),
+                    )
                 }
             }
             }

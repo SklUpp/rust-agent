@@ -339,6 +339,23 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         args = args,
         collapsedInput = collapsedInput,
     )
+    // Body dedupe: some tools echo the invocation as the first output
+    // line (`$ ls`); drop it when it merely repeats target/collapsed input.
+    // Applies to primaryText only — diff lines / grep groups are untouched.
+    val dedupedPrimaryText = run {
+        val newlineIndex = primaryText.indexOf('\n')
+        val firstLine = (if (newlineIndex < 0) primaryText else primaryText.substring(0, newlineIndex)).trim()
+        val echoes = listOfNotNull(
+            targetLine.takeIf { it.isNotBlank() }?.trim(),
+            collapsedInput.takeIf { it.isNotBlank() }?.trim(),
+            collapsedInput.takeIf { it.isNotBlank() }?.let { "$ ${it.trim()}" },
+        )
+        if (firstLine.isNotEmpty() && firstLine in echoes) {
+            if (newlineIndex < 0) "" else primaryText.substring(newlineIndex + 1)
+        } else {
+            primaryText
+        }
+    }
     val factsLines = factsPresentation(
         toolName = toolName,
         args = args,
@@ -352,7 +369,7 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         header = header,
         inputText = inputText,
         outputText = outputText,
-        primaryText = primaryText,
+        primaryText = dedupedPrimaryText,
         collapsedInput = collapsedInput,
         argsText = argsText,
         targetLine = targetLine,
@@ -902,13 +919,15 @@ private fun targetLinePresentation(
     return if (toolName == "bash" || toolName == "shell") "$ $collapsedInput" else collapsedInput
 }
 
-/** Expanded facts row segments (`key: value`), scalar metadata only,
- *  present-and-non-default only (defaults pinned to the engine schema:
- *  bash timeout 300, eval timeout 120, web_search limit 10, grep/glob
- *  gitignore true, grep case true, read offset / grep context+skip / ast_grep skip 0).
- *  Whitelist per tool; edit-family, write and think carry none (diff
- *  stats / path / payload already declare it). Default/custom tools
- *  fall back to the generic secondary `k: v` lines (header-declared
+/** Expanded facts row segments (bare values joined by ` · ` at render),
+ *  scalar metadata only, present-and-non-default only (defaults pinned
+ *  to the engine schema: bash timeout 300, eval timeout 120,
+ *  web_search limit 10, grep/glob gitignore true, grep case true,
+ *  read offset / grep context+skip / ast_grep skip 0). Segment forms:
+ *  string/number = bare value, timeout = value+`s`, true-flag = bare key,
+ *  false-fact = `!`key. Whitelist per tool; edit-family, write and think
+ *  carry none (diff stats / path / payload already declare it).
+ *  Default/custom tools fall back to bare generic values (header-declared
  *  keys dropped). Unparseable args are silently empty — never raw JSON. */
 private fun factsPresentation(
     toolName: String,
@@ -923,8 +942,14 @@ private fun factsPresentation(
         else -> null
     }
     fun fact(key: String): String? {
-        val value = scalarText(key)?.takeIf { it.isNotBlank() } ?: return null
-        return "$key: ${inlineValue(args.getValue(key))}"
+        val raw = scalarText(key)?.takeIf { it.isNotBlank() } ?: return null
+        val normalized = raw.trim().lowercase()
+        return when {
+            key == "timeout" -> "${inlineValue(args.getValue(key)).trim()}s"
+            normalized == "true" -> key
+            normalized == "false" -> "!$key"
+            else -> inlineValue(args.getValue(key))
+        }
     }
     fun factIf(key: String, keep: (String) -> Boolean): String? =
         if (scalarText(key)?.trim()?.lowercase()?.let(keep) == true) fact(key) else null
@@ -966,7 +991,7 @@ private fun factsPresentation(
             (if (args.containsKey("limit")) "limit" else "num_search_results")
                 .takeIf { args.containsKey(it) }
                 ?.takeIf { scalarText(it)?.trim() != "10" }
-                ?.let { alias -> "limit: ${inlineValue(args.getValue(alias))}" },
+                ?.let { alias -> inlineValue(args.getValue(alias)) },
         )
         "ask" -> {
             val questions = (args["questions"] as? JsonValue.Arr)?.items.orEmpty()
@@ -975,20 +1000,20 @@ private fun factsPresentation(
                     ((item as? JsonValue.Obj)?.entries?.get("multi") as? JsonValue.Str)?.value == "true"
             }
             listOfNotNull(
-                "questions: ${questions.size}".takeIf { questions.isNotEmpty() },
-                "multi: true".takeIf { anyMulti },
+                "${questions.size}".takeIf { questions.isNotEmpty() },
+                "multi".takeIf { anyMulti },
             )
         }
         "todo" -> listOfNotNull(
             fact("op"),
-            todoProgressLabel(detailsJson)?.let { "progress: $it" },
+            todoProgressLabel(detailsJson),
         )
         "edit", "apply_patch", "ast_edit", "write", "think" -> emptyList()
         else -> {
             val declared = headerDeclaredArgKeys(toolName, args, collapsedInput)
             args.entries
                 .filter { it.key !in declared }
-                .map { (key, value) -> "$key: ${inlineValue(value)}" }
+                .map { (_, value) -> inlineValue(value) }
         }
     }
 }

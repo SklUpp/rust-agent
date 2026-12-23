@@ -234,7 +234,13 @@ class ToolPresentationTest {
     fun targetLineBashIsFullCommandWithDollarPrefix() {
         val p = presentation("bash", """{"command":"echo  hello   world","cwd":"sub"}""")
         assertEquals("$ echo hello world", p.targetLine)
-        assertEquals(listOf("cwd: sub"), p.factsLines)
+        assertEquals(listOf("sub"), p.factsLines)
+    }
+
+    @Test
+    fun bodyDedupeDropsEchoedBashInvocationLine() {
+        val p = presentation("bash", """{"command":"ls"}""", output = "$ ls\nout")
+        assertEquals("out", p.primaryText)
     }
 
     @Test
@@ -262,12 +268,12 @@ class ToolPresentationTest {
     @Test
     fun factsReadShowsPresentNonDefaultOffsetAndLimitOnly() {
         assertEquals(
-            listOf("offset: 5", "limit: 10"),
+            listOf("5", "10"),
             presentation("read", """{"path":"x.kt","offset":5,"limit":10}""").factsLines,
         )
         // offset 0 is the engine default and is omitted.
         assertEquals(
-            listOf("limit: 10"),
+            listOf("10"),
             presentation("read", """{"path":"x.kt","offset":0,"limit":10}""").factsLines,
         )
         assertEquals(emptyList<String>(), presentation("read", """{"path":"x.kt"}""").factsLines)
@@ -280,12 +286,12 @@ class ToolPresentationTest {
             """{"pattern":"foo","path":"src","case":true,"multiline":true,"context":2,"skip":0,"limit":50,"gitignore":false}""",
         )
         assertEquals(
-            listOf("context: 2", "multiline: true", "limit: 50", "gitignore: false"),
+            listOf("2", "multiline", "50", "!gitignore"),
             p.factsLines,
         )
         // case:true is the engine default (omitted); case:false is a fact.
         assertEquals(
-            listOf("case: false"),
+            listOf("!case"),
             presentation("grep", """{"pattern":"foo","case":false}""").factsLines,
         )
     }
@@ -293,11 +299,11 @@ class ToolPresentationTest {
     @Test
     fun factsGlobAndAstGrepShowNonDefaultsOnlyPathLivesInTarget() {
         assertEquals(
-            listOf("limit: 5", "hidden: true"),
+            listOf("5", "hidden"),
             presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").factsLines,
         )
         assertEquals(
-            listOf("gitignore: false"),
+            listOf("!gitignore"),
             presentation("glob", """{"pattern":"*.kt","gitignore":false}""").factsLines,
         )
         assertEquals(
@@ -305,7 +311,7 @@ class ToolPresentationTest {
             presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").targetLine,
         )
         assertEquals(
-            listOf("skip: 3"),
+            listOf("3"),
             presentation("ast_grep", """{"pat":"x","path":"src","skip":3}""").factsLines,
         )
         assertEquals(
@@ -321,7 +327,7 @@ class ToolPresentationTest {
             presentation("bash", """{"command":"ls","timeout":300}""").factsLines,
         )
         assertEquals(
-            listOf("timeout: 30", "pty: true"),
+            listOf("30s", "pty"),
             presentation("bash", """{"command":"ls","timeout":30,"pty":true,"async":false}""").factsLines,
         )
     }
@@ -332,18 +338,18 @@ class ToolPresentationTest {
             "eval",
             """{"language":"py","code":"print(1)","title":"Cell","timeout":120,"reset":true}""",
         )
-        assertEquals(listOf("title: Cell", "reset: true"), p.factsLines)
+        assertEquals(listOf("Cell", "reset"), p.factsLines)
     }
 
     @Test
     fun factsWebSearchDedupesLimitAliasAndOmitsDefault() {
         assertEquals(
-            listOf("recency: week", "limit: 5"),
+            listOf("week", "5"),
             presentation("web_search", """{"query":"q","recency":"week","limit":5,"num_search_results":9}""").factsLines,
         )
         // Fallback alias renders as the single effective limit.
         assertEquals(
-            listOf("limit: 7"),
+            listOf("7"),
             presentation("web_search", """{"query":"q","num_search_results":7}""").factsLines,
         )
         assertEquals(
@@ -355,7 +361,7 @@ class ToolPresentationTest {
     @Test
     fun factsAskCountsQuestionsAndFlagsMulti() {
         val p = presentation("ask", """{"questions":[{"question":"A?"},{"question":"B?","multi":true}]}""")
-        assertEquals(listOf("questions: 2", "multi: true"), p.factsLines)
+        assertEquals(listOf("2", "multi"), p.factsLines)
     }
 
     @Test
@@ -365,7 +371,7 @@ class ToolPresentationTest {
             """{"op":"start","task":"x"}""",
             detailsJson = """{"phases":[{"name":"P","tasks":[{"content":"x","status":"completed"},{"content":"y","status":"pending"}]}]}""",
         )
-        assertEquals(listOf("op: start", "progress: 1/2"), p.factsLines)
+        assertEquals(listOf("start", "1/2"), p.factsLines)
     }
 
     @Test
@@ -383,7 +389,7 @@ class ToolPresentationTest {
     fun factsCustomToolFallsBackToGenericSecondaryLines() {
         // Header declares the first entry (path); the rest are facts.
         val p = presentation("custom_tool", """{"path":"src/Foo.kt","mode":"fast","count":3}""")
-        assertEquals(listOf("mode: fast", "count: 3"), p.factsLines)
+        assertEquals(listOf("fast", "3"), p.factsLines)
     }
 
     @Test
@@ -434,6 +440,6 @@ class ToolPresentationTest {
     fun payloadReadOffsetMovesToFactsNotPayload() {
         val p = presentation("read", """{"path":"x.kt","offset":5}""")
         assertEquals("", p.argsText)
-        assertEquals(listOf("offset: 5"), p.factsLines)
+        assertEquals(listOf("5"), p.factsLines)
     }
 }

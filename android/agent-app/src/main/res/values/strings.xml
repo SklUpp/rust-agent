@@ -147,11 +147,9 @@
     <string name="session_info_empty_body">Start or open a session to inspect its workspace and journal details.</string>
 
     <string name="approval_required">Approval required</string>
-    <string name="approval_tool_label">Tool</string>
     <string name="approval_call_id_label">Call ID</string>
     <string name="approval_args_label">Arguments</string>
     <string name="approval_copy_args">Copy arguments</string>
-    <string name="approval_mutation_warning">Allowing a mutating tool may change files in this workspace. Deny if you did not expect this action.</string>
     <string name="approval_allow">Allow</string>
     <string name="approval_deny">Deny</string>
     <string name="ask_required">Input needed</string>

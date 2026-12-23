@@ -182,16 +182,16 @@ private fun TurnMetricsRow(
     // OMP footer shape (usage-row.ts:35-72): in+cacheW out cacheRead ttft
     // duration rate. cacheWrite is folded into the in segment only (OMP
     // usage-row semantics) — no separate segment, so displayed parts never
-    // double-count. Glyphs (in/out/cache/clock/bolt) are now vectors.
+    // double-count. In/out use text arrows (↑/↓); cache/clock/bolt are vectors.
     val promptTokens = summary.tokensIn?.let { it + (summary.cacheWrite ?: 0L) }
     segments += TurnMetricSegment(
-        AragentIcons.Outlined.ArrowDownRight,
-        promptTokens?.let { formatTokens(it) } ?: placeholder,
+        null,
+        "↑ " + (promptTokens?.let { formatTokens(it) } ?: placeholder),
         stringResource(R.string.chat_metrics_in, promptTokens?.let { formatTokens(it) } ?: placeholder),
     )
     segments += TurnMetricSegment(
-        AragentIcons.Outlined.ArrowDownCurvedRight,
-        summary.tokensOut?.let { formatTokens(it) } ?: placeholder,
+        null,
+        "↓ " + (summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
         stringResource(R.string.chat_metrics_out, summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
     )
     summary.cacheRead?.takeIf { it > 0L }?.let { cacheRead ->

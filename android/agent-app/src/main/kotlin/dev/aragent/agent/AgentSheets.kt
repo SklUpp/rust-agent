@@ -110,7 +110,7 @@ internal fun ApprovalCard(
                     modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
                 )
                 Text(
-                    text = stringResource(R.string.approval_required),
+                    text = approval.tool.ifBlank { stringResource(R.string.approval_required) },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
@@ -119,26 +119,6 @@ internal fun ApprovalCard(
                     CircularProgressIndicator(
                         modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                         strokeWidth = 2.dp,
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-            ) {
-                Text(
-                    text = stringResource(R.string.approval_tool_label),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                SelectionContainer(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = approval.tool,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -194,23 +174,6 @@ internal fun ApprovalCard(
                     label = stringResource(R.string.approval_args_label),
                     copyDescription = stringResource(R.string.approval_copy_args),
                     modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                verticalAlignment = Alignment.Top,
-            ) {
-                Icon(
-                    imageVector = AragentIcons.Outlined.ErrorOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                )
-                Text(
-                    text = stringResource(R.string.approval_mutation_warning),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
                 )
             }
             if (error != null) {
