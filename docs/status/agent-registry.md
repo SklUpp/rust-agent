@@ -142,6 +142,7 @@ domain: core
 | MockupElabA-2 | Веб-мокапы v5 (adoption) → v6 (унификация карточек, spec U) + v6.1 исправления аннотаций (`~/tmp/mockups-web-v6/`, NOTES.md) |
 | ResearchUiGuidesA / ResearchUiPriorArtA / CompareServeA | Исследование UI по гайдам Compose/M3 и prior art; сверка с OpenCode serve (`packages/desktop`) по исходникам (`~/tmp/ui-research/`) |
 | (parent) | UI adoption `a1880b8`, фиксы ревью `1b5aa49`/`5c5136e`, унификация карточек `026a174` (2026-12-23) |
+| StudyExpandedA / ExpandUnifyA | Исследование единой expanded-раскладки карточек и реализация Target/Facts/Payload/Body (`06aaaa7`, `46d30aa`) |
 
 ## Ревьюеры (по областям)
 

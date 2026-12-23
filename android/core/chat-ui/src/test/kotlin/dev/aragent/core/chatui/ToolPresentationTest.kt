@@ -291,14 +291,22 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun factsGlobAndAstGrepShowScopeAndNonDefaults() {
+    fun factsGlobAndAstGrepShowNonDefaultsOnlyPathLivesInTarget() {
         assertEquals(
-            listOf("path: src", "limit: 5", "hidden: true"),
+            listOf("limit: 5", "hidden: true"),
             presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").factsLines,
         )
         assertEquals(
-            listOf("path: src", "skip: 3"),
+            "*.kt in src",
+            presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").targetLine,
+        )
+        assertEquals(
+            listOf("skip: 3"),
             presentation("ast_grep", """{"pat":"x","path":"src","skip":3}""").factsLines,
+        )
+        assertEquals(
+            "x in src",
+            presentation("ast_grep", """{"pat":"x","path":"src","skip":3}""").targetLine,
         )
     }
 

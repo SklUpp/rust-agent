@@ -1720,6 +1720,26 @@ python3 .github/scripts/check-docs.py
   per-type bodies — matches spec U; permission/question are composer docks (our
   ApprovalCard/AskCard already dock above the composer). Residual: on-device visual
   smoke of the unified cards pending; R16 direction pick still open with the user.
+- Expanded tool-card unification (2026-12-23, user directive: collapsed always one
+  line with a per-tool header; expanded one section language): collapsed headers
+  unchanged (ast_grep joins the Search icon branch); expanded body of every card
+  (single/grouped/digest-hosted) restructured in `ExpandedToolPreview` —
+  Target (full untruncated target; bash `$ command`; ast_edit paths joined) → Facts
+  (`key: value` segments, scalar non-default metadata whitelist pinned to engine
+  schemas: grep shows `case: false` only (engine default true), bash timeout≠300,
+  web_search limit alias-deduped, read offset≠0; generic k:v fallback for custom
+  tools, never raw JSON) → Payload (write content / think thoughts / eval code,
+  divider above, uniform 40-line cap + ShowAll) → Body (diff now also 40-capped;
+  failed edit shows error text from `outputText` under a divider after the diff)
+  → images → truncated notice (moved inside the preview, grouped included).
+  Digest summary/verb rows forced to one line (ellipsis). `ToolPresentation` gains
+  `targetLine`/`factsLines`; `secondaryArgsPresentation` narrowed to payload-only;
+  new ToolPresentationTest facts/payload/target assertions (existing expectations
+  untouched). First CI compile of the range (`51325262057` docs run green;
+  `51325262035` agent-ci red on Android JVM tests) caught a missing
+  `material3.Surface` import in `ChatToolCards.kt` from `a1880b8` — inspection
+  review had missed it; fixed in `278baac`. Mockup v7 (`~/tmp/mockups-web-v7`)
+  reflects the implemented expanded layout. Residual: on-device smoke pending.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

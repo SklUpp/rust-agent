@@ -48,10 +48,15 @@ domain: core
   стабилизатор стримингового diff; approval diff-first (Arguments+copy только в raw-args
   fallback); лейблы Steering/Queued по состоянию running; пустой экран — недавние сессии
   (48dp строки); единая карточная спецификация spec U (мокап v6) на всех поверхностях.
+- [x] Expanded tool-card unification (2026-12-23, `06aaaa7`+`46d30aa`): раскрытая карточка —
+  единые секции Target (полная цель/`$ команда`) → Facts (`key: value`, только непустые
+  нестандартные аргументы по whitelist из схем движка) → Payload (content/code/thoughts,
+  кат 40 строк) → Body (diff с тем же капом, grep-группы, текст; ошибка упавшего edit —
+  под диффом); свёрнутые заголовки без изменений (одна строка по типу инструмента).
 - [ ] Мокапы на основе текущего интерфейса по рекомендациям Compose/Kotlin
-  (2026-12-23): exploration вне репозитория, актуальна v6 (`~/tmp/mockups-web-v6/index.html`,
+  (2026-12-23): exploration вне репозитория, актуальна v7 (`~/tmp/mockups-web-v7/index.html`,
   MockupWebB→MockupElabA→MockupElabA-2); унификация spec U уже внедрена в приложение, прочее —
-  proposal; набор «с нуля» v1 и промежуточные v2–v5 superseded.
+  proposal; набор «с нуля» v1 и промежуточные v2–v6 superseded.
 - Аргументы модели не сырой JSON: collapsed — inline-строка, expanded —
   читаемые строки `key: value` (bash/write/think — дословно).
 - Вложенный скролл не тянет ленту на своих границах.

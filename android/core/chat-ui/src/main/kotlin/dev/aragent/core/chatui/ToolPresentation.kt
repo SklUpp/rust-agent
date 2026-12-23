@@ -887,6 +887,17 @@ private fun targetLinePresentation(
             return if (paths.size > 2) "$shown (+${paths.size - 2} more)" else shown
         }
     }
+    if (args != null && (toolName == "glob" || toolName == "ast_grep")) {
+        // Path belongs to the target line (uniform with grep's
+        // `pattern in path`), not to the facts row as a `path:` label.
+        val main = if (toolName == "glob") {
+            verbatimStringArg(args, "pattern")
+        } else {
+            verbatimStringArg(args, "pat", "pattern")
+        }?.takeIf { it.isNotBlank() }
+        val path = verbatimStringArg(args, "path")?.takeIf { it.isNotBlank() }
+        if (main != null) return if (path == null) main else "$main in $path"
+    }
     if (collapsedInput.isBlank()) return ""
     return if (toolName == "bash" || toolName == "shell") "$ $collapsedInput" else collapsedInput
 }
@@ -931,12 +942,10 @@ private fun factsPresentation(
             factIf("gitignore") { it == "false" },
         )
         "glob" -> listOfNotNull(
-            fact("path"),
             fact("limit"),
             factIf("hidden") { it == "true" },
         )
         "ast_grep" -> listOfNotNull(
-            fact("path"),
             factIf("skip") { it.trim() != "0" },
         )
         "bash", "shell" -> listOfNotNull(
