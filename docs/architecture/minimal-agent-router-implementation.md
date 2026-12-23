@@ -1589,6 +1589,34 @@ python3 .github/scripts/check-docs.py
   morph loses state at the grouping moment (documented, stable
   after); paced streaming deferred (VM risk); Share chooser
   title/flags and copy live-region polish deferred.
+- Crash-fix + CI slimming + visible/mockup-essence pass
+  (2026-12-23): device crash `IndexOutOfBoundsException: No group 4`
+  fixed — `GREP_LINE_REGEX` had 3 groups vs 4-way destructured
+  (marker capture added); agent-ci ships a single release APK
+  (`agent-apk` artifact, debug removed), both workflows stage only
+  `_python` crypto libs (NEEDED-verified, plain copies had no
+  consumers, staging asserts presence) — APK 55→53 MB; `librouter.so`
+  already stripped via Go `-s -w` (87 MB is code+runtime).
+  `:core:chat-ui:testDebugUnitTest` joined agent-ci, surfacing
+  never-compiled tests: Saver member-extension call-shape fixes
+  (non-suspend in runtime-saveable 1.13.1, implicit dispatch
+  receiver, nullable save unwrapped for restore), helper timestamp
+  pass-through, highlight expectation corrected to 14..17. Visible
+  pass: digest row is now a bordered card (Checklist icon), finished
+  elapsed muted, centered empty state (icon + pre-existing hint;
+  suggestion chips/invented headline removed — no placeholder
+  texts). Essence pass vs the assembled prototype: digest verb rows
+  jump to the first tool of their category (same-target fixed-error
+  ids tracked in `summarizeTurnDigest`), collapsed digest
+  files/diff chip, jump FAB unseen-below count, todo header
+  aggregate done/total fallback. Thinking elapsed intentionally
+  skipped (message duration ≠ thinking duration). Review-gate
+  incident: batches were pushed unreviewed; ReviewerStackA
+  REQUEST-CHANGES (P2 jump target) → fixed → APPROVE before push
+  (`5657e04`); review-before-push re-asserted for any range incl.
+  micro-fixes. CI `51275275899` green; single APK verified by
+  sha256. Residual: on-device smoke pending (grep card, python
+  eval, router key flow).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

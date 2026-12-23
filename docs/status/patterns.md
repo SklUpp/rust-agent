@@ -19,6 +19,7 @@ domain: core
 - Радиусы — `MaterialTheme.shapes` (small = 8dp); hex-цвета только в `AragentTheme.kt`; `.copy(alpha=…)` на токен-цветах только через `AragentAlpha`.
 - Форматтеры — единственный дом `Formatters.kt`: `formatTokens`, `formatDuration`, `formatPercent`, `formatCost(cost, withSymbol)`, `formatRate`, `formatChatTime`. Приватные дубли форматтеров запрещены. Символ валюты добавляет ресурс строки у футера (`withSymbol=false` там); канон — с символом.
 - Карточки: клик по всей карточке; состояние раскрытия группы — редуktor `GroupExpansion` в `ChatToolCards.kt` + `stateSaver =` (не `saver =`); вложенный скролл — `ThresholdScrollGate`: гейт кормит только `NestedScrollSource.UserInput`, reset на обеих fling-границах.
+- Kotlin regex: число групп паттерна обязано совпадать с `destructured`/`groupValues` (несоответствие = краш `No group 4` в рантайме, прецедент grep-парсера). `Saver.save` в runtime-saveable 1.13 — member-extension без suspend: вызов только с implicit dispatch receiver (`saver.run { with(scope) { save(v) } }`); `save` возвращает nullable, `restore` ждёт non-null — unwrap обязательна.
 
 ## Backend (Rust)
 

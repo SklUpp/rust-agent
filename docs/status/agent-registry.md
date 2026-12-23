@@ -131,6 +131,7 @@ domain: core
 | TokensFix | Токены: B2/B3/B5 фиксы + B4 legacy, B1/B6a диагностика |
 | StyleUnify | Унификация стиля UI (токены/типографика) и паттернов backend |
 | ComposePrototypeImpl | Assembled prototype UI: icon actions, inline digest, context groups, jump pill |
+| (parent) | Crash-fix grep regex, CI single-APK/crypto slimming, видимый и mockup-essence проходы UI |
 
 ## Ревьюеры (по областям)
 
@@ -146,3 +147,5 @@ domain: core
 | FreshUiReview | Ревью UI-пакета: saver-блокер + scroll-gate P2 |
 | FreshBackendReview | Ревью токен-пакета: usage P2/P3 |
 | AttractiveLobster | Prototype package review: grep/rate-limit blockers |
+| ReviewerFixRound | Ревью crash-fix + CI-слимминга (APPROVE-WITH-NITS, P3×2 закрыты до пуша) |
+| ReviewerStackA | Ревью стека a236708..5657e04: P2 jump-target → фикс → re-review APPROVE |
