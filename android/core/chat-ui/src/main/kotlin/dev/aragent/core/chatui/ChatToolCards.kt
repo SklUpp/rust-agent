@@ -409,7 +409,6 @@ fun ToolExecutionCard(
                 }
             }
         }
-        }
 
         DropdownMenu(
             expanded = menuExpanded,
@@ -597,7 +596,6 @@ fun GroupedToolExecutionCard(
             }
         }
     }
-}
 }
 
 /** Shared expand/collapse fold for card bodies: spring height change with

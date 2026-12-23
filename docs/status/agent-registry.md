@@ -167,3 +167,4 @@ domain: core
 | ReviewerFeedbackA | Ревью feedback-пакета 3875d12: REQUEST-CHANGES (скобки/гейтинг/Popup) → фикс 4d50e60 → APPROVE |
 | ReviewerMockupB | Ревью веб-мокапов v2→v4.3: 3 раунда REQUEST-CHANGES → фиксы → APPROVE |
 | ReviewerUiAdoptA | Ревью UI adoption + унификации `cc53d46..026a174`: 2 раунда REQUEST-CHANGES (P0×4, потеря статистики popup) → фиксы → APPROVE |
+| ReviewerAdoptB | Ревью research adoption `82cd2ae..193ce5a`: REQUEST-CHANGES (2 лишние скобки ChatToolCards, Target-clipped, scroll picker) → фиксы следом |

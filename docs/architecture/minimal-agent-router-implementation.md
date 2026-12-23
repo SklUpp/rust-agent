@@ -1777,7 +1777,7 @@ python3 .github/scripts/check-docs.py
   с inline Allow/Deny для головы очереди и бейджем Needs-you,
   `ChatStatusKind.Unreachable` «Not answering» из UiPhase Disconnected/Error;
   Stopped пропущен по доказательствам — `disconnect()` не ставит маркера).
-  Остаток: on-device smoke ожидает.
+  Мокап v9 (`~/tmp/mockups-web-v9`) отражает adoption-раунд. Остаток: on-device smoke ожидает.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

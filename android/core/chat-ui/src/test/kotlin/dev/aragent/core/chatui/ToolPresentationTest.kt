@@ -470,6 +470,8 @@ class ToolPresentationTest {
         assertEquals(true, shouldShowExpandedTarget(bash, isShell = false))
         val read = presentation("read", """{"path":"x.kt"}""")
         assertEquals(false, shouldShowExpandedTarget(read, isShell = false))
+        val longRead = presentation("read", """{"path":"${"a".repeat(60)}.kt"}""")
+        assertEquals(true, shouldShowExpandedTarget(longRead, isShell = false))
     }
 
     @Test

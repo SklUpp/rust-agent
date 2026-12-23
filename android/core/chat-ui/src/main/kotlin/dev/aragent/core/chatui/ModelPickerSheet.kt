@@ -265,7 +265,7 @@ fun ModelPickerSheet(
                     groups.all.takeIf { it.isNotEmpty() }?.let { R.string.model_picker_all to it },
                 )
                 val pickerSections = if (searching) listOf(rankedModels) else groupedSections.map { it.second }
-                LaunchedEffect(currentModel, filteredModels) {
+                LaunchedEffect(currentModel, query, models) {
                     val selectedIndex = filteredModels.indexOfFirst {
                         it.modelId == currentModel || it.label == currentModel
                     }

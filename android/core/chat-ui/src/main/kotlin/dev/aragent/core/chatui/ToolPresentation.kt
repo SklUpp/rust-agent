@@ -1264,15 +1264,16 @@ internal fun splitVerbatimLines(text: String): List<String> {
     return if (lines.size > 1 && lines.last().isEmpty()) lines.dropLast(1) else lines
 }
 
-/** Expanded Target row visibility: shown only when the full target line
- *  carries information the collapsed header segment does not (glob /
- *  ast_grep `pattern in path`, ast_edit joined paths). Bash/shell targets
- *  carry the `$ ` copy prefix, so they compare against `"$ " + collapsed`. */
+/** Expanded Target row visibility: shown when the full target carries
+ *  information the collapsed header does not — a different segment
+ *  (glob/ast_grep `pattern in path`, ast_edit joined paths, bash `$ `
+ *  prefix) or the header's 52-char middle-truncation clipped it. */
 internal fun shouldShowExpandedTarget(presentation: ToolPresentation, isShell: Boolean): Boolean {
     val target = presentation.targetLine
     if (target.isBlank()) return false
     val headerSegment = if (isShell) "$ " + presentation.collapsedInput else presentation.collapsedInput
-    return target != headerSegment
+    val headerTruncated = middleTruncate(presentation.collapsedInput) != presentation.collapsedInput
+    return target != headerSegment || headerTruncated
 }
 
 /** Lines visible in a capped verbatim section: head-kept by default,

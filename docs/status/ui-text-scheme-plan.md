@@ -63,7 +63,7 @@ domain: core
   model picker favorites/recents; группировка сессий Right-now/Recent/Earlier;
   статус Unreachable «Not answering».
 - [ ] Мокапы на основе текущего интерфейса по рекомендациям Compose/Kotlin
-  (2026-12-23): exploration вне репозитория, актуальна v8 (`~/tmp/mockups-web-v8/index.html`,
+  (2026-12-23): exploration вне репозитория, актуальна v9 (`~/tmp/mockups-web-v9/index.html`,
   MockupWebB→MockupElabA→MockupElabA-2); унификация spec U уже внедрена в приложение, прочее —
   proposal; набор «с нуля» v1 и промежуточные v2–v7 superseded.
 - Аргументы модели не сырой JSON: collapsed — inline-строка, expanded —
