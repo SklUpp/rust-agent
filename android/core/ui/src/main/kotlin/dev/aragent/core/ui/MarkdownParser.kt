@@ -1,0 +1,208 @@
+package dev.aragent.core.ui
+
+sealed interface MarkdownBlock {
+    data class Paragraph(val text: String) : MarkdownBlock
+    data class Heading(val level: Int, val text: String) : MarkdownBlock
+    data class Bullet(val prefix: String, val text: String) : MarkdownBlock
+    data class CodeFence(val language: String, val code: String) : MarkdownBlock
+    data class Blockquote(val text: String) : MarkdownBlock
+    data class Table(val header: List<String>, val rows: List<List<String>>) : MarkdownBlock
+    data object Divider : MarkdownBlock
+}
+
+private val markdownHorizontalRule = Regex(
+    """^(?:\*\s*){3,}$|^(?:-\s*){3,}$|^(?:_\s*){3,}$""",
+)
+
+private val markdownTableSeparatorCell = Regex("""^:?-{3,}:?$""")
+
+private val markdownHeadingMarker = Regex("""^#{1,6}\s+""")
+
+private val markdownListItemMarker = Regex("""^(?:[-*+•]|\d+\.)\s+""")
+
+private fun startsOtherMarkdownBlock(line: String): Boolean {
+    val trimmed = line.trimStart()
+    return trimmed.startsWith("```") ||
+        markdownHeadingMarker.containsMatchIn(trimmed) ||
+        markdownHorizontalRule.matches(trimmed.trimEnd()) ||
+        trimmed.startsWith(">") ||
+        markdownListItemMarker.containsMatchIn(trimmed)
+}
+
+fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
+    if (input.isEmpty()) return emptyList()
+    val lines = input.lines()
+    val blocks = mutableListOf<MarkdownBlock>()
+    val paragraphBuf = mutableListOf<String>()
+    var inFence = false
+    var fenceLang = ""
+    val fenceBuf = mutableListOf<String>()
+    var idx = 0
+
+    fun flushParagraph() {
+        if (paragraphBuf.isNotEmpty()) {
+            blocks += MarkdownBlock.Paragraph(paragraphBuf.joinToString("\n"))
+            paragraphBuf.clear()
+        }
+    }
+
+    while (idx < lines.size) {
+        val rawLine = lines[idx]
+        val trimmed = rawLine.trimStart()
+        if (trimmed.startsWith("```")) {
+            if (!inFence) {
+                flushParagraph()
+                inFence = true
+                fenceLang = trimmed.removePrefix("```").trim()
+                fenceBuf.clear()
+            } else {
+                blocks += MarkdownBlock.CodeFence(
+                    language = fenceLang,
+                    code = fenceBuf.joinToString("\n"),
+                )
+                inFence = false
+                fenceLang = ""
+                fenceBuf.clear()
+            }
+            idx++
+            continue
+        }
+        if (inFence) {
+            fenceBuf += rawLine
+            idx++
+            continue
+        }
+        if (rawLine.isBlank()) {
+            flushParagraph()
+            idx++
+            continue
+        }
+        val headingMatch = Regex("""^(#{1,4})\s+(.+)$""").matchEntire(trimmed)
+        if (headingMatch != null) {
+            flushParagraph()
+            blocks += MarkdownBlock.Heading(
+                level = headingMatch.groupValues[1].length,
+                text = headingMatch.groupValues[2].trim(),
+            )
+            idx++
+            continue
+        }
+        if (markdownHorizontalRule.matches(trimmed.trimEnd())) {
+            flushParagraph()
+            blocks += MarkdownBlock.Divider
+            idx++
+            continue
+        }
+        if (trimmed.contains('|') && idx + 1 < lines.size) {
+            val header = splitMarkdownTableRow(trimmed)
+            val separator = splitMarkdownTableRow(lines[idx + 1])
+            if (isMarkdownTableSeparator(lines[idx + 1]) &&
+                separator.size == header.size &&
+                header.isNotEmpty() &&
+                header.any { it.isNotEmpty() }
+            ) {
+                flushParagraph()
+                val rows = mutableListOf<List<String>>()
+                var rowIdx = idx + 2
+                while (rowIdx < lines.size) {
+                    val candidate = lines[rowIdx]
+                    if (candidate.isBlank() ||
+                        !candidate.contains('|') ||
+                        isMarkdownTableSeparator(candidate) ||
+                        startsOtherMarkdownBlock(candidate)
+                    ) {
+                        break
+                    }
+                    rows += fitMarkdownTableRow(splitMarkdownTableRow(candidate), header.size)
+                    rowIdx++
+                }
+                blocks += MarkdownBlock.Table(header = header, rows = rows)
+                idx = rowIdx
+                continue
+            }
+        }
+        if (trimmed.startsWith(">")) {
+            flushParagraph()
+            val quoteBuf = mutableListOf<String>()
+            while (idx < lines.size) {
+                val quoted = lines[idx].trimStart()
+                if (!quoted.startsWith(">")) break
+                quoteBuf += quoted.removePrefix(">").removePrefix(" ").trimEnd()
+                idx++
+            }
+            blocks += MarkdownBlock.Blockquote(quoteBuf.joinToString("\n"))
+            continue
+        }
+        val bulletMatch = Regex("""^([-*•]|\d+\.)\s+(.+)$""").matchEntire(trimmed)
+        if (bulletMatch != null) {
+            flushParagraph()
+            blocks += MarkdownBlock.Bullet(
+                prefix = if (bulletMatch.groupValues[1] in listOf("-", "*", "•")) "•" else bulletMatch.groupValues[1],
+                text = bulletMatch.groupValues[2],
+            )
+            idx++
+            continue
+        }
+        paragraphBuf += rawLine
+        idx++
+    }
+
+    if (inFence) {
+        blocks += MarkdownBlock.CodeFence(
+            language = fenceLang,
+            code = fenceBuf.joinToString("\n"),
+        )
+    } else {
+        flushParagraph()
+    }
+    return blocks
+}
+
+private fun isMarkdownTableSeparator(line: String): Boolean {
+    if (!line.contains('|')) return false
+    val cells = splitMarkdownTableRow(line)
+    return cells.isNotEmpty() && cells.all { markdownTableSeparatorCell.matches(it) }
+}
+
+private fun splitMarkdownTableRow(line: String): List<String> {
+    var body = line.trim()
+    if (body.startsWith("|")) body = body.substring(1)
+    if (endsWithUnescapedPipe(body)) body = body.dropLast(1)
+    val cells = mutableListOf<String>()
+    val cell = StringBuilder()
+    for (ch in body) {
+        if (ch != '|') {
+            cell.append(ch)
+            continue
+        }
+        var backslashes = 0
+        while (backslashes < cell.length &&
+            cell[cell.length - 1 - backslashes] == '\\'
+        ) {
+            backslashes++
+        }
+        if (backslashes % 2 == 1) {
+            cell.deleteCharAt(cell.length - 1)
+            cell.append('|')
+        } else {
+            cells += cell.toString().trim()
+            cell.clear()
+        }
+    }
+    cells += cell.toString().trim()
+    return cells
+}
+
+private fun endsWithUnescapedPipe(value: String): Boolean {
+    if (!value.endsWith("|")) return false
+    var backslashes = 0
+    var i = value.length - 2
+    while (i >= 0 && value[i] == '\\') {
+        backslashes++
+        i--
+    }
+    return backslashes % 2 == 0
+}
+
+private fun fitMarkdownTableRow(cells: List<String>, columnCount: Int): List<String> =
+    List(columnCount) { index -> cells.getOrElse(index) { "" } }
