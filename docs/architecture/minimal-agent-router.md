@@ -382,7 +382,7 @@ brush-shell выполняется с cwd в workspace; при отмене/time
 
 | Метод | Результат |
 |---|---|
-| `session.list` | `SessionSummary[]` (id, created_at, workspace, title, last_activity_at, file_size_bytes, model, active-флаг) |
+| `session.list` | `SessionSummary[]` (id, created_at, workspace, title, last_activity_at, file_size_bytes, model, message_count, corrupt) |
 | `session.create` | создаёт файл/заголовок и открывает сессию; возвращает snapshot |
 | `session.open` | закрывает активную, открывает указанную, возвращает snapshot истории и recovery-предупреждение |
 | `session.delete` | закрывает активную при совпадении и идемпотентно удаляет файл; ошибки lock — `Conflict` |
@@ -408,7 +408,7 @@ brush-shell выполняется с cwd в workspace; при отмене/time
 - `turn.finished` — durable `{session_id, seq, ts, turn_id, status, error?, reason?}`.
 - `tool.update` — transient прогресс выполнения тула по ходу;
 - `ask.requested` — запрос ответа ask-инструмента;
-- `session.renamed` / `session.compacted` (`context.compacted`) — durable-зеркала переименования и компакции.
+- `session.renamed` / `session.compacted` — durable-зеркала переименования и компакции.
 
 `usage` — optional provider-счётчики (`input_tokens`, `output_tokens`, `cache_read_tokens`,
 `cache_write_tokens`), `reasoning` — накопленный reasoning ответа, если провайдер его отдал.
@@ -529,7 +529,7 @@ brush-shell выполняется с cwd в workspace; при отмене/time
    фон/approval; фиксировать фактические ограничения Android/OEM.
 
 Расширение после v0 идёт без переписывания core: индекс — за `SessionLog`; сабагенты —
-`kind=worker` и дочерний журнал; компакция — событие `context.compacted`; MCP/LSP/плагины —
+`kind=worker` и дочерний журнал; компакция — событие `session.compacted`; MCP/LSP/плагины —
 через `ExtensionHost`; `:server` — через Binder-адаптер того же JSON-протокола; прямые
 провайдеры — через новый `ModelGateway` adapter.
 

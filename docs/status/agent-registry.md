@@ -157,3 +157,4 @@ domain: core
 | ReviewerFixRound | Ревью crash-fix + CI-слимминга (APPROVE-WITH-NITS, P3×2 закрыты до пуша) |
 | ReviewerStackA | Ревью стека a236708..5657e04: P2 jump-target → фикс → re-review APPROVE |
 | ReviewerFeedbackA | Ревью feedback-пакета 3875d12: REQUEST-CHANGES (скобки/гейтинг/Popup) → фикс 4d50e60 → APPROVE |
+| ReviewerMockupB | Ревью веб-мокапов v2→v4.3: 3 раунда REQUEST-CHANGES → фиксы → APPROVE |

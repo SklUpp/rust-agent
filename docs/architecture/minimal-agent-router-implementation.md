@@ -1687,9 +1687,9 @@ python3 .github/scripts/check-docs.py
   sizes, 48dp targets, semantics, stable LazyColumn keys, state hoisting). Deliverables evolved
   v2 (MockupWebB) → v4 (MockupElabA): `~/tmp/mockups-web-v4/index.html` (97,898 bytes,
   self-contained; four states: streaming / completed digest / approval+stats Popup /
-  SessionsSheet; design proposals D1–D6 labelled in adjacent `NOTES.md`). Two review rounds
-  by ReviewerMockupB (REQUEST-CHANGES → fidelity fixes; final verdict pending). Still
-  exploration outside the repo; nothing implemented in the app. Implementation-plan R16 +
+  SessionsSheet; design proposals D1–D6 labelled in adjacent `NOTES.md`). Review rounds by
+  ReviewerMockupB: three REQUEST-CHANGES → fidelity fixes → final re-review APPROVE on v4.3.
+  Still exploration outside the repo; nothing implemented in the app. Implementation-plan R16 +
   ui-plan updated accordingly.
 
 Связанные документы:

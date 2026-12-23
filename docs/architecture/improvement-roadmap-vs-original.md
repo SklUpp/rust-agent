@@ -62,7 +62,7 @@ domain: core
 |---|---|---|
 | III-1 | Слияние фолдов открытия сессии в один проход (`ports/folds`: сейчас 7–9 проходов + удержание events+history+timeline ⇒ ~3× payload RSS; 50 MiB журнал ≈ LMK на 2–3 GB) | Пик RSS ~3×→~1×, открытие ~2× быстрее |
 | III-2 | Router: прямая сериализация wire без промежуточного `Value`-дерева; не-картиночные вложения — один раз в текст при apply истории (сейчас base64-декод 8 MiB на КАЖДЫЙ шаг) | ~2–3× меньше аллокаций/попытку |
-| III-3 | Heal-cursor в sidecar — **в основном реализовано**: `parent_session_id` в domain/summary есть, sidecar fast-path (bounded header + агрегаты, пересчёт при несовпадении) есть в `store/meta.rs`; остался только инкрементальный heal-cursor | Пикер O(unchanged) вместо O(file) |
+| III-3 | Heal-cursor в sidecar — **в основном реализовано**: sidecar fast-path (bounded header + агрегаты, пересчёт при несовпадении) есть в `store/meta.rs`; `parent_session_id` есть только в `SessionHeader` (`domain.rs:394-396`) и в `SessionSummary`/store не проброшен; остался инкрементальный heal-cursor | Пикер O(unchanged) вместо O(file) |
 | III-4 | TTL/эвикшн двух кэшовых мест (`image_cache`, `model_windows`) + SRP-вынос каталога | Устаревший/фейлящий каталог не пинится навсегда |
 | III-5 | `spawn_blocking` для синхронных сканов (2 воркера tokio) — если Tier-1 открытие >~200 ms | Без голодания стрима |
 

@@ -15,7 +15,7 @@ domain: core
 
 > **Оговорка 2026-11-29:** упоминания «9Router как дефолт» и feature `direct-providers` — инженерная фиксация на дату, не действующая цель. [Журнал](../decisions/omp-discussion-2026-11-29.md) оставляет только OpenAI-compatible API: OpenAI-compatible endpoint можно использовать напрямую; внешний gateway отдельным процессом нужен для иных протоколов, `arag` его не запускает и не преобразует, выбор gateway отложен (`:40-41`). Факты о зависимостях и лицензиях сохраняются.
 
-> **Актуализация 2026-12-23:** документ — исторический снимок legacy-`arag` (HEAD `36c0fe3` на дату). Активный контур — `aragent-engine`/`aragent-android`/`android/agent-app` (см. [decomposition-optimization-plan](decomposition-optimization-plan.md) и implementation §14). Features из §2 и единый `reqwest 0.13` уже реализованы (см. ниже); legacy-крейты заморожены.
+> **Актуализация 2026-12-23:** документ — исторический снимок legacy-`arag` (HEAD `36c0fe3` на дату). Активный контур — `aragent-engine`/`aragent-android`/`android/agent-app` (см. [decomposition-optimization-plan](decomposition-optimization-plan.md) и implementation §14). Features из §2 реализованы; workspace-зависимость — `reqwest 0.13` (в lockfile остаётся транзитивный 0.12 через `hf-hub`/`fastembed`); legacy-крейты заморожены.
 
 ## 1. Канонический выбор по подсистемам
 
@@ -59,7 +59,7 @@ domain: core
 
 ## 4. Привязка к плану `R0–R12`
 
-1. **Подготовка / `R0–R2`:** workspace уже на едином `reqwest 0.13` (`rustls-no-provider`; потребители через `workspace = true`, `ring` provider install на хосте — удаляет `aws-lc-sys`/`cmake`), закрыть хвост `R1` и `R2`, внедрить Cargo features (`core-grammars`/`full-grammars`, `direct-providers`, `dap`, `security-scan`).
+1. **Подготовка / `R0–R2`:** workspace-зависимость `reqwest 0.13` (`rustls-no-provider`; потребители через `workspace = true`, `ring` provider install на хосте — удаляет `aws-lc-sys`/`cmake`; в lockfile остаётся транзитивный 0.12 через `hf-hub`/`fastembed`), закрыть хвост `R1` и `R2`, внедрить Cargo features (`core-grammars`/`full-grammars`, `direct-providers`, `dap`, `security-scan`).
 2. **`R3`:** опереться на уже существующие `pi-shell/src/process.rs` и `workspace_writer.rs`, подключить `process-wrap` + `crash_handler.rs` (переименовав `.omp`/`PI_*`) + прямой `termux-wake-lock`, затем портировать matcher `prefix_rule`/`host_executable` (без `starlark`) + базовый MIT-набор правил деструктивных команд поверх `brush-parser`, добавить seccomp-BPF network kill-switch (`seccompiler`, работает и на Android, и на Linux) и `landlock`/`bwrap` строго под `#[cfg(target_os = "linux")]` (на Android `landlock_*` даёт `SIGSYS`).
 3. **`R4–R5`:** извлечь `utok/` (с `utok-all-families` под feature), портировать Aider RepoMap поверх `pi-ast` + ленивый LSP (`R4`), портировать `mnemopi` на `rusqlite` FTS5 (со скоупами `global`/`project`/`session`) + `vectors.rs` + опциональный 9Router `/v1/embeddings` (`R5`).
 4. **`R7–R8`:** перенести `pi-vcs/src/git` (без `jj-lib`) + `diffy::merge` 3-way merge + `[PENDING_APPLY]` поверх готового `conflict://` + size cap на не-git `Rcopy` (`R7`); нейтральные subprocess JSON hooks (`R8`).
