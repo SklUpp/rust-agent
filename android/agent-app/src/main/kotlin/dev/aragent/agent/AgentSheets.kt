@@ -243,6 +243,7 @@ internal fun ApprovalCard(
     onRespond: (Boolean) -> Unit,
     queuePosition: Int = 1,
     queueTotal: Int = 1,
+    receiptMode: Boolean = false,
 ) {
     val statusColors = LocalStatusColors.current
     Surface(
@@ -274,9 +275,9 @@ internal fun ApprovalCard(
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
             ) {
                 Icon(
-                    imageVector = AragentIcons.Outlined.Security,
+                    imageVector = if (receiptMode) Icons.Outlined.Check else AragentIcons.Outlined.Security,
                     contentDescription = null,
-                    tint = statusColors.warning,
+                    tint = if (receiptMode) statusColors.success else statusColors.warning,
                     modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
                 )
                 Text(
@@ -293,7 +294,7 @@ internal fun ApprovalCard(
                         maxLines = 1,
                     )
                 }
-                WaitingAgeTag(approval.requestedAtMs)
+                if (!receiptMode) WaitingAgeTag(approval.requestedAtMs)
                 if (submitting) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
@@ -356,7 +357,7 @@ internal fun ApprovalCard(
                 )
             }
         }
-            if (error != null) {
+            if (!receiptMode && error != null) {
                 Text(
                     text = error,
                     color = MaterialTheme.colorScheme.error,
@@ -365,27 +366,47 @@ internal fun ApprovalCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
-            ) {
-                OutlinedButton(
-                    onClick = { onRespond(false) },
-                    enabled = !submitting,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+            if (receiptMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                 ) {
-                    Text(stringResource(R.string.approval_deny))
+                    Icon(
+                        imageVector = Icons.Outlined.Check,
+                        contentDescription = null,
+                        tint = statusColors.success,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                    )
+                    Text(
+                        text = stringResource(R.string.approval_sent),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = statusColors.success,
+                    )
                 }
-                Button(
-                    onClick = { onRespond(true) },
-                    enabled = !submitting,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                 ) {
-                    Text(stringResource(R.string.approval_allow))
+                    OutlinedButton(
+                        onClick = { onRespond(false) },
+                        enabled = !submitting,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Text(stringResource(R.string.approval_deny))
+                    }
+                    Button(
+                        onClick = { onRespond(true) },
+                        enabled = !submitting,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Text(stringResource(R.string.approval_allow))
+                    }
                 }
             }
         }

@@ -80,5 +80,42 @@ class SessionGroupingTest {
             ChatStatusKind.Ready,
             chatStatusKindFor(AgentChatUiState(connecting = false, connected = true)),
         )
+        // Stopped: user-disconnected and not connected — wins over
+        // Unreachable, but Paused/Working still outrank it.
+        assertEquals(
+            ChatStatusKind.Stopped,
+            chatStatusKindFor(
+                AgentChatUiState(connecting = false, connected = false, userStopped = true),
+            ),
+        )
+        assertEquals(
+            ChatStatusKind.Paused,
+            chatStatusKindFor(
+                AgentChatUiState(
+                    connecting = false,
+                    connected = false,
+                    userStopped = true,
+                    approval = approval,
+                ),
+            ),
+        )
+        assertEquals(
+            ChatStatusKind.Working,
+            chatStatusKindFor(
+                AgentChatUiState(
+                    connecting = false,
+                    connected = false,
+                    userStopped = true,
+                    running = true,
+                ),
+            ),
+        )
+        // Once reconnected the marker is cleared / inapplicable: Ready.
+        assertEquals(
+            ChatStatusKind.Ready,
+            chatStatusKindFor(
+                AgentChatUiState(connecting = false, connected = true, userStopped = true),
+            ),
+        )
     }
 }

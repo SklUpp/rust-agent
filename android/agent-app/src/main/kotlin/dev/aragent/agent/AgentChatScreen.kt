@@ -888,12 +888,25 @@ private fun ChatContent(
             }
         }
         val approval = state.approval
+        val approvalReceipt = state.approvalReceipt
         val ask = state.ask
         // Approval/Ask exclusivity: never two full faces. Approval wins by
         // default; tapping the folded row swaps focus to the other face.
+        // While a sent receipt shows (~1.2s) it takes the head's place
+        // alone — the next head/ask waits underneath, no folded rows.
         var approvalFocused by rememberSaveable(approval?.requestId, ask?.requestId) { mutableStateOf(true) }
         val pendingApprovals = state.pendingApprovals.ifEmpty { listOfNotNull(approval) }
-        if (approval != null) {
+        if (approvalReceipt != null) {
+            ApprovalCard(
+                approval = approvalReceipt,
+                error = null,
+                submitting = false,
+                onRespond = {},
+                queuePosition = 1,
+                queueTotal = pendingApprovals.size + 1,
+                receiptMode = true,
+            )
+        } else if (approval != null) {
             if (ask == null || approvalFocused) {
                 ApprovalCard(
                     approval = approval,
@@ -919,7 +932,7 @@ private fun ChatContent(
                 )
             }
         }
-        if (ask != null) {
+        if (ask != null && approvalReceipt == null) {
             if (approval == null || !approvalFocused) {
                 AskCard(
                     ask = ask,

@@ -120,4 +120,5 @@
     <string name="tool_show_all">Show all</string>
     <string name="tool_show_less">Show less</string>
     <string name="tool_truncated">Truncated</string>
+    <string name="chat_status_stopped">Stopped</string>
 </resources>

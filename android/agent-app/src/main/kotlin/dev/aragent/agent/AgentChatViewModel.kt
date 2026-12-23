@@ -163,6 +163,9 @@ data class UiTurnSummary(
 data class AgentChatUiState(
     val connecting: Boolean = true,
     val connected: Boolean = false,
+    /** Set by user-initiated disconnect; cleared when a connection
+     *  (re)establishes. Distinguishes Stopped from Unreachable. */
+    val userStopped: Boolean = false,
     val sessionId: String? = null,
     val models: List<String> = emptyList(),
     val contextPercent: Int? = null,
@@ -181,6 +184,9 @@ data class AgentChatUiState(
     /** All pending approvals in receipt order; [approval] is the head. */
     val pendingApprovals: List<UiApproval> = emptyList(),
     val approvalSubmitting: Boolean = false,
+    /** Just-responded approval shown as a receipt face while the next
+     *  head waits underneath; cleared ~1.2s after it is set. */
+    val approvalReceipt: UiApproval? = null,
     val ask: UiAsk? = null,
     val askSubmitting: Boolean = false,
     val sessions: List<UiSession> = emptyList(),
@@ -202,15 +208,17 @@ data class AgentChatUiState(
 )
 
 /**
- * Maps VM state to the status-bar kind. Unreachable is derivable from
- * `!connected` once connecting finished (UiPhase.Disconnected/Error paths
- * clear `connected`); there is no distinct stopped marker — `disconnect()`
- * sets none and router `stopped` is pane-only — so no Stopped kind exists.
+ * Maps VM state to the status-bar kind, in precedence order:
+ * Paused (pending approval/ask) > Working (running/connecting) >
+ * Stopped (user called `disconnect()` and not connected) >
+ * Unreachable (`!connected` for any other reason — UiPhase.Disconnected/
+ * Error paths clear `connected`) > Ready.
  */
 internal fun chatStatusKindFor(state: AgentChatUiState): ChatStatusKind = when {
     state.approval != null || state.pendingApprovals.isNotEmpty() || state.ask != null ->
         ChatStatusKind.Paused
     state.running || state.connecting -> ChatStatusKind.Working
+    state.userStopped && !state.connected -> ChatStatusKind.Stopped
     !state.connected -> ChatStatusKind.Unreachable
     else -> ChatStatusKind.Ready
 }
@@ -287,6 +295,7 @@ class AgentChatViewModel(
         responseError = { response -> responseError(response) },
         responseErrorCode = { response -> responseErrorCode(response) },
         toolArgs = { callId -> knownToolCalls[callId]?.args.orEmpty() },
+        onApprovalResolved = { showApprovalReceipt(it) },
     )
 
     private fun saveCurrentDraft() = draftStore.saveCurrent(_state.value)
@@ -671,6 +680,9 @@ class AgentChatViewModel(
         _state.update {
             it.copy(
                 running = false,
+                connected = false,
+                connecting = false,
+                userStopped = true,
                 cancelling = false,
                 sessionInfo = it.sessionInfo.copy(
                     lastSeq = -1L,
@@ -2131,6 +2143,23 @@ class AgentChatViewModel(
 
     fun respondApproval(allow: Boolean) = askCoordinator.respondApproval(allow)
 
+    /** Show [approval] as the sent receipt for ~1.2s; the queue head
+     *  has already advanced underneath. A newer receipt replaces this
+     *  one, and a stale timer never clears a different requestId. */
+    private fun showApprovalReceipt(approval: UiApproval) {
+        _state.update { it.copy(approvalReceipt = approval) }
+        viewModelScope.launch {
+            delay(1_200)
+            _state.update { state ->
+                if (state.approvalReceipt?.requestId == approval.requestId) {
+                    state.copy(approvalReceipt = null)
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
     /** Answer the pending `ask` prompt (mirrors respondApproval). */
     fun respondAsk(answers: List<UiAskAnswer>, cancelled: Boolean) =
         askCoordinator.respondAsk(answers, cancelled)
@@ -2159,6 +2188,7 @@ class AgentChatViewModel(
                 approval = null,
                 pendingApprovals = emptyList(),
                 approvalSubmitting = false,
+                approvalReceipt = null,
                 ask = null,
                 askSubmitting = false,
                 sessionInfo = UiSessionInfo(),
@@ -2198,7 +2228,7 @@ class AgentChatViewModel(
                 }
             },
         )
-        _state.update { it.copy(connected = true) }
+        _state.update { it.copy(connected = true, userStopped = false) }
         val lastOpenedId = runtime.lastOpenedSessionId()?.takeIf { it.isNotBlank() }
         if (lastOpenedId != null) {
             openSessionInternal(lastOpenedId)

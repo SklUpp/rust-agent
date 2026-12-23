@@ -155,6 +155,7 @@
     <string name="approval_copy_args">Copy arguments</string>
     <string name="approval_allow">Allow</string>
     <string name="approval_deny">Deny</string>
+    <string name="approval_sent">Sent</string>
     <string name="approval_waiting_seconds">waiting %1$ds</string>
     <string name="approval_waiting_minutes">waiting %1$dm</string>
     <string name="approval_queue_counter">%1$d of %2$d</string>

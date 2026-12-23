@@ -29,6 +29,9 @@ internal class AskCoordinator(
     private val responseError: (JsonObject) -> String,
     private val responseErrorCode: (JsonObject) -> String?,
     private val toolArgs: (callId: String) -> String,
+    /** Invoked with the responded approval after the queue head advances
+     *  (success / NotFound), so the VM can show the sent receipt. */
+    private val onApprovalResolved: (UiApproval) -> Unit = {},
 ) {
 
     fun onApprovalRequested(event: JsonObject) {
@@ -129,6 +132,7 @@ internal class AskCoordinator(
                         approvalSubmitting = false,
                     )
                 }
+                onApprovalResolved(approval)
             } else {
                 state.update {
                     it.copy(approvalSubmitting = false, error = responseError(response))

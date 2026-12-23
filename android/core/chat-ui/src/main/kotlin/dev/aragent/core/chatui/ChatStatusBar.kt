@@ -34,11 +34,12 @@ import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.StatusTone
 
-/** Three-state indicator shown instead of a status text label. */
+/** Status indicator shown instead of a status text label. */
 enum class ChatStatusKind {
     Ready,
     Working,
     Paused,
+    Stopped,
     Unreachable,
 }
 
@@ -87,12 +88,14 @@ fun ChatStatusBar(
         ChatStatusKind.Ready -> Icons.Outlined.CheckCircle
         ChatStatusKind.Working -> Icons.Outlined.PlayArrow
         ChatStatusKind.Paused -> AragentIcons.Outlined.Pause
+        ChatStatusKind.Stopped -> AragentIcons.Outlined.Stop
         ChatStatusKind.Unreachable -> AragentIcons.Outlined.ErrorOutline
     }
     val statusTint = when (statusKind) {
         ChatStatusKind.Ready -> statusColors.success
         ChatStatusKind.Working -> MaterialTheme.colorScheme.primary
         ChatStatusKind.Paused -> statusColors.warning
+        ChatStatusKind.Stopped -> MaterialTheme.colorScheme.onSurfaceVariant
         ChatStatusKind.Unreachable -> MaterialTheme.colorScheme.error
     }
     val statusDescription = stringResource(
@@ -100,6 +103,7 @@ fun ChatStatusBar(
             ChatStatusKind.Ready -> R.string.chat_status_ready
             ChatStatusKind.Working -> R.string.chat_status_working
             ChatStatusKind.Paused -> R.string.chat_status_paused
+            ChatStatusKind.Stopped -> R.string.chat_status_stopped
             ChatStatusKind.Unreachable -> R.string.chat_status_unreachable
         },
     )
