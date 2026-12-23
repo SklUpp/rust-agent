@@ -1,0 +1,181 @@
+package dev.aragent.core.chatui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatUiMachinesTest {
+
+    // ---- diff stats suffix (OMP formatDiffStatsSuffix) ----
+
+    private fun diffLines(vararg kinds: DiffKind): List<DiffLine> =
+        kinds.mapIndexed { index, kind -> DiffLine(text = "line$index", kind = kind) }
+
+    @Test
+    fun diffStatsOfCountsAddedAndRemovedOnly() {
+        val lines = diffLines(
+            DiffKind.Added, DiffKind.Added, DiffKind.Removed, DiffKind.Context,
+        )
+        assertEquals(DiffStats(added = 2, removed = 1), diffStatsOf(lines))
+        assertEquals(DiffStats(0, 0), diffStatsOf(null))
+        assertEquals(DiffStats(0, 0), diffStatsOf(emptyList()))
+    }
+
+    @Test
+    fun diffStatsSuffixShowsOnlyNonZeroParts() {
+        assertEquals(
+            " [+2/−1]",
+            formatDiffStatsSuffix(diffLines(DiffKind.Added, DiffKind.Added, DiffKind.Removed)),
+        )
+        assertEquals(" [+2]", formatDiffStatsSuffix(diffLines(DiffKind.Added, DiffKind.Added)))
+        assertEquals(" [−1]", formatDiffStatsSuffix(diffLines(DiffKind.Removed, DiffKind.Context)))
+        assertEquals("", formatDiffStatsSuffix(diffLines(DiffKind.Context)))
+        assertEquals("", formatDiffStatsSuffix(null))
+        assertEquals("", formatDiffStatsSuffix(DiffStats(0, 0)))
+    }
+
+    @Test
+    fun buildToolPresentationHeaderCarriesNumericDiffSuffix() {
+        val tool = ToolRun(
+            id = "call-1",
+            name = "edit",
+            args = """{"path":"src/Foo.kt"}""",
+            output = "ok",
+            running = false,
+            detailsJson = """{"diff":"@@ -1,2 +1,3 @@\n-1|old\n+1|new\n+2|newer\n 1|ctx"}""",
+        )
+        assertEquals("Edit [+2/−1]", buildToolPresentation(tool).header)
+    }
+
+    @Test
+    fun buildToolPresentationHeaderWithoutDiffHasNoSuffix() {
+        val tool = ToolRun(
+            id = "call-2",
+            name = "read",
+            args = """{"path":"src/Foo.kt"}""",
+            output = "content",
+            running = false,
+        )
+        assertEquals("Read", buildToolPresentation(tool).header)
+    }
+
+    // ---- grouped expansion reducer ----
+
+    @Test
+    fun parentTapWithoutOpenChildrenTogglesParent() {
+        assertEquals(
+            GroupExpansion(parentOpen = true),
+            groupExpansionOnParentTap(GroupExpansion(parentOpen = false)),
+        )
+        assertEquals(
+            GroupExpansion(parentOpen = false),
+            groupExpansionOnParentTap(GroupExpansion(parentOpen = true)),
+        )
+    }
+
+    @Test
+    fun parentTapWithOpenChildrenClosesEverythingAndClears() {
+        val state = GroupExpansion(parentOpen = true, openChildren = setOf("a", "b"))
+        assertEquals(
+            GroupExpansion(parentOpen = false, openChildren = emptySet()),
+            groupExpansionOnParentTap(state),
+        )
+    }
+
+    @Test
+    fun childTapWithClosedParentOpensOnlyParent() {
+        assertEquals(
+            GroupExpansion(parentOpen = true, openChildren = emptySet()),
+            groupExpansionOnChildTap(GroupExpansion(parentOpen = false), "a"),
+        )
+    }
+
+    @Test
+    fun childTapWithOpenParentTogglesOnlyThatChild() {
+        val open = GroupExpansion(parentOpen = true)
+        val withA = groupExpansionOnChildTap(open, "a")
+        assertEquals(GroupExpansion(true, setOf("a")), withA)
+        val withAB = groupExpansionOnChildTap(withA, "b")
+        assertEquals(GroupExpansion(true, setOf("a", "b")), withAB)
+        // Tapping an open child closes just that child; parent stays open.
+        assertEquals(GroupExpansion(true, setOf("b")), groupExpansionOnChildTap(withAB, "a"))
+        assertEquals(GroupExpansion(true, emptySet()), groupExpansionOnChildTap(withA, "a"))
+    }
+
+    @Test
+    fun closeReopenCycleDoesNotResurrectChildren() {
+        var state = GroupExpansion()
+        state = groupExpansionOnChildTap(state, "a") // closed parent -> opens parent only
+        state = groupExpansionOnChildTap(state, "a") // opens child a
+        assertEquals(GroupExpansion(true, setOf("a")), state)
+        state = groupExpansionOnParentTap(state) // closes everything, clears children
+        assertEquals(GroupExpansion(false, emptySet()), state)
+        state = groupExpansionOnParentTap(state) // reopens parent bare
+        assertEquals(GroupExpansion(true, emptySet()), state)
+    }
+
+    // ---- threshold scroll gate ----
+
+    @Test
+    fun gateAbsorbsLeftoverBelowThreshold() {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        assertEquals(-30f, gate.onPostScrollY(consumedY = -50f, availableY = -30f))
+        assertEquals(-80f, gate.accumulatedPx)
+    }
+
+    @Test
+    fun gatePassesLeftoverOnceThresholdCrossed() {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        gate.onPostScrollY(consumedY = -50f, availableY = -30f)
+        // Crossing event: accumulated distance reaches past the threshold,
+        // so this leftover already goes to the parent.
+        assertEquals(0f, gate.onPostScrollY(consumedY = -30f, availableY = -30f))
+        assertEquals(0f, gate.onPostScrollY(consumedY = -10f, availableY = -10f))
+    }
+
+    @Test
+    fun gatePassesAtExactlyThreshold() {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        assertEquals(0f, gate.onPostScrollY(consumedY = -120f, availableY = -5f))
+    }
+
+    @Test
+    fun gateCountsUnusedLeftoverDragAtInnerEdge() {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        // Inner scroll exhausted (nothing consumed): the leftover drag
+        // itself accumulates toward the threshold.
+        assertEquals(-100f, gate.onPostScrollY(consumedY = 0f, availableY = -100f))
+        assertEquals(0f, gate.onPostScrollY(consumedY = 0f, availableY = -30f))
+    }
+
+    @Test
+    fun gateRestartsAccumulationOnDirectionChange() {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        gate.onPostScrollY(consumedY = -100f, availableY = 0f)
+        assertEquals(-100f, gate.accumulatedPx)
+        // Reverse drag replaces (not extends) the accumulation.
+        assertEquals(10f, gate.onPostScrollY(consumedY = 10f, availableY = 10f))
+        assertEquals(20f, gate.accumulatedPx)
+    }
+
+    @Test
+    fun gateResetRestoresAbsorption() {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        gate.onPostScrollY(consumedY = -200f, availableY = -10f)
+        assertEquals(0f, gate.onPostScrollY(consumedY = -10f, availableY = -10f))
+        gate.reset()
+        assertEquals(0f, gate.accumulatedPx)
+        assertEquals(-10f, gate.onPostScrollY(consumedY = -10f, availableY = -10f))
+    }
+
+    // ---- per-message prompt token segment (footer formula) ----
+
+    @Test
+    fun messagePromptTokensFoldsCacheWriteIntoInSegment() {
+        assertEquals(125L, messagePromptTokens(tokensIn = 100L, cacheWrite = 25L))
+        assertEquals(100L, messagePromptTokens(tokensIn = 100L, cacheWrite = null))
+        assertEquals(null, messagePromptTokens(tokensIn = null, cacheWrite = 25L))
+        assertEquals(null, messagePromptTokens(tokensIn = null, cacheWrite = null))
+        assertTrue(messagePromptTokens(0L, 0L) == 0L)
+    }
+}

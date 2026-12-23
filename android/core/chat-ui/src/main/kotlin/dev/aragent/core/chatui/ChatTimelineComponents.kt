@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aragent.core.ui.AragentDimensTokens
@@ -65,6 +66,10 @@ import java.util.Locale
 
 // Expanded thinking caps at 280dp; collapsed thinking is not rendered at all.
 private val THINKING_EXPANDED_MAX_HEIGHT = 280.dp
+
+/** Drag distance the expanded thinking preview absorbs before the outer
+ *  timeline starts scrolling (see [ThresholdScrollGate]). */
+private val THINKING_SCROLL_PARENT_THRESHOLD = 120.dp
 
 /** Local yyyy-MM-dd HH:mm:ss for turn timestamps; null when absent or unparsable. */
 internal fun formatChatTime(createdAt: Long?): String? {
@@ -427,6 +432,10 @@ private fun ThinkingBlock(
 ) {
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
     val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    val scrollGate = remember(density) {
+        ThresholdScrollGate(with(density) { THINKING_SCROLL_PARENT_THRESHOLD.toPx() })
+    }
     LaunchedEffect(scrollState.maxValue, message.thinking, expanded) {
         if (expanded) {
             scrollState.scrollTo(scrollState.maxValue)
@@ -438,7 +447,7 @@ private fun ThinkingBlock(
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
-            .heightIn(min = 36.dp)
+            .heightIn(min = 20.dp)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Row(
@@ -473,7 +482,7 @@ private fun ThinkingBlock(
             val bodyModifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = THINKING_EXPANDED_MAX_HEIGHT)
-                .nestedScroll(rememberBlockParentScrollConnection(scrollState))
+                .nestedScroll(rememberThresholdScrollConnection(scrollGate))
                 .verticalScroll(scrollState)
                 .padding(start = 2.dp, end = 2.dp, bottom = 2.dp)
             if (selectable) {
@@ -585,6 +594,13 @@ private fun LegacyMessageFooter(message: ChatMessage) {
     }
 }
 
+
+/** Prompt segment value shared with the turn footer (OMP usage-row):
+ *  cache writes fold into the in segment, never a segment of their own;
+ *  cache reads stay a separate segment. */
+internal fun messagePromptTokens(tokensIn: Long?, cacheWrite: Long?): Long? =
+    tokensIn?.let { it + (cacheWrite ?: 0L) }
+
 @Composable
 private fun legacyMessageFooterMetrics(message: ChatMessage): String {
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
@@ -594,27 +610,27 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
         message.role != "compaction"
     val parts = ArrayList<String>(6)
     if (isAssistant) {
+        val promptTokens = messagePromptTokens(message.tokensIn, message.cacheWrite)
         parts += stringResource(
             R.string.chat_metrics_in,
-            message.tokensIn?.let { formatTokens(it) } ?: placeholder,
+            promptTokens?.let { formatTokens(it) } ?: placeholder,
         )
         parts += stringResource(
             R.string.chat_metrics_out,
             message.tokensOut?.let { formatTokens(it) } ?: placeholder,
         )
         val cacheRead = message.cacheRead
-        val cacheWrite = message.cacheWrite
-        if (cacheRead == null && cacheWrite == null) {
+        if (cacheRead != null) {
+            parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead))
+        } else if (message.cacheWrite == null) {
             parts += stringResource(R.string.chat_metrics_cache, placeholder)
-        } else {
-            cacheRead?.let { parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(it)) }
-            cacheWrite?.let { parts += stringResource(R.string.chat_metrics_cache_write, formatTokens(it)) }
         }
     } else {
-        message.tokensIn?.let { parts += stringResource(R.string.chat_metrics_in, formatTokens(it)) }
+        messagePromptTokens(message.tokensIn, message.cacheWrite)?.let {
+            parts += stringResource(R.string.chat_metrics_in, formatTokens(it))
+        }
         message.tokensOut?.let { parts += stringResource(R.string.chat_metrics_out, formatTokens(it)) }
         message.cacheRead?.let { parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(it)) }
-        message.cacheWrite?.let { parts += stringResource(R.string.chat_metrics_cache_write, formatTokens(it)) }
     }
     if (isAssistant) {
         message.durationMs?.takeIf { it > 0L }?.let {

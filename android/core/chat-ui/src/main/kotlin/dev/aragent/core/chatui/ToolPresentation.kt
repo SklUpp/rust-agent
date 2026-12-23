@@ -186,6 +186,28 @@ internal enum class DiffKind { Added, Removed, Context }
 
 internal data class DiffLine(val text: String, val kind: DiffKind, val number: String? = null)
 
+/** Added/removed line counts of a diff, counted over the rendered lines
+ *  (the engine `details` carries no counters; OMP counts the same way). */
+internal data class DiffStats(val added: Int, val removed: Int)
+
+internal fun diffStatsOf(lines: List<DiffLine>?): DiffStats =
+    DiffStats(
+        added = lines?.count { it.kind == DiffKind.Added } ?: 0,
+        removed = lines?.count { it.kind == DiffKind.Removed } ?: 0,
+    )
+
+/** OMP `formatDiffStatsSuffix` (edit/renderer.ts): ` [+N/−M]` with only the
+ *  non-zero parts, empty when the diff adds and removes nothing. */
+internal fun formatDiffStatsSuffix(stats: DiffStats): String {
+    val parts = ArrayList<String>(2)
+    if (stats.added > 0) parts += "+${stats.added}"
+    if (stats.removed > 0) parts += "−${stats.removed}"
+    return if (parts.isEmpty()) "" else " [${parts.joinToString("/")}]"
+}
+
+internal fun formatDiffStatsSuffix(lines: List<DiffLine>?): String =
+    formatDiffStatsSuffix(diffStatsOf(lines))
+
 internal data class ToolPresentation(
     val header: String,
     val inputText: String,
@@ -274,7 +296,7 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         collapsedInput = collapsedInput,
     )
     val displayName = toolName.replaceFirstChar { it.uppercase() }
-    val header = if (allDiffLines != null) "$displayName [diff]" else displayName
+    val header = displayName + formatDiffStatsSuffix(allDiffLines)
     return ToolPresentation(
         header = header,
         inputText = inputText,

@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
@@ -59,6 +58,11 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aragent.core.ui.AragentDimensTokens
@@ -86,22 +90,91 @@ internal fun toolElapsedLabel(tool: ToolRun): String? {
 }
 
 
-/** Consumes leftover scroll/fling so inner previews never drag the outer
- *  timeline once they reach their own ends. */
-internal fun blockParentScrollConnectionFor(state: ScrollState) = object : NestedScrollConnection {
-    override fun onPostScroll(
-        consumed: Offset,
-        available: Offset,
-        source: NestedScrollSource,
-    ): Offset = if (state.maxValue > 0) available else Offset.Zero
+/** Pure threshold gate for nested scrolling inside a capped preview (the
+ *  expanded thinking card): the drag distance actually scrolled inside
+ *  accumulates (signed px) and the leftover delta is absorbed while the
+ *  accumulated distance stays below [thresholdPx]; beyond it the leftover
+ *  passes to the outer timeline. A direction change restarts the
+ *  accumulation, and [reset] (wired to `onPreFling`) zeroes it. */
+internal class ThresholdScrollGate(private val thresholdPx: Float) {
+    var accumulatedPx: Float = 0f
+        private set
 
-    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
-        if (state.maxValue > 0) available else Velocity.Zero
+    /** Feeds one post-scroll delta; returns how much of [availableY] the
+     *  gate absorbs (the full leftover below the threshold, zero above). */
+    fun onPostScrollY(consumedY: Float, availableY: Float): Float {
+        val delta = consumedY + availableY
+        accumulatedPx = when {
+            delta == 0f -> accumulatedPx
+            accumulatedPx == 0f || (delta > 0f) == (accumulatedPx > 0f) -> accumulatedPx + delta
+            else -> delta
+        }
+        return if (kotlin.math.abs(accumulatedPx) < thresholdPx) availableY else 0f
+    }
+
+    fun reset() {
+        accumulatedPx = 0f
+    }
 }
 
+internal fun thresholdScrollConnectionFor(gate: ThresholdScrollGate) =
+    object : NestedScrollConnection {
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource,
+        ): Offset = Offset(0f, gate.onPostScrollY(consumed.y, available.y))
+
+        override fun onPreFling(available: Velocity): Velocity {
+            gate.reset()
+            return Velocity.Zero
+        }
+
+        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+            Velocity.Zero
+    }
+
 @Composable
-internal fun rememberBlockParentScrollConnection(state: ScrollState) =
-    remember(state) { blockParentScrollConnectionFor(state) }
+internal fun rememberThresholdScrollConnection(gate: ThresholdScrollGate) =
+    remember(gate) { thresholdScrollConnectionFor(gate) }
+
+/** Expansion state of a grouped tool card: parent open flag plus the set
+ *  of open child ids. Invariant: a closed parent has no open children. */
+internal data class GroupExpansion(
+    val parentOpen: Boolean = false,
+    val openChildren: Set<String> = emptySet(),
+)
+
+/** Tap on the parent card: with any child open it closes everything
+ *  (parent + children cleared); otherwise it toggles the parent. */
+internal fun groupExpansionOnParentTap(state: GroupExpansion): GroupExpansion =
+    if (state.openChildren.isNotEmpty()) {
+        GroupExpansion(parentOpen = false, openChildren = emptySet())
+    } else {
+        state.copy(parentOpen = !state.parentOpen)
+    }
+
+/** Tap on a child row: a closed parent only opens (child untouched);
+ *  with the parent open it toggles just that child. */
+internal fun groupExpansionOnChildTap(state: GroupExpansion, childId: String): GroupExpansion =
+    if (!state.parentOpen) {
+        state.copy(parentOpen = true)
+    } else if (childId in state.openChildren) {
+        state.copy(openChildren = state.openChildren - childId)
+    } else {
+        state.copy(openChildren = state.openChildren + childId)
+    }
+
+internal fun groupExpansionSaver() = listSaver<GroupExpansion, Any>(
+    save = { listOf<Any>(it.parentOpen, it.openChildren.toList()) },
+    restore = { saved ->
+        @Suppress("UNCHECKED_CAST")
+        GroupExpansion(
+            parentOpen = saved[0] as Boolean,
+            openChildren = (saved[1] as List<String>).toSet(),
+        )
+    },
+)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -143,6 +216,7 @@ fun ToolExecutionCard(
     val titleColor = accent.copy(alpha = runningAlpha)
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
+    val statusColors = LocalStatusColors.current
 
     Box(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -155,7 +229,7 @@ fun ToolExecutionCard(
                     onClick = { expanded = !expanded },
                     onLongClick = { menuExpanded = true },
                 )
-                .heightIn(min = 36.dp)
+                .heightIn(min = 20.dp)
                 .padding(horizontal = 6.dp, vertical = 1.dp),
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
@@ -169,9 +243,26 @@ fun ToolExecutionCard(
                     tint = titleColor,
                     modifier = Modifier.size(14.dp),
                 )
+                val diffStats = diffStatsOf(presentation.diffLines)
+                val diffSuffix = formatDiffStatsSuffix(diffStats)
                 Text(
-                    text = buildString {
-                        append(presentation.header)
+                    text = buildAnnotatedString {
+                        append(presentation.header.dropLast(diffSuffix.length))
+                        if (diffSuffix.isNotEmpty()) {
+                            append(" [")
+                            if (diffStats.added > 0) {
+                                withStyle(SpanStyle(color = statusColors.success)) {
+                                    append("+${diffStats.added}")
+                                }
+                            }
+                            if (diffStats.added > 0 && diffStats.removed > 0) append("/")
+                            if (diffStats.removed > 0) {
+                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) {
+                                    append("−${diffStats.removed}")
+                                }
+                            }
+                            append("]")
+                        }
                         if (presentation.collapsedInput.isNotBlank()) {
                             append(" · ")
                             append(middleTruncate(presentation.collapsedInput))
@@ -181,7 +272,11 @@ fun ToolExecutionCard(
                             append(it)
                         }
                     },
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -259,8 +354,11 @@ fun ToolExecutionCard(
 fun GroupedToolExecutionCard(tools: List<ToolRun>) {
     if (tools.isEmpty()) return
     val first = tools.first()
-    var expanded by rememberSaveable(first.id) { mutableStateOf(false) }
-    var expandedChildren by remember(first.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var expansion by rememberSaveable(first.id, saver = groupExpansionSaver()) {
+        mutableStateOf(GroupExpansion())
+    }
+    val expanded = expansion.parentOpen
+    val expandedChildren = expansion.openChildren
     val presentations = remember(tools.map { listOf(it.id, it.name, it.args, it.detailsJson, it.output, it.partialOutput, it.argsPreview, it.running) }) { tools.map { buildToolPresentation(it) } }
     val anyFailed = tools.any { it.isError && !it.isBenignSkip() }
     val titleColor = if (anyFailed) {
@@ -269,14 +367,22 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
     val runningAlpha = rememberRunningTitleAlpha(tools.any { it.running })
+    val groupDiffStats = presentations.fold(DiffStats(0, 0)) { acc, presentation ->
+        val stats = diffStatsOf(presentation.diffLines)
+        DiffStats(added = acc.added + stats.added, removed = acc.removed + stats.removed)
+    }
+    val groupTitle = presentations.first().header
+        .dropLast(formatDiffStatsSuffix(presentations.first().diffLines).length) +
+        formatDiffStatsSuffix(groupDiffStats) +
+        " (${tools.size})"
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
-            .clickable { expanded = !expanded }
-            .heightIn(min = 36.dp)
+            .clickable { expansion = groupExpansionOnParentTap(expansion) }
+            .heightIn(min = 20.dp)
             .padding(horizontal = 6.dp, vertical = 1.dp),
         verticalArrangement = Arrangement.spacedBy(1.dp),
     ) {
@@ -291,8 +397,12 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
                 modifier = Modifier.size(14.dp),
             )
             Text(
-                text = "${presentations.first().header} (${tools.size})",
-                style = MaterialTheme.typography.labelLarge,
+                text = groupTitle,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
                 color = titleColor.copy(alpha = runningAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -317,15 +427,15 @@ fun GroupedToolExecutionCard(tools: List<ToolRun>) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 20.dp)
-                        .clickable(enabled = expanded) {
-                            expandedChildren = if (childOpen) expandedChildren - tool.id else expandedChildren + tool.id
+                        .clickable {
+                            expansion = groupExpansionOnChildTap(expansion, tool.id)
                         },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (!(expanded && childOpen)) {
                         Text(
                             text = "$branch $label",
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, lineHeight = 18.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -398,7 +508,7 @@ private fun ExpandedToolPreview(
         if (!headerLine.isNullOrBlank()) {
             Text(
                 text = middleTruncate(headerLine),
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -560,7 +670,7 @@ private fun VerbatimSection(
                 lines.forEach { line ->
                     Text(
                         text = line.ifEmpty { " " },
-                        style = AragentMono.label.copy(lineHeight = 14.sp),
+                        style = AragentMono.label.copy(fontSize = 13.sp, lineHeight = 18.sp),
                         color = color,
                         softWrap = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -593,14 +703,14 @@ private fun DiffLinesView(
             Row(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = gutter,
-                    style = AragentMono.label.copy(lineHeight = 14.sp),
+                    style = AragentMono.label.copy(fontSize = 13.sp, lineHeight = 18.sp),
                     color = color,
                     softWrap = false,
                     modifier = Modifier.width(if (numbered) 44.dp else 12.dp),
                 )
                 Text(
                     text = line.text.ifEmpty { " " },
-                    style = AragentMono.label.copy(lineHeight = 14.sp),
+                    style = AragentMono.label.copy(fontSize = 13.sp, lineHeight = 18.sp),
                     color = color,
                     softWrap = true,
                     modifier = Modifier.weight(1f),

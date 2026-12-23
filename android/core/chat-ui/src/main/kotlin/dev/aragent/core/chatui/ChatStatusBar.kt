@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalStatusColors
+import dev.aragent.core.ui.StatusTone
 
 /** Three-state indicator shown instead of a status text label. */
 enum class ChatStatusKind {
@@ -39,6 +40,16 @@ enum class ChatStatusKind {
     Working,
     Paused,
 }
+
+/** Current-activity label/detail fed into [ChatStatusBar] (thinking,
+ *  streaming, running tool, cancelling); the standalone activity bar
+ *  that used to render it had no callers and was removed. */
+data class ChatActivity(
+    val label: String,
+    val detail: String? = null,
+    val active: Boolean = true,
+    val tone: StatusTone = StatusTone.Info,
+)
 
 /**
  * Two-line under-composer status bar.
@@ -126,14 +137,6 @@ fun ChatStatusBar(
                     contentDescription = statusDescription,
                     tint = statusTint,
                     modifier = Modifier.size(18.dp),
-                )
-            }
-            if (workspace.isNotBlank()) {
-                Icon(
-                    imageVector = AragentIcons.Outlined.Folder,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(14.dp),
                 )
             }
             Text(
