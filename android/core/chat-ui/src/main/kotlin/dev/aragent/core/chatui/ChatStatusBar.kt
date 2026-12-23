@@ -39,6 +39,7 @@ enum class ChatStatusKind {
     Ready,
     Working,
     Paused,
+    Unreachable,
 }
 
 /** Current-activity label/detail fed into [ChatStatusBar] (thinking,
@@ -86,17 +87,20 @@ fun ChatStatusBar(
         ChatStatusKind.Ready -> Icons.Outlined.CheckCircle
         ChatStatusKind.Working -> Icons.Outlined.PlayArrow
         ChatStatusKind.Paused -> AragentIcons.Outlined.Pause
+        ChatStatusKind.Unreachable -> AragentIcons.Outlined.ErrorOutline
     }
     val statusTint = when (statusKind) {
         ChatStatusKind.Ready -> statusColors.success
         ChatStatusKind.Working -> MaterialTheme.colorScheme.primary
         ChatStatusKind.Paused -> statusColors.warning
+        ChatStatusKind.Unreachable -> MaterialTheme.colorScheme.error
     }
     val statusDescription = stringResource(
         when (statusKind) {
             ChatStatusKind.Ready -> R.string.chat_status_ready
             ChatStatusKind.Working -> R.string.chat_status_working
             ChatStatusKind.Paused -> R.string.chat_status_paused
+            ChatStatusKind.Unreachable -> R.string.chat_status_unreachable
         },
     )
     val activityText = listOfNotNull(activityLabel, activityDetail)

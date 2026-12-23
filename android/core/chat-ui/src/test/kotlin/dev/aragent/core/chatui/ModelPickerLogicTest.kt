@@ -1,0 +1,71 @@
+package dev.aragent.core.chatui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ModelPickerLogicTest {
+
+    private fun model(id: String, provider: String = "prov", name: String = "") =
+        ChatModelOption(provider = provider, modelId = id, displayName = name)
+
+    @Test
+    fun recentsMoveToFrontDedupeAndCap() {
+        var recents = listOf("a", "b", "c")
+        recents = addRecentModel(recents, "b")
+        assertEquals(listOf("b", "a", "c"), recents)
+        recents = addRecentModel(recents, "b")
+        assertEquals(listOf("b", "a", "c"), recents)
+        val filled = (1..7).fold(emptyList<String>()) { acc, i -> addRecentModel(acc, "m$i") }
+        assertEquals(listOf("m7", "m6", "m5", "m4", "m3"), filled)
+        assertEquals(recents, addRecentModel(recents, "  "))
+    }
+
+    @Test
+    fun toggleFavoriteAddsAndRemoves() {
+        val added = toggleFavoriteModel(emptySet(), "a")
+        assertEquals(setOf("a"), added)
+        assertTrue(toggleFavoriteModel(added, "a").isEmpty())
+        assertEquals(added, toggleFavoriteModel(added, " "))
+    }
+
+    @Test
+    fun groupsFavoritesThenRecentsThenRestWithoutDuplicates() {
+        val models = listOf(model("a"), model("b"), model("c"), model("d"), model("e"))
+        val groups = groupModelsForPicker(
+            models = models,
+            favorites = setOf("c", "missing"),
+            recents = listOf("e", "b", "c", "gone"),
+        )
+        assertEquals(listOf("c"), groups.favorites.map { it.modelId })
+        assertEquals(listOf("e", "b"), groups.recents.map { it.modelId })
+        assertEquals(listOf("a", "d"), groups.all.map { it.modelId })
+    }
+
+    @Test
+    fun searchRanksCurrentAboveFavoriteAboveRecentAboveTextMatch() {
+        val plain = model("gpt-plain", name = "Alpha model")
+        val recent = model("gpt-recent", name = "Alpha recent")
+        val favorite = model("gpt-favorite", name = "Alpha favorite")
+        val current = model("gpt-current", name = "Alpha current")
+        val ranked = rankModelsForSearch(
+            models = listOf(plain, recent, favorite, current, model("other")),
+            query = "alpha",
+            currentModel = "gpt-current",
+            favorites = setOf("gpt-favorite"),
+            recents = listOf("gpt-recent"),
+        )
+        assertEquals(
+            listOf("gpt-current", "gpt-favorite", "gpt-recent", "gpt-plain"),
+            ranked.map { it.modelId },
+        )
+    }
+
+    @Test
+    fun encodeDecodeRecentsRoundTripsOrder() {
+        val recents = listOf("b", "a", "c")
+        assertEquals(recents, decodeModelIds(encodeModelIds(recents)))
+        assertEquals(emptyList<String>(), decodeModelIds(null))
+        assertEquals(emptyList<String>(), decodeModelIds(""))
+    }
+}

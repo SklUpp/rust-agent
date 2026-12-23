@@ -110,6 +110,9 @@
     <string name="sessions_unknown_time">unknown time</string>
     <string name="sessions_current">Current</string>
     <string name="sessions_corrupt">Corrupt</string>
+    <string name="sessions_group_right_now">Right now</string>
+    <string name="sessions_group_earlier">Earlier</string>
+    <string name="sessions_needs_you">Needs you</string>
     <string name="sessions_delete_description">Delete session %1$s</string>
     <string name="sessions_delete_title">Delete session?</string>
     <string name="sessions_delete_message">Delete session %1$s in %2$s? Its conversation history will be permanently removed from this device.</string>

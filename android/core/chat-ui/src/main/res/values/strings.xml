@@ -24,6 +24,12 @@
     <string name="chat_status_paused">Paused</string>
     <string name="chat_status_ready">Ready</string>
     <string name="chat_status_working">Working</string>
+    <string name="chat_status_unreachable">Not answering</string>
+    <string name="model_picker_all">All models</string>
+    <string name="model_picker_favorites">Favorites</string>
+    <string name="model_picker_recent">Recent</string>
+    <string name="model_favorite_add">Add to favorites</string>
+    <string name="model_favorite_remove">Remove from favorites</string>
     <string name="chat_thinking_collapse">Collapse thinking</string>
     <string name="chat_thinking_expand">Expand thinking</string>
     <string name="chat_expand_more">Show more</string>

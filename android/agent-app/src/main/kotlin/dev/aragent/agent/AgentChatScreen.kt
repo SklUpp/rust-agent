@@ -223,12 +223,7 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
     val sessionShort = state.sessionId?.takeIf { it.isNotBlank() }?.let(::shortSessionId).orEmpty()
     val sessionFallback = sessionContextLabel(state)
     val statusLabel = agentStatusLabel(state)
-    val statusKind = when {
-        state.approval != null -> ChatStatusKind.Paused
-        state.ask != null -> ChatStatusKind.Paused
-        state.running || state.connecting -> ChatStatusKind.Working
-        else -> ChatStatusKind.Ready
-    }
+    val statusKind = chatStatusKindFor(state)
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     ModalNavigationDrawer(
         drawerState = drawerState,

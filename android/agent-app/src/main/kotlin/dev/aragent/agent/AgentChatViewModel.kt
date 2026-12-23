@@ -10,6 +10,7 @@ import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatAttachment
 import dev.aragent.core.chatui.ChatModelCost
 import dev.aragent.core.chatui.ChatModelOption
+import dev.aragent.core.chatui.ChatStatusKind
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.routerui.RouterErrorCodes
@@ -199,6 +200,20 @@ data class AgentChatUiState(
     val rateLimitRetryAfterMs: Long? = null,
     val rateLimitDeadlineMs: Long? = null,
 )
+
+/**
+ * Maps VM state to the status-bar kind. Unreachable is derivable from
+ * `!connected` once connecting finished (UiPhase.Disconnected/Error paths
+ * clear `connected`); there is no distinct stopped marker — `disconnect()`
+ * sets none and router `stopped` is pane-only — so no Stopped kind exists.
+ */
+internal fun chatStatusKindFor(state: AgentChatUiState): ChatStatusKind = when {
+    state.approval != null || state.pendingApprovals.isNotEmpty() || state.ask != null ->
+        ChatStatusKind.Paused
+    state.running || state.connecting -> ChatStatusKind.Working
+    !state.connected -> ChatStatusKind.Unreachable
+    else -> ChatStatusKind.Ready
+}
 
 /** A prompt accepted by the engine while a turn runs (steer) or behind a
  * pending follow-up, not yet journaled. Keyed by `prompt_id`; removed when

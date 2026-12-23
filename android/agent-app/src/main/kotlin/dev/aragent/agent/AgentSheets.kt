@@ -571,6 +571,78 @@ internal fun AskCard(
     }
 }
 
+internal data class SessionGroups(
+    val rightNow: List<UiSession>,
+    val recent: List<UiSession>,
+    val earlier: List<UiSession>,
+)
+
+internal const val RECENT_SESSIONS_CAP = 20
+
+/**
+ * Partitions sessions for the sheet: the current session alone in
+ * Right-now when [showCurrentInRightNow] (running / pending approval /
+ * pending ask), otherwise every session newest-first with the first
+ * [RECENT_SESSIONS_CAP] in Recent and the rest in Earlier.
+ */
+internal fun groupSessionsForSheet(
+    sessions: List<UiSession>,
+    currentSessionId: String?,
+    showCurrentInRightNow: Boolean,
+): SessionGroups {
+    val current = sessions.firstOrNull { it.id == currentSessionId }
+    val rightNow = if (showCurrentInRightNow && current != null) listOf(current) else emptyList()
+    val rest = sessions
+        .filter { session -> rightNow.none { it.id == session.id } }
+        .sortedByDescending { it.lastActivityAt ?: it.createdAt }
+    return SessionGroups(
+        rightNow = rightNow,
+        recent = rest.take(RECENT_SESSIONS_CAP),
+        earlier = rest.drop(RECENT_SESSIONS_CAP),
+    )
+}
+
+@Composable
+private fun InlineApprovalRow(
+    approval: UiApproval,
+    submitting: Boolean,
+    onRespond: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = LocalAragentSpacingTokens.current.md, top = LocalAragentSpacingTokens.current.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+    ) {
+        Text(
+            text = listOf(
+                approval.tool.ifBlank { stringResource(R.string.approval_required) },
+                approval.summary,
+            ).filter { it.isNotBlank() }.joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(
+            onClick = { onRespond(false) },
+            enabled = !submitting,
+            modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+        ) {
+            Text(stringResource(R.string.approval_deny))
+        }
+        Button(
+            onClick = { onRespond(true) },
+            enabled = !submitting,
+            modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+        ) {
+            Text(stringResource(R.string.approval_allow))
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SessionsSheet(
@@ -608,6 +680,14 @@ internal fun SessionsSheet(
                     session.title.contains(needle, ignoreCase = true)
             }
         }
+    }
+    val pendingApprovalHead = state.pendingApprovals.firstOrNull() ?: state.approval
+    val showCurrentInRightNow = state.running ||
+        state.pendingApprovals.isNotEmpty() ||
+        state.approval != null ||
+        state.ask != null
+    val sessionGroups = remember(filteredSessions, state.sessionId, showCurrentInRightNow) {
+        groupSessionsForSheet(filteredSessions, state.sessionId, showCurrentInRightNow)
     }
     ModalBottomSheet(
         onDismissRequest = viewModel::closeSessions,
@@ -774,25 +854,55 @@ internal fun SessionsSheet(
                     }
                 }
                 else -> {
-                    items(filteredSessions, key = { "session-${it.id}" }) { session ->
-                        val isCurrent = session.id == state.sessionId
-                        SessionRow(
-                            session = session,
-                            isCurrent = isCurrent,
-                            currentModel = state.model,
-                            canOpen = isCurrent || canMutate,
-                            canRename = canMutate && !session.corrupt,
-                            canDelete = canMutate,
-                            onOpen = {
-                                if (isCurrent) {
-                                    viewModel.closeSessions()
-                                } else {
-                                    viewModel.openSession(session.id)
+                    val groupSections = listOfNotNull(
+                        sessionGroups.rightNow.takeIf { it.isNotEmpty() }?.let {
+                            R.string.sessions_group_right_now to it
+                        },
+                        sessionGroups.recent.takeIf { it.isNotEmpty() }?.let {
+                            R.string.recent_sessions_title to it
+                        },
+                        sessionGroups.earlier.takeIf { it.isNotEmpty() }?.let {
+                            R.string.sessions_group_earlier to it
+                        },
+                    )
+                    groupSections.forEach { (headerRes, groupSessions) ->
+                        item(key = "session-group-header-$headerRes") {
+                            Text(
+                                text = stringResource(headerRes),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        items(groupSessions, key = { "session-${it.id}" }) { session ->
+                            val isCurrent = session.id == state.sessionId
+                            Column {
+                                SessionRow(
+                                    session = session,
+                                    isCurrent = isCurrent,
+                                    needsYou = isCurrent && pendingApprovalHead != null,
+                                    currentModel = state.model,
+                                    canOpen = isCurrent || canMutate,
+                                    canRename = canMutate && !session.corrupt,
+                                    canDelete = canMutate,
+                                    onOpen = {
+                                        if (isCurrent) {
+                                            viewModel.closeSessions()
+                                        } else {
+                                            viewModel.openSession(session.id)
+                                        }
+                                    },
+                                    onRename = { renameTarget = session },
+                                    onDelete = { deleteTarget = session },
+                                )
+                                if (isCurrent && pendingApprovalHead != null) {
+                                    InlineApprovalRow(
+                                        approval = pendingApprovalHead,
+                                        submitting = state.approvalSubmitting,
+                                        onRespond = viewModel::respondApproval,
+                                    )
                                 }
-                            },
-                            onRename = { renameTarget = session },
-                            onDelete = { deleteTarget = session },
-                        )
+                            }
+                        }
                     }
                     if (state.sessionsLoading) {
                         item(key = "sessions-refreshing") {
@@ -836,6 +946,7 @@ internal fun SessionsSheet(
 private fun SessionRow(
     session: UiSession,
     isCurrent: Boolean,
+    needsYou: Boolean = false,
     currentModel: String,
     canOpen: Boolean,
     canRename: Boolean,
@@ -914,6 +1025,14 @@ private fun SessionRow(
                     if (session.corrupt) {
                         Text(
                             text = stringResource(R.string.sessions_corrupt),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                        )
+                    }
+                    if (needsYou) {
+                        Text(
+                            text = stringResource(R.string.sessions_needs_you),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error,
                             maxLines = 1,
