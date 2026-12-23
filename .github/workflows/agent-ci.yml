@@ -72,127 +72,8 @@ jobs:
       - name: Test agent engine crates
         run: |
           cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android
-
-  agent-cli:
-    # Temporarily disabled (2026-12-22): CLI build paused while the Android
-    # agent is the focus. Re-enable by removing the next line.
-    if: false
-    name: Build arag CLI (${{ matrix.name }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: host
-            target: x86_64-unknown-linux-gnu
-            bin_dir: target/ci
-            rustup_cache_suffix: x86_64
-          - name: android-arm64
-            target: aarch64-linux-android
-            bin_dir: target/aarch64-linux-android/ci
-            rustup_cache_suffix: android
-    env:
-      BIN_DIR: ${{ matrix.bin_dir }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Cache Rust toolchain
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
-            ~/.rustup/settings.toml
-            ~/.rustup/update-hashes
-          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-${{ matrix.rustup_cache_suffix }}-v1
-      - name: Install pinned Rust toolchain
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
-              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
-            . "$HOME/.cargo/env"
-          fi
-          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
-            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
-          fi
-          rustup default "$RUST_TOOLCHAIN"
-          if [ "$TARGET" = "aarch64-linux-android" ]; then
-            if ! rustup target list --toolchain "$RUST_TOOLCHAIN" --installed \
-              | grep -qx aarch64-linux-android; then
-              rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
-            fi
-          fi
-          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
-          echo "$toolchain_bin" >> "$GITHUB_PATH"
-          echo "Using Rust toolchain: $(rustc +"$RUST_TOOLCHAIN" --version)"
-      - name: Cache Android NDK ${{ env.NDK_VERSION }}
-        if: matrix.target == 'aarch64-linux-android'
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.tool_cache }}/ndk/${{ env.NDK_VERSION }}
-          key: ${{ runner.os }}-ndk-${{ env.NDK_VERSION }}-v1
-      - name: Install NDK ${{ env.NDK_VERSION }}
-        if: matrix.target == 'aarch64-linux-android'
-        uses: nttld/setup-ndk@v1.6.0
-        id: setup-ndk
-        with:
-          ndk-version: ${{ env.NDK_VERSION }}
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: agent-cli-${{ matrix.name }}-v1
-          cache-on-failure: true
-      - name: Build arag for x86_64-unknown-linux-gnu
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: |
-          set -euo pipefail
-          cargo build --profile ci --locked -p aragent --bin arag
-          BIN="$BIN_DIR/arag"
-          test -s "$BIN"
-          file -b "$BIN" | grep -q 'ELF 64-bit.*x86-64'
-          (cd "$BIN_DIR" && sha256sum arag > arag.sha256)
-          git rev-parse HEAD > "$BIN_DIR/COMMIT_SHA.txt"
-          ls -lh "$BIN"
-      - name: Build arag for aarch64-linux-android
-        if: matrix.target == 'aarch64-linux-android'
-        env:
-          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-        run: |
-          set -euo pipefail
-          API="$ANDROID_API"
-          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
-          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
-          # ring and other cc-rs consumers read the unprefixed target vars.
-          export TARGET_CC="$CC_aarch64_linux_android"
-          export TARGET_AR="$AR_aarch64_linux_android"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C opt-level=3 -C debuginfo=0 -C strip=symbols -C link-arg=-Wl,-z,max-page-size=16384"
-          cargo build --profile ci --locked -p aragent --bin arag --target aarch64-linux-android
-          BIN="$BIN_DIR/arag"
-          test -s "$BIN"
-          "$TOOLCHAIN/llvm-strip" "$BIN"
-          file -b "$BIN" | tee /dev/stderr | grep -q 'ELF 64-bit.*aarch64'
-          .github/scripts/check-16kb-elf.sh "$TOOLCHAIN/llvm-readelf" "$BIN"
-          (cd "$BIN_DIR" && sha256sum arag > arag.sha256)
-          git rev-parse HEAD > "$BIN_DIR/COMMIT_SHA.txt"
-          ls -lh "$BIN"
-      - name: Upload arag CLI
-        uses: actions/upload-artifact@v7
-        with:
-          name: arag-${{ matrix.target }}
-          path: |
-            ${{ matrix.bin_dir }}/arag
-            ${{ matrix.bin_dir }}/arag.sha256
-            ${{ matrix.bin_dir }}/COMMIT_SHA.txt
-          if-no-files-found: error
-          retention-days: 14
-          compression-level: "1"
+      - name: Test persistent shell session, env allowlist, policy, and tree kill
+        run: cargo test --locked -p pi-shell --lib policy --test persistent_session --test session_env_allowlist --test process_tree_kill
 
   agent-native:
     name: Build native Android runtime library
@@ -460,8 +341,8 @@ jobs:
           CC="$TOOLCHAIN/aarch64-linux-android${API}-clang"
           STRIP="$TOOLCHAIN/llvm-strip"
           READELF="$TOOLCHAIN/llvm-readelf"
-          JNI="android/app/src/main/jniLibs/arm64-v8a"
-          ASSETS="android/app/src/main/assets"
+          JNI="dist-eval/jniLibs/arm64-v8a"
+          ASSETS="dist-eval/assets"
           mkdir -p "$JNI" "$ASSETS"
 
           # --- Python (PEP 738) -------------------------------------------------
@@ -575,7 +456,7 @@ jobs:
           # --- Python argv launcher --------------------------------------------
           "$CC" -O2 -fPIE -pie \
             -o "$JNI/libaragent_py.so" \
-            android/app/src/main/cpp/aragent_py_launcher.c \
+            android/agent-app/src/main/cpp/aragent_py_launcher.c \
             -L"$JNI" -lpython3.14 \
             -Wl,-rpath,'$ORIGIN' \
             -Wl,-z,max-page-size=16384
@@ -594,7 +475,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: android-native-eval
-          path: android/app/src/main/jniLibs/arm64-v8a/
+          path: dist-eval/jniLibs/arm64-v8a/
           if-no-files-found: error
           retention-days: 7
           compression-level: "1"
@@ -602,7 +483,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: android-python-stdlib
-          path: android/app/src/main/assets/python314.zip
+          path: dist-eval/assets/python314.zip
           if-no-files-found: error
           retention-days: 7
           compression-level: "1"
