@@ -799,7 +799,7 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
    `aragent-android` под `aarch64-linux-android` в CI; проверить символы и 16 KB ELF.
 6. **M4 — Android:** `:agent-app` + копии router-классов + service/activity/ViewModel/UI на
    общих `:core:chat-ui` и `:core:router-ui`; JVM unit tests (ViewModel/reducer/JSON), Compose
-   previews; CI `:agent-app:assembleDebug/assembleRelease` и `testDebugUnitTest`, а также сборка
+   previews; CI `:agent-app:assembleRelease` и `testDebugUnitTest`, а также сборка
    legacy `:app` после перехода на общие UI-модули.
 7. **M5 — CI integration:** `agent-apk` job + артефакт APK; smoke на устройстве/эмуляторе:
    list/create/open/delete, prompt, tool, cancel, router down, activity→background при
@@ -851,14 +851,14 @@ Rust `Bridge::new(...)` создаёт `JsonlSessionStore`, `AppPrivateWorkspace
   значение нигде не логируется, применяется со следующего старта роутера.
   Путь через management-панель остаётся фолбэком.
 - `android-unit-tests` запускает только новые модули:
-  `:agent-app:testDebugUnitTest`, `:core:router-ui:testDebugUnitTest`,
-  `:core:ui:testDebugUnitTest`;
+  `:agent-app:testDebugUnitTest`, `:core:chat-ui:testDebugUnitTest`,
+  `:core:router-ui:testDebugUnitTest`, `:core:ui:testDebugUnitTest`;
 - `agent-apk` (`needs: [agent-engine-tests, agent-native, router-android, android-unit-tests]`)
   скачивает оба native-артефакта одним шагом (`pattern: "*-lib"`, `merge-multiple: true`),
   копирует их в `android/agent-app/src/main/jniLibs/arm64-v8a/`, собирает
-  `:agent-app:assembleDebug` и `:agent-app:assembleRelease`; проверяет наличие
-  `libaragent_android.so`, `librouter.so`, `classes.dex` и sha256; загружает debug/release APK
-  (`agent-apks`) и sha256;
+  только `:agent-app:assembleRelease`; проверяет наличие
+  `libaragent_android.so`, `librouter.so`, `classes.dex` и sha256; загружает release APK
+  (`agent-apk`) и sha256;
 - оптимизации CI (проверены по GitHub/Gradle docs и release notes на 2026-12-21):
   - все actions обновлены на Node 24-совместимые majors (`checkout@v7`, `cache@v6`,
     `setup-java@v6`, `setup-go@v7`, `upload-artifact@v7`, `download-artifact@v8`,

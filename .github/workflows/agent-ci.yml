@@ -402,6 +402,7 @@ jobs:
           cd android
           ./gradlew --no-daemon --build-cache --stacktrace \
             :agent-app:testDebugUnitTest \
+            :core:chat-ui:testDebugUnitTest \
             :core:router-ui:testDebugUnitTest \
             :core:ui:testDebugUnitTest
 
@@ -483,13 +484,19 @@ jobs:
             cp -f "$lib" "$JNI/libpython3.14.so"
           fi
           # CPython's Android build suffixes its bundled dependencies with
-          # `_python` so they cannot shadow Android system libraries; the plain
-          # patterns also cover builds that keep the upstream names.
-          for pattern in 'lib*_python.so' 'libssl*.so*' 'libcrypto*.so*' \
+          # `_python` so they cannot shadow Android system libraries.
+          # Plain libssl/libcrypto copies are NOT shipped: extensions
+          # NEED the `_python` names (verified via readelf on run
+          # artifacts) and nothing else in the APK links either name.
+          for pattern in 'lib*_python.so' 'libssl_python.so*' 'libcrypto_python.so*' \
                          'libsqlite3*.so*' 'libffi*.so*'; do
             find "$PY_PREFIX/lib" -maxdepth 1 \( -type f -o -type l \) \
               -name "$pattern" -exec cp -Lf {} "$JNI/" \;
           done
+          test -n "$(find "$JNI" -maxdepth 1 -name 'libcrypto_python.so*' -print -quit)" \
+            || { echo "FAIL: libcrypto_python.so not staged"; exit 1; }
+          test -n "$(find "$JNI" -maxdepth 1 -name 'libssl_python.so*' -print -quit)" \
+            || { echo "FAIL: libssl_python.so not staged"; exit 1; }
           find "$PY_PREFIX/lib/python3.14/lib-dynload" -maxdepth 1 \
             \( -type f -o -type l \) -name '*.so' -exec cp -Lf {} "$JNI/" \;
           # Strip the source copies too: they are packaged into the stdlib zip
@@ -668,7 +675,7 @@ jobs:
         with:
           name: android-python-stdlib
           path: native-eval-libs/python-stdlib
-      - name: Assemble debug and release APKs
+      - name: Assemble release APK
         run: |
           set -euo pipefail
           jnilibs="android/agent-app/src/main/jniLibs/arm64-v8a"
@@ -691,39 +698,32 @@ jobs:
           chmod +x android/gradlew
           cd android
           ./gradlew --no-daemon --build-cache --stacktrace \
-            :agent-app:assembleDebug \
             :agent-app:assembleRelease
-      - name: Verify Aragent APKs
+      - name: Verify Aragent APK
         run: |
           set -euo pipefail
-          DEBUG_APK="$(find android/agent-app/build/outputs/apk/debug -name '*.apk' -type f | head -n 1)"
           RELEASE_APK="$(find android/agent-app/build/outputs/apk/release -name '*.apk' -type f | head -n 1)"
-          test -s "$DEBUG_APK"
           test -s "$RELEASE_APK"
-          for APK in "$DEBUG_APK" "$RELEASE_APK"; do
-            listing="$(unzip -l "$APK")"
-            for entry in \
-              lib/arm64-v8a/libaragent_android.so \
-              lib/arm64-v8a/librouter.so \
-              lib/arm64-v8a/libaragent_py.so \
-              lib/arm64-v8a/libaragent_qjs.so \
-              lib/arm64-v8a/libpython3.14.so \
-              assets/python314.zip \
-              classes.dex; do
-              grep -qF "$entry" <<<"$listing" \
-                || { echo "FAIL: $APK missing $entry"; exit 1; }
-            done
-            (cd "$(dirname "$APK")" && sha256sum "$(basename "$APK")" > "$(basename "$APK").sha256")
+          listing="$(unzip -l "$RELEASE_APK")"
+          for entry in \
+            lib/arm64-v8a/libaragent_android.so \
+            lib/arm64-v8a/librouter.so \
+            lib/arm64-v8a/libaragent_py.so \
+            lib/arm64-v8a/libaragent_qjs.so \
+            lib/arm64-v8a/libpython3.14.so \
+            assets/python314.zip \
+            classes.dex; do
+            grep -qF "$entry" <<<"$listing" \
+              || { echo "FAIL: $RELEASE_APK missing $entry"; exit 1; }
           done
-          ls -lh "$DEBUG_APK" "$RELEASE_APK"
-      - name: Upload Aragent APKs
+          (cd "$(dirname "$RELEASE_APK")" && sha256sum "$(basename "$RELEASE_APK")" > "$(basename "$RELEASE_APK").sha256")
+          ls -lh "$RELEASE_APK"
+      - name: Upload Aragent APK
         uses: actions/upload-artifact@v7
         with:
-          name: agent-apks
+          name: agent-apk
           path: |
-            android/agent-app/build/outputs/apk/debug/*.apk
             android/agent-app/build/outputs/apk/release/*.apk
-            android/agent-app/build/outputs/apk/debug/*.sha256
             android/agent-app/build/outputs/apk/release/*.sha256
           if-no-files-found: error
           retention-days: 7
