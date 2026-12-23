@@ -244,6 +244,24 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun bodyDedupePreservesReadFirstLineEqualToPath() {
+        val p = presentation("read", """{"path":"notes.txt"}""", output = "notes.txt\nsecond line")
+        assertEquals("notes.txt\nsecond line", p.primaryText)
+    }
+
+    @Test
+    fun factsStringValueTrueFalseAreNotFlagFormatted() {
+        assertEquals(
+            listOf("true"),
+            presentation("eval", """{"language":"py","code":"x","title":"true"}""").factsLines,
+        )
+        assertEquals(
+            listOf("true"),
+            presentation("bash", """{"command":"ls","cwd":"true"}""").factsLines,
+        )
+    }
+
+    @Test
     fun targetLineReadIsFullUntruncatedPath() {
         val path = "src/" + "a".repeat(80) + ".kt"
         val p = presentation("read", """{"path":"$path"}""")

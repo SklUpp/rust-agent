@@ -339,22 +339,21 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         args = args,
         collapsedInput = collapsedInput,
     )
-    // Body dedupe: some tools echo the invocation as the first output
-    // line (`$ ls`); drop it when it merely repeats target/collapsed input.
-    // Applies to primaryText only — diff lines / grep groups are untouched.
-    val dedupedPrimaryText = run {
+    // Body dedupe (bash/shell only): some shells echo the invocation as
+    // the first output line (`$ ls`); drop it when it repeats the target
+    // line. Other tools keep their first line even when it equals the
+    // path/target (a file may legitimately start with it). Applies to
+    // primaryText only — diff lines / grep groups are untouched.
+    val dedupedPrimaryText = if (toolName == "bash" || toolName == "shell") {
         val newlineIndex = primaryText.indexOf('\n')
         val firstLine = (if (newlineIndex < 0) primaryText else primaryText.substring(0, newlineIndex)).trim()
-        val echoes = listOfNotNull(
-            targetLine.takeIf { it.isNotBlank() }?.trim(),
-            collapsedInput.takeIf { it.isNotBlank() }?.trim(),
-            collapsedInput.takeIf { it.isNotBlank() }?.let { "$ ${it.trim()}" },
-        )
-        if (firstLine.isNotEmpty() && firstLine in echoes) {
+        if (firstLine.isNotEmpty() && firstLine == targetLine.trim()) {
             if (newlineIndex < 0) "" else primaryText.substring(newlineIndex + 1)
         } else {
             primaryText
         }
+    } else {
+        primaryText
     }
     val factsLines = factsPresentation(
         toolName = toolName,
@@ -941,13 +940,18 @@ private fun factsPresentation(
         is JsonValue.Scalar -> value.value
         else -> null
     }
+    // Flag keys render bare (`hidden`) / negated (`!gitignore`); every
+    // other key renders its bare value — string values that happen to
+    // read "true"/"false" (a title, a cwd named `true`) must not be
+    // mistaken for toggles. Timeouts gain an `s` suffix.
+    val flagKeys = setOf("hidden", "pty", "async", "reset", "multiline", "case", "gitignore", "multi")
     fun fact(key: String): String? {
         val raw = scalarText(key)?.takeIf { it.isNotBlank() } ?: return null
         val normalized = raw.trim().lowercase()
         return when {
             key == "timeout" -> "${inlineValue(args.getValue(key)).trim()}s"
-            normalized == "true" -> key
-            normalized == "false" -> "!$key"
+            key in flagKeys && normalized == "true" -> key
+            key in flagKeys && normalized == "false" -> "!$key"
             else -> inlineValue(args.getValue(key))
         }
     }
