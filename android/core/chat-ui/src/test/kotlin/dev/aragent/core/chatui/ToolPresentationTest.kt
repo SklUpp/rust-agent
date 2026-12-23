@@ -251,13 +251,32 @@ class ToolPresentationTest {
 
     @Test
     fun factsStringValueTrueFalseAreNotFlagFormatted() {
+        // eval title now occupies the collapsed header segment (below),
+        // so it is not repeated as a fact.
         assertEquals(
-            listOf("true"),
+            emptyList<String>(),
             presentation("eval", """{"language":"py","code":"x","title":"true"}""").factsLines,
         )
         assertEquals(
             listOf("true"),
             presentation("bash", """{"command":"ls","cwd":"true"}""").factsLines,
+        )
+    }
+
+    @Test
+    fun evalTitleBecomesCollapsedInputWithLanguageFallback() {
+        val titled = presentation("eval", """{"language":"py","code":"x","title":"Run checks"}""")
+        assertEquals("Run checks", titled.collapsedInput)
+        assertEquals(emptyList<String>(), titled.factsLines)
+        val untitled = presentation("eval", """{"language":"py","code":"x"}""")
+        assertEquals("Py", untitled.collapsedInput)
+        assertEquals(
+            setOf("title"),
+            headerDeclaredArgKeys(
+                "eval",
+                strArgs("title" to "Run checks", "language" to "py"),
+                "Run checks",
+            ),
         )
     }
 
@@ -463,24 +482,27 @@ class ToolPresentationTest {
     // ---- shouldShowExpandedTarget / visibleVerbatimLines ----
 
     @Test
-    fun expandedTargetHiddenWhenHeaderAlreadyShowsIt() {
+    fun expandedTargetHiddenForReadBashShellEvenWhenTruncated() {
         val bash = presentation("bash", """{"command":"ls -la"}""")
         assertEquals("$ ls -la", bash.targetLine)
         assertEquals(false, shouldShowExpandedTarget(bash, isShell = true))
-        assertEquals(true, shouldShowExpandedTarget(bash, isShell = false))
+        assertEquals(false, shouldShowExpandedTarget(bash, isShell = false, toolName = "bash"))
+        assertEquals(false, shouldShowExpandedTarget(bash, isShell = false, toolName = "shell"))
         val read = presentation("read", """{"path":"x.kt"}""")
-        assertEquals(false, shouldShowExpandedTarget(read, isShell = false))
+        assertEquals(false, shouldShowExpandedTarget(read, isShell = false, toolName = "read"))
         val longRead = presentation("read", """{"path":"${"a".repeat(60)}.kt"}""")
-        assertEquals(true, shouldShowExpandedTarget(longRead, isShell = false))
+        assertEquals(false, shouldShowExpandedTarget(longRead, isShell = false, toolName = "read"))
+        val longBash = presentation("bash", """{"command":"${"x".repeat(80)}"}""")
+        assertEquals(false, shouldShowExpandedTarget(longBash, isShell = true, toolName = "bash"))
     }
 
     @Test
     fun expandedTargetShownWhenItDiffersFromCollapsedSegment() {
         val glob = presentation("glob", """{"pattern":"*.kt","path":"src"}""")
         assertEquals("*.kt in src", glob.targetLine)
-        assertEquals(true, shouldShowExpandedTarget(glob, isShell = false))
+        assertEquals(true, shouldShowExpandedTarget(glob, isShell = false, toolName = "glob"))
         val blank = presentation("think", """{"thoughts":"hi"}""")
-        assertEquals(false, shouldShowExpandedTarget(blank, isShell = false))
+        assertEquals(false, shouldShowExpandedTarget(blank, isShell = false, toolName = "think"))
     }
 
     @Test

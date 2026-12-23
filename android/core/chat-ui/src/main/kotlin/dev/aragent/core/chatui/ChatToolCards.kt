@@ -34,12 +34,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -80,6 +82,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
@@ -401,10 +405,8 @@ fun ToolExecutionCard(
                             isShell = tool.name.equals("bash", ignoreCase = true) ||
                                 tool.name.equals("shell", ignoreCase = true),
                             toolRunning = tool.running,
+                            toolName = tool.name,
                         )
-                    }
-                    if (!expanded && !presentation.diffLines.isNullOrEmpty()) {
-                        DiffLinesView(lines = presentation.diffLines.take(3))
                     }
                 }
             }
@@ -585,12 +587,8 @@ fun GroupedToolExecutionCard(
                             isShell = tool.name.equals("bash", ignoreCase = true) ||
                                 tool.name.equals("shell", ignoreCase = true),
                             toolRunning = tool.running,
+                            toolName = tool.name,
                         )
-                    }
-                }
-                if (!(expanded && childOpen) && !presentation.diffLines.isNullOrEmpty()) {
-                    Box(modifier = Modifier.padding(start = 18.dp)) {
-                        DiffLinesView(lines = presentation.diffLines.take(2))
                     }
                 }
             }
@@ -638,8 +636,8 @@ private fun rememberRunningTitleAlpha(running: Boolean): Float {
 /** Expanded body, unified for single cards, grouped children and
  *  digest-hosted cards. Sections in order: target row ONLY when the full
  *  [ToolPresentation.targetLine] differs from the collapsed header segment
- *  ([shouldShowExpandedTarget]; workspace-root stripped, bash `$ `
- *  prefixed), payload ([ToolPresentation.argsText] — write content /
+ *  ([shouldShowExpandedTarget]; workspace-root stripped; never for
+ *  read/bash/shell — the header carries their target), payload ([ToolPresentation.argsText] — write content /
  *  think thoughts / eval code / apply_patch input — capped like the
  *  primary body, divider above iff the Target row is present), then the
  *  existing body views (diff / grep groups / primary text). Facts live in
@@ -658,6 +656,7 @@ private fun ExpandedToolPreview(
     toolId: String? = null,
     isShell: Boolean = false,
     toolRunning: Boolean = false,
+    toolName: String = "",
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val diffLines = presentation.diffLines
@@ -665,7 +664,8 @@ private fun ExpandedToolPreview(
     var showAllPayload by rememberSaveable(toolId, presentation.argsText.length) { mutableStateOf(false) }
     var showAllDiff by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
     var diffGapExpanded by remember(toolId, presentation.diffLines) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
-    val showTarget = shouldShowExpandedTarget(presentation, isShell)
+    var showDiffFullView by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
+    val showTarget = shouldShowExpandedTarget(presentation, isShell, toolName)
     val hasHeaderSection = showTarget
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
         if (showTarget) {
@@ -697,6 +697,33 @@ private fun ExpandedToolPreview(
             )
         }
         if (!diffLines.isNullOrEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(
+                    onClick = { showDiffFullView = true },
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                        contentDescription = stringResource(R.string.diff_open_full_view),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                    )
+                }
+            }
+            if (showDiffFullView) {
+                val root = LocalWorkspaceRoot.current
+                val dialogTitle = presentation.targetLine.ifBlank { presentation.collapsedInput }
+                    .removePrefix("$ ").withoutWorkspaceRoot(root)
+                DiffFullViewDialog(
+                    lines = diffLines,
+                    title = dialogTitle,
+                    onDismiss = { showDiffFullView = false },
+                )
+            }
             DiffLinesView(
                 lines = if (showAllDiff || diffLines.size <= EXPANDED_LINE_CAP) diffLines else diffLines.take(EXPANDED_LINE_CAP),
                 foldContext = !toolRunning,
@@ -1112,6 +1139,70 @@ private fun DiffLinesView(
     }
 }
 
+/** Full-screen diff viewer: header (title, +N/−M counts, close) over the
+ *  unfolded diff in a scrolling column. [DiffLinesView] renders a plain
+ *  Column of rows, so the caller provides the scroll here. Very long
+ *  diffs compose every row — acceptable for a user-invoked full view. */
+@Composable
+internal fun DiffFullViewDialog(
+    lines: List<DiffLine>,
+    title: String,
+    onDismiss: () -> Unit,
+) {
+    val stats = diffStatsOf(lines)
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.xxs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = formatDiffStatsSuffix(stats).trim(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.diff_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(LocalAragentSpacingTokens.current.md),
+                ) {
+                    DiffLinesView(lines = lines, foldContext = false)
+                }
+            }
+        }
+    }
+}
+
 /** Diff-first preview body for a pending tool call (approval card):
  *  synthesized diff when the args describe an edit, else the raw args
  *  in a bounded scroll box under an Arguments label with copy action. */
@@ -1174,7 +1265,7 @@ fun ApprovalArgsPreview(
 }
 
 
-private fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
+internal fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
     "bash", "shell" -> AragentIcons.Outlined.Terminal
     "read" -> AragentIcons.Outlined.Description
     "write", "edit", "apply_patch", "ast_edit" -> AragentIcons.Outlined.EditNote
