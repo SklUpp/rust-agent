@@ -85,6 +85,17 @@ IRC — те мерджатся вручную).
 | ArmedAnglerfish | Остаток №1: non-delta drop в stale-batch | `36794b42e1` |
 | GrotesqueBoa | Чистка: снят delta-exemption (phantom preview) | `17914f1ad0` |
 | GeneralHawk | Фиксы backend-ревью (compile test, corrupt flip, cancel arms, synthetic usage row, windowed CRLF/EOF, sanitize collision) | `f009e72`+`a8ab0ee` |
+| StillChimpanzee | Scout: edit diff трасса (write diff отсутствует, edit re-read пропуск) | — |
+| SocialistKoi | Scout: отступы/плотность UI vs OMP скриншоты | — |
+| MuteSilkworm | Scout: дублирование аргументов/текстов (явное+неявное) по всем поверхностям | — |
+| ColdDonkey | Scout: кэш-учёт B1–B6 (context pre-fold, zero-skip, billed usage, compaction usage) | — |
+| AestheticMarmot | Scout: eval python (standalone APK без python; легаси-пайплайн осиротел) | — |
+| CurvedPrawn | Diff в движке: write overwrite numbered_diff + edit fallback при failed re-read | `07f9393` |
+| SpontaneousSloth | UI: дедуп двухсекционная схема + трим отступов + badge + TodoFloatingBar compact | `373a3ac` |
+| AtomicHaddock | Eval: PythonProvisioning в agent-app + CI-стейджинг в обоих workflow + env passthrough | `9eabc5e` |
+| CasualSquirrel | Кэш B1–B6 фиксы (pre-fold context, normalize_usage, billed usage exits, compaction usage, timeline synthetic) | `5f0dad8` |
+| ShyMollusk | Collapsed diff preview (отменён пользователем: «сам бы сделал» — сделано родителем) | отменён |
+| (parent) | Collapsed diff preview руками: single take(3), grouped take(2) | `59827f6` |
 
 ## Ревьюеры (по областям, переиспользуются до сильных изменений зоны)
 
@@ -95,5 +106,5 @@ IRC — те мерджатся вручную).
 | BatchReviewer013 | Большой аудит-ба́тч (свежий) | approve |
 | BackendReviewerA | `crates/**` + `router-android` | approve ×4 (секции → фиксы → A/C → чисто) |
 | UiReviewerA | `android/**` Kotlin | approve ×2 (секции; глифы — блокеры импорта + 2×P2 футера, в работе) |
-| BroadAlligator | `android/**` аудит-фиксы (свежий) | blockers→approve (P2 epoch-гард; +2 микро-фикса, пере-ревью approve ×2) |
-| MightyCarp | `crates/**`+`router-android` аудит-фиксы (свежий) | blockers (compile test, 2×P2, 2×P3) → фиксы `f009e72` → блокер порядка параметров → `5f8bad2` → approve |
+| BroadAlligator | `android/**` аудит-фиксы + пакет жалоб (свежий) | blockers→approve (P2 epoch-гард; +2 микро-фикса, пере-ревью approve ×2); пакет жалоб: approve-with-P2 (first-arg drop) → фиксы `1b7ae24`+`b0d0ab5` → approve |
+| MightyCarp | `crates/**`+`router-android` аудит-фиксы + пакет жалоб (свежий) | blockers (compile test, 2×P2, 2×P3) → фиксы `f009e72` → блокер порядка параметров → `5f8bad2` → approve; пакет жалоб: approve (3 P3, synthetic live skip закрыт родителем `32e87ea`) |

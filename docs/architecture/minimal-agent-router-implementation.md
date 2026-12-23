@@ -1487,6 +1487,40 @@ python3 .github/scripts/check-docs.py
   глубина компакции (батч B), форматы/режимы и шов вложенности
   (батч D), скрытые хвосты аудитов (ask timeout, wire-буфер bridge,
   статистика post-compaction и др. — см. выше).
+- Пакет по жалобам пользователя (2026-12-23): diff — `write` при
+  перезаписи теперь даёт numbered diff (гейт 4 MiB; создание файла —
+  без diff), `edit` при упавшем re-read синтезирует post в памяти
+  вместо тихого пропуска, бейдж `[diff]` по факту наличия diff-строк,
+  в свёрнутой карточке видны первые строки diff (single 3, grouped 2);
+  дедуп по двухсекционной OMP-схеме — аргумент объявления в шапке
+  (`Name · target`) один раз, expanded = результат + вторичные
+  `k: v` только для необъявленных аргументов (per-kind наборы;
+  grouped прячет branch-label при раскрытии; think без `------`;
+  ask без блока questions; write без sentence-строки; read без
+  `[path#tag]`-шапки; terminal-mode без raw-JSON при sole-arg);
+  `TodoFloatingBar` — только компактная строка (источник-карточка
+  всегда в ленте). Отступы урезаны по инвентаризации (список/markdown
+  spacedBy 8→4, bodyMedium 20→18sp, mono tool/diff 16→14sp, code
+  padding 12→8, min-height карточек 40→36 / веток и thinking-header
+  32→20, футер 0/2). Кэш (B1–B6): context% от pre-fold usage попытки
+  (синтетика пропущена и в live, и в reopen-скане), `parse_usage`
+  портирован на legacy `normalize_usage`/`firstPositiveNumber`
+  (zero-skip, DeepSeek-условия OMP), billed usage стримовых ошибок
+  и всех cancel/max_steps выходов доходит до фолдов (typed
+  `{"usage"}` в details ошибки), usage компакционного вызова в
+  `ContextCompacted.usage` (serde default — старые журналы читаются),
+  синтетика не попадает в timeline-проекцию. Eval: standalone APK
+  шипит bundled CPython (PIE `libaragent_py.so` + `python314.zip`,
+  provisioning в agent-app по образцу легаси `AragentJni`, стейджинг
+  в обоих workflow, проброс `PYTHONHOME/PYTHONPATH/LD_LIBRARY_PATH`
+  в pi-shell сессии); подсказка Termux заменена нейтральной.
+  Принятые остатки ревью: usage упавшего компакционного вызова
+  теряется (нет turn-контекста для accounting-строки); reopen-context
+  регулярной строки со сложенными попытками считается от суммы
+  (pre-fold поле не персистится); job `build-native-eval`
+  продублирован в двух workflow (ручная синхронизация скриптов,
+  APK ждёт 45-мин сборку CPython); `$ORIGIN`/symlink load-path
+  интерпретатора требует on-device проверки (`python3 -c 'import sys'`).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
