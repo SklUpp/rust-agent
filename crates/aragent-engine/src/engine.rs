@@ -6059,7 +6059,7 @@ mod tests {
 			Arc::new(Mutex::new(None)),
 		);
 		let (_cancel_tx, cancel_rx) = watch::channel(false);
-		actor.maybe_compact_history("m1", &cancel_rx, 400).await;
+		actor.maybe_compact_history("m1", "test-turn", &cancel_rx, 400).await;
 		let journaled = writer_events.lock().expect("writer");
 		assert_eq!(journaled.len(), 1);
 		match &journaled[0].kind {
@@ -6088,8 +6088,74 @@ mod tests {
 		// only the framed summary precedes the next user boundary).
 		actor.last_context =
 			Some(ContextUsage { used_tokens: 900, window: Some(1000), percent: Some(90) });
-		actor.maybe_compact_history("m1", &cancel_rx, 0).await;
+		actor.maybe_compact_history("m1", "test-turn", &cancel_rx, 0).await;
 		assert_eq!(writer_events.lock().expect("writer").len(), 1);
+	}
+
+	#[tokio::test]
+	async fn compaction_empty_summary_journals_billed_usage_only() {
+		let writer_events = Arc::new(Mutex::new(Vec::new()));
+		let big = "x".repeat(4000);
+		let history = vec![
+			Message::user(big.clone()),
+			Message::assistant(big.clone(), Vec::new()),
+			Message::user("second ask".to_string()),
+			Message::assistant(big.clone(), Vec::new()),
+			Message::user("third ask".to_string()),
+			Message::assistant("third answer".to_string(), Vec::new()),
+		];
+		let mut actor = SessionActor::new(
+			"s-test".to_string(),
+			Box::new(MemoryWriter { events: Arc::clone(&writer_events), seq: 10 }),
+			history,
+			vec![1, 2, 3, 4, 5, 6],
+			HashMap::new(),
+			Some(ContextUsage { used_tokens: 900, window: Some(1000), percent: Some(90) }),
+			Vec::new(),
+			Arc::new(ScriptedModel {
+				responses: Mutex::new(std::collections::VecDeque::from([ModelResponse {
+					text: "   ".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: Some(ModelUsage {
+						input_tokens: Some(120),
+						output_tokens: Some(30),
+						..ModelUsage::default()
+					}),
+					finish_reason: None,
+				}])),
+				requests: Arc::new(Mutex::new(Vec::new())),
+			}),
+			Arc::new(MemoryWorkspace::default()),
+			"test".to_string(),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch { files: Mutex::new(HashMap::new()) }),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+			EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+			Arc::new(std::sync::RwLock::new(HashMap::new())),
+			Arc::new(AtomicBool::new(false)),
+			Arc::new(Mutex::new(None)),
+		);
+		let (_cancel_tx, cancel_rx) = watch::channel(false);
+		actor.maybe_compact_history("m1", "test-turn", &cancel_rx, 0).await;
+		let journaled = writer_events.lock().expect("writer");
+		assert_eq!(journaled.len(), 1);
+		match &journaled[0].kind {
+			EventKind::AssistantMessage { turn_id, data } => {
+				assert_eq!(turn_id, "test-turn");
+				assert!(data.synthetic);
+				let usage = data.usage.as_ref().expect("billed usage journaled");
+				assert_eq!(usage.input_tokens, Some(120));
+				assert_eq!(usage.output_tokens, Some(30));
+			},
+			other => panic!("expected synthetic usage row, got {other:?}"),
+		}
+		drop(journaled);
+		// History untouched: no summary folded in.
+		assert_eq!(actor.history.len(), 6);
+		assert_eq!(actor.history[0].text, big);
 	}
 
 	#[tokio::test]

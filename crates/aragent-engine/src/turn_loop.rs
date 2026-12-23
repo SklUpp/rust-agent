@@ -284,7 +284,7 @@ impl SessionActor {
 		// Compaction boundary: previous step's tool batch is done and
 		// the last assistant usage may have crossed the threshold —
 		// never mid-tool-execution. Cheap no-op below threshold.
-		self.maybe_compact_history(model, cancel, system_tokens).await;
+		self.maybe_compact_history(model, turn_id, cancel, system_tokens).await;
 		if is_cancelled(cancel) {
 			return Ok(Some(self.finish_cancelled(turn_id, model, state).await));
 		}
@@ -538,7 +538,7 @@ impl SessionActor {
 			// Post-assistant compaction check (last usage just
 			// journaled): runs before turn.finished so a crossing
 			// compacts this turn, not the next one.
-			self.maybe_compact_history(model, cancel, system_tokens).await;
+			self.maybe_compact_history(model, turn_id, cancel, system_tokens).await;
 			// Stop boundary (OMP TS `agent-loop.ts:1455-1458,1478-1483`):
 			// steering forces another turn in the same run; without a
 			// steer the turn completes. A late steer landing after this

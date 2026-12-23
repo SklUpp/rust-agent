@@ -659,11 +659,11 @@ pub struct SessionStats {
 	pub cache_write_tokens: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reasoning_tokens: Option<u64>,
-	/// Input + output + cache-write across the session. Cache-read is
-	/// excluded on purpose (OMP TS status-line `token_total`,
-	/// omp-work/packages/coding-agent/src/modes/components/status-line/segments.ts:424-438):
-	/// it re-reads the full cached context every turn, so counting it would
-	/// inflate the total by N×context. Reasoning is a subset of output.
+	/// Input + output + cache-read + cache-write across the session
+	/// (OMP TS session-stats `totalTokens` = Σ `usage.totalTokens`,
+	/// omp-work/packages/coding-agent/src/session-stats.ts:96-119).
+	/// Reasoning is a subset of output and never added separately.
+	/// The status-line surface keeps its own formula (in+out+W).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub total_tokens: Option<u64>,
 	/// Provider-reported cost summed over requests that reported one;

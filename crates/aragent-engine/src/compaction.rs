@@ -37,14 +37,18 @@ impl SessionActor {
 	/// `findCutPoint` (compaction.ts:504-563). The dropped prefix is
 	/// summarized with one dedicated model call through the existing
 	/// gateway port; success journals one `session.compacted` event
-	/// (the fold then replaces the prefix with the framed summary),
-	/// failure/cancel/empty keeps the original history untouched and
-	/// logs to stderr only — no fake summary, no journal event.
+/// (the fold then replaces the prefix with the framed summary),
+/// failure/cancel/empty keeps the original history untouched and
+/// journals no summary event — but billed usage (error details on
+/// failure, response usage on empty) is still journaled as a
+/// synthetic assistant row for `turn_id`, so session folds count
+/// tokens the provider charged for the summarizer call.
 	/// Single-flight via `compaction_in_flight`; corrupt/read-only
 	/// sessions never reach an actor, so they never compact.
 	pub(crate) async fn maybe_compact_history(
 		&mut self,
 		model_id: &str,
+		turn_id: &str,
 		cancel: &CancelSignal,
 		system_tokens: u64,
 	) {
@@ -177,12 +181,26 @@ impl SessionActor {
 			Ok(response) => (response.text.trim().to_string(), response.usage),
 			Err(error) => {
 				eprintln!("[compaction] summarization failed, history kept: {error}");
+				if let Some(usage) = Self::usage_from_error_details(&error) {
+					if let Err(journal_error) = self
+						.journal_pending_attempt_usage(turn_id, model_id, &Some(usage), "")
+						.await
+					{
+						eprintln!("[compaction] failed-usage journal failed: {journal_error}");
+					}
+				}
 				self.compaction_in_flight = false;
 				return;
 			},
 		};
 		if summary.is_empty() {
 			eprintln!("[compaction] summarization returned empty, history kept");
+			if let Err(journal_error) = self
+				.journal_pending_attempt_usage(turn_id, model_id, &compaction_usage, "")
+				.await
+			{
+				eprintln!("[compaction] empty-usage journal failed: {journal_error}");
+			}
 			self.compaction_in_flight = false;
 			return;
 		}
