@@ -137,6 +137,7 @@ domain: core
 | (parent) | Crash-fix grep regex, CI single-APK/crypto slimming, видимый и mockup-essence проходы UI |
 | MockupWebA | Веб-мокапы с нуля A Ledger/B Sheet/C Console (`~/tmp/mockups-web/index.html`) |
 | (parent) | Feedback-пакеты `3875d12`/`4d50e60`, Compose-мокапы, глубокий аудит и обновление документации (2026-12-23) |
+| MockupWebB | Веб-мокапы v2 на основе текущего интерфейса по рекомендациям Compose/Kotlin (`~/tmp/mockups-web-v2/index.html`) |
 
 ## Ревьюеры (по областям)
 

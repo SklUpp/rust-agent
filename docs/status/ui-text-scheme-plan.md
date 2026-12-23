@@ -42,9 +42,9 @@ domain: core
   48dp хедеры; quiet borderless thinking; горизонтальный скролл тел bash/eval; пути
   относительно workspace; рекурсивный inline-markdown; ttft/длительность/rate — в деталях
   футера по тапу; сегодня — `HH:mm`; attach гейтится по известным modalities (пустые = разрешены).
-- [ ] Мокапы с нуля A Ledger/B Sheet/C Console (2026-12-23): exploration вне репозитория
-  (`~/tmp/compose-mockups/ChatMockups.kt`, `~/tmp/mockups-web/index.html`); выбор направления
-  за пользователем, в приложение не внедрено.
+- [ ] Мокапы v2 на основе текущего интерфейса по рекомендациям Compose/Kotlin
+  (2026-12-23): exploration вне репозитория (`~/tmp/mockups-web-v2/index.html`, MockupWebB);
+  набор «с нуля» v1 superseded пользователем; в приложение не внедрено.
 - Аргументы модели не сырой JSON: collapsed — inline-строка, expanded —
   читаемые строки `key: value` (bash/write/think — дословно).
 - Вложенный скролл не тянет ленту на своих границах.

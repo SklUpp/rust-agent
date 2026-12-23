@@ -1680,6 +1680,15 @@ python3 .github/scripts/check-docs.py
   with ctx%); decisions/plan/contracts/patterns/ui-plan/roadmap/blueprint/decomposition
   re-dated or annotated with dated supersessions. Journal entries above unchanged.
   Residual: docs delta awaits reviewer APPROVE before push; on-device smoke still pending.
+- Mockup direction corrected (2026-12-23, later same day): the from-scratch
+  Ledger/Sheet/Console set was rejected by the user as a direction. Mockups were
+  redirected to the CURRENT interface (`agent-app` + `:core:chat-ui`) refined per
+  Compose/Kotlin/Material3 guidelines (theme tokens, typography roles instead of ad-hoc
+  sizes, 48dp targets, semantics, stable LazyColumn keys, state hoisting). Deliverable:
+  `~/tmp/mockups-web-v2/index.html` (MockupWebB, 63,924 bytes, self-contained; three
+  states: streaming / completed digest / approval+stats Popup; 22 guideline annotations).
+  Still exploration outside the repo; nothing implemented in the app. Implementation-plan
+  R16 + ui-plan updated accordingly.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
