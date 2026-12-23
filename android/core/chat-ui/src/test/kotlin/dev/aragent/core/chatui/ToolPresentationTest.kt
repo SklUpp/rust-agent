@@ -297,6 +297,10 @@ class ToolPresentationTest {
             presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").factsLines,
         )
         assertEquals(
+            listOf("gitignore: false"),
+            presentation("glob", """{"pattern":"*.kt","gitignore":false}""").factsLines,
+        )
+        assertEquals(
             "*.kt in src",
             presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").targetLine,
         )

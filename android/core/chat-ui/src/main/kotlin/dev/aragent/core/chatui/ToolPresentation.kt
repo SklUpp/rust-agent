@@ -944,6 +944,7 @@ private fun factsPresentation(
         "glob" -> listOfNotNull(
             fact("limit"),
             factIf("hidden") { it == "true" },
+            factIf("gitignore") { it == "false" },
         )
         "ast_grep" -> listOfNotNull(
             factIf("skip") { it.trim() != "0" },
