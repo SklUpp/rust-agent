@@ -592,15 +592,30 @@ private fun ChatContent(
             ) {
                 if (turnRows.isEmpty()) {
                     item(key = "empty-state") {
-                        Text(
-                            text = emptyLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(
-                                horizontal = LocalAragentSpacingTokens.current.xs,
-                                vertical = LocalAragentSpacingTokens.current.xs,
-                            ),
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = LocalAragentSpacingTokens.current.xxl),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                        ) {
+                            Icon(
+                                imageVector = AragentIcons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconLg),
+                            )
+                            Text(
+                                text = stringResource(R.string.chat_empty_headline),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = emptyLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 items(turnRows, key = { it.key }) { row ->

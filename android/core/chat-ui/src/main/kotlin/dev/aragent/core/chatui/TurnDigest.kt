@@ -1,6 +1,9 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -127,7 +130,14 @@ fun TurnDigestRow(
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
     val durationLabel = digest.durationMs?.let { formatDuration(it) }
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
+            .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.xs),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -136,9 +146,15 @@ fun TurnDigestRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
+            Icon(
+                imageVector = AragentIcons.Outlined.Checklist,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+            )
             Text(
                 text = stringResource(R.string.turn_digest_actions, digest.toolCount),
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f, fill = false),
             )
@@ -164,7 +180,7 @@ fun TurnDigestRow(
         }
         if (expanded) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(top = LocalAragentSpacingTokens.current.xs),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             ) {
                 if (digest.readCount > 0 || digest.searchCount > 0) {

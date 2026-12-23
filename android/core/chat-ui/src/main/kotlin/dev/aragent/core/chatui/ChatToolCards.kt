@@ -324,8 +324,10 @@ fun ToolExecutionCard(
                             append(middleTruncate(presentation.collapsedInput))
                         }
                         toolElapsedLabel(tool)?.let {
-                            append(" · ")
-                            append(it)
+                            withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                append(" · ")
+                                append(it)
+                            }
                         }
                     },
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
