@@ -35,6 +35,17 @@ class ToolPresentationTest {
         assertTrue(result.endsWith(".extensionlong"))
     }
 
+    @Test
+    fun endTruncateKeepsHeadAndNeverLeadsWithEllipsis() {
+        assertEquals("short", endTruncate("short", maxChars = 52))
+        assertEquals("abcdefghij…", endTruncate("abcdefghijklmnopqrstuvwxyz", maxChars = 11))
+        assertEquals("…", endTruncate("abcdef", maxChars = 1))
+        val result = endTruncate("a".repeat(80), maxChars = 52)
+        assertEquals(52, result.length)
+        assertTrue(result.startsWith("a"))
+        assertTrue(result.endsWith("…"))
+    }
+
     // ---- headerDeclaredArgKeys ----
 
     private fun strArgs(vararg pairs: Pair<String, String>): Map<String, JsonValue> =
@@ -245,6 +256,8 @@ class ToolPresentationTest {
         assertTrue(init.factsLines.none { it == "init" })
         val append = presentation("todo", """{"op":"append","items":[{"content":"ship it"}]}""")
         assertTrue(append.factsLines.contains("append"))
+        assertEquals("", init.collapsedInput)
+        assertEquals("", append.collapsedInput)
     }
 
     @Test
@@ -442,6 +455,14 @@ class ToolPresentationTest {
             detailsJson = """{"phases":[{"name":"P","tasks":[{"content":"x","status":"completed"},{"content":"y","status":"pending"}]}]}""",
         )
         assertEquals(listOf("start", "1/2"), p.factsLines)
+        assertEquals("", p.collapsedInput)
+        val noArgs = presentation(
+            "todo",
+            "{}",
+            detailsJson = """{"phases":[{"name":"P","tasks":[{"content":"x","status":"completed"},{"content":"y","status":"completed"},{"content":"z","status":"pending"}]}]}""",
+        )
+        assertEquals(listOf("2/3"), noArgs.factsLines)
+        assertEquals("", noArgs.collapsedInput)
     }
 
     @Test

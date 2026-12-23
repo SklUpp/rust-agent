@@ -103,7 +103,8 @@
     <string name="tool_show_less">Show less</string>
     <string name="tool_truncated">Truncated</string>
     <string name="chat_status_stopped">Stopped</string>
-    <plurals name="turn_digest_files"><item quantity="one">%1$d file</item><item quantity="other">%1$d files</item></plurals>
+    <plurals name="turn_digest_files_changed"><item quantity="one">%1$d file changed</item><item quantity="other">%1$d files changed</item></plurals>
+    <plurals name="turn_digest_files_studied"><item quantity="one">%1$d file studied</item><item quantity="other">%1$d files studied</item></plurals>
     <plurals name="turn_digest_completed_count"><item quantity="one">%1$d action completed</item><item quantity="other">%1$d actions completed</item></plurals>
     <string name="diff_open_full_view">Open diff</string>
     <string name="diff_close">Close diff</string>

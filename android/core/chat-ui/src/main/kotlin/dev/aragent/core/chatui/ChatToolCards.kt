@@ -74,6 +74,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.SpanStyle
@@ -327,8 +329,9 @@ fun ToolExecutionCard(
                 .padding(horizontal = LocalAragentSpacingTokens.current.md),
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
+            val expandContentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
             Row(
-                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget).semantics { contentDescription = expandContentDescription },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
@@ -347,7 +350,8 @@ fun ToolExecutionCard(
                         }
                         if (presentation.collapsedInput.isNotBlank()) {
                             append(" | ")
-                            append(middleTruncate(presentation.collapsedInput.withoutWorkspaceRoot(LocalWorkspaceRoot.current)))
+                            val collapsedText = presentation.collapsedInput.withoutWorkspaceRoot(LocalWorkspaceRoot.current)
+                            append(if (tool.name.equals("todo", ignoreCase = true)) endTruncate(collapsedText) else middleTruncate(collapsedText))
                         }
                         presentation.factsLines.forEach { fact ->
                             append(" | ")
@@ -386,25 +390,6 @@ fun ToolExecutionCard(
                         )
                     }
                 }
-                if (isBash) {
-                    val bashCopyText = buildString {
-                        if (presentation.inputText.isNotBlank()) {
-                            append("$ ")
-                            append(presentation.inputText.trim())
-                        }
-                        if (presentation.outputText.isNotBlank()) {
-                            if (isNotEmpty()) append("\n")
-                            append(presentation.outputText)
-                        }
-                    }
-                    CopyIconButton(text = bashCopyText)
-                }
-                Icon(
-                    imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-                    contentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                )
             }
             FoldVisibility(visible = expanded) {
                 Box(modifier = Modifier.padding(start = 18.dp, bottom = LocalAragentSpacingTokens.current.xs)) {
@@ -488,8 +473,7 @@ fun GroupedToolExecutionCard(
         DiffStats(added = acc.added + stats.added, removed = acc.removed + stats.removed)
     }
     val statusColors = LocalStatusColors.current
-    val contextLabel = contextGroupLabel(tools)
-    val groupVerb = contextLabel ?: presentations.first().header
+    val groupVerb = presentations.first().header
         .dropLast(formatDiffStatsSuffix(presentations.first().diffLines).length)
     val groupProgress = groupProgressLabel(tools)
     Column(
@@ -503,8 +487,9 @@ fun GroupedToolExecutionCard(
             .padding(horizontal = LocalAragentSpacingTokens.current.md),
         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
     ) {
+        val groupExpandContentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
         Row(
-            modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+            modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget).semantics { contentDescription = groupExpandContentDescription },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
@@ -519,9 +504,7 @@ fun GroupedToolExecutionCard(
                     withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface.copy(alpha = runningAlpha))) {
                         append(groupVerb)
                     }
-                    if (contextLabel == null) {
-                        append(" (${tools.size})")
-                    }
+                    append(" (${tools.size})")
                     groupProgress?.let { append(" | $it") }
                     appendDiffStats(
                         stats = groupDiffStats,
@@ -534,30 +517,24 @@ fun GroupedToolExecutionCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(modifier = Modifier.weight(1f))
-            Icon(
-                imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-                contentDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-            )
         }
         FoldVisibility(visible = expanded) {
         Column(modifier = Modifier.fillMaxWidth().padding(start = 18.dp, bottom = LocalAragentSpacingTokens.current.xs)) {
             tools.forEachIndexed { index, tool ->
                 val presentation = presentations[index]
                 val branch = if (index < tools.lastIndex) "├─" else "└─"
-                val label = middleTruncate(
-                    presentation.collapsedInput.ifBlank { presentation.header },
-                )
+                val labelText = presentation.collapsedInput.ifBlank { presentation.header }
+                val label = if (tool.name.equals("todo", ignoreCase = true)) endTruncate(labelText) else middleTruncate(labelText)
                 val childOpen = tool.id in expandedChildren
+                val childExpandContentDescription = stringResource(if (childOpen) R.string.tool_collapse_details else R.string.tool_expand_details)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 20.dp)
                         .clickable {
                             expansion = groupExpansionOnChildTap(expansion, tool.id)
-                        },
+                        }
+                        .semantics { contentDescription = childExpandContentDescription },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (!(expanded && childOpen)) {
@@ -587,14 +564,6 @@ fun GroupedToolExecutionCard(
                                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                             )
                         }
-                    }
-                    if (expanded) {
-                        Icon(
-                            imageVector = if (childOpen) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
-                        )
                     }
                 }
                 FoldVisibility(visible = expanded && childOpen) {

@@ -29,6 +29,14 @@ internal fun middleTruncate(text: String, maxChars: Int = COLLAPSED_INPUT_MAX_CH
     }
     return text.substring(0, headLen) + "…" + text.substring(text.length - tailLen)
 }
+/** End-truncate [text] to at most [maxChars] (`head…`): the ellipsis is
+ *  always trailing, never leading. Used for the todo segment so a long
+ *  task/phase line keeps its start instead of a middle-cut head+tail. */
+internal fun endTruncate(text: String, maxChars: Int = COLLAPSED_INPUT_MAX_CHARS): String {
+    if (maxChars < 1 || text.length <= maxChars) return text
+    if (maxChars == 1) return "…"
+    return text.take(maxChars - 1) + "…"
+}
 /** Workspace root for display-relative paths in tool headers; "" = unknown. */
 val LocalWorkspaceRoot = compositionLocalOf { "" }
 
@@ -314,8 +322,6 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         args = args,
         tool = tool,
         detailsPath = detailsPath,
-        todoText = todoText,
-        outputText = outputText,
     )
     val readPathHint = detailsPath
         ?: verbatimStringArg(args, "path", "file_path", "file", "filename")
@@ -507,21 +513,19 @@ internal fun detailsDiffLines(detailsJson: String): List<DiffLine>? {
 /** Variant A collapsed input line: semantic per tool, never raw JSON.
  *  read/glob/grep/ast_grep/write/edit(+apply_patch/ast_edit) → path or
  *  pattern; bash → whitespace-collapsed command; web_search → query;
- *  ask → first question; todo/think → existing structured mini-text. */
+ *  ask → first question; todo → "" (verb + facts only, see below). */
 private fun collapsedInputLine(
     toolName: String,
     args: Map<String, JsonValue>?,
     tool: ToolRun,
     detailsPath: String?,
-    todoText: String?,
-    outputText: String,
 ): String {
     val pathKeys = arrayOf("path", "file_path", "file", "filename")
     val raw: String? = when (toolName) {
-        "todo" -> todoCollapsedLine(args)
-            ?: todoProgressLabel(tool.detailsJson)
-            ?: todoText?.lineSequence()?.firstOrNull()
-            ?: outputText.lineSequence().firstOrNull()
+        // Todo header is verb + facts (op/progress) only: the first task
+        // already leads the expanded body, so repeating it here would
+        // dedupe-fail and middle-truncate into a leading-ellipsis segment.
+        "todo" -> ""
         "think" -> (verbatimStringArg(args, "thoughts", "thought")
             ?: partialStringField(tool.args, "thoughts", "thought")
             ?: partialStringField(tool.argsPreview, "thoughts", "thought"))
@@ -556,23 +560,6 @@ private fun collapsedInputLine(
     return raw?.replace('\n', ' ')?.trim().orEmpty()
 }
 
-/** Todo collapsed mini-text from call args (`op`/`task`/`items`/`list`). */
-private fun todoCollapsedLine(args: Map<String, JsonValue>?): String? {
-    if (args == null) return null
-    val op = verbatimStringArg(args, "op")?.trim()
-    val task = verbatimStringArg(args, "task")?.trim()?.takeIf { it.isNotEmpty() }
-    val phase = verbatimStringArg(args, "phase")?.trim()?.takeIf { it.isNotEmpty() }
-    val firstItem = ((args["items"] as? JsonValue.Arr)?.items?.firstOrNull() as? JsonValue.Str)?.value?.trim()?.takeIf { it.isNotEmpty() }
-    val listFirst = (args["list"] as? JsonValue.Arr)?.items?.firstOrNull() as? JsonValue.Obj
-    val listPhase = (listFirst?.entries?.get("phase") as? JsonValue.Str)?.value?.trim()?.takeIf { it.isNotEmpty() }
-    val listItem = (((listFirst?.entries?.get("items") as? JsonValue.Arr)?.items?.firstOrNull()) as? JsonValue.Str)?.value?.trim()?.takeIf { it.isNotEmpty() }
-    return when (op) {
-        "init" -> listPhase ?: listItem ?: firstItem ?: task
-        "append" -> firstItem ?: task ?: phase
-        "start", "done", "block", "unblock", "rm", "drop" -> task ?: phase
-        else -> task ?: firstItem ?: listPhase ?: listItem
-    }
-}
 
 private data class TodoTaskView(val content: String, val status: String, val blocker: String?)
 private data class TodoPhaseView(val name: String, val tasks: List<TodoTaskView>)
@@ -854,25 +841,6 @@ fun isContextToolName(name: String): Boolean = name.lowercase() in CONTEXT_TOOL_
 
 val CONTEXT_TOOL_NAMES = setOf("read", "glob", "grep", "ast_grep")
 
-/**
- * Header label for a consecutive context-tool group: "Gathering context"
- * while any child runs, else "Gathered context", plus `| N reads` /
- * `| M searches` counts for the categories present. Null when [tools]
- * is not a context group (fewer than 2, or any non-context tool) so
- * callers keep the first-tool header. Group identity (first tool id)
- * is unaffected.
- */
-internal fun contextGroupLabel(tools: List<ToolRun>): String? {
-    if (tools.size < 2 || tools.any { !isContextToolName(it.name) }) return null
-    val reads = tools.count { it.name.equals("read", ignoreCase = true) }
-    val searches = tools.size - reads
-    val label = if (tools.any { it.running }) "Gathering context" else "Gathered context"
-    val parts = ArrayList<String>(3)
-    parts += label
-    if (reads > 0) parts += "$reads ${if (reads == 1) "read" else "reads"}"
-    if (searches > 0) parts += "$searches ${if (searches == 1) "search" else "searches"}"
-    return parts.joinToString(" | ")
-}
 
 /** `done/total done` while a group is still running; null once every
  *  child finished (or for an empty group). */
@@ -951,6 +919,17 @@ private fun factsPresentation(
     collapsedInput: String,
     detailsJson: String,
 ): List<String> {
+    // Todo header facts: bare op (except the default `init`) plus the
+    // aggregate `done/total` progress from details — present even when
+    // args are unparseable, since the collapsed input carries nothing.
+    if (toolName == "todo") {
+        val op = when (val value = args?.get("op")) {
+            is JsonValue.Str -> value.value
+            is JsonValue.Scalar -> value.value
+            else -> null
+        }?.trim()?.takeIf { it.isNotEmpty() && !it.equals("init", ignoreCase = true) }
+        return listOfNotNull(op, todoProgressLabel(detailsJson))
+    }
     if (args.isNullOrEmpty()) return emptyList()
     fun scalarText(key: String): String? = when (val value = args[key]) {
         is JsonValue.Str -> value.value
@@ -1024,10 +1003,6 @@ private fun factsPresentation(
                 "multi".takeIf { anyMulti },
             )
         }
-        "todo" -> listOfNotNull(
-            factIf("op") { it != "init" },
-            todoProgressLabel(detailsJson),
-        )
         "edit", "apply_patch", "ast_edit", "write", "think" -> emptyList()
         else -> {
             val declared = headerDeclaredArgKeys(toolName, args, collapsedInput)

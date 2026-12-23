@@ -52,6 +52,7 @@ class PrototypeLogicTest {
         assertEquals(2, digest.readCount)
         assertEquals(1, digest.searchCount)
         assertEquals(listOf("src/Foo.kt"), digest.changedFiles)
+        assertEquals(listOf("src/A.kt", "src/B.kt"), digest.studiedFiles)
         assertEquals(1, digest.added)
         assertEquals(2, digest.removed)
         assertEquals(1, digest.bashSucceeded)
@@ -146,31 +147,7 @@ class PrototypeLogicTest {
     }
 
 
-    // ---- context group label + progress ----
-
-    @Test
-    fun contextGroupLabelUsesGatheringWhileRunning() {
-        val tools = listOf(
-            tool("1", "read"),
-            tool("2", "grep", running = true),
-            tool("3", "glob"),
-        )
-        assertEquals("Gathering context | 1 read | 2 searches", contextGroupLabel(tools))
-    }
-
-    @Test
-    fun contextGroupLabelUsesGatheredWhenDone() {
-        val tools = listOf(tool("1", "read"), tool("2", "read"), tool("3", "grep"))
-        assertEquals("Gathered context | 2 reads | 1 search", contextGroupLabel(tools))
-    }
-
-    @Test
-    fun contextGroupLabelNullForNonContextOrSingle() {
-        assertNull(contextGroupLabel(listOf(tool("1", "read"), tool("2", "bash"))))
-        assertNull(contextGroupLabel(listOf(tool("1", "read"))))
-        assertNull(contextGroupLabel(emptyList()))
-    }
-
+    // ---- group progress ----
     @Test
     fun groupProgressLabelOnlyWhileRunning() {
         val tools = listOf(tool("1", "read"), tool("2", "read"), tool("3", "read", running = true))

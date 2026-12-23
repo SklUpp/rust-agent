@@ -41,6 +41,7 @@ internal data class TurnDigest(
     val readCount: Int,
     val searchCount: Int,
     val changedFiles: List<String>,
+    val studiedFiles: List<String> = emptyList(),
     val added: Int,
     val removed: Int,
     val bashSucceeded: Int,
@@ -59,6 +60,7 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
     var reads = 0
     var searches = 0
     val changedFiles = LinkedHashSet<String>()
+    val studiedFiles = LinkedHashSet<String>()
     var added = 0
     var removed = 0
     var bashOk = 0
@@ -84,6 +86,16 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
         }
         if (name in DIGEST_CHANGED_NAMES && presentation.collapsedInput.isNotBlank()) {
             changedFiles += presentation.collapsedInput
+        }
+        if (name == "read") {
+            val readPath = presentation.targetLine.ifBlank { presentation.collapsedInput }.trim()
+            if (readPath.isNotEmpty()) studiedFiles += readPath
+        }
+        if (name == "grep") {
+            presentation.grepGroups.forEach { group ->
+                val file = group.file.trim()
+                if (file.isNotEmpty()) studiedFiles += file
+            }
         }
         if (name == "bash" || name == "shell") {
             if (!tool.running) {
@@ -125,6 +137,7 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
         readCount = reads,
         searchCount = searches,
         changedFiles = changedFiles.toList(),
+        studiedFiles = studiedFiles.toList(),
         added = added,
         removed = removed,
         bashSucceeded = bashOk,
@@ -178,25 +191,25 @@ fun TurnDigestRow(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
+            val summarySegments = buildList {
+                if (digest.toolCount > 0) {
+                    add(pluralStringResource(R.plurals.turn_digest_completed_count, digest.toolCount, digest.toolCount))
+                }
+                if (digest.changedFiles.isNotEmpty()) {
+                    add(pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size))
+                }
+                if (digest.studiedFiles.isNotEmpty()) {
+                    add(pluralStringResource(R.plurals.turn_digest_files_studied, digest.studiedFiles.size, digest.studiedFiles.size))
+                }
+            }
             Text(
-                text = pluralStringResource(
-                    R.plurals.turn_digest_completed_count,
-                    digest.toolCount,
-                    digest.toolCount,
-                ),
+                text = summarySegments.joinToString(" | "),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (digest.changedFiles.isNotEmpty()) {
-                Text(
-                    text = pluralStringResource(R.plurals.turn_digest_files, digest.changedFiles.size, digest.changedFiles.size),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
             Icon(
                 imageVector = if (expanded) {
                     AragentIcons.Outlined.ExpandLess
