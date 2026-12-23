@@ -25,6 +25,8 @@ class PrototypeLogicTest {
         running = running,
         isError = isError,
         errorCode = errorCode,
+        startedAt = startedAt,
+        finishedAt = finishedAt,
     )
 
     // ---- turn digest ----
@@ -114,7 +116,7 @@ class PrototypeLogicTest {
         // Engine grep is case-sensitive for literal patterns: only the
         // lowercase occurrence highlights.
         val ranges = highlightRanges("TODO: fix the todo", "todo")
-        assertEquals(listOf(15..18), ranges)
+        assertEquals(listOf(14..17), ranges)
         assertTrue(highlightRanges("nothing", "todo").isEmpty())
         assertTrue(highlightRanges("todo", null).isEmpty())
         assertTrue(highlightRanges("todo", "").isEmpty())
