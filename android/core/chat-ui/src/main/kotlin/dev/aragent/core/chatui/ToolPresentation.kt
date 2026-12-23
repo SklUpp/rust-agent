@@ -434,6 +434,7 @@ private fun collapsedInputLine(
     val pathKeys = arrayOf("path", "file_path", "file", "filename")
     val raw: String? = when (toolName) {
         "todo" -> todoCollapsedLine(args)
+            ?: todoProgressLabel(tool.detailsJson)
             ?: todoText?.lineSequence()?.firstOrNull()
             ?: outputText.lineSequence().firstOrNull()
         "think" -> (verbatimStringArg(args, "thoughts", "thought")
@@ -607,6 +608,28 @@ private fun toolTargetSummary(toolName: String, args: Map<String, JsonValue>?): 
             ?.entries?.get("question")?.let { it as? JsonValue.Str }?.value?.takeIf { it.isNotBlank() }
         else -> null
     }
+}
+
+/** Aggregate `done/total` across `details.phases` tasks (same status
+ *  vocabulary as [structuredTodoText]); null when nothing countable. */
+private fun todoProgressLabel(detailsJson: String): String? {
+    if (detailsJson.isBlank()) return null
+    val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return null
+    val phases = (root.entries["phases"] as? JsonValue.Arr)?.items ?: return null
+    var done = 0
+    var total = 0
+    for (phaseValue in phases) {
+        val phase = phaseValue as? JsonValue.Obj ?: continue
+        val tasks = (phase.entries["tasks"] as? JsonValue.Arr)?.items.orEmpty()
+        for (taskValue in tasks) {
+            val task = taskValue as? JsonValue.Obj ?: continue
+            (task.entries["content"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() } ?: continue
+            total++
+            val status = (task.entries["status"] as? JsonValue.Str)?.value
+            if (status == "completed" || status == "abandoned") done++
+        }
+    }
+    return if (total > 0) "$done/$total" else null
 }
 
 /** Structured todo lines from `details.phases` (phase counters + status

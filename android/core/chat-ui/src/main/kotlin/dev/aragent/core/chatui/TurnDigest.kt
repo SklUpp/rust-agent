@@ -122,6 +122,9 @@ fun TurnDigestRow(
     turnKey: String,
     tools: List<ToolRun>,
     durationMs: Long? = null,
+    /** Jump callback: the parent scrolls to the first tool whose id is
+     *  in the set (verb rows pass their category ids). Null = passive. */
+    onJumpToFirstTool: ((Set<String>) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (tools.isEmpty()) return
@@ -130,6 +133,18 @@ fun TurnDigestRow(
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
     val durationLabel = digest.durationMs?.let { formatDuration(it) }
+    val studiedIds = remember(tools) {
+        tools.filter { isContextToolName(it.name) }.map { it.id }.toSet()
+    }
+    val changedIds = remember(tools) {
+        tools.filter { it.name.lowercase() in DIGEST_CHANGED_NAMES }.map { it.id }.toSet()
+    }
+    val bashIds = remember(tools) {
+        tools.filter { it.name.equals("bash", true) || it.name.equals("shell", true) }.map { it.id }.toSet()
+    }
+    val firstErrorIds = remember(tools) {
+        tools.firstOrNull { it.isError && !it.isBenignSkip() }?.id?.let { setOf(it) }.orEmpty()
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -158,6 +173,20 @@ fun TurnDigestRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f, fill = false),
             )
+            if (digest.changedFiles.isNotEmpty() || digest.added > 0 || digest.removed > 0) {
+                val chipParts = ArrayList<String>(2)
+                if (digest.changedFiles.isNotEmpty()) {
+                    chipParts += stringResource(R.string.turn_digest_files_count, digest.changedFiles.size)
+                }
+                if (digest.added > 0 || digest.removed > 0) {
+                    chipParts += stringResource(R.string.turn_digest_diff_totals, digest.added, digest.removed)
+                }
+                Text(
+                    text = chipParts.joinToString(" · "),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (durationLabel != null) {
                 Text(
                     text = durationLabel,
@@ -187,18 +216,21 @@ fun TurnDigestRow(
                     DigestVerbRow(
                         title = stringResource(R.string.turn_digest_studied),
                         detail = studiedDetail(digest),
+                        onClick = onJumpToFirstTool?.let { jump -> { jump(studiedIds) } },
                     )
                 }
                 if (digest.changedFiles.isNotEmpty() || digest.added > 0 || digest.removed > 0) {
                     DigestVerbRow(
                         title = stringResource(R.string.turn_digest_changed),
                         detail = changedDetail(digest),
+                        onClick = onJumpToFirstTool?.let { jump -> { jump(changedIds) } },
                     )
                 }
                 if (digest.bashSucceeded > 0 || digest.bashFailed > 0) {
                     DigestVerbRow(
                         title = stringResource(R.string.turn_digest_ran),
                         detail = ranDetail(digest),
+                        onClick = onJumpToFirstTool?.let { jump -> { jump(bashIds) } },
                     )
                 }
                 if (digest.errorsFixed > 0) {
@@ -212,6 +244,7 @@ fun TurnDigestRow(
                             digest.errorsFixed,
                         ),
                         detail = "",
+                        onClick = onJumpToFirstTool?.let { jump -> { jump(firstErrorIds) } },
                     )
                 }
             }
@@ -220,9 +253,9 @@ fun TurnDigestRow(
 }
 
 @Composable
-private fun DigestVerbRow(title: String, detail: String) {
+private fun DigestVerbRow(title: String, detail: String, onClick: (() -> Unit)? = null) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clickable(enabled = onClick != null) { onClick?.invoke() },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
     ) {
@@ -237,6 +270,14 @@ private fun DigestVerbRow(title: String, detail: String) {
                 text = detail,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (onClick != null) {
+            Icon(
+                imageVector = AragentIcons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
             )
         }
     }

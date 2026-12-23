@@ -615,6 +615,33 @@ private fun ChatContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                                modifier = Modifier.padding(top = LocalAragentSpacingTokens.current.sm),
+                            ) {
+                                listOf(
+                                    stringResource(R.string.chat_empty_suggestion_1),
+                                    stringResource(R.string.chat_empty_suggestion_2),
+                                    stringResource(R.string.chat_empty_suggestion_3),
+                                ).forEach { suggestion ->
+                                    Surface(
+                                        onClick = { viewModel.updateInput(suggestion) },
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                    ) {
+                                        Text(
+                                            text = suggestion,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(
+                                                horizontal = LocalAragentSpacingTokens.current.sm,
+                                                vertical = LocalAragentSpacingTokens.current.xs,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -643,6 +670,20 @@ private fun ChatContent(
                                         ?: (row.summary.startedAt?.let { start ->
                                             row.summary.finishedAt?.let { finish -> finish - start }
                                         }),
+                                    onJumpToFirstTool = { ids ->
+                                        val targetIndex = turnRows.indexOfFirst { candidate ->
+                                            when (candidate) {
+                                                is TimelineRow.Entry ->
+                                                    (candidate.entry as? ChatTimelineItem.Tool)?.tool?.id?.let { it in ids } == true
+                                                is TimelineRow.ToolGroup ->
+                                                    candidate.tools.any { it.tool.id in ids }
+                                                is TimelineRow.TurnFooter -> false
+                                            }
+                                        }
+                                        if (targetIndex >= 0) {
+                                            attachScope.launch { listState.animateScrollToItem(targetIndex) }
+                                        }
+                                    },
                                 )
                             }
                             ChatTurnFooter(summary = row.summary)
@@ -687,6 +728,9 @@ private fun ChatContent(
                     .fillMaxWidth(),
             )
             if (showJumpToLatest && turnRows.isNotEmpty()) {
+                val unseenBelow = (turnRows.lastIndex -
+                    (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: turnRows.lastIndex))
+                    .coerceAtLeast(0)
                 SmallFloatingActionButton(
                     onClick = {
                         stickToBottom = true
@@ -701,10 +745,22 @@ private fun ChatContent(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.ArrowDownToLine,
-                        contentDescription = stringResource(SharedR.string.jump_to_latest),
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.ArrowDownToLine,
+                            contentDescription = stringResource(SharedR.string.jump_to_latest),
+                        )
+                        if (unseenBelow > 0) {
+                            Text(
+                                text = unseenBelow.toString(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
                 }
             }
         }

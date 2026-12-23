@@ -50,6 +50,7 @@
     <string name="stop_command">Stop command</string>
     <string name="tool_show_all_lines">Show all %1$d lines</string>
     <string name="turn_digest_actions">%1$d actions</string>
+    <string name="turn_digest_files_count">%1$d files</string>
     <string name="turn_digest_studied">Studied code</string>
     <string name="turn_digest_changed">Changed</string>
     <string name="turn_digest_ran">Ran commands</string>
