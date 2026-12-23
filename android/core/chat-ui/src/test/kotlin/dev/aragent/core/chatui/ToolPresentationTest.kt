@@ -280,8 +280,13 @@ class ToolPresentationTest {
             """{"pattern":"foo","path":"src","case":true,"multiline":true,"context":2,"skip":0,"limit":50,"gitignore":false}""",
         )
         assertEquals(
-            listOf("context: 2", "case: true", "multiline: true", "limit: 50", "gitignore: false"),
+            listOf("context: 2", "multiline: true", "limit: 50", "gitignore: false"),
             p.factsLines,
+        )
+        // case:true is the engine default (omitted); case:false is a fact.
+        assertEquals(
+            listOf("case: false"),
+            presentation("grep", """{"pattern":"foo","case":false}""").factsLines,
         )
     }
 

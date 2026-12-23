@@ -655,7 +655,7 @@ private fun ExpandedToolPreview(
             if (!showAllDiff && diffLines.size > EXPANDED_LINE_CAP) {
                 ShowAllLinesRow(total = diffLines.size) { showAllDiff = true }
             }
-            if (isError && presentation.primaryText.isNotBlank()) {
+            if (isError) {
                 val diffRendering = diffLines.joinToString("\n") { line ->
                     val num = line.number?.let { "$it|" } ?: ""
                     when (line.kind) {
@@ -664,10 +664,15 @@ private fun ExpandedToolPreview(
                         DiffKind.Context -> " $num${line.text}"
                     }
                 }
-                if (presentation.primaryText != diffRendering) {
+                // Failed-edit primaryText is the diff rendering itself;
+                // the error message lives in outputText — show whichever
+                // of the two actually differs from the diff.
+                val secondaryText = listOf(presentation.primaryText, presentation.outputText)
+                    .firstOrNull { it.isNotBlank() && it != diffRendering }
+                if (secondaryText != null) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
                     CappedVerbatimSection(
-                        text = presentation.primaryText,
+                        text = secondaryText,
                         color = outputColor,
                         showAll = showAllLines,
                         onShowAll = { showAllLines = true },

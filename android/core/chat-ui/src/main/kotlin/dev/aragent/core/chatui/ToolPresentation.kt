@@ -894,7 +894,7 @@ private fun targetLinePresentation(
 /** Expanded facts row segments (`key: value`), scalar metadata only,
  *  present-and-non-default only (defaults pinned to the engine schema:
  *  bash timeout 300, eval timeout 120, web_search limit 10, grep/glob
- *  gitignore true, read offset / grep context+skip / ast_grep skip 0).
+ *  gitignore true, grep case true, read offset / grep context+skip / ast_grep skip 0).
  *  Whitelist per tool; edit-family, write and think carry none (diff
  *  stats / path / payload already declare it). Default/custom tools
  *  fall back to the generic secondary `k: v` lines (header-declared
@@ -924,7 +924,7 @@ private fun factsPresentation(
         )
         "grep" -> listOfNotNull(
             factIf("context") { it.trim() != "0" },
-            factIf("case") { it == "true" },
+            factIf("case") { it == "false" },
             factIf("multiline") { it == "true" },
             fact("limit"),
             factIf("skip") { it.trim() != "0" },
