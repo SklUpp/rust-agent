@@ -722,7 +722,8 @@ private fun ExpandedToolPreview(
         }
         if (!diffLines.isNullOrEmpty()) {
             val isEditFamily = toolName.equals("edit", ignoreCase = true) ||
-                toolName.equals("apply_patch", ignoreCase = true)
+                toolName.equals("apply_patch", ignoreCase = true) ||
+                toolName.equals("ast_edit", ignoreCase = true)
             if (isEditFamily) {
                 val diffRendering = diffLines.joinToString("\n") { line ->
                     val num = line.number?.let { "$it|" } ?: ""
