@@ -606,42 +606,10 @@ private fun ChatContent(
                                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconLg),
                             )
                             Text(
-                                text = stringResource(R.string.chat_empty_headline),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
                                 text = emptyLabel,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                                modifier = Modifier.padding(top = LocalAragentSpacingTokens.current.sm),
-                            ) {
-                                listOf(
-                                    stringResource(R.string.chat_empty_suggestion_1),
-                                    stringResource(R.string.chat_empty_suggestion_2),
-                                    stringResource(R.string.chat_empty_suggestion_3),
-                                ).forEach { suggestion ->
-                                    Surface(
-                                        onClick = { viewModel.updateInput(suggestion) },
-                                        shape = MaterialTheme.shapes.small,
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
-                                    ) {
-                                        Text(
-                                            text = suggestion,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(
-                                                horizontal = LocalAragentSpacingTokens.current.sm,
-                                                vertical = LocalAragentSpacingTokens.current.xs,
-                                            ),
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }

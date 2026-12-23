@@ -66,10 +66,6 @@
     <string name="assistant_responding">Assistant is responding</string>
     <string name="cancelling_indicator">Cancelling the current turn</string>
     <string name="chat_empty_state">No messages yet — type below to start</string>
-    <string name="chat_empty_headline">What should we build?</string>
-    <string name="chat_empty_suggestion_1">Summarize this project</string>
-    <string name="chat_empty_suggestion_2">Find open TODOs in the code</string>
-    <string name="chat_empty_suggestion_3">Review the code for bugs</string>
     <string name="composer_placeholder_no_model">Select a model to send</string>
     <string name="composer_placeholder_message">Message</string>
     <string name="queued_remove_description">Remove queued message</string>
