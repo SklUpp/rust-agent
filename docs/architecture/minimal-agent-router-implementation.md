@@ -1685,7 +1685,7 @@ python3 .github/scripts/check-docs.py
   redirected to the CURRENT interface (`agent-app` + `:core:chat-ui`) refined per
   Compose/Kotlin/Material3 guidelines (theme tokens, typography roles instead of ad-hoc
   sizes, 48dp targets, semantics, stable LazyColumn keys, state hoisting). Deliverables evolved
-  v2 (MockupWebB) → v4 (MockupElabA): `~/tmp/mockups-web-v4/index.html` (97,898 bytes,
+  v2 (MockupWebB) → v4 (MockupElabA): `~/tmp/mockups-web-v4/index.html` (98,444 bytes at v4.3,
   self-contained; four states: streaming / completed digest / approval+stats Popup /
   SessionsSheet; design proposals D1–D6 labelled in adjacent `NOTES.md`). Review rounds by
   ReviewerMockupB: three REQUEST-CHANGES → fidelity fixes → final re-review APPROVE on v4.3.

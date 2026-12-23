@@ -138,7 +138,7 @@ domain: core
 | MockupWebA | Веб-мокапы с нуля A Ledger/B Sheet/C Console (`~/tmp/mockups-web/index.html`) |
 | (parent) | Feedback-пакеты `3875d12`/`4d50e60`, Compose-мокапы, глубокий аудит и обновление документации (2026-12-23) |
 | MockupWebB | Веб-мокапы v2 на основе текущего интерфейса по рекомендациям Compose/Kotlin (`~/tmp/mockups-web-v2/index.html`) |
-| MockupElabA | Проработка мокапов v3/v4/v4.1 по ревью и дизайн-фидбэку (`~/tmp/mockups-web-v4/`, NOTES.md) |
+| MockupElabA | Проработка мокапов v3→v4.3 по ревью и дизайн-фидбэку (`~/tmp/mockups-web-v4/`, NOTES.md) |
 
 ## Ревьюеры (по областям)
 
