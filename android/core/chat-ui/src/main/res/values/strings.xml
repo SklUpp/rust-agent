@@ -81,7 +81,7 @@
     <string name="select_model">Select model</string>
     <string name="send">Send</string>
     <string name="steer_message">Steer message</string>
-    <string name="chat_status_session_info_description">Open session info</string>
+    <string name="chat_status_session_info_description" formatted="false">Session info: %1$s</string>
     <string name="stop_turn">Stop turn</string>
     <string name="thinking_chars">Thinking (%1$d chars)</string>
     <string name="tool_action_edit">Edit %1$s</string>

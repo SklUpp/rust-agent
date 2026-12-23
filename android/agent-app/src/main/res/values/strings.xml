@@ -136,11 +136,13 @@
     <string name="session_info_copy_id">Copy session ID</string>
     <string name="session_info_copy_workspace">Copy workspace path</string>
     <string name="session_info_transcript_section">Current transcript</string>
+    <string name="session_info_usage_section">Usage</string>
     <string name="session_info_user_messages">User messages</string>
     <string name="session_info_assistant_messages">Assistant messages</string>
     <string name="session_info_tools">Tool calls</string>
     <string name="session_info_failed_tools">Failed tools</string>
     <string name="session_info_truncated_tools">Truncated tool results</string>
+    <string name="recent_sessions_title">Recent</string>
     <string name="session_info_empty_title">No active session</string>
     <string name="session_info_empty_body">Start or open a session to inspect its workspace and journal details.</string>
 

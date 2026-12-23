@@ -909,11 +909,12 @@ private fun VerbatimSection(
 @Composable
 private fun DiffLinesView(
     lines: List<DiffLine>,
+    modifier: Modifier = Modifier,
 ) {
     if (lines.isEmpty()) return
     val statusColors = LocalStatusColors.current
     val numbered = lines.any { it.number != null }
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = modifier.fillMaxWidth()) {
         lines.forEach { line ->
             val gutter = when (line.kind) {
                 DiffKind.Added -> "+"
@@ -947,9 +948,16 @@ private fun DiffLinesView(
 
 /** Diff-first preview body for a pending tool call (approval card):
  *  synthesized diff when the args describe an edit, else the raw args
- *  in a bounded scroll box. Label/copy row stays with the caller. */
+ *  in a bounded scroll box under an Arguments label with copy action. */
 @Composable
-fun ApprovalArgsPreview(toolName: String, args: String, modifier: Modifier = Modifier) {
+fun ApprovalArgsPreview(
+    toolName: String,
+    args: String,
+    label: String,
+    copyDescription: String,
+    copyStateKey: String,
+    modifier: Modifier = Modifier,
+) {
     val lines = remember(toolName, args) {
         buildToolPresentation(
             ToolRun(id = "", name = toolName, args = args, running = false),
@@ -958,24 +966,42 @@ fun ApprovalArgsPreview(toolName: String, args: String, modifier: Modifier = Mod
     if (!lines.isNullOrEmpty()) {
         DiffLinesView(lines = lines, modifier = modifier)
     } else {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shape = MaterialTheme.shapes.small,
-            modifier = modifier.fillMaxWidth(),
-        ) {
-            SelectionContainer {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 96.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(LocalAragentSpacingTokens.current.sm),
-                ) {
-                    Text(
-                        text = args,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                    )
+        Column(modifier = modifier) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                CopyIconButton(
+                    text = args,
+                    description = copyDescription,
+                    stateKey = copyStateKey,
+                )
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SelectionContainer {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 96.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(LocalAragentSpacingTokens.current.sm),
+                    ) {
+                        Text(
+                            text = args,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
                 }
             }
         }

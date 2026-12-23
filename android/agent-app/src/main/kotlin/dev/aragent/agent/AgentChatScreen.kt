@@ -622,26 +622,50 @@ private fun ChatContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            state.sessions
-                                .sortedByDescending { it.lastActivityAt ?: 0L }
-                                .take(3)
-                                .forEach { session ->
-                                    val recentTitle = session.title.trim().ifBlank {
-                                        session.workspace.substringAfterLast('/').ifBlank { session.id.take(8) }
-                                    }
-                                    val recentAge = formatRelativeAge(session.lastActivityAt ?: session.createdAt)
+                            val recentSessions = remember(state.sessions) {
+                                state.sessions
+                                    .sortedByDescending { it.lastActivityAt ?: 0L }
+                                    .take(3)
+                            }
+                            if (recentSessions.isNotEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.recent_sessions_title),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.md),
+                                )
+                            }
+                            recentSessions.forEach { session ->
+                                val recentTitle = session.title.trim().ifBlank {
+                                    session.workspace.substringAfterLast('/').ifBlank { session.id.take(8) }
+                                }
+                                val recentAge = formatRelativeAge(session.lastActivityAt ?: session.createdAt)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                                        .clickable { viewModel.openSession(session.id) }
+                                        .padding(
+                                            horizontal = LocalAragentSpacingTokens.current.md,
+                                            vertical = LocalAragentSpacingTokens.current.xs,
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Text(
                                         text = listOfNotNull(recentTitle, recentAge).joinToString(" · "),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier
-                                            .clickable { viewModel.openSession(session.id) }
-                                            .padding(
-                                                horizontal = LocalAragentSpacingTokens.current.md,
-                                                vertical = LocalAragentSpacingTokens.current.xs,
-                                            ),
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        imageVector = AragentIcons.Outlined.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                                     )
                                 }
+                            }
                         }
                     }
                 }
@@ -699,7 +723,7 @@ private fun ChatContent(
                                 .lastOrNull { it.tool.running }?.tool?.name
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = LocalAragentSpacingTokens.current.xs),
+                            modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }.padding(vertical = LocalAragentSpacingTokens.current.xs),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
                         ) {
@@ -897,7 +921,7 @@ private fun ChatContent(
                 state.queuedPrompts.forEach { queued ->
                     QueuedPromptChip(
                         text = queued.text,
-                        steering = approval == null,
+                        steering = state.running,
                         onRemove = { viewModel.dropQueuedPrompt(queued.promptId) },
                     )
                 }

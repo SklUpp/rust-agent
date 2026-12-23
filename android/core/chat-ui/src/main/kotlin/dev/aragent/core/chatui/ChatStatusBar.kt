@@ -108,6 +108,7 @@ fun ChatStatusBar(
         session.trim().ifBlank { stringResource(R.string.chat_status_no_session) }
     }
     val modelDescription = stringResource(R.string.chat_status_model_description, model)
+    val sessionInfoDescription = stringResource(R.string.chat_status_session_info_description, topLabel)
     val separatorColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
 
     Row(
@@ -157,7 +158,7 @@ fun ChatStatusBar(
                 .clickable(enabled = onSessionInfoClick != null) { onSessionInfoClick?.invoke() }
                 .semantics {
                     if (onSessionInfoClick != null) {
-                        contentDescription = stringResource(R.string.chat_status_session_info_description)
+                        contentDescription = sessionInfoDescription
                     }
                 }
                 .weight(1f),

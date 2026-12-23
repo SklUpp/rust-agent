@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
@@ -69,6 +70,7 @@ import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.LocalStatusColors
+import dev.aragent.core.ui.formatCost
 
 import dev.aragent.core.chatui.ApprovalArgsPreview
 @Composable
@@ -186,25 +188,12 @@ internal fun ApprovalCard(
                 }
             }
             if (approval.args.isNotBlank()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.approval_args_label),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    CopyIconButton(
-                        text = approval.args,
-                        description = stringResource(R.string.approval_copy_args),
-                        stateKey = "approval-${approval.requestId}-args",
-                    )
-                }
                 ApprovalArgsPreview(
                     toolName = approval.tool,
                     args = approval.args,
+                    label = stringResource(R.string.approval_args_label),
+                    copyDescription = stringResource(R.string.approval_copy_args),
+                    copyStateKey = "approval-${approval.requestId}-args",
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -1077,6 +1066,60 @@ internal fun SessionInfoSheet(
                         value = counts.truncatedTools.toString(),
                     )
                 }
+                val usageStats = state.sessionStats
+                val currentSessionStats = state.sessions.firstOrNull { it.id == sessionId }
+                if (usageStats != null || currentSessionStats != null) {
+                    SheetSection(title = stringResource(R.string.session_info_usage_section)) {
+                        currentSessionStats?.model?.takeIf { it.isNotBlank() }?.let { model ->
+                            InfoRow(label = stringResource(R.string.chat_stats_model), value = model)
+                        }
+                        usageStats?.let { stats ->
+                            InfoRow(
+                                label = stringResource(R.string.chat_stats_turns),
+                                value = stats.turns.toString(),
+                            )
+                            stats.tokensIn?.let {
+                                InfoRow(label = stringResource(R.string.chat_stats_tokens_in), value = it.toString())
+                            }
+                            stats.tokensOut?.let {
+                                InfoRow(label = stringResource(R.string.chat_stats_tokens_out), value = it.toString())
+                            }
+                            stats.totalTokens?.let {
+                                InfoRow(label = stringResource(R.string.chat_stats_total_tokens), value = it.toString())
+                            }
+                            stats.reasoningTokens?.let {
+                                InfoRow(label = stringResource(R.string.chat_stats_reasoning), value = it.toString())
+                            }
+                            stats.cacheReadTokens?.let {
+                                InfoRow(label = stringResource(R.string.chat_stats_cache_read), value = it.toString())
+                            }
+                            stats.cacheWriteTokens?.let {
+                                InfoRow(label = stringResource(R.string.chat_stats_cache_write), value = it.toString())
+                            }
+                            InfoRow(
+                                label = stringResource(R.string.chat_stats_tool_calls),
+                                value = stats.toolCalls.toString(),
+                            )
+                            stats.cost?.takeIf { it > 0.0 }?.let {
+                                InfoRow(label = stringResource(R.string.chat_stats_cost), value = formatCost(it))
+                            }
+                            stats.premiumRequests?.let {
+                                InfoRow(label = stringResource(R.string.chat_stats_premium), value = it.toString())
+                            }
+                        }
+                        currentSessionStats?.fileSizeBytes?.takeIf { it > 0L }?.let { bytes ->
+                            InfoRow(
+                                label = stringResource(R.string.chat_stats_size),
+                                value = formatSessionBytes(bytes),
+                            )
+                        }
+                        currentSessionStats?.lastActivityAt?.let { updatedAt ->
+                            formatSessionTime(updatedAt)?.let { value ->
+                                InfoRow(label = stringResource(R.string.chat_stats_updated), value = value)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1274,4 +1317,10 @@ private data class TimelineCounts(
             )
         }
     }
+}
+
+private fun formatSessionBytes(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+    else -> "${bytes / (1024 * 1024)} MB"
 }
