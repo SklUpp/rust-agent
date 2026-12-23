@@ -559,6 +559,12 @@ pub enum EventKind {
 		tokens_after: u64,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		model: Option<String>,
+		/// Provider usage billed for the summarization call itself.
+		/// `None` on legacy journals written before this field existed;
+		/// folds count it when present so cumulative stats include the
+		/// compaction request.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		usage: Option<ModelUsage>,
 	},
 }
 
@@ -1105,6 +1111,10 @@ pub enum AgentEvent {
 		tokens_after: u64,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		model: Option<String>,
+		/// Provider usage billed for the summarization call (mirrors the
+		/// durable event field; absent on legacy journals).
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		usage: Option<ModelUsage>,
 		/// Compacted context load (summary+tail estimate vs window),
 		/// mirroring `AssistantMessage.context` so live UIs drop their
 		/// percent immediately instead of on the next reply.

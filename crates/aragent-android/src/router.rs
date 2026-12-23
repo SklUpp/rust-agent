@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 mod sse;
 pub(crate) mod tls;
 
-use sse::{ChunkStream, StreamAccumulator, parse_completion_json, sse_stream};
+use sse::{ChunkStream, StreamAccumulator, attach_usage_to_error, parse_completion_json, sse_stream};
 use tls::http_client_builder;
 
 #[derive(Clone)]
@@ -305,9 +305,15 @@ impl RouterModelGateway {
 		let mut accumulator = StreamAccumulator::default();
 		accumulator
 			.push(chunk, on_delta)
+			.map_err(|error| {
+				let usage = accumulator.usage_snapshot();
+				attach_usage_to_error(error, usage.as_ref())
+			})
 			.map_err(|error| non_stream_error(error, &body, secret))?;
+		let usage = accumulator.usage_snapshot();
 		accumulator
 			.finish()
+			.map_err(|error| attach_usage_to_error(error, usage.as_ref()))
 			.map_err(|error| non_stream_error(error, &body, secret))
 	}
 }
@@ -333,13 +339,17 @@ async fn consume_stream_chunks_with_grace(
 	let mut terminal = false;
 	loop {
 		if is_cancelled(cancel) {
-			return Err(ApiError::cancelled());
+			let usage = accumulator.usage_snapshot();
+			return Err(attach_usage_to_error(ApiError::cancelled(), usage.as_ref()));
 		}
 		let next = if accumulator.finish_reason_seen() {
 			let mut cancel_watch = cancel.clone();
 			tokio::select! {
 				biased;
-				_ = wait_cancelled(&mut cancel_watch) => return Err(ApiError::cancelled()),
+				_ = wait_cancelled(&mut cancel_watch) => {
+					let usage = accumulator.usage_snapshot();
+					return Err(attach_usage_to_error(ApiError::cancelled(), usage.as_ref()));
+				},
 				_ = tokio::time::sleep(grace) => {
 					terminal = true;
 					break;
@@ -352,21 +362,29 @@ async fn consume_stream_chunks_with_grace(
 		let Some(item) = next else {
 			break;
 		};
-		let chunk = item?;
+		let chunk = item.map_err(|error| {
+			let usage = accumulator.usage_snapshot();
+			attach_usage_to_error(error, usage.as_ref())
+		})?;
 		let is_done = chunk.is_done;
-		accumulator.push(chunk, on_delta)?;
+		accumulator.push(chunk, on_delta).map_err(|error| {
+			let usage = accumulator.usage_snapshot();
+			attach_usage_to_error(error, usage.as_ref())
+		})?;
 		if is_done {
 			terminal = true;
 			break;
 		}
 	}
 	if !terminal {
-		return Err(ApiError::new(
-			ErrorCode::Protocol,
-			"router stream ended without a terminal event",
+		let usage = accumulator.usage_snapshot();
+		return Err(attach_usage_to_error(
+			ApiError::new(ErrorCode::Protocol, "router stream ended without a terminal event"),
+			usage.as_ref(),
 		));
 	}
-	accumulator.finish()
+	let usage = accumulator.usage_snapshot();
+	accumulator.finish().map_err(|error| attach_usage_to_error(error, usage.as_ref()))
 }
 
 async fn collect_body<S, B>(mut stream: S, cancel: &CancelSignal) -> Result<Vec<u8>>

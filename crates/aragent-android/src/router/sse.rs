@@ -150,6 +150,29 @@ fn has_usage(usage: &ModelUsage) -> bool {
 		|| usage.cost.is_some()
 		|| usage.premium_requests.is_some()
 }
+/// Attach already-accumulated usage to a stream error's `details` as
+/// typed `{"usage": {...}}` JSON so the engine can journal billed
+/// tokens from a failed attempt instead of discarding them. Existing
+/// object details are preserved (only `body` is sanitized downstream);
+/// a prior `usage` key is replaced by the latest snapshot.
+pub(crate) fn attach_usage_to_error(mut error: ApiError, usage: Option<&ModelUsage>) -> ApiError {
+	let Some(usage) = usage.filter(|usage| has_usage(usage)) else {
+		return error;
+	};
+	let Ok(value) = serde_json::to_value(usage) else {
+		return error;
+	};
+	let details = match error.details.take() {
+		Some(Value::Object(mut map)) => {
+			map.insert("usage".to_string(), value);
+			Value::Object(map)
+		},
+		Some(other) => json!({ "context": other, "usage": value }),
+		None => json!({ "usage": value }),
+	};
+	error.details = Some(details);
+	error
+}
 
 /// Provider-reported total cost: a bare numeric `cost` (OpenRouter-style)
 /// or a `cost.total` object. Absent stays `None` — the router model
@@ -164,35 +187,57 @@ fn usage_cost(usage: &Map<String, Value>) -> Option<f64> {
 fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	let usage = value?.as_object()?;
 	// Normalize usage into disjoint counters so downstream sums of
-	// input+cache describe the full prompt exactly once. OpenAI-style
-	// `prompt_tokens` already includes cache reads/writes (legacy
-	// `normalize_usage`, crates/pi-agent/src/provider.rs:1072-1129, port of
-	// TS `calculateOpenAIUsageAccounting`): subtract the detail counters.
-	// DeepSeek-style hit/miss pairs subtract only the hit (the miss is
-	// already the uncached remainder). Anthropic-style `input_tokens`
-	// excludes caches and is kept as-is.
+	// input+cache describe the full prompt exactly once. Faithful port of
+	// legacy `normalize_usage` (crates/pi-agent/src/provider.rs:1072-1129)
+	// and OMP `calculateOpenAIUsageAccounting` + `firstPositiveNumber`
+	// (openai-shared.ts:434-449, openai-completions.ts:166-171,1833-1845):
+	// OpenAI-style `prompt_tokens` already includes cache reads/writes:
+	// subtract the detail counters. DeepSeek-style hit/miss pairs subtract
+	// only the hit (the miss is already the uncached remainder). A
+	// miss-only report counts the miss as the write. Anthropic-style
+	// `input_tokens` excludes caches and is kept as-is.
 	let prompt_tokens = usage_count(usage, "prompt_tokens");
-	let cached_detail = usage_count(usage, "cached_tokens")
-		.or_else(|| usage_count(usage, "prompt_cache_hit_tokens"))
-		.or_else(|| nested_usage_count(usage, "prompt_tokens_details", "cached_tokens"))
-		.or_else(|| nested_usage_count(usage, "input_tokens_details", "cached_tokens"))
-		.or_else(|| usage_count(usage, "cachedContentTokenCount"));
+	// firstPositiveNumber chain: an explicit zero in an early spelling
+	// must not shadow a positive count in a later spelling. Presence is
+	// still preserved when every spelling reports zero.
+	let cache_read_candidates = [
+		usage_count(usage, "cached_tokens"),
+		usage_count(usage, "prompt_cache_hit_tokens"),
+		nested_usage_count(usage, "prompt_tokens_details", "cached_tokens"),
+		nested_usage_count(usage, "input_tokens_details", "cached_tokens"),
+		usage_count(usage, "cachedContentTokenCount"),
+		usage_count(usage, "cache_read_input_tokens"),
+		usage_count(usage, "cache_read_tokens"),
+	];
+	let cache_read_tokens = cache_read_candidates
+		.iter()
+		.copied()
+		.flatten()
+		.find(|value| *value > 0)
+		.or_else(|| cache_read_candidates.iter().copied().flatten().next());
 	let write_detail = nested_usage_count(usage, "prompt_tokens_details", "cache_write_tokens")
 		.or_else(|| nested_usage_count(usage, "input_tokens_details", "cache_write_tokens"));
 	let cache_write_top =
 		usage_count_any(usage, &["cache_creation_input_tokens", "cache_write_tokens"]);
 	let deepseek_miss = usage_count(usage, "prompt_cache_miss_tokens");
+	// OMP `isDeepSeekUsage`: hit+miss both reported, no explicit write
+	// counter (detail or top-level) defined, and a positive miss.
 	let deepseek_style = usage_count(usage, "prompt_cache_hit_tokens").is_some()
 		&& deepseek_miss.is_some_and(|miss| miss > 0)
-		&& write_detail.is_none();
+		&& write_detail.is_none()
+		&& cache_write_top.is_none();
 	let cache_write_tokens = if deepseek_style {
 		None
 	} else {
-		write_detail.or(cache_write_top)
+		// OMP `cacheWriteOpenRouter ?? cacheWriteDeepSeek`, with a zero
+		// detail count treated as absent so it cannot block the
+		// top-level fallback (and a miss-only report still lands here).
+		[write_detail, cache_write_top, deepseek_miss]
+			.into_iter()
+			.flatten()
+			.find(|value| *value > 0)
+			.or_else(|| write_detail.or(cache_write_top).or(deepseek_miss))
 	};
-	let cache_read_tokens = cached_detail
-		.or_else(|| usage_count(usage, "cache_read_input_tokens"))
-		.or_else(|| usage_count(usage, "cache_read_tokens"));
 	let input_tokens = match prompt_tokens {
 		Some(prompt) if deepseek_style => Some(prompt.saturating_sub(cache_read_tokens.unwrap_or(0))),
 		Some(prompt) => Some(
@@ -1379,6 +1424,10 @@ impl StreamAccumulator {
 	pub(crate) fn finish_reason_seen(&self) -> bool {
 		self.finish_reason.is_some()
 	}
+	pub(crate) fn usage_snapshot(&self) -> Option<ModelUsage> {
+		self.usage.clone()
+	}
+
 
 	/// Fold one parsed chunk into the accumulated response.
 	///
@@ -1505,7 +1554,7 @@ impl StreamAccumulator {
 			}
 		}
 		match deferred_error {
-			Some(error) => Err(error),
+			Some(error) => Err(attach_usage_to_error(error, self.usage.as_ref())),
 			None => Ok(()),
 		}
 	}
@@ -2426,6 +2475,65 @@ mod tests {
 		assert!(parse_usage(Some(&json!({"total_tokens": 3}))).is_none());
 		assert!(parse_usage(Some(&json!("bad"))).is_none());
 	}
+	#[test]
+	fn parse_usage_zero_skip_deepseek_and_miss_only_edges() {
+		// firstPositiveNumber: a zero top-level cached count must not
+		// shadow the positive detail count.
+		let zero_skip = parse_usage(Some(&json!({
+			"prompt_tokens": 1000,
+			"completion_tokens": 5,
+			"cached_tokens": 0,
+			"prompt_tokens_details": {"cached_tokens": 800, "cache_write_tokens": 100},
+		})))
+		.expect("zero-skip usage");
+		assert_eq!(zero_skip.cache_read_tokens, Some(800));
+		assert_eq!(zero_skip.cache_write_tokens, Some(100));
+		assert_eq!(zero_skip.input_tokens, Some(100));
+		// DeepSeek hit+miss: only the hit is subtracted; the miss stays
+		// inside input (disjoint total still equals prompt).
+		let deepseek = parse_usage(Some(&json!({
+			"prompt_tokens": 1000,
+			"completion_tokens": 5,
+			"prompt_cache_hit_tokens": 800,
+			"prompt_cache_miss_tokens": 200,
+		})))
+		.expect("deepseek usage");
+		assert_eq!(deepseek.cache_read_tokens, Some(800));
+		assert_eq!(deepseek.cache_write_tokens, None);
+		assert_eq!(deepseek.input_tokens, Some(200));
+		// An explicit top-level write counter blocks the DeepSeek branch.
+		let blocked = parse_usage(Some(&json!({
+			"prompt_tokens": 1000,
+			"completion_tokens": 5,
+			"prompt_cache_hit_tokens": 800,
+			"prompt_cache_miss_tokens": 200,
+			"cache_creation_input_tokens": 50,
+		})))
+		.expect("deepseek-blocked usage");
+		assert_eq!(blocked.cache_write_tokens, Some(50));
+		assert_eq!(blocked.input_tokens, Some(150));
+		// Miss-only: the miss is the write counter.
+		let miss_only = parse_usage(Some(&json!({
+			"prompt_tokens": 1000,
+			"completion_tokens": 5,
+			"prompt_cache_miss_tokens": 200,
+		})))
+		.expect("miss-only usage");
+		assert_eq!(miss_only.cache_write_tokens, Some(200));
+		assert_eq!(miss_only.input_tokens, Some(800));
+		// A zero detail write count must not block top-level fallback.
+		let zero_detail = parse_usage(Some(&json!({
+			"prompt_tokens": 1000,
+			"completion_tokens": 5,
+			"cached_tokens": 800,
+			"prompt_tokens_details": {"cache_write_tokens": 0},
+			"cache_creation_input_tokens": 100,
+		})))
+		.expect("zero-detail usage");
+		assert_eq!(zero_detail.cache_write_tokens, Some(100));
+		assert_eq!(zero_detail.input_tokens, Some(100));
+	}
+
 
 	#[test]
 	fn parse_completion_json_collects_reasoning_and_usage() {
@@ -2581,6 +2689,25 @@ mod tests {
 		let recorded = deltas.lock().expect("deltas").clone();
 		assert_eq!(recorded, vec![ModelDelta::Text("partial".to_string())]);
 	}
+	#[test]
+	fn error_frame_usage_attaches_to_error_details() {
+		let delta = delta_sink();
+		let mut accumulator = StreamAccumulator::default();
+		let err = accumulator
+			.push(
+				parse(
+					r#"data: {"error":{"message":"down"},"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":40},"cache_creation_input_tokens":10}}"#,
+				),
+				&delta,
+			)
+			.expect_err("embedded error");
+		let usage = err.details.as_ref().expect("details").get("usage").expect("usage detail");
+		assert_eq!(usage["input_tokens"], 50);
+		assert_eq!(usage["output_tokens"], 5);
+		assert_eq!(usage["cache_read_tokens"], 40);
+		assert_eq!(usage["cache_write_tokens"], 10);
+	}
+
 
 	#[test]
 	fn embedded_error_with_choices_applies_content_before_raising() {

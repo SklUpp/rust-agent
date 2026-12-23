@@ -1019,20 +1019,48 @@ impl SessionActor {
 	}
 
 	fn context_for(&self, data: &AssistantMessageData) -> Option<ContextUsage> {
+		// Synthetic rows carry folded multi-attempt usage, never a
+		// single prompt: they must not drive context percent or the
+		// compaction trigger.
+		if data.synthetic {
+			return None;
+		}
 		let usage = data.usage.as_ref().filter(|usage| usage.has_token_counts())?;
-		let window = data
-			.model
-			.as_deref()
+		Some(self.context_for_usage(usage, data.model.as_deref()))
+	}
+
+	fn context_for_usage(&self, usage: &ModelUsage, model: Option<&str>) -> Option<ContextUsage> {
+		if !usage.has_token_counts() {
+			return None;
+		}
+		let window = model
 			.filter(|id| !id.is_empty())
 			.and_then(|id| self.cached_window(id));
 		Some(ContextUsage::from_usage(usage, window))
 	}
 
 	async fn append_event(&mut self, kind: EventKind) -> Result<JournalEvent> {
+		self.append_event_with_context(kind, None).await
+	}
+
+	/// `context_usage` is the responding attempt's own (pre-fold) usage
+	/// for a regular assistant row whose journaled usage may also carry
+	/// folded pending attempts: context percent describes that one
+	/// request, exactly like OMP's last-assistant-message usage.
+	async fn append_event_with_context(
+		&mut self,
+		kind: EventKind,
+		context_usage: Option<ModelUsage>,
+	) -> Result<JournalEvent> {
 		let event = self.writer.append(kind).await?;
 		self.apply_history(&event);
 		let context = match &event.kind {
-			EventKind::AssistantMessage { data, .. } => self.context_for(data),
+			EventKind::AssistantMessage { data, .. } => match &context_usage {
+				Some(usage) if !data.synthetic => {
+					self.context_for_usage(usage, data.model.as_deref())
+				},
+				_ => self.context_for(data),
+			},
 			EventKind::ContextCompacted { tokens_after, model, .. } => {
 				let window = model
 					.as_deref()
@@ -1188,8 +1216,8 @@ impl SessionActor {
 			.model
 			.stream(request, cancel.clone(), Arc::new(|_| {}))
 			.await;
-		let summary = match result {
-			Ok(response) => response.text.trim().to_string(),
+		let (summary, compaction_usage) = match result {
+			Ok(response) => (response.text.trim().to_string(), response.usage),
 			Err(error) => {
 				eprintln!("[compaction] summarization failed, history kept: {error}");
 				self.compaction_in_flight = false;
@@ -1211,6 +1239,7 @@ impl SessionActor {
 				tokens_before,
 				tokens_after,
 				model: Some(model_id.to_string()),
+				usage: compaction_usage,
 			})
 			.await;
 		self.compaction_in_flight = false;
@@ -1512,6 +1541,15 @@ impl SessionActor {
 			.is_empty()
 	}
 
+	/// Usage a gateway attached to a failed attempt's error details as
+	/// typed `{"usage": {...}}` JSON (router stream errors): billed
+	/// tokens the provider already reported before the failure.
+	fn usage_from_error_details(error: &ApiError) -> Option<ModelUsage> {
+		let usage: ModelUsage = serde_json::from_value(error.details.as_ref()?.get("usage")?.clone()).ok()?;
+		(usage.has_token_counts() || usage.cost.is_some() || usage.premium_requests.is_some())
+			.then_some(usage)
+	}
+
 	/// Journals billed usage (and any reasoning) accumulated from
 	/// empty attempts as a synthetic assistant row before a terminal
 	/// failure, so journal folds count tokens the provider billed even
@@ -1574,11 +1612,13 @@ impl SessionActor {
 			.sum();
 		loop {
 			if is_cancelled(&cancel) {
+				self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
 				return self
 					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 					.await;
 			}
 			if steps >= max_steps {
+				self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
 				return self
 					.finish_turn(turn_id, TurnStatus::Failed, None, Some("max_steps".to_string()))
 					.await;
@@ -1590,6 +1630,7 @@ impl SessionActor {
 			// intact for the follow-up drain at the actor loop top.
 			self.absorb_steers(turn_id, shared_records, &cancel).await?;
 			if is_cancelled(&cancel) {
+				self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
 				return self
 					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 					.await;
@@ -1601,6 +1642,7 @@ impl SessionActor {
 				.maybe_compact_history(&input.model, &cancel, system_tokens)
 				.await;
 			if is_cancelled(&cancel) {
+				self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
 				return self
 					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 					.await;
@@ -1717,7 +1759,23 @@ impl SessionActor {
 				{
 					Ok(response) => break response,
 					Err(error) => {
+						// Billed usage/reasoning from this failed attempt
+						// (attached to the error by the gateway) joins the
+						// pending fold so retry/terminal paths count it.
+						if let Some(usage) = Self::usage_from_error_details(&error) {
+							add_usage(&mut pending_usage, &usage);
+						}
+						{
+							let reasoning = attempt_reasoning
+								.lock()
+								.unwrap_or_else(std::sync::PoisonError::into_inner)
+								.clone();
+							if !reasoning.trim().is_empty() {
+								pending_reasoning = reasoning;
+							}
+						}
 						if is_cancelled(&cancel) || error.code == ErrorCode::Cancelled {
+							self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
 							return self
 								.finish_turn(
 									turn_id,
@@ -1749,8 +1807,8 @@ impl SessionActor {
 						if attempt_emitted.load(Ordering::Relaxed)
 							|| !retryable || attempt >= self.config.stream_retries
 						{
-							// Billed usage from earlier empty attempts in
-							// this turn still belongs in the journal.
+							// Billed usage from earlier empty attempts and
+							// this failed attempt belongs in the journal.
 							self
 								.journal_pending_attempt_usage(
 									turn_id,
@@ -1771,6 +1829,7 @@ impl SessionActor {
 						tokio::select! {
 							_ = tokio::time::sleep(backoff) => {},
 							_ = wait_cancelled(&mut cancel_wait) => {
+								self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
 								return self
 									.finish_turn(
 										turn_id,
@@ -1785,6 +1844,20 @@ impl SessionActor {
 				}
 			};
 			if is_cancelled(&cancel) {
+				if let Some(usage) = &response.usage {
+					add_usage(&mut pending_usage, usage);
+				}
+				if pending_reasoning.trim().is_empty() {
+					pending_reasoning = if !response.reasoning.trim().is_empty() {
+						response.reasoning.clone()
+					} else {
+						attempt_reasoning
+							.lock()
+							.unwrap_or_else(std::sync::PoisonError::into_inner)
+							.clone()
+					};
+				}
+				self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
 				return self
 					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 					.await;
@@ -1846,6 +1919,7 @@ impl SessionActor {
 					continue;
 				}
 				if is_cancelled(&cancel) {
+					self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
 					return self
 						.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 						.await;
@@ -1871,17 +1945,23 @@ impl SessionActor {
 					.await;
 			}
 			// Fold billed usage from earlier empty attempts into this
-			// journaled assistant so turn/session folds count it.
+			// journaled assistant so turn/session folds count it. The
+			// pre-fold clone is this attempt's own usage: it (not the
+			// folded sum) drives context percent/compaction.
+			let response_usage = assistant_data.usage.clone();
 			if let Some(pending) = pending_usage.take() {
 				add_usage(&mut assistant_data.usage, &pending);
 			}
 			pending_reasoning.clear();
 			empty_stops = 0;
 			self
-				.append_event(EventKind::AssistantMessage {
-					turn_id: turn_id.to_string(),
-					data: assistant_data.clone(),
-				})
+				.append_event_with_context(
+					EventKind::AssistantMessage {
+						turn_id: turn_id.to_string(),
+						data: assistant_data.clone(),
+					},
+					response_usage,
+				)
 				.await?;
 
 			if assistant_data.tool_calls.is_empty() {
@@ -1900,6 +1980,7 @@ impl SessionActor {
 					continue;
 				}
 				if is_cancelled(&cancel) {
+					self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
 					return self
 						.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 						.await;
@@ -2029,6 +2110,7 @@ impl SessionActor {
 			}
 
 			if cancelled || is_cancelled(&cancel) {
+				self.journal_pending_attempt_usage(turn_id, &input.model, &pending_usage, &pending_reasoning).await?;
 				return self
 					.finish_turn(turn_id, TurnStatus::Cancelled, None, Some("cancelled".to_string()))
 					.await;
@@ -5150,7 +5232,7 @@ impl AppHost {
 			None => (interrupted_calls, interrupted_turns),
 		};
 		let mut context = match events.iter().rev().find_map(|event| match &event.kind {
-			EventKind::AssistantMessage { data, .. } => data
+			EventKind::AssistantMessage { data, .. } if !data.synthetic => data
 				.usage
 				.as_ref()
 				.filter(|usage| usage.has_token_counts())
@@ -5183,10 +5265,11 @@ impl AppHost {
 			_ => None,
 		});
 		let last_usage_seq = events.iter().rev().find_map(|event| match &event.kind {
-			EventKind::AssistantMessage { data, .. } if data
-				.usage
-				.as_ref()
-				.is_some_and(|usage| usage.has_token_counts()) =>
+			EventKind::AssistantMessage { data, .. } if !data.synthetic
+				&& data
+					.usage
+					.as_ref()
+					.is_some_and(|usage| usage.has_token_counts()) =>
 			{
 				Some(event.seq)
 			},
@@ -5350,6 +5433,7 @@ fn project_journal_event(
 			tokens_before,
 			tokens_after,
 			model,
+			usage,
 		} => Some(AgentEvent::ContextCompacted {
 			session_id: session_id.to_string(),
 			seq: event.seq,
@@ -5359,6 +5443,7 @@ fn project_journal_event(
 			tokens_before: *tokens_before,
 			tokens_after: *tokens_after,
 			model: model.clone(),
+			usage: usage.clone(),
 			context,
 		}),
 	}

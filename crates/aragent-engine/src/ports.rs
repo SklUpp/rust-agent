@@ -756,12 +756,27 @@ pub fn turn_summaries(events: &[JournalEvent]) -> Vec<TurnSummary> {
 	let mut turns: Vec<TurnSummary> = Vec::new();
 	let mut index_by_id: HashMap<String, usize> = HashMap::new();
 	for event in events {
+		if let EventKind::ContextCompacted { usage, model, .. } = &event.kind {
+			// Compaction carries no turn_id: its summarization call was
+			// made on behalf of the most recent (in-flight) turn, so
+			// fold its billed usage there; with no prior turn it counts
+			// only in `session_stats`.
+			if let Some(usage) = usage
+				&& let Some(summary) = turns.last_mut()
+			{
+				add_usage(&mut summary.usage, usage);
+				if model.is_some() {
+					summary.model = model.clone();
+				}
+			}
+			continue;
+		}
 		let turn_id = match &event.kind {
 			EventKind::UserMessage { turn_id, .. }
 			| EventKind::AssistantMessage { turn_id, .. }
 			| EventKind::ToolResult { turn_id, .. }
 			| EventKind::TurnFinished { turn_id, .. } => turn_id,
-			EventKind::SessionRenamed { .. } | EventKind::ContextCompacted { .. } => continue,
+			EventKind::SessionRenamed { .. } => continue,
 		};
 		let index = match index_by_id.get(turn_id) {
 			Some(&index) => index,
@@ -849,8 +864,11 @@ pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
 			EventKind::TurnFinished { turn_id, .. } => {
 				seen_turns.insert(turn_id.clone());
 			},
-			EventKind::ContextCompacted { .. } => {
+			EventKind::ContextCompacted { usage, .. } => {
 				stats.compactions += 1;
+				if let Some(usage) = usage {
+					add_usage(&mut usage_total, usage);
+				}
 			},
 			EventKind::SessionRenamed { .. } => {},
 		}
@@ -903,6 +921,11 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 					attachments: data.attachments.clone(),
 				});
 			},
+			// Synthetic rows are accounting-only: skipping them here
+			// keeps empty/reasoning-only bubbles out of the reopened
+			// timeline (folds read the journal directly and are
+			// unaffected).
+			EventKind::AssistantMessage { data, .. } if data.synthetic => {},
 			EventKind::AssistantMessage { turn_id, data } => {
 				items.push(TimelineItem::Message {
 					seq: event.seq,
@@ -1734,6 +1757,62 @@ mod tests {
 		let stats = session_stats(&events);
 		assert_eq!(stats.tokens_in, Some(13), "stats still fold synthetic usage");
 		assert_eq!(stats.tokens_out, Some(7));
+		let timeline = project_timeline(&events);
+		assert_eq!(timeline.len(), 2, "synthetic row produces no timeline bubble: {timeline:?}");
+	}
+
+	#[test]
+	fn compaction_usage_folds_into_turn_and_session() {
+		use crate::domain::{AssistantMessageData, ModelUsage};
+		let events = vec![
+			event(
+				1,
+				EventKind::UserMessage {
+					turn_id: "t1".to_string(),
+					data: UserMessageData {
+						text: "ask".to_string(),
+						prompt_id: None,
+						attachments: Vec::new(),
+					},
+				},
+			),
+			event(
+				2,
+				EventKind::AssistantMessage {
+					turn_id: "t1".to_string(),
+					data: AssistantMessageData {
+						text: "answer".to_string(),
+						tool_calls: Vec::new(),
+						reasoning: String::new(),
+						usage: Some(ModelUsage { input_tokens: Some(3), ..Default::default() }),
+						model: Some("m1".to_string()),
+						synthetic: false,
+					},
+				},
+			),
+			event(
+				3,
+				EventKind::ContextCompacted {
+					summary: "summary".to_string(),
+					compacted_until_seq: 2,
+					tokens_before: 900,
+					tokens_after: 120,
+					model: Some("m1".to_string()),
+					usage: Some(ModelUsage {
+						input_tokens: Some(7),
+						output_tokens: Some(2),
+						..Default::default()
+					}),
+				},
+			),
+		];
+		let turns = turn_summaries(&events);
+		assert_eq!(turns.len(), 1);
+		assert_eq!(turns[0].usage.as_ref().expect("turn usage").input_tokens, Some(10));
+		let stats = session_stats(&events);
+		assert_eq!(stats.compactions, 1);
+		assert_eq!(stats.tokens_in, Some(10));
+		assert_eq!(stats.tokens_out, Some(2));
 	}
 
 	#[test]
@@ -1784,6 +1863,7 @@ mod tests {
 					tokens_before: 900,
 					tokens_after: 120,
 					model: Some("m1".to_string()),
+					usage: None,
 				},
 			),
 			event(
@@ -1911,6 +1991,7 @@ mod tests {
 					tokens_before: 900,
 					tokens_after: 120,
 					model: Some("m1".to_string()),
+					usage: None,
 				},
 			)
 		};
@@ -2101,6 +2182,7 @@ mod tests {
 					tokens_before: 10,
 					tokens_after: 0,
 					model: None,
+					usage: None,
 				},
 			),
 		];
