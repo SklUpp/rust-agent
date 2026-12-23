@@ -231,6 +231,16 @@ internal data class ToolPresentation(
     /** Variant A single semantic input line for the collapsed card. */
     val collapsedInput: String,
     val argsText: String,
+    /** Expanded payload only (write content / think thoughts / eval code /
+     *  apply_patch input without a synthesized diff); "" otherwise.
+     *  Metadata that is not the payload lives in [factsLines]. */
+    /** Full untruncated expanded target line; "" = none. Bash carries the
+     *  `$ ` copy-text prefix; ast_edit joins its `paths` (see
+     *  [targetLinePresentation]). */
+    val targetLine: String = "",
+    /** Scalar non-default metadata facts for the expanded row
+     *  (`key: value` segments); empty = row omitted. */
+    val factsLines: List<String> = emptyList(),
     val images: List<ToolImageBlock> = emptyList(),
     /** Grep matches grouped by file (expanded view); empty for non-grep
      *  tools or unparseable output. */
@@ -319,12 +329,21 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         toolName == "grep" -> grepTreeText(outputText) ?: outputText
         else -> outputText
     }
-    val argsText = secondaryArgsPresentation(
+    val argsText = payloadPresentation(
         toolName = toolName,
         args = args,
-        rawArgs = tool.args,
-        isDiffEdit = isDiffEdit || allDiffLines != null,
+        hasDiff = isDiffEdit || allDiffLines != null,
+    )
+    val targetLine = targetLinePresentation(
+        toolName = toolName,
+        args = args,
         collapsedInput = collapsedInput,
+    )
+    val factsLines = factsPresentation(
+        toolName = toolName,
+        args = args,
+        collapsedInput = collapsedInput,
+        detailsJson = tool.detailsJson,
     )
     val displayName = toolName.replaceFirstChar { it.uppercase() }
     val header = displayName + formatDiffStatsSuffix(allDiffLines)
@@ -336,6 +355,8 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         primaryText = primaryText,
         collapsedInput = collapsedInput,
         argsText = argsText,
+        targetLine = targetLine,
+        factsLines = factsLines,
         diffLines = allDiffLines,
         images = if ("\"images\"" in tool.detailsJson) toolImagesFromDetails(tool.detailsJson) else emptyList(),
         grepGroups = grepParsed?.groups ?: emptyList(),
@@ -829,57 +850,135 @@ internal fun groupProgressLabel(tools: List<ToolRun>): String? {
     return "$done/${tools.size} done"
 }
 
-/** Expanded secondary args (OMP two-section scheme): only arguments the
- *  header ([collapsedInput]) / result does not already declare, as
- *  compact `k: v` lines. Per kind:
- *  - diff edits / todo: none (diff / structured todo body carries it);
- *  - bash/shell: header carries the command, so only secondary args
- *    (cwd/timeout/env…) remain; expanded shows output only;
- *  - write/think: the verbatim payload (content/thoughts) is the useful
- *    expanded body, plus any secondary args beyond path/content;
- *  - ask: `questions` dropped (header carries the first question, the
- *    result carries the answers);
- *  - read/grep/glob/ast_grep/edit/ast_edit/web_search: target keys the
- *    header declares are dropped (see [headerDeclaredArgKeys]);
- *  - eval/default/custom: args block minus header-declared keys.
- *  Unparseable args never fall back to raw JSON — only extracted
- *  semantic fields not already in the header. */
-private fun secondaryArgsPresentation(
+/** Expanded payload: the tool's primary input when the body does not
+ *  already show it — write `content`, think `thoughts`, eval `code`,
+ *  apply_patch `input` only when no diff was synthesized (with a diff
+ *  the diff body carries it). Everything else is "" here; scalar
+ *  metadata lives in [factsPresentation], never in this slot, so the
+ *  payload no longer masquerades as labeled `k: v` args. */
+private fun payloadPresentation(
     toolName: String,
     args: Map<String, JsonValue>?,
-    rawArgs: String,
-    isDiffEdit: Boolean,
+    hasDiff: Boolean,
+): String = when (toolName) {
+    "write" -> verbatimStringArg(args, "content") ?: ""
+    "think" -> verbatimStringArg(args, "thoughts", "thought") ?: ""
+    "eval" -> verbatimStringArg(args, "code") ?: ""
+    "apply_patch" -> if (hasDiff) "" else verbatimStringArg(args, "input", "patch", "diff") ?: ""
+    else -> ""
+}
+
+/** Full untruncated expanded target: [collapsedInput] semantics without
+ *  the 52-char collapsed cap (the cap lives in the header UI). Bash is
+ *  prefixed `$ ` (copy-text parity); ast_edit prefers its engine
+ *  `paths` array — joined `; `, with `(+N more)` beyond the first 2 —
+ *  falling back to the collapsed line (path/pattern). */
+private fun targetLinePresentation(
+    toolName: String,
+    args: Map<String, JsonValue>?,
     collapsedInput: String,
 ): String {
-    if (isDiffEdit || toolName == "todo") return ""
-    val declared = headerDeclaredArgKeys(toolName, args, collapsedInput)
-    fun secondaryLines(vararg extraExclude: String): String =
-        args?.entries
-            ?.filter { it.key !in declared && it.key !in extraExclude }
-            ?.joinToString("\n") { (key, value) -> "$key: ${inlineValue(value, multiline = true)}" }
+    if (toolName == "ast_edit") {
+        val paths = (args?.get("paths") as? JsonValue.Arr)?.items
+            ?.mapNotNull { (it as? JsonValue.Str)?.value?.trim()?.takeIf { path -> path.isNotEmpty() } }
             .orEmpty()
-    return when (toolName) {
-        "bash", "shell" -> secondaryLines()
-        "write" -> {
-            val content = verbatimStringArg(args, "content")
-            if (content == null) {
-                secondaryLines("content")
-            } else {
-                val rest = secondaryLines("content")
-                if (rest.isBlank()) content else "$content\n$rest"
-            }
+        if (paths.isNotEmpty()) {
+            val shown = paths.take(2).joinToString("; ")
+            return if (paths.size > 2) "$shown (+${paths.size - 2} more)" else shown
         }
-        "think" -> verbatimStringArg(args, "thoughts", "thought") ?: secondaryLines()
-        else -> if (args.isNullOrEmpty()) {
-            val keys = listOf("path", "file_path", "file", "filename", "pattern", "pat", "query", "command", "url")
-            keys.mapNotNull { key ->
-                if (key in declared) return@mapNotNull null
-                val value = partialStringField(rawArgs, key)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                if (collapsedInput.isNotBlank() && collapsedInput.contains(value.replace('\n', ' '))) return@mapNotNull null
-                "$key: ${value.replace('\n', ' ')}"
-            }.joinToString("\n")
-        } else {
-            secondaryLines()
+    }
+    if (collapsedInput.isBlank()) return ""
+    return if (toolName == "bash" || toolName == "shell") "$ $collapsedInput" else collapsedInput
+}
+
+/** Expanded facts row segments (`key: value`), scalar metadata only,
+ *  present-and-non-default only (defaults pinned to the engine schema:
+ *  bash timeout 300, eval timeout 120, web_search limit 10, grep/glob
+ *  gitignore true, read offset / grep context+skip / ast_grep skip 0).
+ *  Whitelist per tool; edit-family, write and think carry none (diff
+ *  stats / path / payload already declare it). Default/custom tools
+ *  fall back to the generic secondary `k: v` lines (header-declared
+ *  keys dropped). Unparseable args are silently empty — never raw JSON. */
+private fun factsPresentation(
+    toolName: String,
+    args: Map<String, JsonValue>?,
+    collapsedInput: String,
+    detailsJson: String,
+): List<String> {
+    if (args.isNullOrEmpty()) return emptyList()
+    fun scalarText(key: String): String? = when (val value = args[key]) {
+        is JsonValue.Str -> value.value
+        is JsonValue.Scalar -> value.value
+        else -> null
+    }
+    fun fact(key: String): String? {
+        val value = scalarText(key)?.takeIf { it.isNotBlank() } ?: return null
+        return "$key: ${inlineValue(args.getValue(key))}"
+    }
+    fun factIf(key: String, keep: (String) -> Boolean): String? =
+        if (scalarText(key)?.trim()?.lowercase()?.let(keep) == true) fact(key) else null
+    return when (toolName) {
+        "read" -> listOfNotNull(
+            factIf("offset") { it.trim() != "0" },
+            fact("limit"),
+        )
+        "grep" -> listOfNotNull(
+            factIf("context") { it.trim() != "0" },
+            factIf("case") { it == "true" },
+            factIf("multiline") { it == "true" },
+            fact("limit"),
+            factIf("skip") { it.trim() != "0" },
+            factIf("gitignore") { it == "false" },
+        )
+        "glob" -> listOfNotNull(
+            fact("path"),
+            fact("limit"),
+            factIf("hidden") { it == "true" },
+        )
+        "ast_grep" -> listOfNotNull(
+            fact("path"),
+            factIf("skip") { it.trim() != "0" },
+        )
+        "bash", "shell" -> listOfNotNull(
+            fact("cwd"),
+            factIf("timeout") { it.trim() != "300" },
+            factIf("pty") { it == "true" },
+            factIf("async") { it == "true" },
+        )
+        "eval" -> listOfNotNull(
+            fact("title"),
+            factIf("timeout") { it.trim() != "120" },
+            factIf("reset") { it == "true" },
+        )
+        "web_search" -> listOfNotNull(
+            fact("recency"),
+            // Alias dedupe: effective limit only, prefer limit, never both.
+            (if (args.containsKey("limit")) "limit" else "num_search_results")
+                .takeIf { args.containsKey(it) }
+                ?.takeIf { scalarText(it)?.trim() != "10" }
+                ?.let { alias -> "limit: ${inlineValue(args.getValue(alias))}" },
+        )
+        "ask" -> {
+            val questions = (args["questions"] as? JsonValue.Arr)?.items.orEmpty()
+            val anyMulti = questions.any { item ->
+                ((item as? JsonValue.Obj)?.entries?.get("multi") as? JsonValue.Scalar)?.value == "true" ||
+                    ((item as? JsonValue.Obj)?.entries?.get("multi") as? JsonValue.Str)?.value == "true"
+            }
+            listOfNotNull(
+                "questions: ${questions.size}".takeIf { questions.isNotEmpty() },
+                "multi: true".takeIf { anyMulti },
+            )
+        }
+        "todo" -> listOfNotNull(
+            fact("op"),
+            todoProgressLabel(detailsJson)?.let { "progress: $it" },
+        )
+        "edit", "apply_patch", "ast_edit", "write", "think" -> emptyList()
+        else -> {
+            val declared = headerDeclaredArgKeys(toolName, args, collapsedInput)
+            args.entries
+                .filter { it.key !in declared }
+                .map { (key, value) -> "$key: ${inlineValue(value)}" }
         }
     }
 }

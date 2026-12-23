@@ -218,4 +218,205 @@ class ToolPresentationTest {
         assertEquals(text, stripWriteSuccessSentence(text))
         assertEquals("", stripWriteSuccessSentence(""))
     }
+
+    // ---- expanded targetLine / factsLines / payload (argsText) ----
+
+    private fun presentation(
+        name: String,
+        args: String,
+        output: String = "",
+        detailsJson: String = "",
+    ): ToolPresentation = buildToolPresentation(
+        ToolRun(id = "c1", name = name, args = args, output = output, running = false, detailsJson = detailsJson),
+    )
+
+    @Test
+    fun targetLineBashIsFullCommandWithDollarPrefix() {
+        val p = presentation("bash", """{"command":"echo  hello   world","cwd":"sub"}""")
+        assertEquals("$ echo hello world", p.targetLine)
+        assertEquals(listOf("cwd: sub"), p.factsLines)
+    }
+
+    @Test
+    fun targetLineReadIsFullUntruncatedPath() {
+        val path = "src/" + "a".repeat(80) + ".kt"
+        val p = presentation("read", """{"path":"$path"}""")
+        assertEquals(path, p.targetLine)
+        assertTrue(p.targetLine.length > 52)
+    }
+
+    @Test
+    fun targetLineAstEditJoinsPathsWithMoreSuffixBeyondTwo() {
+        val many = presentation(
+            "ast_edit",
+            """{"ops":[{"pat":"x","out":"y"}],"paths":["a.kt","b.kt","c.kt","d.kt"]}""",
+        )
+        assertEquals("a.kt; b.kt (+2 more)", many.targetLine)
+        assertEquals(emptyList<String>(), many.factsLines)
+        val two = presentation("ast_edit", """{"paths":["a.kt","b.kt"]}""")
+        assertEquals("a.kt; b.kt", two.targetLine)
+        val fallback = presentation("ast_edit", """{"pat":"foo($A)"}""")
+        assertEquals("foo($A)", fallback.targetLine)
+    }
+
+    @Test
+    fun factsReadShowsPresentNonDefaultOffsetAndLimitOnly() {
+        assertEquals(
+            listOf("offset: 5", "limit: 10"),
+            presentation("read", """{"path":"x.kt","offset":5,"limit":10}""").factsLines,
+        )
+        // offset 0 is the engine default and is omitted.
+        assertEquals(
+            listOf("limit: 10"),
+            presentation("read", """{"path":"x.kt","offset":0,"limit":10}""").factsLines,
+        )
+        assertEquals(emptyList<String>(), presentation("read", """{"path":"x.kt"}""").factsLines)
+    }
+
+    @Test
+    fun factsGrepWhitelistDropsZeroSkipAndTargetKeys() {
+        val p = presentation(
+            "grep",
+            """{"pattern":"foo","path":"src","case":true,"multiline":true,"context":2,"skip":0,"limit":50,"gitignore":false}""",
+        )
+        assertEquals(
+            listOf("context: 2", "case: true", "multiline: true", "limit: 50", "gitignore: false"),
+            p.factsLines,
+        )
+    }
+
+    @Test
+    fun factsGlobAndAstGrepShowScopeAndNonDefaults() {
+        assertEquals(
+            listOf("path: src", "limit: 5", "hidden: true"),
+            presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").factsLines,
+        )
+        assertEquals(
+            listOf("path: src", "skip: 3"),
+            presentation("ast_grep", """{"pat":"x","path":"src","skip":3}""").factsLines,
+        )
+    }
+
+    @Test
+    fun factsBashOmitsDefaultTimeoutAndShowsTrueFlagsOnly() {
+        assertEquals(
+            emptyList<String>(),
+            presentation("bash", """{"command":"ls","timeout":300}""").factsLines,
+        )
+        assertEquals(
+            listOf("timeout: 30", "pty: true"),
+            presentation("bash", """{"command":"ls","timeout":30,"pty":true,"async":false}""").factsLines,
+        )
+    }
+
+    @Test
+    fun factsEvalExcludesLanguageHeaderFactAndDefaultTimeout() {
+        val p = presentation(
+            "eval",
+            """{"language":"py","code":"print(1)","title":"Cell","timeout":120,"reset":true}""",
+        )
+        assertEquals(listOf("title: Cell", "reset: true"), p.factsLines)
+    }
+
+    @Test
+    fun factsWebSearchDedupesLimitAliasAndOmitsDefault() {
+        assertEquals(
+            listOf("recency: week", "limit: 5"),
+            presentation("web_search", """{"query":"q","recency":"week","limit":5,"num_search_results":9}""").factsLines,
+        )
+        // Fallback alias renders as the single effective limit.
+        assertEquals(
+            listOf("limit: 7"),
+            presentation("web_search", """{"query":"q","num_search_results":7}""").factsLines,
+        )
+        assertEquals(
+            emptyList<String>(),
+            presentation("web_search", """{"query":"q","limit":10}""").factsLines,
+        )
+    }
+
+    @Test
+    fun factsAskCountsQuestionsAndFlagsMulti() {
+        val p = presentation("ask", """{"questions":[{"question":"A?"},{"question":"B?","multi":true}]}""")
+        assertEquals(listOf("questions: 2", "multi: true"), p.factsLines)
+    }
+
+    @Test
+    fun factsTodoShowsOpAndProgress() {
+        val p = presentation(
+            "todo",
+            """{"op":"start","task":"x"}""",
+            detailsJson = """{"phases":[{"name":"P","tasks":[{"content":"x","status":"completed"},{"content":"y","status":"pending"}]}]}""",
+        )
+        assertEquals(listOf("op: start", "progress: 1/2"), p.factsLines)
+    }
+
+    @Test
+    fun factsEditFamilyCarriesNothing() {
+        val p = presentation(
+            "edit",
+            """{"path":"src/Foo.kt","oldText":"old","newText":"new"}""",
+            detailsJson = """{"diff":"-1|old\n+1|new"}""",
+        )
+        assertEquals(emptyList<String>(), p.factsLines)
+        assertEquals("", p.argsText)
+    }
+
+    @Test
+    fun factsCustomToolFallsBackToGenericSecondaryLines() {
+        // Header declares the first entry (path); the rest are facts.
+        val p = presentation("custom_tool", """{"path":"src/Foo.kt","mode":"fast","count":3}""")
+        assertEquals(listOf("mode: fast", "count: 3"), p.factsLines)
+    }
+
+    @Test
+    fun factsUnparseableArgsAreTemptyAndNeverRawJson() {
+        val p = presentation("custom_tool", "not json at all")
+        assertEquals(emptyList<String>(), p.factsLines)
+        assertEquals("", p.argsText)
+    }
+
+    @Test
+    fun payloadWriteContentIsUnlabeledAndNotAFact() {
+        val p = presentation(
+            "write",
+            """{"path":"src/Foo.kt","content":"line1\nline2"}""",
+            output = "Successfully wrote 12 bytes to src/Foo.kt",
+        )
+        assertEquals("line1\nline2", p.argsText)
+        assertEquals(emptyList<String>(), p.factsLines)
+        assertEquals("src/Foo.kt", p.targetLine)
+        assertEquals("", p.primaryText)
+    }
+
+    @Test
+    fun payloadThinkThoughtsAndEvalCodeAreVerbatim() {
+        val think = presentation("think", """{"thoughts":"deep\nthought"}""", output = "---")
+        assertEquals("deep\nthought", think.argsText)
+        assertEquals(emptyList<String>(), think.factsLines)
+        val eval = presentation("eval", """{"language":"py","code":"print(1)\nprint(2)"}""", output = "1\n2")
+        // Code no longer masquerades as a `code: ...` labeled arg line.
+        assertEquals("print(1)\nprint(2)", eval.argsText)
+        assertEquals("1\n2", eval.primaryText)
+    }
+
+    @Test
+    fun payloadApplyPatchOnlyWhenNoDiffSynthesized() {
+        val noDiff = presentation("apply_patch", """{"input":"*** Begin Patch\n*** End Patch"}""", output = "ok")
+        assertEquals("*** Begin Patch\n*** End Patch", noDiff.argsText)
+        val withDiff = presentation(
+            "apply_patch",
+            """{"input":"*** Begin Patch\n*** End Patch"}""",
+            detailsJson = """{"diff":"+1|added"}""",
+        )
+        assertEquals("", withDiff.argsText)
+        assertEquals(1, withDiff.diffLines?.size)
+    }
+
+    @Test
+    fun payloadReadOffsetMovesToFactsNotPayload() {
+        val p = presentation("read", """{"path":"x.kt","offset":5}""")
+        assertEquals("", p.argsText)
+        assertEquals(listOf("offset: 5"), p.factsLines)
+    }
 }

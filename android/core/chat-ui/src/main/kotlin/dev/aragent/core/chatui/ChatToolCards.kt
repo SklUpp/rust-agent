@@ -382,16 +382,9 @@ fun ToolExecutionCard(
                         ExpandedToolPreview(
                             presentation = presentation,
                             isError = failed,
+                            truncated = tool.truncated,
                             toolId = tool.id,
                         )
-                        if (tool.truncated) {
-                            Text(
-                                text = stringResource(R.string.tool_output_truncated),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xxs),
-                            )
-                        }
                     } else if (!presentation.diffLines.isNullOrEmpty()) {
                         DiffLinesView(lines = presentation.diffLines.take(3))
                 }
@@ -562,7 +555,7 @@ fun GroupedToolExecutionCard(
                         ExpandedToolPreview(
                             presentation = presentation,
                             isError = tool.isError && !tool.isBenignSkip(),
-                            headerLine = label,
+                            truncated = tool.truncated,
                             toolId = tool.id,
                         )
                     }
@@ -593,45 +586,94 @@ private fun rememberRunningTitleAlpha(running: Boolean): Float {
 }
 
 
-/** Expanded body (OMP two-section scheme): the single-card header, or
- *  [headerLine] for a grouped child, already declares the target, so the
- *  body is the result only — diff or primary text — preceded by
- *  secondary `k: v` lines ([ToolPresentation.argsText]) for arguments
- *  the header/result does not already declare. Everything wraps at
- *  natural height: no horizontal scroll, no fixed-height
- *  vertical-scroll caps. Diff edits render [DiffLinesView]
- *  (details.diff preferred upstream in [buildToolPresentation]). */
+/** Expanded body, unified for single cards, grouped children and
+ *  digest-hosted cards. Sections in order: target (full untruncated
+ *  [ToolPresentation.targetLine], workspace-root stripped, bash `$ `
+ *  prefixed), facts row (`key: value` segments joined ` · `), payload
+ *  ([ToolPresentation.argsText] — write content / think thoughts /
+ *  eval code / apply_patch input — capped like the primary body,
+ *  divider above when target/facts present), then the existing body
+ *  views (diff / grep groups / primary text). Payload and diff are
+ *  capped at [EXPANDED_LINE_CAP] lines with a ShowAll disclosure.
+ *  A failed diff edit whose primary text differs from the diff
+ *  rendering shows that text under a divider after the diff.
+ *  Images and the truncated-output notice close the preview. */
 @Composable
 private fun ExpandedToolPreview(
     presentation: ToolPresentation,
     isError: Boolean,
-    headerLine: String? = null,
+    truncated: Boolean = false,
     toolId: String? = null,
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val diffLines = presentation.diffLines
     var showAllLines by rememberSaveable(toolId, presentation.outputText.length) { mutableStateOf(false) }
+    var showAllPayload by rememberSaveable(toolId, presentation.argsText.length) { mutableStateOf(false) }
+    var showAllDiff by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
+    val hasHeaderSection = presentation.targetLine.isNotBlank() || presentation.factsLines.isNotEmpty()
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
-        if (!headerLine.isNullOrBlank()) {
+        if (presentation.targetLine.isNotBlank()) {
+            val root = LocalWorkspaceRoot.current
+            val displayTarget = if (presentation.targetLine.startsWith("$ ")) {
+                "$ " + presentation.targetLine.removePrefix("$ ").withoutWorkspaceRoot(root)
+            } else {
+                presentation.targetLine.withoutWorkspaceRoot(root)
+            }
             Text(
-                text = middleTruncate(headerLine),
+                text = displayTarget,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (presentation.factsLines.isNotEmpty()) {
+            Text(
+                text = presentation.factsLines.joinToString(" · "),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = false,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
         if (presentation.argsText.isNotBlank()) {
-            VerbatimSection(
+            if (hasHeaderSection) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
+            }
+            CappedVerbatimSection(
                 text = presentation.argsText,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
+                showAll = showAllPayload,
+                onShowAll = { showAllPayload = true },
             )
         }
-        if (diffLines != null) {
-            DiffLinesView(lines = diffLines)
+        if (!diffLines.isNullOrEmpty()) {
+            DiffLinesView(
+                lines = if (showAllDiff || diffLines.size <= EXPANDED_LINE_CAP) diffLines else diffLines.take(EXPANDED_LINE_CAP),
+            )
+            if (!showAllDiff && diffLines.size > EXPANDED_LINE_CAP) {
+                ShowAllLinesRow(total = diffLines.size) { showAllDiff = true }
+            }
+            if (isError && presentation.primaryText.isNotBlank()) {
+                val diffRendering = diffLines.joinToString("\n") { line ->
+                    val num = line.number?.let { "$it|" } ?: ""
+                    when (line.kind) {
+                        DiffKind.Added -> "+$num${line.text}"
+                        DiffKind.Removed -> "-$num${line.text}"
+                        DiffKind.Context -> " $num${line.text}"
+                    }
+                }
+                if (presentation.primaryText != diffRendering) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
+                    CappedVerbatimSection(
+                        text = presentation.primaryText,
+                        color = outputColor,
+                        showAll = showAllLines,
+                        onShowAll = { showAllLines = true },
+                    )
+                }
+            }
         } else if (presentation.grepGroups.isNotEmpty()) {
             GrepGroupsView(
                 groups = presentation.grepGroups,
@@ -646,26 +688,47 @@ private fun ExpandedToolPreview(
             }
         } else if (presentation.primaryText.isNotEmpty()) {
             if (presentation.argsText.isNotBlank()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
             }
-            val allLines = remember(presentation.primaryText) {
-                splitVerbatimLines(presentation.primaryText)
-            }
-            val visibleText = if (showAllLines || allLines.size <= EXPANDED_LINE_CAP) {
-                presentation.primaryText
-            } else {
-                allLines.take(EXPANDED_LINE_CAP).joinToString("\n")
-            }
-            VerbatimSection(
-                text = visibleText,
+            CappedVerbatimSection(
+                text = presentation.primaryText,
                 color = outputColor,
-                modifier = Modifier.fillMaxWidth(),
+                showAll = showAllLines,
+                onShowAll = { showAllLines = true },
             )
-            if (!showAllLines && allLines.size > EXPANDED_LINE_CAP) {
-                ShowAllLinesRow(total = allLines.size) { showAllLines = true }
-            }
         }
         ToolResultImages(presentation.images)
+        if (truncated) {
+            Text(
+                text = stringResource(R.string.tool_output_truncated),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xxs),
+            )
+        }
+    }
+}
+
+/** Verbatim text capped at [EXPANDED_LINE_CAP] lines unless [showAll],
+ *  with the shared ShowAll disclosure (used for payload, primary body,
+ *  and the failed-edit secondary text). */
+@Composable
+private fun CappedVerbatimSection(
+    text: String,
+    color: Color,
+    showAll: Boolean,
+    onShowAll: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val allLines = remember(text) { splitVerbatimLines(text) }
+    val visibleText = if (showAll || allLines.size <= EXPANDED_LINE_CAP) {
+        text
+    } else {
+        allLines.take(EXPANDED_LINE_CAP).joinToString("\n")
+    }
+    VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth())
+    if (!showAll && allLines.size > EXPANDED_LINE_CAP) {
+        ShowAllLinesRow(total = allLines.size) { onShowAll() }
     }
 }
 
@@ -1014,7 +1077,7 @@ private fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
     "bash", "shell" -> AragentIcons.Outlined.Terminal
     "read" -> AragentIcons.Outlined.Description
     "write", "edit", "apply_patch", "ast_edit" -> AragentIcons.Outlined.EditNote
-    "grep", "glob", "web_search" -> Icons.Outlined.Search
+    "grep", "glob", "ast_grep", "web_search" -> Icons.Outlined.Search
     "eval" -> AragentIcons.Outlined.Code
     "ask" -> AragentIcons.AutoMirrored.Outlined.Chat
     else -> Icons.Outlined.Build
