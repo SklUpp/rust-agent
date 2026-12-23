@@ -193,7 +193,6 @@ internal fun ApprovalCard(
                     args = approval.args,
                     label = stringResource(R.string.approval_args_label),
                     copyDescription = stringResource(R.string.approval_copy_args),
-                    copyStateKey = "approval-${approval.requestId}-args",
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -1070,7 +1069,8 @@ internal fun SessionInfoSheet(
                 val currentSessionStats = state.sessions.firstOrNull { it.id == sessionId }
                 if (usageStats != null || currentSessionStats != null) {
                     SheetSection(title = stringResource(R.string.session_info_usage_section)) {
-                        currentSessionStats?.model?.takeIf { it.isNotBlank() }?.let { model ->
+                        (currentSessionStats?.model?.takeIf { it.isNotBlank() }
+                            ?: state.model.takeIf { it.isNotBlank() })?.let { model ->
                             InfoRow(label = stringResource(R.string.chat_stats_model), value = model)
                         }
                         usageStats?.let { stats ->
@@ -1103,11 +1103,21 @@ internal fun SessionInfoSheet(
                             stats.cost?.takeIf { it > 0.0 }?.let {
                                 InfoRow(label = stringResource(R.string.chat_stats_cost), value = formatCost(it))
                             }
-                            stats.premiumRequests?.let {
+                            stats.premiumRequests?.takeIf { it > 0L }?.let {
                                 InfoRow(label = stringResource(R.string.chat_stats_premium), value = it.toString())
                             }
                         }
-                        currentSessionStats?.fileSizeBytes?.takeIf { it > 0L }?.let { bytes ->
+                        if (usageStats == null) {
+                            InfoRow(
+                                label = stringResource(R.string.chat_stats_turns),
+                                value = counts.assistantMessages.toString(),
+                            )
+                            InfoRow(
+                                label = stringResource(R.string.chat_stats_tool_calls),
+                                value = counts.tools.toString(),
+                            )
+                        }
+                        currentSessionStats?.fileSizeBytes?.let { bytes ->
                             InfoRow(
                                 label = stringResource(R.string.chat_stats_size),
                                 value = formatSessionBytes(bytes),
@@ -1321,6 +1331,7 @@ private data class TimelineCounts(
 
 private fun formatSessionBytes(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
-    else -> "${bytes / (1024 * 1024)} MB"
+    bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
+    bytes < 1024 * 1024 * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024))
+    else -> "%.1f GB".format(bytes / (1024.0 * 1024 * 1024))
 }

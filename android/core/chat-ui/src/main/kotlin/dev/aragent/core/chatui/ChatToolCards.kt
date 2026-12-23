@@ -955,7 +955,6 @@ fun ApprovalArgsPreview(
     args: String,
     label: String,
     copyDescription: String,
-    copyStateKey: String,
     modifier: Modifier = Modifier,
 ) {
     val lines = remember(toolName, args) {
@@ -979,8 +978,7 @@ fun ApprovalArgsPreview(
                 )
                 CopyIconButton(
                     text = args,
-                    description = copyDescription,
-                    stateKey = copyStateKey,
+                    contentDescription = copyDescription,
                 )
             }
             Surface(
