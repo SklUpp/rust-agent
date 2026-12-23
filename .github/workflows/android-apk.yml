@@ -469,10 +469,6 @@ jobs:
 
           rule("In-tree shell minimizer attribution (crates/pi-shell/NOTICE)")
           lines.append(read("crates/pi-shell/NOTICE"))
-
-          rule("In-tree ctok tokenizer attribution (crates/pi-agent/src/utok/data/LICENSE.ctok)")
-          lines.append(read("crates/pi-agent/src/utok/data/LICENSE.ctok"))
-
           rule("Bundled CPython 3.14.11 for Android: PSF-2.0 (target/about/python-LICENSE.txt)")
           lines.append(read("target/about/python-LICENSE.txt"))
 
