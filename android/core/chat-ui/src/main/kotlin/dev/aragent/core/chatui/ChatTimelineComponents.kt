@@ -210,7 +210,7 @@ fun UserMessageBubble(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
                                     .clickable(role = Role.Button) { textExpanded = !textExpanded }
-                                    .padding(4.dp)
+                                    .padding(16.dp)
                                     .size(16.dp),
                             )
                         }

@@ -96,8 +96,11 @@ internal fun TerminalToolLine(tool: ToolRun) {
             }
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    // Header summary already declares the target arg; raw JSON would repeat it.
-                    if (tool.args.isNotBlank() && tool.argsSummary.isBlank()) {
+                    // Header summary declares one arg; raw JSON repeats it. Drop the
+                    // JSON only when the summary covers the sole argument — secondary
+                    // args (eval code, bash cwd/timeout, read offset/limit) stay visible.
+                    val argKeyCount = Regex("\"[A-Za-z_][A-Za-z0-9_]*\"\\s*:").findAll(tool.args).count()
+                    if (tool.args.isNotBlank() && (tool.argsSummary.isBlank() || argKeyCount > 1)) {
                         CodeBlockCard(code = tool.args, language = "args")
                     }
                     if (tool.output.isNotBlank()) {
@@ -290,6 +293,19 @@ private fun BashContextBadge(excluded: Boolean) {
     }
 }
 
+/** Read hashline output leads with a `[path#tag]` snapshot line repeating the
+ *  per-file summary path above it; strip it (and one blank separator) when the
+ *  snapshot path appears in the summary hint. */
+private fun stripSnapshotHeaderF(output: String, pathHint: String): String {
+    val lines = output.lineSequence().toList()
+    val first = lines.firstOrNull()?.trim() ?: return output
+    val match = Regex("""^\[([^#\]]+)#[^\]]+\]\s*$""").matchEntire(first) ?: return output
+    if (pathHint.isNotBlank() && !pathHint.contains(match.groupValues[1].trim())) return output
+    var rest = lines.drop(1)
+    if (rest.firstOrNull()?.isBlank() == true) rest = rest.drop(1)
+    return rest.joinToString("\n")
+}
+
 @Composable
 internal fun ReadToolGroupCard(tools: List<ToolRun>) {
     var expanded by rememberSaveable(tools.first().id) { mutableStateOf(false) }
@@ -353,7 +369,7 @@ internal fun ReadToolGroupCard(tools: List<ToolRun>) {
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (tool.output.isNotBlank()) {
-                                CodeBlockCard(code = tool.output, language = "output")
+                                CodeBlockCard(code = stripSnapshotHeaderF(tool.output, tool.argsSummary), language = "output")
                             }
                             val images = remember(tool.detailsJson) { toolImagesFromDetails(tool.detailsJson) }
                             ToolResultImages(images)

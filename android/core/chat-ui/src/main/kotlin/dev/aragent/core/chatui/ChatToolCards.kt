@@ -965,11 +965,20 @@ private fun detailsDiffLines(detailsJson: String): List<DiffLine>? {
     val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return null
     val diff = (root.entries["diff"] as? JsonValue.Str)?.value ?: return null
     if (diff.isBlank()) return null
-    val rawLines = splitVerbatimLines(diff).filterNot { line ->
-        val trimmed = line.trimEnd()
-        trimmed == "---" || trimmed == "+++" ||
-            trimmed.startsWith("--- ") || trimmed.startsWith("+++ ")
+    val allLines = splitVerbatimLines(diff)
+    // Only leading unified-diff file headers (`--- a/x`, `+++ b/x`) are
+    // stripped; a content line starting with `--- `/`+++ ` mid-diff is real
+    // removed/added text and must survive.
+    var headerEnd = 0
+    while (headerEnd < allLines.size) {
+        val trimmed = allLines[headerEnd].trimEnd()
+        if (trimmed == "---" || trimmed == "+++" || trimmed.startsWith("--- ") || trimmed.startsWith("+++ ")) {
+            headerEnd++
+        } else {
+            break
+        }
     }
+    val rawLines = allLines.drop(headerEnd)
     if (rawLines.isEmpty()) return null
     return rawLines.map { line ->
         val kind = when (line.firstOrNull()) {
@@ -1350,7 +1359,8 @@ private fun headerDeclaredArgKeys(
                     .toSet()
             } else {
                 val firstKey = collapsedInput.substringBefore(": ").trim()
-                if (firstKey.isNotEmpty() && args.containsKey(firstKey) && collapsedInput.startsWith("$firstKey: ")) {
+                val value = (args[firstKey] as? JsonValue.Str)?.value
+                if (firstKey.isNotEmpty() && value != null && !value.contains('\n') && value.length <= 60 && collapsedInput == "$firstKey: $value") {
                     setOf(firstKey)
                 } else {
                     emptySet()
