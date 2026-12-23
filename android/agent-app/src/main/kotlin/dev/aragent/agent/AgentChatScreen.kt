@@ -78,6 +78,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDecoration
 import kotlinx.serialization.json.Json
@@ -93,7 +94,6 @@ import java.util.Locale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aragent.core.chatui.AssistantMessageCard
-import dev.aragent.core.chatui.ChatActivity
 import dev.aragent.core.chatui.ChatComposerCore
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
@@ -117,7 +117,6 @@ import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ErrorStateCard
-import dev.aragent.core.ui.StatusTone
 import kotlinx.coroutines.launch
 
 @Composable
@@ -340,7 +339,6 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                         onOpenModelPicker = { modelPickerOpen = true },
                         onOpenSessionInfo = { sessionInfoOpen = true },
                         statusBar = {
-                            val activity = currentChatActivity(state)
                             val contextPercent = state.contextPercent
                             ChatStatusBar(
                                 status = statusLabel,
@@ -354,8 +352,6 @@ fun AgentChatScreen(viewModel: AgentChatViewModel) {
                                 statusKind = statusKind,
                                 workspace = workspaceLabel,
                                 contextPercent = contextPercent,
-                                activityLabel = activity?.label,
-                                activityDetail = activity?.detail,
                                 onModelClick = if (state.connected && !state.connecting) {
                                     { modelPickerOpen = true }
                                 } else {
@@ -428,7 +424,6 @@ internal fun sessionContextLabel(state: AgentChatUiState): String {
 @Composable
 internal fun agentStatusLabel(state: AgentChatUiState): String {
     return when {
-        state.running && state.cancelling -> stringResource(R.string.status_cancelling)
         state.running -> stringResource(R.string.status_running)
         state.connecting -> stringResource(R.string.status_connecting)
         !state.connected -> stringResource(R.string.status_disconnected)
@@ -437,7 +432,7 @@ internal fun agentStatusLabel(state: AgentChatUiState): String {
             UiPhase.Ready -> stringResource(R.string.status_ready)
             UiPhase.Thinking -> stringResource(R.string.status_thinking)
             UiPhase.Completed -> stringResource(R.string.status_completed)
-            UiPhase.Cancelled -> stringResource(R.string.status_cancelled)
+            UiPhase.Cancelled -> stringResource(R.string.status_ready)
             UiPhase.Error -> stringResource(R.string.status_error)
             UiPhase.Connecting -> stringResource(R.string.status_connecting)
             UiPhase.Disconnected -> stringResource(R.string.status_disconnected)
@@ -647,7 +642,7 @@ private fun ChatContent(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = listOfNotNull(recentTitle, recentAge).joinToString(" · "),
+                                        text = listOfNotNull(recentTitle, recentAge).joinToString(" | "),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
@@ -694,12 +689,17 @@ private fun ChatContent(
                         is TimelineRow.TurnDigest -> TurnDigestRow(
                             turnKey = row.key,
                             tools = row.tools,
-                            toolCardsContent = { categoryTools ->
-                                categoryTools.forEach { tool ->
+                            toolCardsContent = { groupTools ->
+                                if (groupTools.size == 1) {
                                     ToolExecutionCard(
-                                        tool = tool,
+                                        tool = groupTools.first(),
                                         showTimestamp = false,
                                         onStopTurn = { viewModel.cancelTurn() },
+                                    )
+                                } else {
+                                    GroupedToolExecutionCard(
+                                        tools = groupTools,
+                                        onStopTurn = null,
                                     )
                                 }
                             },
@@ -720,19 +720,19 @@ private fun ChatContent(
                         Row(
                             modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }.padding(vertical = LocalAragentSpacingTokens.current.xs),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
                         ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
+                            if (!state.cancelling) {
                             Text(
                                 text = runningToolName?.let { stringResource(R.string.live_status_running, it) }
                                     ?: stringResource(R.string.live_status_thinking),
-                                style = MaterialTheme.typography.labelMedium,
+                                style = if (runningToolName == null) {
+                                    MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic)
+                                } else {
+                                    MaterialTheme.typography.labelMedium
+                                },
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            }
                         }
                     }
                 }
@@ -1135,45 +1135,6 @@ private fun QueuedPromptChip(text: String, steering: Boolean, onRemove: () -> Un
 }
 
 @Composable
-private fun currentChatActivity(state: AgentChatUiState): ChatActivity? {
-    if (!state.running && !state.cancelling) return null
-    if (state.cancelling) {
-        return ChatActivity(
-            label = stringResource(R.string.status_cancelling),
-            active = true,
-            tone = StatusTone.Warning,
-        )
-    }
-    val runningTool = state.timeline
-        .lastOrNull { it is ChatTimelineItem.Tool && it.tool.running } as? ChatTimelineItem.Tool
-    if (runningTool != null) {
-        val tool = runningTool.tool
-        val toolName = tool.name.replaceFirstChar { it.uppercase() }
-        return ChatActivity(
-            label = stringResource(SharedR.string.activity_tool, toolName),
-            detail = tool.argsSummary.takeIf { it.isNotBlank() },
-            active = true,
-            tone = StatusTone.Info,
-        )
-    }
-    val streaming = state.timeline
-        .lastOrNull { it is ChatTimelineItem.Message && it.message.streaming } as? ChatTimelineItem.Message
-    val message = streaming?.message
-    return when {
-        message != null && message.text.isNotEmpty() -> ChatActivity(
-            label = stringResource(SharedR.string.activity_responding),
-            active = true,
-            tone = StatusTone.Info,
-        )
-        else -> ChatActivity(
-            label = stringResource(SharedR.string.activity_thinking),
-            active = true,
-            tone = StatusTone.Info,
-        )
-    }
-}
-
-@Composable
 private fun TimelineMessage(
     message: ChatMessage,
     menuActions: MessageMenuActions,
@@ -1205,10 +1166,11 @@ private fun TimelineMessage(
 private fun TimelineNotice(message: ChatMessage) {
     val cancelled = message.role == "cancel"
     val compaction = message.role == "compaction"
-    val neutral = cancelled || compaction
+    // Cancelled outcome is shown only by the turn footer; no notice chip.
+    if (cancelled) return
+    val neutral = compaction
     val label = stringResource(
         when {
-            cancelled -> R.string.timeline_cancelled
             compaction -> R.string.timeline_compaction
             else -> R.string.timeline_status
         },

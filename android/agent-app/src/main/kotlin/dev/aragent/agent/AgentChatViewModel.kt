@@ -1649,7 +1649,7 @@ class AgentChatViewModel(
         createdAt: Long? = null,
     ): ChatMessage {
         val text = if (tokensBefore != null && tokensAfter != null && tokensBefore > 0L) {
-            "Context compacted · $tokensBefore → $tokensAfter tokens"
+            "Context compacted | $tokensBefore → $tokensAfter tokens"
         } else {
             "Context compacted"
         }

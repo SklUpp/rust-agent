@@ -294,7 +294,7 @@ private fun TurnMetricsRow(
         )
         if (showDetails && detailSegments.isNotEmpty()) {
             Text(
-                text = detailSegments.joinToString(" · ") { it.text },
+                text = detailSegments.joinToString(" | ") { it.text },
                 style = MaterialTheme.typography.labelSmall,
                 color = tint,
                 maxLines = 2,

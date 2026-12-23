@@ -302,7 +302,7 @@ fun ToolExecutionCard(
                     onLongClick = { menuExpanded = true },
                 )
                 .heightIn(min = 20.dp)
-                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+                .padding(horizontal = LocalAragentSpacingTokens.current.md),
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
             Row(
@@ -320,7 +320,7 @@ fun ToolExecutionCard(
                 val diffSuffix = formatDiffStatsSuffix(diffStats)
                 Text(
                     text = buildAnnotatedString {
-                        withStyle(SpanStyle(color = accent.copy(alpha = runningAlpha))) {
+                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface.copy(alpha = runningAlpha))) {
                             append(presentation.header.dropLast(diffSuffix.length))
                         }
                         if (diffSuffix.isNotEmpty()) {
@@ -339,22 +339,22 @@ fun ToolExecutionCard(
                             append("]")
                         }
                         if (presentation.collapsedInput.isNotBlank()) {
-                            append(" · ")
+                            append(" | ")
                             append(middleTruncate(presentation.collapsedInput.withoutWorkspaceRoot(LocalWorkspaceRoot.current)))
                         }
                         presentation.factsLines.forEach { fact ->
-                            append(" · ")
+                            append(" | ")
                             append(fact)
                         }
                         toolElapsedLabel(tool)?.let {
                             withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                                append(" · ")
+                                append(" | ")
                                 append(it)
                             }
                         }
                     },
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = titleColor,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -394,7 +394,7 @@ fun ToolExecutionCard(
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                 )
             }
-            Box(modifier = Modifier.padding(start = 18.dp)) {
+            Box(modifier = Modifier.padding(start = 18.dp, bottom = if (expanded) LocalAragentSpacingTokens.current.xs else 0.dp)) {
                 Column {
                     FoldVisibility(visible = expanded) {
                         ExpandedToolPreview(
@@ -479,7 +479,7 @@ fun GroupedToolExecutionCard(
         .dropLast(formatDiffStatsSuffix(presentations.first().diffLines).length) +
         formatDiffStatsSuffix(groupDiffStats) +
         " (${tools.size})")) +
-        groupProgressLabel(tools)?.let { " · $it" }.orEmpty()
+        groupProgressLabel(tools)?.let { " | $it" }.orEmpty()
     val groupVerb = contextGroupLabel(tools) ?: presentations.first().header
         .dropLast(formatDiffStatsSuffix(presentations.first().diffLines).length)
     Column(
@@ -490,10 +490,11 @@ fun GroupedToolExecutionCard(
                 .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
             .clickable { expansion = groupExpansionOnParentTap(expansion) }
             .heightIn(min = 20.dp)
-            .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+            .padding(horizontal = LocalAragentSpacingTokens.current.md),
         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
     ) {
         Row(
+            modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
@@ -505,13 +506,13 @@ fun GroupedToolExecutionCard(
             )
             Text(
                 text = buildAnnotatedString {
-                    withStyle(SpanStyle(color = titleColor.copy(alpha = runningAlpha))) {
+                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface.copy(alpha = runningAlpha))) {
                         append(groupVerb)
                     }
                     append(groupTitle.removePrefix(groupVerb))
                 },
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = titleColor,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -523,7 +524,8 @@ fun GroupedToolExecutionCard(
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
             )
         }
-        Column(modifier = Modifier.fillMaxWidth().padding(start = 18.dp)) {
+        FoldVisibility(visible = expanded) {
+        Column(modifier = Modifier.fillMaxWidth().padding(start = 18.dp, bottom = LocalAragentSpacingTokens.current.xs)) {
             tools.forEachIndexed { index, tool ->
                 val presentation = presentations[index]
                 val branch = if (index < tools.lastIndex) "├─" else "└─"
@@ -593,6 +595,7 @@ fun GroupedToolExecutionCard(
                 }
             }
         }
+        }
     }
 }
 
@@ -645,8 +648,10 @@ private fun rememberRunningTitleAlpha(running: Boolean): Float {
  *  payloads stay head-kept. Payload and diff are capped at
  *  [EXPANDED_LINE_CAP] lines with a ShowAll disclosure; diff context gaps
  *  fold only while the tool is not running.
- *  A failed diff edit whose primary text differs from the diff
- *  rendering shows that text under a divider after the diff.
+ *  For edit/apply_patch with a diff, any differing text (primaryText, else
+ *  the error outputText) renders BEFORE the diff under a divider, so the
+ *  diff stays last. Non-edit diff tools keep the failed secondary text
+ *  after the diff.
  *  Images and the truncated-output notice close the preview. */
 @Composable
 private fun ExpandedToolPreview(
@@ -694,9 +699,38 @@ private fun ExpandedToolPreview(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 showAll = showAllPayload,
                 onShowAll = { showAllPayload = true },
+                wrap = toolName.equals("write", ignoreCase = true),
             )
         }
         if (!diffLines.isNullOrEmpty()) {
+            val isEditFamily = toolName.equals("edit", ignoreCase = true) ||
+                toolName.equals("apply_patch", ignoreCase = true)
+            if (isEditFamily) {
+                val diffRendering = diffLines.joinToString("\n") { line ->
+                    val num = line.number?.let { "$it|" } ?: ""
+                    when (line.kind) {
+                        DiffKind.Added -> "+$num${line.text}"
+                        DiffKind.Removed -> "-$num${line.text}"
+                        DiffKind.Context -> " $num${line.text}"
+                    }
+                }
+                val preDiffText = when {
+                    presentation.primaryText.isNotBlank() && presentation.primaryText != diffRendering ->
+                        presentation.primaryText
+                    isError && presentation.outputText.isNotBlank() && presentation.outputText != diffRendering ->
+                        presentation.outputText
+                    else -> null
+                }
+                if (preDiffText != null) {
+                    CappedVerbatimSection(
+                        text = preDiffText,
+                        color = outputColor,
+                        showAll = showAllLines,
+                        onShowAll = { showAllLines = true },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -736,7 +770,7 @@ private fun ExpandedToolPreview(
             if (!showAllDiff && diffLines.size > EXPANDED_LINE_CAP) {
                 ShowAllLinesRow(total = diffLines.size) { showAllDiff = true }
             }
-            if (isError) {
+            if (isError && !isEditFamily) {
                 val diffRendering = diffLines.joinToString("\n") { line ->
                     val num = line.number?.let { "$it|" } ?: ""
                     when (line.kind) {
@@ -807,11 +841,12 @@ private fun CappedVerbatimSection(
     showAll: Boolean,
     onShowAll: () -> Unit,
     keepTail: Boolean = false,
+    wrap: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val allLines = remember(text) { splitVerbatimLines(text) }
     val visibleText = visibleVerbatimLines(allLines, showAll, keepTail, EXPANDED_LINE_CAP).joinToString("\n")
-    VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth())
+    VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth(), wrap = wrap)
     if (!showAll && allLines.size > EXPANDED_LINE_CAP) {
         ShowAllLinesRow(total = allLines.size) { onShowAll() }
     }
@@ -1030,6 +1065,7 @@ private fun VerbatimSection(
     text: String,
     color: Color,
     modifier: Modifier = Modifier,
+    wrap: Boolean = false,
 ) {
     Box(modifier = modifier) {
         if (text.isNotEmpty()) {
@@ -1039,16 +1075,30 @@ private fun VerbatimSection(
                     if (rootPrefix.isBlank()) line else line.replace("$rootPrefix/", "")
                 }
             }
-            val scrollState = rememberScrollState()
-            Box(modifier = Modifier.fillMaxWidth().horizontalScroll(scrollState)) {
+            if (wrap) {
                 Column {
                     lines.forEach { line ->
                         Text(
                             text = line.ifEmpty { " " },
                             style = AragentMono.label,
                             color = color,
-                            softWrap = false,
+                            softWrap = true,
+                            modifier = Modifier.fillMaxWidth(),
                         )
+                    }
+                }
+            } else {
+                val scrollState = rememberScrollState()
+                Box(modifier = Modifier.fillMaxWidth().horizontalScroll(scrollState)) {
+                    Column {
+                        lines.forEach { line ->
+                            Text(
+                                text = line.ifEmpty { " " },
+                                style = AragentMono.label,
+                                color = color,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }

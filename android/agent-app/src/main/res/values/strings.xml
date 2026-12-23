@@ -10,14 +10,12 @@
     <string name="providers_title">Providers</string>
 
     <string name="status_running">Running</string>
-    <string name="status_cancelling">Cancelling…</string>
     <string name="status_connecting">Connecting…</string>
     <string name="status_disconnected">Disconnected</string>
     <string name="status_starting">Starting…</string>
     <string name="status_ready">Ready</string>
     <string name="status_thinking">Thinking…</string>
     <string name="status_completed">Completed</string>
-    <string name="status_cancelled">Cancelled</string>
     <string name="status_error">Error</string>
     <string name="chat_todo_done">All tasks done</string>
     <string name="chat_todo_expand">Show task list</string>
@@ -25,7 +23,7 @@
 
     <string name="context_no_session">No session</string>
     <string name="context_session">Session %1$s</string>
-    <string name="topbar_context_status">%1$s · %2$s</string>
+    <string name="topbar_context_status">%1$s | %2$s</string>
     <string name="workspace_meta">Workspace: %1$s</string>
 
     <string name="more_actions">More actions</string>
@@ -64,7 +62,6 @@
     <string name="connection_lost_title">Connection lost</string>
     <string name="server_unreachable">Server unreachable</string>
     <string name="assistant_responding">Assistant is responding</string>
-    <string name="cancelling_indicator">Cancelling the current turn</string>
     <string name="chat_empty_state">No messages yet — type below to start</string>
     <string name="live_status_running">Running %1$s…</string>
     <string name="live_status_thinking">Thinking…</string>
@@ -85,12 +82,11 @@
     <string name="message_rewind_message">This message and everything after it will be removed from this session. This cannot be undone. The message text will be restored to the composer.</string>
     <string name="message_rewind_confirm">Rewind</string>
     <string name="timeline_status">Status</string>
-    <string name="timeline_cancelled">Cancelled</string>
     <string name="timeline_compaction">Compacted</string>
     <string name="timeline_notice_description">%1$s: %2$s</string>
     <string name="context_warn_title">Context %1$d%% full — agent will start forgetting details</string>
     <string name="context_warn_info_description">Session context details</string>
-    <string name="rate_limit_title">Rate limit · retry in %1$ds</string>
+    <string name="rate_limit_title">Rate limit | retry in %1$ds</string>
     <string name="rate_limit_switch_model_description">Switch model</string>
     <string name="rate_limit_dismiss_description">Dismiss</string>
 

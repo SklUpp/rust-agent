@@ -391,7 +391,7 @@ fun AssistantMessageCard(
                         modelName?.takeIf { it.isNotBlank() }?.let { metaParts += it }
                         if (metaParts.isNotEmpty()) {
                             Text(
-                                text = metaParts.joinToString(" · "),
+                                text = metaParts.joinToString(" | "),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -522,8 +522,9 @@ private fun ThinkingBlock(
 private fun ThinkingText(message: ChatMessage) {
     Text(
         text = message.thinking,
-        style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
+        // AragentAlpha tops out at alpha60; ~75% requested, literal here.
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
         modifier = Modifier.fillMaxWidth(),
     )
 }

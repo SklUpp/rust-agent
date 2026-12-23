@@ -155,13 +155,13 @@ class PrototypeLogicTest {
             tool("2", "grep", running = true),
             tool("3", "glob"),
         )
-        assertEquals("Gathering context · 1 read · 2 searches", contextGroupLabel(tools))
+        assertEquals("Gathering context | 1 read | 2 searches", contextGroupLabel(tools))
     }
 
     @Test
     fun contextGroupLabelUsesGatheredWhenDone() {
         val tools = listOf(tool("1", "read"), tool("2", "read"), tool("3", "grep"))
-        assertEquals("Gathered context · 2 reads · 1 search", contextGroupLabel(tools))
+        assertEquals("Gathered context | 2 reads | 1 search", contextGroupLabel(tools))
     }
 
     @Test

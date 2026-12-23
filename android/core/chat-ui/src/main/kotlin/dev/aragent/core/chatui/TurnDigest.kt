@@ -29,7 +29,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
-import dev.aragent.core.ui.formatDuration
 
 /**
  * Pure per-turn verb aggregation for the inline digest row. [durationMs]
@@ -137,41 +136,47 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
     )
 }
 
-/** Tap on a digest tool row: single-open — tapping another tool switches
- *  the open card, tapping the open tool closes it. */
-internal fun digestExpandedToolOnTap(currentId: String?, tappedId: String): String? =
-    if (currentId == tappedId) null else tappedId
-
-/** One-line digest row text: verb header (without its diff-stats suffix)
- *  + collapsed input segment (52-char middle-truncated, workspace root
- *  stripped) + elapsed label when finished cleanly. */
-internal fun digestToolLine(tool: ToolRun, presentation: ToolPresentation, workspaceRoot: String): String {
-    val verb = presentation.header.dropLast(formatDiffStatsSuffix(presentation.diffLines).length)
-    return buildString {
-        append(verb)
-        if (presentation.collapsedInput.isNotBlank()) {
-            append(" · ")
-            append(middleTruncate(presentation.collapsedInput.withoutWorkspaceRoot(workspaceRoot)))
+/**
+ * Partitions [tools] into feed-style groups, mirroring the feed rule in
+ * AgentChatScreen: a consecutive context-tool run (via [isContextToolName])
+ * groups together, otherwise consecutive same-name tools group together;
+ * runs of 2+ form one group and singletons stay alone. Order preserved.
+ */
+internal fun groupDigestTools(tools: List<ToolRun>): List<List<ToolRun>> {
+    val groups = ArrayList<List<ToolRun>>(tools.size)
+    var index = 0
+    while (index < tools.size) {
+        val first = tools[index]
+        val contextRun = isContextToolName(first.name)
+        var end = index + 1
+        while (end < tools.size) {
+            val next = tools[end]
+            val continues = if (contextRun) {
+                isContextToolName(next.name)
+            } else {
+                next.name.equals(first.name, ignoreCase = true)
+            }
+            if (!continues) break
+            end++
         }
-        toolElapsedLabel(tool)?.let { elapsed ->
-            append(" · ")
-            append(elapsed)
-        }
+        groups += tools.subList(index, end)
+        index = end
     }
+    return groups
 }
 
 /**
  * Inline expandable digest at the end of a completed turn: the summary
- * row toggles a flat list of every tool in original order (no category
- * buckets); tapping a row opens that tool's card inline directly below
- * it, single-open at a time. State is saveable per turn.
+ * row toggles the turn's tool cards grouped exactly like the feed
+ * ([groupDigestTools]) — no nested per-tool rows inside the digest.
+ * State is saveable per turn.
  */
 @Composable
 fun TurnDigestRow(
     turnKey: String,
     tools: List<ToolRun>,
-    /** Renders one tool's card inside the expanded digest (completed
-     *  turns visually live here, not as loose feed cards). */
+    /** Renders one feed-style tool group inside the expanded digest
+     *  (completed turns visually live here, not as loose feed cards). */
     toolCardsContent: @Composable (List<ToolRun>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -180,21 +185,19 @@ fun TurnDigestRow(
         summarizeTurnDigest(tools)
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
-    var expandedToolId by rememberSaveable(turnKey) { mutableStateOf<String?>(null) }
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
-            .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+            .padding(horizontal = LocalAragentSpacingTokens.current.md),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                 .clickable { expanded = !expanded }
-                .padding(vertical = LocalAragentSpacingTokens.current.xxs),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
@@ -205,7 +208,11 @@ fun TurnDigestRow(
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
             Text(
-                text = stringResource(R.string.turn_digest_completed),
+                text = pluralStringResource(
+                    R.plurals.turn_digest_completed_count,
+                    digest.toolCount,
+                    digest.toolCount,
+                ),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f, fill = false),
@@ -234,81 +241,13 @@ fun TurnDigestRow(
         }
         FoldVisibility(visible = expanded) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(top = LocalAragentSpacingTokens.current.xs),
+                modifier = Modifier.fillMaxWidth().padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.xs),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             ) {
-                tools.forEach { tool ->
-                    DigestToolRow(
-                        tool = tool,
-                        isExpanded = expandedToolId == tool.id,
-                        onClick = { expandedToolId = digestExpandedToolOnTap(expandedToolId, tool.id) },
-                    )
-                    FoldVisibility(visible = expandedToolId == tool.id) {
-                        androidx.compose.foundation.layout.Box(
-                            modifier = Modifier.fillMaxWidth()
-                                .padding(start = LocalAragentSpacingTokens.current.lg),
-                        ) {
-                            toolCardsContent(listOf(tool))
-                        }
-                    }
+                groupDigestTools(tools).forEach { group ->
+                    toolCardsContent(group)
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun DigestToolRow(
-    tool: ToolRun,
-    isExpanded: Boolean,
-    onClick: () -> Unit,
-) {
-    val presentation = remember(
-        tool.id,
-        tool.name,
-        tool.args,
-        tool.output,
-        tool.partialOutput,
-        tool.argsPreview,
-        tool.running,
-        tool.detailsJson,
-        tool.isError,
-        tool.errorCode,
-        tool.editContextBefore,
-        tool.editContextAfter,
-    ) {
-        buildToolPresentation(tool)
-    }
-    val failed = tool.isError && !tool.isBenignSkip()
-    val tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-    val workspaceRoot = LocalWorkspaceRoot.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-            .clickable { onClick() },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-    ) {
-        Icon(
-            imageVector = toolIconFor(tool.name),
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-        )
-        Text(
-            text = digestToolLine(tool, presentation, workspaceRoot),
-            style = MaterialTheme.typography.labelMedium,
-            color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Icon(
-            imageVector = if (isExpanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-            contentDescription = stringResource(if (isExpanded) R.string.tool_collapse_details else R.string.tool_expand_details),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-        )
     }
 }

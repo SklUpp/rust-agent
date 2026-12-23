@@ -32,7 +32,6 @@ import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalStatusColors
-import dev.aragent.core.ui.StatusTone
 
 /** Status indicator shown instead of a status text label. */
 enum class ChatStatusKind {
@@ -43,22 +42,13 @@ enum class ChatStatusKind {
     Unreachable,
 }
 
-/** Current-activity label/detail fed into [ChatStatusBar] (thinking,
- *  streaming, running tool, cancelling); the standalone activity bar
- *  that used to render it had no callers and was removed. */
-data class ChatActivity(
-    val label: String,
-    val detail: String? = null,
-    val active: Boolean = true,
-    val tone: StatusTone = StatusTone.Info,
-)
-
 /**
  * One-line under-composer status bar.
  *
  * One compact line: status icon, clickable model, workspace (or session
- * fallback), optional current activity, context percentage when the
- * backend exposes a context window (hidden while unknown).
+ * fallback), context percentage when the backend exposes a context
+ * window (hidden while unknown). No activity text segment: the live
+ * turn state is shown by the timeline's live row instead.
  *
  * Legacy `status`/`active`/token parameters remain for source compatibility;
  * the compact bar renders icons and context percent instead of token totals.
@@ -80,8 +70,6 @@ fun ChatStatusBar(
     statusKind: ChatStatusKind = if (active) ChatStatusKind.Working else ChatStatusKind.Ready,
     workspace: String = "",
     contextPercent: Int? = null,
-    activityLabel: String? = null,
-    activityDetail: String? = null,
 ) {
     val statusColors = LocalStatusColors.current
     val statusIcon = when (statusKind) {
@@ -107,10 +95,6 @@ fun ChatStatusBar(
             ChatStatusKind.Unreachable -> R.string.chat_status_unreachable
         },
     )
-    val activityText = listOfNotNull(activityLabel, activityDetail)
-        .filter { it.isNotBlank() }
-        .joinToString(" · ")
-        .takeIf { it.isNotBlank() }
     val workspaceShort = workspace.trim().substringAfterLast('/').ifBlank { workspace.trim() }
     val topLabel = workspaceShort.ifBlank {
         session.trim().ifBlank { stringResource(R.string.chat_status_no_session) }
@@ -181,17 +165,6 @@ fun ChatStatusBar(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (activityText != null) {
-            StatusSeparator(color = separatorColor)
-            Text(
-                text = activityText,
-                style = MaterialTheme.typography.labelSmall,
-                color = statusTint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 150.dp),
-            )
-        }
         if (contextPercent != null) {
             StatusSeparator(color = separatorColor)
             Text(
@@ -208,7 +181,7 @@ fun ChatStatusBar(
 @Composable
 private fun StatusSeparator(color: androidx.compose.ui.graphics.Color) {
     Text(
-        text = "·",
+        text = "|",
         style = MaterialTheme.typography.labelSmall,
         color = color,
         maxLines = 1,

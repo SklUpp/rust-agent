@@ -231,6 +231,38 @@ class ToolPresentationTest {
     )
 
     @Test
+    fun xdToolDisplayNameHumanizesLastSegment() {
+        assertEquals("Resolve", toolDisplayName("xd://resolve"))
+        assertEquals("Do thing", toolDisplayName("xd://demo_tools/do_thing"))
+        assertEquals("Read", toolDisplayName("read"))
+        val p = presentation("xd://resolve", """{"path":"demo_tools.py"}""")
+        assertEquals("Resolve", p.header)
+    }
+
+    @Test
+    fun todoInitOpFactOmitted() {
+        val init = presentation("todo", """{"op":"init","items":[{"content":"ship it"}]}""")
+        assertTrue(init.factsLines.none { it == "init" })
+        val append = presentation("todo", """{"op":"append","items":[{"content":"ship it"}]}""")
+        assertTrue(append.factsLines.contains("append"))
+    }
+
+    @Test
+    fun failedWebSearchSurfacesDetailsErrorWhenOutputBlank() {
+        val p = buildToolPresentation(
+            ToolRun(
+                id = "w1",
+                name = "web_search",
+                args = """{"query":"news"}""",
+                output = "",
+                running = false,
+                isError = true,
+                detailsJson = """{"error":"provider unreachable"}""",
+            ),
+        )
+        assertEquals("provider unreachable", p.primaryText)
+    }
+    @Test
     fun targetLineBashIsFullCommandWithDollarPrefix() {
         val p = presentation("bash", """{"command":"echo  hello   world","cwd":"sub"}""")
         assertEquals("$ echo hello world", p.targetLine)

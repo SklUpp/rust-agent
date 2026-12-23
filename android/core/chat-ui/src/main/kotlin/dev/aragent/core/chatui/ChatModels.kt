@@ -125,7 +125,7 @@ fun ToolRun.isBenignSkip(): Boolean {
     return interruption && !hardFailure
 }
 
-/** Roman numeral for todo phase headers (OMP todo widget: `IX. Name · n/m`). */
+/** Roman numeral for todo phase headers (OMP todo widget: `IX. Name | n/m`). */
 fun romanPhaseLabel(index: Int): String {
     if (index <= 0) return index.toString()
     val table = listOf(

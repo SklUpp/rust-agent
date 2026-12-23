@@ -54,7 +54,7 @@ fun ChatComposerCore(
     onAttachClick: (() -> Unit)? = null,
     hasAttachments: Boolean = false,
     attachmentStrip: @Composable () -> Unit = {},
-    /** Small caption under the editor (e.g. `default · <model>`); null hides it. */
+    /** Small caption under the editor (e.g. `default | <model>`); null hides it. */
     modelCaption: String? = null,
     onModelCaptionClick: (() -> Unit)? = null,
 ) {

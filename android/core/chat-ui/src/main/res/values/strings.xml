@@ -1,9 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="active">Active</string>
-    <string name="activity_responding">Responding…</string>
-    <string name="activity_thinking">Thinking…</string>
-    <string name="activity_tool">Using %1$s</string>
     <string name="cancelled">Cancelled</string>
     <string name="cancelling_turn">Cancelling turn…</string>
     <string name="chat_metrics_cache">cache %1$s</string>
@@ -107,7 +104,7 @@
     <string name="tool_truncated">Truncated</string>
     <string name="chat_status_stopped">Stopped</string>
     <plurals name="turn_digest_files"><item quantity="one">%1$d file</item><item quantity="other">%1$d files</item></plurals>
-    <string name="turn_digest_completed">Completed</string>
+    <plurals name="turn_digest_completed_count"><item quantity="one">%1$d action completed</item><item quantity="other">%1$d actions completed</item></plurals>
     <string name="diff_open_full_view">Open diff</string>
     <string name="diff_close">Close diff</string>
 </resources>

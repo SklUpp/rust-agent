@@ -247,41 +247,63 @@ class ChatUiMachinesTest {
         assertEquals(0f, gate.accumulatedPx)
     }
 
-    // ---- turn digest: flat list, single-open inline expansion ----
+    // ---- turn digest: feed-style grouping (context run / same-name run) ----
+
+    private fun digestTool(id: String, name: String): ToolRun = ToolRun(
+        id = id,
+        name = name,
+        args = "",
+        output = "x",
+        running = false,
+    )
 
     @Test
-    fun digestToolLineComposesVerbCollapsedAndElapsed() {
-        val tool = ToolRun(
-            id = "t1",
-            name = "read",
-            args = """{"path":"/ws/src/Foo.kt"}""",
-            output = "content",
-            running = false,
-            startedAt = 1_000L,
-            finishedAt = 2_500L,
+    fun digestContextRunGroupsTogether() {
+        val tools = listOf(
+            digestTool("t1", "read"),
+            digestTool("t2", "grep"),
+            digestTool("t3", "glob"),
+            digestTool("t4", "bash"),
         )
         assertEquals(
-            "Read · src/Foo.kt · 1.5s",
-            digestToolLine(tool, buildToolPresentation(tool), workspaceRoot = "/ws"),
+            listOf(listOf("t1", "t2", "t3"), listOf("t4")),
+            groupDigestTools(tools).map { group -> group.map { it.id } },
         )
     }
 
     @Test
-    fun digestListsEveryToolOnceInOriginalOrder() {
+    fun digestSameNameRunGroupsAndSinglesStay() {
         val tools = listOf(
-            ToolRun(id = "t1", name = "read", args = """{"path":"a.kt"}""", output = "x", running = false),
-            ToolRun(id = "t2", name = "bash", args = """{"command":"ls"}""", output = "x", running = false),
-            ToolRun(id = "t3", name = "eval", args = """{"language":"py","code":"x","title":"Check"}""", output = "x", running = false),
+            digestTool("t1", "bash"),
+            digestTool("t2", "bash"),
+            digestTool("t3", "eval"),
         )
-        val lines = tools.map { digestToolLine(it, buildToolPresentation(it), workspaceRoot = "") }
-        assertEquals(listOf("Read · a.kt", "Bash · ls", "Eval · Check"), lines)
-        assertEquals(listOf("t1", "t2", "t3"), tools.map { it.id })
+        assertEquals(
+            listOf(listOf("t1", "t2"), listOf("t3")),
+            groupDigestTools(tools).map { group -> group.map { it.id } },
+        )
+        val singles = listOf(
+            digestTool("t1", "read"),
+            digestTool("t2", "bash"),
+            digestTool("t3", "eval"),
+        )
+        assertEquals(
+            listOf(listOf("t1"), listOf("t2"), listOf("t3")),
+            groupDigestTools(singles).map { group -> group.map { it.id } },
+        )
     }
 
     @Test
-    fun digestExpansionIsSingleOpenAndTogglesClosed() {
-        assertEquals("t1", digestExpandedToolOnTap(null, "t1"))
-        assertEquals("t2", digestExpandedToolOnTap("t1", "t2"))
-        assertEquals(null, digestExpandedToolOnTap("t1", "t1"))
+    fun digestContextRunBreaksOnNonContextTool() {
+        val tools = listOf(
+            digestTool("t1", "read"),
+            digestTool("t2", "read"),
+            digestTool("t3", "bash"),
+            digestTool("t4", "read"),
+        )
+        assertEquals(
+            listOf(listOf("t1", "t2"), listOf("t3"), listOf("t4")),
+            groupDigestTools(tools).map { group -> group.map { it.id } },
+        )
     }
 }

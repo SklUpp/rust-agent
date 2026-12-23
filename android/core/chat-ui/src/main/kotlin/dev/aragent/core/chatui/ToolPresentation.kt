@@ -327,6 +327,8 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         toolName == "write" -> stripWriteSuccessSentence(outputText)
         toolName == "read" -> stripReadSnapshotHeader(outputText, readPathHint)
         toolName == "grep" -> grepTreeText(outputText) ?: outputText
+        toolName == "web_search" && tool.isError && outputText.isBlank() ->
+            detailsStringField(tool.detailsJson, "error", "message", "error_message", "errorMessage").orEmpty()
         else -> outputText
     }
     val argsText = payloadPresentation(
@@ -361,7 +363,7 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         collapsedInput = collapsedInput,
         detailsJson = tool.detailsJson,
     )
-    val displayName = toolName.replaceFirstChar { it.uppercase() }
+    val displayName = toolDisplayName(toolName)
     val header = displayName + formatDiffStatsSuffix(allDiffLines)
     val grepParsed = if (toolName == "grep") grepGroupsOf(outputText) else null
     return ToolPresentation(
@@ -379,6 +381,18 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         grepQuery = if (toolName == "grep") grepQueryOf(args, tool) else null,
         grepTrailer = grepParsed?.trailer ?: emptyList(),
     )
+}
+
+/** Header verb for a tool: plain names capitalized as before; `xd://` names
+ *  strip the scheme and humanize the last path segment (underscores/hyphens
+ *  to spaces, first letter capitalized), e.g. `xd://resolve` -> `Resolve`,
+ *  `xd://demo_tools/do_thing` -> `Do thing`. The card target segment still
+ *  comes from the existing collapsed-input logic. */
+internal fun toolDisplayName(toolName: String): String {
+    if (!toolName.contains("://")) return toolName.replaceFirstChar { it.uppercase() }
+    val segment = toolName.substringAfter("://").substringAfterLast('/').trim()
+    val humanized = segment.replace('_', ' ').replace('-', ' ').trim()
+    return humanized.ifBlank { toolName }.replaceFirstChar { it.uppercase() }
 }
 
 /** Drop trailing incomplete-hunk lines (removals / `@@` headers) from a
@@ -565,7 +579,7 @@ private data class TodoPhaseView(val name: String, val tasks: List<TodoTaskView>
 
 /**
  * Expanded todo: ONLY the target edit zone of this call fully expanded —
- * every phase header (`IX. Name · n/m`) always shows; under a phase, only
+ * every phase header (`IX. Name | n/m`) always shows; under a phase, only
  * changed items show; unaffected leaf items are hidden.
  *
  * Derivation (prior list state is not carried on [ToolRun], so the zone is
@@ -645,7 +659,7 @@ private fun todoExpandedText(detailsJson: String, args: Map<String, JsonValue>?,
     phases.forEachIndexed { phaseIndex, phase ->
         val done = phase.tasks.count { it.status == "completed" || it.status == "abandoned" }
         if (phase.name.isNotBlank()) {
-            lines += "${romanPhaseLabel(phaseIndex + 1)}. ${phase.name} · $done/${phase.tasks.size}"
+            lines += "${romanPhaseLabel(phaseIndex + 1)}. ${phase.name} | $done/${phase.tasks.size}"
         }
         val shown = phase.tasks.filter { it.content in changedContents }
         shown.forEachIndexed { taskIndex, task ->
@@ -730,7 +744,7 @@ private fun structuredTodoText(detailsJson: String): String? {
         }
         val done = validTasks.count { it.third == "completed" || it.third == "abandoned" }
         if (name.isNotBlank()) {
-            lines += "${romanPhaseLabel(phaseIndex + 1)}. $name · $done/${validTasks.size}"
+            lines += "${romanPhaseLabel(phaseIndex + 1)}. $name | $done/${validTasks.size}"
         }
         for ((taskIndex, valid) in validTasks.withIndex()) {
             val (task, content, status) = valid
@@ -842,8 +856,8 @@ val CONTEXT_TOOL_NAMES = setOf("read", "glob", "grep", "ast_grep")
 
 /**
  * Header label for a consecutive context-tool group: "Gathering context"
- * while any child runs, else "Gathered context", plus `· N reads` /
- * `· M searches` counts for the categories present. Null when [tools]
+ * while any child runs, else "Gathered context", plus `| N reads` /
+ * `| M searches` counts for the categories present. Null when [tools]
  * is not a context group (fewer than 2, or any non-context tool) so
  * callers keep the first-tool header. Group identity (first tool id)
  * is unaffected.
@@ -857,7 +871,7 @@ internal fun contextGroupLabel(tools: List<ToolRun>): String? {
     parts += label
     if (reads > 0) parts += "$reads ${if (reads == 1) "read" else "reads"}"
     if (searches > 0) parts += "$searches ${if (searches == 1) "search" else "searches"}"
-    return parts.joinToString(" · ")
+    return parts.joinToString(" | ")
 }
 
 /** `done/total done` while a group is still running; null once every
@@ -920,7 +934,7 @@ private fun targetLinePresentation(
     return if (toolName == "bash" || toolName == "shell") "$ $collapsedInput" else collapsedInput
 }
 
-/** Header facts segments (bare values joined by ` · ` at render in the
+/** Header facts segments (bare values joined by ` | ` at render in the
  *  collapsed card header), scalar metadata only, present-and-non-default
  *  only (defaults pinned to the engine schema: bash timeout 300,
  *  eval timeout 120, web_search limit 10, grep/glob gitignore true,
@@ -1011,7 +1025,7 @@ private fun factsPresentation(
             )
         }
         "todo" -> listOfNotNull(
-            fact("op"),
+            factIf("op") { it != "init" },
             todoProgressLabel(detailsJson),
         )
         "edit", "apply_patch", "ast_edit", "write", "think" -> emptyList()

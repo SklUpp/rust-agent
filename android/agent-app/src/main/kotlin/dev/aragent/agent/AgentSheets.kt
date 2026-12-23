@@ -427,6 +427,7 @@ internal fun AskCard(
 ) {
     var selections by remember(ask.requestId) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var customs by remember(ask.requestId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var expanded by rememberSaveable(ask.requestId) { mutableStateOf(true) }
     val recommendedSuffix = stringResource(R.string.ask_recommended_suffix)
     val allAnswered = ask.questions.all { question ->
         selections[question.id].orEmpty().isNotEmpty() ||
@@ -456,7 +457,7 @@ internal fun AskCard(
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
             ) {
@@ -472,10 +473,16 @@ internal fun AskCard(
                     modifier = Modifier.weight(1f),
                 )
                 WaitingAgeTag(ask.requestedAtMs)
+                Icon(
+                    imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                )
                 if (submitting) {
                     CircularProgressIndicator(modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm), strokeWidth = 2.dp)
                 }
             }
+            if (expanded) {
             ask.questions.forEach { question ->
                 if (question.header.isNotBlank()) {
                     Text(
@@ -543,6 +550,7 @@ internal fun AskCard(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !submitting,
                 )
+            }
             }
         }
             if (error != null) {
@@ -640,7 +648,7 @@ private fun InlineApprovalRow(
             text = listOf(
                 approval.tool.ifBlank { stringResource(R.string.approval_required) },
                 approval.summary,
-            ).filter { it.isNotBlank() }.joinToString(" · "),
+            ).filter { it.isNotBlank() }.joinToString(" | "),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -988,7 +996,7 @@ private fun SessionRow(
         if (isCurrent) currentModel.trim() else ""
     }
     val meta = listOfNotNull(age, size, rawModel.takeIf { it.isNotBlank() })
-        .joinToString("  ")
+        .joinToString(" | ")
     var menuOpen by remember(session.id) { mutableStateOf(false) }
     val openDescription = stringResource(R.string.sessions_open_description, title)
     Surface(
