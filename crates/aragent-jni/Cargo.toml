@@ -1,0 +1,25 @@
+[package]
+name = "aragent-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The host library ships no terminal: keep the TUI (syntect) off and link only
+# the core plus Kotlin/Java grammars into `libaragent.so`.
+aragent = { path = "../aragent", default-features = false, features = ["android-grammars"] }
+pi-agent = { path = "../pi-agent", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,9 +1,10 @@
 name: Android APK
 
-# Android APK agent: agent-engine host tests, Go router tests, 16 KB-aligned
-# native libs (librouter.so), PEP 738 CPython and QuickJS-ng eval runtimes
-# (libaragent_py.so/libaragent_qjs.so + python314.zip), D83 license audit,
-# and the debug APK built by Gradle. Go is pinned to 1.26.10 matching
+# Standalone Android APK agent: Rust host tests, Go router tests, 16 KB-aligned
+# native libs (libaragent.so + librouter.so), PEP 738 CPython and QuickJS-ng
+# eval runtimes (libaragent_py.so/libaragent_qjs.so + python314.zip), D83
+# license audit, and the debug APK built by Gradle. Mirrors
+# standalone-runtime.yml toolchain/NDK pins. Go is pinned to 1.26.10 matching
 # CLIProxyAPI v8.1.17; Android builds pass -checklinkname=0 because
 # wlynxg/anet uses //go:linkname for net.zoneCache.
 on:
@@ -34,6 +35,50 @@ env:
   GO_VERSION: "1.26.10"
 
 jobs:
+  rust-host-tests:
+    name: Rust host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-x86_64-v1
+      - name: Install pinned Rust toolchain
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
+            . "$HOME/.cargo/env"
+          fi
+          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          fi
+          rustup default "$RUST_TOOLCHAIN"
+          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
+          echo "$toolchain_bin" >> "$GITHUB_PATH"
+          echo "Using Rust toolchain: $(rustc +"$RUST_TOOLCHAIN" --version)"
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-apk-host-v2
+          cache-workspace-crates: true
+          cache-on-failure: true
+      - name: Test workspace crates
+        run: |
+          cargo nextest run --no-fail-fast --locked \
+            -p pi-builtins -p pi-agent -p aragent -p aragent-jni -p pi-vcs -p pi-iso
+
   agent-engine-tests:
     name: Agent engine host tests
     runs-on: ubuntu-24.04
@@ -139,6 +184,95 @@ jobs:
           path: dist-native/librouter.so
           if-no-files-found: error
 
+  build-aragent-lib:
+    name: Build 16 KB libaragent.so
+    runs-on: ubuntu-24.04
+    # Fat LTO + one codegen unit on the android-apk profile costs a few extra
+    # minutes on a cold cache.
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust toolchain with Android target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
+            ~/.rustup/settings.toml
+            ~/.rustup/update-hashes
+          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-android-v1
+      - name: Install pinned Rust toolchain with Android target
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
+            . "$HOME/.cargo/env"
+          fi
+          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
+            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          fi
+          rustup default "$RUST_TOOLCHAIN"
+          if ! rustup target list --toolchain "$RUST_TOOLCHAIN" --installed \
+            | grep -qx aarch64-linux-android; then
+            rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
+          fi
+          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
+          echo "$toolchain_bin" >> "$GITHUB_PATH"
+          echo "Using Rust toolchain: $(rustc +"$RUST_TOOLCHAIN" --version)"
+      - name: Install NDK ${{ env.NDK_VERSION }}
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-apk-native-v2
+          cache-workspace-crates: true
+          cache-on-failure: true
+      - name: Build libaragent.so for aarch64-linux-android
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          # 16 KB page size is mandatory for Android 15+ devices (D71/D83).
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+        run: |
+          set -euo pipefail
+          API="$ANDROID_API"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
+          # ring and other cc-rs consumers read the unprefixed target vars.
+          export TARGET_CC="$CC_aarch64_linux_android"
+          export TARGET_AR="$AR_aarch64_linux_android"
+          # `android-apk` (= release + opt-level "z" + fat LTO + panic=unwind) is
+          # the size-shipped profile: this .so is what the APK installs, so the
+          # CI profile's thin LTO and 16 codegen units are the wrong trade here.
+          cargo build --profile android-apk --locked -p aragent-jni --target aarch64-linux-android
+          # The crate cannot be named `aragent` (it depends on it), so cargo emits
+          # libaragent_jni.so; ship it under the JNI name Kotlin loads.
+          BIN="target/aarch64-linux-android/android-apk/libaragent_jni.so"
+          test -s "$BIN"
+          mkdir -p dist-native
+          cp "$BIN" dist-native/libaragent.so
+          # `profile.android-apk` already strips at link time; strip once more so
+          # packaging can never pick up an unstripped cdylib from a stale cache.
+          "$TOOLCHAIN/llvm-strip" dist-native/libaragent.so
+          test -s dist-native/libaragent.so
+      - name: Assert libaragent.so PT_LOAD alignment (16 KB)
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          .github/scripts/check-16kb-elf.sh \
+            "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
+            dist-native/libaragent.so
+      - name: Upload libaragent.so
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-aragent-lib
+          path: dist-native/libaragent.so
+          if-no-files-found: error
   build-native-eval:
     name: Build Python & QuickJS eval runtimes
     runs-on: ubuntu-24.04
@@ -192,8 +326,8 @@ jobs:
           CC="$TOOLCHAIN/aarch64-linux-android${API}-clang"
           STRIP="$TOOLCHAIN/llvm-strip"
           READELF="$TOOLCHAIN/llvm-readelf"
-          JNI="dist-eval/jniLibs/arm64-v8a"
-          ASSETS="dist-eval/assets"
+          JNI="android/app/src/main/jniLibs/arm64-v8a"
+          ASSETS="android/app/src/main/assets"
           mkdir -p "$JNI" "$ASSETS"
 
           # --- Python (PEP 738) -------------------------------------------------
@@ -307,7 +441,7 @@ jobs:
           # --- Python argv launcher --------------------------------------------
           "$CC" -O2 -fPIE -pie \
             -o "$JNI/libaragent_py.so" \
-            android/agent-app/src/main/cpp/aragent_py_launcher.c \
+            android/app/src/main/cpp/aragent_py_launcher.c \
             -L"$JNI" -lpython3.14 \
             -Wl,-rpath,'$ORIGIN' \
             -Wl,-z,max-page-size=16384
@@ -326,13 +460,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: android-native-eval
-          path: dist-eval/jniLibs/arm64-v8a/
+          path: android/app/src/main/jniLibs/arm64-v8a/
           if-no-files-found: error
       - name: Upload Python stdlib zip
         uses: actions/upload-artifact@v4
         with:
           name: android-python-stdlib
-          path: dist-eval/assets/python314.zip
+          path: android/app/src/main/assets/python314.zip
           if-no-files-found: error
   license-audit:
     name: License policy and APK notices (D83)
@@ -469,6 +603,10 @@ jobs:
 
           rule("In-tree shell minimizer attribution (crates/pi-shell/NOTICE)")
           lines.append(read("crates/pi-shell/NOTICE"))
+
+          rule("In-tree ctok tokenizer attribution (crates/pi-agent/src/utok/data/LICENSE.ctok)")
+          lines.append(read("crates/pi-agent/src/utok/data/LICENSE.ctok"))
+
           rule("Bundled CPython 3.14.11 for Android: PSF-2.0 (target/about/python-LICENSE.txt)")
           lines.append(read("target/about/python-LICENSE.txt"))
 

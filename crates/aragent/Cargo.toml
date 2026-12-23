@@ -1,0 +1,80 @@
+[package]
+name = "aragent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "aragent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "arag"
+path = "src/main.rs"
+
+[dependencies]
+# No YAML crate: config.yml/models.yml are read by the in-tree subset parser in
+# `src/yaml.rs` so the binary keeps a small, offline-buildable dependency set and
+# avoids the archived `serde_yaml`.
+async-trait.workspace = true
+# Same version the lock already resolves (via grep-searcher/regex), so exact
+# credential matching adds no new crate to the build.
+aho-corasick = "1.1.5"
+base64.workspace = true
+clap.workspace = true
+# Opt-in local embeddings; onnxruntime is loaded dynamically at runtime.
+fastembed = { workspace = true, optional = true }
+flate2.workspace = true
+globset.workspace = true
+grep-searcher.workspace = true
+libc.workspace = true
+pi-agent = { path = "../pi-agent", default-features = false }
+# Slim by default: the grammar set is opted into through this crate's
+# `full-grammars` (desktop `arag`) or `android-grammars` (the Android `.so`)
+# features, so neither build links grammars it cannot expose.
+pi-ast = { path = "../pi-ast", default-features = false, features = ["core-grammars"] }
+pi-grep-pattern = { path = "../pi-grep-pattern" }
+pi-walker.workspace = true
+regex.workspace = true
+reqwest = { workspace = true }
+rustls = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+# Pinned: the lock already resolves sha2 0.10.9 and 0.11.0; auth parity uses 0.10.
+sha2 = "0.10.9"
+# Fenced-code highlighting for the interactive TUI only; the Android `.so`
+# builds with `--no-default-features` and links no syntect at all.
+syntect = { workspace = true, optional = true }
+rusqlite = { version = "0.33.0", features = ["bundled"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "fs", "io-util", "sync", "macros"] }
+tokio-util.workspace = true
+# Grapheme-aware terminal cell widths (UAX #11 + emoji presentation).
+xutf.workspace = true
+# Session export bundle (`export_session_zip`); same crate pi-agent already uses
+# to read archives, so the lock resolves one zip version.
+zip.workspace = true
+# Same crate and version the native lock names its abstract socket with.
+xxhash-rust.workspace = true
+
+[features]
+# Desktop `arag`: the interactive TUI plus every `pi-ast` grammar.
+default = ["tui", "full-grammars"]
+# Full-screen terminal front-end; the only syntect consumer in this crate.
+tui = ["dep:syntect"]
+# Every remaining `pi-ast` grammar (all `SupportLang` variants parse).
+full-grammars = ["pi-ast/full-grammars", "pi-agent/full-grammars"]
+# Android: core grammars plus Kotlin/Java, no syntect, no TUI.
+android-grammars = ["pi-ast/android-grammars", "pi-agent/android-grammars"]
+local-embeddings = ["dep:fastembed"]
+direct-providers = ["pi-agent/direct-providers"]
+test-support = ["pi-agent/test-support"]
+
+[dev-dependencies]
+clap.workspace = true
+futures.workspace = true
+tokio = { workspace = true, features = ["full", "test-util"] }

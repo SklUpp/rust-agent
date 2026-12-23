@@ -1,11 +1,17 @@
 [workspace]
 members = [
+   "crates/aragent",
+   "crates/aragent-jni",
    "crates/aragent-engine",
    "crates/aragent-android",
+   "crates/pi-agent",
    "crates/pi-ast",
    "crates/pi-builtins",
+   "crates/pi-grep-pattern",
+   "crates/pi-iso",
    "crates/pi-shell",
    "crates/pi-sys",
+   "crates/pi-vcs",
    "crates/pi-walker",
    "crates/vendor/brush-core",
 ]
@@ -21,6 +27,7 @@ repository = "https://github.com/can1357/oh-my-pi"
 
 [patch.crates-io]
 brush-core = { path = "crates/vendor/brush-core" }
+rmcp = { path = "crates/vendor/rmcp" }
 
 [profile.release]
 opt-level = 3
@@ -228,28 +235,61 @@ base64 = "0.22"
 brush-core = { path = "crates/vendor/brush-core" }
 brush-parser = "0.3"
 bytes = "1"
+bzip2-rs = "0.1"
 clap = { version = "4", features = ["derive"] }
 dashmap = "6.1"
 encoding_rs = "0.8"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 flume = "0.11"
+fastembed = { version = "7.8", default-features = false, features = [
+   "onnx",
+   "ort-load-dynamic",
+   "hf-hub-rustls-tls",
+   "fancy-regex",
+] }
 futures = "0.3"
 globset = "0.4"
+html-to-markdown-rs = { version = "3.19", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+lzma-rs = "0.3"
 grep-matcher = "0.1"
 grep-pcre2 = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
+# gix powers the in-process git backend. No transport/credential features:
+# network ops (clone/fetch/push) deliberately shell out to the git CLI for
+# auth parity.
+gix = { version = "0.85", default-features = false, features = [
+   "attributes",
+   "blob-diff",
+   "dirwalk",
+   "excludes",
+   "index",
+   "max-performance-safe",
+   "merge",
+   "revision",
+   "sha1",
+   "sha256",
+   "status",
+   "tree-editor",
+   "worktree-mutation",
+   "zlib-rs",
+] }
 ignore = "0.4"
 jni = "0.22"
 libc = "0.2"
 os_pipe = "1"
 parking_lot = "0.12.5"
+pdf-inspector = { version = "1", default-features = false }
 phf = { version = "0.13", features = ["macros"] }
 pi-ast = { path = "crates/pi-ast" }
 pi-builtins = { path = "crates/pi-builtins" }
+pi-iso = { path = "crates/pi-iso" }
+pi-vcs = { path = "crates/pi-vcs" }
 pi-shell = { path = "crates/pi-shell" }
 pi-sys = { path = "crates/pi-sys" }
 pi-walker = { path = "crates/pi-walker" }
+portable-pty = "0.9"
 rayon = "1.12"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "gzip", "rustls-no-provider", "form"] }
@@ -257,10 +297,15 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "str
 # local bionic builds). `rustls-no-provider` + ring here keeps exactly one
 # provider compiled; rustls auto-installs it, main.rs pins it explicitly.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+roxmltree = "0.21"
+ruzstd = "0.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["aes256", "deflate", "ppmd"] }
 similar = "3.1.0"
 smallvec = { version = "1.15.1", features = ["serde", "write", "union", "const_new"] }
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "yaml-load"] }
 tar = { version = "0.4", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
