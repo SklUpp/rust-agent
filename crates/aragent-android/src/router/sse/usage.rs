@@ -126,14 +126,17 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 	let cache_write_tokens = if deepseek_style {
 		None
 	} else {
-		// A defined detail write count (including 0, e.g. a
-		// translator-synthesized `cache_write_tokens: 0`) blocks
-		// the DeepSeek miss fallback (OMP openai-shared.ts:436-444):
-		// the miss is already the uncached remainder of
-		// `prompt_tokens`, so charging it as write would zero
-		// `input`. A zero detail still cannot shadow a positive
-		// top-level write counter.
-		let miss_fallback = if write_detail.is_some() { None } else { deepseek_miss };
+		// A defined write count at either level (detail or
+		// top-level, including 0, e.g. a translator-synthesized
+		// `cache_write_tokens: 0`) blocks the DeepSeek miss
+		// fallback (mirrors the `deepseek_style` gate above; OMP
+		// openai-shared.ts:436-444): the miss is already the
+		// uncached remainder of `prompt_tokens`, so charging it
+		// as write would zero `input`. A defined zero still
+		// cannot shadow a positive write counter at the other
+		// level (first-positive chain below).
+		let miss_fallback =
+			if write_detail.is_some() || cache_write_top.is_some() { None } else { deepseek_miss };
 		[write_detail, cache_write_top, miss_fallback]
 			.into_iter()
 			.flatten()

@@ -661,7 +661,7 @@ pub struct SessionStats {
 	pub reasoning_tokens: Option<u64>,
 	/// Input + output + cache-read + cache-write across the session
 	/// (OMP TS session-stats `totalTokens` = Σ `usage.totalTokens`,
-	/// omp-work/packages/coding-agent/src/session-stats.ts:96-119).
+	/// omp-work/packages/coding-agent/src/session/session-stats.ts:96-119).
 	/// Reasoning is a subset of output and never added separately.
 	/// The status-line surface keeps its own formula (in+out+W).
 	#[serde(default, skip_serializing_if = "Option::is_none")]

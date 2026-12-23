@@ -95,7 +95,8 @@ internal fun toolElapsedLabel(tool: ToolRun): String? {
  *  accumulates (signed px) and the leftover delta is absorbed while the
  *  accumulated distance stays below [thresholdPx]; beyond it the leftover
  *  passes to the outer timeline. A direction change restarts the
- *  accumulation, and [reset] (wired to `onPreFling`) zeroes it. */
+ *  accumulation, and [reset] (wired to both fling boundaries) zeroes it.
+ *  Fling-driven (`SideEffect`) deltas never feed the gate. */
 internal class ThresholdScrollGate(private val thresholdPx: Float) {
     var accumulatedPx: Float = 0f
         private set
@@ -123,15 +124,23 @@ internal fun thresholdScrollConnectionFor(gate: ThresholdScrollGate) =
             consumed: Offset,
             available: Offset,
             source: NestedScrollSource,
-        ): Offset = Offset(0f, gate.onPostScrollY(consumed.y, available.y))
+        ): Offset = if (source == NestedScrollSource.UserInput) {
+            Offset(0f, gate.onPostScrollY(consumed.y, available.y))
+        } else {
+            // Fling-driven deltas (SideEffect) never feed the gate:
+            // they would leave it stuck open for the next drag.
+            Offset.Zero
+        }
 
         override fun onPreFling(available: Velocity): Velocity {
             gate.reset()
             return Velocity.Zero
         }
 
-        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
-            Velocity.Zero
+        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+            gate.reset()
+            return Velocity.Zero
+        }
     }
 
 @Composable
@@ -350,7 +359,7 @@ fun ToolExecutionCard(
 fun GroupedToolExecutionCard(tools: List<ToolRun>) {
     if (tools.isEmpty()) return
     val first = tools.first()
-    var expansion by rememberSaveable(first.id, saver = groupExpansionSaver()) {
+    var expansion by rememberSaveable(first.id, stateSaver = groupExpansionSaver()) {
         mutableStateOf(GroupExpansion())
     }
     val expanded = expansion.parentOpen

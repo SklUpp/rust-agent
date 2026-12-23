@@ -66,33 +66,35 @@ val LocalAragentSpacingTokens = staticCompositionLocalOf { AragentSpacing.Defaul
 val LocalAragentDimensTokens = staticCompositionLocalOf { AragentDimens.Default }
 
 /**
- * Legacy global accessor delegating to [LocalAragentSpacingTokens]; kept for
- * callers outside the chat-ui/agent-app unification scope. New code reads
- * `LocalAragentSpacingTokens.current` directly.
+ * Legacy global accessors returning the default tokens; kept for legacy
+ * modules outside the chat-ui/agent-app unification scope. They are plain
+ * (non-composable) getters so legacy call sites keep compiling in any
+ * context. New code reads `LocalAragentSpacingTokens.current` /
+ * `LocalAragentDimensTokens.current` directly (theme-overridable).
  */
 object AragentSpacingTokens {
-    val hairline: Dp @Composable get() = LocalAragentSpacingTokens.current.hairline
-    val xxs: Dp @Composable get() = LocalAragentSpacingTokens.current.xxs
-    val xs: Dp @Composable get() = LocalAragentSpacingTokens.current.xs
-    val dense: Dp @Composable get() = LocalAragentSpacingTokens.current.dense
-    val sm: Dp @Composable get() = LocalAragentSpacingTokens.current.sm
-    val md: Dp @Composable get() = LocalAragentSpacingTokens.current.md
-    val lg: Dp @Composable get() = LocalAragentSpacingTokens.current.lg
-    val xl: Dp @Composable get() = LocalAragentSpacingTokens.current.xl
-    val xxl: Dp @Composable get() = LocalAragentSpacingTokens.current.xxl
+    val hairline: Dp get() = AragentSpacing.Default.hairline
+    val xxs: Dp get() = AragentSpacing.Default.xxs
+    val xs: Dp get() = AragentSpacing.Default.xs
+    val dense: Dp get() = AragentSpacing.Default.dense
+    val sm: Dp get() = AragentSpacing.Default.sm
+    val md: Dp get() = AragentSpacing.Default.md
+    val lg: Dp get() = AragentSpacing.Default.lg
+    val xl: Dp get() = AragentSpacing.Default.xl
+    val xxl: Dp get() = AragentSpacing.Default.xxl
 }
 
-/** Legacy global accessor delegating to [LocalAragentDimensTokens]; see [AragentSpacingTokens]. */
+/** Legacy global accessor; see [AragentSpacingTokens]. */
 object AragentDimensTokens {
-    val touchTarget: Dp @Composable get() = LocalAragentDimensTokens.current.touchTarget
-    val iconSm: Dp @Composable get() = LocalAragentDimensTokens.current.iconSm
-    val iconMd: Dp @Composable get() = LocalAragentDimensTokens.current.iconMd
-    val iconLg: Dp @Composable get() = LocalAragentDimensTokens.current.iconLg
-    val thinkingMaxHeight: Dp @Composable get() = LocalAragentDimensTokens.current.thinkingMaxHeight
-    val row: Dp @Composable get() = LocalAragentDimensTokens.current.row
-    val chip: Dp @Composable get() = LocalAragentDimensTokens.current.chip
-    val rail: Dp @Composable get() = LocalAragentDimensTokens.current.rail
-    val readingWidth: Dp @Composable get() = LocalAragentDimensTokens.current.readingWidth
-    val mediumBreakpoint: Dp @Composable get() = LocalAragentDimensTokens.current.mediumBreakpoint
-    val expandedBreakpoint: Dp @Composable get() = LocalAragentDimensTokens.current.expandedBreakpoint
+    val touchTarget: Dp get() = AragentDimens.Default.touchTarget
+    val iconSm: Dp get() = AragentDimens.Default.iconSm
+    val iconMd: Dp get() = AragentDimens.Default.iconMd
+    val iconLg: Dp get() = AragentDimens.Default.iconLg
+    val thinkingMaxHeight: Dp get() = AragentDimens.Default.thinkingMaxHeight
+    val row: Dp get() = AragentDimens.Default.row
+    val chip: Dp get() = AragentDimens.Default.chip
+    val rail: Dp get() = AragentDimens.Default.rail
+    val readingWidth: Dp get() = AragentDimens.Default.readingWidth
+    val mediumBreakpoint: Dp get() = AragentDimens.Default.mediumBreakpoint
+    val expandedBreakpoint: Dp get() = AragentDimens.Default.expandedBreakpoint
 }

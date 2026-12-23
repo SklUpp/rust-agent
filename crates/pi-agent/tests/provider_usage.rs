@@ -396,6 +396,30 @@ fn cache_read_spellings_and_deepseek_pair_normalize_without_double_count() {
 			.expect("zero detail shape"),
 		);
 		assert_eq!(zero_detail, usage(20, 5, 80, 0));
+		// A zero detail write must not shadow a positive top-level
+		// write (router first-positive chain).
+		let zero_detail_top = normalize_usage(
+			&serde_json::from_value::<OpenAiUsage>(json!({
+				"prompt_tokens": 100,
+				"completion_tokens": 5,
+				"cached_tokens": 80,
+				"prompt_tokens_details": { "cache_write_tokens": 0 },
+				"cache_creation_input_tokens": 10,
+			}))
+			.expect("zero detail plus top shape"),
+		);
+		assert_eq!(zero_detail_top, usage(10, 5, 80, 10));
+		// Top-level `cache_read_tokens` alias counts as cache read.
+		let read_alias = normalize_usage(
+			&serde_json::from_value::<OpenAiUsage>(json!({
+				"prompt_tokens": 100,
+				"completion_tokens": 20,
+				"cache_read_tokens": 40,
+			}))
+			.expect("read alias shape"),
+		);
+		assert_eq!(read_alias, usage(60, 20, 40, 0));
+		assert!(read_alias.presence.cache_read);
 	}
 
 #[test]

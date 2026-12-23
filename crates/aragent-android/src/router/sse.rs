@@ -987,6 +987,20 @@ mod tests {
 		assert_eq!(deepseek_zero_detail.cache_read_tokens, Some(800));
 		assert_eq!(deepseek_zero_detail.cache_write_tokens, Some(0));
 		assert_eq!(deepseek_zero_detail.input_tokens, Some(200));
+		// Mirror: a defined zero TOP-LEVEL write also blocks the
+		// miss fallback (reviewer P2) — write stays 0, input is
+		// prompt-hit, not prompt-hit-miss ≈ 0.
+		let deepseek_zero_top = parse_usage(Some(&json!({
+			"prompt_tokens": 1000,
+			"completion_tokens": 5,
+			"prompt_cache_hit_tokens": 800,
+			"prompt_cache_miss_tokens": 200,
+			"cache_write_tokens": 0,
+		})))
+		.expect("deepseek zero-top usage");
+		assert_eq!(deepseek_zero_top.cache_read_tokens, Some(800));
+		assert_eq!(deepseek_zero_top.cache_write_tokens, Some(0));
+		assert_eq!(deepseek_zero_top.input_tokens, Some(200));
 	}
 
 

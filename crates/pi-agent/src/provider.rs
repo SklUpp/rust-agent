@@ -1025,6 +1025,9 @@ pub struct OpenAiUsage {
 	/// Anthropic-style cache-read counter.
 	#[serde(default, deserialize_with = "lenient_count")]
 	pub cache_read_input_tokens: Option<u64>,
+	/// Top-level cache-read counter alias (router `parse_usage` spelling).
+	#[serde(default, deserialize_with = "lenient_count")]
+	pub cache_read_tokens: Option<u64>,
 	/// Anthropic-style cache-write counter.
 	#[serde(default, deserialize_with = "lenient_count")]
 	pub cache_creation_input_tokens: Option<u64>,
@@ -1105,6 +1108,7 @@ pub fn normalize_usage(raw: &OpenAiUsage) -> TokenUsage {
 		input_details.and_then(|details| details.cached_tokens),
 		raw.cached_content_token_count,
 		raw.cache_read_input_tokens,
+		raw.cache_read_tokens,
 	]
 	.into_iter()
 	.flatten()
@@ -1115,7 +1119,8 @@ pub fn normalize_usage(raw: &OpenAiUsage) -> TokenUsage {
 		|| details.and_then(|details| details.cached_tokens).is_some()
 		|| input_details.and_then(|details| details.cached_tokens).is_some()
 		|| raw.cached_content_token_count.is_some()
-		|| raw.cache_read_input_tokens.is_some();
+		|| raw.cache_read_input_tokens.is_some()
+		|| raw.cache_read_tokens.is_some();
 	let write_detail = details
 		.and_then(|details| details.cache_write_tokens)
 		.or_else(|| input_details.and_then(|details| details.cache_write_tokens));
@@ -1129,9 +1134,19 @@ pub fn normalize_usage(raw: &OpenAiUsage) -> TokenUsage {
 		&& write_detail.is_none()
 		&& write_top.is_none()
 		&& write_deepseek.unwrap_or(0) > 0;
-	// A defined detail count (including 0) blocks the miss fallback
-	// through the `or` chain, matching OMP `openai-shared.ts:436-444`.
-	let write = write_detail.or(write_top).or(write_deepseek).unwrap_or(0);
+	// Router chain (see `parse_usage`): a defined write count at
+	// either level (including 0) blocks the DeepSeek miss
+	// fallback; the first positive count wins, otherwise the
+	// first defined one. A zero detail must not shadow a
+	// positive top-level write.
+	let miss_fallback =
+		if write_detail.is_some() || write_top.is_some() { None } else { write_deepseek };
+	let write = [write_detail, write_top, miss_fallback]
+		.into_iter()
+		.flatten()
+		.find(|value| *value > 0)
+		.or_else(|| write_detail.or(write_top).or(miss_fallback))
+		.unwrap_or(0);
 	let reasoning = raw
 		.completion_tokens_details
 		.as_ref()

@@ -1,5 +1,9 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.runtime.saveable.SaveScope
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -177,5 +181,50 @@ class ChatUiMachinesTest {
         assertEquals(null, messagePromptTokens(tokensIn = null, cacheWrite = 25L))
         assertEquals(null, messagePromptTokens(tokensIn = null, cacheWrite = null))
         assertTrue(messagePromptTokens(0L, 0L) == 0L)
+    }
+
+    // ---- group expansion saver round-trip ----
+
+    @Test
+    fun groupExpansionSaverRoundTripsOpenChildren() {
+        val saver = groupExpansionSaver()
+        val scope = object : SaveScope {
+            override fun canBeSaved(value: Any): Boolean = true
+        }
+        val original = GroupExpansion(parentOpen = true, openChildren = setOf("a", "b"))
+        assertEquals(original, saver.restore(with(scope) { saver.save(original) }))
+        val closed = GroupExpansion()
+        assertEquals(closed, saver.restore(with(scope) { saver.save(closed) }))
+    }
+
+    // ---- scroll connection: fling sources never feed the gate ----
+
+    @Test
+    fun connectionIgnoresSideEffectDeltasAndResetsOnPostFling() = runBlocking {
+        val gate = ThresholdScrollGate(thresholdPx = 120f)
+        val connection = thresholdScrollConnectionFor(gate)
+        // User drag below threshold: leftover absorbed.
+        val absorbed = connection.onPostScroll(
+            Offset(0f, -50f), Offset(0f, -10f), NestedScrollSource.UserInput,
+        )
+        assertEquals(Offset(0f, -10f), absorbed)
+        // Fling (SideEffect) delta beyond threshold must not feed or
+        // open the gate for the next drag.
+        val fling = connection.onPostScroll(
+            Offset(0f, -500f), Offset(0f, -500f), NestedScrollSource.SideEffect,
+        )
+        assertEquals(Offset.Zero, fling)
+        assertEquals(-60f, gate.accumulatedPx)
+        // Next user drag is still absorbed (gate not stuck open).
+        val stillAbsorbed = connection.onPostScroll(
+            Offset(0f, -10f), Offset(0f, -5f), NestedScrollSource.UserInput,
+        )
+        assertEquals(Offset(0f, -5f), stillAbsorbed)
+        // onPostFling resets accumulation for the next gesture.
+        connection.onPostFling(
+            androidx.compose.ui.unit.Velocity.Zero,
+            androidx.compose.ui.unit.Velocity.Zero,
+        )
+        assertEquals(0f, gate.accumulatedPx)
     }
 }
