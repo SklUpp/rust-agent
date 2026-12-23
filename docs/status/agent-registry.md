@@ -96,6 +96,11 @@ IRC — те мерджатся вручную).
 | CasualSquirrel | Кэш B1–B6 фиксы (pre-fold context, normalize_usage, billed usage exits, compaction usage, timeline synthetic) | `5f0dad8` |
 | ShyMollusk | Collapsed diff preview (отменён пользователем: «сам бы сделал» — сделано родителем) | отменён |
 | (parent) | Collapsed diff preview руками: single take(3), grouped take(2) | `59827f6` |
+| HiddenLion | Исследование: монолиты движка (инвентарь секций engine.rs, швы) | — |
+| AdverseSquirrel | Исследование: perf hot paths (history clone, estimate, journal) | — |
+| CoolFalcon | Исследование: UI/VM/router/store декомпозиция | — |
+| UnconsciousSawfish | Исследование: карта ours vs OMP TS, целевая архитектура | — |
+| PainfulGuan | Исследование: легаси-паттерны pi-agent/aragent/omp2 (adopt/avoid) | — |
 
 ## Ревьюеры (по областям, переиспользуются до сильных изменений зоны)
 
