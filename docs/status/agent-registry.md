@@ -53,6 +53,13 @@ domain: core
 | UnconsciousSawfish | Карта архитектуры ours vs OMP TS |
 | PainfulGuan | Легаси-паттерны pi-agent/aragent/omp2 |
 | PetiteEarwig | Инвентаризация легаси для удаления |
+| OuterAlligator | Улучшения loop/context/compaction vs OMP |
+| NorthernJay | Улучшения инструментов vs OMP |
+| EducationalFlamingo | Улучшения wire/providers vs OMP ai |
+| CivilKrill | Улучшения сессий/хранилища vs OMP |
+| FederalHawk | Улучшения UI vs OMP TUI |
+| DistantCricket | Остаточные оптимизации (perf) |
+| VagueHorse | Аудит документации (структура/содержание/сетевые паттерны) |
 
 Ранние безымянные сессии (батчи 1–28): `AttractiveTakin`,
 `DangerousPlatypus`, `FewCrow`, `OldWhippet`, `DefeatedFrog`,
