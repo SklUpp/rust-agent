@@ -77,6 +77,13 @@ class PrototypeLogicTest {
         val sameRetry = tool("2", "bash", """{"command":"make test"}""")
         val otherSuccess = tool("3", "bash", """{"command":"make lint"}""")
         assertEquals(1, summarizeTurnDigest(listOf(failing, sameRetry)).errorsFixed)
+        // Jump targets are the failures actually matched by a same-target
+        // success, not merely the first error in the turn.
+        val lintFail = tool("1", "bash", """{"command":"make lint"}""", isError = true)
+        val testFail = tool("2", "bash", """{"command":"make test"}""", isError = true)
+        val testOk = tool("3", "bash", """{"command":"make test"}""")
+        assertEquals(setOf("2"), summarizeTurnDigest(listOf(lintFail, testFail, testOk)).fixedErrorIds)
+        assertEquals(setOf("1"), summarizeTurnDigest(listOf(failing, sameRetry)).fixedErrorIds)
         assertEquals(0, summarizeTurnDigest(listOf(failing, otherSuccess)).errorsFixed)
         assertEquals(0, summarizeTurnDigest(listOf(tool("1", "bash"))).errorsFixed)
     }

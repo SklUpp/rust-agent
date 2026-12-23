@@ -44,6 +44,9 @@ internal data class TurnDigest(
     val bashSucceeded: Int,
     val bashFailed: Int,
     val errorsFixed: Int,
+    /** Ids of failures later matched by a same-target success (the
+     *  "errors fixed" jump targets); empty when nothing was fixed. */
+    val fixedErrorIds: Set<String> = emptySet(),
 )
 
 private val DIGEST_CHANGED_NAMES = setOf("edit", "write", "apply_patch", "ast_edit")
@@ -57,7 +60,8 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
     var bashOk = 0
     var bashFail = 0
     var errorsFixed = 0
-    val pendingFailures = HashMap<String, Int>()
+    val pendingFailureIds = HashMap<String, MutableList<String>>()
+    val fixedErrorIds = LinkedHashSet<String>()
     var spanStart: Long? = null
     var spanEnd: Long? = null
     for (tool in tools) {
@@ -92,10 +96,13 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
             // intentional probe failure is not a fix).
             val failureKey = name + "|" + presentation.collapsedInput
             if (tool.isError && !tool.isBenignSkip()) {
-                pendingFailures[failureKey] = (pendingFailures[failureKey] ?: 0) + 1
-            } else if ((pendingFailures[failureKey] ?: 0) > 0) {
-                pendingFailures[failureKey] = (pendingFailures[failureKey] ?: 1) - 1
-                errorsFixed++
+                pendingFailureIds.getOrPut(failureKey) { ArrayList() } += tool.id
+            } else {
+                val pending = pendingFailureIds[failureKey]
+                if (!pending.isNullOrEmpty()) {
+                    fixedErrorIds += pending.removeAt(pending.lastIndex)
+                    errorsFixed++
+                }
             }
         }
     }
@@ -111,6 +118,7 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
         bashSucceeded = bashOk,
         bashFailed = bashFail,
         errorsFixed = errorsFixed,
+        fixedErrorIds = fixedErrorIds,
     )
 }
 
@@ -143,9 +151,7 @@ fun TurnDigestRow(
     val bashIds = remember(tools) {
         tools.filter { it.name.equals("bash", true) || it.name.equals("shell", true) }.map { it.id }.toSet()
     }
-    val firstErrorIds = remember(tools) {
-        tools.firstOrNull { it.isError && !it.isBenignSkip() }?.id?.let { setOf(it) }.orEmpty()
-    }
+    val firstErrorIds = digest.fixedErrorIds
     Column(
         modifier = modifier
             .fillMaxWidth()
