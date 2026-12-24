@@ -56,7 +56,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.HorizontalDivider
 import dev.aragent.core.chatui.TurnDigestRow
-import dev.aragent.core.chatui.romanPhaseLabel
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -1495,148 +1494,39 @@ private fun CorruptBanner(state: AgentChatUiState) {
     }
 }
 
-/** True when a todo-bar item renders dimmed: completed/abandoned are
- *  done (summary surface — dimmed, no strikethrough), pending is not
- *  started yet (dimmed). [in_progress] stays bright and blocked keeps
- *  its error-ish treatment, so neither is dimmed; unknown statuses
- *  fall through to the pending treatment. */
-internal fun todoBarItemDimmed(status: String): Boolean = when (status) {
-    "in_progress", "blocked" -> false
-    else -> true
-}
-
-private fun todoStatusGlyph(status: String): String = when (status) {
-    "completed" -> "✓"
-    "in_progress" -> "●"
-    "blocked" -> "!"
-    "abandoned" -> "—"
-    else -> "○"
-}
-
 @Composable
 private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifier) {
-    // Collapsed row shows the current item; expanded lists every item
-    // from the source todo card (see latestTodoItems). The bar is a
-    // summary surface: dimmed items get no strikethrough here (the
-    // timeline todo card owns that treatment).
-    var expanded by remember { mutableStateOf(false) }
+    // Compact only: the source todo card in the timeline owns the full
+    // per-phase list (items are derived from that card, see
+    // latestTodoItems), so an expandable duplicate list here is dropped.
     val current = items.firstOrNull { it.status == "in_progress" }
         ?: items.firstOrNull { it.status == "blocked" }
         ?: items.firstOrNull { it.status == "pending" }
     val doneCount = items.count { it.status == "completed" || it.status == "abandoned" }
-    val barDescription = stringResource(
-        if (expanded) R.string.chat_todo_collapse else R.string.chat_todo_expand,
-    )
-    Column(modifier = modifier.fillMaxWidth()) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shape = MaterialTheme.shapes.small,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded }
-                .semantics { contentDescription = barDescription },
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = MaterialTheme.shapes.small,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
-            ) {
-                Icon(
-                    imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                )
-                Text(
-                    text = current?.content ?: stringResource(R.string.chat_todo_done),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "$doneCount/${items.size}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
-        }
-        if (expanded) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = LocalAragentSpacingTokens.current.xs),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 248.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = LocalAragentSpacingTokens.current.xs),
-                ) {
-                    items.groupBy { it.phase }.forEach { (phase, phaseItems) ->
-                        if (phase.isNotBlank()) {
-                            val phaseDone = phaseItems.count { it.status == "completed" || it.status == "abandoned" }
-                            Text(
-                                text = "${romanPhaseLabel((phaseItems.firstOrNull()?.phaseIndex ?: 0) + 1)}. $phase · $phaseDone/${phaseItems.size}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.xs),
-                            )
-                        }
-                        phaseItems.forEachIndexed { itemIndex, item ->
-                            // completed/abandoned: dimmed onSurfaceVariant;
-                            // pending/unknown: dimmer (alpha 0.6);
-                            // in_progress: bright onSurface; blocked:
-                            // bright text, error glyph (pre-existing).
-                            val itemColor = when {
-                                !todoBarItemDimmed(item.status) -> MaterialTheme.colorScheme.onSurface
-                                item.status == "completed" || item.status == "abandoned" ->
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.xs),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
-                            ) {
-                                Text(
-                                    text = if (itemIndex < phaseItems.lastIndex) "├─" else "└─",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = todoStatusGlyph(item.status),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (item.status == "blocked") {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        itemColor
-                                    },
-                                )
-                                Text(
-                                    text = if (item.blocker.isNotBlank()) "${item.content} — ${item.blocker}" else item.content,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = itemColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            Text(
+                text = current?.content ?: stringResource(R.string.chat_todo_done),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "$doneCount/${items.size}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
         }
     }
 }
