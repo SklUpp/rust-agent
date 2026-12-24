@@ -51,7 +51,7 @@ class ChatUiMachinesTest {
             running = false,
             detailsJson = """{"diff":"@@ -1,2 +1,3 @@\n-1|old\n+1|new\n+2|newer\n 1|ctx"}""",
         )
-        assertEquals("Edit [+2/−1]", buildToolPresentation(tool).header)
+        assertEquals("Edit: src/Foo.kt [+2/−1]", buildToolPresentation(tool).header)
     }
 
     @Test
@@ -63,7 +63,7 @@ class ChatUiMachinesTest {
             output = "content",
             running = false,
         )
-        assertEquals("Read", buildToolPresentation(tool).header)
+        assertEquals("Read (1 file)", buildToolPresentation(tool).header)
     }
 
     @Test
@@ -191,6 +191,29 @@ class ChatUiMachinesTest {
         assertTrue(groupedChildLabelDimmed(ToolStatusKind.Pending))
         assertFalse(groupedChildLabelDimmed(ToolStatusKind.Succeeded))
         assertFalse(groupedChildLabelDimmed(ToolStatusKind.Failed))
+    }
+
+    @Test
+    fun aggregateDurationPillSpanSumAndRunning() {
+        fun tool(id: String, start: Long?, finish: Long?, running: Boolean = false) = ToolRun(
+            id = id, name = "read", args = "{}", running = running, startedAt = start, finishedAt = finish,
+        )
+        // Span: max finished - min started.
+        assertEquals(5_000L, aggregateDurationMs(listOf(tool("1", 1_000L, 3_000L), tool("2", 2_000L, 6_000L))))
+        assertEquals("5s", aggregatePillLabel(listOf(tool("1", 1_000L, 3_000L), tool("2", 2_000L, 6_000L))))
+        // Running tool ends at nowMs.
+        assertEquals(4_000L, aggregateDurationMs(listOf(tool("1", 1_000L, 3_000L), tool("2", 2_000L, null, running = true)), nowMs = 5_000L))
+        // No countable timestamps.
+        assertNull(aggregateDurationMs(listOf(tool("1", null, null), tool("2", 1_000L, null))))
+        assertNull(aggregateDurationMs(emptyList()))
+        assertTrue(aggregateElapsedTickEnabled(listOf(tool("1", 1_000L, null, running = true))))
+        assertFalse(aggregateElapsedTickEnabled(listOf(tool("1", 1_000L, 2_000L))))
+        // Single-tool pill includes failed tools.
+        val failed = tool("f", 1_000L, 2_500L).copy(isError = true)
+        assertEquals("1.5s", toolPillLabel(failed, nowMs = 9_999L))
+        assertNull(toolPillLabel(tool("n", null, null), nowMs = 1_000L))
+        assertEquals("Read" to "(2)", groupHeaderParts("read", 2))
+        assertEquals("AstGrep" to "(3)", groupHeaderParts("ast_grep", 3))
     }
 
     // ---- threshold scroll gate ----
@@ -330,7 +353,7 @@ class ChatUiMachinesTest {
         val evalNoTitle = buildToolPresentation(
             ToolRun(id = "4", name = "eval", args = """{"language":"py","code":"x"}""", running = false),
         )
-        assertEquals("Eval", groupedChildLabel("eval", evalNoTitle))
+        assertEquals("Eval: py", groupedChildLabel("eval", evalNoTitle))
     }
 
     @Test

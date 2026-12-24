@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.unit.dp
@@ -29,6 +30,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
@@ -202,8 +206,11 @@ fun TurnDigestRow(
         summarizeTurnDigest(tools)
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
+    val runningNowMs = rememberRunningElapsedNow(aggregateElapsedTickEnabled(tools))
+    val pillLabel = aggregatePillLabel(tools, runningNowMs)
+    ContourWithTimePill(label = pillLabel, modifier = modifier) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .animateContentSize()
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
@@ -241,26 +248,35 @@ fun TurnDigestRow(
                 },
             )
             Text(
-                text = headerText,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                text = buildAnnotatedString {
+                    val boldPart = if (digest.isRunning) headerText else headerText.substringBefore(" | ")
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(boldPart) }
+                    append(headerText.removePrefix(boldPart))
+                },
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             ToolStatusIndicator(aggregateToolStatusKind(tools))
-            Icon(
-                imageVector = if (expanded) {
-                    AragentIcons.Outlined.ExpandLess
-                } else {
-                    AragentIcons.Outlined.ExpandMore
-                },
-                contentDescription = stringResource(
-                    if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details,
-                ),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-            )
+            IconButton(
+                onClick = { expanded = !expanded },
+                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+            ) {
+                Icon(
+                    imageVector = if (expanded) {
+                        AragentIcons.Outlined.ExpandLess
+                    } else {
+                        AragentIcons.Outlined.ExpandMore
+                    },
+                    contentDescription = stringResource(
+                        if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details,
+                    ),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                )
+            }
         }
         FoldVisibility(visible = expanded) {
             // One low-tone container groups the turn's flat tool cards;
@@ -283,5 +299,6 @@ fun TurnDigestRow(
                 }
             }
         }
+    }
     }
 }

@@ -309,6 +309,17 @@ internal data class ToolPresentation(
     /** Scalar non-default metadata facts shown as header segments after
      *  the collapsed input (`key: value` segments); empty = none. */
     val factsLines: List<String> = emptyList(),
+    /** Bold header name segment (includes the trailing `:` for colon
+     *  tools when a first segment follows); "" only for manually
+     *  constructed presentations. */
+    val headerName: String = "",
+    /** Ordered header segments after [headerName], before [factsLines];
+     *  joined with [headerFirstJoiner] for the first and ` | ` after. */
+    val headerSegments: List<String> = emptyList(),
+    val headerFirstJoiner: String = " | ",
+    /** Normalized titles completed before this todo call (see
+     *  [todoLineState]); empty for non-todo tools. */
+    val todoBeforeDoneTitles: Set<String> = emptySet(),
     val images: List<ToolImageBlock> = emptyList(),
     /** Grep matches grouped by file (expanded view); empty for non-grep
      *  tools or unparseable output. */
@@ -398,6 +409,7 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
             detailsStringField(tool.detailsJson, "error", "message", "error_message", "errorMessage").orEmpty()
         else -> outputText
     }
+    val todoPrimaryText = if (toolName == "todo") dedentTodoLines(primaryText) else primaryText
     val argsText = payloadPresentation(
         toolName = toolName,
         args = args,
@@ -414,15 +426,15 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
     // path/target (a file may legitimately start with it). Applies to
     // primaryText only — diff lines / grep groups are untouched.
     val dedupedPrimaryText = if (toolName == "bash" || toolName == "shell") {
-        val newlineIndex = primaryText.indexOf('\n')
-        val firstLine = (if (newlineIndex < 0) primaryText else primaryText.substring(0, newlineIndex)).trim()
+        val newlineIndex = todoPrimaryText.indexOf('\n')
+        val firstLine = (if (newlineIndex < 0) todoPrimaryText else todoPrimaryText.substring(0, newlineIndex)).trim()
         if (firstLine.isNotEmpty() && firstLine == targetLine.trim()) {
-            if (newlineIndex < 0) "" else primaryText.substring(newlineIndex + 1)
+            if (newlineIndex < 0) "" else todoPrimaryText.substring(newlineIndex + 1)
         } else {
-            primaryText
+            todoPrimaryText
         }
     } else {
-        primaryText
+        todoPrimaryText
     }
     // Diff dedupe: when the tool output itself embeds the diff (ast_edit
     // staging prints plain `-N:text` lines AND ships numbered
@@ -440,8 +452,24 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         detailsJson = tool.detailsJson,
     )
     val displayName = toolDisplayName(toolName)
-    val header = displayName + formatDiffStatsSuffix(allDiffLines)
     val grepParsed = if (toolName == "grep") grepGroupsOf(outputText) else null
+    val headerParts = headerPartsPresentation(
+        toolName = toolName,
+        displayName = displayName,
+        args = args,
+        tool = tool,
+        collapsedInput = collapsedInput,
+        targetLine = targetLine,
+        outputText = outputText,
+        grepMatchCount = grepParsed?.groups?.sumOf { it.matches.size } ?: 0,
+    )
+    val header = renderHeaderPlain(headerParts.name, headerParts.segments, headerParts.firstJoiner) +
+        formatDiffStatsSuffix(allDiffLines)
+    val todoBeforeDoneTitles = if (toolName == "todo") {
+        computeTodoBeforeDoneTitles(tool, args, singleDiffPrimaryText)
+    } else {
+        emptySet()
+    }
     return ToolPresentation(
         header = header,
         inputText = inputText,
@@ -451,6 +479,10 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         argsText = argsText,
         targetLine = targetLine,
         factsLines = factsLines,
+        headerName = headerParts.name,
+        headerSegments = headerParts.segments,
+        headerFirstJoiner = headerParts.firstJoiner,
+        todoBeforeDoneTitles = todoBeforeDoneTitles,
         diffLines = allDiffLines,
         images = if ("\"images\"" in tool.detailsJson) toolImagesFromDetails(tool.detailsJson) else emptyList(),
         grepGroups = grepParsed?.groups ?: emptyList(),
@@ -465,10 +497,149 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
  *  `xd://demo_tools/do_thing` -> `Do thing`. The card target segment still
  *  comes from the existing collapsed-input logic. */
 internal fun toolDisplayName(toolName: String): String {
-    if (!toolName.contains("://")) return toolName.replaceFirstChar { it.uppercase() }
+    if (!toolName.contains("://")) {
+        return if (toolName.equals("ast_grep", ignoreCase = true)) "AstGrep" else toolName.replaceFirstChar { it.uppercase() }
+    }
     val segment = toolName.substringAfter("://").substringAfterLast('/').trim()
     val humanized = segment.replace('_', ' ').replace('-', ' ').trim()
     return humanized.ifBlank { toolName }.replaceFirstChar { it.uppercase() }
+}
+
+/** Header parts for the collapsed card: bold [HeaderParts.name] (with a
+ *  trailing `:` for colon tools when segments follow), ordered
+ *  [HeaderParts.segments], and the joiner before the first segment
+ *  (` | ` between later segments, by the renderer). Per-tool schemes:
+ *  edit/apply_patch/ast_edit/write `Name: <relpath>`; read
+ *  `Read (<n> file/files)` (no path); glob `Glob: <pattern> | <count?> |
+ *  <relpath?>`; bash/shell `Bash: | $ <cmd>`; grep `Grep: <pattern> |
+ *  <relpath?> | <matches?>`; ast_grep `AstGrep: <pattern> | <relpath?>`;
+ *  eval `Eval: <title|language>`; todo `Todo: <current item>`; think
+ *  name only; web_search/web_fetch `Name: <query|url>`; default
+ *  `Name: <target>` when a target exists, else `Name`. Glob's count is
+ *  the non-blank output lines; grep's is the parsed match count. */
+internal data class HeaderParts(
+    val name: String,
+    val segments: List<String> = emptyList(),
+    val firstJoiner: String = " | ",
+)
+
+/** Plain rendering of header parts (no diff suffix, no facts). */
+internal fun renderHeaderPlain(name: String, segments: List<String>, firstJoiner: String): String =
+    if (segments.isEmpty()) {
+        name
+    } else {
+        name + firstJoiner + segments.first() + segments.drop(1).joinToString("") { " | $it" }
+    }
+
+internal fun headerPartsPresentation(
+    toolName: String,
+    displayName: String,
+    args: Map<String, JsonValue>?,
+    tool: ToolRun,
+    collapsedInput: String,
+    targetLine: String,
+    outputText: String,
+    grepMatchCount: Int = 0,
+): HeaderParts {
+    fun colon(segments: List<String>, firstJoiner: String = " "): HeaderParts =
+        if (segments.isEmpty()) HeaderParts(displayName) else HeaderParts("$displayName:", segments, firstJoiner)
+    fun blank(value: String?): String? = value?.trim()?.takeIf { it.isNotEmpty() }
+    fun relPath(value: String?): String? =
+        blank(value)?.takeIf { it != "." }
+    return when (toolName) {
+        "edit", "apply_patch", "ast_edit", "write" -> {
+            val target = if (toolName == "ast_edit" && targetLine.isNotBlank()) targetLine else collapsedInput
+            colon(listOfNotNull(blank(target)))
+        }
+        "read" -> {
+            val files = (args?.get("files") as? JsonValue.Arr)?.items?.size
+                ?: (args?.get("paths") as? JsonValue.Arr)?.items?.size
+            val count = files ?: if (collapsedInput.isNotBlank() || targetLine.isNotBlank()) 1 else 0
+            if (count > 0) {
+                HeaderParts(displayName, listOf("($count ${if (count == 1) "file" else "files"})"))
+            } else {
+                HeaderParts(displayName)
+            }
+        }
+        "glob" -> {
+            val count = splitVerbatimLines(outputText).count { it.isNotBlank() }
+            colon(
+                listOfNotNull(
+                    blank(verbatimStringArg(args, "pattern")) ?: blank(collapsedInput),
+                    count.takeIf { it > 0 }?.toString(),
+                    relPath(verbatimStringArg(args, "path", "file_path", "file", "filename")),
+                ),
+            )
+        }
+        "grep" -> {
+            val pattern = blank(verbatimStringArg(args, "pattern"))
+                ?: blank(collapsedInput)?.substringBefore(" in ")
+            val path = relPath(verbatimStringArg(args, "path"))
+                ?: blank(collapsedInput)?.substringAfter(" in ", "")?.takeIf { it.isNotEmpty() && it != collapsedInput }
+            colon(
+                listOfNotNull(
+                    pattern,
+                    path,
+                    grepMatchCount.takeIf { it > 0 }?.let { if (it == 1) "1 match" else "$it matches" },
+                ),
+            )
+        }
+        "ast_grep" -> colon(
+            listOfNotNull(
+                blank(verbatimStringArg(args, "pat", "pattern")) ?: blank(collapsedInput),
+                relPath(verbatimStringArg(args, "path", "file_path", "file", "filename")),
+            ),
+        )
+        "bash", "shell" -> colon(
+            listOfNotNull(blank(collapsedInput)?.let { "$ $it" }),
+            firstJoiner = " | ",
+        )
+        "eval" -> colon(
+            listOfNotNull(
+                blank(collapsedInput)
+                    ?: blank(verbatimStringArg(args, "title"))
+                    ?: blank(verbatimStringArg(args, "language")),
+            ),
+        )
+        "todo" -> colon(listOfNotNull(blank(todoCurrentItem(tool, args))))
+        "think" -> HeaderParts(displayName)
+        "web_search" -> colon(
+            listOfNotNull(blank(verbatimStringArg(args, "query")) ?: blank(collapsedInput)),
+        )
+        "web_fetch" -> colon(
+            listOfNotNull(
+                blank(verbatimStringArg(args, "url", "query")) ?: blank(collapsedInput),
+            ),
+        )
+        else -> {
+            val target = toolTargetSummary(toolName, args)
+                ?: blank(verbatimStringArg(args, "path", "file_path", "file", "filename", "url", "query", "pattern", "pat", "command"))
+                ?: blank(collapsedInput)?.takeIf { !it.contains(": ") }
+            colon(listOfNotNull(target))
+        }
+    }
+}
+
+/** Current todo item for the header segment: the first in-progress task
+ *  in `details.phases`, else the args `task`/`item` target. */
+private fun todoCurrentItem(tool: ToolRun, args: Map<String, JsonValue>?): String? {
+    if (tool.detailsJson.isNotBlank()) {
+        val root = ToolJsonParser(tool.detailsJson).parse() as? JsonValue.Obj
+        val phases = (root?.entries?.get("phases") as? JsonValue.Arr)?.items.orEmpty()
+        for (phaseValue in phases) {
+            val phase = phaseValue as? JsonValue.Obj ?: continue
+            val tasks = (phase.entries["tasks"] as? JsonValue.Arr)?.items.orEmpty()
+            for (taskValue in tasks) {
+                val task = taskValue as? JsonValue.Obj ?: continue
+                if ((task.entries["status"] as? JsonValue.Str)?.value == "in_progress") {
+                    (task.entries["content"] as? JsonValue.Str)?.value?.trim()
+                        ?.takeIf { it.isNotEmpty() }?.let { return it }
+                }
+            }
+        }
+    }
+    return verbatimStringArg(args, "task", "item")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: partialStringField(tool.args, "task", "item")
 }
 
 /** Drop trailing incomplete-hunk lines (removals / `@@` headers) from a
@@ -706,31 +877,151 @@ internal fun withoutTodoProgressOnlyLines(text: String): String {
     return if (droppedAny) kept.joinToString("\n") else text
 }
 
-/** Whether todo expanded-body [line] is an unfinished item (rendered
- *  dimmed; completed items and non-item lines — phase headers, error
- *  lines — stay normal). Covers both body shapes: structured lines
- *  (`├─ ✓ done`, `└─ ○ open`, glyphs ● in-progress / ! blocked /
- *  — abandoned) from [todoExpandedText]/[structuredTodoText], and raw
- *  engine lines after [withoutTodoProgressOnlyLines] filtering
- *  (`- [X] done`, `- [ ] open (in progress)`, dropped items tagged
- *  `(dropped)` count as done, matching [todoProgressLabel]). The
- *  `- content [in_progress] (Phase)` bracket-status variant is also
- *  recognized. */
-internal fun todoLineDimmed(line: String): Boolean {
+/** State of one todo expanded-body line (see [todoLineState]). */
+internal enum class TodoLineState { DoneBefore, DoneJustNow, InProgress, Pending, Normal }
+
+/** Normalized todo title used for before/just-now comparison. */
+internal fun normalizeTodoTitle(raw: String): String =
+    raw.replace(Regex("\\s+"), " ").trim().lowercase()
+
+/** Extractable task title from a todo body [line]: tree branch, status
+ *  glyph, checkbox, bracket status, phase/blocker/dropped suffixes are
+ *  stripped; "" for non-item lines. */
+internal fun todoLineTitle(line: String): String {
+    var text = line.trim()
+    if (text.startsWith("├─") || text.startsWith("└─")) {
+        text = text.drop(2).trim()
+        val glyph = text.firstOrNull()
+        if (glyph != null && glyph in "✓●!—○") text = text.drop(1).trim()
+    }
+    TODO_CHECKBOX_REGEX.find(text)?.let { match ->
+        text = text.substring(match.range.last + 1).trim()
+    } else if (text.startsWith("- ")) {
+        text = text.drop(2).trim()
+    }
+    text = text.replace(Regex("""\s*\[(completed|in_progress|pending|blocked)\]\s*(\([^)]*\))?\s*$"""), "")
+    text = text.replace(Regex("""\s*\((in progress|blocked[^)]*|dropped)\)\s*$"""), "")
+    text = text.substringBefore(" — ").trim()
+    return text
+}
+
+/** Whether [line] is a todo error line (`error: ...`, from details). */
+internal fun isTodoErrorLine(line: String): Boolean =
+    line.trim().startsWith("error:", ignoreCase = true)
+
+private fun todoCompletedGlyph(line: String): Boolean {
     val trimmed = line.trim()
     if (trimmed.startsWith("├─") || trimmed.startsWith("└─")) {
         val glyph = trimmed.drop(2).trim().firstOrNull() ?: return false
-        return glyph == '●' || glyph == '!' || glyph == '○'
+        return glyph == '✓' || glyph == '—'
     }
-    TODO_CHECKBOX_REGEX.find(trimmed)?.let { match ->
-        return !match.groupValues[1].equals("x", ignoreCase = true) &&
-            !trimmed.contains("(dropped)")
-    }
-    return trimmed.contains("[in_progress]") || trimmed.contains("[pending]") ||
-        trimmed.contains("[blocked]")
+    return false
 }
 
+/** Classify a todo expanded-body [line] against [beforeDoneTitles]
+ *  (normalized titles already done before this call; see
+ *  [ToolPresentation.todoBeforeDoneTitles]): completed-before renders
+ *  dimmed, completed-just-now renders success+strikethrough, in-progress
+ *  (●/! glyphs, `[in_progress]`/`[blocked]`, `(in progress)` tags) renders
+ *  normal, pending (○, unchecked, `[pending]`) renders dimmed, and
+ *  everything else (phase headers, error lines) is [TodoLineState.Normal]
+ *  — callers keep error-color precedence for error lines. Covers
+ *  structured lines (`├─ ✓ done`, `└─ ○ open`) and raw engine lines
+ *  (`- [X] done`, `- [ ] open (in progress)`, `(dropped)` counts done). */
+internal fun todoLineState(line: String, beforeDoneTitles: Set<String>): TodoLineState {
+    if (isTodoErrorLine(line)) return TodoLineState.Normal
+    val trimmed = line.trim()
+    val dropped = trimmed.contains("(dropped)")
+    val completed = todoCompletedGlyph(trimmed) || dropped ||
+        trimmed.contains("[completed]") ||
+        (TODO_CHECKBOX_REGEX.find(trimmed)?.groupValues?.get(1)?.equals("x", ignoreCase = true) == true)
+    if (completed) {
+        val title = normalizeTodoTitle(todoLineTitle(trimmed))
+        return if (title.isNotEmpty() && title in beforeDoneTitles) {
+            TodoLineState.DoneBefore
+        } else {
+            TodoLineState.DoneJustNow
+        }
+    }
+    if (trimmed.startsWith("├─") || trimmed.startsWith("└─")) {
+        val glyph = trimmed.drop(2).trim().firstOrNull()
+        return when (glyph) {
+            '●', '!' -> TodoLineState.InProgress
+            '○' -> TodoLineState.Pending
+            else -> TodoLineState.Normal
+        }
+    }
+    if (trimmed.contains("[in_progress]") || trimmed.contains("[blocked]") ||
+        trimmed.contains("(in progress)") || Regex("""\(blocked[:)]""").containsMatchIn(trimmed)
+    ) {
+        return TodoLineState.InProgress
+    }
+    if (TODO_CHECKBOX_REGEX.find(trimmed) != null || trimmed.contains("[pending]")) {
+        return TodoLineState.Pending
+    }
+    return TodoLineState.Normal
+}
+
+/** Whether todo expanded-body [line] renders dimmed under the current
+ *  states: pending items and items completed before this call.
+ *  In-progress/blocked items and just-completed items are not dimmed.
+ *  Kept for callers that do not carry a before snapshot. */
+internal fun todoLineDimmed(line: String, beforeDoneTitles: Set<String> = emptySet()): Boolean =
+    todoLineState(line, beforeDoneTitles).let {
+        it == TodoLineState.Pending || it == TodoLineState.DoneBefore
+    }
+
 private val TODO_CHECKBOX_REGEX = Regex("""-\s*\[([ Xx])\]""")
+
+/** Strip per-line leading whitespace from a todo body so item lines align
+ *  with the left edge of other tools' bodies (raw engine lines carry
+ *  2–4 leading spaces; structured lines carry none). */
+internal fun dedentTodoLines(text: String): String {
+    if (text.isEmpty()) return text
+    val lines = splitVerbatimLines(text)
+    return if (lines.any { it.startsWith(" ") || it.startsWith("\t") }) {
+        lines.joinToString("\n") { it.trimStart() }
+    } else {
+        text
+    }
+}
+
+/** Titles completed by THIS todo call: engine `details.completedTasks`
+ *  contents, plus the `task`/`item` target of a `done` op. */
+private fun todoJustCompletedTitles(tool: ToolRun, args: Map<String, JsonValue>?): Set<String> {
+    val titles = HashSet<String>()
+    if (tool.detailsJson.isNotBlank()) {
+        val root = ToolJsonParser(tool.detailsJson).parse() as? JsonValue.Obj
+        (root?.entries?.get("completedTasks") as? JsonValue.Arr)?.items?.forEach { entry ->
+            val obj = entry as? JsonValue.Obj ?: return@forEach
+            (obj.entries["content"] as? JsonValue.Str)?.value?.let { titles += normalizeTodoTitle(it) }
+        }
+    }
+    val op = verbatimStringArg(args, "op") ?: partialStringField(tool.args, "op")
+    if (op.equals("done", ignoreCase = true)) {
+        verbatimStringArg(args, "task", "item")?.let { titles += normalizeTodoTitle(it) }
+    }
+    return titles
+}
+
+/** Normalized titles that were already completed before this todo call:
+ *  completed titles visible in the post-state body minus the titles
+ *  this call completed (see [todoJustCompletedTitles]). */
+internal fun computeTodoBeforeDoneTitles(
+    tool: ToolRun,
+    args: Map<String, JsonValue>?,
+    bodyText: String,
+): Set<String> {
+    val justNow = todoJustCompletedTitles(tool, args)
+    val completed = HashSet<String>()
+    for (line in splitVerbatimLines(bodyText)) {
+        val state = todoLineState(line, emptySet())
+        if (state == TodoLineState.DoneJustNow) {
+            normalizeTodoTitle(todoLineTitle(line)).takeIf { it.isNotEmpty() }?.let { completed += it }
+        }
+    }
+    return completed - justNow
+}
 
 /**
  * Expanded todo: ONLY the target edit zone of this call fully expanded —

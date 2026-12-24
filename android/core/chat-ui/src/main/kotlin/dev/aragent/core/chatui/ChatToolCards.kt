@@ -82,6 +82,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -141,6 +142,106 @@ internal fun runningElapsedLabel(tool: ToolRun, nowMs: Long): String? {
 /** Whether the realtime elapsed ticker should run for [tool]. */
 internal fun runningElapsedTickEnabled(tool: ToolRun): Boolean =
     tool.running && tool.startedAt != null
+
+/** Pill label for one tool: running elapsed (realtime via [nowMs]) or,
+ *  for a finished tool with both instants, its elapsed span — including
+ *  failed tools (the pill reports time, not status). Null when no
+ *  elapsed is known or it is negative. */
+internal fun toolPillLabel(tool: ToolRun, nowMs: Long): String? {
+    if (tool.running) return runningElapsedLabel(tool, nowMs)
+    val start = tool.startedAt ?: return null
+    val finish = tool.finishedAt ?: return null
+    val elapsedMs = finish - start
+    if (elapsedMs < 0L) return null
+    return formatDuration(elapsedMs)
+}
+
+/** Aggregate duration for a group/digest pill: wall-clock span
+ *  (max end − min start) when any started/finished timestamps exist —
+ *  running tools end at [nowMs] when supplied; otherwise the sum of
+ *  finished per-tool elapsed spans. Null when nothing is countable. */
+internal fun aggregateDurationMs(tools: List<ToolRun>, nowMs: Long? = null): Long? {
+    var minStart: Long? = null
+    var maxEnd: Long? = null
+    var sumMs = 0L
+    var hasFinishedPair = false
+    for (tool in tools) {
+        val start = tool.startedAt
+        val end = when {
+            tool.finishedAt != null -> tool.finishedAt
+            tool.running -> nowMs
+            else -> null
+        }
+        if (start != null && end != null && end >= start) {
+            minStart = minStart?.let { minOf(it, start) } ?: start
+            maxEnd = maxEnd?.let { maxOf(it, end) } ?: end
+            if (tool.finishedAt != null) {
+                hasFinishedPair = true
+                sumMs += end - start
+            }
+        }
+    }
+    val spanMs = minStart?.let { start -> maxEnd?.let { end -> (end - start).takeIf { it > 0L } } }
+    if (spanMs != null) return spanMs
+    return sumMs.takeIf { hasFinishedPair && it > 0L }
+}
+
+/** Aggregate pill label ([aggregateDurationMs] formatted); null when
+ *  no aggregate duration is known. */
+internal fun aggregatePillLabel(tools: List<ToolRun>, nowMs: Long? = null): String? =
+    aggregateDurationMs(tools, nowMs)?.let { formatDuration(it) }
+
+/** Whether the realtime pill ticker should run for a group/digest. */
+internal fun aggregateElapsedTickEnabled(tools: List<ToolRun>): Boolean =
+    tools.any { runningElapsedTickEnabled(it) }
+
+/** Grouped header parts: bold display [name] and the normalweight
+ *  `(count)` suffix, rendered by grouped headers as `Name (N)`. */
+internal fun groupHeaderParts(name: String, count: Int): Pair<String, String> =
+    toolDisplayName(name) to "($count)"
+
+/** Time pill shown on a block contour: rounded-full
+ *  surfaceContainerHighest fill, no border, onSurfaceVariant
+ *  labelSmall text, 8dp×2dp padding. */
+@Composable
+internal fun TimePill(label: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+/** [content] (a block contour with no border drawn) with a [TimePill]
+ *  straddling its top edge: a 10dp reserve strip above the content, the
+ *  pill aligned top-end so it sits half in the strip, half overlapping
+ *  the content's top edge. Renders [content] unwrapped when [label] is
+ *  null. */
+@Composable
+internal fun ContourWithTimePill(
+    label: String?,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    if (label == null) {
+        content()
+        return
+    }
+    Box(modifier = modifier) {
+        Box(modifier = Modifier.padding(top = 10.dp)) {
+            content()
+        }
+        TimePill(label = label, modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp))
+    }
+}
 
 /** Execution state shown by [ToolStatusIndicator]. There is no pending or
  *  cancelled flag on [ToolRun]: a benign skip (cancelled/aborted error,
@@ -433,8 +534,8 @@ fun ToolExecutionCard(
         failed -> MaterialTheme.colorScheme.error
         benign -> MaterialTheme.colorScheme.onSurfaceVariant
         tool.running -> LocalStatusColors.current.warning
-        tool.name.lowercase() in setOf("write", "edit", "apply_patch", "ast_edit") ->
-            LocalStatusColors.current.success
+        toolStatusKind(tool) == ToolStatusKind.Pending ->
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val runningAlpha = rememberRunningTitleAlpha(tool.running)
@@ -445,6 +546,7 @@ fun ToolExecutionCard(
     val statusColors = LocalStatusColors.current
 
     Box(modifier = Modifier.fillMaxWidth()) {
+        ContourWithTimePill(label = toolPillLabel(tool, runningNowMs), modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -476,26 +578,32 @@ fun ToolExecutionCard(
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                 )
                 val diffStats = diffStatsOf(presentation.diffLines)
-                val diffSuffix = formatDiffStatsSuffix(diffStats)
                 Text(
                     text = buildAnnotatedString {
-                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface.copy(alpha = runningAlpha))) {
-                            append(presentation.header.dropLast(diffSuffix.length))
+                        withStyle(
+                            SpanStyle(
+                                fontWeight = FontWeight.SemiBold,
+                                fontStyle = if (tool.name.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = runningAlpha),
+                            ),
+                        ) {
+                            append(presentation.headerName.ifBlank { presentation.header })
                         }
-                        if (presentation.collapsedInput.isNotBlank()) {
-                            append(" | ")
-                            val collapsedText = presentation.collapsedInput.withoutWorkspaceRoot(LocalWorkspaceRoot.current)
-                            append(if (tool.name.equals("todo", ignoreCase = true)) endTruncate(collapsedText) else middleTruncate(collapsedText))
+                        val workspaceRoot = LocalWorkspaceRoot.current
+                        presentation.headerSegments.forEachIndexed { index, segment ->
+                            append(if (index == 0) presentation.headerFirstJoiner else " | ")
+                            val stripped = if (segment.startsWith("$ ")) {
+                                "$ " + segment.removePrefix("$ ").withoutWorkspaceRoot(workspaceRoot)
+                            } else {
+                                segment.withoutWorkspaceRoot(workspaceRoot)
+                            }
+                            append(
+                                if (tool.name.equals("todo", ignoreCase = true)) endTruncate(stripped) else middleTruncate(stripped),
+                            )
                         }
                         presentation.factsLines.forEach { fact ->
                             append(" | ")
                             append(fact)
-                        }
-                        (toolElapsedLabel(tool) ?: runningElapsedLabel(tool, runningNowMs))?.let {
-                            withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                                append(" | ")
-                                append(it)
-                            }
                         }
                         if (showsProposedDiffSegment(tool, presentation.diffLines)) {
                             withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
@@ -510,7 +618,7 @@ fun ToolExecutionCard(
                             )
                         }
                     },
-                    style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), tool.name),
+                    style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -531,10 +639,9 @@ fun ToolExecutionCard(
                         )
                     }
                 }
-                ToolStatusIndicator(toolStatusKind(tool))
             }
             FoldVisibility(visible = expanded) {
-                Box(modifier = Modifier.padding(start = 18.dp, bottom = LocalAragentSpacingTokens.current.xs)) {
+                Box(modifier = Modifier.padding(bottom = LocalAragentSpacingTokens.current.xs)) {
                     Column {
                         ExpandedToolPreview(
                             presentation = presentation,
@@ -549,6 +656,7 @@ fun ToolExecutionCard(
                     }
                 }
             }
+        }
         }
 
         DropdownMenu(
@@ -661,6 +769,7 @@ private fun ExpandedToolPreview(
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val dimmedTodoColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val todoSuccessColor = LocalStatusColors.current.success
     val diffLines = presentation.diffLines
     var showAllLines by rememberSaveable(toolId, presentation.outputText.length) { mutableStateOf(false) }
     var showAllPayload by rememberSaveable(toolId, presentation.argsText.length) { mutableStateOf(false) }
@@ -669,7 +778,7 @@ private fun ExpandedToolPreview(
     var showDiffFullView by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
     val showTarget = shouldShowExpandedTarget(presentation, isShell, toolName)
     val hasHeaderSection = showTarget
-    Column(modifier = Modifier.fillMaxWidth().padding(end = LocalAragentSpacingTokens.current.xs), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.sm), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
         if (showTarget) {
             val root = LocalWorkspaceRoot.current
             val displayTarget = if (presentation.targetLine.startsWith("$ ")) {
@@ -679,7 +788,7 @@ private fun ExpandedToolPreview(
             }
             Text(
                 text = displayTarget,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
@@ -824,7 +933,23 @@ private fun ExpandedToolPreview(
                 keepTail = isShell,
                 wrap = isError,
                 colorForLine = if (toolName.equals("todo", ignoreCase = true)) { line ->
-                    if (todoLineDimmed(line)) dimmedTodoColor else outputColor
+                    when {
+                        isTodoErrorLine(line) -> outputColor
+                        else -> when (todoLineState(line, presentation.todoBeforeDoneTitles)) {
+                            TodoLineState.DoneBefore, TodoLineState.Pending -> dimmedTodoColor
+                            TodoLineState.DoneJustNow -> todoSuccessColor
+                            else -> outputColor
+                        }
+                    }
+                } else null,
+                decorationForLine = if (toolName.equals("todo", ignoreCase = true)) { line ->
+                    if (!isTodoErrorLine(line) &&
+                        todoLineState(line, presentation.todoBeforeDoneTitles) == TodoLineState.DoneJustNow
+                    ) {
+                        TextDecoration.LineThrough
+                    } else {
+                        TextDecoration.None
+                    }
                 } else null,
             )
         }
@@ -855,10 +980,11 @@ private fun CappedVerbatimSection(
     fontStyle: FontStyle = FontStyle.Normal,
     modifier: Modifier = Modifier,
     colorForLine: ((String) -> Color)? = null,
+    decorationForLine: ((String) -> TextDecoration)? = null,
 ) {
     val allLines = remember(text) { splitVerbatimLines(text) }
     val visibleText = visibleVerbatimLines(allLines, showAll, keepTail, EXPANDED_LINE_CAP).joinToString("\n")
-    VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth(), wrap = wrap, fontStyle = fontStyle, colorForLine = colorForLine)
+    VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth(), wrap = wrap, fontStyle = fontStyle, colorForLine = colorForLine, decorationForLine = decorationForLine)
     if (!showAll && allLines.size > EXPANDED_LINE_CAP) {
         ShowAllLinesRow(total = allLines.size) { onShowAll() }
     }
@@ -1080,6 +1206,7 @@ private fun VerbatimSection(
     wrap: Boolean = false,
     fontStyle: FontStyle = FontStyle.Normal,
     colorForLine: ((String) -> Color)? = null,
+    decorationForLine: ((String) -> TextDecoration)? = null,
 ) {
     Box(modifier = modifier) {
         if (text.isNotEmpty()) {
@@ -1094,7 +1221,10 @@ private fun VerbatimSection(
                     lines.forEach { line ->
                         Text(
                             text = line.ifEmpty { " " },
-                            style = AragentMono.label.copy(fontStyle = fontStyle),
+                            style = AragentMono.label.copy(
+                                fontStyle = fontStyle,
+                                textDecoration = decorationForLine?.invoke(line) ?: TextDecoration.None,
+                            ),
                             color = colorForLine?.invoke(line) ?: color,
                             softWrap = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -1108,7 +1238,10 @@ private fun VerbatimSection(
                         lines.forEach { line ->
                             Text(
                                 text = line.ifEmpty { " " },
-                                style = AragentMono.label.copy(fontStyle = fontStyle),
+                                style = AragentMono.label.copy(
+                                    fontStyle = fontStyle,
+                                    textDecoration = decorationForLine?.invoke(line) ?: TextDecoration.None,
+                                ),
                                 color = colorForLine?.invoke(line) ?: color,
                                 softWrap = false,
                             )

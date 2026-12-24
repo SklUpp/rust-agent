@@ -250,7 +250,7 @@ class ToolPresentationTest {
         assertEquals("Do thing", toolDisplayName("xd://demo_tools/do_thing"))
         assertEquals("Read", toolDisplayName("read"))
         val p = presentation("xd://resolve", """{"path":"demo_tools.py"}""")
-        assertEquals("Resolve", p.header)
+        assertEquals("Resolve: demo_tools.py", p.header)
     }
 
     @Test
@@ -779,26 +779,111 @@ class ToolPresentationTest {
 
     @Test
     fun todoLineDimmedClassifiesStructuredAndRawItems() {
-        // Structured glyphs: ✓/— done, ●/!/○ unfinished; headers/error normal.
+        // Dimmed = pending and completed-before (empty before snapshot:
+        // completed lines are just-now, not dimmed). In-progress ●/! and
+        // bracket active states render normal; headers/error normal.
         assertFalse(todoLineDimmed("├─ ✓ ship it"))
         assertFalse(todoLineDimmed("└─ — dropped task"))
-        assertTrue(todoLineDimmed("├─ ● ship it"))
-        assertTrue(todoLineDimmed("├─ ! blocked task"))
+        assertFalse(todoLineDimmed("├─ ● ship it"))
+        assertFalse(todoLineDimmed("├─ ! blocked task"))
         assertTrue(todoLineDimmed("└─ ○ later task"))
         assertFalse(todoLineDimmed("I. Phase one"))
         assertFalse(todoLineDimmed("error: boom"))
-        // Raw engine checkboxes (after progress-line filtering).
         assertFalse(todoLineDimmed("    - [X] done task"))
         assertFalse(todoLineDimmed("    - [x] done task"))
         assertTrue(todoLineDimmed("    - [ ] open task"))
-        assertTrue(todoLineDimmed("    - [ ] current task (in progress)"))
-        assertTrue(todoLineDimmed("    - [ ] stuck task (blocked: waiting)"))
+        assertFalse(todoLineDimmed("    - [ ] current task (in progress)"))
+        assertFalse(todoLineDimmed("    - [ ] stuck task (blocked: waiting)"))
         assertFalse(todoLineDimmed("    - [ ] old task (dropped)"))
         assertFalse(todoLineDimmed("  P:"))
-        // Bracket-status variant.
-        assertTrue(todoLineDimmed("  - ship it [in_progress] (P)"))
+        assertFalse(todoLineDimmed("  - ship it [in_progress] (P)"))
         assertTrue(todoLineDimmed("  - later task [pending] (P)"))
         assertFalse(todoLineDimmed("  - done task [completed] (P)"))
+        // With a before snapshot, previously-done lines dim.
+        assertTrue(todoLineDimmed("├─ ✓ ship it", setOf("ship it")))
+    }
+
+    @Test
+    fun todoLineStateJustNowBeforeInProgressPending() {
+        val before = setOf("old task")
+        assertEquals(TodoLineState.DoneJustNow, todoLineState("├─ ✓ ship it", before))
+        assertEquals(TodoLineState.DoneBefore, todoLineState("├─ ✓ old task", before))
+        assertEquals(TodoLineState.DoneJustNow, todoLineState("    - [X] ship it", before))
+        assertEquals(TodoLineState.DoneBefore, todoLineState("    - [X] old task", before))
+        assertEquals(TodoLineState.InProgress, todoLineState("├─ ● ship it", before))
+        assertEquals(TodoLineState.InProgress, todoLineState("├─ ! ship it — waiting", before))
+        assertEquals(TodoLineState.InProgress, todoLineState("  - ship it [in_progress] (P)", before))
+        assertEquals(TodoLineState.Pending, todoLineState("└─ ○ later task", before))
+        assertEquals(TodoLineState.Pending, todoLineState("  - later task [pending] (P)", before))
+        assertEquals(TodoLineState.Normal, todoLineState("I. Phase one", before))
+        assertEquals(TodoLineState.Normal, todoLineState("error: boom", before))
+        assertTrue(isTodoErrorLine("error: boom"))
+    }
+
+    @Test
+    fun todoBodyDedentedAndBeforeDoneDerivedFromCompletedTasks() {
+        val raw = "  P:\n    - [X] old task\n    - [X] ship it\n    - [ ] later task"
+        val p = presentation(
+            "todo",
+            """{"op":"done","task":"ship it"}""",
+            output = raw,
+        )
+        assertEquals("- [X] old task", p.primaryText.lineSequence().firstOrNull { it.contains("old task") })
+        assertEquals(setOf("old task"), p.todoBeforeDoneTitles)
+        assertEquals("- [X] ship it", dedentTodoLines("    - [X] ship it"))
+    }
+
+    @Test
+    fun headerFormatsPerTool() {
+        // edit colon path
+        val edit = presentation("edit", """{"path":"src/Foo.kt","oldText":"a","newText":"b"}""")
+        assertEquals("Edit:", edit.headerName)
+        assertEquals(listOf("src/Foo.kt"), edit.headerSegments)
+        assertEquals(" ", edit.headerFirstJoiner)
+        assertEquals("Edit: src/Foo.kt [+1/−1]", edit.header)
+        // read count plural, no path
+        val read1 = presentation("read", """{"path":"src/Foo.kt"}""", output = "content")
+        assertEquals("Read", read1.headerName)
+        assertEquals(listOf("(1 file)"), read1.headerSegments)
+        assertEquals("Read (1 file)", read1.header)
+        val read2 = presentation("read", """{"files":["a.kt","b.kt"]}""", output = "content")
+        assertEquals(listOf("(2 files)"), read2.headerSegments)
+        // glob segments with and without matched count
+        val glob = presentation("glob", """{"pattern":"*.kt","path":"src"}""", output = "a.kt\nb.kt\n")
+        assertEquals("Glob:", glob.headerName)
+        assertEquals(listOf("*.kt", "2", "src"), glob.headerSegments)
+        assertEquals("Glob: *.kt | 2 | src", glob.header)
+        val globNoCount = presentation("glob", """{"pattern":"*.kt"}""")
+        assertEquals(listOf("*.kt"), globNoCount.headerSegments)
+        // bash colon-pipe
+        val bash = presentation("bash", """{"command":"ls -la"}""", output = "x")
+        assertEquals("Bash:", bash.headerName)
+        assertEquals(listOf("$ ls -la"), bash.headerSegments)
+        assertEquals(" | ", bash.headerFirstJoiner)
+        assertEquals("Bash: | $ ls -la", bash.header)
+        // grep / ast_grep
+        val grep = presentation("grep", """{"pattern":"foo","path":"src"}""")
+        assertEquals("Grep:", grep.headerName)
+        assertEquals(listOf("foo", "src"), grep.headerSegments)
+        val astGrep = presentation("ast_grep", """{"pat":"x","path":"src"}""")
+        assertEquals("AstGrep:", astGrep.headerName)
+        assertEquals(listOf("x", "src"), astGrep.headerSegments)
+        // eval title, else language
+        assertEquals(listOf("Run checks"), presentation("eval", """{"language":"py","title":"Run checks","code":"x"}""").headerSegments)
+        assertEquals(listOf("py"), presentation("eval", """{"language":"py","code":"x"}""").headerSegments)
+        // think name only; web_search query
+        val think = presentation("think", """{"thoughts":"hi"}""", output = "hi")
+        assertEquals("Think", think.headerName)
+        assertEquals(emptyList<String>(), think.headerSegments)
+        assertEquals(listOf("kotlin coroutines"), presentation("web_search", """{"query":"kotlin coroutines"}""").headerSegments)
+        // todo current item
+        val todo = presentation(
+            "todo",
+            """{"op":"start","task":"ship it","phase":"P"}""",
+            detailsJson = """{"phases":[{"name":"P","tasks":[{"content":"ship it","status":"in_progress"}]}]}""",
+        )
+        assertEquals("Todo:", todo.headerName)
+        assertEquals(listOf("ship it"), todo.headerSegments)
     }
 
     @Test
