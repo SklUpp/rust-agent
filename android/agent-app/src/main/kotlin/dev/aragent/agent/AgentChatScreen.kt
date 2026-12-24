@@ -14,6 +14,8 @@ import kotlinx.coroutines.withContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -551,6 +553,7 @@ private fun ChatContent(
                 atContentEnd = total > 0 && !listState.canScrollForward,
                 hasItems = total > 0,
                 isLastItemVisible = jumpSnapshot.isLastItemVisible,
+                isScrollInProgress = jumpSnapshot.isScrollInProgress,
                 stickEnterPx = stickEnterPx,
                 stickExitPx = stickExitPx,
             )
@@ -1056,13 +1059,15 @@ private fun StreamingDock(
             .padding(horizontal = LocalAragentSpacingTokens.current.sm),
     ) {
         if (tailText.isNotBlank()) {
+            val tailScroll = rememberScrollState()
+            LaunchedEffect(tailText) { tailScroll.scrollTo(tailScroll.maxValue) }
             Box(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                contentAlignment = Alignment.BottomStart,
             ) {
                 Text(
                     text = tailText,
                     style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.verticalScroll(tailScroll),
                 )
             }
         }
@@ -1581,6 +1586,7 @@ internal fun nextStickToBottom(
     atContentEnd: Boolean,
     hasItems: Boolean,
     isLastItemVisible: Boolean = true,
+    isScrollInProgress: Boolean = false,
     stickEnterPx: Int,
     stickExitPx: Int,
 ): Boolean {
@@ -1588,6 +1594,7 @@ internal fun nextStickToBottom(
     if (atContentEnd) return true
     if (!isLastItemVisible) return false
     if (distancePx <= stickEnterPx) return true
+    if (isScrollInProgress) return false
     if (distancePx > stickExitPx) return false
     return prev
 }

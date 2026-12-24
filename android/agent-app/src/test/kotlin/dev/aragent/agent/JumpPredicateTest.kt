@@ -147,6 +147,27 @@ class JumpPredicateTest {
     }
 
     @Test
+    fun stickClearsWhileDraggingInDeadZone() {
+        // Regression (ReviewerScrollA P1): upward drag leaving a tall last
+        // row visible inside the dead zone must clear stick, or finger-lift
+        // snaps back. Near-bottom (<= enter) stays pinned even mid-drag.
+        assertFalse(
+            nextStickToBottom(
+                prev = true, distancePx = 200, atContentEnd = false,
+                hasItems = true, isLastItemVisible = true, isScrollInProgress = true,
+                stickEnterPx = 160, stickExitPx = 320,
+            ),
+        )
+        assertTrue(
+            nextStickToBottom(
+                prev = false, distancePx = 100, atContentEnd = false,
+                hasItems = true, isLastItemVisible = true, isScrollInProgress = true,
+                stickEnterPx = 160, stickExitPx = 320,
+            ),
+        )
+    }
+
+    @Test
     fun stickEmptyListIsFalse() {
         assertFalse(
             nextStickToBottom(
