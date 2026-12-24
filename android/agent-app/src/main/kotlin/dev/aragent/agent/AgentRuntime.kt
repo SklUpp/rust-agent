@@ -2,12 +2,16 @@ package dev.aragent.agent
 
 import kotlinx.coroutines.flow.StateFlow
 
+/** One capped drain batch: [events] in emission order, [hasMore] when the
+ *  server queue still holds more (drain again immediately, no sleep). */
+data class EventBatch(val events: List<String>, val hasMore: Boolean)
+
 /** Narrow seam between Compose/ViewModel and the `:server`/`:router` hosts. */
 interface AgentRuntime {
     val disconnected: StateFlow<Boolean>
     suspend fun connect(): Result<Unit>
     suspend fun request(raw: String): String
-    suspend fun drainEvents(): List<String>
+    suspend fun drainEvents(): EventBatch
     suspend fun setForeground(active: Boolean)
     suspend fun close()
 

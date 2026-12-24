@@ -31,13 +31,147 @@ impl EventSink for ChannelSink {
 	}
 }
 
+/// Maximum summed JSON payload bytes (`String::len` of each encoded event)
+/// returned by one [`Bridge::events`] batch. Sized well under the ~1 MiB
+/// Binder transaction limit so a batch crosses AIDL as one `String` safely.
+pub const MAX_EVENT_BATCH_BYTES: usize = 256 * 1024;
+
+/// One capped drain of the event channel.
+pub struct EventBatch {
+	pub events: Vec<String>,
+	/// True when more events remain queued after this batch; the caller
+	/// should drain again immediately instead of sleeping.
+	pub has_more: bool,
+}
+
+/// Channel receiver plus a one-event lookahead, so the batch cap can stop
+/// *before* an event that would overflow it without dropping it.
+struct EventDrain {
+	receiver: mpsc::Receiver<String>,
+	pending: Option<String>,
+	cap_bytes: usize,
+}
+
+impl EventDrain {
+	fn next_event(&mut self) -> Option<String> {
+		if let Some(event) = self.pending.take() {
+			return Some(event);
+		}
+		self.receiver.try_recv().ok()
+	}
+
+	fn has_pending(&mut self) -> bool {
+		if self.pending.is_some() {
+			return true;
+		}
+		match self.receiver.try_recv() {
+			Ok(event) => {
+				self.pending = Some(event);
+				true
+			},
+			Err(_) => false,
+		}
+	}
+
+	/// Pop events in order until the next one would push the summed payload
+	/// past `cap_bytes`. A single event larger than the cap is returned alone
+	/// (never split mid-JSON); see the residual-risk note on
+	/// [`Bridge::events`].
+	fn drain_batch(&mut self) -> EventBatch {
+		let mut events = Vec::new();
+		let mut bytes = 0_usize;
+		while let Some(event) = self.next_event() {
+			let len = event.len();
+			if !events.is_empty() && bytes.saturating_add(len) > self.cap_bytes {
+				self.pending = Some(event);
+				break;
+			}
+			bytes = bytes.saturating_add(len);
+			events.push(event);
+			if bytes >= self.cap_bytes {
+				break;
+			}
+		}
+		let has_more = self.has_pending();
+		EventBatch { events, has_more }
+	}
+}
+
+#[cfg(test)]
+mod event_batch_tests {
+	use super::{EventBatch, EventDrain, MAX_EVENT_BATCH_BYTES};
+	use std::sync::mpsc;
+
+	fn drain_with(payloads: Vec<String>, cap: usize) -> (mpsc::Sender<String>, EventDrain) {
+		let (sender, receiver) = mpsc::channel();
+		for payload in &payloads {
+			sender.send(payload.clone()).expect("send fixture event");
+		}
+		(sender, EventDrain { receiver, pending: None, cap_bytes: cap })
+	}
+
+	fn contents(batch: &EventBatch) -> Vec<&str> {
+		batch.events.iter().map(String::as_str).collect()
+	}
+
+	#[test]
+	fn splits_past_cap_preserving_order_and_content() {
+		let payloads = vec!["a".repeat(10), "b".repeat(10), "c".repeat(10), "d".repeat(10)];
+		let (_sender, mut drain) = drain_with(payloads, 25);
+
+		let first = drain.drain_batch();
+		assert_eq!(contents(&first), vec!["a".repeat(10).as_str(), "b".repeat(10).as_str()]);
+		assert!(first.has_more);
+
+		let second = drain.drain_batch();
+		assert_eq!(contents(&second), vec!["c".repeat(10).as_str(), "d".repeat(10).as_str()]);
+		assert!(!second.has_more);
+	}
+
+	#[test]
+	fn exact_cap_fit_is_single_batch_without_more() {
+		let (_sender, mut drain) = drain_with(vec!["x".repeat(10), "y".repeat(15)], 25);
+
+		let batch = drain.drain_batch();
+
+		assert_eq!(batch.events.len(), 2);
+		assert!(!batch.has_more);
+	}
+
+	#[test]
+	fn oversized_single_event_returned_alone_unsplit() {
+		let big = "z".repeat(MAX_EVENT_BATCH_BYTES + 1);
+		let (_sender, mut drain) =
+			drain_with(vec![big.clone(), "after".to_string()], MAX_EVENT_BATCH_BYTES);
+
+		let first = drain.drain_batch();
+		assert_eq!(first.events.len(), 1);
+		assert_eq!(first.events[0], big);
+		assert!(first.has_more);
+
+		let second = drain.drain_batch();
+		assert_eq!(contents(&second), vec!["after"]);
+		assert!(!second.has_more);
+	}
+
+	#[test]
+	fn empty_channel_is_empty_batch_without_more() {
+		let (_sender, mut drain) = drain_with(Vec::new(), MAX_EVENT_BATCH_BYTES);
+
+		let batch = drain.drain_batch();
+
+		assert!(batch.events.is_empty());
+		assert!(!batch.has_more);
+	}
+}
+
 /// Testable host boundary with no Android dependencies.
 pub struct Bridge {
 	runtime: tokio::runtime::Runtime,
 	host: Arc<AppHost>,
 	approval: Arc<ApprovalQueue>,
 	ask: Arc<AskQueue>,
-	events: Mutex<mpsc::Receiver<String>>,
+	events: Mutex<EventDrain>,
 }
 
 impl Bridge {
@@ -99,7 +233,17 @@ impl Bridge {
 			.thread_name("aragent-engine")
 			.build()
 			.map_err(|error| ApiError::internal(format!("runtime initialization failed: {error}")))?;
-		Ok(Self { runtime, host, approval, ask, events: Mutex::new(receiver) })
+		Ok(Self {
+			runtime,
+			host,
+			approval,
+			ask,
+			events: Mutex::new(EventDrain {
+				receiver,
+				pending: None,
+				cap_bytes: MAX_EVENT_BATCH_BYTES,
+			}),
+		})
 	}
 
 	/// Executes one protocol command frame and returns one response frame.
@@ -119,13 +263,21 @@ impl Bridge {
 		encode_response(&id, result)
 	}
 
+	/// Returns the next capped batch of queued events (see
+	/// [`MAX_EVENT_BATCH_BYTES`]) in emission order. `has_more` is true
+	/// whenever the channel still holds events after this batch.
+	///
+	/// Residual risk: a single event larger than the cap is returned alone,
+	/// unsplit (truncating it would corrupt its JSON). Such an event can
+	/// still exceed the Binder/AIDL limit in the pathological case.
+	/// In practice event payloads are bounded upstream: the engine default
+	/// `max_output_bytes` is 256 KiB (tool results, the dominant payload,
+	/// are capped to it), though e.g. assistant text is bounded by the
+	/// separate 1 MiB `max_text_bytes`.
 	#[must_use]
-	pub fn events(&self) -> Vec<String> {
-		let receiver = self
-			.events
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner);
-		receiver.try_iter().collect()
+	pub fn events(&self) -> EventBatch {
+		let mut drain = self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		drain.drain_batch()
 	}
 
 	pub fn set_foreground(&self, active: bool) {

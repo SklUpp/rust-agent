@@ -21,10 +21,11 @@ class RewindControllerTest {
 
         override suspend fun connect(): Result<Unit> = Result.success(Unit)
         override suspend fun request(raw: String): String = ""
-        override suspend fun drainEvents(): List<String> {
+        override suspend fun drainEvents(): EventBatch {
             drainCalls++
-            if (neverEmpty) return listOf("stale")
-            return remaining.removeFirstOrNull() ?: emptyList()
+            if (neverEmpty) return EventBatch(listOf("stale"), hasMore = true)
+            val batch = remaining.removeFirstOrNull() ?: emptyList()
+            return EventBatch(batch, hasMore = remaining.isNotEmpty())
         }
         override suspend fun setForeground(active: Boolean) = Unit
         override suspend fun close() = Unit
@@ -182,9 +183,9 @@ class RewindControllerTest {
 
     @Test
     fun drainIsBoundedWhenQueueNeverEmpties() = runTest {
-        // :56 — while (nonEmpty && drains++ < 100): the call that makes
-        // drains reach 100 still runs drainEvents() once more, so a
-        // permanently non-empty queue is polled exactly 101 times.
+        // Bounded loop: the call on which the counter reaches 100 still
+        // runs drainEvents() before breaking, so a permanently non-empty
+        // queue (events present, hasMore set) is polled exactly 101 times.
         val controller = RewindController()
         val runtime = FakeRuntime(emptyList(), neverEmpty = true)
 

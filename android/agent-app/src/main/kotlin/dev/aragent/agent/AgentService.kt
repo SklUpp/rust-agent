@@ -58,7 +58,7 @@ class AgentService : Service() {
             AgentNative.drainEvents()
         }.getOrElse {
             Log.e(TAG, "drainEvents failed", it)
-            "[]"
+            """{"events":[],"hasMore":false}"""
         }
 
         override fun setForeground(active: Boolean) {

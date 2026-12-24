@@ -16,6 +16,10 @@ use crate::Bridge;
 
 static BRIDGE: Mutex<Option<Arc<Bridge>>> = Mutex::new(None);
 
+/// Empty drain payload in the current wire format (see
+/// [`crate::bridge::EventBatch`]); also the panic/no-bridge fallback.
+const EMPTY_EVENT_BATCH_JSON: &str = r#"{"events":[],"hasMore":false}"#;
+
 fn error_json(message: &str) -> String {
 	json!({"ok": false, "error": message}).to_string()
 }
@@ -136,12 +140,12 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeDrainEvents<'loc
 	mut env: EnvUnowned<'local>,
 	_this: JObject<'local>,
 ) -> JString<'local> {
-	respond(&mut env, "[]".to_string(), |_env| {
+	respond(&mut env, EMPTY_EVENT_BATCH_JSON.to_string(), |_env| {
 		let Some(bridge) = bridge() else {
-			return "[]".to_string();
+			return EMPTY_EVENT_BATCH_JSON.to_string();
 		};
-		let events = bridge.events();
-		serde_json::to_string(&events).unwrap_or_else(|_| "[]".to_string())
+		let batch = bridge.events();
+		json!({ "events": batch.events, "hasMore": batch.has_more }).to_string()
 	})
 }
 

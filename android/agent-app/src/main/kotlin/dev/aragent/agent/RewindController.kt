@@ -53,7 +53,10 @@ internal class RewindController {
      *  unsuppression. */
     suspend fun drain(runtime: AgentRuntime) {
         var drains = 0
-        while (runtime.drainEvents().isNotEmpty() && drains++ < 100) {
+        while (true) {
+            val batch = runtime.drainEvents()
+            if (batch.events.isEmpty() && !batch.hasMore) break
+            if (drains++ >= 100) break
         }
     }
 }

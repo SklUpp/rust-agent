@@ -1,0 +1,57 @@
+package dev.aragent.agent
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EventBatchParserTest {
+
+    @Test
+    fun parsesObjectFormWithHasMore() {
+        val batch = parseEventBatch("""{"events":["a","b"],"hasMore":true}""")
+
+        assertEquals(listOf("a", "b"), batch.events)
+        assertTrue(batch.hasMore)
+    }
+
+    @Test
+    fun parsesObjectFormExhaustedAndMissingHasMore() {
+        val exhausted = parseEventBatch("""{"events":[],"hasMore":false}""")
+        val missing = parseEventBatch("""{"events":["a"]}""")
+
+        assertEquals(emptyList<String>(), exhausted.events)
+        assertFalse(exhausted.hasMore)
+        assertEquals(listOf("a"), missing.events)
+        assertFalse(missing.hasMore)
+    }
+
+    @Test
+    fun parsesLegacyBareArrayAsExhausted() {
+        val batch = parseEventBatch("""["a","b"]""")
+
+        assertEquals(listOf("a", "b"), batch.events)
+        assertFalse(batch.hasMore)
+    }
+
+    @Test
+    fun malformedPayloadIsEmptyExhaustedBatch() {
+        val batch = parseEventBatch("not json")
+
+        assertEquals(emptyList<String>(), batch.events)
+        assertFalse(batch.hasMore)
+    }
+
+    @Test
+    fun detectsTransactionTooLargeByMessageAndCause() {
+        assertTrue(
+            isTransactionTooLarge(RuntimeException("TransactionTooLargeException: buffer full")),
+        )
+        assertTrue(
+            isTransactionTooLarge(
+                RuntimeException("binder", IllegalStateException("TransactionTooLarge")),
+            ),
+        )
+        assertFalse(isTransactionTooLarge(RuntimeException("server died")))
+    }
+}

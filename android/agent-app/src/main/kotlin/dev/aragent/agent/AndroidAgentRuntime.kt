@@ -38,6 +38,40 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+/** Parses one `drainEvents` payload. Current wire format is
+ *  `{"events":[...],"hasMore":bool}`; a legacy bare JSON array is also
+ *  accepted (hasMore=false) for transition safety. Malformed input
+ *  yields an empty, exhausted batch. */
+internal fun parseEventBatch(raw: String): EventBatch {
+    val root = runCatching { Json.parseToJsonElement(raw) }.getOrNull()
+        ?: return EventBatch(emptyList(), hasMore = false)
+    fun strings(array: JsonArray): List<String> =
+        array.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+    return when (root) {
+        is JsonObject -> EventBatch(
+            events = (root["events"] as? JsonArray)?.let(::strings) ?: emptyList(),
+            hasMore = (root["hasMore"] as? JsonPrimitive)?.booleanOrNull ?: false,
+        )
+        is JsonArray -> EventBatch(events = strings(root), hasMore = false)
+        else -> EventBatch(emptyList(), hasMore = false)
+    }
+}
+
+/** True when [error] (or a cause) is a Binder `TransactionTooLarge`
+ *  failure — a payload-size signal, never a dead-server signal. */
+internal fun isTransactionTooLarge(error: Throwable): Boolean {
+    var current: Throwable? = error
+    while (current != null) {
+        if (current.javaClass.name.contains("TransactionTooLarge") ||
+            current.message?.contains("TransactionTooLarge") == true
+        ) {
+            return true
+        }
+        current = current.cause
+    }
+    return false
+}
+
 /**
  * Android host: starts `:router`, binds `:server` through AIDL, and forwards
  * the JSON protocol. It never links `libaragent_android.so` in the UI process.
@@ -225,21 +259,24 @@ internal class AndroidAgentRuntime(
         }
     }
 
-    override suspend fun drainEvents(): List<String> = withContext(Dispatchers.IO) {
-        val proxy = service ?: return@withContext emptyList()
+    override suspend fun drainEvents(): EventBatch = withContext(Dispatchers.IO) {
+        val proxy = service ?: return@withContext EventBatch(emptyList(), hasMore = false)
         val raw = try {
             proxy.drainEvents()
         } catch (error: RemoteException) {
-            handleConnectionLost(proxy)
-            return@withContext emptyList()
-        } catch (error: Throwable) {
-            return@withContext emptyList()
-        }
-        runCatching {
-            (Json.parseToJsonElement(raw) as JsonArray).mapNotNull { element ->
-                (element as? JsonPrimitive)?.contentOrNull
+            if (isTransactionTooLarge(error)) {
+                NativeLog.w("drainEvents: transaction too large, keeping connection")
+                return@withContext EventBatch(emptyList(), hasMore = false)
             }
-        }.getOrDefault(emptyList())
+            handleConnectionLost(proxy)
+            return@withContext EventBatch(emptyList(), hasMore = false)
+        } catch (error: Throwable) {
+            if (isTransactionTooLarge(error)) {
+                NativeLog.w("drainEvents: transaction too large, keeping connection")
+            }
+            return@withContext EventBatch(emptyList(), hasMore = false)
+        }
+        parseEventBatch(raw)
     }
 
     override suspend fun setForeground(active: Boolean) {

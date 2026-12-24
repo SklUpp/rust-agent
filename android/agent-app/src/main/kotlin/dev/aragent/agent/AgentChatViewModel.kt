@@ -2426,7 +2426,8 @@ class AgentChatViewModel(
                 }
                 val batchEpoch = rewindController.epoch
                 val batchSessionId = _state.value.sessionId
-                val rawEvents = runtime.drainEvents()
+                val drained = runtime.drainEvents()
+                val rawEvents = drained.events
                 var malformedDurable = false
                 val events = if (rawEvents.isEmpty()) {
                     emptyList()
@@ -2465,7 +2466,12 @@ class AgentChatViewModel(
                     handleDisconnected()
                     break
                 }
-                awaitPollDelay()
+                // A capped batch with hasMore still queued drains again
+                // immediately; only an exhausted batch sleeps. An empty
+                // batch never spins even if hasMore is (incorrectly) set.
+                if (!drained.hasMore || rawEvents.isEmpty()) {
+                    awaitPollDelay()
+                }
             }
         }
     }
