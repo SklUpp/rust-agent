@@ -298,10 +298,16 @@ fn referenced_blob_shas(sessions_dir: &Path) -> Option<HashSet<String>> {
 				}
 			}
 			// Keep a tail longer than prefix+64 so boundary-straddling
-			// markers match on the next chunk.
+			// markers match on the next chunk. Advance to the next
+			// char boundary: journals carry Cyrillic/emoji text and a
+			// fixed byte offset can land mid-codepoint.
 			let keep = blob::BLOB_MARKER_PREFIX.len() + 64;
 			carry = if text.len() > keep {
-				text[text.len() - keep..].to_owned()
+				let mut start = text.len() - keep;
+				while start < text.len() && !text.is_char_boundary(start) {
+					start += 1;
+				}
+				text[start..].to_owned()
 			} else {
 				text
 			};
@@ -1804,6 +1810,24 @@ mod tests {
 		assert!(referenced.contains(&sha), "boundary marker found: {referenced:?}");
 		assert!(referenced.contains(&sha2), "inline marker found: {referenced:?}");
 		assert_eq!(referenced.len(), 2);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn referenced_blob_shas_handles_multibyte_text() {
+		let dir = temp_dir("aragent-store-refscan-utf8");
+		fs::create_dir_all(&dir).expect("dir");
+		let sha = "b".repeat(64);
+		// Cyrillic/emoji filler sized so the carry cut lands inside a
+		// multi-byte character: the scan must advance to a boundary
+		// instead of panicking.
+		let mut content = "\u{444}".repeat(40_000);
+		content.push_str(blob::BLOB_MARKER_PREFIX);
+		content.push_str(&sha);
+		content.push_str(&"\u{1f600}".repeat(50));
+		fs::write(dir.join("s-refscan8.jsonl"), content).expect("journal");
+		let referenced = referenced_blob_shas(&dir).expect("scan");
+		assert!(referenced.contains(&sha), "marker found: {referenced:?}");
 		let _ = fs::remove_dir_all(&dir);
 	}
 }

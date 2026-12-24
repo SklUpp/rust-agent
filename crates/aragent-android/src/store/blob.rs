@@ -164,20 +164,21 @@ impl BlobStore {
 			}
 			let current = fs::metadata(&trash).ok().and_then(|meta| meta.modified().ok());
 			if current == Some(observed) {
-				// Still aged: restore first, then re-check. A put
-				// that found the path missing stores a fresh copy
-				// at the real path; restoring must not clobber it,
-				// and the put-side existence re-check guards the
-				// digest it returns.
-				let _ = fs::rename(&trash, entry.path());
-				let recheck = fs::metadata(entry.path())
-					.ok()
-					.and_then(|meta| meta.modified().ok());
-				if recheck == Some(observed) && fs::remove_file(entry.path()).is_ok() {
+				// Untouched: delete the trash copy directly. The
+				// canonical path is either absent (deleted) or a
+				// fresh copy a concurrent put just stored — never
+				// restore over it.
+				if fs::remove_file(&trash).is_ok() {
 					deleted += 1;
 				}
 			} else {
-				let _ = fs::rename(&trash, entry.path());
+				// Touched after our first stat: restore only when
+				// no fresh copy landed at the canonical path.
+				if !entry.path().exists() {
+					let _ = fs::rename(&trash, entry.path());
+				} else {
+					let _ = fs::remove_file(&trash);
+				}
 			}
 		}
 		if deleted > 0 {
