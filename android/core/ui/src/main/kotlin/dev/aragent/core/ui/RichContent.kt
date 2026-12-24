@@ -1,6 +1,5 @@
 package dev.aragent.core.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
@@ -129,7 +128,7 @@ fun MarkdownText(
                                 modifier = Modifier
                                     .width(3.dp)
                                     .fillMaxHeight()
-                                    .background(MaterialTheme.colorScheme.primary),
+                                    .background(MaterialTheme.colorScheme.onSurfaceVariant),
                             )
                             Text(
                                 text = rememberInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg),
@@ -182,7 +181,6 @@ private fun TableBlock(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(LocalAragentSpacingTokens.current.hairline, borderColor),
         modifier = Modifier
             .fillMaxWidth()
             .clickable { showFullView = true }

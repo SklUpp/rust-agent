@@ -12,7 +12,6 @@ import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -1199,7 +1198,6 @@ private fun QueuedPromptChip(text: String, steering: Boolean, onRemove: () -> Un
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -1209,7 +1207,7 @@ private fun QueuedPromptChip(text: String, steering: Boolean, onRemove: () -> Un
             Text(
                 text = stringResource(if (steering) R.string.queued_steering_label else R.string.queued_label),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(end = LocalAragentSpacingTokens.current.xs),
             )
             Text(
@@ -1508,7 +1506,6 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -1791,7 +1788,7 @@ internal fun buildTimelineRows(
         // running tools included; size == 1 stays a plain tool card.
         val runs = toolRunIndices(entries).filter { it.size >= 2 }
         val digestByFirst = runs.associateBy { run -> run.first() }
-        val swallowed = runs.flatten().toSet() - runs.map { run -> run.first() }.toSet()
+        val swallowed = runs.flatten().toSet()
         entries.forEachIndexed { i, entry ->
             digestByFirst[i]?.let { runIndices ->
                 val tools = runIndices.map { runIndex ->

@@ -81,7 +81,7 @@ fun ChatStatusBar(
     }
     val statusTint = when (statusKind) {
         ChatStatusKind.Ready -> statusColors.success
-        ChatStatusKind.Working -> MaterialTheme.colorScheme.primary
+        ChatStatusKind.Working -> statusColors.warning
         ChatStatusKind.Paused -> statusColors.warning
         ChatStatusKind.Stopped -> MaterialTheme.colorScheme.onSurfaceVariant
         ChatStatusKind.Unreachable -> MaterialTheme.colorScheme.error

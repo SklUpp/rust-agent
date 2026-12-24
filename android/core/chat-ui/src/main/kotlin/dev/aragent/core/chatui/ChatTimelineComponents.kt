@@ -386,11 +386,7 @@ fun AssistantMessageCard(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    if (compact) {
-                        markdown()
-                    } else {
-                        SelectionContainer { markdown() }
-                    }
+                    SelectionContainer { markdown() }
                 }
 
                 val turnMetaModel = modelName?.takeIf { it.isNotBlank() }
