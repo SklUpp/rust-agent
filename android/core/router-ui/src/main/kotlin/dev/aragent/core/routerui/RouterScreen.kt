@@ -71,7 +71,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebResourceErrorCompat
@@ -79,6 +78,7 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewClientCompat
 import androidx.webkit.WebViewFeature
 import dev.aragent.core.ui.AragentDimensTokens
+import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.AragentSpacingTokens
 import dev.aragent.core.ui.EmptyStateCard
 import dev.aragent.core.ui.ErrorBannerCard
@@ -183,8 +183,7 @@ fun RouterScreen(
                     )
                     Text(
                         text = "$origin:${state.expectedPort}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
+                        style = AragentMono.body,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

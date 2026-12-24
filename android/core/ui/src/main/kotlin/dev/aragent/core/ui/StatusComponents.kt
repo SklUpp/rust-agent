@@ -45,7 +45,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -223,8 +222,7 @@ fun ErrorBannerCard(
                     SelectionContainer {
                         Text(
                             text = errorText,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
+                            style = AragentMono.body,
                             modifier = Modifier
                                 .verticalScroll(rememberScrollState())
                                 .horizontalScroll(rememberScrollState())

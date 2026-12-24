@@ -48,7 +48,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
@@ -389,7 +388,7 @@ private fun AnnotatedString.Builder.appendInlineSegment(
                 if (end > i + 1) {
                     withStyle(
                         SpanStyle(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = AragentMono.label.fontFamily,
                             fontSize = AragentMono.label.fontSize,
                             background = codeBg,
                             color = codeFg,
@@ -453,9 +452,8 @@ fun CodeBlockCard(
             ) {
                 Text(
                     text = language.ifBlank { "code" },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = AragentMono.label,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontFamily = FontFamily.Monospace,
                 )
                 TextButton(
                     onClick = {
