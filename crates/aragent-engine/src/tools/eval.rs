@@ -1,4 +1,4 @@
-use std::{future::Future, path::PathBuf, pin::Pin};
+use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
 
 use serde_json::{Value, json};
 
@@ -9,13 +9,15 @@ use crate::{
 		truncate_text,
 	},
 	domain::{ApiError, ErrorCode, Result, unique_id},
-	ports::{Tool, ToolContext, ToolExecution, is_cancelled},
+	ports::{EvalKernelRequest, Tool, ToolContext, ToolExecution, is_cancelled},
 };
 
-/// `eval` tool: stateless python3 cell via Workspace+Shell ports
-/// (OMP eval py backend narrowed: no persistent kernel, no js/rb/jl,
-/// reset is a no-op — see tool description). The pi-shell `tool.<name>()`
-/// bridge inside cells is a separate host mechanism, unchanged here.
+/// `eval` tool: python3 cell via the host [`EvalKernelPort`] when one is
+/// configured (per-call or session kernel), else the legacy stateless
+/// shell path (temp file + shared shell). A port reporting
+/// `ErrorCode::NotFound` (no resolved interpreter) falls back to the
+/// shell path unchanged. The pi-shell `tool.<name>()` bridge inside
+/// cells is a separate host mechanism, unchanged here.
 pub struct EvalTool;
 
 impl Tool for EvalTool {
@@ -76,6 +78,35 @@ impl Tool for EvalTool {
 			let timeout = eval_timeout_duration(&args)?;
 			let file_name = format!("eval-{}.py", unique_id("e"));
 			let root = ctx.workspace.root().map(PathBuf::from);
+			let reset = optional_bool(&args, "reset")?.unwrap_or(false);
+			if let Some(port) = &ctx.eval_kernel {
+				let request = EvalKernelRequest {
+					code: code.to_string(),
+					session_id: ctx.session_id.clone(),
+					reset,
+					timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+					cwd: root.clone().unwrap_or_default(),
+					max_output_bytes: max,
+					cancel: ctx.cancel.clone(),
+				};
+				match port.eval_python(request).await {
+					Ok(outcome) => {
+						return Ok(execution_from_output(
+							outcome.output,
+							outcome.exit_code,
+							outcome.timed_out,
+							outcome.truncated,
+							timeout,
+							max,
+							!outcome.persistent,
+						));
+					},
+					// No resolved interpreter on the host: keep the legacy
+					// shell path (with its exit-127 hint) byte-identical.
+					Err(error) if error.code == ErrorCode::NotFound => {},
+					Err(error) => return Err(error),
+				}
+			}
 			// Temp cells live under the workspace temp dir when the host
 			// exposes one: strip the root prefix to get the
 			// workspace-relative path `write_text`/`remove_file` take,
@@ -127,66 +158,348 @@ impl Tool for EvalTool {
 				.await;
 			let _ = ctx.workspace.remove_file(&rel).await;
 			let output = outcome?;
-			let combined = combine_output(&output);
-			let (mut content, truncated) = truncate_text(&combined, max);
-			// OMP eval.ts append rules: a nonzero exit appends
-			// `\n\nCommand exited with code {n}` to real output, or
-			// stands alone when there is none (no "(no output)"
-			// placeholder); timeouts append the bracketed line.
-			if output.timed_out {
-				let notice = command_timeout_notice(Some(timeout));
-				if content.is_empty() {
-					content = notice;
-				} else {
-					content.push_str("\n\n");
-					content.push_str(&notice);
-				}
-			} else if let Some(code) = output.exit_code {
-				if code != 0 {
-					if content.is_empty() {
-						content = format!("Command exited with code {code}");
-					} else {
-						content.push_str(&format!("\n\nCommand exited with code {code}"));
-					}
-					if code == 127 {
-						content.push_str("\nbundled python3 unavailable in this build");
-					}
-				} else if content.is_empty() {
-					content = "(no output)".to_string();
-				}
-			} else {
-				if content.is_empty() {
-					content = "(no output)".to_string();
-				}
-				content.push_str("\n[Exit code: unknown]");
-			}
-			let mut details = json!({"language": "py", "stateless": true});
-			if let Some(code) = output.exit_code {
-				details["exit_code"] = json!(code);
-			}
-			if output.timed_out {
-				details["timed_out"] = json!(true);
-			}
-			let mut execution = ToolExecution {
-				ok: true,
-				content: Some(content),
-				error: None,
-				truncated: truncated || output.truncated,
-				edit_context_before: None,
-				edit_context_after: None,
-				details: Some(details),
-			};
-			if output.timed_out {
-				execution.ok = false;
-				execution.error = Some(ApiError::new(ErrorCode::Timeout, "eval timed out"));
-			} else if output.exit_code != Some(0) {
-				execution.ok = false;
-				execution.error = Some(ApiError::new(
-					ErrorCode::CommandFailed,
-					format!("eval exited with {:?}", output.exit_code),
-				));
-			}
-			Ok(execution)
+			Ok(execution_from_output(
+				combine_output(&output),
+				output.exit_code,
+				output.timed_out,
+				output.truncated,
+				timeout,
+				max,
+				true,
+			))
 		})
+	}
+}
+
+/// Build the `eval` [`ToolExecution`] from settled output, shared by the
+/// shell path and the kernel port so both report identical content rules
+/// and details (`language`/`stateless`/`exit_code`/`timed_out`).
+fn execution_from_output(
+	combined: String,
+	exit_code: Option<i32>,
+	timed_out: bool,
+	truncated_flag: bool,
+	timeout: Duration,
+	max: usize,
+	stateless: bool,
+) -> ToolExecution {
+	let (mut content, truncated) = truncate_text(&combined, max);
+	// OMP eval.ts append rules: a nonzero exit appends
+	// `\n\nCommand exited with code {n}` to real output, or
+	// stands alone when there is none (no "(no output)"
+	// placeholder); timeouts append the bracketed line.
+	if timed_out {
+		let notice = command_timeout_notice(Some(timeout));
+		if content.is_empty() {
+			content = notice;
+		} else {
+			content.push_str("\n\n");
+			content.push_str(&notice);
+		}
+	} else if let Some(code) = exit_code {
+		if code != 0 {
+			if content.is_empty() {
+				content = format!("Command exited with code {code}");
+			} else {
+				content.push_str(&format!("\n\nCommand exited with code {code}"));
+			}
+			if code == 127 {
+				content.push_str("\nbundled python3 unavailable in this build");
+			}
+		} else if content.is_empty() {
+			content = "(no output)".to_string();
+		}
+	} else {
+		if content.is_empty() {
+			content = "(no output)".to_string();
+		}
+		content.push_str("\n[Exit code: unknown]");
+	}
+	let mut details = json!({"language": "py", "stateless": stateless});
+	if !stateless {
+		details["persistent"] = json!(true);
+	}
+	if let Some(code) = exit_code {
+		details["exit_code"] = json!(code);
+	}
+	if timed_out {
+		details["timed_out"] = json!(true);
+	}
+	let mut execution = ToolExecution {
+		ok: true,
+		content: Some(content),
+		error: None,
+		truncated: truncated || truncated_flag,
+		edit_context_before: None,
+		edit_context_after: None,
+		details: Some(details),
+	};
+	if timed_out {
+		execution.ok = false;
+		execution.error = Some(ApiError::new(ErrorCode::Timeout, "eval timed out"));
+	} else if exit_code != Some(0) {
+		execution.ok = false;
+		execution.error = Some(ApiError::new(
+			ErrorCode::CommandFailed,
+			format!("eval exited with {exit_code:?}"),
+		));
+	}
+	execution
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::ports::{
+		CancelSignal, EvalKernelOutcome, EvalKernelPort, FileSearch, GrepRequest, Workspace,
+	};
+	use async_trait::async_trait;
+	use std::{
+		path::{Path, PathBuf},
+		sync::{Arc, Mutex},
+	};
+
+	struct FakeWorkspace {
+		root: Option<PathBuf>,
+	}
+
+	#[async_trait]
+	impl Workspace for FakeWorkspace {
+		async fn read_text(
+			&self,
+			_path: &str,
+			_offset: Option<usize>,
+			_limit: Option<usize>,
+		) -> Result<String> {
+			Err(ApiError::new(ErrorCode::NotFound, "file not found"))
+		}
+
+		async fn write_text(&self, _path: &str, _content: &str) -> Result<()> {
+			Ok(())
+		}
+
+		async fn edit_text(&self, _path: &str, _old: &str, _new: &str) -> Result<()> {
+			Err(ApiError::internal("unused"))
+		}
+
+		fn root(&self) -> Option<&Path> {
+			self.root.as_deref()
+		}
+	}
+
+	struct FakeFileSearch;
+
+	#[async_trait]
+	impl FileSearch for FakeFileSearch {
+		async fn list_files(
+			&self,
+			_pattern: Option<&str>,
+			_sub_path: Option<&str>,
+			_hidden: bool,
+			_gitignore: bool,
+			_limit: usize,
+			_cancel: CancelSignal,
+		) -> Result<Vec<String>> {
+			Ok(Vec::new())
+		}
+
+		async fn grep_text(&self, _request: &GrepRequest, _cancel: CancelSignal) -> Result<String> {
+			Ok(String::new())
+		}
+
+		async fn ast_grep_text(
+			&self,
+			_pat: &str,
+			_sub_path: Option<&str>,
+			_skip: usize,
+			_cancel: CancelSignal,
+		) -> Result<String> {
+			Ok(String::new())
+		}
+	}
+
+	#[derive(Debug, Clone)]
+	struct Recorded {
+		code: String,
+		session_id: String,
+		reset: bool,
+		timeout_ms: u64,
+		cwd: PathBuf,
+	}
+
+	struct FakePort {
+		recorded: Arc<Mutex<Vec<Recorded>>>,
+		respond: Result<EvalKernelOutcome, (ErrorCode, String)>,
+	}
+
+	#[async_trait]
+	impl EvalKernelPort for FakePort {
+		async fn eval_python(&self, request: EvalKernelRequest) -> Result<EvalKernelOutcome> {
+			self.recorded.lock().expect("recorded").push(Recorded {
+				code: request.code.clone(),
+				session_id: request.session_id.clone(),
+				reset: request.reset,
+				timeout_ms: request.timeout_ms,
+				cwd: request.cwd.clone(),
+			});
+			match &self.respond {
+				Ok(outcome) => Ok(outcome.clone()),
+				Err((code, message)) => Err(ApiError::new(*code, message.clone())),
+			}
+		}
+	}
+
+	fn test_ctx(
+		port: Option<Arc<dyn EvalKernelPort>>,
+	) -> (ToolContext<'static>, tokio::sync::watch::Sender<bool>) {
+		let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+		let mut ctx = ToolContext::new(
+			Arc::new(FakeWorkspace { root: Some(PathBuf::from("/ws")) }),
+			Arc::new(FakeFileSearch),
+			cancel_rx,
+			4096,
+		);
+		ctx.session_id = "sess-1".to_string();
+		ctx.eval_kernel = port;
+		(ctx, cancel_tx)
+	}
+
+	fn outcome(output: &str, exit_code: Option<i32>, persistent: bool) -> EvalKernelOutcome {
+		EvalKernelOutcome {
+			output: output.to_string(),
+			exit_code,
+			timed_out: false,
+			truncated: false,
+			persistent,
+		}
+	}
+
+	#[tokio::test]
+	async fn port_receives_request_and_maps_success() {
+		let recorded = Arc::new(Mutex::new(Vec::new()));
+		let port: Arc<dyn EvalKernelPort> = Arc::new(FakePort {
+			recorded: Arc::clone(&recorded),
+			respond: Ok(outcome("42\n", Some(0), false)),
+		});
+		let (ctx, _cancel_tx) = test_ctx(Some(port));
+		let execution = EvalTool
+			.execute(
+				&ctx,
+				json!({"language": "py", "code": "print(42)", "reset": true, "timeout": 7}),
+			)
+			.await
+			.expect("kernel execution");
+		assert!(execution.ok);
+		assert_eq!(execution.content.as_deref(), Some("42\n"));
+		let details = execution.details.expect("details");
+		assert_eq!(details["language"], "py");
+		assert_eq!(details["stateless"], true);
+		assert_eq!(details["exit_code"], 0);
+		let recorded = recorded.lock().expect("recorded");
+		assert_eq!(recorded.len(), 1);
+		assert_eq!(recorded[0].code, "print(42)");
+		assert_eq!(recorded[0].session_id, "sess-1");
+		assert!(recorded[0].reset);
+		assert_eq!(recorded[0].timeout_ms, 7_000);
+		assert_eq!(recorded[0].cwd, PathBuf::from("/ws"));
+	}
+
+	#[tokio::test]
+	async fn port_error_exit_and_persistent_details() {
+		let port: Arc<dyn EvalKernelPort> = Arc::new(FakePort {
+			recorded: Arc::new(Mutex::new(Vec::new())),
+			respond: Ok(outcome("boom\n", Some(1), true)),
+		});
+		let (ctx, _cancel_tx) = test_ctx(Some(port));
+		let execution = EvalTool
+			.execute(&ctx, json!({"language": "py", "code": "raise SystemExit(1)"}))
+			.await
+			.expect("kernel execution");
+		assert!(!execution.ok);
+		assert_eq!(
+			execution.error.expect("error").code,
+			ErrorCode::CommandFailed
+		);
+		assert_eq!(
+			execution.content.as_deref(),
+			Some("boom\n\n\nCommand exited with code 1")
+		);
+		let details = execution.details.expect("details");
+		assert_eq!(details["stateless"], false);
+		assert_eq!(details["persistent"], true);
+		assert_eq!(details["exit_code"], 1);
+	}
+
+	#[tokio::test]
+	async fn no_port_uses_shell_path() {
+		let (ctx, _cancel_tx) = test_ctx(None);
+		let error = EvalTool
+			.execute(&ctx, json!({"language": "py", "code": "print(1)"}))
+			.await
+			.expect_err("unavailable shell");
+		// UnavailableShell proves the legacy shell path ran.
+		assert_eq!(error.code, ErrorCode::Unavailable);
+	}
+
+	#[tokio::test]
+	async fn not_found_port_falls_back_to_shell() {
+		let port: Arc<dyn EvalKernelPort> = Arc::new(FakePort {
+			recorded: Arc::new(Mutex::new(Vec::new())),
+			respond: Err((ErrorCode::NotFound, "bundled python3 unavailable in this build".to_string())),
+		});
+		let (ctx, _cancel_tx) = test_ctx(Some(port));
+		let error = EvalTool
+			.execute(&ctx, json!({"language": "py", "code": "print(1)"}))
+			.await
+			.expect_err("falls back to shell");
+		assert_eq!(error.code, ErrorCode::Unavailable);
+	}
+
+	#[tokio::test]
+	async fn other_port_errors_propagate() {
+		let port: Arc<dyn EvalKernelPort> = Arc::new(FakePort {
+			recorded: Arc::new(Mutex::new(Vec::new())),
+			respond: Err((ErrorCode::Internal, "kernel boom".to_string())),
+		});
+		let (ctx, _cancel_tx) = test_ctx(Some(port));
+		let error = EvalTool
+			.execute(&ctx, json!({"language": "py", "code": "print(1)"}))
+			.await
+			.expect_err("port error");
+		assert_eq!(error.code, ErrorCode::Internal);
+	}
+
+	#[test]
+	fn output_builder_timeout_and_empty_rules() {
+		let execution =
+			execution_from_output(String::new(), None, true, false, Duration::from_secs(5), 4096, true);
+		assert!(!execution.ok);
+		assert_eq!(execution.error.expect("error").code, ErrorCode::Timeout);
+		assert_eq!(
+			execution.content.as_deref(),
+			Some("[Command timed out after 5 seconds]")
+		);
+		let details = execution.details.expect("details");
+		assert_eq!(details["timed_out"], true);
+		assert!(details.get("exit_code").is_none());
+
+		let execution =
+			execution_from_output(String::new(), Some(0), false, false, Duration::ZERO, 4096, true);
+		assert!(execution.ok);
+		assert_eq!(execution.content.as_deref(), Some("(no output)"));
+
+		let execution = execution_from_output(
+			String::new(),
+			Some(127),
+			false,
+			false,
+			Duration::ZERO,
+			4096,
+			true,
+		);
+		assert_eq!(
+			execution.content.as_deref(),
+			Some("Command exited with code 127\nbundled python3 unavailable in this build")
+		);
 	}
 }

@@ -155,7 +155,7 @@ fn resolve_python3_from(
 	None
 }
 
-fn resolve_python3() -> Option<PathBuf> {
+pub(crate) fn resolve_python3() -> Option<PathBuf> {
 	resolve_python3_from(
 		std::env::var_os("PYTHONHOME").as_deref().map(Path::new),
 		std::env::var_os("PATH").as_deref(),

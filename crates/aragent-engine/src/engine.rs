@@ -26,7 +26,7 @@ use crate::{
 	policy::PolicyAction,
 	ports::{
 		ApprovalDecision, ApprovalPort, ApprovalPrompt, AskOutcome, AskPort, AskPrompt, CancelSignal,
-		DeltaCallback, EventSink, FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy,
+		DeltaCallback, EventSink, EvalKernelPort, FileSearch, GrepRequest, ModelGateway, OpenedSession, Policy,
 		PromptRecord, SessionLog, SessionWriter, Shell, ShellProgressCallback, StagedAstEdit,
 		StagedAstEditFile, ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolProgress,
 		ToolProgressBuffer, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
@@ -328,6 +328,7 @@ pub(crate) struct SessionActor {
 	approval: Arc<dyn ApprovalPort>,
 	ask: Arc<dyn AskPort>,
 	web_search: Arc<dyn WebSearchPort>,
+	eval_kernel: Option<Arc<dyn EvalKernelPort>>,
 	/// Staged ast_edit previews awaiting write xd://resolve|reject
 	/// (session-scoped like the legacy PendingStore; newest applies first —
 	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`).
@@ -400,6 +401,7 @@ impl SessionActor {
 			approval,
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
+			eval_kernel: None,
 			ast_pending: Arc::new(Mutex::new(Vec::new())),
 			sink,
 			config,
@@ -1634,6 +1636,7 @@ impl SessionActor {
 		ctx.shell = Arc::clone(&self.shell);
 		ctx.ask = Arc::clone(&self.ask);
 		ctx.web_search = Arc::clone(&self.web_search);
+		ctx.eval_kernel = self.eval_kernel.clone();
 		ctx.todo_state = Arc::clone(&self.todo_phases);
 		ctx.ast_state = Arc::clone(&self.ast_pending);
 		ctx.session_id = self.session_id.clone();
@@ -1855,6 +1858,7 @@ pub struct AppHost {
 	approval: Arc<dyn ApprovalPort>,
 	ask: Arc<dyn AskPort>,
 	web_search: Arc<dyn WebSearchPort>,
+	eval_kernel: Mutex<Option<Arc<dyn EvalKernelPort>>>,
 	sink: Arc<dyn EventSink>,
 	config: EngineConfig,
 	active: tokio::sync::Mutex<Option<ActiveSession>>,
@@ -1918,6 +1922,7 @@ impl AppHost {
 			approval,
 			ask,
 			web_search,
+			eval_kernel: Mutex::new(None),
 			sink,
 			config,
 			active: tokio::sync::Mutex::new(None),
@@ -1925,6 +1930,17 @@ impl AppHost {
 			lifecycle_gate: tokio::sync::Mutex::new(()),
 			model_windows: Arc::new(std::sync::RwLock::new(HashMap::new())),
 		})
+	}
+
+	/// Install (or clear) the host eval-kernel port used by the `eval`
+	/// tool. Hosts call this once after construction; actors opened
+	/// afterwards snapshot the port into their tool contexts.
+	pub fn set_eval_kernel(&self, port: Option<Arc<dyn EvalKernelPort>>) {
+		*self.eval_kernel.lock().unwrap_or_else(|poison| poison.into_inner()) = port;
+	}
+
+	fn eval_kernel_port(&self) -> Option<Arc<dyn EvalKernelPort>> {
+		self.eval_kernel.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
 	}
 
 	pub async fn execute(&self, method: &str, params: Value) -> Result<Value> {
@@ -1962,7 +1978,12 @@ impl AppHost {
 				let _lifecycle = self.lifecycle_gate.lock().await;
 				let was_active = self.close_active_if(&params.session_id).await;
 				match self.store.delete(&params.session_id).await {
-					Ok(()) => Ok(json!({"deleted": true})),
+					Ok(()) => {
+						if let Some(port) = self.eval_kernel_port() {
+							port.dispose_session(&params.session_id).await;
+						}
+						Ok(json!({"deleted": true}))
+					},
 					Err(error) => {
 						if was_active && error.code == ErrorCode::Conflict {
 							let _ = self.open_session(&params.session_id).await;
@@ -2399,6 +2420,7 @@ impl AppHost {
 		);
 		actor.ask = self.ask.clone();
 		actor.web_search = self.web_search.clone();
+		actor.eval_kernel = self.eval_kernel_port();
 		let join = tokio::spawn(actor.run(rx));
 		let active = ActiveSession { session_id: session_id.to_string(), tx, join, cancel_slot };
 		*self.active.lock().await = Some(active);

@@ -7,6 +7,7 @@
 pub mod approval;
 pub mod ask;
 pub mod bridge;
+pub mod eval_kernel;
 pub mod file_search;
 pub mod paths;
 pub mod policy;

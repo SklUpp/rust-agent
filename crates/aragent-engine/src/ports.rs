@@ -1,4 +1,4 @@
-use std::{future::Future, marker::PhantomData, path::Path, pin::Pin, sync::{Arc, LazyLock}};
+use std::{future::Future, marker::PhantomData, path::{Path, PathBuf}, pin::Pin, sync::{Arc, LazyLock}};
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -339,6 +339,7 @@ pub struct ToolContext<'a> {
 	pub shell: Arc<dyn Shell>,
 	pub ask: Arc<dyn AskPort>,
 	pub web_search: Arc<dyn WebSearchPort>,
+	pub eval_kernel: Option<Arc<dyn EvalKernelPort>>,
 	pub todo_state: Arc<std::sync::Mutex<Vec<TodoPhase>>>,
 	pub ast_state: Arc<std::sync::Mutex<Vec<StagedAstEdit>>>,
 	pub model: Option<String>,
@@ -370,6 +371,7 @@ impl<'a> ToolContext<'a> {
 			shell: Arc::new(UnavailableShell),
 			ask: Arc::new(UnavailableAskPort),
 			web_search: Arc::new(UnavailableWebSearchPort),
+			eval_kernel: None,
 			todo_state: Arc::new(std::sync::Mutex::new(Vec::new())),
 			ast_state: Arc::new(std::sync::Mutex::new(Vec::new())),
 			model: None,
@@ -761,6 +763,45 @@ pub trait Shell: Send + Sync {
 		None
 	}
 }
+/// One Python cell for a host-managed eval kernel (the Android host's
+/// extracted `pi-agent` kernel). `session_id` keys retained kernels in
+/// session mode; hosts in per-call mode may ignore it beyond diagnostics.
+/// `timeout_ms == 0` disables the cell deadline.
+#[derive(Debug, Clone)]
+pub struct EvalKernelRequest {
+	pub code: String,
+	pub session_id: String,
+	pub reset: bool,
+	pub timeout_ms: u64,
+	pub cwd: PathBuf,
+	pub max_output_bytes: usize,
+	pub cancel: CancelSignal,
+}
+
+/// Settled kernel cell: combined stdout/stderr text plus the exit shape
+/// the shell eval path already reports (`exit_code`/`timed_out`/`truncated`).
+/// `persistent` marks a retained (session-mode) kernel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalKernelOutcome {
+	pub output: String,
+	pub exit_code: Option<i32>,
+	pub timed_out: bool,
+	pub truncated: bool,
+	pub persistent: bool,
+}
+
+/// Host Python kernel for the `eval` tool. Implementations return
+/// `ErrorCode::NotFound` when no interpreter is resolved, which the eval
+/// tool treats as "fall back to the legacy shell path".
+#[async_trait]
+pub trait EvalKernelPort: Send + Sync {
+	async fn eval_python(&self, request: EvalKernelRequest) -> Result<EvalKernelOutcome>;
+
+	/// Drop any kernel retained for `session_id` (best-effort; called on
+	/// session delete). Default: retain nothing.
+	async fn dispose_session(&self, _session_id: &str) {}
+}
+
 
 #[async_trait]
 pub trait ModelGateway: Send + Sync {

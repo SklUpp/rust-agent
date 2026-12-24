@@ -256,11 +256,16 @@ impl Bridge {
 			PathBuf::from(&workspace_dir),
 			user_context_dir,
 		)?);
-		let shell: Arc<dyn Shell> = Arc::new(PiShellAdapter::new(
+		let shell_adapter = Arc::new(PiShellAdapter::new(
 			PathBuf::from(&workspace_dir),
 			300_000,
 			config.max_output_bytes,
 		)?);
+		// The eval kernel reuses the shell adapter's stage-1 resolved
+		// `python3` (host-process env, never shell-probed); `None` keeps
+		// the engine's legacy shell fallback for eval cells.
+		let eval_python = shell_adapter.resolved_python().map(Path::to_path_buf);
+		let shell: Arc<dyn Shell> = shell_adapter;
 		let file_search: Arc<dyn FileSearch> =
 			Arc::new(WalkerFileSearch::new(PathBuf::from(&workspace_dir))?);
 		// Web search rides the same loopback gateway as the model router
@@ -290,6 +295,10 @@ impl Bridge {
 			sink.clone(),
 			config,
 		);
+		host.set_eval_kernel(Some(Arc::new(crate::eval_kernel::AndroidEvalKernel::new(
+			eval_python,
+			PathBuf::from(&workspace_dir),
+		))));
 		let runtime = tokio::runtime::Builder::new_multi_thread()
 			.worker_threads(2)
 			.enable_all()

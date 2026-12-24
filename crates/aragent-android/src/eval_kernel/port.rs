@@ -1,0 +1,530 @@
+//! Android [`EvalKernelPort`] implementation over the extracted kernel.
+//!
+//! Default (per-call) mode boots a fresh Python kernel for every cell and
+//! shuts it down on every path, so no state persists. Session mode
+//! (`ARAGENT_EVAL_SESSION=1`) retains one kernel per
+//! `(interpreter, session, cwd)` in a [`SessionRegistry`] until the
+//! session is deleted ([`EvalKernelPort::dispose_session`]) or the cell
+//! asks for `reset`.
+//!
+//! The interpreter is the stage-1 host-pinned `resolved_python3` handed in
+//! by the bridge (never probed through the shared shell). A missing
+//! interpreter surfaces as `ErrorCode::NotFound`, which the engine's eval
+//! tool treats as "fall back to the legacy shell path".
+
+use std::{
+	collections::HashMap,
+	path::{Path, PathBuf},
+	sync::{
+		Arc, LazyLock, Mutex,
+		atomic::{AtomicBool, Ordering},
+	},
+	time::Duration,
+};
+
+use aragent_engine::{
+	ApiError, ErrorCode, EvalKernelOutcome, EvalKernelPort, EvalKernelRequest, Result,
+	is_cancelled, wait_cancelled,
+};
+use async_trait::async_trait;
+use tokio_util::sync::CancellationToken;
+
+use super::{
+	env::{InterpreterRuntime, kernel_env},
+	kernel::{Kernel, KernelSpawn},
+	output::{dimension_note, format_display_json_for_text},
+	session::{KernelKey, SessionRegistry, normalize_cwd},
+	types::{EvalDisplayOutput, EvalError, EvalLanguage, KernelExecuteOptions, KernelStatus},
+	util,
+};
+/// Parse an `ARAGENT_EVAL_SESSION` value: `1`/`true`/`yes` (any case,
+/// trimmed) enable session mode; anything else (including unset) is off.
+#[must_use]
+pub fn parse_eval_session_env(value: Option<&str>) -> bool {
+	matches!(
+		value.map(|value| value.trim().to_ascii_lowercase()).as_deref(),
+		Some("1" | "true" | "yes")
+	)
+}
+
+/// Whether session mode is enabled, parsed once from
+/// `ARAGENT_EVAL_SESSION` for the life of the process.
+#[must_use]
+pub fn eval_session_enabled() -> bool {
+	static ENABLED: LazyLock<bool> = LazyLock::new(|| {
+		parse_eval_session_env(std::env::var("ARAGENT_EVAL_SESSION").ok().as_deref())
+	});
+	*ENABLED
+}
+
+/// Bounded tail collector for streamed cell output: keeps the most recent
+/// `cap` bytes and remembers that anything was dropped.
+struct CellCollector {
+	cap: usize,
+	inner: Mutex<Collected>,
+}
+
+#[derive(Default)]
+struct Collected {
+	text: String,
+	truncated: bool,
+}
+
+impl CellCollector {
+	fn new(cap: usize) -> Self {
+		Self { cap: cap.max(1), inner: Mutex::new(Collected::default()) }
+	}
+
+	fn push(&self, chunk: &str) {
+		if chunk.is_empty() {
+			return;
+		}
+		let mut guard = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+		guard.text.push_str(chunk);
+		if guard.text.len() > self.cap {
+			let start = guard.text.len() - self.cap;
+			let mut cut = start;
+			while cut < guard.text.len() && !guard.text.is_char_boundary(cut) {
+				cut += 1;
+			}
+			guard.text.drain(..cut);
+			guard.truncated = true;
+		}
+	}
+
+	fn text(&self) -> String {
+		self.inner.lock().unwrap_or_else(|poison| poison.into_inner()).text.clone()
+	}
+
+	fn truncated(&self) -> bool {
+		self.inner.lock().unwrap_or_else(|poison| poison.into_inner()).truncated
+	}
+}
+
+fn map_eval_error(error: EvalError) -> ApiError {
+	match error {
+		EvalError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => ApiError::new(
+			ErrorCode::NotFound,
+			"bundled python3 unavailable in this build",
+		),
+		EvalError::InvalidArguments(message) => {
+			ApiError::new(ErrorCode::InvalidRequest, format!("invalid eval arguments: {message}"))
+		},
+		EvalError::UnknownLanguage(message) => {
+			ApiError::new(ErrorCode::InvalidRequest, format!("unknown eval language: {message}"))
+		},
+		other => ApiError::internal(format!("eval kernel failed: {other}")),
+	}
+}
+
+/// [`EvalKernelPort`] backed by the extracted Python kernel.
+pub struct AndroidEvalKernel {
+	python: Option<PathBuf>,
+	workspace: PathBuf,
+	tmp_dir: PathBuf,
+	session_mode: bool,
+	registry: Arc<SessionRegistry>,
+}
+
+impl AndroidEvalKernel {
+	/// Port with the env-selected mode (see [`eval_session_enabled`]).
+	pub fn new(python: Option<PathBuf>, workspace: PathBuf) -> Self {
+		Self::new_with_mode(python, workspace, eval_session_enabled())
+	}
+
+	pub fn new_with_mode(python: Option<PathBuf>, workspace: PathBuf, session_mode: bool) -> Self {
+		let tmp_dir = workspace.join(crate::workspace::TEMP_DIR_NAME);
+		Self {
+			python,
+			workspace,
+			tmp_dir,
+			session_mode,
+			registry: Arc::new(SessionRegistry::new()),
+		}
+	}
+
+	/// Whether this port retains kernels across calls (session mode).
+	#[must_use]
+	pub fn session_mode(&self) -> bool {
+		self.session_mode
+	}
+
+	fn runtime(&self) -> Result<InterpreterRuntime> {
+		let python = self.python.clone().ok_or_else(|| {
+			ApiError::new(ErrorCode::NotFound, "bundled python3 unavailable in this build")
+		})?;
+		Ok(InterpreterRuntime::new(python, kernel_env(&self.workspace, &self.tmp_dir)))
+	}
+}
+
+#[async_trait]
+impl EvalKernelPort for AndroidEvalKernel {
+	async fn eval_python(&self, request: EvalKernelRequest) -> Result<EvalKernelOutcome> {
+		let runtime = self.runtime()?;
+		let cwd = if request.cwd.as_os_str().is_empty() {
+			self.workspace.clone()
+		} else {
+			request.cwd.clone()
+		};
+		let token = CancellationToken::new();
+		let timed_out = Arc::new(AtomicBool::new(false));
+		let mut watchers = Vec::new();
+		{
+			let token = token.clone();
+			let mut cancel = request.cancel.clone();
+			watchers.push(tokio::spawn(async move {
+				wait_cancelled(&mut cancel).await;
+				token.cancel();
+			}));
+		}
+		if request.timeout_ms > 0 {
+			let token = token.clone();
+			let timed_out = Arc::clone(&timed_out);
+			watchers.push(tokio::spawn(async move {
+				tokio::time::sleep(Duration::from_millis(request.timeout_ms)).await;
+				timed_out.store(true, Ordering::SeqCst);
+				token.cancel();
+			}));
+		}
+		let outcome = if self.session_mode {
+			self.eval_session(&request, runtime, &cwd, token, &timed_out).await
+		} else {
+			self.eval_per_call(&request, runtime, &cwd, token, &timed_out).await
+		};
+		for watcher in &watchers {
+			watcher.abort();
+		}
+		let outcome = match outcome {
+			Ok(outcome) => outcome,
+			Err(error) => {
+				// A cancel that landed during startup/execute surfaces as a
+				// kernel/internal error; report the cancellation itself.
+				if !timed_out.load(Ordering::SeqCst) && is_cancelled(&request.cancel) {
+					return Err(ApiError::cancelled());
+				}
+				return Err(error);
+			},
+		};
+		if !outcome.timed_out && is_cancelled(&request.cancel) {
+			return Err(ApiError::cancelled());
+		}
+		Ok(outcome)
+	}
+
+	async fn dispose_session(&self, session_id: &str) {
+		if self.session_mode {
+			self.registry.dispose_owner(Some(session_id)).await;
+		}
+	}
+}
+
+impl AndroidEvalKernel {
+	async fn eval_per_call(
+		&self,
+		request: &EvalKernelRequest,
+		runtime: InterpreterRuntime,
+		cwd: &Path,
+		token: CancellationToken,
+		timed_out: &AtomicBool,
+	) -> Result<EvalKernelOutcome> {
+		let kernel = match Kernel::start(
+			KernelSpawn {
+				language: EvalLanguage::Py,
+				runtime,
+				cwd: cwd.to_path_buf(),
+				extra_env: HashMap::new(),
+			},
+			token.clone(),
+		)
+		.await
+		{
+			Ok(kernel) => kernel,
+			Err(error) => {
+				if timed_out.load(Ordering::SeqCst) {
+					return Ok(timeout_outcome(String::new(), false, false));
+				}
+				return Err(map_eval_error(error));
+			},
+		};
+		let outcome = execute_on(&kernel, request, cwd, token, timed_out, false).await;
+		kernel.shutdown().await;
+		outcome
+	}
+
+	async fn eval_session(
+		&self,
+		request: &EvalKernelRequest,
+		runtime: InterpreterRuntime,
+		cwd: &Path,
+		token: CancellationToken,
+		timed_out: &AtomicBool,
+	) -> Result<EvalKernelOutcome> {
+		let key = KernelKey {
+			language: EvalLanguage::Py,
+			owner: Some(request.session_id.clone()),
+			session_id: request.session_id.clone(),
+			cwd: normalize_cwd(cwd),
+			interpreter: Some(runtime.program.display().to_string()),
+		};
+		let kernel = match self
+			.registry
+			.acquire(key, runtime, HashMap::new(), request.reset, token.clone())
+			.await
+		{
+			Ok(kernel) => kernel,
+			Err(error) => {
+				if timed_out.load(Ordering::SeqCst) {
+					return Ok(timeout_outcome(String::new(), true, false));
+				}
+				return Err(map_eval_error(error));
+			},
+		};
+		execute_on(&kernel, request, cwd, token, timed_out, true).await
+	}
+}
+
+fn timeout_outcome(output: String, persistent: bool, truncated: bool) -> EvalKernelOutcome {
+	EvalKernelOutcome { output, exit_code: None, timed_out: true, truncated, persistent }
+}
+
+async fn execute_on(
+	kernel: &Kernel,
+	request: &EvalKernelRequest,
+	cwd: &Path,
+	token: CancellationToken,
+	timed_out: &AtomicBool,
+	persistent: bool,
+) -> Result<EvalKernelOutcome> {
+	let collector = Arc::new(CellCollector::new(request.max_output_bytes));
+	let env: HashMap<String, String> = HashMap::new();
+	let chunk_collector = Arc::clone(&collector);
+	let display_collector = Arc::clone(&collector);
+	let result = kernel
+		.execute(
+			&request.code,
+			KernelExecuteOptions {
+				run_id: util::random_token(),
+				cwd,
+				env: &env,
+				silent: false,
+				store_history: true,
+				cancellation: token,
+				on_chunk: Some(Box::new(move |chunk: &str| chunk_collector.push(chunk))),
+				on_display: Some(Box::new(move |output: EvalDisplayOutput| match output {
+					EvalDisplayOutput::Json(value) => {
+						display_collector
+							.push(&format!("display[1]:\n{}\n", format_display_json_for_text(&value)));
+					},
+					EvalDisplayOutput::Image { data, mime_type } => {
+						if let Some(note) = dimension_note(1, &mime_type, &data) {
+							display_collector.push(&format!("{note}\n"));
+						}
+					},
+					// Markdown/status text already arrives via on_chunk.
+					EvalDisplayOutput::Markdown { .. } | EvalDisplayOutput::Status(_) => {},
+				})),
+			},
+		)
+		.await
+		.map_err(map_eval_error)?;
+	if timed_out.load(Ordering::SeqCst) {
+		return Ok(timeout_outcome(collector.text(), persistent, collector.truncated()));
+	}
+	if result.kernel_killed
+		&& let Some(error) = &result.error
+	{
+		collector.push(&format!("{}\n", error.value));
+	}
+	let exit_code = match result.status {
+		KernelStatus::Ok => Some(0),
+		KernelStatus::Error => Some(1),
+	};
+	Ok(EvalKernelOutcome {
+		output: collector.text(),
+		exit_code,
+		timed_out: false,
+		truncated: collector.truncated(),
+		persistent,
+	})
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn test_request(
+		code: &str,
+		session_id: &str,
+		reset: bool,
+		timeout_ms: u64,
+		cwd: PathBuf,
+	) -> (EvalKernelRequest, tokio::sync::watch::Sender<bool>) {
+		let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+		(
+			EvalKernelRequest {
+				code: code.to_string(),
+				session_id: session_id.to_string(),
+				reset,
+				timeout_ms,
+				cwd,
+				max_output_bytes: 64 * 1024,
+				cancel: cancel_rx,
+			},
+			cancel_tx,
+		)
+	}
+
+	fn temp_workspace() -> PathBuf {
+		let dir = std::env::temp_dir()
+			.join(format!("omp-eval-kernel-test-{}", util::random_token()));
+		std::fs::create_dir_all(&dir).expect("temp workspace");
+		dir
+	}
+
+	#[test]
+	fn session_env_parsing() {
+		assert!(parse_eval_session_env(Some("1")));
+		assert!(parse_eval_session_env(Some(" true ")));
+		assert!(parse_eval_session_env(Some("YES")));
+		assert!(!parse_eval_session_env(Some("0")));
+		assert!(!parse_eval_session_env(Some("")));
+		assert!(!parse_eval_session_env(None));
+	}
+
+	#[test]
+	fn collector_keeps_tail_and_marks_truncation() {
+		let collector = CellCollector::new(4);
+		collector.push("abcd");
+		assert!(!collector.truncated());
+		collector.push("ef");
+		assert!(collector.truncated());
+		assert_eq!(collector.text(), "cdef");
+	}
+
+	#[tokio::test]
+	async fn per_call_hello_error_and_no_persistence() {
+		let Some(python) = crate::shell::resolve_python3() else { return };
+		let workspace = temp_workspace();
+		let port = AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), false);
+		let (request, _cancel_tx) =
+			test_request("x = 5\nprint(1 + 1)", "s1", false, 10_000, workspace.clone());
+		let outcome = port.eval_python(request).await.expect("hello cell");
+		assert_eq!(outcome.exit_code, Some(0));
+		assert!(outcome.output.contains('2'), "{}", outcome.output);
+		assert!(!outcome.persistent);
+
+		// Per-call kernels share nothing: `x` from the previous cell is gone.
+		let (request, _cancel_tx) =
+			test_request("print(x)", "s1", false, 10_000, workspace.clone());
+		let outcome = port.eval_python(request).await.expect("stateless cell");
+		assert_eq!(outcome.exit_code, Some(1));
+		assert!(outcome.output.contains("NameError"), "{}", outcome.output);
+	}
+
+	#[tokio::test]
+	async fn session_mode_reuse_reset_and_dispose() {
+		let Some(python) = crate::shell::resolve_python3() else { return };
+		let workspace = temp_workspace();
+		let port = AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), true);
+		let run = |code: &str, reset: bool| {
+			let (request, tx) = test_request(code, "sA", reset, 10_000, workspace.clone());
+			let port = &port;
+			async move {
+				let outcome = port.eval_python(request).await.expect("session cell");
+				drop(tx);
+				outcome
+			}
+		};
+		let outcome = run("x = 41", false).await;
+		assert_eq!(outcome.exit_code, Some(0));
+		assert!(outcome.persistent);
+		let outcome = run("print(x + 1)", false).await;
+		assert_eq!(outcome.exit_code, Some(0));
+		assert!(outcome.output.contains("42"), "{}", outcome.output);
+		assert_eq!(port.registry.retained_count(Some("sA")), 1);
+
+		let outcome = run("print(x)", true).await;
+		assert_eq!(outcome.exit_code, Some(1));
+		assert!(outcome.output.contains("NameError"), "{}", outcome.output);
+
+		port.dispose_session("sA").await;
+		assert_eq!(port.registry.retained_count(Some("sA")), 0);
+	}
+
+	#[tokio::test]
+	async fn session_owners_are_isolated_under_concurrency() {
+		let Some(python) = crate::shell::resolve_python3() else { return };
+		let workspace = temp_workspace();
+		let port = Arc::new(AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), true));
+		let exercise = {
+			let port = Arc::clone(&port);
+			let workspace = workspace.clone();
+			tokio::spawn(async move {
+				let (request, _tx) =
+					test_request("who = 'alpha'", "owner-a", false, 10_000, workspace.clone());
+				port.eval_python(request).await.expect("set alpha");
+				let (request, _tx) =
+					test_request("print(who)", "owner-a", false, 10_000, workspace);
+				port.eval_python(request).await.expect("read alpha")
+			})
+		};
+		let exercise_b = {
+			let port = Arc::clone(&port);
+			let workspace = workspace.clone();
+			tokio::spawn(async move {
+				let (request, _tx) =
+					test_request("who = 'beta'", "owner-b", false, 10_000, workspace.clone());
+				port.eval_python(request).await.expect("set beta");
+				let (request, _tx) =
+					test_request("print(who)", "owner-b", false, 10_000, workspace);
+				port.eval_python(request).await.expect("read beta")
+			})
+		};
+		let (a, b) = tokio::join!(exercise, exercise_b);
+		let a = a.expect("owner-a task").expect("owner-a outcome");
+		let b = b.expect("owner-b task").expect("owner-b outcome");
+		assert!(a.output.contains("alpha"), "{}", a.output);
+		assert!(b.output.contains("beta"), "{}", b.output);
+		port.dispose_session("owner-a").await;
+		port.dispose_session("owner-b").await;
+		assert_eq!(port.registry.retained_count(Some("owner-a")), 0);
+		assert_eq!(port.registry.retained_count(Some("owner-b")), 0);
+	}
+
+	#[tokio::test]
+	async fn timeout_reports_timed_out() {
+		let Some(python) = crate::shell::resolve_python3() else { return };
+		let workspace = temp_workspace();
+		let port = AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), false);
+		let (request, _tx) =
+			test_request("import time\ntime.sleep(30)", "s1", false, 3_000, workspace.clone());
+		let outcome = port.eval_python(request).await.expect("timeout outcome");
+		assert!(outcome.timed_out, "{outcome:?}");
+		assert_eq!(outcome.exit_code, None);
+	}
+
+	#[tokio::test]
+	async fn cancel_reports_cancelled() {
+		let Some(python) = crate::shell::resolve_python3() else { return };
+		let workspace = temp_workspace();
+		let port = AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), false);
+		let (request, cancel_tx) =
+			test_request("import time\ntime.sleep(30)", "s1", false, 0, workspace);
+		let flip = tokio::spawn(async move {
+			tokio::time::sleep(Duration::from_millis(800)).await;
+			let _ = cancel_tx.send(true);
+		});
+		let error = port.eval_python(request).await.expect_err("cancelled cell");
+		assert_eq!(error.code, ErrorCode::Cancelled);
+		flip.abort();
+	}
+
+	#[tokio::test]
+	async fn missing_python_is_not_found() {
+		let workspace = temp_workspace();
+		let port = AndroidEvalKernel::new_with_mode(None, workspace.clone(), false);
+		let (request, _tx) = test_request("print(1)", "s1", false, 10_000, workspace);
+		let error = port.eval_python(request).await.expect_err("no interpreter");
+		assert_eq!(error.code, ErrorCode::NotFound);
+	}
+}
