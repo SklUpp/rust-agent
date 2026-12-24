@@ -183,6 +183,29 @@ domain: core
 | UiQaShellB | Bubble standard (min48 centered), transparent composer dock, scrim 48dp away-from-bottom gradient, picker contour-only 2dp + no section labels |
 | UiQaCardsB | Pills to header (children fixed), bash/grep formats (+skipped from engine trailer), AstEdit=Edit diff, thinking dividers no body stripes, Ask/Todo blank headers + todo counter/indent, header untruncate fix, footer spaces, feed spacing |
 | PerfSelectA | Selection per-block containers (whole-turn lag fix), inline code neutral AragentMono spans |
+| PadFinalA | Spacing restructure: container md→sm, header inner xs (net title inset 12), preview/body sm→md (net 20), digest children xs |
+| FixQa3A | QA-round-3 compile restore, always-both settled pills (identical-label suppression path), grep trailer-only skipped count, ask/todo blank-header suppression, token clamp + cache placeholders, TTFT footer segment removed |
+| HeaderExpand2A | Final header geometry: "Name: " prefix column + common horizontal scroll (no wrap), contentVisible saveable toggle, fullCommand presentation field, ReadBodyView single line + full-screen content dialog |
+| StatusWaveA | Status-bar wave-to-dot (3 dots, 1650ms phase, 450ms collapse), gated on working state |
+| AdoptImprovementsA | PromptCardShell extraction, SearchField (48dp, large shape, clear button), SheetSectionHeader unification, 72dp sheet rows, FilterChips heightIn removed, tnum on ticking numbers, iconButton 20dp token |
+| FixBatchA | Consolidated Qa3B+Qa3A+Qa3C findings: read-range bound, ReadBodyView error guard, expander expanded-gate, picker ListItem Transparent, wave working-gate, PromptCardShell stripe shape, ast parse-issues exclusion, todo single-source counts, grep parenthetical skipped, SessionRow overflow overlay, sidebar iconSm |
+| AuditSecA | xd:// policy+approval gate in ActorToolInvoker (validate→tier→ask), image_cache written only on successful models list, model_windows warmed from gateway fetch |
+| BlobStoreB | BlobStore CAS: attachments ≥1024B to blobs/<sha256> with blob:<sha> markers, resolve on load, truncate-before-append guard, snapshot events dedupe (timeline only) |
+| BridgeCapA | Bridge events parcel-budget batches (≤512KiB parcel, has_more) + Kotlin drain loop; later shutdown receiver-drop + parcel_cost tests |
+| SpawnBlockA | spawn_blocking wrappers for workspace/file_search/store async entry points; HashSet dedupe in ast_edit_preview |
+| FsyncPolicyA | Journal sync_data only on TurnFinished/ContextCompacted (OMP no-fsync contract + rollback retained); meta writes keep syncs |
+| ContainedRootA | paths.rs ContainedRoot: AbsPath Reject/StripLeadingSlash × Missing Fail/Ok with canonical recheck; workspace, file_search, bash-cwd clamp migrated |
+| CiDecisionsA | dependabot.yml, .github/versions.env single-source for toolchain/NDK/API, gradle version properties, cargo-deny job in agent-ci |
+| CodegenContractA | scripts/gen-protocol-dto.py generates ProtocolDtos.kt (@Serializable, plugin applied) + CI --check drift gate; call-site migration is follow-up |
+| BridgeBoundedA | Event channel sync_channel(1024) with blocking emit; steer pending-followups cap 8 (drop-newest, retryable error) |
+| FixStoreBlockA/B | Rewind prefix resolve, attachment-path-only blob extraction, convergent truncate guard (Value-slot force_fit), snapshot watermark scalars, owned Seg keys |
+| FixSecurityA/B | Snapshot parcel budget 384KiB: attachment sentinel elision, string halving, oldest-row/turn drop, Tool.arguments covered; blob hash verify on get; logcat control-char sanitize |
+| EvalStage1A | Eval isolation stage 1: .aragent-tmp cell dir + remove_file port (host cleanup incl. cancel), host-pinned python3 path, BashAwarePolicy eval vetting (later tokenizer rewrite FixEvalPolicyA) |
+| PiSlimA | pi-builtins: util-only deps optional+dep:-gated; android-shell feature drops 20 utils from shipped shell (desktop default unchanged) |
+| RawValueToolsA | Serialized tools JSON cached once (LazyLock) and spliced into request body manually; byte-identical output |
+| UiTemplatesA | core/ui FullScreenDialog + AragentCopyButton/rememberCopiedState; 3 dialogs + 5 copy sites migrated; core/ui strings en+ru |
+| DocsEnumA | scripts/enumerate-contracts.py (protocol methods + tools vs docs/contracts) wired into docs-lint; execution-contract drift fixed |
+| OpenFoldA | open_session single-pass fold replacing 11 journal scans; legacy per-output fns kept as wrappers; rewind path untouched |
 
 ## Ревьюеры (по областям)
 
@@ -207,3 +230,17 @@ domain: core
 | ReviewerCloseA | Ревью requirements closure `258c831..0834716`: REQUEST-CHANGES (eval-facts тест, receipt resets) → фиксы → APPROVE |
 | ReviewerQaA | Ревью QA-батча+AMOLED `e80d3d1..41efaaf`: REQUEST-CHANGES (P0 скобка футера, P1 дубль первого тула дайджеста, P2 primary/обводки, P3 док/SelectionContainer) → фиксы `658c2b2..f09f5a3` → APPROVE |
 | ReviewerRound3A | Round-3 range `f09f5a3..5cf6a98`: REQUEST-CHANGES (P0×5 compile/layout, P2×5, P3×8) → fixes `937a9e2`/`3dbe5f4` → delta re-review APPROVE-WITH-NITS (N1–N3 doc nits closed locally) |
+| ReviewerQa3A | FixQa3A delta re-review APPROVE-WITH-NITS (ast parse-issues, todo double-count, grep parenthetical, TTFT cleanup → FixBatchA) |
+| ReviewerQa3B | Range PerfSelectA/PadFinalA/StatusWaveA/HeaderExpand2A/picker REQUEST-CHANGES → FixBatchA |
+| ReviewerQa3C | AdoptImprovementsA delta REQUEST-CHANGES (SessionRow overflow inflation, sidebar icon token) → FixBatchA addendum |
+| ReviewerFixBatchA | Range 5d90578..85d5c3f APPROVE-WITH-NITS (dead ttft fields + stale KDocs closed locally) |
+| ReviewerAuditSecA | Range 8b45730..5d90578 APPROVE-WITH-NITS (P3 double models fetch + test gaps → FixAuditP3A) |
+| ReviewerBridgeBlockA | Range 85d5c3f..fc166ae APPROVE-WITH-NITS; P2 parcel arithmetic → fix 4b94d4a → re-review CLOSED |
+| ReviewerStoreBlockA | Range fc166ae..fd87bdf REQUEST-CHANGES ×3 rounds (rewind resolve, extract asymmetry, truncate convergence, watermark, Seg borrow P0) → APPROVE |
+| ReviewerWave0RustA | Wave-0 Rust REQUEST-CHANGES (serde rc P0 + SSE clear P1 → 3df5dc3 APPROVE; eval vet FAIL → tokenizer rewrite) |
+| ReviewerWave0UiA | Wave-0 UI REQUEST-CHANGES (stateSaver P0, legacy-host ticker P2, foreground freeze P3 → f45a272 APPROVE) |
+| ReviewerWave0CiA | CI composite-action block: CORRECT, no findings |
+| ReviewerContainedA | ContainedRoot 477ce50..f18024f REQUEST-CHANGES (vanished-root P2, ENOTDIR P3 → fixed → APPROVE) |
+| SecurityOverallA | Overall abdf665..eaccdc9 REQUEST-CHANGES (snapshot Binder P1) → parcel-budget elision rounds → APPROVE (residuals: adversarial huge keys/identity strings) |
+| ReviewerDecisionsA | Decided wave (CI/env/codegen/bounded) APPROVE-WITH-NITS (shutdown hang P3 → f3700598) |
+| ReviewerWave1RustA | Wave-1 Rust: PiSlim/RawValue/OpenFold PASS; EvalStage1 FAIL (6 vet bypasses → FixEvalPolicyA tokenizer) |

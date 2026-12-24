@@ -2035,20 +2035,28 @@ python3 .github/scripts/check-docs.py
   Разделители перебраны опросом пользователя: оставлены все, кроме
   bash-черты и подвальной. Отступы: секции ближе к краям блока, контент
   глубже в секциях (см. design-patterns §3).
-- CI-раунды + E1/touch + mono (2026-12-24): первый push диапазона упал
-  в CI на синтаксисе `?.let{} else if` в `todoLineTitle` (фикс if/else),
-  второй — на 3 юнит-тестах (joiner шапки Read, groupedChildLabel eval);
-  компиляция и тесты после фиксов зелёные. Тач-цели: удаление вложения —
-  оверлей-кнопка 48dp в углу миниатюры; сегменты статус-бара и caption
-  композера остались зарегистрированными отклонениями
-  (`minimumInteractiveComponentSize` — layout-модификатор, плотные
-  поверхности он растягивает, а не даёт невидимый слой). Mono-стили
-  токенизированы (`AragentMono`) в chat-ui/agent-app/core-ui/router-ui;
-  `android/feature/*` — legacy-остатки вне правила. Опции Ask —
-  `selectable` с ролями RadioButton/Checkbox. Остатки эффектов:
-  иконки спейсинг-токеном `lg`, `heightIn(48)` на кнопках, вложенный
-  `animateContentSize`, `ExpandMore`-глифы вне двух кнопок, цветные фоны
-  сессий, разнобой `sheetState`, отсутствие `tnum`.
+- Аудит 2026-12-24 (внешний файл, не в git): P0 закрыты в этом батче —
+  xd:// обход политики (гейт в ActorToolInvoker), самоотравление jsonl
+  (CAS BlobStore + truncate-guard), батч AIDL (parcel-бюджет + has_more),
+  отравление image_cache, синхронный FS на Tokio (spawn_blocking),
+  model_windows warmup. Открыто: Arc\<str\> вложения, типизированные
+  SSE-структуры, eval kernel (этап 2), compaction reserve-guard.
+- Snapshot parcel budget: ответы session.open/fork ограничены 384KiB
+  эвизией (снапшот — UI-facing проекция; история провайдера строится из
+  journal). Эвизия: крупнейшие вложения → sentinel, халвинг строк,
+  сброс старейших строк/туров. Residual: гигантские JSON-ключи и
+  identity-строки не эвидятся (adversarial-класс).
+- fsync-политика: sync только на TurnFinished/ContextCompacted
+  (контракт OMP «no fsync», rollback сохранён); мета-операции синкаются.
+- ContainedRoot: единая проверка путей (Reject/Strip × Fail/Ok,
+  canonical recheck); bash cwd клампится в воркспейс; буквальный
+  `cd` в команде модели не гейтится (residual).
+- Legacy-стек отделён от сборки по умолчанию (Cargo default-members,
+  Gradle -PincludeLegacy), код сохранён.
+- Контракт: ProtocolDtos.kt генерится из protocol.rs (CI --check);
+  миграция точек вызова на DTO — follow-up.
+- pi-builtins: android-shell фича срезает 20 утилит из shipped shell;
+  выигрыш ограничен утилами, чьи зависимости не нужны keep-набору.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
