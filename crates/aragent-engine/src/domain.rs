@@ -1,6 +1,6 @@
 use std::{
 	fmt, process,
-	sync::atomic::{AtomicU64, Ordering},
+	sync::{Arc, atomic::{AtomicU64, Ordering}},
 	time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -833,7 +833,10 @@ pub struct ModelRequest<'a> {
 	/// user message): only this one clone is built per step, the
 	/// stored history is never mutated for the wire.
 	pub first_user_override: Option<(usize, Message)>,
-	pub tools: Vec<ToolDefinition>,
+	/// Tool definitions advertised to the model: borrowed from the
+	/// process-wide static slice (`ports::tool_definitions`) on the
+	/// per-step path, so no per-step clone is built.
+	pub tools: std::borrow::Cow<'a, [ToolDefinition]>,
 }
 
 impl<'a> ModelRequest<'a> {
@@ -968,9 +971,9 @@ pub enum AgentEvent {
 	#[serde(rename = "turn.started")]
 	TurnStarted { session_id: String, turn_id: TurnId },
 	#[serde(rename = "assistant.delta")]
-	AssistantDelta { session_id: String, turn_id: TurnId, text: String },
+	AssistantDelta { session_id: Arc<str>, turn_id: Arc<str>, text: String },
 	#[serde(rename = "assistant.reasoning_delta")]
-	AssistantReasoningDelta { session_id: String, turn_id: TurnId, text: String },
+	AssistantReasoningDelta { session_id: Arc<str>, turn_id: Arc<str>, text: String },
 	#[serde(rename = "assistant.message")]
 	AssistantMessage {
 		session_id: String,
@@ -1034,8 +1037,8 @@ pub enum AgentEvent {
 	/// (~/omp-work/.../modes/components/tool-execution.ts:108-118,130-149).
 	#[serde(rename = "tool.arguments_delta")]
 	ToolArgumentsDelta {
-		session_id: String,
-		turn_id: String,
+		session_id: Arc<str>,
+		turn_id: Arc<str>,
 		/// Provider ordinal of this call within the streamed response;
 		/// stable across chunks of one attempt. Pairs with `attempt`
 		/// to key pre-id fragments.

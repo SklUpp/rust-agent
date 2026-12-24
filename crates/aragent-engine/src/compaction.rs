@@ -171,7 +171,7 @@ impl SessionActor {
 				Message::user(user_prompt),
 			]),
 			first_user_override: None,
-			tools: Vec::new(),
+			tools: std::borrow::Cow::Borrowed(&[]),
 		};
 		let result = self
 			.model

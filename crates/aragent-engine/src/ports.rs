@@ -1,4 +1,4 @@
-use std::{future::Future, marker::PhantomData, path::Path, pin::Pin, sync::Arc};
+use std::{future::Future, marker::PhantomData, path::Path, pin::Pin, sync::{Arc, LazyLock}};
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -861,34 +861,15 @@ pub trait Policy: Send + Sync {
 	fn evaluate(&self, tool: &str, args: &Value) -> crate::policy::PolicyAction;
 }
 
-/// Tool definitions advertised to an OpenAI-compatible model.
+/// Tool definitions advertised to an OpenAI-compatible model: built
+/// once from the shared registry (registration order in
+/// `crate::tools::default_registry` is the single order source) and
+/// borrowed thereafter, so no per-step schema clone is built.
 #[must_use]
-pub fn tool_definitions() -> Vec<crate::domain::ToolDefinition> {
-	// Every tool derives its definition from its `Tool` impl (single
-	// schema source). Order matches the pre-migration list exactly.
-	let registry = crate::tools::shared_registry();
-	let migrated = |name: &str| {
-		registry
-			.by_name(name)
-			.unwrap_or_else(|| panic!("migrated tool not registered: {name}"))
-			.definition()
-	};
-
-	vec![
-		migrated("read"),
-		migrated("write"),
-		migrated("edit"),
-		migrated("bash"),
-		migrated("glob"),
-		migrated("grep"),
-		migrated("ast_grep"),
-		migrated("todo"),
-		migrated("think"),
-		migrated("web_search"),
-		migrated("ask"),
-		migrated("ast_edit"),
-		migrated("eval"),
-	]
+pub fn tool_definitions() -> &'static [crate::domain::ToolDefinition] {
+	static DEFINITIONS: LazyLock<Vec<crate::domain::ToolDefinition>> =
+		LazyLock::new(|| crate::tools::shared_registry().definitions());
+	&DEFINITIONS
 }
 
 /// Returns an error rather than guessing when a model requests an unknown tool.
@@ -1620,23 +1601,30 @@ mod tests {
 	#[test]
 	fn tool_definitions_include_search_slice_and_known_tools_match() {
 		let definitions = tool_definitions();
+		// Built once (LazyLock): repeated calls borrow the same slice.
+		assert!(std::ptr::eq(definitions, tool_definitions()));
 		let names: Vec<&str> = definitions.iter().map(|tool| tool.name.as_str()).collect();
-		for expected in [
-			"read",
-			"write",
-			"edit",
-			"bash",
-			"glob",
-			"grep",
-			"ast_grep",
-			"todo",
-			"think",
-			"web_search",
-			"ask",
-			"ast_edit",
-			"eval",
-		] {
-			assert!(names.contains(&expected), "missing tool definition: {expected}");
+		// Exact names in registry order (single order source:
+		// `crate::tools::default_registry`).
+		assert_eq!(
+			names,
+			[
+				"read",
+				"write",
+				"edit",
+				"bash",
+				"glob",
+				"grep",
+				"ast_grep",
+				"todo",
+				"think",
+				"web_search",
+				"ask",
+				"ast_edit",
+				"eval",
+			]
+		);
+		for expected in &names {
 			assert!(ensure_known_tool(expected).is_ok(), "tool must be known: {expected}");
 		}
 		assert!(ensure_known_tool("no_such_tool").is_err());

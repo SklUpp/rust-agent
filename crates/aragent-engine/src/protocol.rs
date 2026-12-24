@@ -266,8 +266,8 @@ mod tests {
 		assert!(value.get("model").is_none());
 
 		let delta = AgentEvent::AssistantReasoningDelta {
-			session_id: "s-1".to_string(),
-			turn_id: "t-1".to_string(),
+			session_id: "s-1".into(),
+			turn_id: "t-1".into(),
 			text: "plan".to_string(),
 		};
 		let value: Value = serde_json::from_str(&encode_event(&delta)).expect("parse event");
@@ -316,8 +316,8 @@ mod tests {
 		assert_eq!(value["text"], "partial");
 
 		let args_delta = AgentEvent::ToolArgumentsDelta {
-			session_id: "s-1".to_string(),
-			turn_id: "t-1".to_string(),
+			session_id: "s-1".into(),
+			turn_id: "t-1".into(),
 			slot: 2,
 			attempt: 1,
 			call_id: "call-3".to_string(),
@@ -334,8 +334,8 @@ mod tests {
 		assert_eq!(value["arguments_delta"], "{\"content\":\"he");
 		// Absent identity renders as absent (no fabricated empty keys).
 		let bare = AgentEvent::ToolArgumentsDelta {
-			session_id: "s-1".to_string(),
-			turn_id: "t-1".to_string(),
+			session_id: "s-1".into(),
+			turn_id: "t-1".into(),
 			slot: 0,
 			attempt: 0,
 			call_id: String::new(),

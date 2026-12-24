@@ -80,8 +80,8 @@ pub(crate) enum BatchOutcome {
 /// the inline closure previously built inside `run_turn`.
 struct DeltaCollector {
 	sink: Arc<dyn EventSink>,
-	session_id: String,
-	turn_id: String,
+	session_id: Arc<str>,
+	turn_id: Arc<str>,
 	attempt_reasoning: Arc<Mutex<String>>,
 	stream_attempt: Arc<AtomicU32>,
 	attempt_emitted: Arc<AtomicBool>,
@@ -89,11 +89,11 @@ struct DeltaCollector {
 }
 
 impl DeltaCollector {
-	fn new(sink: Arc<dyn EventSink>, session_id: String, turn_id: &str) -> Self {
+	fn new(sink: Arc<dyn EventSink>, session_id: Arc<str>, turn_id: Arc<str>) -> Self {
 		Self {
 			sink,
 			session_id,
-			turn_id: turn_id.to_string(),
+			turn_id,
 			attempt_reasoning: Arc::new(Mutex::new(String::new())),
 			stream_attempt: Arc::new(AtomicU32::new(0)),
 			attempt_emitted: Arc::new(AtomicBool::new(false)),
@@ -105,8 +105,8 @@ impl DeltaCollector {
 	/// verbatim from the former inline closure in `run_turn`.
 	fn callback(&self) -> DeltaCallback {
 		let sink = Arc::clone(&self.sink);
-		let session_id = self.session_id.clone();
-		let turn_id = self.turn_id.clone();
+		let session_id = Arc::clone(&self.session_id);
+		let turn_id = Arc::clone(&self.turn_id);
 		let attempt_reasoning = Arc::clone(&self.attempt_reasoning);
 		let stream_attempt = Arc::clone(&self.stream_attempt);
 		let attempt_emitted = Arc::clone(&self.attempt_emitted);
@@ -125,8 +125,8 @@ impl DeltaCollector {
 					if !text.is_empty() {
 						attempt_emitted.store(true, Ordering::Relaxed);
 						sink.emit(AgentEvent::AssistantDelta {
-							session_id: session_id.clone(),
-							turn_id: turn_id.clone(),
+							session_id: Arc::clone(&session_id),
+							turn_id: Arc::clone(&turn_id),
 							text,
 						});
 					}
@@ -139,8 +139,8 @@ impl DeltaCollector {
 							.unwrap_or_else(std::sync::PoisonError::into_inner)
 							.push_str(&text);
 						sink.emit(AgentEvent::AssistantReasoningDelta {
-							session_id: session_id.clone(),
-							turn_id: turn_id.clone(),
+							session_id: Arc::clone(&session_id),
+							turn_id: Arc::clone(&turn_id),
 							text,
 						});
 					}
@@ -155,8 +155,8 @@ impl DeltaCollector {
 					{
 						attempt_emitted.store(true, Ordering::Relaxed);
 						sink.emit(AgentEvent::ToolArgumentsDelta {
-							session_id: session_id.clone(),
-							turn_id: turn_id.clone(),
+							session_id: Arc::clone(&session_id),
+							turn_id: Arc::clone(&turn_id),
 							slot,
 							attempt: stream_attempt.load(Ordering::Relaxed),
 							call_id: id.unwrap_or_default(),
@@ -315,7 +315,7 @@ impl SessionActor {
 			system_messages,
 			messages: std::borrow::Cow::Borrowed(&self.history),
 			first_user_override: prepended_first_user(&self.history, &self.workspace_name),
-			tools: tool_definitions(),
+			tools: std::borrow::Cow::Borrowed(tool_definitions()),
 		}
 	}
 
@@ -338,7 +338,7 @@ impl SessionActor {
 		// SessionActor is not Sync (writer is Send-only), so nothing
 		// actor-borrowed may live across the stream await. The
 		// request's borrowed history slice (`&[Message]`) is Send.
-		let collector = DeltaCollector::new(sink, session_id.to_owned(), turn_id);
+		let collector = DeltaCollector::new(sink, Arc::from(session_id), Arc::from(turn_id));
 		let on_delta = collector.callback();
 		let mut attempt = 0u32;
 		let mut attempt_started_at = Instant::now();
@@ -395,8 +395,19 @@ impl SessionActor {
 					}
 					attempt += 1;
 					collector.note_retry(attempt);
-					let backoff = std::time::Duration::from_millis(500u64 << (attempt - 1).min(4))
-						.max(retry_after);
+					// Exponential backoff plus up-to-250ms jitter (from
+					// wall-clock nanos; no extra dependency) so concurrent
+					// retries de-synchronize. `retry_after` stays a floor.
+					let jitter_ms = u64::try_from(
+						std::time::SystemTime::now()
+							.duration_since(std::time::UNIX_EPOCH)
+							.map(|elapsed| elapsed.as_nanos() % 250)
+							.unwrap_or(0),
+					)
+					.unwrap_or(0);
+					let backoff =
+						std::time::Duration::from_millis((500u64 << (attempt - 1).min(4)) + jitter_ms)
+							.max(retry_after);
 					let mut cancel_wait = cancel.clone();
 					tokio::select! {
 						_ = tokio::time::sleep(backoff) => {},

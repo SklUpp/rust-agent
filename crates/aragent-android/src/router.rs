@@ -1347,7 +1347,7 @@ mod tests {
 			system_messages: Vec::new(),
 			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
 			first_user_override: None,
-			tools: Vec::new(),
+			tools: std::borrow::Cow::Borrowed(&[]),
 		};
 		let body = chat_request_body(&request, false).expect("body");
 		assert_eq!(body["stream"], true);
@@ -1665,7 +1665,7 @@ mod tests {
 				}],
 			)]),
 			first_user_override: None,
-			tools: Vec::new(),
+			tools: std::borrow::Cow::Borrowed(&[]),
 		}
 	}
 
