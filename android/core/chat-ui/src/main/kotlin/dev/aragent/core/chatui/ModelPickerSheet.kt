@@ -17,10 +17,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Star
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -29,7 +28,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,6 +49,7 @@ import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.LocalStatusColors
+import dev.aragent.core.ui.SearchField
 import dev.aragent.core.ui.formatTokens
 
 
@@ -204,6 +203,7 @@ fun ModelPickerSheet(
                             Icon(
                                 Icons.Outlined.Refresh,
                                 contentDescription = stringResource(R.string.models_refresh),
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
                             )
                         }
                     }
@@ -215,23 +215,11 @@ fun ModelPickerSheet(
                 }
             }
             if (models.isNotEmpty()) {
-                OutlinedTextField(
+                SearchField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text(stringResource(R.string.search_model_or_provider)) },
-                    singleLine = true,
-                    leadingIcon = {
-                        Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd))
-                    },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.clear_search))
-                            }
-                        }
-                    } else {
-                        null
-                    },
+                    placeholder = stringResource(R.string.search_model_or_provider),
+                    clearDescription = stringResource(R.string.clear_search),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -351,6 +339,8 @@ private fun ModelPickerRow(
         shape = MaterialTheme.shapes.small,
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 72.dp)
+            .clip(MaterialTheme.shapes.small)
             .clickable { onSelect() },
     ) {
         // Badges only for metadata the upstream actually sent; absent
@@ -396,6 +386,7 @@ private fun ModelPickerRow(
                         Icon(
                             imageVector = if (favorite) Icons.Filled.Star else Icons.Outlined.Star,
                             contentDescription = favoriteDescription,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
                             tint = if (favorite) {
                                 LocalStatusColors.current.warning
                             } else {

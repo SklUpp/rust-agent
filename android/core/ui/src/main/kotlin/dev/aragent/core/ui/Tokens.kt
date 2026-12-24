@@ -40,6 +40,8 @@ data class AragentDimens(
     val iconMd: Dp = 18.dp,
     /** Large icon glyph (leading tool/status icons). */
     val iconLg: Dp = 24.dp,
+    /** Icon glyph inside a 48dp IconButton (sheet/tool button glyphs). */
+    val iconButton: Dp = 20.dp,
     /** Expanded thinking preview cap (was a file-local constant in chat-ui). */
     val thinkingMaxHeight: Dp = 280.dp,
     /** Comfortable row height for settings/list entries. */
@@ -90,6 +92,7 @@ object AragentDimensTokens {
     val iconSm: Dp get() = AragentDimens.Default.iconSm
     val iconMd: Dp get() = AragentDimens.Default.iconMd
     val iconLg: Dp get() = AragentDimens.Default.iconLg
+    val iconButton: Dp get() = AragentDimens.Default.iconButton
     val thinkingMaxHeight: Dp get() = AragentDimens.Default.thinkingMaxHeight
     val row: Dp get() = AragentDimens.Default.row
     val chip: Dp get() = AragentDimens.Default.chip

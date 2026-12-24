@@ -95,6 +95,23 @@ fun StatusDot(
     )
 }
 
+/** The one sheet/group section-header style: titleSmall on onSurfaceVariant.
+ *  Used by sheet sections, session group headers and [SectionHeader]. */
+@Composable
+fun SheetSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
 /** Group heading with optional supporting line and trailing actions. */
 @Composable
 fun SectionHeader(
@@ -114,13 +131,7 @@ fun SectionHeader(
         horizontalArrangement = Arrangement.spacedBy(AragentSpacingTokens.sm),
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            SheetSectionHeader(title = title)
             if (subtitle != null) {
                 Text(
                     text = subtitle,

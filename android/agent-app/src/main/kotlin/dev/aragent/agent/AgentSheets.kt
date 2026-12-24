@@ -3,6 +3,7 @@ package dev.aragent.agent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -28,8 +31,8 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -57,7 +60,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
@@ -75,6 +80,8 @@ import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.SearchField
+import dev.aragent.core.ui.SheetSectionHeader
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.LocalStatusColors
@@ -109,10 +116,65 @@ internal fun WaitingAgeTag(requestedAtMs: Long) {
         } else {
             stringResource(R.string.approval_waiting_minutes, elapsedSeconds / 60L)
         },
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
     )
+}
+
+/**
+ * Shared container for approval/ask prompt cards and their folded rows:
+ * surfaceContainerHigh fill on the small shape, an optional warning
+ * [LeftStripe] while awaiting, and the shared outer-sm + inner-xs padding
+ * (net 12dp to the title). Clickable use clips the ripple to the shape.
+ */
+@Composable
+private fun PromptCardShell(
+    showStripe: Boolean = true,
+    stripeColor: Color? = null,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = MaterialTheme.shapes.small
+    val statusColors = LocalStatusColors.current
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = shape,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = LocalAragentSpacingTokens.current.sm,
+                vertical = LocalAragentSpacingTokens.current.dense,
+            )
+            .then(
+                if (onClick != null) {
+                    Modifier.clip(shape).clickable { onClick() }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
+            if (showStripe) {
+                LeftStripe(
+                    color = stripeColor ?: statusColors.warning,
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = LocalAragentSpacingTokens.current.xs,
+                        vertical = LocalAragentSpacingTokens.current.sm,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+                content = content,
+            )
+        }
+    }
 }
 
 /** One-line folded approval (queued behind the head, or unfocused face). */
@@ -124,19 +186,9 @@ internal fun FoldedApprovalRow(
     onClick: (() -> Unit)? = null,
 ) {
     val statusColors = LocalStatusColors.current
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense)
-            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
-    ) {
+    PromptCardShell(onClick = onClick) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.dense),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
@@ -144,7 +196,7 @@ internal fun FoldedApprovalRow(
                 imageVector = AragentIcons.Outlined.Security,
                 contentDescription = null,
                 tint = statusColors.warning,
-                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -193,27 +245,16 @@ internal fun FoldedAskRow(
 ) {
     val firstQuestion = ask.questions.firstOrNull()
     val subtitle = firstQuestion?.let { it.header.ifBlank { it.question } }.orEmpty()
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = MaterialTheme.shapes.medium,
-        tonalElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense)
-            .clickable { onClick() },
-    ) {
+    PromptCardShell(onClick = onClick) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.dense),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             Icon(
                 imageVector = AragentIcons.AutoMirrored.Outlined.Chat,
                 contentDescription = null,
-                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -255,25 +296,9 @@ internal fun ApprovalCard(
     receiptMode: Boolean = false,
 ) {
     val statusColors = LocalStatusColors.current
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = stripeAwareShape(active = true),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense),
+    PromptCardShell(
+        stripeColor = if (receiptMode) statusColors.success else statusColors.warning,
     ) {
-        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
-            LeftStripe(
-                color = if (receiptMode) statusColors.success else statusColors.warning,
-                modifier = Modifier.align(Alignment.CenterStart),
-            )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = LocalAragentSpacingTokens.current.xs, vertical = LocalAragentSpacingTokens.current.sm),
-            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
-        ) {
         // Scrollable body (capped); Deny/Allow row below stays pinned.
         Column(
             modifier = Modifier
@@ -291,7 +316,7 @@ internal fun ApprovalCard(
                     imageVector = if (receiptMode) Icons.Outlined.Check else AragentIcons.Outlined.Security,
                     contentDescription = null,
                     tint = if (receiptMode) statusColors.success else statusColors.warning,
-                    modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                 )
                 Text(
                     text = approval.tool.ifBlank { stringResource(R.string.approval_required) },
@@ -329,6 +354,7 @@ internal fun ApprovalCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                        .clip(MaterialTheme.shapes.small)
                         .clickable { detailsExpanded = !detailsExpanded },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -404,25 +430,19 @@ internal fun ApprovalCard(
                     OutlinedButton(
                         onClick = { onRespond(false) },
                         enabled = !submitting,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(stringResource(R.string.approval_deny))
                     }
                     FilledTonalButton(
                         onClick = { onRespond(true) },
                         enabled = !submitting,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(stringResource(R.string.approval_allow))
                     }
                 }
             }
-        }
-        }
     }
 }
 
@@ -452,21 +472,7 @@ internal fun AskCard(
         focusManager.clearFocus()
         hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = MaterialTheme.shapes.medium,
-        tonalElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
-            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
-        ) {
+    PromptCardShell {
         // Scrollable answers (capped); Cancel/Answer row below stays pinned.
         Column(
             modifier = Modifier
@@ -477,14 +483,14 @@ internal fun AskCard(
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = LocalAragentDimensTokens.current.touchTarget).clickable { expanded = !expanded },
+                modifier = Modifier.fillMaxWidth().heightIn(min = LocalAragentDimensTokens.current.touchTarget).clip(MaterialTheme.shapes.small).clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
             ) {
                 Icon(
                     imageVector = AragentIcons.AutoMirrored.Outlined.Chat,
                     contentDescription = null,
-                    modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                 )
                 Text(
                     text = stringResource(R.string.ask_required),
@@ -591,9 +597,7 @@ internal fun AskCard(
                 OutlinedButton(
                     onClick = { onRespond(emptyList(), true) },
                     enabled = !submitting,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Text(stringResource(R.string.ask_cancel))
                 }
@@ -611,14 +615,11 @@ internal fun AskCard(
                         )
                     },
                     enabled = allAnswered && !submitting,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Text(stringResource(R.string.ask_answer))
                 }
             }
-        }
     }
 }
 
@@ -807,6 +808,7 @@ internal fun SessionsSheet(
                             Icon(
                                 imageVector = Icons.Outlined.Refresh,
                                 contentDescription = stringResource(R.string.sessions_refresh_description),
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
                             )
                         }
                     }
@@ -817,6 +819,7 @@ internal fun SessionsSheet(
                         Icon(
                             imageVector = Icons.Outlined.Info,
                             contentDescription = stringResource(R.string.session_info_title),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
                         )
                     }
                     TextButton(
@@ -837,33 +840,11 @@ internal fun SessionsSheet(
                 }
             }
             item(key = "sessions-search") {
-                OutlinedTextField(
+                SearchField(
                     value = query,
                     onValueChange = { query = it },
-                    singleLine = true,
-                    placeholder = { Text(stringResource(R.string.sessions_search_hint)) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = null,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
-                    },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        {
-                            IconButton(
-                                onClick = { query = "" },
-                                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = stringResource(R.string.sessions_clear_search),
-                                )
-                            }
-                        }
-                    } else {
-                        null
-                    },
+                    placeholder = stringResource(R.string.sessions_search_hint),
+                    clearDescription = stringResource(R.string.sessions_clear_search),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -877,14 +858,12 @@ internal fun SessionsSheet(
                         selected = !useCurrentFolder,
                         onClick = { currentFolderOnly = false },
                         label = { Text(stringResource(R.string.sessions_filter_all)) },
-                        modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                     )
                     FilterChip(
                         selected = useCurrentFolder,
                         onClick = { currentFolderOnly = true },
                         enabled = canFilterCurrentFolder,
                         label = { Text(stringResource(R.string.sessions_filter_current)) },
-                        modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                     )
                 }
             }
@@ -943,11 +922,7 @@ internal fun SessionsSheet(
                     )
                     groupSections.forEach { (headerRes, groupSessions) ->
                         item(key = "session-group-header-$headerRes") {
-                            Text(
-                                text = stringResource(headerRes),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            SheetSectionHeader(title = stringResource(headerRes))
                         }
                         items(groupSessions, key = { "session-${it.id}" }) { session ->
                             val isCurrent = session.id == state.sessionId
@@ -1047,15 +1022,18 @@ private fun SessionRow(
     var menuOpen by remember(session.id) { mutableStateOf(false) }
     val statusColors = LocalStatusColors.current
     val openDescription = stringResource(R.string.sessions_open_description, title)
+    val rowShape = stripeAwareShape(active = isCurrent)
     Surface(
         color = if (isCurrent) {
             MaterialTheme.colorScheme.surfaceContainerHigh
         } else {
             MaterialTheme.colorScheme.surfaceContainer
         },
-        shape = stripeAwareShape(active = isCurrent),
+        shape = rowShape,
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 72.dp)
+            .clip(rowShape)
             .combinedClickable(
                 enabled = canOpen,
                 onClickLabel = openDescription,
@@ -1134,8 +1112,18 @@ private fun SessionRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 150.dp),
+                        modifier = Modifier.widthIn(max = 150.dp).semantics { contentDescription = meta },
                     )
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = stringResource(R.string.sessions_actions_label),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
+                        )
+                    }
                 }
                 Text(
                     text = path,
@@ -1321,6 +1309,7 @@ internal fun SessionInfoSheet(
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = stringResource(R.string.close),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
                     )
                 }
             }
@@ -1493,11 +1482,7 @@ private fun SheetSection(
     content: @Composable () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs)) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        SheetSectionHeader(title = title)
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainer,
             shape = MaterialTheme.shapes.small,

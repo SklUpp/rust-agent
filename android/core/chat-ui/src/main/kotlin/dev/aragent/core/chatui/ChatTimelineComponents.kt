@@ -213,7 +213,7 @@ fun UserMessageBubble(
                     if (compact) {
                         Text(
                             text = message.text,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.bodyLarge,
                             maxLines = if (textExpanded) Int.MAX_VALUE else 4,
                             onTextLayout = { if (!textExpanded) textOverflow = it.hasVisualOverflow },
                         )
@@ -232,7 +232,7 @@ fun UserMessageBubble(
                         SelectionContainer {
                             Text(
                                 text = message.text,
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.bodyLarge,
                             )
                         }
                     }
@@ -696,7 +696,7 @@ private fun LegacyMessageFooter(message: ChatMessage) {
         if (time != null) {
             Text(
                 text = time,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -705,7 +705,7 @@ private fun LegacyMessageFooter(message: ChatMessage) {
         if (metrics.isNotEmpty()) {
             Text(
                 text = metrics,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

@@ -119,7 +119,7 @@ private fun SidebarMenuItem(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xxs)
-            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+            .heightIn(min = LocalAragentDimensTokens.current.row)
             .clip(MaterialTheme.shapes.medium)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
@@ -130,7 +130,7 @@ private fun SidebarMenuItem(
             imageVector = icon,
             contentDescription = null,
             tint = contentColor,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
         )
         Text(
             text = label,

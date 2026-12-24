@@ -174,7 +174,7 @@ fun ChatTurnFooter(
                 if (timeLabel.isNotEmpty()) {
                     Text(
                         text = timeLabel,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -323,7 +323,7 @@ private fun TurnMetricsRow(
             Text(
                 text = annotated,
                 inlineContent = inlineContent,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = tint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -336,7 +336,7 @@ private fun TurnMetricsRow(
         if (showDetails && detailSegments.isNotEmpty()) {
             Text(
                 text = detailSegments.joinToString(" | ") { it.text },
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = tint,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
