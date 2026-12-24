@@ -818,10 +818,6 @@ where
 						st.seen_line = true;
 					}
 					st.start = line_end + 1;
-					if st.start == st.buf.len() {
-						st.buf.clear();
-						st.start = 0;
-					}
 					match action {
 						LineAction::Blank => {
 							match dispatch_event(&mut st.event_data, &mut st.event_started) {
@@ -850,6 +846,12 @@ where
 							push_event_data(&mut st.event_data, &mut st.event_started, value);
 						},
 						LineAction::Ignore | LineAction::InvalidUtf8 => {},
+					}
+					// Buffer consumed exactly to its end: clear only after
+					// the match above sliced any pending range from it.
+					if st.start == st.buf.len() {
+						st.buf.clear();
+						st.start = 0;
 					}
 					// Any other field line (`event:`/`id:`/`retry:`/unknown)
 					// is framing metadata and is ignored.

@@ -333,6 +333,7 @@ impl RouterModelGateway {
 	/// Standalone image resolution (no warm-up ran for this stream):
 	/// delegates with [`ModelsFetch::Known`] so this call may make
 	/// the stream's one fetch attempt itself.
+	#[cfg(test)]
 	async fn resolve_supports_images(
 		&self,
 		request: &ModelRequest<'_>,

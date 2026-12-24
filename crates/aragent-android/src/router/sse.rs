@@ -391,6 +391,29 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn sse_stream_chunk_ending_at_data_line_newline_does_not_panic() {
+		// Regression: a transport chunk ending exactly at the newline
+		// after a `data:` line must not clear the buffer before the
+		// pending line range is sliced from it.
+		let chunks = vec![
+			Ok::<_, ApiError>(
+				br#"data: {"choices":[{"delta":{"content":"hi"}}]}"#.to_vec(),
+			),
+			Ok(b"\n".to_vec()),
+			Ok(b"\n".to_vec()),
+			Ok(b"data: [DONE]\n".to_vec()),
+			Ok(b"\n".to_vec()),
+		];
+		let mut stream = sse_stream(futures::stream::iter(chunks));
+		let mut events = Vec::new();
+		while let Some(chunk) = stream.next().await {
+			let chunk = chunk.expect("parsed");
+			events.push((chunk.content, chunk.is_done));
+		}
+		assert_eq!(events, vec![(Some("hi".to_string()), false), (None, true)]);
+	}
+
+	#[tokio::test]
 	async fn sse_stream_flushes_eof_tail_and_synthesizes_done_after_finish_reason() {
 		let chunks = vec![Ok::<_, ApiError>(
 			br#"data: {"choices":[{"delta":{"content":"tail"},"finish_reason":"stop"}]}"#.to_vec(),
