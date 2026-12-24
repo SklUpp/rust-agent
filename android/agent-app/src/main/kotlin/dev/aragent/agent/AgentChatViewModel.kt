@@ -6,6 +6,8 @@ import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatAttachment
 import dev.aragent.core.chatui.ChatModelCost
@@ -266,6 +268,12 @@ class AgentChatViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(AgentChatUiState())
     val state: StateFlow<AgentChatUiState> = _state.asStateFlow()
+
+    /** Shared wall-clock ticker (epoch ms) for running-tool pills,
+     *  advanced by the poll loop while a turn runs and frozen when
+     *  idle. Provided to composition as LocalTickerMs; pill leaves
+     *  read it under derivedStateOf so only leaves recompose. */
+    val tickerMs: MutableState<Long> = mutableStateOf(0L)
 
     private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
@@ -2439,6 +2447,9 @@ class AgentChatViewModel(
                     }
                 }
                 applyEvents(events, batchEpoch)
+                if (_state.value.running) {
+                    tickerMs.value = System.currentTimeMillis()
+                }
                 if (
                     malformedDurable &&
                     batchSessionId != null &&

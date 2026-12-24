@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -196,6 +197,26 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
 internal fun turnPillLabelOf(digest: TurnDigest): String? =
     if (digest.isRunning) null else digest.durationMs?.let { formatDuration(it) }
 
+/** Aggregate time pill for the digest header. Settled turns render a
+ *  static label (the ticker is never read); while any tool runs,
+ *  subscribes to [LocalTickerMs] in this leaf via [derivedStateOf]
+ *  so only the pill recomposes per tick. */
+@Composable
+internal fun DigestTimePill(tools: List<ToolRun>, modifier: Modifier = Modifier) {
+    if (!aggregateElapsedTickEnabled(tools)) {
+        aggregatePillLabel(tools)?.let { TimePill(label = it, modifier = modifier) }
+        return
+    }
+    val ticker = LocalTickerMs.current
+    val label by remember(tools) {
+        derivedStateOf {
+            val nowMs = ticker.value.takeIf { it > 0L } ?: System.currentTimeMillis()
+            aggregatePillLabel(tools, nowMs)
+        }
+    }
+    label?.let { TimePill(label = it, modifier = modifier) }
+}
+
 /**
  * Inline expandable digest at the end of a completed turn: the summary
  * row toggles the turn's tool cards, each tool as its own flat single
@@ -216,17 +237,16 @@ fun TurnDigestRow(
         summarizeTurnDigest(tools)
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
-    val runningNowMs = rememberRunningElapsedNow(aggregateElapsedTickEnabled(tools))
-    val pillLabel = aggregatePillLabel(tools, runningNowMs)
     // Turn duration pill (footer turn-time stays textual): same pill
     // style, immediately after the execution-time pill. While running
     // the exec pill already ticks live, so the turn pill is suppressed
     // (it would flicker between spans); on settled turns BOTH pills
     // always render, even when the labels coincide.
     val turnPillLabel = turnPillLabelOf(digest)
+    // While running, size animation is gated off (below) so ticking pill width and streaming card growth don't animate; expand/collapse animates via the inner fold.
     Column(
         modifier = Modifier
-            .animateContentSize()
+            .then(if (!digest.isRunning) Modifier.animateContentSize() else Modifier)
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
@@ -285,7 +305,7 @@ fun TurnDigestRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            pillLabel?.let { TimePill(label = it) }
+            DigestTimePill(tools)
             turnPillLabel?.let { TimePill(label = it) }
             ChevronGlyph(expanded = expanded)
         }

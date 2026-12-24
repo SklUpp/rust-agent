@@ -56,6 +56,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -305,21 +309,35 @@ internal fun foldContentAlpha(fraction: Float): Float =
     ((fraction - 0.55f) / 0.45f).coerceIn(0f, 1f)
 
 
-/** Wall clock ticking once per second while [ticking]; frozen otherwise
- *  (the loop is cancelled with the effect when ticking stops). */
+/** Shared wall-clock ticker (epoch ms) advanced by the host's poll
+ *  loop while a turn runs (AgentChatViewModel.tickerMs); frozen when
+ *  idle. Provided once at the chat screen root — running-pill leaves
+ *  read it inside derivedStateOf so only the pill subtree recomposes
+ *  per tick, never the whole card. Default 0 = no host ticker:
+ *  leaves fall back to the composition-time wall clock. */
+val LocalTickerMs: ProvidableCompositionLocal<MutableState<Long>> =
+    staticCompositionLocalOf { mutableStateOf(0L) }
+
+/** Time pill for one tool. Finished tools render a static label (the
+ *  ticker is never read); running tools subscribe to [LocalTickerMs]
+ *  here, in the leaf, via [derivedStateOf] so tick recompositions
+ *  stay scoped to this pill — and are skipped entirely while the
+ *  formatted label is unchanged. */
 @Composable
-internal fun rememberRunningElapsedNow(ticking: Boolean): Long {
-    var nowMs by remember(ticking) { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(ticking) {
-        if (ticking) {
-            nowMs = System.currentTimeMillis()
-            while (true) {
-                kotlinx.coroutines.delay(1_000L)
-                nowMs = System.currentTimeMillis()
-            }
+internal fun ToolTimePill(tool: ToolRun, modifier: Modifier = Modifier) {
+    if (!tool.running) {
+        // The finished branch of toolPillLabel ignores nowMs.
+        toolPillLabel(tool, nowMs = 0L)?.let { TimePill(label = it, modifier = modifier) }
+        return
+    }
+    val ticker = LocalTickerMs.current
+    val label by remember(tool) {
+        derivedStateOf {
+            val nowMs = ticker.value.takeIf { it > 0L } ?: System.currentTimeMillis()
+            toolPillLabel(tool, nowMs)
         }
     }
-    return nowMs
+    label?.let { TimePill(label = it, modifier = modifier) }
 }
 
 /** Label of a grouped child row: its collapsed input when present; a todo
@@ -576,8 +594,6 @@ fun ToolExecutionCard(
             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val runningNowMs = rememberRunningElapsedNow(runningElapsedTickEnabled(tool))
-    val pillLabel = toolPillLabel(tool, runningNowMs)
     // Ask/todo headers are blank tap rows (pill + chevron only); their
     // content lives entirely in the expanded body.
     val blankHeader = tool.name.equals("ask", ignoreCase = true) ||
@@ -587,11 +603,12 @@ fun ToolExecutionCard(
     val clipboard = LocalClipboardManager.current
     val statusColors = LocalStatusColors.current
 
+    // While running, animateContentSize is gated off (below) so streaming growth and per-tick pill width changes don't animate; expand/collapse still animates via the inner fold, and settled cards size-animate here.
     Box(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize()
+                .then(if (!tool.running) Modifier.animateContentSize() else Modifier)
                 .clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainer)
                 .combinedClickable(
@@ -755,7 +772,7 @@ fun ToolExecutionCard(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    pillLabel?.let { TimePill(label = it) }
+                    ToolTimePill(tool)
                     if (expanded && (fullShown || headerHasOverflow || !contentVisible)) {
                         HeaderExpandIconButton(contentShown = fullShown) {
                             contentVisible = !contentVisible
@@ -776,7 +793,7 @@ fun ToolExecutionCard(
                     }
                 } else {
                     Spacer(modifier = Modifier.weight(1f))
-                    pillLabel?.let { TimePill(label = it) }
+                    ToolTimePill(tool)
                 }
                 ChevronGlyph(expanded = expanded)
             }

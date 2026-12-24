@@ -109,6 +109,7 @@ import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.chatui.ChatTurnFooter
 import dev.aragent.core.chatui.LocalWorkspaceRoot
+import dev.aragent.core.chatui.LocalTickerMs
 import dev.aragent.core.chatui.ChatTurnOutcome
 import dev.aragent.core.chatui.ChatTurnSummary
 import dev.aragent.core.chatui.MessageMenuActions
@@ -662,7 +663,10 @@ private fun ChatContent(
                 )
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            CompositionLocalProvider(LocalWorkspaceRoot provides state.sessionInfo.workspace) {
+            CompositionLocalProvider(
+                LocalWorkspaceRoot provides state.sessionInfo.workspace,
+                LocalTickerMs provides viewModel.tickerMs,
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
