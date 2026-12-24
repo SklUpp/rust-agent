@@ -313,6 +313,15 @@ class AgentChatViewModel(
     private var cachedManagementSecret: String? = null
 
     init {
+        (runtime as? AndroidAgentRuntime)?.onRouterStartSettled = {
+            viewModelScope.launch {
+                refreshRouterStatus()
+                fetchModelOptions().fold(
+                    onSuccess = { options -> applyModelOptions(options) },
+                    onFailure = { /* status poll/manual refresh surface it */ },
+                )
+            }
+        }
         launchConnect()
     }
 
@@ -711,6 +720,7 @@ class AgentChatViewModel(
                 sessionInfo = UiSessionInfo(),
             )
         }
+        (runtime as? AndroidAgentRuntime)?.onRouterStartSettled = null
         routerGeneration++
         pollJob?.cancel()
         pollJob = null

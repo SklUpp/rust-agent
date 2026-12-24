@@ -55,6 +55,10 @@ internal class AndroidAgentRuntime(
     // for readiness internally). Guarded by stateMutex.
     private val routerStartScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var routerStartJob: Job? = null
+    // Invoked when the fire-and-forget router start settles (success or
+    // failure) so the VM can refresh status/models without a startup gate.
+    @Volatile
+    var onRouterStartSettled: (() -> Unit)? = null
 
     private val sessionPrefs by lazy {
         appContext.getSharedPreferences(PREFS_LAST_SESSION, Context.MODE_PRIVATE)
@@ -107,14 +111,22 @@ internal class AndroidAgentRuntime(
                 // base URL right away; router status polling and the
                 // provider sheet surface later failures.
                 routerStartJob = routerStartScope.launch {
-                    runCatching {
+                    val raw = runCatching {
                         newClient.start(
                             RouterConfig.build(stateDir, apiKey, managementSecret, openCodeKey = credentials.openCodeKey),
                         )
-                    }.onFailure { failure ->
+                    }.getOrElse { failure ->
                         if (failure is CancellationException) throw failure
                         NativeLog.w("router start failed: ${failure.message}")
+                        null
                     }
+                    if (raw != null && RouterConfig.baseUrl(raw) == null) {
+                        val status = runCatching {
+                            Json.parseToJsonElement(raw).jsonObject["status"]?.jsonPrimitive?.contentOrNull
+                        }.getOrNull()
+                        NativeLog.w("router start returned error status: ${status ?: "unknown"}")
+                    }
+                    onRouterStartSettled?.invoke()
                 }
                 currentCoroutineContext().ensureActive()
 
