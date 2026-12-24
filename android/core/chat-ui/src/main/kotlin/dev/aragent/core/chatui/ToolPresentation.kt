@@ -564,7 +564,7 @@ internal fun headerPartsPresentation(
                 ?: (args?.get("paths") as? JsonValue.Arr)?.items?.size
             val count = files ?: if (collapsedInput.isNotBlank() || targetLine.isNotBlank()) 1 else 0
             if (count > 0) {
-                HeaderParts(displayName, listOf("(${readFilesLabel(count)})"))
+                HeaderParts(displayName, listOf("(${readFilesLabel(count)})"), firstJoiner = " ")
             } else {
                 HeaderParts(displayName)
             }

@@ -351,7 +351,7 @@ class ChatUiMachinesTest {
         val evalNoTitle = buildToolPresentation(
             ToolRun(id = "4", name = "eval", args = """{"language":"py","code":"x"}""", running = false),
         )
-        assertEquals("Eval: py", groupedChildLabel("eval", evalNoTitle))
+        assertEquals("py", groupedChildLabel("eval", evalNoTitle))
     }
 
     @Test
