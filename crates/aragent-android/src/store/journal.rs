@@ -551,8 +551,8 @@ fn shrink_long_strings_once(value: &mut serde_json::Value) -> bool {
 /// instead of re-serializing every container per pass, and only a
 /// candidate estimated larger than the marker is replaced.
 fn replace_largest_container(value: &mut serde_json::Value) -> bool {
-	enum Seg<'a> {
-		Key(&'a str),
+	enum Seg {
+		Key(String),
 		Idx(usize),
 	}
 	fn digit_count(mut value: u64) -> usize {
@@ -574,11 +574,11 @@ fn replace_largest_container(value: &mut serde_json::Value) -> bool {
 			number.to_string().len()
 		}
 	}
-	fn visit<'a>(
-		value: &'a serde_json::Value,
-		path: &mut Vec<Seg<'a>>,
+	fn visit(
+		value: &serde_json::Value,
+		path: &mut Vec<Seg>,
 		in_value_slot: bool,
-		best: &mut Option<(Vec<Seg<'a>>, usize)>,
+		best: &mut Option<(Vec<Seg>, usize)>,
 	) -> usize {
 		match value {
 			serde_json::Value::Null => 4,
@@ -616,7 +616,7 @@ fn replace_largest_container(value: &mut serde_json::Value) -> bool {
 				let mut est = 2usize;
 				for (key, child) in map {
 					let child_in_value_slot = in_value_slot || key == "details" || key == "arguments";
-					path.push(Seg::Key(key.as_str()));
+					path.push(Seg::Key(key.clone()));
 					let child_est = visit(child, path, child_in_value_slot, best);
 					if child_in_value_slot
 						&& (child.is_array() || child.is_object())
@@ -637,21 +637,21 @@ fn replace_largest_container(value: &mut serde_json::Value) -> bool {
 			},
 		}
 	}
-	fn at_path_mut<'a>(
-		value: &'a mut serde_json::Value,
-		path: &[Seg<'_>],
-	) -> Option<&'a mut serde_json::Value> {
+	fn at_path_mut(
+		value: &mut serde_json::Value,
+		path: &[Seg],
+	) -> Option<&mut serde_json::Value> {
 		let mut current = value;
 		for seg in path {
 			current = match (current, seg) {
-				(serde_json::Value::Object(map), Seg::Key(key)) => map.get_mut(*key)?,
+				(serde_json::Value::Object(map), Seg::Key(key)) => map.get_mut(key.as_str())?,
 				(serde_json::Value::Array(items), Seg::Idx(index)) => items.get_mut(*index)?,
 				_ => return None,
 			};
 		}
 		Some(current)
 	}
-	let mut best: Option<(Vec<Seg<'_>>, usize)> = None;
+	let mut best: Option<(Vec<Seg>, usize)> = None;
 	visit(value, &mut Vec::new(), false, &mut best);
 	let Some((path, est)) = best else {
 		return false;
