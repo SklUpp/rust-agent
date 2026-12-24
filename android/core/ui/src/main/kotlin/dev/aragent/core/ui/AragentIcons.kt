@@ -524,6 +524,26 @@ object AragentIcons {
             }
         }
 
+        val TodoChecklist: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.TodoChecklist") {
+                moveTo(3.0f, 7.0f)
+                lineTo(4.5f, 8.5f)
+                lineTo(7.0f, 6.0f)
+                moveTo(10.0f, 7.0f)
+                lineTo(20.0f, 7.0f)
+                moveTo(3.0f, 12.0f)
+                lineTo(4.5f, 13.5f)
+                lineTo(7.0f, 11.0f)
+                moveTo(10.0f, 12.0f)
+                lineTo(20.0f, 12.0f)
+                moveTo(3.0f, 17.0f)
+                lineTo(4.5f, 18.5f)
+                lineTo(7.0f, 16.0f)
+                moveTo(10.0f, 17.0f)
+                lineTo(16.0f, 17.0f)
+            }
+        }
+
 
         val Check: ImageVector by lazy {
             aragentIcon("Outlined.Check") {

@@ -72,6 +72,8 @@
     <string name="chat_status_session_info_description" formatted="false">Session info: %1$s</string>
     <string name="stop_turn">Stop turn</string>
     <string name="thinking_chars">Thinking (%1$d chars)</string>
+    <string name="thinking_label">Thinking</string>
+    <string name="thought_for_duration">Thought for %1$s</string>
     <string name="tool_action_edit">Edit %1$s</string>
     <string name="tool_action_read">Read %1$s</string>
     <string name="tool_action_run">Run %1$s</string>

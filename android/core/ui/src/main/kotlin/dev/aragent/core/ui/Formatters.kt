@@ -11,6 +11,15 @@ fun formatTokens(count: Long): String = when {
     else -> String.format(Locale.US, "%.1fB", count / 1_000_000_000.0)
 }
 
+/** Display name for a provider-prefixed model id: the substring after the
+ *  FIRST `/` (`openai/gpt-5` -> `gpt-5`, `a/b/c` -> `b/c`); ids without a
+ *  prefix pass through unchanged. Display only — never feed back as an id. */
+fun modelDisplayName(id: String): String {
+    val trimmed = id.trim()
+    val slash = trimmed.indexOf('/')
+    return if (slash >= 0) trimmed.substring(slash + 1) else trimmed
+}
+
 /**
  * Dollar cost with enough precision for sub-cent turns. With
  * [withSymbol] = false the bare number is returned for call sites whose

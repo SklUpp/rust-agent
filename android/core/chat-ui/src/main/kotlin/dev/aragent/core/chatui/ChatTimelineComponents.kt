@@ -3,7 +3,7 @@ package dev.aragent.core.chatui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.Image
@@ -149,9 +149,8 @@ fun UserMessageBubble(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .widthIn(max = 360.dp)
-                .clip(MaterialTheme.shapes.small)
+                .clip(RoundedCornerShape(20.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainer)
-                .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
                 .combinedClickable(
                     onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
                     onLongClick = {
@@ -336,19 +335,6 @@ fun AssistantMessageCard(
                             )
                             AssistantStatusPill(message = message)
                         }
-                        if (message.text.isNotEmpty()) {
-                            IconButton(
-                                onClick = { onCopyRequest(message) },
-                                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                            ) {
-                                Icon(
-                                    imageVector = AragentIcons.Outlined.ContentCopy,
-                                    contentDescription = stringResource(R.string.copy_options),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
-                        }
                         IconButton(
                             onClick = { onContextRequest(message) },
                             modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
@@ -381,28 +367,16 @@ fun AssistantMessageCard(
                     }
                 }
 
-                if (showTurnMeta && !message.streaming && message.text.isNotBlank()) {
-                    Row(
+                val turnMetaModel = modelName?.takeIf { it.isNotBlank() }
+                if (showTurnMeta && !message.streaming && message.text.isNotBlank() && turnMetaModel != null) {
+                    Text(
+                        text = turnMetaModel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
-                    ) {
-                        val metaParts = ArrayList<String>(2)
-                        modelName?.takeIf { it.isNotBlank() }?.let { metaParts += it }
-                        if (metaParts.isNotEmpty()) {
-                            Text(
-                                text = metaParts.joinToString(" | "),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                        } else {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                        CopyIconButton(text = message.text)
-                    }
+                    )
                 }
                 if (message.errorMessage != null && !message.streaming) {
                     Text(
@@ -447,6 +421,14 @@ private fun AssistantStatusPill(message: ChatMessage) {
     }
 }
 
+/** Formatted thinking duration, or null when no thinking-specific duration
+ *  is known. [ChatMessage] carries only `createdAt` plus the whole-request
+ *  `durationMs` (usage `duration_ms`) — no thinking start/finish stamps —
+ *  so callers pass null today and the header drops the old char-count
+ *  suffix instead of mislabeling request time as thinking time. */
+internal fun thinkingDurationLabel(durationMs: Long?): String? =
+    durationMs?.takeIf { it > 0L }?.let { formatDuration(it) }
+
 @Composable
 private fun ThinkingBlock(
     message: ChatMessage,
@@ -476,7 +458,8 @@ private fun ThinkingBlock(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = stringResource(R.string.thinking_chars, message.thinking.length),
+                text = thinkingDurationLabel(null)?.let { stringResource(R.string.thought_for_duration, it) }
+                    ?: stringResource(R.string.thinking_label),
                 style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),

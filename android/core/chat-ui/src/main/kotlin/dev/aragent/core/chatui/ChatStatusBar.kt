@@ -32,6 +32,7 @@ import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalStatusColors
+import dev.aragent.core.ui.modelDisplayName
 
 /** Status indicator shown instead of a status text label. */
 enum class ChatStatusKind {
@@ -133,7 +134,7 @@ fun ChatStatusBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = model,
+                    text = modelDisplayName(model),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,

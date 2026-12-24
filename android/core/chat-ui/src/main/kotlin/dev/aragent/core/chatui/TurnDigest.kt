@@ -1,5 +1,6 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -175,6 +176,7 @@ fun TurnDigestRow(
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
     Column(
         modifier = modifier
+            .animateContentSize()
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceContainer)

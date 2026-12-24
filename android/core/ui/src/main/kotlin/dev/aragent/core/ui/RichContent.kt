@@ -2,6 +2,8 @@ package dev.aragent.core.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,6 +22,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -166,11 +176,17 @@ private fun TableBlock(
         }
     }
 
+    var showFullView by remember(table) { mutableStateOf(false) }
+    val expandDescription = stringResource(R.string.table_expand_details)
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.small,
         border = BorderStroke(LocalAragentSpacingTokens.current.hairline, borderColor),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { showFullView = true }
+            .semantics { contentDescription = expandDescription },
     ) {
         Column(
             modifier = Modifier
@@ -197,6 +213,81 @@ private fun TableBlock(
                     inlineCodeBg = inlineCodeBg,
                     inlineCodeFg = inlineCodeFg,
                 )
+            }
+        }
+    }
+    if (showFullView) {
+        TableFullViewDialog(table = table) { showFullView = false }
+    }
+}
+
+/** Plain-text rendering of a table for the full-screen view: header and
+ *  every row, cells joined by ` | `, blank cells kept as a single space. */
+internal fun tablePlainText(table: MarkdownBlock.Table): String =
+    (listOf(table.header) + table.rows).joinToString("\n") { row ->
+        row.joinToString(" | ") { cell -> cell.ifBlank { " " } }
+    }
+
+/** Full-screen table viewer (mirrors the diff full-view pattern): header
+ *  with close affordance over the complete table as scrollable mono text. */
+@Composable
+private fun TableFullViewDialog(
+    table: MarkdownBlock.Table,
+    onDismiss: () -> Unit,
+) {
+    val plainText = remember(table) { tablePlainText(table) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.xxs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                ) {
+                    Text(
+                        text = stringResource(R.string.table_expand_details),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(LocalAragentSpacingTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.table_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(LocalAragentSpacingTokens.current.md),
+                ) {
+                    Text(
+                        text = plainText,
+                        style = AragentMono.body,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        softWrap = false,
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    )
+                }
             }
         }
     }

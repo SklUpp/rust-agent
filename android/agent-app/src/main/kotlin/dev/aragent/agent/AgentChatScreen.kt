@@ -71,6 +71,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -477,6 +479,18 @@ private fun ChatContent(
     val stickExitPx = remember(density) { with(density) { 320.dp.roundToPx() } }
     var stickToBottom by rememberSaveable(state.sessionId) { mutableStateOf(true) }
     var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
+    val hapticFeedback = LocalHapticFeedback.current
+    var workingSinceMs by remember(state.sessionId) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(state.running, state.phase) {
+        if (state.running) {
+            if (workingSinceMs == null) workingSinceMs = System.currentTimeMillis()
+        } else {
+            if (shouldPlayCompletionHaptic(workingSinceMs, System.currentTimeMillis())) {
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            workingSinceMs = null
+        }
+    }
     // One scroll snapshot flow drives stick-to-bottom, snap-to-end and
     // the jump pill (was three effects reading layoutInfo in composition).
     LaunchedEffect(listState) {
@@ -494,16 +508,20 @@ private fun ChatContent(
             } else {
                 (lastItem.offset + lastItem.size) - info.viewportEndOffset
             }
+            val lastFullyVisible = lastItem != null &&
+                lastItem.offset >= info.viewportStartOffset &&
+                (lastItem.offset + lastItem.size) <= info.viewportEndOffset
             Triple(
                 info.totalItemsCount,
                 lastVisible?.index == info.totalItemsCount - 1,
                 distance,
-            ) to Triple(
-                lastItem != null && info.totalItemsCount > 0,
-                lastDistance,
-                info.viewportEndOffset - info.viewportStartOffset,
+            ) to JumpSnapshot(
+                isLastItemVisible = lastItem != null && info.totalItemsCount > 0,
+                isLastItemFullyVisible = lastFullyVisible,
+                distanceFromBottomPx = lastDistance,
+                viewportHeightPx = info.viewportEndOffset - info.viewportStartOffset,
             )
-        }.collect { (stickTriple, jumpTriple) ->
+        }.collect { (stickTriple, jumpSnapshot) ->
             val (total, isLastVisible, distance) = stickTriple
             val nearBottom = total > 0 && isLastVisible && distance <= stickEnterPx
             val atContentEnd = total > 0 && !listState.canScrollForward
@@ -514,14 +532,17 @@ private fun ChatContent(
             } else if (total > 0 && isLastVisible && distance > stickExitPx) {
                 stickToBottom = false
             }
-            if (stickToBottom && jumpTriple.first && !listState.isScrollInProgress) {
+            if (stickToBottom && jumpSnapshot.isLastItemVisible && !listState.isScrollInProgress) {
                 listState.scrollToItem(total - 1, Int.MAX_VALUE)
             }
             showJumpToLatest = shouldShowJumpToLatest(
-                isLastItemVisible = jumpTriple.first,
-                distanceFromBottomPx = jumpTriple.second,
-                viewportHeightPx = jumpTriple.third,
+                isLastItemFullyVisible = jumpSnapshot.isLastItemFullyVisible,
+                isLastItemVisible = jumpSnapshot.isLastItemVisible,
+                distanceFromBottomPx = jumpSnapshot.distanceFromBottomPx,
+                viewportHeightPx = jumpSnapshot.viewportHeightPx,
                 totalItemsCount = total,
+                isScrollInProgress = listState.isScrollInProgress,
+                previouslyShown = showJumpToLatest,
             )
         }
     }
@@ -579,7 +600,17 @@ private fun ChatContent(
                 )
             }
         }
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val todoItems = remember(state.timeline) { latestTodoItems(state.timeline) }
+            if (todoItems.any { it.status == "in_progress" || it.status == "pending" || it.status == "blocked" }) {
+                TodoFloatingBar(
+                    items = todoItems,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = LocalAragentSpacingTokens.current.sm, top = LocalAragentSpacingTokens.current.sm, end = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.xs),
+                )
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             CompositionLocalProvider(LocalWorkspaceRoot provides state.sessionInfo.workspace) {
             LazyColumn(
                 state = listState,
@@ -731,15 +762,6 @@ private fun ChatContent(
                 }
             }
             }
-            val todoItems = remember(state.timeline) { latestTodoItems(state.timeline) }
-            if (todoItems.any { it.status == "in_progress" || it.status == "pending" || it.status == "blocked" }) {
-                TodoFloatingBar(
-                    items = todoItems,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = LocalAragentSpacingTokens.current.sm, top = LocalAragentSpacingTokens.current.sm, end = LocalAragentSpacingTokens.current.sm),
-                )
-            }
             if (showJumpToLatest && turnRows.isNotEmpty()) {
                 val unseenBelow = (turnRows.lastIndex -
                     (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: turnRows.lastIndex))
@@ -753,8 +775,8 @@ private fun ChatContent(
                         }
                     },
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = LocalAragentSpacingTokens.current.sm),
+                        .align(Alignment.BottomEnd)
+                        .padding(end = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.sm),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
@@ -776,6 +798,7 @@ private fun ChatContent(
                     }
                 }
             }
+        }
         }
         val contextPercent = state.contextPercent
         if (contextPercent != null && contextPercent >= 90) {
@@ -1425,17 +1448,47 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
     }
 }
 
-/** Jump-to-latest pill visibility: shown when the last item is not
- *  visible (and the list is non-empty) or the distance from the
- *  viewport end exceeds ~1 viewport. */
+/** One layout snapshot for jump-pill decisions: whether the last item is
+ *  at all visible / fully visible, its distance below the viewport end,
+ *  and the viewport height — all from `layoutInfo` in one pass. */
+private data class JumpSnapshot(
+    val isLastItemVisible: Boolean,
+    val isLastItemFullyVisible: Boolean,
+    val distanceFromBottomPx: Int,
+    val viewportHeightPx: Int,
+)
+
+/**
+ * Jump-to-latest pill visibility with hysteresis. Root cause of pill
+ * jitter at the list end: the old predicate keyed on "last item any part
+ * visible", which flaps frame-to-frame while a fast fling crosses the
+ * viewport edge (visible -> hidden -> visible). Fix: key on the last
+ * item being *fully* visible, hold the previous state while a scroll is
+ * in progress, and use a lower hide threshold once shown (quarter
+ * viewport) than the show threshold (full viewport).
+ */
 internal fun shouldShowJumpToLatest(
+    isLastItemFullyVisible: Boolean,
     isLastItemVisible: Boolean,
     distanceFromBottomPx: Int,
     viewportHeightPx: Int,
     totalItemsCount: Int,
+    isScrollInProgress: Boolean = false,
+    previouslyShown: Boolean = false,
 ): Boolean {
     if (viewportHeightPx <= 0 || totalItemsCount <= 0) return false
-    return !isLastItemVisible || distanceFromBottomPx.coerceAtLeast(0) > viewportHeightPx
+    if (isScrollInProgress) return previouslyShown
+    if (isLastItemFullyVisible) return false
+    val distance = distanceFromBottomPx.coerceAtLeast(0)
+    val showThresholdPx = if (previouslyShown) viewportHeightPx / 4 else viewportHeightPx
+    return !isLastItemVisible || distance > showThresholdPx
+}
+
+/** True when a working->idle transition after a long turn (>=30s) should
+ *  play the completion haptic. */
+internal fun shouldPlayCompletionHaptic(workingStartedAtMs: Long?, nowMs: Long): Boolean {
+    val startedAtMs = workingStartedAtMs ?: return false
+    return nowMs - startedAtMs >= 30_000L
 }
 /**
  * Splits a flat timeline into turns beginning at each user message. A turn's

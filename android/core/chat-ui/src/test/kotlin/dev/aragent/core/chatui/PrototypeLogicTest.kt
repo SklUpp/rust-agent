@@ -172,4 +172,24 @@ class PrototypeLogicTest {
         assertNull(groupProgressLabel(tools.map { it.copy(running = false) }))
         assertNull(groupProgressLabel(emptyList()))
     }
+
+    // ---- model display name + thinking label ----
+
+    @Test
+    fun modelDisplayNameStripsProviderPrefixAfterFirstSlash() {
+        assertEquals("gpt-5", dev.aragent.core.ui.modelDisplayName("openai/gpt-5"))
+        assertEquals("b/c", dev.aragent.core.ui.modelDisplayName("a/b/c"))
+        assertEquals("gpt-5", dev.aragent.core.ui.modelDisplayName("gpt-5"))
+        assertEquals("", dev.aragent.core.ui.modelDisplayName(""))
+        assertEquals("gpt-5", dev.aragent.core.ui.modelDisplayName("  openai/gpt-5  "))
+    }
+
+    @Test
+    fun thinkingDurationLabelFormatsOnlyPositiveDurations() {
+        assertEquals("4s", thinkingDurationLabel(4_000L))
+        assertEquals("1.5s", thinkingDurationLabel(1_500L))
+        assertNull(thinkingDurationLabel(null))
+        assertNull(thinkingDurationLabel(0L))
+        assertNull(thinkingDurationLabel(-1L))
+    }
 }

@@ -71,8 +71,8 @@ data class ChatTurnSummary(
 
 /**
  * Compact turn-level footer: local start time and wall-clock duration on the
- * left, aggregated token usage on the right. Message cards carry no per-message
- * time/token footer.
+ * left; collapsed metrics show duration only, with aggregated token usage
+ * behind the footer tap. Message cards carry no per-message time/token footer.
  */
 @Composable
 fun ChatTurnFooter(
@@ -202,19 +202,21 @@ private fun TurnMetricsRow(
             stringResource(R.string.chat_metrics_cache_read, cacheText),
         )
     }
-    val coreSegmentCount = segments.size
+    // Collapsed footer shows duration only (status/time live in the
+    // footer row to its left); token segments move into the expanded
+    // details behind the footer tap.
+    val durationSegment = durationMs?.takeIf { it > 0L }?.let { elapsed ->
+        val elapsedText = formatDuration(elapsed)
+        TurnMetricSegment(
+            AragentIcons.Outlined.Clock,
+            elapsedText,
+            stringResource(R.string.chat_metrics_duration, elapsedText),
+        )
+    }
     summary.ttftMs?.takeIf { it > 0L }?.let { ttft ->
         segments += TurnMetricSegment(
             null,
             stringResource(R.string.chat_metrics_ttft, formatDuration(ttft)),
-        )
-    }
-    durationMs?.takeIf { it > 0L }?.let { elapsed ->
-        val elapsedText = formatDuration(elapsed)
-        segments += TurnMetricSegment(
-            AragentIcons.Outlined.Clock,
-            elapsedText,
-            stringResource(R.string.chat_metrics_duration, elapsedText),
         )
     }
     // Throughput over summed per-request durations (OMP usage-row.ts:64-69:
@@ -248,13 +250,13 @@ private fun TurnMetricsRow(
     // guaranteed by the text layout (segment Rows could measure later
     // segments to zero width instead), and one semantics node carries
     // labeled descriptions (in/out/cache/duration/rate) for TalkBack.
-    // Collapsed shows core tokens only; ttft/duration/rate/cost/premium
-    // are details behind the footer tap.
+    // Collapsed shows duration only; tokens/ttft/rate/cost/premium are
+    // details behind the footer tap.
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
     val iconSize = with(LocalDensity.current) { LocalAragentDimensTokens.current.iconSm.toSp() }
-    val coreSegments = segments.take(coreSegmentCount)
-    val detailSegments = segments.drop(coreSegmentCount)
-    val inlineContent = coreSegments.mapIndexedNotNull { index, segment ->
+    val collapsedSegments = listOfNotNull(durationSegment)
+    val detailSegments = segments
+    val inlineContent = collapsedSegments.mapIndexedNotNull { index, segment ->
         segment.icon?.let { icon ->
             "icon-$index" to InlineTextContent(
                 Placeholder(iconSize, iconSize, PlaceholderVerticalAlign.Center),
@@ -269,7 +271,7 @@ private fun TurnMetricsRow(
         }
     }.toMap()
     val annotated = buildAnnotatedString {
-        coreSegments.forEachIndexed { index, segment ->
+        collapsedSegments.forEachIndexed { index, segment ->
             if (index > 0) append(" ")
             if (segment.icon != null) {
                 appendInlineContent("icon-$index")
@@ -278,20 +280,22 @@ private fun TurnMetricsRow(
             append(segment.text)
         }
     }
-    val description = segments.joinToString(", ") { it.description }
+    val description = (collapsedSegments + detailSegments).joinToString(", ") { it.description }
     Column(modifier = modifier, horizontalAlignment = Alignment.End) {
-        Text(
-            text = annotated,
-            inlineContent = inlineContent,
-            style = MaterialTheme.typography.labelSmall,
-            color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
-            modifier = Modifier.semantics(mergeDescendants = true) {
-                contentDescription = description
-            },
-        )
+        if (collapsedSegments.isNotEmpty()) {
+            Text(
+                text = annotated,
+                inlineContent = inlineContent,
+                style = MaterialTheme.typography.labelSmall,
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = description
+                },
+            )
+        }
         if (showDetails && detailSegments.isNotEmpty()) {
             Text(
                 text = detailSegments.joinToString(" | ") { it.text },
@@ -300,6 +304,11 @@ private fun TurnMetricsRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.End,
+                modifier = if (collapsedSegments.isEmpty()) {
+                    Modifier.semantics(mergeDescendants = true) { contentDescription = description }
+                } else {
+                    Modifier
+                },
             )
         }
     }

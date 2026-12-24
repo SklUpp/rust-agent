@@ -239,4 +239,13 @@ class UiHelpersTest {
             parseMarkdownBlocks(input),
         )
     }
+
+    @Test
+    fun tablePlainTextJoinsHeaderAndEveryRow() {
+        val table = MarkdownBlock.Table(
+            header = listOf("Name", "Score"),
+            rows = listOf(listOf("alpha", "1"), listOf("", "ok")),
+        )
+        assertEquals("Name | Score\nalpha | 1\n  | ok", tablePlainText(table))
+    }
 }

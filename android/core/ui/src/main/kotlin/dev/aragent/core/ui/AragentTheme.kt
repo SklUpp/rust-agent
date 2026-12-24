@@ -278,10 +278,12 @@ private val AragentTypography = Typography(
     bodyLarge = TextStyle(
         fontSize = 17.sp,
         lineHeight = 24.sp,
+        fontWeight = FontWeight.Normal,
     ),
     bodyMedium = TextStyle(
         fontSize = 16.sp,
         lineHeight = 22.sp,
+        fontWeight = FontWeight.Normal,
     ),
     bodySmall = TextStyle(
         fontSize = 14.sp,
