@@ -191,6 +191,12 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
     )
 }
 
+/** Turn-duration pill label: suppressed while running (the live exec
+ *  pill already ticks); on settled turns always rendered alongside
+ *  the exec pill, even when both labels coincide. */
+internal fun turnPillLabelOf(digest: TurnDigest): String? =
+    if (digest.isRunning) null else digest.durationMs?.let { formatDuration(it) }
+
 /**
  * Inline expandable digest at the end of a completed turn: the summary
  * row toggles the turn's tool cards, each tool as its own flat single
@@ -217,11 +223,11 @@ fun TurnDigestRow(
     val runningNowMs = rememberRunningElapsedNow(aggregateElapsedTickEnabled(tools))
     val pillLabel = aggregatePillLabel(tools, runningNowMs)
     // Turn duration pill (footer turn-time stays textual): same pill
-    // style, immediately after the execution-time pill. Omitted when
-    // unknown or identical to the execution label (finished turns:
-    // both derive from the same finished span).
-    val turnPillLabel = digest.durationMs?.let { formatDuration(it) }
-        ?.takeIf { it != pillLabel }
+    // style, immediately after the execution-time pill. While running
+    // the exec pill already ticks live, so the turn pill is suppressed
+    // (it would flicker between spans); on settled turns BOTH pills
+    // always render, even when the labels coincide.
+    val turnPillLabel = turnPillLabelOf(digest)
     Column(
         modifier = Modifier
             .animateContentSize()

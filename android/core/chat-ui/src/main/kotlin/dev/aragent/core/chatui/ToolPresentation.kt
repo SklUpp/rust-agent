@@ -499,6 +499,7 @@ internal fun buildToolPresentation(
         header = header,
         inputText = inputText,
         outputText = outputText,
+        diffLines = allDiffLines,
         primaryText = singleDiffPrimaryText,
         collapsedInput = collapsedInput,
         argsText = argsText,
@@ -529,6 +530,10 @@ internal fun toolDisplayName(toolName: String): String {
             else -> toolName.replaceFirstChar { it.uppercase() }
         }
     }
+    val lastSegment = toolName.substringAfter("://").substringAfterLast('/')
+    val humanized = lastSegment.replace('_', ' ').replace('-', ' ').trim()
+    return humanized.ifBlank { toolName }.replaceFirstChar { it.uppercase() }
+}
 
 /** Header parts for the collapsed card: bold [HeaderParts.name] (with a
  *  trailing `:` for colon tools when segments follow), ordered
@@ -609,7 +614,7 @@ internal fun headerPartsPresentation(
             val head = listOfNotNull(
                 when {
                     pattern != null && path != null -> "$pattern in $path"
-                    else -> pattern
+                    else -> pattern ?: path
                 },
             )
             colon(
@@ -661,7 +666,7 @@ internal fun headerPartsPresentation(
  *  so it contributes nothing; 0 = segment omitted. */
 internal fun grepSkippedCount(outputText: String): Int {
     var skipped = 0
-    for (line in outputText.lineSequence()) {
+    for (line in grepGroupsOf(outputText).trailer) {
         val filesMatch = Regex("""\[(\d+) file\(s\) skipped""").find(line)
         if (filesMatch != null) {
             skipped += filesMatch.groupValues[1].toIntOrNull() ?: 0
@@ -1946,7 +1951,7 @@ internal fun shouldShowExpandedTarget(
     toolName: String = "",
 ): Boolean {
     val name = toolName.lowercase()
-    if (isShell || name == "read" || name == "bash" || name == "shell") return false
+    if (isShell || name == "read" || name == "bash" || name == "shell" || name == "ask" || name == "todo") return false
     val target = presentation.targetLine
     if (target.isBlank()) return false
     val segments = presentation.headerSegments

@@ -91,7 +91,6 @@ internal fun turnFooterCollapsedSegmentKeys(
 
 /** Pure expanded-detail segment keys (everything not collapsed). */
 internal fun turnFooterDetailSegmentKeys(summary: ChatTurnSummary): List<String> = buildList {
-    if ((summary.ttftMs ?: 0L) > 0L) add("ttft")
     val requestDurationMs = summary.requestDurationMs
     val tokensOut = summary.tokensOut
     if (requestDurationMs != null && requestDurationMs > 100L && tokensOut != null && tokensOut > 0L) {
@@ -213,13 +212,13 @@ private fun TurnMetricsRow(
     if (!summary.hasAssistant) return
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
     val segments = ArrayList<TurnMetricSegment>(8)
-    // OMP footer shape (usage-row.ts:35-72): in+cacheW out cacheRead ttft
+    // OMP footer shape (usage-row.ts:35-72): in+cacheW out cacheRead
     // duration rate. cacheWrite is folded into the in segment only (OMP
     // usage-row semantics) — no separate segment, so displayed parts never
     // double-count. In/out use text arrows (↑/↓); cache is a labeled text
     // segment; clock/bolt are vectors. Token segments (in/out/cache)
     // render only when usage is known (tokensIn != null).
-    val promptTokens = summary.tokensIn?.let { it + (summary.cacheWrite ?: 0L) }
+    val promptTokens = messagePromptTokens(summary.tokensIn, summary.cacheWrite)
     promptTokens?.let { prompt ->
         segments += TurnMetricSegment(
             null,
@@ -235,7 +234,7 @@ private fun TurnMetricsRow(
         )
         segments += TurnMetricSegment(
             null,
-            stringResource(R.string.chat_metrics_cache_read, formatTokens(summary.cacheRead ?: 0L)),
+            stringResource(R.string.chat_metrics_cache_read, summary.cacheRead?.let { formatTokens(it.coerceAtLeast(0L)) } ?: placeholder),
             key = "cache",
         )
     }
@@ -249,13 +248,6 @@ private fun TurnMetricsRow(
             elapsedText,
             stringResource(R.string.chat_metrics_duration, elapsedText),
             key = "duration",
-        )
-    }
-    summary.ttftMs?.takeIf { it > 0L }?.let { ttft ->
-        segments += TurnMetricSegment(
-            null,
-            stringResource(R.string.chat_metrics_ttft, formatDuration(ttft)),
-            key = "ttft",
         )
     }
     // Throughput over summed per-request durations (OMP usage-row.ts:64-69:
@@ -292,7 +284,7 @@ private fun TurnMetricsRow(
     // guaranteed by the text layout (segment Rows could measure later
     // segments to zero width instead), and one semantics node carries
     // labeled descriptions (in/out/cache/duration/rate) for TalkBack.
-    // Collapsed shows in/out/cache tokens plus duration; ttft/rate/
+    // Collapsed shows in/out/cache tokens plus duration; rate/
     // cost/premium are details behind the footer tap (cache appears
     // once, in the collapsed line only).
     val tint = MaterialTheme.colorScheme.onSurfaceVariant

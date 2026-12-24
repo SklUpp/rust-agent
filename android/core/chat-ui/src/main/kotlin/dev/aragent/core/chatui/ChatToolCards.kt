@@ -163,7 +163,7 @@ internal fun toolTitleStyle(base: TextStyle, toolName: String): TextStyle =
  *  elapsed renders as `Nms` (including `0ms`). */
 internal fun runningElapsedLabel(tool: ToolRun, nowMs: Long): String? {
     if (!tool.running) return null
-    val start = tool.startedAt ?: return null
+    val start = tool.startedAt ?: tool.createdAt ?: return null
     val elapsedMs = nowMs - start
     if (elapsedMs < 0L) return null
     return formatDuration(elapsedMs)
@@ -171,7 +171,7 @@ internal fun runningElapsedLabel(tool: ToolRun, nowMs: Long): String? {
 
 /** Whether the realtime elapsed ticker should run for [tool]. */
 internal fun runningElapsedTickEnabled(tool: ToolRun): Boolean =
-    tool.running && tool.startedAt != null
+    tool.running && (tool.startedAt != null || tool.createdAt != null)
 
 /** Pill label for one tool: running elapsed (realtime via [nowMs]) or,
  *  for a finished tool with both instants, its elapsed span — including
@@ -196,7 +196,7 @@ internal fun aggregateDurationMs(tools: List<ToolRun>, nowMs: Long? = null): Lon
     var sumMs = 0L
     var hasFinishedPair = false
     for (tool in tools) {
-        val start = tool.startedAt
+        val start = tool.startedAt ?: if (tool.running) tool.createdAt else null
         val end = when {
             tool.finishedAt != null -> tool.finishedAt
             tool.running -> nowMs
@@ -621,6 +621,7 @@ fun ToolExecutionCard(
                     .semantics { stateDescription = expandStateDescription },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+            ) {
                 if (!blankHeader) {
                     Icon(
                         imageVector = toolIconFor(tool.name),
@@ -1095,8 +1096,9 @@ private fun TodoBodyView(
                 state == TodoLineState.DoneJustNow -> successColor
                 else -> color
             }
+            val rootPrefix = LocalWorkspaceRoot.current.trimEnd('/')
             Text(
-                text = todoDisplayLine(line).ifEmpty { " " },
+                text = todoDisplayLine(line).let { if (rootPrefix.isBlank()) it else it.replace("$rootPrefix/", "") }.ifEmpty { " " },
                 style = AragentMono.label.copy(
                     textDecoration = if (!isTodoErrorLine(line) && state == TodoLineState.DoneJustNow) {
                         TextDecoration.LineThrough

@@ -720,7 +720,7 @@ private fun LegacyMessageFooter(message: ChatMessage) {
  *  cache writes fold into the in segment, never a segment of their own;
  *  cache reads stay a separate segment. */
 internal fun messagePromptTokens(tokensIn: Long?, cacheWrite: Long?): Long? =
-    tokensIn?.let { it + (cacheWrite ?: 0L) }
+    tokensIn?.let { it.coerceAtLeast(0L) + (cacheWrite?.coerceAtLeast(0L) ?: 0L) }
 
 @Composable
 private fun legacyMessageFooterMetrics(message: ChatMessage): String {
@@ -742,8 +742,8 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
         )
         val cacheRead = message.cacheRead
         if (cacheRead != null) {
-            parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead))
-        } else if (message.cacheWrite == null) {
+            parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead.coerceAtLeast(0L)))
+        } else {
             parts += stringResource(R.string.chat_metrics_cache, placeholder)
         }
     } else {

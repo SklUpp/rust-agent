@@ -601,6 +601,29 @@ class ToolPresentationTest {
         val longEdit = presentation("edit", """{"path":"$longPath"}""")
         assertEquals(true, shouldShowExpandedTarget(longEdit, isShell = false, toolName = "edit"))
     }
+
+    @Test
+    fun expandedTargetSuppressedForBlankHeaderAskAndTodo() {
+        val ask = presentation("ask", """{"question":"${"q".repeat(80)}?"}""")
+        assertEquals(false, shouldShowExpandedTarget(ask, isShell = false, toolName = "ask"))
+        val todo = presentation("todo", """{"op":"append","items":[{"content":"xx"}]}""")
+        assertEquals(false, shouldShowExpandedTarget(todo, isShell = false, toolName = "todo"))
+    }
+
+    @Test
+    fun grepSkippedCountCountsTrailerLinesOnly() {
+        // A skipped-shaped match content line is not a trailer: no count.
+        assertEquals(0, grepSkippedCount("src/A.kt:1: [3 file(s) skipped: unreadable]"))
+        assertEquals(2, grepSkippedCount("src/A.kt:1: hit\n[2 file(s) skipped: unreadable]"))
+        assertEquals(2, grepSkippedCount("Skipped missing paths: a.kt, b.kt"))
+        assertEquals(0, grepSkippedCount("[Search limit reached, more matches available]"))
+    }
+
+    @Test
+    fun grepHeaderFallsBackToPathWhenPatternMissing() {
+        val p = presentation("grep", """{"path":"src"}""")
+        assertEquals(listOf("src"), p.headerSegments)
+    }
     @Test
     fun globSentinelOutputHasNoCountSegment() {
         val p = presentation("glob", """{"pattern":"*.kt"}""", output = "No files found matching pattern")

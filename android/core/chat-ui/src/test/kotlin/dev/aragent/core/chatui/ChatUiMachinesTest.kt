@@ -277,6 +277,8 @@ class ChatUiMachinesTest {
         assertEquals(null, messagePromptTokens(tokensIn = null, cacheWrite = 25L))
         assertEquals(null, messagePromptTokens(tokensIn = null, cacheWrite = null))
         assertTrue(messagePromptTokens(0L, 0L) == 0L)
+        assertEquals(100L, messagePromptTokens(tokensIn = 100L, cacheWrite = -25L))
+        assertEquals(10L, messagePromptTokens(tokensIn = -5L, cacheWrite = 10L))
     }
 
     // ---- group expansion saver round-trip ----
@@ -365,6 +367,9 @@ class ChatUiMachinesTest {
         assertNull(runningElapsedLabel(running, nowMs = 500L))
         assertNull(runningElapsedLabel(running.copy(startedAt = null), nowMs = 2_500L))
         assertFalse(runningElapsedTickEnabled(running.copy(startedAt = null)))
+        val createdOnly = running.copy(startedAt = null, createdAt = 1_000L)
+        assertTrue(runningElapsedTickEnabled(createdOnly))
+        assertEquals("1.5s", runningElapsedLabel(createdOnly, nowMs = 2_500L))
         val finished = running.copy(running = false, finishedAt = 3_500L)
         assertFalse(runningElapsedTickEnabled(finished))
         assertNull(runningElapsedLabel(finished, nowMs = 9_000L))
@@ -413,6 +418,19 @@ class ChatUiMachinesTest {
         )
     }
 
+    @Test
+    fun turnPillSuppressedWhileRunningAlwaysWhenSettled() {
+        fun digest(running: Boolean, durationMs: Long?) = TurnDigest(
+            toolCount = 1, durationMs = durationMs, readCount = 0, searchCount = 0,
+            changedFiles = emptyList(), added = 0, removed = 0, bashSucceeded = 0,
+            bashFailed = 0, codeSucceeded = 0, codeFailed = 0, errorsFixed = 0,
+            isRunning = running,
+        )
+        assertNull(turnPillLabelOf(digest(running = true, durationMs = 5_000L)))
+        assertEquals("5s", turnPillLabelOf(digest(running = false, durationMs = 5_000L)))
+        assertNull(turnPillLabelOf(digest(running = false, durationMs = null)))
+    }
+
     // ---- turn footer collapsed segments: cache always inline ----
 
     @Test
@@ -442,7 +460,7 @@ class ChatUiMachinesTest {
         )
         val collapsed = turnFooterCollapsedSegmentKeys(summary, 1_000L)
         val detail = turnFooterDetailSegmentKeys(summary)
-        assertEquals(listOf("ttft", "rate", "cost", "premium"), detail)
+        assertEquals(listOf("rate", "cost", "premium"), detail)
         assertFalse("cache" in detail)
         assertEquals(1, collapsed.count { it == "cache" })
         assertTrue(collapsed.intersect(detail.toSet()).isEmpty())
