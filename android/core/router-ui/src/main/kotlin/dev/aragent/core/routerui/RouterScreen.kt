@@ -400,6 +400,7 @@ fun RouterScreen(
                                 expectedPort = state.expectedPort,
                                 managementKey = managementKey,
                                 routerRunning = state.running,
+                                routerBusy = state.busy,
                                 appDark = appDark,
                                 onWebViewCreated = { webViewRef = it },
                                 onCanGoBackChange = { canGoBack = it },
@@ -460,6 +461,7 @@ private fun RouterPanelBody(
     expectedPort: Int,
     managementKey: String,
     routerRunning: Boolean,
+    routerBusy: Boolean,
     appDark: Boolean,
     onWebViewCreated: (WebView?) -> Unit,
     onCanGoBackChange: (Boolean) -> Unit,
@@ -473,18 +475,27 @@ private fun RouterPanelBody(
     // even though panelUrl is unchanged, or management API calls keep
     // presenting the stale cookie and get 401.
     var prevRunning by remember { mutableStateOf(routerRunning) }
+    var prevBusy by remember { mutableStateOf(routerBusy) }
     var reloadTick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(routerRunning) {
+    LaunchedEffect(routerRunning, routerBusy) {
         if (routerRunning && !prevRunning) {
             reloadTick++
         }
+        // In-place restart (e.g. OpenCode key change while running) keeps
+        // status "running" but rotates the panel session token; a completed
+        // start (busy true->false) while running must also reload.
+        if (routerRunning && prevBusy && !routerBusy) {
+            reloadTick++
+        }
         prevRunning = routerRunning
+        prevBusy = routerBusy
     }
 
     Box(modifier = modifier.fillMaxSize()) {
         RouterPanelWebView(
             panelUrl = panelUrl,
             expectedPort = expectedPort,
+            managementKey = managementKey,
             panelReloadTick = reloadTick,
             appDark = appDark,
             onProgress = { progress = it },
