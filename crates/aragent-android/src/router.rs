@@ -98,6 +98,23 @@ pub struct RouterModelGateway {
 	model_windows: RwLock<HashMap<String, u64>>,
 }
 
+/// Outcome of the (at most one) models-list fetch attempted for a
+/// single stream: warm-up and the image gate share it, so a cold
+/// cache with an image attachment never pays for two fetches (the
+/// second only ever re-ran after the first failed or timed out).
+#[derive(Debug)]
+enum ModelsFetch {
+	/// No fetch attempted yet this stream (cache already knew the
+	/// model); a later consumer may still fetch once.
+	Known,
+	/// Fetch succeeded and was recorded via `record_models`.
+	Fetched(Vec<ModelInfo>),
+	/// Fetch attempted this stream and failed, timed out, or was
+	/// cancelled. Nothing was cached; later streams may retry, but
+	/// this stream must not fetch again.
+	Failed,
+}
+
 impl RouterModelGateway {
 	pub fn new(config: RouterConfig) -> Result<Self> {
 		validate_loopback_base_url(&config.base_url)?;
@@ -186,8 +203,10 @@ impl RouterModelGateway {
 		cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse> {
-		self.warm_model_windows(&request.model, &cancel).await;
-		let supports_images = self.resolve_supports_images(&request, &cancel).await;
+		let warm = self.warm_model_windows(&request.model, &cancel).await;
+		let supports_images = self
+			.resolve_supports_images_after_warm(&request, &cancel, &warm)
+			.await;
 		let body = chat_request_body(&request, supports_images)?;
 		let request_builder = self
 			.request(reqwest::Method::POST, "/v1/chat/completions")?
@@ -264,6 +283,33 @@ impl RouterModelGateway {
 		}
 	}
 
+	/// Fetch the models list once for `model` and, only on success,
+	/// record it via `record_models` (plus negative image knowledge
+	/// when the model is absent from a successful list). Any failure,
+	/// timeout, or cancel records nothing and yields
+	/// [`ModelsFetch::Failed`]. This is the single fetch attempt
+	/// shared by warm-up and the image gate within one stream.
+	async fn fetch_and_record_models(&self, model: &str, cancel: &CancelSignal) -> ModelsFetch {
+		let mut cancel_watch = cancel.clone();
+		let fetched = tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut cancel_watch) => return ModelsFetch::Failed,
+			result = tokio::time::timeout(LIST_MODELS_TIMEOUT, self.list_models_inner()) => result,
+		};
+		match fetched {
+			Ok(Ok(models)) => {
+				self.record_models(&models);
+				if !models.iter().any(|listed| listed.id == model) {
+					if let Ok(mut cache) = self.image_cache.write() {
+						cache.insert(model.to_string(), false);
+					}
+				}
+				ModelsFetch::Fetched(models)
+			},
+			_ => ModelsFetch::Failed,
+		}
+	}
+
 	/// Best-effort context-window warmup on the stream path: when the
 	/// requested model has no recorded window (and no resolved image
 	/// entry, which implies a successful fetch already happened),
@@ -272,30 +318,28 @@ impl RouterModelGateway {
 	/// recorded via `record_models` (which also serves the image
 	/// gate); any failure/timeout/cancel records nothing and is
 	/// retried on a later stream. The fetch races the caller's
-	/// cancel token, like the image-gate fetch.
-	async fn warm_model_windows(&self, model: &str, cancel: &CancelSignal) {
+	/// cancel token, like the image-gate fetch. The outcome is
+	/// returned so the image gate reuses this stream's attempt
+	/// instead of refetching.
+	async fn warm_model_windows(&self, model: &str, cancel: &CancelSignal) -> ModelsFetch {
 		let known = self.model_windows.read().is_ok_and(|cache| cache.contains_key(model))
 			|| self.image_cache.read().is_ok_and(|cache| cache.contains_key(model));
 		if known {
-			return;
+			return ModelsFetch::Known;
 		}
-		let mut cancel_watch = cancel.clone();
-		let fetched = tokio::select! {
-			biased;
-			_ = wait_cancelled(&mut cancel_watch) => return,
-			result = tokio::time::timeout(LIST_MODELS_TIMEOUT, self.list_models_inner()) => result,
-		};
-		if let Ok(Ok(models)) = fetched {
-			self.record_models(&models);
-			// Successful list without this model is still negative
-			// knowledge: cache unsupported so we do not refetch per
-			// stream for a model the router does not list at all.
-			if !models.iter().any(|listed| listed.id == model) {
-				if let Ok(mut cache) = self.image_cache.write() {
-					cache.insert(model.to_string(), false);
-				}
-			}
-		}
+		self.fetch_and_record_models(model, cancel).await
+	}
+
+	/// Standalone image resolution (no warm-up ran for this stream):
+	/// delegates with [`ModelsFetch::Known`] so this call may make
+	/// the stream's one fetch attempt itself.
+	async fn resolve_supports_images(
+		&self,
+		request: &ModelRequest<'_>,
+		cancel: &CancelSignal,
+	) -> bool {
+		self.resolve_supports_images_after_warm(request, cancel, &ModelsFetch::Known)
+			.await
 	}
 
 	/// Image capability for one request (OMP TS `model.input` gate,
@@ -310,10 +354,15 @@ impl RouterModelGateway {
 	/// `image_url` parts on a guess). The fetch races the caller's
 	/// cancel token so cancelling during the models fetch is honored
 	/// immediately; a cancelled fetch caches nothing.
-	async fn resolve_supports_images(
+	///
+	/// `warm` is this stream's already-attempted fetch outcome: a
+	/// fetched list is reused directly, and a failed attempt
+	/// resolves unsupported without a second fetch this stream.
+	async fn resolve_supports_images_after_warm(
 		&self,
 		request: &ModelRequest<'_>,
 		cancel: &CancelSignal,
+		warm: &ModelsFetch,
 	) -> bool {
 		let has_image = request
 			.iter_messages()
@@ -327,30 +376,22 @@ impl RouterModelGateway {
 		{
 			return supports;
 		}
-		let mut cancel_watch = cancel.clone();
-		let fetched = tokio::select! {
-			biased;
-			_ = wait_cancelled(&mut cancel_watch) => return false,
-			result = tokio::time::timeout(LIST_MODELS_TIMEOUT, self.list_models_inner()) => result,
-		};
-		let supports = match fetched {
-			Ok(Ok(models)) => {
-				let found = models.iter().find(|model| model.id == request.model);
-				let supports = found.is_some_and(declares_image_support);
-				self.record_models(&models);
-				if found.is_none() {
-					// Successful list without this model: negative
-					// knowledge for this model only (failures above
-					// cache nothing).
-					if let Ok(mut cache) = self.image_cache.write() {
-						cache.insert(request.model.clone(), false);
-					}
+		match warm {
+			ModelsFetch::Fetched(models) => models
+				.iter()
+				.find(|model| model.id == request.model)
+				.is_some_and(declares_image_support),
+			ModelsFetch::Failed => false,
+			ModelsFetch::Known => {
+				match self.fetch_and_record_models(&request.model, cancel).await {
+					ModelsFetch::Fetched(models) => models
+						.iter()
+						.find(|model| model.id == request.model)
+						.is_some_and(declares_image_support),
+					_ => false,
 				}
-				supports
 			},
-			_ => false,
-		};
-		supports
+		}
 	}
 
 	async fn consume_stream_chunks(
@@ -1685,6 +1726,143 @@ mod tests {
 		assert!(!gateway.known_model_windows().contains_key("plain"));
 		assert_eq!(gateway.image_cache.read().expect("cache").get("vision"), Some(&true));
 		assert_eq!(gateway.image_cache.read().expect("cache").get("plain"), Some(&false));
+	}
+
+	/// Loopback HTTP stub serving one canned `/v1/models` response
+	/// and counting requests, so stream tests can prove warm-up and
+	/// the image gate share a single fetch.
+	struct ModelsStub {
+		addr: String,
+		hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+		stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+		handle: Option<std::thread::JoinHandle<()>>,
+	}
+
+	impl ModelsStub {
+		fn start(status: &'static str, body: &'static str) -> Self {
+			use std::io::{Read, Write};
+			use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+			let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("stub bind");
+			listener.set_nonblocking(true).expect("stub nonblocking");
+			let addr = listener.local_addr().expect("stub addr").to_string();
+			let hits = std::sync::Arc::new(AtomicUsize::new(0));
+			let stop = std::sync::Arc::new(AtomicBool::new(false));
+			let thread_hits = std::sync::Arc::clone(&hits);
+			let thread_stop = std::sync::Arc::clone(&stop);
+			let handle = std::thread::spawn(move || {
+				while !thread_stop.load(Ordering::SeqCst) {
+					match listener.accept() {
+						Ok((mut stream, _)) => {
+							let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+							let mut request = [0u8; 8192];
+							let _ = stream.read(&mut request);
+							thread_hits.fetch_add(1, Ordering::SeqCst);
+							let response = format!(
+								"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+								body.len()
+							);
+							let _ = stream.write_all(response.as_bytes());
+							let _ = stream.flush();
+						},
+						Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+							std::thread::sleep(Duration::from_millis(2));
+						},
+						Err(_) => break,
+					}
+				}
+			});
+			Self { addr, hits, stop, handle: Some(handle) }
+		}
+
+		fn hits(&self) -> usize {
+			self.hits.load(std::sync::atomic::Ordering::SeqCst)
+		}
+
+		fn stop(mut self) {
+			self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+			if let Some(handle) = self.handle.take() {
+				let _ = handle.join();
+			}
+		}
+	}
+
+	#[tokio::test]
+	async fn stream_warmup_and_image_gate_share_fetch_present_image_model() {
+		let stub = ModelsStub::start(
+			"200 OK",
+			r#"{"data":[{"id":"vision","context_window":128000,"input":["text","image"]}]}"#,
+		);
+		let gateway = RouterModelGateway::new(
+			RouterConfig::new(format!("http://{}", stub.addr), "key").expect("config"),
+		)
+		.expect("gateway");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let warm = gateway.warm_model_windows("vision", &cancel).await;
+		assert!(matches!(warm, ModelsFetch::Fetched(_)), "warm fetch succeeded");
+		assert!(
+			gateway.resolve_supports_images_after_warm(&image_request("vision"), &cancel, &warm).await,
+			"listed image model resolves supported"
+		);
+		assert_eq!(stub.hits(), 1, "warm-up and image gate share one fetch");
+		assert_eq!(gateway.image_cache.read().expect("cache").get("vision"), Some(&true));
+		assert_eq!(gateway.known_model_windows().get("vision"), Some(&128_000));
+		stub.stop();
+	}
+
+	#[tokio::test]
+	async fn stream_warmup_and_image_gate_share_fetch_absent_model() {
+		let stub = ModelsStub::start(
+			"200 OK",
+			r#"{"data":[{"id":"other","context_window":1000,"input":["text","image"]}]}"#,
+		);
+		let gateway = RouterModelGateway::new(
+			RouterConfig::new(format!("http://{}", stub.addr), "key").expect("config"),
+		)
+		.expect("gateway");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let warm = gateway.warm_model_windows("ghost", &cancel).await;
+		assert!(matches!(warm, ModelsFetch::Fetched(_)), "warm fetch succeeded");
+		assert!(
+			!gateway
+				.resolve_supports_images_after_warm(&image_request("ghost"), &cancel, &warm)
+				.await,
+			"model absent from a successful list resolves unsupported"
+		);
+		assert_eq!(stub.hits(), 1, "warm-up and image gate share one fetch");
+		assert_eq!(
+			gateway.image_cache.read().expect("cache").get("ghost"),
+			Some(&false),
+			"successful list without the model caches unsupported"
+		);
+		stub.stop();
+	}
+
+	#[tokio::test]
+	async fn stream_warmup_failure_skips_second_fetch_and_caches_nothing() {
+		let stub = ModelsStub::start("500 Internal Server Error", "{}");
+		let gateway = RouterModelGateway::new(
+			RouterConfig::new(format!("http://{}", stub.addr), "key").expect("config"),
+		)
+		.expect("gateway");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let warm = gateway.warm_model_windows("vision", &cancel).await;
+		assert!(matches!(warm, ModelsFetch::Failed), "warm fetch failed: {warm:?}");
+		assert!(
+			!gateway.resolve_supports_images_after_warm(&image_request("vision"), &cancel, &warm).await,
+			"failed fetch resolves unsupported for this stream"
+		);
+		assert_eq!(stub.hits(), 1, "no second fetch within the same stream");
+		assert!(
+			gateway.image_cache.read().expect("cache").get("vision").is_none(),
+			"failed fetch caches no image resolution"
+		);
+		assert!(gateway.known_model_windows().is_empty(), "failed fetch records no windows");
+		// Nothing was cached, so a later stream may retry the fetch.
+		let warm = gateway.warm_model_windows("vision", &cancel).await;
+		assert!(matches!(warm, ModelsFetch::Failed), "retry fetch also fails");
+		assert_eq!(stub.hits(), 2, "later stream retries after a failed fetch");
+		stub.stop();
 	}
 
 	#[tokio::test]

@@ -959,7 +959,7 @@ impl SessionActor {
 		// `models.list` RPC populated the shared cache. Merge what
 		// the gateway has learned so far, then re-check.
 		let known = self.model.known_model_windows();
-		if known.is_empty() {
+		if !known.contains_key(model_id) {
 			return None;
 		}
 		if let Ok(mut cache) = self.model_windows.write() {
@@ -3451,11 +3451,18 @@ mod tests {
 		assert!(prompts.lock().expect("prompts").is_empty(), "no approval for invalid args");
 		// Approval allowed: the nested bash executes and the port saw
 		// exactly the nested (bash) prompt, not the outer write.
-		let allowed = actor.execute_tool_inner("write", &call, &cancel, "").await.expect("ask+allow");
+		let allowed = actor
+			.execute_tool_inner("write", &call, &cancel, "outer-call-1")
+			.await
+			.expect("ask+allow");
 		assert!(allowed.ok, "approved nested bash runs: {allowed:?}");
 		{
 			let seen = prompts.lock().expect("prompts");
 			assert_eq!(seen.len(), 1, "one approval prompt: {seen:?}");
+			assert_eq!(seen[0].session_id, "s-batch-a", "prompt session: {seen:?}");
+			assert_eq!(seen[0].call_id, "outer-call-1", "prompt call id: {seen:?}");
+			assert_eq!(seen[0].summary, "bash echo hi", "prompt summary: {seen:?}");
+			assert_eq!(seen[0].arguments, json!({"command": "echo hi"}), "prompt arguments: {seen:?}");
 			assert_eq!(seen[0].tool, "bash");
 		}
 		// Approval denied: the nested call is blocked.
@@ -3466,6 +3473,14 @@ mod tests {
 			.expect_err("approval-denied nested bash must fail");
 		assert_eq!(error.code, ErrorCode::Denied, "approval denied: {error:?}");
 		assert_eq!(prompts.lock().expect("prompts").len(), 2);
+		// Approval cancelled: the nested call fails as Cancelled, not Denied.
+		*decision.lock().expect("decision") = ApprovalDecision::Cancelled;
+		let cancelled = actor
+			.execute_tool_inner("write", &call, &cancel, "outer-call-1")
+			.await
+			.expect_err("cancelled approval must fail the nested call");
+		assert_eq!(cancelled.code, ErrorCode::Cancelled, "approval cancelled: {cancelled:?}");
+		assert_eq!(prompts.lock().expect("prompts").len(), 3);
 	}
 
 	#[tokio::test]
@@ -3513,6 +3528,59 @@ mod tests {
 			.await
 			.expect("resolve exempt from nested gate");
 		assert!(resolved.ok, "resolve succeeds despite deny-all: {resolved:?}");
+	}
+
+	#[tokio::test]
+	async fn xd_dispatch_deny_all_blocks_nested_ast_edit_ops() {
+		struct DenyAll;
+		impl Policy for DenyAll {
+			fn evaluate(&self, _tool: &str, _args: &Value) -> PolicyAction {
+				PolicyAction::Deny
+			}
+		}
+		let prompts = Arc::new(Mutex::new(Vec::new()));
+		let mut actor = xd_actor(
+			Arc::new(DenyAll),
+			Arc::new(RecordingApproval {
+				prompts: Arc::clone(&prompts),
+				decision: Arc::new(Mutex::new(ApprovalDecision::Allow)),
+			}),
+		);
+		let (_tx, cancel) = watch::channel(false);
+		// The `ops` form is not the exempt staged-preview resolution
+		// (`op=resolve|reject` via xd://resolve): under DenyAll the
+		// nested gate blocks it before anything is staged.
+		let error = actor
+			.execute_tool_inner(
+				"write",
+				&json!({"path": "xd://ast_edit", "content": "{\"ops\":[{\"pat\":\"foo\",\"out\":\"bar\"}],\"paths\":[\"a.txt\"]}"}),
+				&cancel,
+				"",
+			)
+			.await
+			.expect_err("deny-all must block nested ast_edit ops");
+		assert_eq!(error.code, ErrorCode::Denied, "denied nested ast_edit: {error:?}");
+		assert!(
+			actor.ast_pending.lock().expect("ast_pending").is_empty(),
+			"denied ast_edit stages nothing"
+		);
+		// A non-resolve `op` is not exempt either: ast_edit validation
+		// rejects any op other than resolve/reject before staging.
+		let error = actor
+			.execute_tool_inner(
+				"write",
+				&json!({"path": "xd://ast_edit", "content": "{\"op\":\"bogus\",\"reason\":\"x\"}"}),
+				&cancel,
+				"",
+			)
+			.await
+			.expect_err("non-resolve op must not stage");
+		assert_eq!(error.code, ErrorCode::InvalidRequest, "non-resolve op rejected: {error:?}");
+		assert!(
+			actor.ast_pending.lock().expect("ast_pending").is_empty(),
+			"non-resolve op stages nothing"
+		);
+		assert!(prompts.lock().expect("prompts").is_empty(), "deny policy never prompts");
 	}
 
 	#[tokio::test]
