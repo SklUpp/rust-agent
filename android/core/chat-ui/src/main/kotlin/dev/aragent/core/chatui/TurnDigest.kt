@@ -207,6 +207,8 @@ fun TurnDigestRow(
         summarizeTurnDigest(tools)
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
+    var headerExpanded by remember(turnKey) { mutableStateOf(false) }
+    var headerHasOverflow by remember(turnKey) { mutableStateOf(false) }
     val runningNowMs = rememberRunningElapsedNow(aggregateElapsedTickEnabled(tools))
     val pillLabel = aggregatePillLabel(tools, runningNowMs)
     ContourWithTimePill(label = pillLabel, modifier = modifier) {
@@ -259,9 +261,13 @@ fun TurnDigestRow(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
-                maxLines = 1,
+                maxLines = if (headerExpanded) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
+                onTextLayout = { layout -> if (!headerExpanded) headerHasOverflow = layout.hasVisualOverflow },
             )
+            if (expanded && (headerHasOverflow || headerExpanded)) {
+                HeaderExpandIconButton(headerExpanded) { headerExpanded = !headerExpanded }
+            }
             ToolStatusIndicator(aggregateToolStatusKind(tools))
             Icon(
                 imageVector = if (expanded) {

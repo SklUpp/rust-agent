@@ -84,6 +84,7 @@
     <string name="tool_code">Code</string>
     <string name="tool_content">Content</string>
     <string name="tool_collapse_details">Collapse tool details</string>
+    <string name="tool_collapse_header">Collapse header</string>
     <string name="tool_copied">Copied</string>
     <string name="tool_copy_changes">Copy changes</string>
     <string name="tool_copy_output">Copy output</string>
@@ -95,6 +96,7 @@
     <string name="tool_error">Error</string>
     <string name="tool_error_output">Error output</string>
     <string name="tool_expand_details">Expand tool details</string>
+    <string name="tool_expand_header">Expand header</string>
     <string name="tool_more_args">+%1$d more</string>
     <string name="tool_more_lines">+%1$d more lines</string>
     <string name="tool_no_output">No output</string>

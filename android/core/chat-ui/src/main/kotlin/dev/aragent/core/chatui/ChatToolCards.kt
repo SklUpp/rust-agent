@@ -510,6 +510,29 @@ internal fun CopyIconButton(
         )
     }
 }
+/** Header un-truncate toggle: [androidx.compose.material3.IconButton] with
+ *  the small expand/collapse glyph, so its tap is consumed here and never
+ *  reaches the card/digest header tap that toggles the block. */
+@Composable
+internal fun HeaderExpandIconButton(headerExpanded: Boolean, onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+    ) {
+        Icon(
+            imageVector = if (headerExpanded) {
+                AragentIcons.Outlined.ExpandLess
+            } else {
+                AragentIcons.Outlined.ExpandMore
+            },
+            contentDescription = stringResource(
+                if (headerExpanded) R.string.tool_collapse_header else R.string.tool_expand_header,
+            ),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+        )
+    }
+}
 
 /** Trailing ` | [+N/−M]` header segment with colored parts; no-op when empty. */
 private fun AnnotatedString.Builder.appendDiffStats(
@@ -544,6 +567,8 @@ fun ToolExecutionCard(
 ) {
     var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var menuExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
+    var headerExpanded by remember(tool.id) { mutableStateOf(false) }
+    var headerHasOverflow by remember(tool.id) { mutableStateOf(false) }
     val benign = tool.isBenignSkip()
     val failed = tool.isError && !benign
     val presentation = remember(
@@ -651,10 +676,14 @@ fun ToolExecutionCard(
                     },
                     style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = if (headerExpanded) Int.MAX_VALUE else 1,
                     overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { layout -> if (!headerExpanded) headerHasOverflow = layout.hasVisualOverflow },
                     modifier = Modifier.weight(1f),
                 )
+                if (expanded && (headerHasOverflow || headerExpanded)) {
+                    HeaderExpandIconButton(headerExpanded) { headerExpanded = !headerExpanded }
+                }
                 val isBash = tool.name.equals("bash", ignoreCase = true) ||
                     tool.name.equals("shell", ignoreCase = true)
                 if (isBash && tool.running && onStopTurn != null) {
