@@ -47,61 +47,61 @@ thiserror = "2.0.18"
 tracing = "0.1.44"
 
 # ── Utility builtin dependencies ──────────────────────────────────────────────
-ansi-width = "0.1.0"
-argmax = "0.3.1"
-bigdecimal = "0.4"
-binary-heap-plus = "0.5.0"
-bstr = "1.12.0"
-bytecount = { version = "0.6.8", features = ["runtime-dispatch-simd"] }
-codesnake = "0.2"
-compare = "0.1.0"
-faccess = "0.2.4"
-filetime = "0.2.23"
-flume = "0.11"
-foldhash = "0.2.0"
-fs_extra = "1.3.0"
-glob = "0.3.1"
-globset = "0.4"
-grep-cli = "0.1"
-grep-matcher = "0.1"
-grep-pcre2 = "0.1"
-grep-printer = "0.3"
-grep-regex = "0.1"
-grep-searcher = "0.1"
-hex = "0.4.3"
-hifijson = "0.2.0"
-hostname = "0.4"
-ignore = "0.4"
-indicatif = "0.18.0"
-jaq-core = "2.1.1"
-jaq-json = "1.1.1"
-jaq-std = "2.1.0"
-jiff = { version = "0.2.18", features = ["tzdb-bundle-platform"] }
-lscolors = { version = "0.21.0", default-features = false, features = ["gnu_legacy"] }
-memchr = "2.7.4"
-nom = "8.0.0"
-num-bigint = "0.4"
-num-traits = "0.2"
-onig = { version = "6.4", default-features = false }
-os_display = "0.1.4"
-parse_datetime = "0.14"
-pi-walker = { path = "../pi-walker" }
-platform-info = "2.0.3"
-rand = { version = "0.10.0", features = ["std_rng"] }
+ansi-width = { version = "0.1.0", optional = true }
+argmax = { version = "0.3.1", optional = true }
+bigdecimal = { version = "0.4", optional = true }
+binary-heap-plus = { version = "0.5.0", optional = true }
+bstr = { version = "1.12.0", optional = true }
+bytecount = { version = "0.6.8", features = ["runtime-dispatch-simd"], optional = true }
+codesnake = { version = "0.2", optional = true }
+compare = { version = "0.1.0", optional = true }
+faccess = { version = "0.2.4", optional = true }
+filetime = { version = "0.2.23", optional = true }
+flume = { version = "0.11", optional = true }
+foldhash = { version = "0.2.0", optional = true }
+fs_extra = { version = "1.3.0", optional = true }
+glob = { version = "0.3.1", optional = true }
+globset = { version = "0.4", optional = true }
+grep-cli = { version = "0.1", optional = true }
+grep-matcher = { version = "0.1", optional = true }
+grep-pcre2 = { version = "0.1", optional = true }
+grep-printer = { version = "0.3", optional = true }
+grep-regex = { version = "0.1", optional = true }
+grep-searcher = { version = "0.1", optional = true }
+hex = { version = "0.4.3", optional = true }
+hifijson = { version = "0.2.0", optional = true }
+hostname = { version = "0.4", optional = true }
+ignore = { version = "0.4", optional = true }
+indicatif = { version = "0.18.0", optional = true }
+jaq-core = { version = "2.1.1", optional = true }
+jaq-json = { version = "1.1.1", optional = true }
+jaq-std = { version = "2.1.0", optional = true }
+jiff = { version = "0.2.18", features = ["tzdb-bundle-platform"], optional = true }
+lscolors = { version = "0.21.0", default-features = false, features = ["gnu_legacy"], optional = true }
+memchr = { version = "2.7.4", optional = true }
+nom = { version = "8.0.0", optional = true }
+num-bigint = { version = "0.4", optional = true }
+num-traits = { version = "0.2", optional = true }
+onig = { version = "6.4", default-features = false, optional = true }
+os_display = { version = "0.1.4", optional = true }
+parse_datetime = { version = "0.14", optional = true }
+pi-walker = { path = "../pi-walker", optional = true }
+platform-info = { version = "2.0.3", optional = true }
+rand = { version = "0.10.0", features = ["std_rng"], optional = true }
 rayon = "1.10"
 regex = "1.11"
-rustc-hash = "2.1.1"
-self_cell = "1.0.4"
-serde_json = "1"
-smallvec.workspace = true
-similar = "3.1.0"
+rustc-hash = { version = "2.1.1", optional = true }
+self_cell = { version = "1.0.4", optional = true }
+serde_json = { version = "1", optional = true }
+smallvec = { workspace = true, optional = true }
+similar = { version = "3.1.0", optional = true }
 tempfile = "3.15.0"
-tokio-util = "0.7"
-xutf.workspace = true
+tokio-util = { version = "0.7", optional = true }
+xutf = { workspace = true, optional = true }
 libc = "0.2.172"
-memmap2 = "0.9"
-uutils_term_grid = "0.8"
-yansi = "1.0.1"
+memmap2 = { version = "0.9", optional = true }
+uutils_term_grid = { version = "0.8", optional = true }
+yansi = { version = "1.0.1", optional = true }
 
 [dependencies.uucore]
 version = "0.8.0"
@@ -151,21 +151,21 @@ features = ["io-util", "macros", "rt"]
 procfs = "0.18.0"
 
 [target."cfg(unix)".dependencies]
-dns-lookup = "3.0.0"
+dns-lookup = { version = "3.0.0", optional = true }
 nix = { version = "0.31.2", features = ["fs", "poll", "process", "resource", "signal", "term", "user"] }
-notify = { version = "=8.2.0", features = ["macos_kqueue"] }
+notify = { version = "=8.2.0", features = ["macos_kqueue"], optional = true }
 rlimit = "0.11.0"
-rustix = { version = "1.1.4", features = ["fs", "process", "time"] }
+rustix = { version = "1.1.4", features = ["fs", "process", "time"], optional = true }
 uucore = { version = "0.8.0", features = ["fsxattr", "safe-traversal"] }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 # Enable runtime-dispatched ARMv8 hash instructions for uucore's checksum implementations.
-sha2 = { version = "0.10", features = ["asm"] }
-sha3 = { version = "0.10", features = ["asm"] }
+sha2 = { version = "0.10", features = ["asm"], optional = true }
+sha3 = { version = "0.10", features = ["asm"], optional = true }
 
 [target."cfg(windows)".dependencies]
-notify = "=8.2.0"
-rustix = { version = "1.1.4", features = ["fs", "process", "time"] }
+notify = { version = "=8.2.0", optional = true }
+rustix = { version = "1.1.4", features = ["fs", "process", "time"], optional = true }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Networking_WinSock",
@@ -302,32 +302,32 @@ base = [
 "util.base32" = []
 "util.base64" = ["util.base32"]
 "util.basename" = []
-"util.cat" = []
-"util.cksum" = []
+"util.cat" = ["dep:memchr"]
+"util.cksum" = ["dep:hex", "dep:os_display", "dep:sha2", "dep:sha3"]
 "util.cmp" = []
 "util.comm" = []
-"util.cut" = []
-"util.date" = []
-"util.diff" = []
+"util.cut" = ["dep:bstr", "dep:memchr"]
+"util.date" = ["dep:jiff", "dep:parse_datetime", "dep:rustix"]
+"util.diff" = ["dep:glob", "dep:rand", "dep:similar"]
 "util.dirname" = []
-"util.fd" = []
-"util.find" = []
-"util.grep" = []
-"util.head" = []
-"util.hostname" = []
-"util.jq" = []
+"util.fd" = ["dep:globset", "dep:ignore", "dep:pi-walker"]
+"util.find" = ["dep:argmax", "dep:faccess", "dep:glob", "dep:onig", "dep:pi-walker"]
+"util.grep" = ["dep:globset", "dep:grep-matcher", "dep:grep-pcre2", "dep:grep-regex", "dep:grep-searcher", "dep:pi-walker"]
+"util.head" = ["dep:memchr"]
+"util.hostname" = ["dep:dns-lookup", "dep:hostname"]
+"util.jq" = ["dep:codesnake", "dep:hifijson", "dep:jaq-core", "dep:jaq-json", "dep:jaq-std", "dep:memmap2", "dep:xutf", "dep:yansi"]
 "util.ln" = []
-"util.ls" = []
+"util.ls" = ["dep:ansi-width", "dep:glob", "dep:hostname", "dep:jiff", "dep:lscolors", "dep:rustc-hash", "dep:uutils_term_grid"]
 "util.md5sum" = ["util.cksum"]
-"util.mkdir" = []
-"util.mktemp" = []
+"util.mkdir" = ["dep:rustix"]
+"util.mktemp" = ["dep:rand"]
 "util.combine" = []
 "util.errno" = []
 "util.ifne" = []
-"util.isutf8" = []
+"util.isutf8" = ["dep:memchr"]
 "util.sponge" = []
-"util.ts" = []
-"util.mv" = []
+"util.ts" = ["dep:jiff"]
+"util.mv" = ["dep:fs_extra", "dep:indicatif", "dep:rustc-hash"]
 "util.nproc" = []
 "util.paste" = []
 "util.nohup" = ["util.procs"]
@@ -335,37 +335,37 @@ base = [
 "util.pidwait" = ["util.proc-match"]
 "util.pkill" = ["util.proc-match"]
 # Shared process-matching engine behind pgrep/pkill/pidwait.
-"util.proc-match" = ["builtin.kill", "util.procs"]
+"util.proc-match" = ["builtin.kill", "util.procs", "dep:tokio-util"]
 # Shared process-table snapshot behind ps/top/pgrep/pkill/pidwait/kill.
-"util.procs" = []
-"util.ps" = ["util.procs"]
-"util.sleep" = []
-"util.timeout" = ["util.procs"]
+"util.procs" = ["dep:smallvec"]
+"util.ps" = ["util.procs", "dep:jiff"]
+"util.sleep" = ["dep:tokio-util"]
+"util.timeout" = ["util.procs", "dep:tokio-util"]
 "util.top" = ["util.procs"]
 "util.printenv" = []
 "util.readlink" = []
 "util.realpath" = []
 # Shares the PCRE2 JIT probe with `grep`.
-"util.rg" = ["util.grep"]
-"util.rm" = []
-"util.sed" = []
-"util.seq" = []
+"util.rg" = ["util.grep", "dep:grep-cli", "dep:grep-matcher", "dep:grep-pcre2", "dep:grep-printer", "dep:grep-regex", "dep:grep-searcher", "dep:ignore", "dep:pi-walker", "dep:serde_json"]
+"util.rm" = ["dep:indicatif"]
+"util.sed" = ["dep:memchr", "dep:memmap2"]
+"util.seq" = ["dep:bigdecimal", "dep:num-bigint", "dep:num-traits"]
 "util.sha1sum" = ["util.cksum"]
 "util.sha224sum" = ["util.cksum"]
 "util.sha256sum" = ["util.cksum"]
 "util.sha384sum" = ["util.cksum"]
 "util.sha512sum" = ["util.cksum"]
-"util.sort" = []
+"util.sort" = ["dep:bigdecimal", "dep:binary-heap-plus", "dep:compare", "dep:flume", "dep:foldhash", "dep:memchr", "dep:rand", "dep:self_cell"]
 "util.stat" = []
-"util.tac" = []
-"util.tail" = ["util.tac"]
+"util.tac" = ["dep:memchr", "dep:memmap2"]
+"util.tail" = ["util.tac", "dep:notify", "dep:rustix"]
 "util.tee" = []
-"util.touch" = []
-"util.tr" = []
+"util.touch" = ["dep:filetime", "dep:jiff", "dep:parse_datetime", "dep:rustix"]
+"util.tr" = ["dep:bytecount", "dep:nom"]
 "util.truncate" = []
-"util.uname" = []
+"util.uname" = ["dep:platform-info"]
 "util.uniq" = []
-"util.wc" = []
+"util.wc" = ["dep:bytecount", "dep:rustix", "dep:xutf"]
 "util.which" = []
 "util.whoami" = []
 "util.xargs" = []
@@ -441,6 +441,66 @@ utils = [
   "util.whoami",
   "util.xargs",
   "util.yes",
+]
+
+# Slim shell for the Android/Termux build: POSIX base plus only the utility
+# and process builtins the embedded agent actually exercises (the
+# minimizer-backed listing/system commands and everyday file/text tools).
+# Consume with `default-features = false` so `utils` does not re-add the
+# dropped set (b2sum, base32 standalone, sha224/384/512sum, cmp, comm,
+# combine, errno, ifne, isutf8, sponge, ts, yes, nproc, paste, truncate,
+# top, pidwait, ln). Transitive deps still apply: `rg` pulls `grep`,
+# `tail` pulls `tac`, `base64` pulls `util.base32`, checksum wrappers pull
+# `util.cksum`, and the process tools pull `util.proc-match`/`util.procs`.
+android-shell = [
+  "base",
+  "util.ps",
+  "util.pgrep",
+  "util.pkill",
+  "util.timeout",
+  "util.nohup",
+  "util.sleep",
+  "util.ls",
+  "util.find",
+  "util.cat",
+  "util.grep",
+  "util.rg",
+  "util.jq",
+  "util.wc",
+  "util.stat",
+  "util.diff",
+  "util.head",
+  "util.tail",
+  "util.sed",
+  "util.cut",
+  "util.sort",
+  "util.uniq",
+  "util.tr",
+  "util.tac",
+  "util.basename",
+  "util.dirname",
+  "util.readlink",
+  "util.realpath",
+  "util.mkdir",
+  "util.touch",
+  "util.tee",
+  "util.date",
+  "util.mktemp",
+  "util.xargs",
+  "util.which",
+  "util.printenv",
+  "util.uname",
+  "util.whoami",
+  "util.hostname",
+  "util.seq",
+  "util.base64",
+  "util.sha1sum",
+  "util.sha256sum",
+  "util.md5sum",
+  "util.cksum",
+  "util.fd",
+  "util.rm",
+  "util.mv",
 ]
 
 # Deliberately NOT `lints.workspace = true`: most of this crate is ported

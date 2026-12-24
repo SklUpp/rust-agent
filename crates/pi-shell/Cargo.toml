@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
-pi-builtins.workspace = true
+pi-builtins = { workspace = true, default-features = false }
 pi-sys.workspace = true
 brush-core.workspace = true
 brush-parser.workspace = true
@@ -41,3 +41,11 @@ winreg.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+
+[features]
+# Desktop/legacy builds get the full builtin set (unchanged behavior).
+default = ["pi-builtins/base", "pi-builtins/utils"]
+# Android/Termux slim build: see `pi-builtins/android-shell`. Features are
+# additive, so consumers must also pass `default-features = false` on
+# `pi-shell` (aragent-android does) or `default` re-enables every utility.
+android-shell = ["pi-builtins/android-shell"]

@@ -17,7 +17,7 @@ flume.workspace = true
 futures.workspace = true
 libc.workspace = true
 aragent-engine = { path = "../aragent-engine" }
-pi-shell.workspace = true
+pi-shell = { workspace = true, default-features = false, features = ["android-shell"] }
 pi-walker.workspace = true
 # Same slim-grammar pattern as crates/pi-agent/Cargo.toml:34,57-59: the
 # Android build links only the core grammars plus Kotlin/Java. Languages
