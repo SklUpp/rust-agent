@@ -47,3 +47,7 @@ domain: core
 - Markdown inline — рекурсивно (`appendInlineSegment`): код внутри bold/italic обязан парситься; инлайн-код и маркеры списков — спокойные токены (`onSurfaceVariant`), не акцент.
 - Review-before-push: любой push — только после APPROVE ревьюера на точном SHA (last-reviewed SHA отслеживается явно); CI-green ревью не заменяет. Поставка: единственный release APK (`agent-apk`), crypto только в `*_python`-суффиксе, `librouter.so` стрипится Go `-s -w`.
 - Parked (решения пользователя нет, не выдавать за принятое): approval tiers, `/v1/search` в Go-роутере, `followUpMode`, skills wiring, cost price table, CAS blob-store вложений, ручной `/compact`, смена UI framework (остаёмся на Jetpack Compose).
+
+## Дизайн-паттерны чата (2026-12-24, supersede)
+
+- Норматив оформления чата — `docs/architecture/design-patterns.md`; при конфликте приоритет у него (дата новее). Superseded предыдущих пунктов этой секции: дайджест «над финальным ответом» (теперь сегментация по тексту агента, live-заголовок инструментом), `running = primary` (теперь жёлтый — только работа/анимация), live-строка хода над вводом (удалена; индикаторы в блоках + статус-бар), «Send рядом с отдельной Stop» (одна переключающаяся кнопка), спокойная подсветка совпадений (grep — жёлтая). Остальные правила выше (токены типографика/форматтеры, backend, usage-семантика, reductor/saver, review-before-push) действуют.

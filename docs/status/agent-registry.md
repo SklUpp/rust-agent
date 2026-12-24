@@ -164,6 +164,10 @@ domain: core
 | ThinkStartupA | Startup availability gate removed (fire-and-forget router start); thinking opens from start, tinted block, think header italic |
 | IndicatorEndA | Indicators moved to header end; nested unfinished dimmed; user bubble full-width default height; approval warning tint; sessions/info tone-only cards |
 | StreamDockA | Streaming dock at bottom + stick state machine; RCA-proven scroll-yank chain |
+| QaCardsA | QA batch slice A: borderless card fills, digest live-name/final header, cache always in footer, glob hidden fact off, grep highlight yellow, body end padding |
+| QaShellA | QA batch slice B: actions segmentation by assistant text, single-action plain card, user bubble wrap/85%/min48, LiveStatusRow removed, top-bar session title, composer scrim, focus-only outline, slim status bar, thinking merge+stripes |
+| ThemeAmoledA | AMOLED dark neutral ramp (pure black), semantic/brand colors preserved |
+| MockupElabA-14 | Mockup v24: QA batch + AMOLED, live actions header, segmented lists, cache 0, thinking stripes |
 
 ## Ревьюеры (по областям)
 
