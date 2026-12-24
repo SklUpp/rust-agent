@@ -19,6 +19,11 @@ use async_trait::async_trait;
 const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
 const FILE_MODE: u32 = 0o600;
 
+/// Workspace temp subdir for short-lived host/tool files (the `eval`
+/// cell and the shell `TMPDIR`): single source so the workspace and
+/// `PiShellAdapter` cannot drift apart.
+pub(crate) const TEMP_DIR_NAME: &str = ".aragent-tmp";
+
 /// External context-file bounds: walk at most 16 ancestor dirs above the
 /// workspace root (stopping at the filesystem root) and collect at most 24
 /// out-of-workspace files; the engine's prompt caps still apply on top.
@@ -39,6 +44,10 @@ pub struct AppPrivateWorkspace {
 	/// the sessions dir's parent, Kotlin `configDir`); `None` disables
 	/// user-level harvesting.
 	user_context_dir: Option<PathBuf>,
+	/// `<root>/.aragent-tmp`, created at construction (mirrors the
+	/// shell adapter's precreation so `TMPDIR` and the `eval` temp
+	/// cell share one dir).
+	tmp_dir_path: PathBuf,
 }
 
 impl AppPrivateWorkspace {
@@ -50,7 +59,10 @@ impl AppPrivateWorkspace {
 		fs::create_dir_all(&root).map_err(io_error)?;
 		set_dir_mode(&root);
 		let contained = ContainedRoot::new(&root).map_err(io_error)?;
-		Ok(Self { contained, user_context_dir })
+		let tmp_dir_path = contained.root().join(TEMP_DIR_NAME);
+		fs::create_dir_all(&tmp_dir_path).map_err(io_error)?;
+		set_dir_mode(&tmp_dir_path);
+		Ok(Self { contained, user_context_dir, tmp_dir_path })
 	}
 
 	/// Read one external candidate: canonical-path dedupe, regular-file and
@@ -126,6 +138,45 @@ impl AppPrivateWorkspace {
 			Err(error) => return Err(io_error(error)),
 		}
 		Ok(target)
+	}
+
+	/// Host-side removal for `eval` temp cells: lexical traversal
+	/// guard (`AbsPath::Reject`, so `..`/absolute escape), canonical
+	/// parent containment recheck when the target exists (a symlinked
+	/// parent must not redirect the delete outside the root), and
+	/// `NotFound` → `Ok` so cancel/timeout cleanup is idempotent. A
+	/// symlinked target itself is unlinked, never followed.
+	fn remove_file_sync(&self, rel: &str) -> Result<()> {
+		let relative = self
+			.contained
+			.lexical_relative(rel, AbsPath::Reject)
+			.map_err(ContainError::into_api_error)?;
+		if relative.as_os_str().is_empty() {
+			return Err(ApiError::invalid_request("invalid workspace path"));
+		}
+		let Some(file_name) = relative.file_name().map(|name| name.to_owned()) else {
+			return Err(ApiError::invalid_request("invalid workspace path"));
+		};
+		let parent_relative = relative.parent().unwrap_or_else(|| Path::new(""));
+		let mut parent = self.contained.root().to_path_buf();
+		for component in parent_relative.components() {
+			let std::path::Component::Normal(part) = component else {
+				return Err(ApiError::invalid_request("path must stay inside the workspace"));
+			};
+			parent.push(part);
+		}
+		if fs::symlink_metadata(parent.join(&file_name)).is_err() {
+			return Ok(());
+		}
+		let canonical_parent = fs::canonicalize(&parent).map_err(io_error)?;
+		if !canonical_parent.starts_with(self.contained.root()) {
+			return Err(ApiError::invalid_request("path escapes the workspace"));
+		}
+		match fs::remove_file(canonical_parent.join(&file_name)) {
+			Ok(()) => Ok(()),
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+			Err(error) => Err(io_error(error)),
+		}
 	}
 	fn external_context_files_sync(&self) -> Vec<(String, String)> {
 		let mut seen: HashSet<PathBuf> = HashSet::new();
@@ -273,6 +324,22 @@ impl Workspace for AppPrivateWorkspace {
 		Some(self.contained.root())
 	}
 
+	fn temp_dir(&self) -> Option<&Path> {
+		Some(&self.tmp_dir_path)
+	}
+
+	async fn remove_file(&self, rel: &str) -> Result<()> {
+		let workspace = AppPrivateWorkspace {
+			contained: self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path: self.tmp_dir_path.clone(),
+		};
+		let rel = rel.to_owned();
+		tokio::task::spawn_blocking(move || workspace.remove_file_sync(&rel))
+			.await
+			.map_err(blocking_error)?
+	}
+
 	async fn read_text(
 		&self,
 		path: &str,
@@ -282,6 +349,7 @@ impl Workspace for AppPrivateWorkspace {
 		let workspace = AppPrivateWorkspace {
 			contained: self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path: self.tmp_dir_path.clone(),
 		};
 		let path = path.to_owned();
 		tokio::task::spawn_blocking(move || workspace.read_text_sync(&path, offset, limit))
@@ -298,6 +366,7 @@ impl Workspace for AppPrivateWorkspace {
 		let workspace = AppPrivateWorkspace {
 			contained: self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path: self.tmp_dir_path.clone(),
 		};
 		let path = path.to_owned();
 		let old = old.to_owned();
@@ -320,6 +389,7 @@ impl Workspace for AppPrivateWorkspace {
 		let workspace = AppPrivateWorkspace {
 			contained: self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path: self.tmp_dir_path.clone(),
 		};
 		tokio::task::spawn_blocking(move || workspace.external_context_files_sync())
 			.await
@@ -740,6 +810,38 @@ mod tests {
 
 	fn temp_root() -> PathBuf {
 		std::env::temp_dir().join(format!("aragent-workspace-{}", aragent_engine::unique_id("t")))
+	}
+
+	#[tokio::test]
+	async fn remove_file_deletes_temp_cell_and_rejects_traversal() {
+		let base = temp_root();
+		let root = base.join("proj");
+		fs::create_dir_all(&root).expect("root");
+		let outside = base.join("secret.txt");
+		fs::write(&outside, "secret").expect("outside");
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		let temp_dir = workspace.temp_dir().expect("temp dir");
+		assert!(temp_dir.ends_with(".aragent-tmp"), "temp dir: {temp_dir:?}");
+		assert!(temp_dir.is_dir(), "temp dir created at construction");
+		workspace
+			.write_text(".aragent-tmp/eval-x.py", "print(1)")
+			.await
+			.expect("write temp cell");
+		workspace
+			.remove_file(".aragent-tmp/eval-x.py")
+			.await
+			.expect("remove temp cell");
+		assert!(!root.join(".aragent-tmp/eval-x.py").exists(), "temp cell deleted");
+		// Idempotent cleanup: a missing file is Ok, not an error.
+		workspace
+			.remove_file(".aragent-tmp/eval-x.py")
+			.await
+			.expect("missing removal is Ok");
+		// Traversal and absolute paths are rejected before touching disk.
+		assert!(workspace.remove_file("../secret.txt").await.is_err());
+		assert!(workspace.remove_file("/etc/passwd").await.is_err());
+		assert!(outside.exists(), "outside file untouched");
+		let _ = fs::remove_dir_all(&base);
 	}
 
 	#[test]

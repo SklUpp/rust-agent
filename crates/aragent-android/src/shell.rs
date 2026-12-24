@@ -1,6 +1,6 @@
 use std::{
 	collections::{HashMap, VecDeque},
-	path::PathBuf,
+	path::{Path, PathBuf},
 	sync::{
 		Arc,
 		atomic::{AtomicBool, Ordering},
@@ -36,6 +36,10 @@ pub struct PiShellAdapter {
 	timeout_ms: u32,
 	max_output_bytes: usize,
 	initialized: AtomicBool,
+	/// Absolute `python3` resolved once at construction from the host
+	/// process environment (see `resolve_python3`); `None` falls back
+	/// to legacy PATH resolution in the shell.
+	python3_path: Option<PathBuf>,
 }
 
 impl PiShellAdapter {
@@ -43,7 +47,7 @@ impl PiShellAdapter {
 		std::fs::create_dir_all(&workspace).map_err(io_error)?;
 		let contained = ContainedRoot::new(&workspace).map_err(io_error)?;
 		let workspace_root = contained.root().to_path_buf();
-		let tmp_dir = workspace_root.join(".aragent-tmp");
+		let tmp_dir = workspace_root.join(crate::workspace::TEMP_DIR_NAME);
 		std::fs::create_dir_all(&tmp_dir).map_err(io_error)?;
 
 		let mut session_env = HashMap::new();
@@ -73,6 +77,7 @@ impl PiShellAdapter {
 			timeout_ms,
 			max_output_bytes: max_output_bytes.max(1),
 			initialized: AtomicBool::new(false),
+			python3_path: resolve_python3(),
 		})
 	}
 
@@ -84,6 +89,77 @@ impl PiShellAdapter {
 			.resolve_cwd(cwd)
 			.map_err(ContainError::into_api_error)
 	}
+
+	/// The host-pinned absolute `python3` for `eval` cells, if one
+	/// resolved at construction; `None` keeps legacy shell PATH
+	/// resolution (with the engine's exit-127 hint).
+	#[must_use]
+	pub fn resolved_python(&self) -> Option<&Path> {
+		self.python3_path.as_deref()
+	}
+}
+
+fn is_executable_file(path: &Path) -> bool {
+	let Ok(metadata) = std::fs::metadata(path) else {
+		return false;
+	};
+	if !metadata.is_file() {
+		return false;
+	}
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		metadata.permissions().mode() & 0o111 != 0
+	}
+	#[cfg(not(unix))]
+	{
+		true
+	}
+}
+
+/// Absolute host-PATH directories only: an empty segment means the
+/// process cwd and a relative segment resolves against it — both are
+/// model-influenceable once the shared shell session runs, so neither
+/// may anchor the pinned interpreter.
+fn python_search_dirs(path_var: &std::ffi::OsStr) -> Vec<PathBuf> {
+	std::env::split_paths(path_var)
+		.filter(|dir| dir.is_absolute())
+		.collect()
+}
+
+/// Resolution order: 1) `$PYTHONHOME/bin/python3` (the bundled-Python
+/// provisioning the host sets via `Os.setenv`, forwarded into the
+/// shell session above), 2) the first executable `python3` on the
+/// *host process* `PATH` (app-process env, not the model-mutable
+/// shell session — no shell probing, so session-defined functions,
+/// exports, and cwd cannot hijack it). On Termux layouts this finds
+/// `$PREFIX/bin/python3` in PATH when no bundled Python is pinned.
+/// `None` keeps the legacy bare-`python3` fallback (exit-127 hint).
+fn resolve_python3_from(
+	pythonhome: Option<&Path>,
+	path_var: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+	if let Some(home) = pythonhome.filter(|home| !home.as_os_str().is_empty()) {
+		let candidate = home.join("bin").join("python3");
+		if is_executable_file(&candidate) {
+			return Some(candidate);
+		}
+	}
+	let path_var = path_var?;
+	for dir in python_search_dirs(path_var) {
+		let candidate = dir.join("python3");
+		if is_executable_file(&candidate) {
+			return Some(candidate);
+		}
+	}
+	None
+}
+
+fn resolve_python3() -> Option<PathBuf> {
+	resolve_python3_from(
+		std::env::var_os("PYTHONHOME").as_deref().map(Path::new),
+		std::env::var_os("PATH").as_deref(),
+	)
 }
 
 /// Extract the cwd from the engine's subshell wrapping
@@ -118,6 +194,10 @@ impl Shell for PiShellAdapter {
 		self
 			.exec_with_progress(command, timeout, cancel, None)
 			.await
+	}
+
+	fn python3_path(&self) -> Option<&Path> {
+		self.resolved_python()
 	}
 
 	/// pi-shell already streams every chunk to the drain task below via
@@ -720,5 +800,55 @@ mod tests {
 		assert!(output.stdout.len() <= 128, "bounded output: {}", output.stdout.len());
 		assert!(output.stdout.ends_with("ghij"), "keeps tail: {}", output.stdout);
 		let _ = std::fs::remove_dir_all(workspace);
+	}
+
+	fn fake_python3(dir: &Path, executable: bool) -> PathBuf {
+		std::fs::create_dir_all(dir).expect("mkdir");
+		let candidate = dir.join("python3");
+		std::fs::write(&candidate, "#!/bin/sh\n").expect("fake python3");
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			let mode = if executable { 0o755 } else { 0o644 };
+			std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(mode))
+				.expect("chmod");
+		}
+		candidate
+	}
+
+	#[test]
+	fn resolved_python_prefers_pythonhome_then_first_executable_on_host_path() {
+		let base = temp_workspace();
+		let home_bin = base.join("home/bin");
+		let bundled = fake_python3(&home_bin, true);
+		let path_first = fake_python3(&base.join("path1"), false);
+		let path_second = fake_python3(&base.join("path2"), true);
+		let path_third = fake_python3(&base.join("path3"), true);
+		let host_path =
+			std::env::join_paths([base.join("path1"), base.join("path2"), base.join("path3")])
+				.expect("join path");
+		// PYTHONHOME (host-provisioned bundled Python) wins over PATH.
+		assert_eq!(
+			resolve_python3_from(Some(&base.join("home")), Some(host_path.as_os_str())),
+			Some(bundled.clone())
+		);
+		// Without it: first *executable* PATH hit (non-executable skipped).
+		assert!(path_first.is_file());
+		assert_eq!(
+			resolve_python3_from(None, Some(host_path.as_os_str())),
+			Some(path_second.clone())
+		);
+		assert!(path_third.is_file());
+		assert_eq!(resolve_python3_from(Some(&base.join("missing")), None), None);
+		let _ = std::fs::remove_dir_all(base);
+	}
+
+	#[test]
+	fn python_search_dirs_skips_empty_and_relative_segments() {
+		// Hijack regression: empty/relative PATH segments resolve
+		// against the (model-drifted) shell cwd, so resolution must
+		// ignore them outright — only absolute host dirs qualify.
+		let dirs = python_search_dirs(std::ffi::OsStr::new(":/abs/one::rel/bin:/abs/two:"));
+		assert_eq!(dirs, vec![PathBuf::from("/abs/one"), PathBuf::from("/abs/two")]);
 	}
 }

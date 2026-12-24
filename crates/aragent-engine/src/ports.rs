@@ -157,6 +157,23 @@ pub trait Workspace: Send + Sync {
 	fn root(&self) -> Option<&Path> {
 		None
 	}
+	/// Host temp directory for short-lived tool files (the `eval` cell):
+	/// absolute under [`Workspace::root`] on filesystem hosts, or a
+	/// workspace-relative path on in-memory ones. `None` keeps callers on
+	/// their legacy root-relative path.
+	fn temp_dir(&self) -> Option<&Path> {
+		None
+	}
+	/// Remove the workspace-relative file `rel` (host-side deletion, not
+	/// via the shared shell). Hosts without a real filesystem keep the
+	/// `Unavailable` default; filesystem hosts treat a missing file as
+	/// success (cleanup must be idempotent under cancel/timeout races).
+	async fn remove_file(&self, _rel: &str) -> Result<()> {
+		Err(ApiError::new(
+			ErrorCode::Unavailable,
+			"workspace remove_file is not available in this host",
+		))
+	}
 	/// Out-of-workspace context files for system-prompt assembly, ordered
 	/// least to most authoritative: user-level files first (no depth), then
 	/// ancestor context files from the farthest ancestor to the nearest
@@ -733,6 +750,15 @@ pub trait Shell: Send + Sync {
 	) -> Result<ShellOutput> {
 		let _ = on_progress;
 		self.exec(command, timeout, cancel).await
+	}
+	/// Host-resolved absolute `python3` for `eval` cells, pinned at host
+	/// construction from the *host process* environment (never probed
+	/// through the model-mutable shared shell, whose cwd/functions/PATH
+	/// exports the model controls). `None` keeps the legacy bare
+	/// `python3` lookup (callers use `command python3`, which bypasses
+	/// shell functions but not PATH at exec time).
+	fn python3_path(&self) -> Option<&Path> {
+		None
 	}
 }
 

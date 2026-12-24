@@ -1,7 +1,6 @@
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{future::Future, path::PathBuf, pin::Pin};
 
 use serde_json::{Value, json};
-use tokio::sync::watch;
 
 use crate::{
 	args::{
@@ -75,46 +74,59 @@ impl Tool for EvalTool {
 			// OMP parity (eval.ts:97): timeout 0 disables the cell
 			// deadline (Duration::ZERO = no deadline in the shell port).
 			let timeout = eval_timeout_duration(&args)?;
-			let file = format!("{}{}", ".aragent-eval-", unique_id("e"));
-			let file = format!("{file}.py");
-			ctx.workspace.write_text(&file, code).await?;
+			let file_name = format!("eval-{}.py", unique_id("e"));
+			let root = ctx.workspace.root().map(PathBuf::from);
+			// Temp cells live under the workspace temp dir when the host
+			// exposes one: strip the root prefix to get the
+			// workspace-relative path `write_text`/`remove_file` take,
+			// or use a relative temp dir as-is. Hosts with no temp dir
+			// (or an absolute one unrelated to the root) keep the
+			// legacy root-relative cell path.
+			let rel: String = ctx
+				.workspace
+				.temp_dir()
+				.and_then(|temp_dir| {
+					if let Some(root) = root.as_deref() {
+						temp_dir
+							.strip_prefix(root)
+							.ok()
+							.filter(|relative| !relative.as_os_str().is_empty())
+							.map(|relative| relative.join(&file_name))
+					} else if temp_dir.is_relative() {
+						Some(temp_dir.join(&file_name))
+					} else {
+						None
+					}
+				})
+				.map(|path| path.to_string_lossy().into_owned())
+				.unwrap_or_else(|| file_name.clone());
+			ctx.workspace.write_text(&rel, code).await?;
 			// The shared shell's cwd drifts after `cd`, so run the
 			// cell by absolute path when the workspace exposes its
-			// root; rm runs even when python3 is missing/fails so no
-			// temp cell is left behind on a shell that supports rm.
-			let target = ctx
-				.workspace
-				.root()
-				.map(|root| root.join(&file).to_string_lossy().into_owned())
-				.unwrap_or_else(|| file.clone());
+			// root. Cleanup is host-side via `remove_file` below (not
+			// shell `rm`): it runs even when python3 is missing/fails
+			// and does not depend on a fresh cancellation token.
+			let target = root
+				.as_ref()
+				.map(|root| root.join(&rel).to_string_lossy().into_owned())
+				.unwrap_or_else(|| rel.clone());
 			let quoted = shell_single_quote(&target);
-			let command = format!("python3 -u {quoted}; __ec=$?; rm -f {quoted}; exit $__ec");
-			let outcome = ctx.shell.exec(&command, Some(timeout), ctx.cancel.clone()).await;
-			// Cleanup runs on a fresh uncancelled token: with the
-			// turn's token the shell would refuse to start after a
-			// cancel and the temp cell would survive.
-			let cleanup_cancel = watch::channel(false).1;
-			if outcome.is_err() {
-				let _ = ctx
-					.shell
-					.exec(
-						&format!("rm -f {quoted}"),
-						Some(Duration::from_secs(10)),
-						cleanup_cancel.clone(),
-					)
-					.await;
-			}
+			// Pinned absolute interpreter when the host resolved one;
+			// otherwise `command python3` (bypasses shell functions,
+			// still PATH-resolved) rather than a bare name a
+			// session-defined function could shadow.
+			let interpreter = ctx
+				.shell
+				.python3_path()
+				.map(|path| shell_single_quote(&path.to_string_lossy()))
+				.unwrap_or_else(|| "command python3".to_string());
+			let command = format!("{interpreter} -u {quoted}; __ec=$?; exit $__ec");
+			let outcome = ctx
+				.shell
+				.exec(&command, Some(timeout), ctx.cancel.clone())
+				.await;
+			let _ = ctx.workspace.remove_file(&rel).await;
 			let output = outcome?;
-			if output.timed_out || is_cancelled(&ctx.cancel) {
-				let _ = ctx
-					.shell
-					.exec(
-						&format!("rm -f {quoted}"),
-						Some(Duration::from_secs(10)),
-						cleanup_cancel.clone(),
-					)
-					.await;
-			}
 			let combined = combine_output(&output);
 			let (mut content, truncated) = truncate_text(&combined, max);
 			// OMP eval.ts append rules: a nonzero exit appends

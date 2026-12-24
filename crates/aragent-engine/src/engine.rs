@@ -2906,6 +2906,7 @@ mod tests {
 		files: Mutex<HashMap<String, String>>,
 		external: Vec<(String, String)>,
 		write_failures: Arc<Mutex<std::collections::HashSet<String>>>,
+		removed_files: Arc<Mutex<Vec<String>>>,
 	}
 
 	#[async_trait::async_trait]
@@ -2970,6 +2971,20 @@ mod tests {
 
 		async fn external_context_files(&self) -> Vec<(String, String)> {
 			self.external.clone()
+		}
+
+		fn temp_dir(&self) -> Option<&std::path::Path> {
+			Some(std::path::Path::new(".aragent-tmp"))
+		}
+
+		async fn remove_file(&self, rel: &str) -> Result<()> {
+			self
+				.removed_files
+				.lock()
+				.expect("removed")
+				.push(rel.to_string());
+			self.files.lock().expect("files").remove(rel);
+			Ok(())
 		}
 	}
 
@@ -3326,6 +3341,20 @@ mod tests {
 		}
 	}
 
+	/// Shell double that flips the turn cancel signal mid-exec and
+	/// errors, mirroring a user cancel during a running eval cell.
+	struct CancelFlipShell {
+		flip: watch::Sender<bool>,
+	}
+
+	#[async_trait::async_trait]
+	impl Shell for CancelFlipShell {
+		async fn exec(&self, _command: &str, _timeout: Option<Duration>, _cancel: CancelSignal) -> Result<ShellOutput> {
+			let _ = self.flip.send(true);
+			Err(ApiError::cancelled())
+		}
+	}
+
 	struct RecordingWebSearch {
 		limits: Arc<Mutex<Vec<usize>>>,
 	}
@@ -3408,6 +3437,7 @@ mod tests {
 				files: Mutex::new(initial.clone()),
 				external: Vec::new(),
 				write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+				removed_files: Arc::new(Mutex::new(Vec::new())),
 			}),
 			Arc::new(MemoryShell),
 			Arc::new(MemoryFileSearch { files: Mutex::new(initial) }),
@@ -3646,6 +3676,7 @@ mod tests {
 			files: Mutex::new(initial.clone()),
 			external: Vec::new(),
 			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+			removed_files: Arc::new(Mutex::new(Vec::new())),
 		});
 		let file_search = Arc::new(MemoryFileSearch { files: Mutex::new(initial) });
 		let mut actor = batch_a_actor(workspace.clone(), Arc::new(MemoryShell), file_search.clone());
@@ -3970,6 +4001,68 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn eval_removes_temp_cell_after_success_and_cancel() {
+		// Success path: the temp cell under `.aragent-tmp/` is
+		// host-removed and no longer in the workspace.
+		let removed = Arc::new(Mutex::new(Vec::new()));
+		let workspace = Arc::new(MemoryWorkspace {
+			files: Mutex::new(HashMap::new()),
+			external: Vec::new(),
+			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+			removed_files: Arc::clone(&removed),
+		});
+		let (_tx, cancel) = watch::channel(false);
+		let mut actor = batch_a_actor(
+			Arc::clone(&workspace),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch::default()),
+		);
+		let execution = actor
+			.execute_tool_inner("eval", &json!({"language": "py", "code": "print(1)"}), &cancel, "")
+			.await
+			.expect("eval success");
+		assert!(execution.ok, "eval must succeed: {:?}", execution.error);
+		{
+			let removed = removed.lock().expect("removed");
+			assert_eq!(removed.len(), 1, "one host removal: {removed:?}");
+			assert!(removed[0].starts_with(".aragent-tmp/eval-"), "temp cell path: {}", removed[0]);
+			assert!(removed[0].ends_with(".py"), "temp cell suffix: {}", removed[0]);
+			assert!(
+				!workspace.files.lock().expect("files").contains_key(&removed[0]),
+				"temp cell gone after success"
+			);
+		}
+		// Cancel path: the shell errors after flipping the cancel
+		// signal; cleanup must still run host-side (no fresh-token
+		// shell rm) and the error must surface as cancelled.
+		let removed = Arc::new(Mutex::new(Vec::new()));
+		let workspace = Arc::new(MemoryWorkspace {
+			files: Mutex::new(HashMap::new()),
+			external: Vec::new(),
+			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+			removed_files: Arc::clone(&removed),
+		});
+		let (tx, cancel) = watch::channel(false);
+		let mut actor = batch_a_actor(
+			Arc::clone(&workspace),
+			Arc::new(CancelFlipShell { flip: tx }),
+			Arc::new(MemoryFileSearch::default()),
+		);
+		let error = actor
+			.execute_tool_inner("eval", &json!({"language": "py", "code": "print(1)"}), &cancel, "")
+			.await
+			.expect_err("cancelled eval must fail");
+		assert_eq!(error.code, ErrorCode::Cancelled, "cancel surfaces: {error:?}");
+		let removed = removed.lock().expect("removed");
+		assert_eq!(removed.len(), 1, "cleanup after cancel: {removed:?}");
+		assert!(removed[0].starts_with(".aragent-tmp/eval-"), "temp cell path: {}", removed[0]);
+		assert!(
+			!workspace.files.lock().expect("files").contains_key(&removed[0]),
+			"temp cell gone after cancel"
+		);
+	}
+
+	#[tokio::test]
 	async fn ast_edit_resolve_rechecks_hash_per_file_and_applies_the_rest() {
 		let initial: HashMap<String, String> = [
 			("a.txt".to_string(), "foo".to_string()),
@@ -3981,6 +4074,7 @@ mod tests {
 			files: Mutex::new(initial.clone()),
 			external: Vec::new(),
 			write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+			removed_files: Arc::new(Mutex::new(Vec::new())),
 		});
 		let file_search = Arc::new(MemoryFileSearch { files: Mutex::new(initial) });
 		let mut actor = batch_a_actor(workspace.clone(), Arc::new(MemoryShell), file_search);
@@ -6406,6 +6500,7 @@ mod tests {
 				files: Mutex::new(HashMap::new()),
 				external,
 				write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+				removed_files: Arc::new(Mutex::new(Vec::new())),
 			}),
 			"test".to_string(),
 			Arc::new(MemoryShell),
@@ -7181,6 +7276,7 @@ mod tests {
 				files: Mutex::new(files),
 				external: Vec::new(),
 				write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+				removed_files: Arc::new(Mutex::new(Vec::new())),
 			},
 			reads: Mutex::new(HashMap::new()),
 		});
