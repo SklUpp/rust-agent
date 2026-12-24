@@ -103,15 +103,15 @@ import kotlinx.coroutines.withContext
  * Elapsed label for a finished, non-error tool, in the shared OMP
  * `formatDuration` scale (Formatters.kt; OMP packages/utils/src/format.ts:10-27)
  * also used by the turn footer. Null while running/failed, when either
- * instant is missing/non-positive, or when the elapsed time is
- * sub-second (< 1000ms — no `3ms`/`0ms` noise in the header).
+ * instant is missing/non-positive, or when the elapsed time is negative.
+ * Sub-second elapsed renders as `Nms` (including `0ms`).
  */
 internal fun toolElapsedLabel(tool: ToolRun): String? {
     if (tool.running || tool.isError) return null
     val start = tool.startedAt ?: return null
     val finish = tool.finishedAt ?: return null
     val elapsedMs = finish - start
-    if (elapsedMs < 1_000L) return null
+    if (elapsedMs < 0L) return null
     return formatDuration(elapsedMs)
 }
 
@@ -126,13 +126,13 @@ internal fun toolTitleStyle(base: TextStyle, toolName: String): TextStyle =
 
 /** Ticking elapsed label for a still-running tool, same [formatDuration]
  *  scale as the finished [toolElapsedLabel]; null when not running, when
- *  the start instant is missing, when [nowMs] precedes it, or while the
- *  elapsed time is sub-second (< 1000ms). */
+ *  the start instant is missing, or when [nowMs] precedes it. Sub-second
+ *  elapsed renders as `Nms` (including `0ms`). */
 internal fun runningElapsedLabel(tool: ToolRun, nowMs: Long): String? {
     if (!tool.running) return null
     val start = tool.startedAt ?: return null
     val elapsedMs = nowMs - start
-    if (elapsedMs < 1_000L) return null
+    if (elapsedMs < 0L) return null
     return formatDuration(elapsedMs)
 }
 

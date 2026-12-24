@@ -662,21 +662,22 @@ class ToolPresentationTest {
         )
     }
 
-    // ---- elapsed labels: sub-second omitted ----
+    // ---- elapsed labels: sub-second shown as ms ----
 
     @Test
-    fun elapsedLabelsOmitSubSecond() {
+    fun elapsedLabelsShowSubSecond() {
         val finished = ToolRun(
             id = "e1", name = "read", args = "{}", running = false,
             startedAt = 1_000L, finishedAt = 1_003L,
         )
-        assertNull(toolElapsedLabel(finished))
-        assertNull(toolElapsedLabel(finished.copy(finishedAt = 1_999L)))
+        assertEquals("3ms", toolElapsedLabel(finished))
+        assertEquals("999ms", toolElapsedLabel(finished.copy(finishedAt = 1_999L)))
+        assertEquals("0ms", toolElapsedLabel(finished.copy(finishedAt = 1_000L)))
         assertEquals("1s", toolElapsedLabel(finished.copy(finishedAt = 2_000L)))
         assertEquals("2.5s", toolElapsedLabel(finished.copy(finishedAt = 3_500L)))
         val running = finished.copy(running = true, finishedAt = null)
-        assertNull(runningElapsedLabel(running, nowMs = 1_000L))
-        assertNull(runningElapsedLabel(running, nowMs = 1_999L))
+        assertEquals("0ms", runningElapsedLabel(running, nowMs = 1_000L))
+        assertEquals("999ms", runningElapsedLabel(running, nowMs = 1_999L))
         assertEquals("1s", runningElapsedLabel(running, nowMs = 2_000L))
         assertEquals("1.5s", runningElapsedLabel(running, nowMs = 2_500L))
     }

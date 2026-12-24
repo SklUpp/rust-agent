@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.LocalAragentDimensTokens
+import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.MarkdownText
@@ -150,7 +151,7 @@ fun UserMessageBubble(
                 .align(Alignment.CenterEnd)
                 .widthIn(max = 360.dp)
                 .clip(RoundedCornerShape(20.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .background(LocalAragentColors.current.userMessageBg, RoundedCornerShape(20.dp))
                 .combinedClickable(
                     onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
                     onLongClick = {
@@ -161,7 +162,7 @@ fun UserMessageBubble(
                         }
                     },
                 )
-                .heightIn(min = LocalAragentDimensTokens.current.chip)
+                .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                 .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.xxs),
         ) {
             Column(
@@ -448,7 +449,6 @@ private fun ThinkingBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.small)
             .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.xxs),
     ) {
         Row(

@@ -71,8 +71,9 @@ data class ChatTurnSummary(
 
 /**
  * Compact turn-level footer: local start time and wall-clock duration on the
- * left; collapsed metrics show duration only, with aggregated token usage
- * behind the footer tap. Message cards carry no per-message time/token footer.
+ * left; collapsed metrics show token usage (in/out) alongside duration, with
+ * the remaining aggregated metrics behind the footer tap. Message cards
+ * carry no per-message time/token footer.
  */
 @Composable
 fun ChatTurnFooter(
@@ -202,9 +203,9 @@ private fun TurnMetricsRow(
             stringResource(R.string.chat_metrics_cache_read, cacheText),
         )
     }
-    // Collapsed footer shows duration only (status/time live in the
-    // footer row to its left); token segments move into the expanded
-    // details behind the footer tap.
+    // Collapsed footer shows the token segments (in/out, above) alongside
+    // duration (status/time live in the footer row to its left); the
+    // remaining segments stay in the expanded details behind the tap.
     val durationSegment = durationMs?.takeIf { it > 0L }?.let { elapsed ->
         val elapsedText = formatDuration(elapsed)
         TurnMetricSegment(
@@ -250,12 +251,12 @@ private fun TurnMetricsRow(
     // guaranteed by the text layout (segment Rows could measure later
     // segments to zero width instead), and one semantics node carries
     // labeled descriptions (in/out/cache/duration/rate) for TalkBack.
-    // Collapsed shows duration only; tokens/ttft/rate/cost/premium are
-    // details behind the footer tap.
+    // Collapsed shows in/out tokens plus duration; cacheRead/ttft/rate/
+    // cost/premium are details behind the footer tap.
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
     val iconSize = with(LocalDensity.current) { LocalAragentDimensTokens.current.iconSm.toSp() }
-    val collapsedSegments = listOfNotNull(durationSegment)
-    val detailSegments = segments
+    val collapsedSegments = segments.take(2) + listOfNotNull(durationSegment)
+    val detailSegments = segments.drop(2)
     val inlineContent = collapsedSegments.mapIndexedNotNull { index, segment ->
         segment.icon?.let { icon ->
             "icon-$index" to InlineTextContent(

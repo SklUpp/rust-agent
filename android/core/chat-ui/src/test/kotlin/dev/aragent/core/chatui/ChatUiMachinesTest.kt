@@ -284,7 +284,8 @@ class ChatUiMachinesTest {
     fun runningElapsedLabelFormatsAndGatesTicker() {
         val running = ToolRun(id = "r", name = "bash", args = "{}", running = true, startedAt = 1_000L)
         assertTrue(runningElapsedTickEnabled(running))
-        assertNull(runningElapsedLabel(running, nowMs = 1_000L))
+        assertEquals("0ms", runningElapsedLabel(running, nowMs = 1_000L))
+        assertEquals("500ms", runningElapsedLabel(running, nowMs = 1_500L))
         assertEquals("1s", runningElapsedLabel(running, nowMs = 2_000L))
         assertEquals("1.5s", runningElapsedLabel(running, nowMs = 2_500L))
         assertNull(runningElapsedLabel(running, nowMs = 500L))
@@ -294,6 +295,7 @@ class ChatUiMachinesTest {
         assertFalse(runningElapsedTickEnabled(finished))
         assertNull(runningElapsedLabel(finished, nowMs = 9_000L))
         assertEquals("2.5s", toolElapsedLabel(finished))
+        assertEquals("3ms", toolElapsedLabel(finished.copy(finishedAt = 1_003L)))
     }
 
 }
