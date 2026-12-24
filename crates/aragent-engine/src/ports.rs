@@ -800,6 +800,10 @@ pub trait EvalKernelPort: Send + Sync {
 	/// Drop any kernel retained for `session_id` (best-effort; called on
 	/// session delete). Default: retain nothing.
 	async fn dispose_session(&self, _session_id: &str) {}
+
+	/// Host shutdown: drop every retained kernel (all sessions).
+	/// Default: retain nothing.
+	async fn dispose_all(&self) {}
 }
 
 

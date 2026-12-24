@@ -26,7 +26,7 @@ impl Tool for EvalTool {
 	}
 
 	fn description(&self) -> &str {
-		"Execute one stateless python3 cell and return its stdout/stderr. State does not persist across calls (use bash for shell work). Only language py is available in this host."
+		"Execute one python3 cell and return its stdout/stderr. By default each call is stateless (fresh kernel, no persistence); when the host enables session mode the cell runs in a retained kernel for this session and variables persist across calls. Only language py is available in this host."
 	}
 
 	fn schema(&self) -> Value {
@@ -37,7 +37,7 @@ impl Tool for EvalTool {
 				"code": {"type": "string", "description": "python code to execute"},
 				"title": {"type": "string", "description": "optional short cell title"},
 				"timeout": {"type": "number", "description": "seconds; 0 disables the timeout, otherwise clamped 1..=3600, default 120"},
-				"reset": {"type": "boolean", "description": "accepted for compatibility; stateless eval has no kernel state to reset"}
+				"reset": {"type": "boolean", "description": "discard any retained session kernel before this cell (session mode); no-op in stateless mode"}
 			},
 			"required": ["language", "code"],
 			"additionalProperties": false

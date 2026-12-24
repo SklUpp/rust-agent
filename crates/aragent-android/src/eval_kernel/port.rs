@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
 	env::{InterpreterRuntime, kernel_env},
 	kernel::{Kernel, KernelSpawn},
-	output::{dimension_note, format_display_json_for_text},
+	output::{dimension_note, format_display_outputs_for_text},
 	session::{KernelKey, SessionRegistry, normalize_cwd},
 	types::{EvalDisplayOutput, EvalError, EvalLanguage, KernelExecuteOptions, KernelStatus},
 	util,
@@ -57,8 +57,11 @@ pub fn eval_session_enabled() -> bool {
 	*ENABLED
 }
 
-/// Bounded tail collector for streamed cell output: keeps the most recent
-/// `cap` bytes and remembers that anything was dropped.
+/// Bounded tail collector for streamed cell output: keeps the most
+/// recent `cap` bytes and remembers that anything was dropped.
+/// Display outputs are collected separately and formatted once at
+/// settle time (upstream numbering: JSON displays count from 1 in
+/// arrival order, images get their own 1-based index).
 struct CellCollector {
 	cap: usize,
 	inner: Mutex<Collected>,
@@ -68,6 +71,7 @@ struct CellCollector {
 struct Collected {
 	text: String,
 	truncated: bool,
+	displays: Vec<EvalDisplayOutput>,
 }
 
 impl CellCollector {
@@ -81,6 +85,15 @@ impl CellCollector {
 		}
 		let mut guard = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
 		guard.text.push_str(chunk);
+		self.trim(&mut guard);
+	}
+
+	fn push_display(&self, output: EvalDisplayOutput) {
+		let mut guard = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+		guard.displays.push(output);
+	}
+
+	fn trim(&self, guard: &mut Collected) {
 		if guard.text.len() > self.cap {
 			let start = guard.text.len() - self.cap;
 			let mut cut = start;
@@ -92,8 +105,35 @@ impl CellCollector {
 		}
 	}
 
+	/// Streamed text plus formatted display outputs, upstream shape:
+	/// trimmed stdout, blank line, display text, blank line, image
+	/// notes (each part omitted when empty).
 	fn text(&self) -> String {
-		self.inner.lock().unwrap_or_else(|poison| poison.into_inner()).text.clone()
+		let guard = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+		let display_text = format_display_outputs_for_text(&guard.displays);
+		let mut image_notes: Vec<String> = Vec::new();
+		for output in &guard.displays {
+			if let EvalDisplayOutput::Image { data, mime_type } = output {
+				let index = image_notes.len() + 1;
+				if let Some(note) = dimension_note(index, mime_type, data) {
+					image_notes.push(note);
+				}
+			}
+		}
+		let image_text = image_notes.join("\n");
+		let visible = match (display_text.is_empty(), image_text.is_empty()) {
+			(false, false) => format!("{display_text}\n\n{image_text}"),
+			(false, true) => display_text,
+			(true, false) => image_text,
+			(true, true) => String::new(),
+		};
+		let trimmed = guard.text.trim();
+		match (trimmed.is_empty(), visible.is_empty()) {
+			(false, false) => format!("{trimmed}\n\n{visible}"),
+			(false, true) => trimmed.to_string(),
+			(true, false) => visible,
+			(true, true) => guard.text.clone(),
+		}
 	}
 
 	fn truncated(&self) -> bool {
@@ -134,13 +174,22 @@ impl AndroidEvalKernel {
 
 	pub fn new_with_mode(python: Option<PathBuf>, workspace: PathBuf, session_mode: bool) -> Self {
 		let tmp_dir = workspace.join(crate::workspace::TEMP_DIR_NAME);
-		Self {
-			python,
-			workspace,
-			tmp_dir,
-			session_mode,
-			registry: Arc::new(SessionRegistry::new()),
+		let registry = Arc::new(SessionRegistry::new());
+		if session_mode {
+			// Retained kernels must not outlive their usefulness:
+			// sweep idle slots hourly-ish (every 5 min tick, 30 min
+			// idle window). The task ends with the process; the
+			// registry Arc keeps slots alive only while sweeping.
+			let sweep_registry = Arc::clone(&registry);
+			tokio::spawn(async move {
+				let mut tick = tokio::time::interval(Duration::from_secs(300));
+				loop {
+					tick.tick().await;
+					sweep_registry.evict_idle(Duration::from_secs(1800)).await;
+				}
+			});
 		}
+		Self { python, workspace, tmp_dir, session_mode, registry }
 	}
 
 	/// Whether this port retains kernels across calls (session mode).
@@ -216,6 +265,12 @@ impl EvalKernelPort for AndroidEvalKernel {
 			self.registry.dispose_owner(Some(session_id)).await;
 		}
 	}
+
+	async fn dispose_all(&self) {
+		if self.session_mode {
+			self.registry.dispose_all().await;
+		}
+	}
 }
 
 impl AndroidEvalKernel {
@@ -232,6 +287,7 @@ impl AndroidEvalKernel {
 				language: EvalLanguage::Py,
 				runtime,
 				cwd: cwd.to_path_buf(),
+				staging_dir: self.tmp_dir.clone(),
 				extra_env: HashMap::new(),
 			},
 			token.clone(),
@@ -268,7 +324,7 @@ impl AndroidEvalKernel {
 		};
 		let kernel = match self
 			.registry
-			.acquire(key, runtime, HashMap::new(), request.reset, token.clone())
+			.acquire(&self.tmp_dir, key.clone(), runtime, HashMap::new(), request.reset, token.clone())
 			.await
 		{
 			Ok(kernel) => kernel,
@@ -279,7 +335,9 @@ impl AndroidEvalKernel {
 				return Err(map_eval_error(error));
 			},
 		};
-		execute_on(&kernel, request, cwd, token, timed_out, true).await
+		let outcome = execute_on(&kernel, request, cwd, token, timed_out, true).await;
+		self.registry.touch(&key).await;
+		outcome
 	}
 }
 
@@ -310,18 +368,8 @@ async fn execute_on(
 				store_history: true,
 				cancellation: token,
 				on_chunk: Some(Box::new(move |chunk: &str| chunk_collector.push(chunk))),
-				on_display: Some(Box::new(move |output: EvalDisplayOutput| match output {
-					EvalDisplayOutput::Json(value) => {
-						display_collector
-							.push(&format!("display[1]:\n{}\n", format_display_json_for_text(&value)));
-					},
-					EvalDisplayOutput::Image { data, mime_type } => {
-						if let Some(note) = dimension_note(1, &mime_type, &data) {
-							display_collector.push(&format!("{note}\n"));
-						}
-					},
-					// Markdown/status text already arrives via on_chunk.
-					EvalDisplayOutput::Markdown { .. } | EvalDisplayOutput::Status(_) => {},
+				on_display: Some(Box::new(move |output: EvalDisplayOutput| {
+					display_collector.push_display(output);
 				})),
 			},
 		)
@@ -496,11 +544,19 @@ mod tests {
 		let Some(python) = crate::shell::resolve_python3() else { return };
 		let workspace = temp_workspace();
 		let port = AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), false);
-		let (request, _tx) =
-			test_request("import time\ntime.sleep(30)", "s1", false, 3_000, workspace.clone());
+		// Marker proves the cell actually started before the deadline;
+		// a startup stall returns an empty timeout outcome instead.
+		let (request, _tx) = test_request(
+			"import sys, time\nprint('CELL_STARTED', flush=True)\ntime.sleep(30)",
+			"s1",
+			false,
+			15_000,
+			workspace.clone(),
+		);
 		let outcome = port.eval_python(request).await.expect("timeout outcome");
 		assert!(outcome.timed_out, "{outcome:?}");
 		assert_eq!(outcome.exit_code, None);
+		assert!(outcome.output.contains("CELL_STARTED"), "cell started: {outcome:?}");
 	}
 
 	#[tokio::test]
@@ -508,10 +564,17 @@ mod tests {
 		let Some(python) = crate::shell::resolve_python3() else { return };
 		let workspace = temp_workspace();
 		let port = AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), false);
-		let (request, cancel_tx) =
-			test_request("import time\ntime.sleep(30)", "s1", false, 0, workspace);
+		let (request, cancel_tx) = test_request(
+			"import time\nprint('CELL_STARTED', flush=True)\ntime.sleep(30)",
+			"s1",
+			false,
+			0,
+			workspace,
+		);
+		// Generous flip budget: cold kernel boot (init+prelude) must
+		// finish and the cell must start before cancellation lands.
 		let flip = tokio::spawn(async move {
-			tokio::time::sleep(Duration::from_millis(800)).await;
+			tokio::time::sleep(Duration::from_secs(10)).await;
 			let _ = cancel_tx.send(true);
 		});
 		let error = port.eval_python(request).await.expect_err("cancelled cell");

@@ -49,6 +49,8 @@ struct Slot {
 	key: KernelKey,
 	generation: AtomicU64,
 	kernel: AsyncMutex<Option<Arc<Kernel>>>,
+	/// Last successful execute/acquire instant; idle eviction reads it.
+	last_used: AsyncMutex<Option<std::time::Instant>>,
 }
 
 /// Owned kernel registry.
@@ -70,6 +72,7 @@ impl SessionRegistry {
 				key: key.clone(),
 				generation: AtomicU64::new(0),
 				kernel: AsyncMutex::new(None),
+				last_used: AsyncMutex::new(None),
 			})
 		}))
 	}
@@ -101,7 +104,7 @@ impl SessionRegistry {
 	/// `reset` destroys the current kernel first. A dead retained kernel is
 	/// replaced and the caller retries once at the tool layer.
 	pub async fn acquire(
-		&self,
+		staging_dir: &Path,
 		key: KernelKey,
 		runtime: InterpreterRuntime,
 		extra_env: HashMap<String, String>,
@@ -129,6 +132,7 @@ impl SessionRegistry {
 			language: key.language,
 			runtime,
 			cwd: key.cwd.clone(),
+			staging_dir: staging_dir.to_path_buf(),
 			extra_env,
 		};
 		let kernel = Arc::new(Kernel::start(spawn, cancellation).await?);
@@ -200,6 +204,47 @@ impl SessionRegistry {
 			if let Some(kernel) = slot.kernel.lock().await.take() {
 				kernel.shutdown().await;
 			}
+		}
+	}
+
+	/// Evict kernels idle for at least `idle`: shut down and drop
+	/// every slot whose last use is older than the window (slots
+	/// never used count evictable immediately). Returns the number
+	/// of kernels shut down.
+	pub async fn evict_idle(&self, idle: std::time::Duration) -> usize {
+		let now = std::time::Instant::now();
+		let removed: Vec<Arc<Slot>> = {
+			let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
+			let mut stale: Vec<String> = Vec::new();
+			for (storage, slot) in slots.iter() {
+				let last = slot.last_used.try_lock().ok().and_then(|guard| *guard);
+				let evictable = match last {
+					None => true,
+					Some(instant) => now.checked_duration_since(instant).is_some_and(|age| age >= idle),
+				};
+				if evictable {
+					stale.push(storage.clone());
+				}
+			}
+			stale.into_iter().filter_map(|key| slots.remove(&key)).collect()
+		};
+		let mut evicted = 0usize;
+		for slot in removed {
+			if let Some(kernel) = slot.kernel.lock().await.take() {
+				kernel.shutdown().await;
+				evicted += 1;
+			}
+		}
+		evicted
+	}
+
+	/// Stamp a slot as just-used (called by the port after execute).
+	pub async fn touch(&self, key: &KernelKey) {
+		if let Some(slot) = {
+			let slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
+			slots.get(&key.storage_key()).map(Arc::clone)
+		} {
+			*slot.last_used.lock().await = Some(std::time::Instant::now());
 		}
 	}
 

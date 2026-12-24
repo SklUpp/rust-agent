@@ -54,6 +54,10 @@ pub struct KernelSpawn {
 	pub language: EvalLanguage,
 	pub runtime: InterpreterRuntime,
 	pub cwd: PathBuf,
+	/// App-private directory the runner script is staged into
+	/// (the workspace `.aragent-tmp`). Required on Android, where
+	/// the host temp dir is not writable from the app process.
+	pub staging_dir: PathBuf,
 	/// Bridge/session env merged over the filtered runtime env.
 	pub extra_env: HashMap<String, String>,
 }
@@ -105,7 +109,11 @@ impl Kernel {
 		cancellation: CancellationToken,
 		timeout: Duration,
 	) -> Result<Self, EvalError> {
-		let script = languages::stage_runner(spawn.language, &spawn.runtime.program)?;
+		let script = languages::stage_runner(
+			spawn.language,
+			&spawn.runtime.program,
+			Some(&spawn.staging_dir),
+		)?;
 		let argv = languages::argv(spawn.language, &spawn.runtime.program, &script);
 		let mut env = spawn.runtime.env.clone();
 		env.extend(spawn.extra_env.clone());
@@ -667,7 +675,7 @@ async fn drain_stderr(stderr: tokio::process::ChildStderr, tail: Arc<Mutex<Strin
 
 /// Staged runner path for diagnostics/tests.
 pub fn staged_runner_path(language: EvalLanguage, program: &Path) -> std::io::Result<PathBuf> {
-	languages::stage_runner(language, program)
+	languages::stage_runner(language, program, None)
 }
 
 #[cfg(test)]

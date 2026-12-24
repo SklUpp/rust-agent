@@ -36,6 +36,10 @@ pub(crate) fn startup_timeout(_language: EvalLanguage) -> Duration {
 	STARTUP_TIMEOUT
 }
 
+/// Host fallback staging root. The Android app process never sets
+/// `TMPDIR`, so callers on-device must pass an explicit app-private
+/// root (the port passes its workspace `.aragent-tmp`); this stays
+/// for host-side tests/workers that set TMPDIR themselves.
 fn temp_root() -> PathBuf {
 	std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from)
 }
@@ -50,11 +54,17 @@ fn runner_hash(content: &str) -> u64 {
 	hash
 }
 
-/// Stage the runner script under the temp dir, keyed by content hash.
-pub(crate) fn stage_runner(_language: EvalLanguage, _program: &Path) -> io::Result<PathBuf> {
+/// Stage the runner script under `staging_root`, keyed by content
+/// hash. `None` falls back to the host temp root.
+pub(crate) fn stage_runner(
+	_language: EvalLanguage,
+	_program: &Path,
+	staging_root: Option<&Path>,
+) -> io::Result<PathBuf> {
 	let assets = assets(EvalLanguage::Py, _program);
 	let hash = runner_hash(assets.runner);
-	let dir = temp_root().join("omp-py-runner");
+	let root = staging_root.map(Path::to_path_buf).unwrap_or_else(temp_root);
+	let dir = root.join("omp-py-runner");
 	std::fs::create_dir_all(&dir)?;
 	let path = dir.join(format!("runner-{hash:016x}.{}", assets.extension));
 	let stale = match std::fs::read_to_string(&path) {

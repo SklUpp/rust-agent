@@ -2091,6 +2091,12 @@ impl AppHost {
 	pub async fn shutdown(&self) {
 		let _lifecycle = self.lifecycle_gate.lock().await;
 		self.close_active().await;
+		// Retained eval kernels belong to sessions other than the
+		// active one too; dispose them all or the processes outlive
+		// the host.
+		if let Some(port) = &self.eval_kernel {
+			port.dispose_all().await;
+		}
 	}
 
 	/// Merge context windows the gateway learned from its own models
