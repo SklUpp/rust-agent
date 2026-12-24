@@ -101,10 +101,15 @@ fn is_rootish_literal(value: &str) -> bool {
 /// `Str` tokens (value = decoded contents, approximately) and comments
 /// are dropped, so pattern scans never see string/comment interiors.
 /// Line continuations (backslash-newline outside strings) are removed.
-/// Known limits: f-string `{...}` expressions are treated as literal
-/// text, adjacent-literal concatenation (`"rm" "tree"`) and
-/// `getattr(os, "system")`-style indirection are not reconstructed —
-/// the dynamic-`eval`/`exec` prompt tier is the backstop for those.
+/// Known limits: calls inside f-string `{...}` replacement fields
+/// are not scanned, adjacent-literal concatenation (`"rm" "tree"`)
+/// and `getattr(os, "system")`-style indirection are not
+/// reconstructed — the dynamic-`eval`/`exec` prompt tier is the
+/// backstop for those. Structurally, field-aware scanning (nested
+/// strings including nested format strings, comments, and newlines
+/// inside fields) keeps trailing code from being swallowed, and a
+/// format string containing a real field is unresolved (dynamic),
+/// never a static literal.
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
 	Ident(String),
@@ -225,6 +230,38 @@ fn is_expression_ending(tok: &Tok) -> bool {
 	}
 }
 
+/// String prefix (`f`, `rf`, `b`, ...) immediately before the quote
+/// at `quote_idx`, if any: 1-2 chars from `[fFtTrRbB]` whose
+/// preceding char is not ident-continue (`[A-Za-z0-9_]`), so the
+/// prefix is not part of a longer identifier/number. Returns
+/// `(raw, format)` flags for the prefix.
+fn nested_string_prefix(chars: &[char], quote_idx: usize) -> Option<(bool, bool)> {
+	fn flags(chars: &[char], start: usize, len: usize) -> (bool, bool) {
+		let prefix: String = chars[start..start + len].iter().collect();
+		let raw = prefix.bytes().any(|b| b.eq_ignore_ascii_case(&b'r'));
+		let format = prefix
+			.bytes()
+			.any(|b| matches!(b.to_ascii_lowercase(), b'f' | b't'));
+		(raw, format)
+	}
+	let is_prefix = |c: char| matches!(c, 'f' | 'F' | 't' | 'T' | 'r' | 'R' | 'b' | 'B');
+	let is_ident_continue = |c: char| c.is_ascii_alphanumeric() || c == '_';
+	if quote_idx >= 2
+		&& is_prefix(chars[quote_idx - 2])
+		&& is_prefix(chars[quote_idx - 1])
+		&& (quote_idx < 3 || !is_ident_continue(chars[quote_idx - 3]))
+	{
+		return Some(flags(chars, quote_idx - 2, 2));
+	}
+	if quote_idx >= 1
+		&& is_prefix(chars[quote_idx - 1])
+		&& (quote_idx < 2 || !is_ident_continue(chars[quote_idx - 2]))
+	{
+		return Some(flags(chars, quote_idx - 1, 1));
+	}
+	None
+}
+
 fn scan_string(
 	chars: &[char],
 	start: usize,
@@ -238,14 +275,17 @@ fn scan_string(
 	let mut resolved = true;
 	// Replacement-field state stack for `f`/`t` strings (PEP 701):
 	// `{` pushes a field, the matching `}` pops it, `{{`/`}}` at
-	// literal depth are escaped braces. Only a non-empty stack
-	// affects the depth==0 newline rule; field interiors stay
-	// literal text in `value` by design. Each field tracks whether
-	// its format-spec (`:`) has started and its bracket/brace depth,
-	// so a `:` inside brackets, a nested string, or a dict literal
-	// does not start the spec, and quotes inside the spec (literal
-	// text) are not misread as nested strings. Fields nested in a
-	// spec (`{x:{width}}`) get a fresh expr state.
+	// literal depth are escaped braces. A real field makes the
+	// whole string dynamic (`resolved = false`): its value depends
+	// on the expression, so it must never read as a static literal.
+	// Escaped braces do not. Only a non-empty stack affects the
+	// depth==0 newline rule; field interiors stay literal text in
+	// `value` by design. Each field tracks whether its format-spec
+	// (`:`) has started and its bracket/brace depth, so a `:` inside
+	// brackets, a nested string, or a dict literal does not start
+	// the spec, and quotes inside the spec (literal text) are not
+	// misread as nested strings. Fields nested in a spec
+	// (`{x:{width}}`) get a fresh expr state.
 	struct FieldState {
 		in_spec: bool,
 		bracket_depth: usize,
@@ -385,12 +425,46 @@ fn scan_string(
 		}
 		if format_string {
 			let top_in_spec = field_stack.last().map_or(false, |f| f.in_spec);
+			if !top_in_spec && !field_stack.is_empty() && ch == '#' {
+				// Comment inside a replacement-field expression
+				// (PEP 701): skip to end-of-line without consuming
+				// the newline, so the newline logic below runs
+				// (multiline allowed inside a field). Quotes,
+				// braces, and colons in the comment are never
+				// processed. Applies at any nesting level via the
+				// top-of-stack check; in spec mode `#` is literal.
+				while i < chars.len() && chars[i] != '\n' && chars[i] != '\r' {
+					value.push(chars[i]);
+					i += 1;
+				}
+				continue;
+			}
 			if !top_in_spec && !field_stack.is_empty() && (ch == '"' || ch == '\'') {
-				// Nested string inside a replacement field expr: scan
-				// it opaquely to its closing quote (triple-quoted nested
-				// strings allowed, no newline break), so quotes and
-				// braces inside it never affect the field state. Not in
-				// spec mode: there quotes are literal text (N11).
+				// Nested format string (prefix `f`/`t` immediately
+				// before this quote) inside a replacement field
+				// expr: recurse instead of scanning opaquely to
+				// the next same quote, which would desync on its
+				// own fields/quotes (PEP 701 same-quote nesting).
+				// The prefix chars were already emitted as literal
+				// field text above; recursion starts at the quote
+				// and returns the index just past its close.
+				if let Some((nested_raw, true)) = nested_string_prefix(chars, i) {
+					let (nested_value, next, nested_resolved) = scan_string(chars, i, nested_raw, true);
+					value.push(ch);
+					value.push_str(&nested_value);
+					value.push(ch);
+					if !nested_resolved {
+						resolved = false;
+					}
+					i = next;
+					continue;
+				}
+				// Nested plain string inside a replacement field
+				// expr: scan it opaquely to its closing quote
+				// (triple-quoted nested strings allowed, no
+				// newline break), so quotes and braces inside it
+				// never affect the field state. Not in spec mode:
+				// there quotes are literal text (N11).
 				let nested_quote = ch;
 				let nested_triple =
 					i + 2 < chars.len() && chars[i + 1] == nested_quote && chars[i + 2] == nested_quote;
@@ -447,9 +521,13 @@ fn scan_string(
 						i += 2;
 						continue;
 					}
+					// A real replacement field makes the whole
+					// string dynamic, never a static literal.
+					resolved = false;
 					field_stack.push(FieldState { in_spec: false, bracket_depth: 0, inner_braces: 0 });
 				} else if top_in_spec {
 					// Nested replacement field in a spec: fresh expr state.
+					resolved = false;
 					field_stack.push(FieldState { in_spec: false, bracket_depth: 0, inner_braces: 0 });
 				} else if let Some(top) = field_stack.last_mut() {
 					// Dict/set brace inside the expr, not a field.
@@ -1328,6 +1406,47 @@ mod tests {
 		// Regression: a nested string in the expr part stays opaque.
 		assert_eq!(eval("x = f\"{'}'}\"; os.system(\"id\")"), PolicyAction::Ask);
 		assert_eq!(eval("x = f\"{1:>5}\""), PolicyAction::Allow);
+	}
+
+	#[test]
+	fn eval_tokenizer_format_string_with_field_is_dynamic() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// N14: a field-free f-string stays a static literal, so a
+		// root-ish target still denies; escaped braces are not a field.
+		assert_eq!(eval("import shutil; shutil.rmtree(f\"/\")"), PolicyAction::Deny);
+		assert_eq!(eval("eval(f\"{{x}}\")"), PolicyAction::Allow);
+		// A real replacement field makes the argument dynamic: prompt.
+		assert_eq!(eval("shutil.rmtree(f\"{'/'}\")"), PolicyAction::Ask);
+		assert_eq!(eval("shutil.rmtree(f\"{path}\")"), PolicyAction::Ask);
+		assert_eq!(eval("eval(f\"{code}\")"), PolicyAction::Ask);
+		assert_eq!(eval("print(f\"{x}\")"), PolicyAction::Allow);
+	}
+
+	#[test]
+	fn eval_tokenizer_comment_inside_format_field_does_not_swallow_trailing_code() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// N12: a comment inside a replacement-field expression ends
+		// at the newline (not consumed); quotes/braces inside it are
+		// never processed, and trailing code still scans.
+		assert_eq!(eval("x = f\"{(\n1  # don't\n)}\"; os.system(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("x = f\"{(1 # }\n)}\"; shutil.rmtree(\"/\")"), PolicyAction::Deny);
+		assert_eq!(eval("x = f\"{(1 # }\r)}\"; os.system(\"id\")"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_nested_format_string_inside_field_does_not_swallow_trailing_code() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// N13: a nested same-quote format string inside a field is
+		// scanned recursively, not opaquely to the next same quote.
+		assert_eq!(eval(r#"x = f"{f"{"}"}"; os.system("id")"#), PolicyAction::Ask);
+		assert_eq!(eval(r#"x = f"{f"{"}"}"; shutil.rmtree("/")"#), PolicyAction::Deny);
+		assert_eq!(eval(r#"x = f"{rf"{"}"}"; os.system("id")"#), PolicyAction::Ask);
+		// Regression: a nested plain string in the field stays opaque.
+		assert_eq!(eval("x = f\"{'{'}\"; os.system(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("x = f\"{'{'}\"; shutil.rmtree(\"/\")"), PolicyAction::Deny);
 	}
 
 	#[test]
