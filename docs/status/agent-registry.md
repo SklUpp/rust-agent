@@ -70,6 +70,8 @@ domain: core
 | ScoutDocsArch | Аудит актуальности §§1–13 implementation-документа и minimal-agent-router.md (2026-12-23) |
 | ScoutDocsDecisions | Аудит architecture-decisions/implementation-plan/omp-discussion (2026-12-23) |
 | ScoutDocsPatterns | Аудит patterns/ui-plan/registry/contracts/blueprint/decomposition/roadmap (2026-12-23) |
+| OmpBlocksScout | OMP non-tool blocks taxonomy + execute/read merging evidence → ~/tmp/omp-blocks/research.md |
+| UiPatternsAudit | UI duplication hotspots + unified template proposals P1–P14/V1–V8 → ~/tmp/ui-patterns-audit/report.md |
 
 Ранние безымянные сессии (батчи 1–28): `AttractiveTakin`,
 `DangerousPlatypus`, `FewCrow`, `OldWhippet`, `DefeatedFrog`,
@@ -168,6 +170,10 @@ domain: core
 | QaShellA | QA batch slice B: actions segmentation by assistant text, single-action plain card, user bubble wrap/85%/min48, LiveStatusRow removed, top-bar session title, composer scrim, focus-only outline, slim status bar, thinking merge+stripes |
 | ThemeAmoledA | AMOLED dark neutral ramp (pure black), semantic/brand colors preserved |
 | MockupElabA-14 | Mockup v24: QA batch + AMOLED, live actions header, segmented lists, cache 0, thinking stripes |
+| HeadersPillsA | Headers/pills/states: bold name only + colon formats, name-state accent (success normal, no green), per-tool indicators removed (digest aggregate kept), contour time pill on cards/digest/children, body indent sm<md, todo body states + dedent |
+| MockupElabA-15 | Mockup v26: completed QA feature set (incl. phone 8 approval queue), implemented-state reference |
+| MockupElabA-16 | Mockups v27 (superseded — muddled per user) → v28 clean before/after unification pairs built from v26 base |
+| ColorStripesA | Colored highlight bgs → black-shade fills + 3dp left stripes in semantic color (diff rows, grep span exception, approval receipt, error/context banners, composer stop); shared LeftStripe component |
 
 ## Ревьюеры (по областям)
 
@@ -190,3 +196,4 @@ domain: core
 | ReviewerUiAdoptA | Ревью UI adoption + унификации `cc53d46..026a174`: 2 раунда REQUEST-CHANGES (P0×4, потеря статистики popup) → фиксы → APPROVE |
 | ReviewerAdoptB | Ревью research adoption `82cd2ae..193ce5a`: REQUEST-CHANGES (2 лишние скобки ChatToolCards, Target-clipped, scroll picker) → фиксы следом |
 | ReviewerCloseA | Ревью requirements closure `258c831..0834716`: REQUEST-CHANGES (eval-facts тест, receipt resets) → фиксы → APPROVE |
+| ReviewerQaA | Ревью QA-батча+AMOLED `e80d3d1..41efaaf`: REQUEST-CHANGES (P0 скобка футера, P1 дубль первого тула дайджеста, P2 primary/обводки, P3 док/SelectionContainer) → фиксы `658c2b2..f09f5a3` → APPROVE |
