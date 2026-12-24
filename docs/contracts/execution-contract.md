@@ -3,7 +3,7 @@ title: "Исполнение: контракт реализации на сог�
 kind: contract
 status: draft
 date: 2026-11-06
-updated: 2026-12-23
+updated: 2026-12-25
 domain: runtime
 ---
 
@@ -75,6 +75,45 @@ Edit, formatter и merge используют один контракт верс
 - Session owner и durable deliveries — собственная интеграция SQLite, не донорский in-memory mailbox.
 
 Подробные pins/source — архив вне git: `docs/archive/research-2026-11-06-execution.md`, `docs/architecture/core-extraction-design.md`, `docs/archive/agent-shared-fs-research-2026-11-06.md`.
+
+## Протокол движка и встроенные инструменты (фактическая поверхность)
+
+Перечисление ниже — факт текущего минимального контура, не предложение: источники истины — dispatch `AppHost::execute` в `crates/aragent-engine/src/engine.rs` и `default_registry()` в `crates/aragent-engine/src/tools/mod.rs`. Сверку с кодом выполняет `scripts/enumerate-contracts.py --check` (шаг docs-lint); при расхождении правятся код или эта таблица, а не отчёт скрипта.
+
+| Метод | Назначение |
+|---|---|
+| `session.list` | Список сессий с метаданными |
+| `session.create` | Создать сессию в workspace по умолчанию и открыть её; возвращает snapshot |
+| `session.open` | Закрыть активную, открыть указанную; возвращает snapshot истории |
+| `session.delete` | Идемпотентно удалить сессию; при lock-ошибке — `Conflict` |
+| `session.rename` | Durable-переименование; пустой после очистки title отклоняется |
+| `session.fork` | Скопировать журнал источника от `at_seq` и открыть новую сессию, источник не меняется |
+| `session.rewind` | Откатить журнал к `seq`; возвращает текст точки возврата |
+| `turn.prompt` | Принять prompt; в idle выполняется, во время хода ставится в очередь; возвращает `turn_id` |
+| `turn.cancel` | Отменить активный turn; идемпотентно |
+| `queue.list` | Список queued-steer prompt'ов активного хода |
+| `queue.drop` | Удалить queued prompt по `prompt_id` |
+| `approval.respond` | Одноразовый ответ по `request_id` на запрос подтверждения |
+| `ask.respond` | Ответы на запрос уточнения у пользователя |
+| `models.list` | Модели с metadata (context window, display name, owner) |
+
+Встроенные инструменты — в порядке регистрации `default_registry()`:
+
+| Инструмент | Назначение |
+|---|---|
+| `read` | Чтение UTF-8 файла внутри workspace |
+| `write` | Атомарная запись UTF-8 файла внутри workspace |
+| `edit` | Замена ровно одного вхождения старого текста в файле |
+| `bash` | Shell-команда в workspace с лимитами вывода |
+| `glob` | Поиск файлов по glob-паттерну |
+| `grep` | Поиск по regex в обычных файлах |
+| `ast_grep` | Структурный поиск по AST-паттернам |
+| `todo` | Phased todo-список многошаговой работы |
+| `think` | Приватный scratchpad модели, пользователю не показывается |
+| `web_search` | Веб-поиск актуальной информации |
+| `ask` | Запрос уточнения или ввода у пользователя в ходе задачи |
+| `ast_edit` | AST-переписывание; возвращает staged preview, применение — отдельной записью |
+| `eval` | Stateless python3-ячейка; stdout/stderr, состояние между вызовами не сохраняется |
 
 ## Proof до принятия реализации
 

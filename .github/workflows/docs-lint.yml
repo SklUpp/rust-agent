@@ -7,6 +7,9 @@ on:
       - "docs/**"
       - "*.md"
       - ".github/scripts/check-docs.py"
+      - "scripts/enumerate-contracts.py"
+      - "crates/aragent-engine/src/engine.rs"
+      - "crates/aragent-engine/src/tools/**"
       - ".github/workflows/docs-lint.yml"
   pull_request:
     branches: [feat/android-apk, agent/main]
@@ -14,6 +17,9 @@ on:
       - "docs/**"
       - "*.md"
       - ".github/scripts/check-docs.py"
+      - "scripts/enumerate-contracts.py"
+      - "crates/aragent-engine/src/engine.rs"
+      - "crates/aragent-engine/src/tools/**"
       - ".github/workflows/docs-lint.yml"
   workflow_dispatch:
 
@@ -31,3 +37,5 @@ jobs:
           persist-credentials: false
       - name: Validate docs layout, frontmatter, and links
         run: python3 .github/scripts/check-docs.py
+      - name: Check contract enumeration against engine surface
+        run: python3 scripts/enumerate-contracts.py --check
