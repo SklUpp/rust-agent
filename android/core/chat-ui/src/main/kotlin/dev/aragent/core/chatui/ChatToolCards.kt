@@ -204,7 +204,7 @@ internal fun runningElapsedTickEnabled(tool: ToolRun): Boolean =
  *  elapsed is known or it is negative. */
 internal fun toolPillLabel(tool: ToolRun, nowMs: Long): String? {
     if (tool.running) return runningElapsedLabel(tool, nowMs)
-    val start = tool.startedAt ?: return null
+    val start = tool.startedAt ?: tool.createdAt ?: return null
     val finish = tool.finishedAt ?: return null
     val elapsedMs = finish - start
     if (elapsedMs < 0L) return null
@@ -577,10 +577,9 @@ fun ToolExecutionCard(
             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    // Ask/todo headers are blank tap rows (pill + chevron only); their
-    // content lives entirely in the expanded body.
-    val blankHeader = tool.name.equals("ask", ignoreCase = true) ||
-        tool.name.equals("todo", ignoreCase = true)
+    // Ask header is a blank tap row (pill + chevron only); its content
+    // lives entirely in the expanded body. Todo keeps a text header.
+    val blankHeader = tool.name.equals("ask", ignoreCase = true)
     val titleColor = accent
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
@@ -623,11 +622,12 @@ fun ToolExecutionCard(
                 modifier = Modifier
                     .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                     .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                    .padding(horizontal = LocalAragentSpacingTokens.current.xs)
+                    .padding(horizontal = LocalAragentSpacingTokens.current.xs, vertical = LocalAragentSpacingTokens.current.xs)
                     .semantics { stateDescription = expandStateDescription },
                 verticalAlignment = if (fullShown) Alignment.Top else Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
+                val contentButtonShown = expanded && (fullShown || headerHasOverflow || !contentVisible)
                 if (!blankHeader) {
                     Icon(
                         imageVector = toolIconFor(tool.name),
@@ -756,7 +756,7 @@ fun ToolExecutionCard(
                         )
                     }
                     ToolTimePill(tool)
-                    if (expanded && (fullShown || headerHasOverflow || !contentVisible)) {
+                    if (contentButtonShown) {
                         HeaderExpandIconButton(contentShown = fullShown) {
                             contentVisible = !contentVisible
                         }
@@ -778,7 +778,9 @@ fun ToolExecutionCard(
                     Spacer(modifier = Modifier.weight(1f))
                     ToolTimePill(tool)
                 }
-                ChevronGlyph(expanded = expanded)
+                if (!contentButtonShown) {
+                    ChevronGlyph(expanded = expanded)
+                }
             }
             FoldVisibility(visible = expanded) {
                 Box(modifier = Modifier.padding(bottom = LocalAragentSpacingTokens.current.xs)) {

@@ -174,6 +174,23 @@ class RowsGroupingTest {
     }
 
     @Test
+    fun thinkingMergesAcrossToolEntriesIntoOneBlock() {
+        val segments = mergeConsecutiveThinking(
+            listOf(
+                thinkingOnly("th1", "first part"),
+                tool("t1", "read"),
+                thinkingOnly("th2", "second part", streaming = true),
+                tool("t2", "grep"),
+                thinkingOnly("th3", "third part"),
+            ),
+        )
+        assertEquals(3, segments.size)
+        assertEquals(listOf("first part", "second part", "third part"), segments[0].thinkingParts)
+        assertTrue((segments[1].entry as ChatTimelineItem.Tool).tool.id == "t1")
+        assertTrue((segments[2].entry as ChatTimelineItem.Tool).tool.id == "t2")
+    }
+
+    @Test
     fun mergedThinkingRendersAsSingleRowWithParts() {
         val rows = buildTimelineRows(
             listOf(

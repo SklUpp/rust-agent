@@ -237,9 +237,11 @@ fun TurnDigestRow(
     // Turn duration pill (footer turn-time stays textual): same pill
     // style, immediately after the execution-time pill. While running
     // the exec pill already ticks live, so the turn pill is suppressed
-    // (it would flicker between spans); on settled turns BOTH pills
-    // always render, even when the labels coincide.
+    // (it would flicker between spans); on settled turns it renders
+    // only when its label differs from the aggregate exec label
+    // (identical duplicates read as a rendering bug).
     val turnPillLabel = turnPillLabelOf(digest)
+    val aggregateLabel = if (digest.isRunning) null else aggregatePillLabel(tools)
     // While running, size animation is gated off (below) so ticking pill width and streaming card growth don't animate; expand/collapse animates via the inner fold.
     Column(
         modifier = Modifier
@@ -303,7 +305,7 @@ fun TurnDigestRow(
                 overflow = TextOverflow.Ellipsis,
             )
             DigestTimePill(tools)
-            turnPillLabel?.let { TimePill(label = it) }
+            turnPillLabel?.takeIf { it != aggregateLabel }?.let { TimePill(label = it) }
             ChevronGlyph(expanded = expanded)
         }
         FoldVisibility(visible = expanded) {

@@ -1796,23 +1796,42 @@ internal fun toolRunIndices(entries: List<ChatTimelineItem>): List<List<Int>> {
  */
 internal fun mergeConsecutiveThinking(entries: List<ChatTimelineItem>): List<ThinkingSegment> {
     val out = ArrayList<ThinkingSegment>(entries.size)
-    val pending = ArrayList<ChatMessage>()
-    fun flush() {
-        if (pending.isEmpty()) return
-        val parts = pending.map { it.thinking }
-        out += ThinkingSegment(ChatTimelineItem.Message(mergeThinkingMessages(pending)), parts)
-        pending.clear()
-    }
-    for (entry in entries) {
-        if (entry.isThinkingOnlyEntry()) {
-            pending += (entry as ChatTimelineItem.Message).message
+    // Thinking-only entries merge into ONE segment per text-delimited
+    // phase: tool entries do not break the merge (a tool-heavy turn
+    // otherwise spawns a thinking block per step). The merged segment
+    // stays at the first thinking entry's position and keeps growing
+    // in place as later thinking-only entries arrive. Assistant or
+    // user text breaks the phase (reasoning after an answer is a new
+    // phase with its own block).
+    val pendingMessages = ArrayList<ChatMessage>()
+    var pendingIndex = -1
+    fun addThinking(message: ChatMessage) {
+        pendingMessages += message
+        val segment = ThinkingSegment(
+            ChatTimelineItem.Message(mergeThinkingMessages(pendingMessages)),
+            pendingMessages.map { it.thinking },
+        )
+        if (pendingIndex >= 0) {
+            out[pendingIndex] = segment
         } else {
-            flush()
-            val thinking = (entry as? ChatTimelineItem.Message)?.message?.thinking
-            out += ThinkingSegment(entry, if (!thinking.isNullOrBlank()) listOf(thinking) else emptyList())
+            pendingIndex = out.size
+            out += segment
         }
     }
-    flush()
+    for (entry in entries) {
+        when {
+            entry.isThinkingOnlyEntry() -> addThinking((entry as ChatTimelineItem.Message).message)
+            entry is ChatTimelineItem.Tool -> {
+                out += ThinkingSegment(entry, emptyList())
+            }
+            else -> {
+                pendingMessages.clear()
+                pendingIndex = -1
+                val thinking = (entry as? ChatTimelineItem.Message)?.message?.thinking
+                out += ThinkingSegment(entry, if (!thinking.isNullOrBlank()) listOf(thinking) else emptyList())
+            }
+        }
+    }
     return out
 }
 
