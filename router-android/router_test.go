@@ -1120,6 +1120,59 @@ func TestParseStartInputEnvelopeOpenCodeKey(t *testing.T) {
 	}
 }
 
+// Regression for "router does not accept the same key after stop/start":
+// a full start/status/stop/start cycle in one process must keep accepting
+// the same loopback api key and management secret.
+func TestStartStopStartKeepsLocalAuth(t *testing.T) {
+	setOpenCodeGoGateEnv(t, nil, "")
+	origBinary := opencodePluginBinary
+	opencodePluginBinary = []byte("fake-so")
+	defer func() { opencodePluginBinary = origBinary }()
+
+	stateDir := t.TempDir()
+	port := freePort(t)
+	portStr := strconv.Itoa(port)
+	envelope := `{"stateDir":"` + stateDir + `","port":` + portStr + `,"config":{"host":"127.0.0.1","port":` + portStr + `,"api-keys":["loopkey"],"remote-management":{"secret-key":"mgmt-secret","allow-remote":false,"disable-auto-update-panel":true}}}`
+	base := "http://127.0.0.1:" + portStr
+
+	probe := func(label string) {
+		t.Helper()
+		client := &http.Client{Timeout: 5 * time.Second}
+		for _, tc := range []struct{ path, header, value string }{
+			{"/v1/models", "Authorization", "Bearer loopkey"},
+			{"/v0/management/config", "X-Management-Key", "mgmt-secret"},
+		} {
+			req, err := http.NewRequest(http.MethodGet, base+tc.path, nil)
+			if err != nil {
+				t.Fatalf("%s: %v", label, err)
+			}
+			req.Header.Set(tc.header, tc.value)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("%s %s: %v", label, tc.path, err)
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s %s: status=%d, want 200", label, tc.path, resp.StatusCode)
+			}
+		}
+	}
+
+	if out := startRouterPayload(envelope); !strings.Contains(out, `"running"`) {
+		t.Fatalf("first start not running: %s", out)
+	}
+	probe("after first start")
+	if code := stopRouterPayload(); code != 0 {
+		t.Fatalf("stop code=%d, want 0", code)
+	}
+	if out := startRouterPayload(envelope); !strings.Contains(out, `"running"`) {
+		t.Fatalf("restart not running: %s", out)
+	}
+	probe("after restart")
+	stopRouterPayload()
+}
+
 func TestMergeExistingConfigPreservesPluginsEnabled(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

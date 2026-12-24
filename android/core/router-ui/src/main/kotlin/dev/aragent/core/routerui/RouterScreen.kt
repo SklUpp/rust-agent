@@ -399,6 +399,7 @@ fun RouterScreen(
                                 panelUrl = activePanelUrl,
                                 expectedPort = state.expectedPort,
                                 managementKey = managementKey,
+                                routerRunning = state.running,
                                 appDark = appDark,
                                 onWebViewCreated = { webViewRef = it },
                                 onCanGoBackChange = { canGoBack = it },
@@ -458,6 +459,7 @@ private fun RouterPanelBody(
     panelUrl: String,
     expectedPort: Int,
     managementKey: String,
+    routerRunning: Boolean,
     appDark: Boolean,
     onWebViewCreated: (WebView?) -> Unit,
     onCanGoBackChange: (Boolean) -> Unit,
@@ -466,12 +468,24 @@ private fun RouterPanelBody(
 ) {
     var progress by remember { mutableIntStateOf(0) }
     val showProgress by remember { derivedStateOf { progress in 1..99 } }
+    // The panel session cookie is a per-start nonce: after a router
+    // stop/start the WebView must reload /management.html with auth headers
+    // even though panelUrl is unchanged, or management API calls keep
+    // presenting the stale cookie and get 401.
+    var prevRunning by remember { mutableStateOf(routerRunning) }
+    var reloadTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(routerRunning) {
+        if (routerRunning && !prevRunning) {
+            reloadTick++
+        }
+        prevRunning = routerRunning
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         RouterPanelWebView(
             panelUrl = panelUrl,
             expectedPort = expectedPort,
-            managementKey = managementKey,
+            panelReloadTick = reloadTick,
             appDark = appDark,
             onProgress = { progress = it },
             onStarted = { progress = 0 },
@@ -497,6 +511,7 @@ private fun RouterPanelWebView(
     panelUrl: String,
     expectedPort: Int,
     managementKey: String,
+    panelReloadTick: Int = 0,
     appDark: Boolean,
     onProgress: (Int) -> Unit,
     onStarted: () -> Unit,
@@ -509,6 +524,7 @@ private fun RouterPanelWebView(
     val background = MaterialTheme.colorScheme.surface
     var webView by remember { mutableStateOf<WebView?>(null) }
     var loadedPanelUrl by remember { mutableStateOf<String?>(null) }
+    var loadedReloadTick by remember { mutableStateOf(0) }
     var pageLoaded by remember { mutableStateOf(false) }
 
     LaunchedEffect(appDark, pageLoaded) {
@@ -785,12 +801,13 @@ private fun RouterPanelWebView(
         },
         update = { view ->
             view.setBackgroundColor(background.toArgb())
-            if (loadedPanelUrl != panelUrl && RouterUrlGuard.isAllowedPanelUrl(panelUrl, expectedPort)) {
+            if ((loadedPanelUrl != panelUrl || loadedReloadTick != panelReloadTick) && RouterUrlGuard.isAllowedPanelUrl(panelUrl, expectedPort)) {
                 RouterScreenLog.i(
                     RouterScreenLog.TAG_WEB,
                     "WebView panelUrl changed -> loadUrl ${RouterScreenLog.redactUrl(panelUrl)}",
                 )
                 loadedPanelUrl = panelUrl
+                loadedReloadTick = panelReloadTick
                 view.loadUrl(panelUrl, panelAuthHeaders(managementKey))
             }
         },
