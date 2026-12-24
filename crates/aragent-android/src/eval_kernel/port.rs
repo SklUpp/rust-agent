@@ -552,8 +552,8 @@ mod tests {
 			})
 		};
 		let (a, b) = tokio::join!(exercise, exercise_b);
-		let a = a.expect("owner-a task").expect("owner-a outcome");
-		let b = b.expect("owner-b task").expect("owner-b outcome");
+		let a = a.expect("owner-a task");
+		let b = b.expect("owner-b task");
 		assert!(a.output.contains("alpha"), "{}", a.output);
 		assert!(b.output.contains("beta"), "{}", b.output);
 		port.dispose_session("owner-a").await;
