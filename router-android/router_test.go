@@ -1078,6 +1078,48 @@ func TestMergeExistingConfigInjectsOpenCodeGoPlugin(t *testing.T) {
 	}
 }
 
+// Regression: the OpenCode Go key used to arrive via Kotlin Os.setenv (C
+// environ), which Go's os.Getenv never re-reads after runtime start, so the
+// plugin silently stayed disabled on device. The envelope now carries the
+// key and Go applies it before injection.
+func TestParseStartInputEnvelopeOpenCodeKey(t *testing.T) {
+	setOpenCodeGoGateEnv(t, nil, "")
+	if got := os.Getenv(envOpenCodeGoAPIKey); got != "" {
+		t.Fatalf("precondition: env key = %q, want empty", got)
+	}
+	origBinary := opencodePluginBinary
+	opencodePluginBinary = []byte("fake-so")
+	defer func() { opencodePluginBinary = origBinary }()
+
+	stateDir := t.TempDir()
+	port := strconv.Itoa(freePort(t))
+	envelope := `{"stateDir":"` + stateDir + `","port":` + port + `,"openCodeKey":"sk-envelope-key","config":{"host":"127.0.0.1","port":` + port + `,"api-keys":["loop"],"remote-management":{"secret-key":"mgmt"}}}`
+	cfg, _, _, _, err := parseStartInput(envelope)
+	if err != nil {
+		t.Fatalf("parseStartInput: %v", err)
+	}
+	if got := os.Getenv(envOpenCodeGoAPIKey); got != "sk-envelope-key" {
+		t.Fatalf("env after parse = %q, want envelope key", got)
+	}
+	inst, ok := cfg.Plugins.Configs[openCodeGoPluginID]
+	if !ok || inst.Enabled == nil || !*inst.Enabled {
+		t.Fatalf("plugin instance missing or disabled after envelope key")
+	}
+	rawBytes, _ := yaml.Marshal(&inst.Raw)
+	if !strings.Contains(string(rawBytes), "${"+envOpenCodeGoAPIKey+"}") {
+		t.Fatalf("plugin raw missing env reference: %s", rawBytes)
+	}
+
+	// A present-but-empty envelope key clears a previously applied key.
+	emptyEnvelope := strings.Replace(envelope, `"sk-envelope-key"`, `""`, 1)
+	if _, _, _, _, err := parseStartInput(emptyEnvelope); err != nil {
+		t.Fatalf("parseStartInput empty key: %v", err)
+	}
+	if got := os.Getenv(envOpenCodeGoAPIKey); got != "" {
+		t.Fatalf("env after empty envelope key = %q, want cleared", got)
+	}
+}
+
 func TestMergeExistingConfigPreservesPluginsEnabled(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

@@ -92,8 +92,7 @@ internal class AndroidAgentRuntime(
                 val fallbackBaseUrl = RouterConfig.defaultBaseUrl()
                 val baseUrl = try {
                     val status = newClient.start(
-                        RouterConfig.build(stateDir, apiKey, managementSecret),
-                        credentials.openCodeKey,
+                        RouterConfig.build(stateDir, apiKey, managementSecret, openCodeKey = credentials.openCodeKey),
                     )
                     val startedBaseUrl = RouterConfig.baseUrl(status)
                     if (startedBaseUrl != null) {
@@ -276,10 +275,11 @@ internal class AndroidAgentRuntime(
                 stateDir,
                 credentials.apiKey,
                 credentials.managementSecret,
+                openCodeKey = credentials.openCodeKey,
             )
             if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
             lastManagementSecret = credentials.managementSecret
-            val raw = lease.client.start(config, credentials.openCodeKey)
+            val raw = lease.client.start(config)
             if (!isRouterLeaseCurrent(lease)) return@withContext routerUnavailable()
             if (isRouterFailurePayload(raw)) {
                 routerUnavailable()

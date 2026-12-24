@@ -9,7 +9,6 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
-import android.system.Os
 import java.io.File
 
 /**
@@ -36,7 +35,7 @@ class RouterService : Service() {
                 RouterIpc.MSG_START_ROUTER -> {
                     val config = message.data?.getString(RouterIpc.KEY_CONFIG).orEmpty()
                     NativeLog.i("RouterService MSG_START_ROUTER bytes=${config.length}")
-                    replyString(message, startRouter(config, message.data?.getString(RouterIpc.KEY_OPENCODE_KEY).orEmpty()))
+                    replyString(message, startRouter(config))
                 }
                 RouterIpc.MSG_STOP_ROUTER -> {
                     NativeLog.i("RouterService MSG_STOP_ROUTER")
@@ -71,7 +70,7 @@ class RouterService : Service() {
         super.onDestroy()
     }
 
-    private fun startRouter(configJson: String, openCodeKey: String): String {
+    private fun startRouter(configJson: String): String {
         loadError?.let {
             NativeLog.e("RouterService startRouter skipped: $it")
             return it
@@ -80,15 +79,9 @@ class RouterService : Service() {
             NativeLog.w("RouterService startRouter rejected empty config")
             return """{"status":"error","error":"router config is empty"}"""
         }
-        if (openCodeKey.isBlank()) {
-            runCatching { Os.unsetenv("OPENCODE_GO_API_KEY") }
-            NativeLog.i("RouterService startRouter opencode key absent")
-        } else if (runCatching { Os.setenv("OPENCODE_GO_API_KEY", openCodeKey, true) }.isSuccess) {
-            NativeLog.i("RouterService startRouter opencode key present")
-        } else {
-            runCatching { Os.unsetenv("OPENCODE_GO_API_KEY") }
-            NativeLog.e("RouterService startRouter opencode key inject failed")
-        }
+        // The OpenCode Go key travels inside the envelope and Go applies it
+        // with os.Setenv. Kotlin Os.setenv would only reach C environ, which
+        // Go's os.Getenv never re-reads after process start.
         return runCatching { RouterJni.start(configJson) }
             .getOrElse {
                 NativeLog.e("RouterService startRouter threw", it)

@@ -22,7 +22,7 @@ class RouterConfigTest {
     fun buildProducesLoopbackRouterEnvelope() {
         val stateDir = File("/data/local/tmp/agent-router-test-state")
         val envelope = Json.parseToJsonElement(
-            RouterConfig.build(stateDir, apiKey = "test-api-key", managementSecret = "test-management"),
+            RouterConfig.build(stateDir, apiKey = "test-api-key", managementSecret = "test-management", openCodeKey = "test-opencode-key"),
         ).jsonObject
 
         assertEquals(stateDir.absolutePath, envelope["stateDir"]?.jsonPrimitive?.content)
@@ -30,6 +30,7 @@ class RouterConfigTest {
             RouterConfig.DEFAULT_PORT.toString(),
             envelope["port"]?.jsonPrimitive?.content,
         )
+        assertEquals("test-opencode-key", envelope["openCodeKey"]?.jsonPrimitive?.content)
         val config = envelope["config"]?.jsonObject ?: error("missing config")
         assertEquals("127.0.0.1", config["host"]?.jsonPrimitive?.content)
         assertEquals(

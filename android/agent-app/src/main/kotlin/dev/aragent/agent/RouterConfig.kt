@@ -28,6 +28,7 @@ internal object RouterConfig {
         apiKey: String,
         managementSecret: String,
         port: Int = DEFAULT_PORT,
+        openCodeKey: String = "",
     ): String {
         require(stateDir.isAbsolute) { "stateDir must be absolute" }
         require(port in 1..65535) { "invalid router port" }
@@ -51,6 +52,7 @@ internal object RouterConfig {
             put("stateDir", stateDir.absolutePath)
             put("port", port)
             put("config", config)
+            put("openCodeKey", openCodeKey)
         }.toString()
     }
 

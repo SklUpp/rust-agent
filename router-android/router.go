@@ -78,6 +78,30 @@ type startEnvelope struct {
 	Port        int             `json:"port"`
 	FallbackDNS []string        `json:"fallbackDNS"`
 	Config      json.RawMessage `json:"config"`
+	OpenCodeKey *string         `json:"openCodeKey,omitempty"`
+}
+
+// applyEnvelopeOpenCodeKey sets or unsets the Go-level OPENCODE_GO_API_KEY
+// from the start envelope before fingerprint or injection logic reads it.
+// The key crosses IPC inside the envelope because a C setenv from Kotlin
+// after Go runtime start is invisible to os.Getenv (Go reads its own
+// environ snapshot), which silently left the OpenCode Go plugin disabled.
+func applyEnvelopeOpenCodeKey(raw string) {
+	var probe struct {
+		OpenCodeKey *string `json:"openCodeKey"`
+	}
+	if err := json.Unmarshal([]byte(raw), &probe); err != nil || probe.OpenCodeKey == nil {
+		return
+	}
+	applyOpenCodeGoKey(*probe.OpenCodeKey)
+}
+
+func applyOpenCodeGoKey(key string) {
+	if key = strings.TrimSpace(key); key != "" {
+		_ = os.Setenv(envOpenCodeGoAPIKey, key)
+	} else {
+		_ = os.Unsetenv(envOpenCodeGoAPIKey)
+	}
 }
 
 type certPoolStatus struct {
@@ -191,6 +215,7 @@ func openCodeKeyFingerprint() string {
 // only need to copy a string.
 func startRouterPayload(rawConfig string) string {
 	installRouterLogcat()
+	applyEnvelopeOpenCodeKey(rawConfig)
 	currentFp := openCodeKeyFingerprint()
 	routerInfo("startRouterPayload requested (bytes=%d, opencodeKeyFp=%q)", len(rawConfig), currentFp)
 	router.mu.Lock()
@@ -639,6 +664,9 @@ func parseStartInput(raw string) (*sdkconfig.Config, string, []string, string, e
 				return nil, "", nil, "", fmt.Errorf("parse router envelope: %w", err)
 			}
 			stateDir = strings.TrimSpace(env.StateDir)
+			if env.OpenCodeKey != nil {
+				applyOpenCodeGoKey(*env.OpenCodeKey)
+			}
 			envelopePort = env.Port
 			fallbackDNS = append([]string(nil), env.FallbackDNS...)
 			if len(rawCfg) == 0 || string(rawCfg) == "null" {
