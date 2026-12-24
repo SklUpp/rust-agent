@@ -40,6 +40,7 @@ import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.LocalStatusColors
+import dev.aragent.core.ui.formatDuration
 
 /**
  * Pure per-turn verb aggregation for the inline digest row. [durationMs]
@@ -210,12 +211,17 @@ fun TurnDigestRow(
         summarizeTurnDigest(tools)
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
-    var headerExpanded by remember(turnKey) { mutableStateOf(false) }
-    var headerHasOverflow by remember(turnKey) { mutableStateOf(false) }
+    var headerExpanded by rememberSaveable(turnKey) { mutableStateOf(false) }
+    var headerHasOverflow by rememberSaveable(turnKey) { mutableStateOf(false) }
     LaunchedEffect(expanded) { if (!expanded) headerExpanded = false }
     val runningNowMs = rememberRunningElapsedNow(aggregateElapsedTickEnabled(tools))
     val pillLabel = aggregatePillLabel(tools, runningNowMs)
-    ContourWithTimePill(label = pillLabel, modifier = modifier) {
+    // Turn duration pill (footer turn-time stays textual): same pill
+    // style, immediately after the execution-time pill. Omitted when
+    // unknown or identical to the execution label (finished turns:
+    // both derive from the same finished span).
+    val turnPillLabel = digest.durationMs?.let { formatDuration(it) }
+        ?.takeIf { it != pillLabel }
     Column(
         modifier = Modifier
             .animateContentSize()
@@ -277,6 +283,8 @@ fun TurnDigestRow(
                 overflow = TextOverflow.Ellipsis,
                 onTextLayout = { layout -> if (!headerExpanded) headerHasOverflow = layout.hasVisualOverflow },
             )
+            pillLabel?.let { TimePill(label = it) }
+            turnPillLabel?.let { TimePill(label = it) }
             if (expanded && (headerHasOverflow || headerExpanded)) {
                 HeaderExpandIconButton(headerExpanded) { headerExpanded = !headerExpanded }
             }
@@ -296,7 +304,7 @@ fun TurnDigestRow(
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                 ) {
                     tools.forEach { tool ->
                         toolCardsContent(listOf(tool))
@@ -304,6 +312,5 @@ fun TurnDigestRow(
                 }
             }
         }
-    }
     }
 }

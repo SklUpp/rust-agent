@@ -4,6 +4,10 @@
     <plurals name="turn_digest_actions_count"><item quantity="one">%1$d действие</item><item quantity="few">%1$d действия</item><item quantity="many">%1$d действий</item><item quantity="other">%1$d действия</item></plurals>
     <plurals name="tool_read_files_count"><item quantity="one">%1$d файл</item><item quantity="few">%1$d файла</item><item quantity="many">%1$d файлов</item><item quantity="other">%1$d файла</item></plurals>
     <plurals name="tool_grep_matches_count"><item quantity="one">%1$d совпадение</item><item quantity="few">%1$d совпадения</item><item quantity="many">%1$d совпадений</item><item quantity="other">%1$d совпадения</item></plurals>
+    <plurals name="tool_grep_skipped_count"><item quantity="one">%1$d пропущено</item><item quantity="few">%1$d пропущено</item><item quantity="many">%1$d пропущено</item><item quantity="other">%1$d пропущено</item></plurals>
+    <string name="tool_todo_active_count" formatted="false">%1$d в работе</string>
+    <string name="tool_todo_upcoming_count" formatted="false">%1$d ожидает</string>
+    <string name="tool_todo_done_count" formatted="false">%1$d готово</string>
     <string name="tool_collapse_header">Свернуть заголовок</string>
     <string name="tool_expand_header">Развернуть заголовок</string>
 </resources>

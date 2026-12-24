@@ -671,7 +671,7 @@ private fun ChatContent(
                     top = LocalAragentSpacingTokens.current.sm,
                     bottom = LocalAragentSpacingTokens.current.sm,
                 ),
-                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
             ) {
                 if (turnRows.isEmpty()) {
                     item(key = "empty-state", contentType = "empty") {

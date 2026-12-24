@@ -38,6 +38,7 @@ import dev.aragent.core.ui.AragentAlpha
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -556,19 +557,15 @@ private fun ThinkingBlock(
                 Column {
                     parts.forEachIndexed { index, part ->
                         if (index > 0) {
-                            // Blank separator line between merged parts:
-                            // no stripe here, the bar is interrupted.
-                            Spacer(modifier = Modifier.height(16.dp))
+                            // Merged parts share one block: blank-line
+                            // spacing, a divider, blank-line spacing. No
+                            // per-part stripe in the body (header stripe
+                            // above keeps its streaming behavior).
+                            Spacer(modifier = Modifier.height(LocalAragentSpacingTokens.current.sm))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
+                            Spacer(modifier = Modifier.height(LocalAragentSpacingTokens.current.sm))
                         }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(IntrinsicSize.Max),
-                        ) {
-                            ThinkingStripe(color = barColor)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            ThinkingText(text = part, active = active, modifier = Modifier.weight(1f))
-                        }
+                        ThinkingText(text = part, active = active, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -774,5 +771,5 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
             parts += stringResource(R.string.chat_metrics_premium, formatTokens(it))
         }
     }
-    return parts.joinToString(" | ")
+    return parts.joinToString(" ")
 }

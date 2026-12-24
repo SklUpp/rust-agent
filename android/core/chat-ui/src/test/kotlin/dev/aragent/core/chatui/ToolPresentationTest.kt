@@ -610,9 +610,63 @@ class ToolPresentationTest {
     @Test
     fun grepPatternContainingInIsNotSplitWhenArgsPresent() {
         val withPath = presentation("grep", """{"pattern":"a in b","path":"src"}""")
-        assertEquals(listOf("a in b", "src"), withPath.headerSegments)
+        assertEquals(listOf("a in b in src"), withPath.headerSegments)
         val dotPath = presentation("grep", """{"pattern":"foo","path":"."}""")
         assertEquals(listOf("foo"), dotPath.headerSegments)
+        // Skipped segment from the trailer skipped-files count; match
+        // count stays a pipe segment after the combined head.
+        val skipped = presentation(
+            "grep",
+            """{"pattern":"foo","path":"src"}""",
+            output = "src/a.kt:1: foo\n[2 file(s) skipped: unreadable]",
+        )
+        assertEquals(listOf("foo in src", "1 match", "2 skipped"), skipped.headerSegments)
+        assertEquals("Grep: foo in src | 1 match | 2 skipped", skipped.header)
+    }
+
+    @Test
+    fun astEditHeaderIsColonPathAndBodyDiffersVisually() {
+        val p = presentation(
+            "ast_edit",
+            """{"paths":["src/Foo.kt"]}""",
+            output = "preview\n-3:old line\n+3:new line",
+        )
+        assertEquals("AstEdit:", p.headerName)
+        assertEquals(listOf("src/Foo.kt"), p.headerSegments)
+        assertEquals("AstEdit: src/Foo.kt [+1/−1]", p.header)
+        assertEquals(
+            listOf(
+                DiffLine("old line", DiffKind.Removed, "3"),
+                DiffLine("new line", DiffKind.Added, "3"),
+            ),
+            p.diffLines,
+        )
+        // The embedded plain diff lines are stripped from the body text
+        // so the visual diff renders once, last.
+        assertEquals("preview", p.primaryText)
+    }
+
+    @Test
+    fun askBodyCarriesQuestionsOptionsAndAnswers() {
+        val p = presentation(
+            "ask",
+            """{"questions":[{"question":"A?","options":[{"label":"x","description":"dx"},{"label":"y"}]}]}""",
+            output = "User answers:\nq1: x",
+        )
+        assertEquals("A?\n- x: dx\n- y\n\nUser answers:\nq1: x", p.primaryText)
+    }
+
+    @Test
+    fun todoCountsFromPhasesAndDisplayStripsTreeGlyphs() {
+        val p = presentation(
+            "todo",
+            """{"op":"start","task":"x"}""",
+            detailsJson = """{"phases":[{"name":"P","tasks":[{"content":"x","status":"in_progress"},{"content":"y","status":"pending"},{"content":"z","status":"completed"}]}]}""",
+        )
+        assertEquals(TodoCounts(active = 1, upcoming = 1, done = 1), p.todoCounts)
+        assertEquals("✓ z", todoDisplayLine("└─ ✓ z"))
+        assertEquals(1, todoLineDepth("├─ ○ y"))
+        assertEquals(0, todoLineDepth("I. P"))
     }
 
     @Test
@@ -937,16 +991,16 @@ class ToolPresentationTest {
         assertEquals("Glob: *.kt | 2 | src", glob.header)
         val globNoCount = presentation("glob", """{"pattern":"*.kt"}""")
         assertEquals(listOf("*.kt"), globNoCount.headerSegments)
-        // bash colon-pipe
+        // bash colon, no pipe
         val bash = presentation("bash", """{"command":"ls -la"}""", output = "x")
         assertEquals("Bash:", bash.headerName)
         assertEquals(listOf("$ ls -la"), bash.headerSegments)
-        assertEquals(" | ", bash.headerFirstJoiner)
-        assertEquals("Bash: | $ ls -la", bash.header)
+        assertEquals(" ", bash.headerFirstJoiner)
+        assertEquals("Bash: $ ls -la", bash.header)
         // grep / ast_grep
         val grep = presentation("grep", """{"pattern":"foo","path":"src"}""")
         assertEquals("Grep:", grep.headerName)
-        assertEquals(listOf("foo", "src"), grep.headerSegments)
+        assertEquals(listOf("foo in src"), grep.headerSegments)
         val astGrep = presentation("ast_grep", """{"pat":"x","path":"src"}""")
         assertEquals("AstGrep:", astGrep.headerName)
         assertEquals(listOf("x", "src"), astGrep.headerSegments)
