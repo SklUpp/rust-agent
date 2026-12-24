@@ -8,6 +8,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,7 +24,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.layout.Box
@@ -100,26 +100,28 @@ import kotlinx.coroutines.withContext
 /**
  * Elapsed label for a finished, non-error tool, in the shared OMP
  * `formatDuration` scale (Formatters.kt; OMP packages/utils/src/format.ts:10-27)
- * also used by the turn footer. Null while running/failed or when either
- * instant is missing/non-positive.
+ * also used by the turn footer. Null while running/failed, when either
+ * instant is missing/non-positive, or when the elapsed time is
+ * sub-second (< 1000ms — no `3ms`/`0ms` noise in the header).
  */
 internal fun toolElapsedLabel(tool: ToolRun): String? {
     if (tool.running || tool.isError) return null
     val start = tool.startedAt ?: return null
     val finish = tool.finishedAt ?: return null
     val elapsedMs = finish - start
-    if (elapsedMs <= 0) return null
+    if (elapsedMs < 1_000L) return null
     return formatDuration(elapsedMs)
 }
 
 /** Ticking elapsed label for a still-running tool, same [formatDuration]
  *  scale as the finished [toolElapsedLabel]; null when not running, when
- *  the start instant is missing, or when [nowMs] precedes it. */
+ *  the start instant is missing, when [nowMs] precedes it, or while the
+ *  elapsed time is sub-second (< 1000ms). */
 internal fun runningElapsedLabel(tool: ToolRun, nowMs: Long): String? {
     if (!tool.running) return null
     val start = tool.startedAt ?: return null
     val elapsedMs = nowMs - start
-    if (elapsedMs < 0) return null
+    if (elapsedMs < 1_000L) return null
     return formatDuration(elapsedMs)
 }
 
@@ -364,6 +366,7 @@ fun ToolExecutionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .animateContentSize()
                 .clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainer)
                 .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
@@ -376,6 +379,7 @@ fun ToolExecutionCard(
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
             val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
+            val proposedLabel = stringResource(R.string.tool_proposed)
             Row(
                 modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget).semantics { stateDescription = expandStateDescription },
                 verticalAlignment = Alignment.CenterVertically,
@@ -409,11 +413,18 @@ fun ToolExecutionCard(
                                 append(it)
                             }
                         }
-                        appendDiffStats(
-                            stats = diffStats,
-                            addedColor = statusColors.success,
-                            removedColor = MaterialTheme.colorScheme.error,
-                        )
+                        if (showsProposedDiffSegment(tool, presentation.diffLines)) {
+                            withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                append(" | ")
+                                append(proposedLabel)
+                            }
+                        } else {
+                            appendDiffStats(
+                                stats = diffStats,
+                                addedColor = statusColors.success,
+                                removedColor = MaterialTheme.colorScheme.error,
+                            )
+                        }
                     },
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
@@ -519,6 +530,9 @@ fun GroupedToolExecutionCard(
         val stats = diffStatsOf(presentation.diffLines)
         DiffStats(added = acc.added + stats.added, removed = acc.removed + stats.removed)
     }
+    val groupShowsProposed = tools.zip(presentations).any { (childTool, childPresentation) ->
+        showsProposedDiffSegment(childTool, childPresentation.diffLines)
+    }
     val statusColors = LocalStatusColors.current
     val groupVerb = presentations.first().header
         .dropLast(formatDiffStatsSuffix(presentations.first().diffLines).length)
@@ -526,6 +540,7 @@ fun GroupedToolExecutionCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .animateContentSize()
             .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceContainer)
                 .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
@@ -535,6 +550,7 @@ fun GroupedToolExecutionCard(
         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
     ) {
         val groupExpandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
+        val proposedLabel = stringResource(R.string.tool_proposed)
         Row(
             modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget).semantics { stateDescription = groupExpandStateDescription },
             verticalAlignment = Alignment.CenterVertically,
@@ -553,11 +569,18 @@ fun GroupedToolExecutionCard(
                     }
                     append(" (${tools.size})")
                     groupProgress?.let { append(" | $it") }
-                    appendDiffStats(
-                        stats = groupDiffStats,
-                        addedColor = statusColors.success,
-                        removedColor = MaterialTheme.colorScheme.error,
-                    )
+                    if (groupShowsProposed) {
+                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                            append(" | ")
+                            append(proposedLabel)
+                        }
+                    } else {
+                        appendDiffStats(
+                            stats = groupDiffStats,
+                            addedColor = statusColors.success,
+                            removedColor = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 },
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface,
@@ -762,6 +785,7 @@ private fun ExpandedToolPreview(
                         color = outputColor,
                         showAll = showAllLines,
                         onShowAll = { showAllLines = true },
+                        wrap = isError,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
                 }
@@ -770,7 +794,12 @@ private fun ExpandedToolPreview(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = stringResource(R.string.tool_changes),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
                 IconButton(
                     onClick = { showDiffFullView = true },
                     modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
@@ -826,6 +855,7 @@ private fun ExpandedToolPreview(
                         color = outputColor,
                         showAll = showAllLines,
                         onShowAll = { showAllLines = true },
+                        wrap = isError,
                     )
                 }
             }
@@ -851,6 +881,7 @@ private fun ExpandedToolPreview(
                 showAll = showAllLines,
                 onShowAll = { showAllLines = true },
                 keepTail = isShell,
+                wrap = isError,
             )
         }
         ToolResultImages(presentation.images)
@@ -1326,7 +1357,6 @@ fun ApprovalArgsPreview(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 shape = MaterialTheme.shapes.small,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 SelectionContainer {
@@ -1354,6 +1384,7 @@ internal fun toolIconFor(name: String): ImageVector = when (name.lowercase()) {
     "bash", "shell" -> AragentIcons.Outlined.Terminal
     "read" -> AragentIcons.Outlined.Description
     "write", "edit", "apply_patch", "ast_edit" -> AragentIcons.Outlined.EditNote
+    "todo" -> AragentIcons.Outlined.TodoChecklist
     "grep", "glob", "ast_grep", "web_search" -> Icons.Outlined.Search
     "eval" -> AragentIcons.Outlined.Code
     "ask" -> AragentIcons.AutoMirrored.Outlined.Chat

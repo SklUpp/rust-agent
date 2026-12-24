@@ -97,6 +97,7 @@
     <string name="tool_more_lines">+%1$d more lines</string>
     <string name="tool_no_output">No output</string>
     <string name="tool_output">Output</string>
+    <string name="tool_proposed">Proposed</string>
     <string name="tool_result_image">Tool result image</string>
     <string name="tool_running">Running…</string>
     <string name="tool_show_all">Show all</string>

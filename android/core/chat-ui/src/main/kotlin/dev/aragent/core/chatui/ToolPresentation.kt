@@ -230,6 +230,66 @@ internal fun formatDiffStatsSuffix(stats: DiffStats): String {
 internal fun formatDiffStatsSuffix(lines: List<DiffLine>?): String =
     formatDiffStatsSuffix(diffStatsOf(lines))
 
+/** True while an `ast_edit` call is only a staged proposal: still
+ *  running, or finished with engine `details.applied == false` (the
+ *  staging result; applying happens later via `xd://resolve`, whose
+ *  own card is a `write`). An applied array / `true`, a missing flag
+ *  on a finished call, and every other tool are not proposals. */
+internal fun isAstEditProposed(tool: ToolRun): Boolean {
+    val normalized = tool.name.lowercase().substringAfter("://").substringAfterLast('/')
+    if (normalized != "ast_edit") return false
+    if (tool.running) return true
+    val root = ToolJsonParser(tool.detailsJson).parse() as? JsonValue.Obj ?: return false
+    return (root.entries["applied"] as? JsonValue.Scalar)?.value == "false"
+}
+
+/** Header diff segment gate: a proposed `ast_edit` shows `Proposed`
+ *  instead of `+A/−R` stats, but only when a diff segment exists. */
+internal fun showsProposedDiffSegment(tool: ToolRun, diffLines: List<DiffLine>?): Boolean =
+    !diffLines.isNullOrEmpty() && isAstEditProposed(tool)
+
+/** Parse one embedded diff line (`-N:text` plain preview, `-N|text`
+ *  numbered, or unnumbered `+text`) to its (kind, number, text);
+ *  null for non-diff lines. */
+private fun embeddedDiffLine(line: String): Triple<DiffKind, String?, String>? {
+    val kind = when (line.firstOrNull()) {
+        '+' -> DiffKind.Added
+        '-' -> DiffKind.Removed
+        ' ' -> DiffKind.Context
+        else -> return null
+    }
+    val rest = line.substring(1)
+    val sep = rest.indexOfFirst { it == '|' || it == ':' }
+    if (sep > 0) {
+        val number = rest.substring(0, sep)
+        if (number.all(Char::isDigit)) {
+            return Triple(kind, number, rest.substring(sep + 1))
+        }
+    }
+    return Triple(kind, null, rest)
+}
+
+/** Drop lines of [text] that re-render [diffLines] verbatim (plain
+ *  `-N:text` preview lines, numbered `-N|text` lines, or the exact
+ *  unnumbered rendering), so a diff carried in both the tool output
+ *  and `details.diff` (ast_edit staging) renders once, last, from
+ *  [diffLines]. Non-diff lines (preamble, file headers, trailers)
+ *  survive; [text] is returned unchanged when nothing matches. */
+internal fun stripEmbeddedDiffLines(text: String, diffLines: List<DiffLine>): String {
+    if (text.isEmpty() || diffLines.isEmpty()) return text
+    val keys = diffLines.mapTo(HashSet()) { Triple(it.kind, it.number, it.text) }
+    val kept = ArrayList<String>()
+    var droppedAny = false
+    for (line in splitVerbatimLines(text)) {
+        if (embeddedDiffLine(line) in keys) {
+            droppedAny = true
+        } else {
+            kept += line
+        }
+    }
+    return if (droppedAny) kept.joinToString("\n") else text
+}
+
 internal data class ToolPresentation(
     val header: String,
     val inputText: String,
@@ -327,6 +387,7 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         ?: verbatimStringArg(args, "path", "file_path", "file", "filename")
     val primaryText = when {
         todoText != null -> todoText
+        toolName == "todo" -> withoutTodoProgressOnlyLines(outputText)
         failedEdit -> inputText
         partialPreview != null && !hasPartialOutput -> partialPreview
         toolName == "think" && outputText.trim().let { it.length >= 3 && it.all { c -> c == '-' } } -> ""
@@ -363,6 +424,15 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
     } else {
         primaryText
     }
+    // Diff dedupe: when the tool output itself embeds the diff (ast_edit
+    // staging prints plain `-N:text` lines AND ships numbered
+    // `details.diff`), drop the embedded copy so the expanded preview
+    // renders the diff once, last, from diffLines.
+    val singleDiffPrimaryText = if (allDiffLines.isNullOrEmpty()) {
+        dedupedPrimaryText
+    } else {
+        stripEmbeddedDiffLines(dedupedPrimaryText, allDiffLines)
+    }
     val factsLines = factsPresentation(
         toolName = toolName,
         args = args,
@@ -376,7 +446,7 @@ internal fun buildToolPresentation(tool: ToolRun): ToolPresentation {
         header = header,
         inputText = inputText,
         outputText = outputText,
-        primaryText = dedupedPrimaryText,
+        primaryText = singleDiffPrimaryText,
         collapsedInput = collapsedInput,
         argsText = argsText,
         targetLine = targetLine,
@@ -608,9 +678,38 @@ internal fun todoFailureTarget(tool: ToolRun): String {
 private data class TodoTaskView(val content: String, val status: String, val blocker: String?)
 private data class TodoPhaseView(val name: String, val tasks: List<TodoTaskView>)
 
+/** Whole-line patterns of todo rows that only repeat progress
+ *  counters (`Overall: 1/8 done…`, `Active phase 1/2 … (1/8)`,
+ *  `Remaining items (7):`, a bare `Todo 1/8` / `1/8` line). The
+ *  pinned todo bar already shows progress, so the expanded body
+ *  hides these rows; item rows (prefixed task lines) never match. */
+private val TODO_PROGRESS_ONLY_LINE_REGEXES = listOf(
+    Regex("""^\s*Overall:\s*\d+/\d+\b.*$"""),
+    Regex("""^\s*Active phase\s+\d+/\d+\b.*$"""),
+    Regex("""^\s*Remaining items(\s*\(\d+\))?\s*:.*$"""),
+    Regex("""^\s*(Todo\s+)?\d+/\d+(\s+(done|completed))?\.?\s*$""", RegexOption.IGNORE_CASE),
+)
+
+/** [text] without progress-only todo rows (see
+ *  [TODO_PROGRESS_ONLY_LINE_REGEXES]); unchanged when none match. */
+internal fun withoutTodoProgressOnlyLines(text: String): String {
+    if (text.isEmpty()) return text
+    val kept = ArrayList<String>()
+    var droppedAny = false
+    for (line in splitVerbatimLines(text)) {
+        if (TODO_PROGRESS_ONLY_LINE_REGEXES.any { it.matches(line) }) {
+            droppedAny = true
+        } else {
+            kept += line
+        }
+    }
+    return if (droppedAny) kept.joinToString("\n") else text
+}
+
 /**
  * Expanded todo: ONLY the target edit zone of this call fully expanded —
- * every phase header (`IX. Name | n/m`) always shows; under a phase, only
+ * every phase header (`IX. Name`, counter suffix omitted — the
+ * pinned bar shows progress) always shows; under a phase, only
  * changed items show; unaffected leaf items are hidden.
  *
  * Derivation (prior list state is not carried on [ToolRun], so the zone is
@@ -688,9 +787,8 @@ private fun todoExpandedText(detailsJson: String, args: Map<String, JsonValue>?,
     val lines = ArrayList<String>()
     if (errorText != null) lines += "error: $errorText"
     phases.forEachIndexed { phaseIndex, phase ->
-        val done = phase.tasks.count { it.status == "completed" || it.status == "abandoned" }
         if (phase.name.isNotBlank()) {
-            lines += "${romanPhaseLabel(phaseIndex + 1)}. ${phase.name} | $done/${phase.tasks.size}"
+            lines += "${romanPhaseLabel(phaseIndex + 1)}. ${phase.name}"
         }
         val shown = phase.tasks.filter { it.content in changedContents }
         shown.forEachIndexed { taskIndex, task ->
@@ -753,9 +851,10 @@ private fun todoProgressLabel(detailsJson: String): String? {
     return if (total > 0) "$done/$total" else null
 }
 
-/** Structured todo lines from `details.phases` (phase counters + status
- *  glyphs), or null when details are absent/unparseable (caller falls
- *  back to the raw output text). */
+/** Structured todo lines from `details.phases` (phase headers +
+ *  status glyphs; progress counters omitted, see
+ *  [withoutTodoProgressOnlyLines]), or null when details are
+ *  absent/unparseable (caller falls back to the raw output text). */
 private fun structuredTodoText(detailsJson: String): String? {
     if (detailsJson.isBlank()) return null
     val root = ToolJsonParser(detailsJson).parse() as? JsonValue.Obj ?: return null
@@ -773,9 +872,8 @@ private fun structuredTodoText(detailsJson: String): String? {
                 ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             Triple(task, content, (task.entries["status"] as? JsonValue.Str)?.value ?: "pending")
         }
-        val done = validTasks.count { it.third == "completed" || it.third == "abandoned" }
         if (name.isNotBlank()) {
-            lines += "${romanPhaseLabel(phaseIndex + 1)}. $name | $done/${validTasks.size}"
+            lines += "${romanPhaseLabel(phaseIndex + 1)}. $name"
         }
         for ((taskIndex, valid) in validTasks.withIndex()) {
             val (task, content, status) = valid

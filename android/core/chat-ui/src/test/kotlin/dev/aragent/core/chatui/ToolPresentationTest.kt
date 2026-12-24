@@ -1,6 +1,7 @@
 package dev.aragent.core.chatui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -657,5 +658,102 @@ class ToolPresentationTest {
             listOf("+new", "c1", "c2", "c3", "c4", "hidden:8"),
             rowTexts(diffDisplayRows(trailing)),
         )
+    }
+
+    // ---- elapsed labels: sub-second omitted ----
+
+    @Test
+    fun elapsedLabelsOmitSubSecond() {
+        val finished = ToolRun(
+            id = "e1", name = "read", args = "{}", running = false,
+            startedAt = 1_000L, finishedAt = 1_003L,
+        )
+        assertNull(toolElapsedLabel(finished))
+        assertNull(toolElapsedLabel(finished.copy(finishedAt = 1_999L)))
+        assertEquals("1s", toolElapsedLabel(finished.copy(finishedAt = 2_000L)))
+        assertEquals("2.5s", toolElapsedLabel(finished.copy(finishedAt = 3_500L)))
+        val running = finished.copy(running = true, finishedAt = null)
+        assertNull(runningElapsedLabel(running, nowMs = 1_000L))
+        assertNull(runningElapsedLabel(running, nowMs = 1_999L))
+        assertEquals("1s", runningElapsedLabel(running, nowMs = 2_000L))
+        assertEquals("1.5s", runningElapsedLabel(running, nowMs = 2_500L))
+    }
+
+    // ---- ast_edit: single diff + Proposed segment gating ----
+
+    @Test
+    fun astEditProposedSegmentGating() {
+        val diff = listOf(DiffLine("new", DiffKind.Added, "1"))
+        val running = ToolRun(id = "a1", name = "ast_edit", args = "{}", running = true)
+        assertTrue(isAstEditProposed(running))
+        assertTrue(showsProposedDiffSegment(running, diff))
+        val staged = running.copy(running = false, detailsJson = """{"applied":false}""")
+        assertTrue(isAstEditProposed(staged))
+        assertTrue(showsProposedDiffSegment(staged, diff))
+        val applied = staged.copy(detailsJson = """{"applied":["src/A.kt"]}""")
+        assertFalse(isAstEditProposed(applied))
+        assertFalse(showsProposedDiffSegment(applied, diff))
+        assertFalse(showsProposedDiffSegment(staged, null))
+        assertFalse(showsProposedDiffSegment(staged.copy(name = "edit"), diff))
+        assertFalse(isAstEditProposed(staged.copy(detailsJson = "")))
+    }
+
+    @Test
+    fun astEditOutputDiffIsDedupedAgainstDetailsDiff() {
+        val output = "Staged as a proposal - files NOT modified yet.\n\n" +
+            "AST Edit: 1 replacement in 1 file\n\n" +
+            "src/A.kt (1 replacement):\n-10:old line\n+11:new line"
+        val p = presentation(
+            "ast_edit",
+            """{"ops":[{"pat":"old line","out":"new line"}],"paths":["src/A.kt"]}""",
+            output = output,
+            detailsJson = """{"applied":false,"diff":"src/A.kt\n-10|old line\n+11|new line"}""",
+        )
+        assertEquals(3, p.diffLines?.size)
+        assertFalse(p.primaryText.contains("-10:old line"))
+        assertFalse(p.primaryText.contains("+11:new line"))
+        assertTrue(p.primaryText.contains("Staged as a proposal"))
+        assertTrue(p.primaryText.contains("src/A.kt (1 replacement):"))
+    }
+
+    @Test
+    fun stripEmbeddedDiffLinesDropsNumberedRendering() {
+        val diff = listOf(
+            DiffLine("old", DiffKind.Removed, "1"),
+            DiffLine("new", DiffKind.Added, "1"),
+        )
+        assertEquals("keep me", stripEmbeddedDiffLines("-1|old\nkeep me\n+1|new", diff))
+        assertEquals("plain text", stripEmbeddedDiffLines("plain text", diff))
+    }
+
+    // ---- todo expanded: progress-only rows hidden ----
+
+    @Test
+    fun todoExpandedPhaseHeaderDropsProgressCounter() {
+        val p = presentation(
+            "todo",
+            """{"op":"start","task":"ship it","phase":"P"}""",
+            detailsJson = """{"op":"start","phases":[{"name":"P","tasks":[{"content":"ship it","status":"in_progress"},{"content":"later","status":"pending"}]}]}""",
+        )
+        assertTrue(p.primaryText.contains("I. P"))
+        assertFalse(p.primaryText.contains("| 0/2"))
+        assertTrue(p.primaryText.contains("ship it"))
+    }
+
+    @Test
+    fun todoRawBodyHidesProgressOnlyLines() {
+        val raw = "Remaining items (1):\n" +
+            "  - ship it [in_progress] (P)\n" +
+            "Overall: 1/3 done, 1 open.\n" +
+            "Active phase 1/1 \"P\" (1/3).\n" +
+            "Todo 1/3\n" +
+            "  P:\n" +
+            "    - [ ] ship it"
+        val p = presentation("todo", """{"op":"start","task":"ship it"}""", output = raw)
+        assertFalse(p.primaryText.contains("Overall:"))
+        assertFalse(p.primaryText.contains("Active phase"))
+        assertFalse(p.primaryText.contains("Remaining items"))
+        assertFalse(p.primaryText.contains("Todo 1/3"))
+        assertTrue(p.primaryText.contains("ship it"))
     }
 }
