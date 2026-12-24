@@ -5,11 +5,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.jsonObject
 
 /**
  * Approval / ask pending-state coordination (extracted from
@@ -116,10 +114,7 @@ internal class AskCoordinator(
         scope.launch {
             val response = sendRequest(
                 "approval.respond",
-                buildJsonObject {
-                    put("request_id", approval.requestId)
-                    put("allow", allow)
-                },
+                Json.encodeToJsonElement(ApprovalRespondParams(requestId = approval.requestId, allow = allow)).jsonObject,
             )
             val resolved = response.boolOrNull("ok") == true || responseErrorCode(response) == "NotFound"
             if (resolved) {
@@ -154,26 +149,19 @@ internal class AskCoordinator(
         scope.launch {
             val response = sendRequest(
                 "ask.respond",
-                buildJsonObject {
-                    put("request_id", requestId)
-                    put("cancelled", cancelled)
-                    putJsonArray("answers") {
-                        answers.forEach { answer ->
-                            add(
-                                buildJsonObject {
-                                    put("id", answer.id)
-                                    putJsonArray("selected_options") {
-                                        answer.selectedOptions.forEach { add(JsonPrimitive(it)) }
-                                    }
-                                    val custom = answer.customInput.trim()
-                                    if (custom.isNotEmpty()) {
-                                        put("custom_input", custom)
-                                    }
-                                },
+                Json.encodeToJsonElement(
+                    AskRespondParams(
+                        requestId = requestId,
+                        answers = answers.map { answer ->
+                            AskAnswer(
+                                id = answer.id,
+                                selectedOptions = answer.selectedOptions,
+                                customInput = answer.customInput.trim().takeIf { it.isNotEmpty() },
                             )
-                        }
-                    }
-                },
+                        },
+                        cancelled = cancelled,
+                    ),
+                ).jsonObject,
             )
             val ok = response.boolOrNull("ok") == true
             if (ok || responseErrorCode(response) == "NotFound") {

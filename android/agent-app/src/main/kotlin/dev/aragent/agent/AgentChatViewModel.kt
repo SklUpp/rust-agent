@@ -846,10 +846,7 @@ class AgentChatViewModel(
     private suspend fun renameSessionInternal(sessionId: String, title: String) {
         val response = sendRequest(
             "session.rename",
-            buildJsonObject {
-                put("session_id", sessionId)
-                put("title", title)
-            },
+            Json.encodeToJsonElement(SessionRenameParams(sessionId = sessionId, title = title)).jsonObject,
         )
         if (response.boolOrNull("ok") == true) {
             // Backend persisted the rename and session.list is authoritative:
@@ -889,7 +886,7 @@ class AgentChatViewModel(
     private suspend fun openSessionInternal(id: String) {
         val response = sendRequest(
             "session.open",
-            buildJsonObject { put("session_id", id) },
+            Json.encodeToJsonElement(SessionOpenParams(sessionId = id)).jsonObject,
         )
         if (response.boolOrNull("ok") != true) {
             // Corrupt (unrecoverable header): backend message is banner-ready;
@@ -1033,7 +1030,7 @@ class AgentChatViewModel(
     private suspend fun deleteSessionInternal(id: String) {
         val response = sendRequest(
             "session.delete",
-            buildJsonObject { put("session_id", id) },
+            Json.encodeToJsonElement(SessionDeleteParams(sessionId = id)).jsonObject,
         )
         if (response.boolOrNull("ok") != true) {
             _state.update { it.copy(error = responseError(response)) }
@@ -1080,10 +1077,7 @@ class AgentChatViewModel(
             try {
                 val response = sendRequest(
                     "session.fork",
-                    buildJsonObject {
-                        put("session_id", sessionId)
-                        if (atSeq != null) put("at_seq", atSeq)
-                    },
+                    Json.encodeToJsonElement(SessionForkParams(sessionId = sessionId, atSeq = atSeq)).jsonObject,
                 )
                 if (response.boolOrNull("ok") != true) {
                     onFailure()
@@ -1163,10 +1157,7 @@ class AgentChatViewModel(
             try {
                 val response = sendRequest(
                     "session.rewind",
-                    buildJsonObject {
-                        put("session_id", sessionId)
-                        put("seq", atSeq)
-                    },
+                    Json.encodeToJsonElement(SessionRewindParams(sessionId = sessionId, seq = atSeq)).jsonObject,
                 )
                 if (response.boolOrNull("ok") != true) {
                     onFailure()
@@ -1828,29 +1819,22 @@ class AgentChatViewModel(
             val response = try {
                 sendRequest(
                     "turn.prompt",
-                    buildJsonObject {
-                        put("session_id", sessionId)
-                        put("prompt_id", promptId)
-                        put("text", text)
-                        put("model", model)
-                        if (attachments.isNotEmpty()) {
-                            put(
-                                "attachments",
-                                JsonArray(
-                                    attachments.map { attachment ->
-                                        buildJsonObject {
-                                            put("kind", attachment.kind)
-                                            put("mime", attachment.mime)
-                                            if (attachment.name.isNotBlank()) {
-                                                put("name", attachment.name)
-                                            }
-                                            put("data_base64", attachment.dataBase64)
-                                        }
-                                    },
-                                ),
-                            )
-                        }
-                    },
+                    Json.encodeToJsonElement(
+                        TurnPromptParams(
+                            sessionId = sessionId,
+                            promptId = promptId,
+                            text = text,
+                            model = model,
+                            attachments = attachments.map { attachment ->
+                                Attachment(
+                                    kind = attachment.kind,
+                                    mime = attachment.mime,
+                                    name = attachment.name.takeIf { it.isNotBlank() },
+                                    dataBase64 = attachment.dataBase64,
+                                )
+                            },
+                        ),
+                    ).jsonObject,
                 )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -1969,7 +1953,7 @@ class AgentChatViewModel(
         viewModelScope.launch {
             val response = sendRequest(
                 "turn.cancel",
-                buildJsonObject { put("session_id", sessionId) },
+                Json.encodeToJsonElement(TurnCancelParams(sessionId = sessionId)).jsonObject,
             )
             if (response.boolOrNull("ok") != true) {
                 _state.update {
@@ -2022,10 +2006,7 @@ class AgentChatViewModel(
             val response = try {
                 sendRequest(
                     "queue.drop",
-                    buildJsonObject {
-                        put("session_id", sessionId)
-                        put("prompt_id", promptId)
-                    },
+                    Json.encodeToJsonElement(QueueDropParams(sessionId = sessionId, promptId = promptId)).jsonObject,
                 )
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -2111,7 +2092,7 @@ class AgentChatViewModel(
                 val response = try {
                     sendRequest(
                         "queue.list",
-                        buildJsonObject { put("session_id", sessionId) },
+                        Json.encodeToJsonElement(QueueListParams(sessionId = sessionId)).jsonObject,
                     )
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
@@ -2370,7 +2351,7 @@ class AgentChatViewModel(
         keys.firstNotNullOfOrNull { obj.longOrNull(it) }
 
     private suspend fun createSession() {
-        val response = sendRequest("session.create", buildJsonObject {})
+        val response = sendRequest("session.create", Json.encodeToJsonElement(SessionCreateParams()).jsonObject)
         if (response.boolOrNull("ok") != true) {
             _state.update { it.copy(error = responseError(response)) }
             return
