@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -127,8 +128,9 @@ fun ChatStatusBar(
         if (model.isNotBlank()) {
             Box(
                 modifier = Modifier
-                // No 48dp touch-target floor here (accepted exception for
-                // this dense one-line bar); segment stays clickable.
+                    // Invisible 48dp touch layer; visual row stays dense
+                    // (~24dp). See design-patterns §13.
+                    .minimumInteractiveComponentSize()
                     .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
                     .semantics { contentDescription = modelDescription },
                 contentAlignment = Alignment.Center,
@@ -146,10 +148,10 @@ fun ChatStatusBar(
             StatusSeparator(color = separatorColor)
         }
         Box(
-            modifier = Modifier
-                // No 48dp touch-target floor here (accepted exception for
-                // this dense one-line bar); segment stays clickable.
-                .clickable(enabled = onSessionInfoClick != null) { onSessionInfoClick?.invoke() }
+                modifier = Modifier
+                    // Invisible 48dp touch layer; visual row stays dense.
+                    .minimumInteractiveComponentSize()
+                    .clickable(enabled = onSessionInfoClick != null) { onSessionInfoClick?.invoke() }
                 .semantics {
                     if (onSessionInfoClick != null) {
                         contentDescription = sessionInfoDescription
