@@ -63,9 +63,9 @@ domain: core
   model picker favorites/recents; группировка сессий Right-now/Recent/Earlier;
   статус Unreachable «Not answering».
 - [ ] Мокапы на основе текущего интерфейса по рекомендациям Compose/Kotlin
-  (2026-12-23): exploration вне репозитория, актуальна v19 (`~/tmp/mockups-web-v19/index.html`,
+  (2026-12-23): exploration вне репозитория, актуальна v23 (`~/tmp/mockups-web-v23/index.html`,
   MockupWebB→MockupElabA→MockupElabA-2); унификация spec U уже внедрена в приложение, прочее —
-  proposal; набор «с нуля» v1 и промежуточные v2–v18 superseded.
+  proposal; набор «с нуля» v1 и промежуточные v2–v22 superseded.
 - [x] Requirements closure (2026-12-24): digest — плоский список конкретных инструментов
   с inline-раскрытием сразу под строкой (без корзин actions/other и diff-тоталов);
   свёрнутый edit — только заголовок; eval `title` в заголовке; read/bash без дубля
