@@ -1,8 +1,10 @@
+use std::sync::LazyLock;
 use std::{collections::HashMap, fmt, pin::Pin, sync::RwLock, time::Duration};
 
 use aragent_engine::{
 	ApiError, CancelSignal, DeltaCallback, ErrorCode, Message, MessageRole, ModelCost, ModelGateway,
-	ModelInfo, ModelRequest, ModelResponse, Result, is_cancelled, wait_cancelled,
+	ModelInfo, ModelRequest, ModelResponse, Result, ToolDefinition, is_cancelled, tool_definitions,
+	wait_cancelled,
 };
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
@@ -210,7 +212,8 @@ impl RouterModelGateway {
 		let body = chat_request_body(&request, supports_images)?;
 		let request_builder = self
 			.request(reqwest::Method::POST, "/v1/chat/completions")?
-			.json(&body);
+			.header(reqwest::header::CONTENT_TYPE, "application/json")
+			.body(body);
 		let response = self.send_cancellable(request_builder, &cancel).await?;
 		let content_type = response
 			.headers()
@@ -1094,16 +1097,20 @@ fn status_error_with_detail(
 	error
 }
 
-fn chat_request_body(request: &ModelRequest<'_>, supports_images: bool) -> Result<Value> {
-	if request.model.trim().is_empty() {
-		return Err(ApiError::invalid_request("model must not be empty"));
-	}
-	let messages = request
-		.iter_messages()
-		.map(|message| wire_message(message, supports_images))
-		.collect::<Vec<_>>();
-	let tools = request
-		.tools
+/// Serialized `tools` array for the process-wide static tool
+/// definitions, built once. `tool_definitions()` returns a
+/// `&'static` slice, so these bytes never change and need no
+/// fingerprint or invalidation; the identity guard in
+/// `chat_request_body` keeps any future non-static tool list on
+/// the per-request path instead of this cache.
+static TOOLS_JSON: LazyLock<String> = LazyLock::new(|| serialize_tools(tool_definitions()));
+
+/// The `tools` construction the request body carried before
+/// caching, kept verbatim (same `json!` tree, same key order under
+/// `preserve_order`) so the cached bytes are identical to the old
+/// per-step `Value` serialization.
+fn serialize_tools(tools: &[ToolDefinition]) -> String {
+	let values: Vec<Value> = tools
 		.iter()
 		.map(|tool| {
 			json!({
@@ -1115,8 +1122,25 @@ fn chat_request_body(request: &ModelRequest<'_>, supports_images: bool) -> Resul
 				}
 			})
 		})
+		.collect();
+	serde_json::to_string(&values).expect("tool definitions are plain JSON values")
+}
+
+fn chat_request_body(request: &ModelRequest<'_>, supports_images: bool) -> Result<String> {
+	if request.model.trim().is_empty() {
+		return Err(ApiError::invalid_request("model must not be empty"));
+	}
+	let messages = request
+		.iter_messages()
+		.map(|message| wire_message(message, supports_images))
 		.collect::<Vec<_>>();
-	let mut body = json!({
+	// Manual assembly instead of a `RawValue` embed (the workspace
+	// `serde_json` enables only `preserve_order`, not `raw_value`):
+	// serialize the same head object the old code built, then
+	// splice the cached tools bytes in before the closing brace.
+	// Key order is the old insertion order: model, stream,
+	// stream_options, messages, tools, tool_choice.
+	let head = json!({
 		"model": request.model,
 		"stream": true,
 		"stream_options": {
@@ -1124,9 +1148,21 @@ fn chat_request_body(request: &ModelRequest<'_>, supports_images: bool) -> Resul
 		},
 		"messages": messages,
 	});
-	if !tools.is_empty() {
-		body["tools"] = Value::Array(tools);
-		body["tool_choice"] = json!("auto");
+	let mut body = serde_json::to_string(&head)
+		.map_err(|error| ApiError::internal(format!("request body serialize failed: {error}")))?;
+	if !request.tools.is_empty() {
+		// Cheap fingerprint guard: pointer+length identity with
+		// the static slice. Any other tool list (owned/custom)
+		// falls back to serialization for that request only.
+		let tools_json = if std::ptr::eq(&*request.tools, tool_definitions()) {
+			std::borrow::Cow::Borrowed(TOOLS_JSON.as_str())
+		} else {
+			std::borrow::Cow::Owned(serialize_tools(&request.tools))
+		};
+		body.pop();
+		body.push_str(",\"tools\":");
+		body.push_str(&tools_json);
+		body.push_str(",\"tool_choice\":\"auto\"}");
 	}
 	Ok(body)
 }
@@ -1351,8 +1387,78 @@ mod tests {
 			tools: std::borrow::Cow::Borrowed(&[]),
 		};
 		let body = chat_request_body(&request, false).expect("body");
+		let body: Value = serde_json::from_str(&body).expect("body parses");
 		assert_eq!(body["stream"], true);
 		assert_eq!(body["stream_options"]["include_usage"], true);
+		assert!(body.get("tools").is_none());
+	}
+
+	#[test]
+	fn static_tools_segment_is_cached_and_byte_identical() {
+		let request = ModelRequest {
+			model: "m".to_string(),
+			system_messages: Vec::new(),
+			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
+			first_user_override: None,
+			tools: std::borrow::Cow::Borrowed(tool_definitions()),
+		};
+		let first = chat_request_body(&request, false).expect("body");
+		let second = chat_request_body(&request, false).expect("body");
+		assert_eq!(first, second);
+		let segment = |body: &str| {
+			let start = body.find("\"tools\":").expect("tools key") + "\"tools\":".len();
+			let end = body.find(",\"tool_choice\"").expect("tool_choice key");
+			body[start..end].to_string()
+		};
+		assert_eq!(segment(&first), *TOOLS_JSON);
+		assert_eq!(segment(&second), *TOOLS_JSON);
+		assert_eq!(segment(&first), serialize_tools(tool_definitions()));
+		assert!(first.ends_with(",\"tool_choice\":\"auto\"}"), "{first}");
+		let keys = [
+			"\"model\"",
+			"\"stream\"",
+			"\"stream_options\"",
+			"\"messages\"",
+			"\"tools\"",
+			"\"tool_choice\"",
+		];
+		let positions: Vec<usize> = keys
+			.iter()
+			.map(|key| first.find(key).expect("key present"))
+			.collect();
+		assert!(
+			positions.windows(2).all(|pair| pair[0] < pair[1]),
+			"key order changed: {positions:?}"
+		);
+	}
+
+	#[test]
+	fn non_static_tools_serialize_per_request_and_empty_tools_omit_the_key() {
+		let custom = vec![ToolDefinition {
+			name: "custom_tool".to_string(),
+			description: "custom".to_string(),
+			parameters: json!({"type": "object"}),
+		}];
+		let request = ModelRequest {
+			model: "m".to_string(),
+			system_messages: Vec::new(),
+			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
+			first_user_override: None,
+			tools: std::borrow::Cow::Owned(custom),
+		};
+		let body = chat_request_body(&request, false).expect("body");
+		assert!(body.contains("\"name\":\"custom_tool\""), "{body}");
+		assert!(body.ends_with(",\"tool_choice\":\"auto\"}"), "{body}");
+
+		let request = ModelRequest {
+			model: "m".to_string(),
+			system_messages: Vec::new(),
+			messages: std::borrow::Cow::Owned(vec![Message::user("hi")]),
+			first_user_override: None,
+			tools: std::borrow::Cow::Borrowed(&[]),
+		};
+		let body = chat_request_body(&request, false).expect("body");
+		assert!(!body.contains("\"tools\""), "{body}");
 	}
 
 	#[test]
