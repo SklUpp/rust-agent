@@ -65,7 +65,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -496,8 +495,7 @@ private fun ChatContent(
     val density = LocalDensity.current
     val stickEnterPx = remember(density) { with(density) { 160.dp.roundToPx() } }
     val stickExitPx = remember(density) { with(density) { 320.dp.roundToPx() } }
-    val scrimDeadzonePx = remember(density) { with(density) { 24.dp.roundToPx() } }
-    val scrimFullPx = remember(density) { with(density) { 96.dp.roundToPx() } }
+    val scrimFadePx = remember(density) { with(density) { 15.dp.roundToPx() } }
     var scrimAlpha by remember(state.sessionId) { mutableFloatStateOf(0f) }
     var stickToBottom by rememberSaveable(state.sessionId) { mutableStateOf(true) }
     var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
@@ -572,12 +570,12 @@ private fun ChatContent(
                 isScrollInProgress = jumpSnapshot.isScrollInProgress,
                 previouslyShown = showJumpToLatest,
             )
-            // Same snapshot flow: composer scrim fades in as the feed
-            // leaves the bottom (0 within 24dp, full by 96dp).
+            // Same snapshot flow: thin 4dp scrim above the composer, alpha
+            // fades in over the last 15dp from the feed bottom (see
+            // scrimAlphaFor). No gradient.
             scrimAlpha = scrimAlphaFor(
                 distancePx = jumpSnapshot.distanceFromBottomPx,
-                deadzonePx = scrimDeadzonePx,
-                fullPx = scrimFullPx,
+                fadePx = scrimFadePx,
                 hasItems = total > 0,
             )
         }
@@ -779,25 +777,17 @@ private fun ChatContent(
                 }
             }
             }
-            // Soft gradient scrim over the feed's bottom edge, directly
-            // above the composer dock: alpha 0 in the 24dp deadzone,
-            // full by 96dp from bottom (see scrimAlphaFor). Overlay only:
+            // Thin solid scrim strip (4dp) directly above the composer
+            // dock: alpha 0 at the feed bottom, smoothstep to 1 by 15dp
+            // from bottom (see scrimAlphaFor). No gradient. Overlay only:
             // no layout shift, no pointer handling.
             if (scrimAlpha > 0f) {
-                val scrimColor = MaterialTheme.colorScheme.background
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(28.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    scrimColor.copy(alpha = 0f),
-                                    scrimColor.copy(alpha = scrimAlpha),
-                                ),
-                            ),
-                        ),
+                        .height(4.dp)
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = scrimAlpha)),
                 )
             }
             if (showJumpToLatest && turnRows.isNotEmpty()) {
@@ -1624,13 +1614,11 @@ internal fun shouldPlayCompletionHaptic(workingStartedAtMs: Long?, nowMs: Long):
     return nowMs - startedAtMs >= 30_000L
 }
 
-/** Composer scrim alpha: 0 within the [deadzonePx] deadzone from the
- *  feed bottom, smoothstep ramp to 1 by [fullPx]. Empty feed -> 0. */
-internal fun scrimAlphaFor(distancePx: Int, deadzonePx: Int, fullPx: Int, hasItems: Boolean): Float {
-    if (!hasItems) return 0f
-    if (fullPx <= deadzonePx) return if (distancePx > deadzonePx) 1f else 0f
-    val t = ((distancePx.coerceAtLeast(0) - deadzonePx).toFloat() / (fullPx - deadzonePx).toFloat())
-        .coerceIn(0f, 1f)
+/** Composer scrim alpha: 0 at the feed bottom, smoothstep ramp to 1 by
+ *  [fadePx] (15dp) from bottom. Empty feed -> 0. */
+internal fun scrimAlphaFor(distancePx: Int, fadePx: Int, hasItems: Boolean): Float {
+    if (!hasItems || fadePx <= 0) return 0f
+    val t = (distancePx.coerceAtLeast(0).toFloat() / fadePx.toFloat()).coerceIn(0f, 1f)
     return t * t * (3f - 2f * t)
 }
 

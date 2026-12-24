@@ -24,14 +24,14 @@ domain: android
 | Токен | Hex |
 |---|---|
 | background / surface / surfaceContainerLowest / scrim | `#000000` |
-| surfaceContainerLow | `#0A0A0A` |
-| surfaceContainer | `#121212` |
-| surfaceContainerHigh | `#1A1A1A` |
-| surfaceContainerHighest / surfaceVariant / selectionBg | `#232323` |
+| surfaceContainerLow | `#050505` |
+| surfaceContainer | `#0B0B0B` |
+| surfaceContainerHigh | `#111111` |
+| surfaceContainerHighest / surfaceVariant / selectionBg | `#171717` |
 | onBackground / onSurface / inverseSurface | `#F2F2F2` |
 | onSurfaceVariant | `#A3A3A3` |
-| outline | `#3A3A3A` |
-| outlineVariant | `#262626` |
+| outline | `#2E2E2E` |
+| outlineVariant | `#1D1D1D` |
 
 ## 2. Цвет: только работа — жёлтым (правило пользователя, 2026-12-24)
 
@@ -47,7 +47,7 @@ domain: android
   янтарь `mdHeading` — только заголовки markdown, ссылки/код — extended
   токены markdown, а не бренд.
 - Всё остальное — **оттенки, не цвета**: пузырь пользователя — нейтральная
-  заливка `userMessageBg #262626` (тёмная; светлая `#E8E8E8`), карточки —
+  заливка `userMessageBg #1C1C1C` (тёмная; светлая `#E8E8E8`), карточки —
   оттенками §1, текст — `onSurface`/`onSurfaceVariant`.
 - Подсветка совпадений grep — жёлтая (`warningContainer`), не розовая.
 
@@ -122,9 +122,9 @@ domain: android
 - Над полем ввода **нет** текстового статуса работы: индикатор — только в
   блоках (§4) и иконкой в нижней статус-строке. В этом месте — только
   streaming-текст агента (dock-хвост).
-- Затемнение над вводом: градиент 28dp от прозрачного к фону, альфа 0 в
-  пределах 24dp от низа (мёртвая зона, не реагирует на микродвижения),
-  плавный рост к 1 на ≥96dp. Только фон, без перехвата касаний.
+- Затемнение над вводом: тонкая полоса 4dp сплошного фона (без градиента),
+  альфа плавно гаснет в последних 15dp до низа ленты (0 у низа, 1 на
+  ≥15dp), smoothstep. Только фон, без перехвата касаний.
 - Поле ввода: без заливки (прозрачный контейнер), тонкая обводка только в
   фокусе (`outlineVariant`), без фокуса — прозрачная.
 - Статус-строка: одна строка, вертикальные отступы минимальны (~24dp

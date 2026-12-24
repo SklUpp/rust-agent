@@ -196,13 +196,15 @@ class JumpPredicateTest {
     }
 
     @Test
-    fun scrimAlphaDeadzoneRampAndFull() {
-        // deadzone 24px, full 96px (the 24dp/96dp dp thresholds at 1x density)
-        assertEquals(0f, scrimAlphaFor(distancePx = -40, deadzonePx = 24, fullPx = 96, hasItems = true), 0.001f)
-        assertEquals(0f, scrimAlphaFor(distancePx = 24, deadzonePx = 24, fullPx = 96, hasItems = true), 0.001f)
-        assertEquals(0.5f, scrimAlphaFor(distancePx = 60, deadzonePx = 24, fullPx = 96, hasItems = true), 0.001f)
-        assertEquals(1f, scrimAlphaFor(distancePx = 96, deadzonePx = 24, fullPx = 96, hasItems = true), 0.001f)
-        assertEquals(1f, scrimAlphaFor(distancePx = 400, deadzonePx = 24, fullPx = 96, hasItems = true), 0.001f)
-        assertEquals(0f, scrimAlphaFor(distancePx = 400, deadzonePx = 24, fullPx = 96, hasItems = false), 0.001f)
+    fun scrimAlphaFadesInOverLast15dp() {
+        // fade zone 15px (the 15dp threshold at 1x density): 0 at bottom,
+        // smoothstep midpoint at 7.5px, full at >=15px.
+        assertEquals(0f, scrimAlphaFor(distancePx = -40, fadePx = 15, hasItems = true), 0.001f)
+        assertEquals(0f, scrimAlphaFor(distancePx = 0, fadePx = 15, hasItems = true), 0.001f)
+        assertEquals(0.5f, scrimAlphaFor(distancePx = 7, fadePx = 15, hasItems = true), 0.05f)
+        assertEquals(1f, scrimAlphaFor(distancePx = 15, fadePx = 15, hasItems = true), 0.001f)
+        assertEquals(1f, scrimAlphaFor(distancePx = 400, fadePx = 15, hasItems = true), 0.001f)
+        assertEquals(0f, scrimAlphaFor(distancePx = 400, fadePx = 15, hasItems = false), 0.001f)
+        assertEquals(0f, scrimAlphaFor(distancePx = 400, fadePx = 0, hasItems = true), 0.001f)
     }
 }
