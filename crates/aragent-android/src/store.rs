@@ -1263,7 +1263,7 @@ mod tests {
 			.expect("append with attachment");
 		drop(opened);
 		let raw = fs::read_to_string(dir.join("s-blob.jsonl")).expect("journal bytes");
-		assert!(raw.contains("blob:"), "journal carries blob marker: {raw}");
+		assert!(raw.contains("blob:"), "journal lines={} len={} line2={:.200}", raw.lines().count(), raw.len(), raw.lines().nth(1).unwrap_or("<none>"));
 		assert!(!raw.contains(&encoded), "inline payload not in journal");
 		let reopened = store.open_writer("s-blob").await.expect("reopen");
 		match &reopened.events[0].kind {
