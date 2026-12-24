@@ -162,6 +162,7 @@ domain: core
 | RevertPackA | Reversals: footer tokens restored, tool ms elapsed restored, thinking bg removed, user bubble extended bg + 48dp min height |
 | ApprovalFixA | Agent-feedback fixes: tonal Allow, live-row dedupe, needs-you warning, SessionInfo compact, diff line numbers + wrap toggle (approval one-at-a-time and steer-clear verified OK in code) |
 | ThinkStartupA | Startup availability gate removed (fire-and-forget router start); thinking opens from start, tinted block, think header italic |
+| IndicatorEndA | Indicators moved to header end; nested unfinished dimmed; user bubble full-width default height; approval warning tint; sessions/info tone-only cards |
 | StreamDockA | Streaming dock at bottom + stick state machine; RCA-proven scroll-yank chain |
 
 ## Ревьюеры (по областям)
