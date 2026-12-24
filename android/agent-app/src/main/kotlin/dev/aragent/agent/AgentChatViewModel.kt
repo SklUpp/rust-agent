@@ -2460,7 +2460,7 @@ class AgentChatViewModel(
                     }
                 }
                 applyEvents(events, batchEpoch)
-                if (_state.value.running) {
+                if (_state.value.running && foreground) {
                     tickerMs.value = System.currentTimeMillis()
                 }
                 if (

@@ -480,11 +480,11 @@ internal fun AskCard(
 ) {
     var selections by rememberSaveable(
         ask.requestId,
-        saver = askSelectionsSaver(),
+        stateSaver = askSelectionsSaver(),
     ) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var customs by rememberSaveable(
         ask.requestId,
-        saver = askCustomsSaver(),
+        stateSaver = askCustomsSaver(),
     ) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var expanded by rememberSaveable(ask.requestId) { mutableStateOf(true) }
     val recommendedSuffix = stringResource(R.string.ask_recommended_suffix)

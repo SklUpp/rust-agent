@@ -207,12 +207,9 @@ internal fun DigestTimePill(tools: List<ToolRun>, modifier: Modifier = Modifier)
         aggregatePillLabel(tools)?.let { TimePill(label = it, modifier = modifier) }
         return
     }
-    val ticker = LocalTickerMs.current
-    val label by remember(tools) {
-        derivedStateOf {
-            val nowMs = ticker.value.takeIf { it > 0L } ?: System.currentTimeMillis()
-            aggregatePillLabel(tools, nowMs)
-        }
+    val nowState = rememberTickerNowMsState()
+    val label by remember(tools, nowState) {
+        derivedStateOf { aggregatePillLabel(tools, nowState.value) }
     }
     label?.let { TimePill(label = it, modifier = modifier) }
 }

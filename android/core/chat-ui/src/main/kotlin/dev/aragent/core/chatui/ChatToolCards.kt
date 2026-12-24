@@ -69,6 +69,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.State
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -318,11 +320,37 @@ internal fun foldContentAlpha(fraction: Float): Float =
 val LocalTickerMs: ProvidableCompositionLocal<MutableState<Long>> =
     staticCompositionLocalOf { mutableStateOf(0L) }
 
+/** Wall-clock now for running pills: the host ticker when provided
+ *  (> 0), otherwise a local 1s fallback loop so hosts without
+ *  [LocalTickerMs] (legacy chat) still tick instead of freezing at
+ *  the initial label. Reads happen inside [derivedStateOf]; the
+ *  fallback loop runs only while no host ticker is provided. */
+@Composable
+internal fun rememberTickerNowMsState(): State<Long> {
+    val ticker = LocalTickerMs.current
+    var fallbackNow by remember { mutableStateOf(System.currentTimeMillis()) }
+    val hostProvided = ticker.value > 0L
+    LaunchedEffect(hostProvided) {
+        if (!hostProvided) {
+            while (true) {
+                fallbackNow = System.currentTimeMillis()
+                delay(1_000)
+            }
+        }
+    }
+    return remember(ticker) {
+        derivedStateOf {
+            val t = ticker.value
+            if (t > 0L) t else fallbackNow
+        }
+    }
+}
+
 /** Time pill for one tool. Finished tools render a static label (the
- *  ticker is never read); running tools subscribe to [LocalTickerMs]
- *  here, in the leaf, via [derivedStateOf] so tick recompositions
- *  stay scoped to this pill — and are skipped entirely while the
- *  formatted label is unchanged. */
+ *  ticker is never read); running tools subscribe to the ticker here,
+ *  in the leaf, via [derivedStateOf] so tick recompositions stay
+ *  scoped to this pill — and are skipped entirely while the formatted
+ *  label is unchanged. */
 @Composable
 internal fun ToolTimePill(tool: ToolRun, modifier: Modifier = Modifier) {
     if (!tool.running) {
@@ -330,12 +358,9 @@ internal fun ToolTimePill(tool: ToolRun, modifier: Modifier = Modifier) {
         toolPillLabel(tool, nowMs = 0L)?.let { TimePill(label = it, modifier = modifier) }
         return
     }
-    val ticker = LocalTickerMs.current
-    val label by remember(tool) {
-        derivedStateOf {
-            val nowMs = ticker.value.takeIf { it > 0L } ?: System.currentTimeMillis()
-            toolPillLabel(tool, nowMs)
-        }
+    val nowState = rememberTickerNowMsState()
+    val label by remember(tool, nowState) {
+        derivedStateOf { toolPillLabel(tool, nowState.value) }
     }
     label?.let { TimePill(label = it, modifier = modifier) }
 }
