@@ -2001,6 +2001,20 @@ python3 .github/scripts/check-docs.py
   Акцент по состоянию — теперь и в тексте имени, не только в иконке;
   счётчики заголовков плюрализуются ресурсами (RU). Мокапы: v33 собран,
   ревью v32 — REQUEST-CHANGES; мокапы на паузе по указанию пользователя.
+- CI-раунды + E1/touch + mono (2026-12-24): первый push диапазона упал
+  в CI на синтаксисе `?.let{} else if` в `todoLineTitle` (фикс if/else),
+  второй — на 3 юнит-тестах (joiner шапки Read, groupedChildLabel eval);
+  компиляция и тесты после фиксов зелёные. Тач-цели: удаление вложения —
+  оверлей-кнопка 48dp в углу миниатюры; сегменты статус-бара и caption
+  композера остались зарегистрированными отклонениями
+  (`minimumInteractiveComponentSize` — layout-модификатор, плотные
+  поверхности он растягивает, а не даёт невидимый слой). Mono-стили
+  токенизированы (`AragentMono`) в chat-ui/agent-app/core-ui/router-ui;
+  `android/feature/*` — legacy-остатки вне правила. Опции Ask —
+  `selectable` с ролями RadioButton/Checkbox. Остатки эффектов:
+  иконки спейсинг-токеном `lg`, `heightIn(48)` на кнопках, вложенный
+  `animateContentSize`, `ExpandMore`-глифы вне двух кнопок, цветные фоны
+  сессий, разнобой `sheetState`, отсутствие `tnum`.
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),

@@ -179,6 +179,7 @@ domain: core
 | TodoBarBtnA | Floating todo bar expand/collapse button: two-stroke chevron, summary <-> full list in bar, saveable state, visible only with >1 items |
 | FixRound3A | ReviewerRound3A fix round: P0 compile+stripe layout, P2 logic (pending accent reachable, grep split, glob sentinel, todo op=done, RU plurals), P3 (name-span accent, dead helpers deleted), generated names removed from tool headers |
 | FixTodoDoneA | F1 fix: todo args fallback gated on phases-array absence (re-done task renders DoneBefore, not DoneJustNow) + missing-key test |
+| MonoSweepA | Remaining FontFamily.Monospace sites in core/ui + router-ui tokenized to AragentMono (feature/* legacy excluded) |
 
 ## Ревьюеры (по областям)
 
