@@ -254,15 +254,19 @@ impl ContainedRoot {
 				},
 				Err(error)
 					if error.kind() == io::ErrorKind::NotFound
-						|| error.kind() == io::ErrorKind::NotADirectory =>
+						|| (error.kind() == io::ErrorKind::NotADirectory
+							&& missing == Missing::Ok) =>
 				{
+					if ancestor == self.root {
+						return Err(ContainError::NotFound);
+					}
 					match ancestor.file_name() {
 						Some(name) => {
 							tail.push(name.to_os_string());
 							ancestor.pop();
 						},
 						// The root itself vanished; nothing contained to join.
-						None => return Err(ContainError::Io(error)),
+						None => return Err(ContainError::NotFound),
 					}
 				},
 				Err(error) => return Err(ContainError::Io(error)),
@@ -630,5 +634,40 @@ mod tests {
 		assert_eq!(read_error.message, "path escapes the workspace");
 		let _ = fs::remove_dir_all(&root);
 		let _ = fs::remove_dir_all(&outside);
+	}
+
+	#[test]
+	fn vanished_root_resolves_not_found_instead_of_escape() {
+		let root = temp_root();
+		fs::create_dir_all(&root).expect("root");
+		let contained = ContainedRoot::new(&root).expect("contained");
+		fs::remove_dir_all(&root).expect("remove root");
+		assert!(matches!(
+			contained.resolve_existing("f.txt", AbsPath::Reject),
+			Err(ContainError::NotFound)
+		));
+		assert!(matches!(
+			contained.relative("f.txt", AbsPath::Reject, Missing::Ok),
+			Err(ContainError::NotFound)
+		));
+	}
+
+	#[test]
+	fn enotdir_is_io_in_fail_mode_and_tail_in_ok_mode() {
+		let root = temp_root();
+		fs::create_dir_all(&root).expect("root");
+		fs::write(root.join("plain.txt"), "x").expect("plain file");
+		let contained = ContainedRoot::new(&root).expect("contained");
+		assert!(matches!(
+			contained.resolve_existing("plain.txt/x", AbsPath::Reject),
+			Err(ContainError::Io(_))
+		));
+		assert_eq!(
+			contained
+				.relative("plain.txt/x", AbsPath::Reject, Missing::Ok)
+				.expect("ok-mode tail"),
+			root.canonicalize().expect("canonical root").join("plain.txt/x")
+		);
+		let _ = fs::remove_dir_all(&root);
 	}
 }
