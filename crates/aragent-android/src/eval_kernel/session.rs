@@ -76,7 +76,7 @@ impl BusyLease {
 	}
 
 	/// The leased slot (identity-stable for the lease's lifetime).
-	pub fn slot(&self) -> &Arc<Slot> {
+	fn slot(&self) -> &Arc<Slot> {
 		&self.slot
 	}
 }
