@@ -1,10 +1,14 @@
 //! L3 adapters and L4 JNI bridge for `aragent-engine`.
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, reason = "tests assert on known-good fixtures"))]
+#![cfg_attr(
+	test,
+	allow(clippy::unwrap_used, clippy::expect_used, reason = "tests assert on known-good fixtures")
+)]
 
 pub mod approval;
 pub mod ask;
 pub mod bridge;
 pub mod file_search;
+pub mod paths;
 pub mod policy;
 pub mod router;
 pub mod shell;

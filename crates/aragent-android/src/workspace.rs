@@ -2,16 +2,19 @@ use std::{
 	collections::HashSet,
 	fs,
 	io::{BufReader, Read, Write},
-	path::{Component, Path, PathBuf},
+	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 };
 
+use crate::{
+	io_error,
+	paths::{AbsPath, ContainError, ContainedRoot, set_dir_mode},
+};
 use aragent_engine::{ApiError, ErrorCode, Result, Workspace};
 use async_trait::async_trait;
-use crate::io_error;
 
 const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
 const FILE_MODE: u32 = 0o600;
@@ -31,7 +34,7 @@ const ANCESTOR_CONTEXT_NAMES: [&str; 3] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"
 const USER_CONTEXT_NAMES: [&str; 2] = ["RULES.md", "AGENTS.md"];
 
 pub struct AppPrivateWorkspace {
-	root: PathBuf,
+	contained: ContainedRoot,
 	/// Host support/config dir for user-level context files (bridge passes
 	/// the sessions dir's parent, Kotlin `configDir`); `None` disables
 	/// user-level harvesting.
@@ -46,8 +49,8 @@ impl AppPrivateWorkspace {
 	pub fn with_user_context_dir(root: PathBuf, user_context_dir: Option<PathBuf>) -> Result<Self> {
 		fs::create_dir_all(&root).map_err(io_error)?;
 		set_dir_mode(&root);
-		let root = fs::canonicalize(&root).map_err(io_error)?;
-		Ok(Self { root, user_context_dir })
+		let contained = ContainedRoot::new(&root).map_err(io_error)?;
+		Ok(Self { contained, user_context_dir })
 	}
 
 	/// Read one external candidate: canonical-path dedupe, regular-file and
@@ -57,7 +60,9 @@ impl AppPrivateWorkspace {
 		seen: &mut HashSet<PathBuf>,
 		out: &mut Vec<(String, String)>,
 	) {
-		let Ok(canonical) = fs::canonicalize(candidate) else { return };
+		let Ok(canonical) = fs::canonicalize(candidate) else {
+			return;
+		};
 		if !canonical.is_file() || !seen.insert(canonical.clone()) {
 			return;
 		}
@@ -71,99 +76,45 @@ impl AppPrivateWorkspace {
 
 	#[must_use]
 	pub fn root(&self) -> &Path {
-		&self.root
+		self.contained.root()
 	}
 
-	fn relative(path: &str) -> Result<PathBuf> {
-		if path.is_empty() || path.contains('\0') {
-			return Err(ApiError::invalid_request("invalid workspace path"));
-		}
-		let candidate = Path::new(path);
-		if candidate.is_absolute() {
-			return Err(ApiError::invalid_request("absolute paths are not allowed"));
-		}
-		let mut relative = PathBuf::new();
-		for component in candidate.components() {
-			match component {
-				Component::Normal(part) => relative.push(part),
-				Component::CurDir => {},
-				Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-					return Err(ApiError::invalid_request("path must stay inside the workspace"));
-				},
-			}
-		}
-		if relative.as_os_str().is_empty() {
-			return Err(ApiError::invalid_request("invalid workspace path"));
-		}
-		Ok(relative)
+	/// `bash` `cwd` helper: an absolute cwd must already be inside the
+	/// workspace (canonicalized and rechecked by `ContainedRoot`), a
+	/// relative one resolves against the root; escapes are rejected with
+	/// the workspace messages above.
+	pub fn resolve_cwd(&self, cwd: &str) -> Result<PathBuf> {
+		self
+			.contained
+			.resolve_cwd(cwd)
+			.map_err(ContainError::into_api_error)
 	}
 
 	fn resolve_existing(&self, path: &str) -> Result<PathBuf> {
-		let relative = Self::relative(path)?;
-		let joined = self.root.join(relative);
-		let canonical = fs::canonicalize(&joined).map_err(|error| {
-			if error.kind() == std::io::ErrorKind::NotFound {
-				ApiError::new(ErrorCode::NotFound, "file not found")
-			} else {
-				io_error(error)
-			}
-		})?;
-		if !canonical.starts_with(&self.root) {
-			return Err(ApiError::invalid_request("path escapes the workspace"));
+		// Bare `.`/`./` normalized to an empty relative path: this surface
+		// rejects it as an invalid path (search resolves it to the root).
+		let relative = self
+			.contained
+			.lexical_relative(path, AbsPath::Reject)
+			.map_err(ContainError::into_api_error)?;
+		if relative.as_os_str().is_empty() {
+			return Err(ApiError::invalid_request("invalid workspace path"));
 		}
+		let canonical = self
+			.contained
+			.resolve_existing(path, AbsPath::Reject)
+			.map_err(ContainError::into_api_error)?;
 		if !canonical.is_file() {
 			return Err(ApiError::invalid_request("path is not a regular file"));
 		}
 		Ok(canonical)
 	}
 
-	fn resolve_parent(&self, path: &str) -> Result<(PathBuf, String)> {
-		let relative = Self::relative(path)?;
-		let Some(file_name) = relative.file_name().and_then(|name| name.to_str()) else {
-			return Err(ApiError::invalid_request("invalid file name"));
-		};
-		let parent_relative = relative.parent().unwrap_or_else(|| Path::new(""));
-		let mut current = self.root.clone();
-		for component in parent_relative.components() {
-			let Component::Normal(part) = component else {
-				return Err(ApiError::invalid_request("invalid parent path"));
-			};
-			current.push(part);
-			match fs::symlink_metadata(&current) {
-				Ok(metadata) => {
-					if metadata.file_type().is_symlink() {
-						let canonical = fs::canonicalize(&current).map_err(io_error)?;
-						if !canonical.starts_with(&self.root) {
-							return Err(ApiError::invalid_request("path escapes the workspace"));
-						}
-						current = canonical;
-					} else if !metadata.is_dir() {
-						return Err(ApiError::invalid_request("parent is not a directory"));
-					} else {
-						let canonical = fs::canonicalize(&current).map_err(io_error)?;
-						if !canonical.starts_with(&self.root) {
-							return Err(ApiError::invalid_request("path escapes the workspace"));
-						}
-						current = canonical;
-					}
-				},
-				Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-					fs::create_dir(&current).map_err(io_error)?;
-					set_dir_mode(&current);
-					let canonical = fs::canonicalize(&current).map_err(io_error)?;
-					if !canonical.starts_with(&self.root) {
-						return Err(ApiError::invalid_request("path escapes the workspace"));
-					}
-					current = canonical;
-				},
-				Err(error) => return Err(io_error(error)),
-			}
-		}
-		Ok((current, file_name.to_string()))
-	}
-
 	fn resolve_new_file(&self, path: &str) -> Result<PathBuf> {
-		let (parent, file_name) = self.resolve_parent(path)?;
+		let (parent, file_name) = self
+			.contained
+			.resolve_parent_create(path)
+			.map_err(ContainError::into_api_error)?;
 		let target = parent.join(&file_name);
 		match fs::symlink_metadata(&target) {
 			Ok(metadata) => {
@@ -185,7 +136,7 @@ impl AppPrivateWorkspace {
 			}
 		}
 		let mut ancestors: Vec<PathBuf> = Vec::new();
-		let mut current = self.root.parent().map(Path::to_path_buf);
+		let mut current = self.contained.root().parent().map(Path::to_path_buf);
 		while let Some(dir) = current {
 			let parent = dir.parent().map(Path::to_path_buf);
 			let at_fs_root = parent.is_none() || parent.as_deref() == Some(dir.as_path());
@@ -206,7 +157,12 @@ impl AppPrivateWorkspace {
 		}
 		out
 	}
-	fn edit_text_sync(&self, path: &str, old: &str, new: &str) -> Result<(PathBuf, PathBuf, Vec<u8>)> {
+	fn edit_text_sync(
+		&self,
+		path: &str,
+		old: &str,
+		new: &str,
+	) -> Result<(PathBuf, PathBuf, Vec<u8>)> {
 		if old.is_empty() {
 			return Err(ApiError::invalid_request("old text must not be empty"));
 		}
@@ -235,16 +191,27 @@ impl AppPrivateWorkspace {
 					break;
 				}
 			}
-			let hint =
-				if lines.is_empty() { String::new() } else { format!(" at lines {}", lines.join(", ")) };
+			let hint = if lines.is_empty() {
+				String::new()
+			} else {
+				format!(" at lines {}", lines.join(", "))
+			};
 			return Err(ApiError::invalid_request(format!(
 				"expected exactly one match, found {matches}{hint}"
 			)));
 		}
 		let replaced = lf_text.replacen(lf_old.as_str(), lf_new.as_str(), 1);
-		let restored = if crlf { replaced.replace('\n', "\r\n") } else { replaced };
-		let out = if bom { format!("\u{feff}{restored}") } else { restored };
-		Ok((self.root.clone(), target, out.into_bytes()))
+		let restored = if crlf {
+			replaced.replace('\n', "\r\n")
+		} else {
+			replaced
+		};
+		let out = if bom {
+			format!("\u{feff}{restored}")
+		} else {
+			restored
+		};
+		Ok((self.contained.root().to_path_buf(), target, out.into_bytes()))
 	}
 	fn read_text_sync(
 		&self,
@@ -279,17 +246,19 @@ impl AppPrivateWorkspace {
 			let line_no = offset.map_or(1, |value| value.max(1));
 			let total = segments.len();
 			return Ok(if total == 0 {
-				format!(
-					"Line {line_no} is beyond end of file (0 lines total). The file is empty."
-				)
+				format!("Line {line_no} is beyond end of file (0 lines total). The file is empty.")
 			} else {
 				format!(
 					"Line {line_no} is beyond end of file ({total} lines total). Use :1 to read from the start, or :{total} to read the last line."
 				)
 			});
 		}
-		let capacity: usize =
-			segments.iter().skip(skip).take(take).map(|segment| segment.len()).sum();
+		let capacity: usize = segments
+			.iter()
+			.skip(skip)
+			.take(take)
+			.map(|segment| segment.len())
+			.sum();
 		let mut selected = String::with_capacity(capacity);
 		for segment in segments.iter().skip(skip).take(take) {
 			selected.push_str(segment);
@@ -301,11 +270,8 @@ impl AppPrivateWorkspace {
 #[async_trait]
 impl Workspace for AppPrivateWorkspace {
 	fn root(&self) -> Option<&Path> {
-		Some(&self.root)
+		Some(self.contained.root())
 	}
-
-
-
 
 	async fn read_text(
 		&self,
@@ -314,7 +280,7 @@ impl Workspace for AppPrivateWorkspace {
 		limit: Option<usize>,
 	) -> Result<String> {
 		let workspace = AppPrivateWorkspace {
-			root: self.root.clone(),
+			contained: self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 		};
 		let path = path.to_owned();
@@ -325,12 +291,12 @@ impl Workspace for AppPrivateWorkspace {
 
 	async fn write_text(&self, path: &str, content: &str) -> Result<()> {
 		let target = self.resolve_new_file(path)?;
-		write_atomic(&self.root, &target, content.as_bytes()).await
+		write_atomic(self.contained.root(), &target, content.as_bytes()).await
 	}
 
 	async fn edit_text(&self, path: &str, old: &str, new: &str) -> Result<()> {
 		let workspace = AppPrivateWorkspace {
-			root: self.root.clone(),
+			contained: self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 		};
 		let path = path.to_owned();
@@ -352,7 +318,7 @@ impl Workspace for AppPrivateWorkspace {
 	/// `discover_agents_md` (crates/aragent/src/prompts.rs:572-601).
 	async fn external_context_files(&self) -> Vec<(String, String)> {
 		let workspace = AppPrivateWorkspace {
-			root: self.root.clone(),
+			contained: self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 		};
 		tokio::task::spawn_blocking(move || workspace.external_context_files_sync())
@@ -439,7 +405,10 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 	let file = fs::File::open(target).map_err(io_error)?;
 	let mut reader = BufReader::new(file);
 	for _ in 0..skip {
-		if next_line_bounded(&mut reader, 0).map_err(io_error)?.is_none() {
+		if next_line_bounded(&mut reader, 0)
+			.map_err(io_error)?
+			.is_none()
+		{
 			// Windowed EOF signal without a total (the total is not
 			// known without scanning the whole oversized file).
 			return Ok(format!("Line {} is beyond end of file.", skip.saturating_add(1)));
@@ -448,7 +417,10 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 	if limit == Some(0) {
 		// Match the small-file path, which checks EOF before applying
 		// the limit: past-EOF still signals, in-range returns empty.
-		if next_line_bounded(&mut reader, 0).map_err(io_error)?.is_none() {
+		if next_line_bounded(&mut reader, 0)
+			.map_err(io_error)?
+			.is_none()
+		{
 			return Ok(format!("Line {} is beyond end of file.", skip.saturating_add(1)));
 		}
 		return Ok(String::new());
@@ -463,7 +435,8 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 			break;
 		}
 		let budget = cap.saturating_sub(collected);
-		let Some((bytes, overflow)) = next_line_bounded(&mut reader, budget).map_err(io_error)? else {
+		let Some((bytes, overflow)) = next_line_bounded(&mut reader, budget).map_err(io_error)?
+		else {
 			at_eof = emitted == 0;
 			break;
 		};
@@ -500,7 +473,10 @@ fn read_windowed(target: &Path, skip: usize, limit: Option<usize>) -> Result<Str
 		if !out.is_empty() && !out.ends_with('\n') {
 			out.push('\n');
 		}
-		out.push_str(&format!("[truncated: {} MiB read cap reached]", MAX_READ_BYTES / (1024 * 1024)));
+		out.push_str(&format!(
+			"[truncated: {} MiB read cap reached]",
+			MAX_READ_BYTES / (1024 * 1024)
+		));
 	}
 	Ok(out)
 }
@@ -563,7 +539,9 @@ impl Drop for AbortGuard {
 			cancelled.store(true, Ordering::SeqCst);
 		}
 		if let Some(state) = self.state.take() {
-			let mut lock = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+			let mut lock = state
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
 			if lock.committed {
 				return;
 			}
@@ -576,7 +554,10 @@ impl Drop for AbortGuard {
 /// mode is preserved; a new file gets the private `FILE_MODE`; content
 /// starting with a `#!` shebang gains the execute bits (`chmod a+x`
 /// mirrored on the existing/base mode).
-fn effective_mode(existing: Option<std::fs::Permissions>, bytes: &[u8]) -> Option<std::fs::Permissions> {
+fn effective_mode(
+	existing: Option<std::fs::Permissions>,
+	bytes: &[u8],
+) -> Option<std::fs::Permissions> {
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::PermissionsExt;
@@ -674,7 +655,9 @@ fn write_atomic_sync(
 	}
 
 	{
-		let mut lock = commit_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let mut lock = commit_state
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		if lock.cancelled || cancelled.load(Ordering::SeqCst) {
 			return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
 		}
@@ -691,11 +674,7 @@ fn write_atomic_sync(
 	Ok(())
 }
 
-async fn write_atomic_with_mode(
-	root: &Path,
-	target: &Path,
-	bytes: &[u8],
-) -> Result<()> {
+async fn write_atomic_with_mode(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
 	let parent = target
 		.parent()
 		.ok_or_else(|| ApiError::invalid_request("target has no parent directory"))?;
@@ -755,16 +734,6 @@ fn blocking_error(error: tokio::task::JoinError) -> ApiError {
 	ApiError::internal(format!("workspace blocking task failed: {error}"))
 }
 
-fn set_dir_mode(path: &Path) {
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::PermissionsExt;
-		let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-	}
-	#[cfg(not(unix))]
-	let _ = path;
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -775,9 +744,14 @@ mod tests {
 
 	#[test]
 	fn rejects_parent_and_absolute_paths() {
-		assert!(AppPrivateWorkspace::relative("../secret").is_err());
-		assert!(AppPrivateWorkspace::relative("/etc/passwd").is_err());
-		assert!(AppPrivateWorkspace::relative("a/./b").is_ok());
+		let root = temp_root();
+		fs::create_dir_all(&root).expect("root");
+		let contained = ContainedRoot::new(&root).expect("contained");
+		let lexical = |path: &str| contained.lexical_relative(path, AbsPath::Reject);
+		assert!(lexical("../secret").is_err());
+		assert!(lexical("/etc/passwd").is_err());
+		assert!(lexical("a/./b").is_ok());
+		let _ = fs::remove_dir_all(&root);
 	}
 
 	#[tokio::test]
@@ -801,9 +775,10 @@ mod tests {
 		let files = workspace.external_context_files().await;
 		let contents: Vec<&str> = files.iter().map(|(_, content)| content.as_str()).collect();
 		let at = |marker: &str| {
-			contents.iter().position(|content| *content == marker).unwrap_or_else(|| {
-				panic!("{marker} missing from external files: {contents:?}")
-			})
+			contents
+				.iter()
+				.position(|content| *content == marker)
+				.unwrap_or_else(|| panic!("{marker} missing from external files: {contents:?}"))
 		};
 		assert!(
 			at("user-rules") < at("user-agents") && at("user-agents") < at("far-ancestor"),
@@ -825,7 +800,10 @@ mod tests {
 		let workspace =
 			AppPrivateWorkspace::with_user_context_dir(proj, Some(base.clone())).expect("workspace");
 		let files = workspace.external_context_files().await;
-		let hits = files.iter().filter(|(_, content)| content == "shared-ancestor").count();
+		let hits = files
+			.iter()
+			.filter(|(_, content)| content == "shared-ancestor")
+			.count();
 		assert_eq!(hits, 1, "canonical dedupe across user/ancestor: {files:?}");
 	}
 
@@ -915,18 +893,24 @@ mod tests {
 	async fn edit_normalizes_crlf_and_rejects_noop() {
 		let root = temp_root();
 		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
-		workspace.write_text("crlf.txt", "one\r\ntwo\r\n").await.expect("write");
+		workspace
+			.write_text("crlf.txt", "one\r\ntwo\r\n")
+			.await
+			.expect("write");
 		workspace
 			.edit_text("crlf.txt", "one\ntwo", "one\n2")
 			.await
 			.expect("edit lf against crlf");
 		assert_eq!(fs::read_to_string(root.join("crlf.txt")).expect("read"), "one\r\n2\r\n");
-		assert!(
-			workspace.edit_text("crlf.txt", "one", "one").await.is_err(),
-			"no-op edit rejected"
-		);
-		workspace.write_text("dup.txt", "x\nx\n").await.expect("write dup");
-		let err = workspace.edit_text("dup.txt", "x", "y").await.expect_err("multi");
+		assert!(workspace.edit_text("crlf.txt", "one", "one").await.is_err(), "no-op edit rejected");
+		workspace
+			.write_text("dup.txt", "x\nx\n")
+			.await
+			.expect("write dup");
+		let err = workspace
+			.edit_text("dup.txt", "x", "y")
+			.await
+			.expect_err("multi");
 		assert!(err.message.contains("found 2 at lines 1, 2"), "hint: {err:?}");
 	}
 
@@ -1008,10 +992,7 @@ mod tests {
 			.read_text("empty.txt", Some(3), None)
 			.await
 			.expect("read empty past offset");
-		assert_eq!(
-			beyond_empty,
-			"Line 3 is beyond end of file (0 lines total). The file is empty."
-		);
+		assert_eq!(beyond_empty, "Line 3 is beyond end of file (0 lines total). The file is empty.");
 		let _ = fs::remove_dir_all(root);
 	}
 
@@ -1064,8 +1045,16 @@ mod tests {
 			.await
 			.expect("first lines of oversized file succeed");
 		assert!(whole_capped.starts_with("line\nline\n"), "head window: {:.40}", whole_capped);
-		assert!(whole_capped.contains("[truncated: 4 MiB read cap reached]"), "marker: {}", whole_capped.len());
-		assert!(whole_capped.len() <= (MAX_READ_BYTES as usize) + 64, "bounded: {}", whole_capped.len());
+		assert!(
+			whole_capped.contains("[truncated: 4 MiB read cap reached]"),
+			"marker: {}",
+			whole_capped.len()
+		);
+		assert!(
+			whole_capped.len() <= (MAX_READ_BYTES as usize) + 64,
+			"bounded: {}",
+			whole_capped.len()
+		);
 		let head = workspace
 			.read_text("big.txt", None, Some(2))
 			.await
@@ -1099,7 +1088,11 @@ mod tests {
 			.await
 			.expect("multibyte boundary truncates cleanly");
 		assert!(out.contains("[truncated: 4 MiB read cap reached]"), "marker present");
-		assert_eq!(out.bytes().filter(|byte| *byte == 0xE2).count(), 0, "incomplete sequence dropped");
+		assert_eq!(
+			out.bytes().filter(|byte| *byte == 0xe2).count(),
+			0,
+			"incomplete sequence dropped"
+		);
 		let _ = fs::remove_dir_all(root);
 	}
 
@@ -1138,17 +1131,26 @@ mod tests {
 		use std::os::unix::fs::PermissionsExt;
 		let root = temp_root();
 		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
-		let mode_of = |path: &std::path::Path| {
-			fs::metadata(path).expect("meta").permissions().mode() & 0o777
-		};
+		let mode_of =
+			|path: &std::path::Path| fs::metadata(path).expect("meta").permissions().mode() & 0o777;
 		// New non-shebang file: private default.
-		workspace.write_text("plain.txt", "hello").await.expect("write plain");
+		workspace
+			.write_text("plain.txt", "hello")
+			.await
+			.expect("write plain");
 		assert_eq!(mode_of(&root.join("plain.txt")), 0o600);
 		// Existing mode preserved across edit and overwrite.
-		fs::set_permissions(root.join("plain.txt"), fs::Permissions::from_mode(0o644)).expect("chmod");
-		workspace.edit_text("plain.txt", "hello", "bye").await.expect("edit plain");
+		fs::set_permissions(root.join("plain.txt"), fs::Permissions::from_mode(0o644))
+			.expect("chmod");
+		workspace
+			.edit_text("plain.txt", "hello", "bye")
+			.await
+			.expect("edit plain");
 		assert_eq!(mode_of(&root.join("plain.txt")), 0o644, "edit preserves mode");
-		workspace.write_text("plain.txt", "again").await.expect("overwrite plain");
+		workspace
+			.write_text("plain.txt", "again")
+			.await
+			.expect("overwrite plain");
 		assert_eq!(mode_of(&root.join("plain.txt")), 0o644, "overwrite preserves mode");
 		// Shebang content gains execute bits on a new file.
 		workspace
@@ -1163,12 +1165,27 @@ mod tests {
 			.expect("shebang overwrite");
 		assert_eq!(mode_of(&root.join("plain.txt")), 0o755, "0644 | a+x");
 		// Special bits (setuid) survive the 0o7777 mask on edit and overwrite.
-		fs::set_permissions(root.join("plain.txt"), fs::Permissions::from_mode(0o4644)).expect("chmod setuid");
-		workspace.edit_text("plain.txt", "#!/bin/sh\necho x\n", "plain again\n").await.expect("edit setuid");
-		let full_mode = fs::metadata(root.join("plain.txt")).expect("meta").permissions().mode() & 0o7777;
+		fs::set_permissions(root.join("plain.txt"), fs::Permissions::from_mode(0o4644))
+			.expect("chmod setuid");
+		workspace
+			.edit_text("plain.txt", "#!/bin/sh\necho x\n", "plain again\n")
+			.await
+			.expect("edit setuid");
+		let full_mode = fs::metadata(root.join("plain.txt"))
+			.expect("meta")
+			.permissions()
+			.mode()
+			& 0o7777;
 		assert_eq!(full_mode, 0o4644, "setuid bit preserved across edit");
-		workspace.write_text("plain.txt", "overwritten\n").await.expect("overwrite setuid");
-		let full_mode = fs::metadata(root.join("plain.txt")).expect("meta").permissions().mode() & 0o7777;
+		workspace
+			.write_text("plain.txt", "overwritten\n")
+			.await
+			.expect("overwrite setuid");
+		let full_mode = fs::metadata(root.join("plain.txt"))
+			.expect("meta")
+			.permissions()
+			.mode()
+			& 0o7777;
 		assert_eq!(full_mode, 0o4644, "setuid bit preserved across overwrite");
 		let _ = fs::remove_dir_all(root);
 	}

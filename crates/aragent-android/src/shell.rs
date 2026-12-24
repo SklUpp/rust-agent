@@ -7,12 +7,13 @@ use std::{
 	},
 };
 
+use crate::io_error;
+use crate::paths::{ContainError, ContainedRoot};
 use aragent_engine::{
 	ApiError, CancelSignal, ErrorCode, Result, Shell, ShellOutput, ShellProgressCallback,
 	is_cancelled, wait_cancelled,
 };
 use async_trait::async_trait;
-use crate::io_error;
 use pi_shell::{
 	ShellOptions, ShellRunOptions,
 	cancel::{AbortReason, CancelToken},
@@ -31,7 +32,7 @@ const MIN_TIMEOUT_MS: u64 = 1;
 /// secrets never leak into the shell.
 pub struct PiShellAdapter {
 	shell: Arc<pi_shell::Shell>,
-	workspace: PathBuf,
+	contained: ContainedRoot,
 	timeout_ms: u32,
 	max_output_bytes: usize,
 	initialized: AtomicBool,
@@ -40,12 +41,13 @@ pub struct PiShellAdapter {
 impl PiShellAdapter {
 	pub fn new(workspace: PathBuf, timeout_ms: u64, max_output_bytes: usize) -> Result<Self> {
 		std::fs::create_dir_all(&workspace).map_err(io_error)?;
-		let workspace = std::fs::canonicalize(&workspace).map_err(io_error)?;
-		let tmp_dir = workspace.join(".aragent-tmp");
+		let contained = ContainedRoot::new(&workspace).map_err(io_error)?;
+		let workspace_root = contained.root().to_path_buf();
+		let tmp_dir = workspace_root.join(".aragent-tmp");
 		std::fs::create_dir_all(&tmp_dir).map_err(io_error)?;
 
 		let mut session_env = HashMap::new();
-		session_env.insert("HOME".to_string(), workspace.to_string_lossy().into_owned());
+		session_env.insert("HOME".to_string(), workspace_root.to_string_lossy().into_owned());
 		session_env.insert("TMPDIR".to_string(), tmp_dir.to_string_lossy().into_owned());
 		// Bundled-Python env provisioned by the host (`Os.setenv` in the agent
 		// app) is filtered out by pi-shell's ambient allowlist; forward it
@@ -67,18 +69,55 @@ impl PiShellAdapter {
 		let timeout_ms = u32::try_from(timeout_ms.max(MIN_TIMEOUT_MS)).unwrap_or(u32::MAX);
 		Ok(Self {
 			shell: Arc::new(shell),
-			workspace,
+			contained,
 			timeout_ms,
 			max_output_bytes: max_output_bytes.max(1),
 			initialized: AtomicBool::new(false),
 		})
 	}
+
+	/// Resolve a `bash` `cwd` argument against the contained workspace
+	/// root (see `ContainedRoot::resolve_cwd`); escapes are rejected.
+	pub fn resolve_cwd(&self, cwd: &str) -> Result<PathBuf> {
+		self
+			.contained
+			.resolve_cwd(cwd)
+			.map_err(ContainError::into_api_error)
+	}
+}
+
+/// Extract the cwd from the engine's subshell wrapping
+/// `(cd -- '<cwd>' && <command>\n)` (`bash_command_with_cwd` +
+/// POSIX single-quoting, where a literal `'` encodes as `'\''`).
+/// Returns `None` for any command not in exactly that form.
+fn parse_wrapped_cwd(command: &str) -> Option<String> {
+	let mut rest = command.strip_prefix("(cd -- ")?.strip_prefix('\'')?;
+	let mut cwd = String::new();
+	loop {
+		if let Some(stripped) = rest.strip_prefix("'\\''") {
+			cwd.push('\'');
+			rest = stripped;
+		} else if let Some(stripped) = rest.strip_prefix('\'') {
+			return stripped.starts_with(" && ").then_some(cwd);
+		} else {
+			let ch = rest.chars().next()?;
+			cwd.push(ch);
+			rest = &rest[ch.len_utf8()..];
+		}
+	}
 }
 
 #[async_trait]
 impl Shell for PiShellAdapter {
-	async fn exec(&self, command: &str, timeout: Option<std::time::Duration>, cancel: CancelSignal) -> Result<ShellOutput> {
-		self.exec_with_progress(command, timeout, cancel, None).await
+	async fn exec(
+		&self,
+		command: &str,
+		timeout: Option<std::time::Duration>,
+		cancel: CancelSignal,
+	) -> Result<ShellOutput> {
+		self
+			.exec_with_progress(command, timeout, cancel, None)
+			.await
 	}
 
 	/// pi-shell already streams every chunk to the drain task below via
@@ -101,11 +140,27 @@ impl Shell for PiShellAdapter {
 			return Err(ApiError::cancelled());
 		}
 
+		// Engine `bash` cwd arrives pre-wrapped by `bash_command_with_cwd`
+		// (`(cd -- '<cwd>' && <command>)`; absolute cwds were passed
+		// through as-is). Clamp that cwd argument here, at the android
+		// shell that owns the workspace root: an absolute cwd outside the
+		// root (or a relative one escaping it) is rejected before anything
+		// runs, matching workspace read semantics — never a silent
+		// fallback to the root. Plain commands (including a literal
+		// `cd …` in command text) are untouched: this gates the `cwd`
+		// argument form only, it does not sandbox the persistent shell.
+		if let Some(cwd) = parse_wrapped_cwd(command) {
+			self
+				.contained
+				.resolve_cwd(&cwd)
+				.map_err(ContainError::into_api_error)?;
+		}
+
 		// Pin cwd to the workspace until a command completes cleanly. A fresh
 		// session or one reset by cancel/timeout/exit may still have the host
 		// default cwd, so rely on adapter-local state rather than a snapshot.
 		let cwd = (!self.initialized.load(Ordering::SeqCst))
-			.then(|| self.workspace.to_string_lossy().into_owned());
+			.then(|| self.contained.root().to_string_lossy().into_owned());
 
 		// Bounded sink: the collector drains every chunk (backpressuring the
 		// child instead of buffering unboundedly) and keeps only the capped
@@ -126,9 +181,9 @@ impl Shell for PiShellAdapter {
 		let timeout_ms = match timeout {
 			None => self.timeout_ms,
 			Some(duration) if duration.is_zero() => u32::MAX,
-			Some(duration) => {
-				u32::try_from(duration.as_millis()).unwrap_or(u32::MAX).max(MIN_TIMEOUT_MS as u32)
-			},
+			Some(duration) => u32::try_from(duration.as_millis())
+				.unwrap_or(u32::MAX)
+				.max(MIN_TIMEOUT_MS as u32),
 		};
 		let mut cancel_token = CancelToken::new(Some(timeout_ms));
 		let abort_token = cancel_token.emplace_abort_token();
@@ -411,12 +466,67 @@ mod tests {
 		let (_tx, rx) = watch::channel(false);
 		let sub = canonical.join("sub");
 		let wrapped = format!("(cd -- '{}' && pwd)", sub.display());
-		let inside = shell.exec(&wrapped, None, rx.clone()).await.expect("wrapped pwd");
+		let inside = shell
+			.exec(&wrapped, None, rx.clone())
+			.await
+			.expect("wrapped pwd");
 		assert_eq!(inside.exit_code, Some(0), "wrapped: {wrapped} -> {}", inside.stdout);
 		assert_eq!(inside.stdout.trim(), &*sub.to_string_lossy(), "runs in sub dir");
 		let after = shell.exec("pwd", None, rx).await.expect("pwd after");
 		assert_eq!(after.stdout.trim(), &*canonical.to_string_lossy(), "session cwd unchanged");
 		let _ = std::fs::remove_dir_all(workspace);
+	}
+
+	#[tokio::test]
+	async fn wrapped_cwd_outside_workspace_is_rejected() {
+		let workspace = temp_workspace();
+		let outside = temp_workspace();
+		std::fs::create_dir_all(workspace.join("sub")).expect("sub dir");
+		std::fs::create_dir_all(&outside).expect("outside dir");
+		let shell = PiShellAdapter::new(workspace.clone(), 10_000, 65_536).expect("shell");
+		let canonical_outside = std::fs::canonicalize(&outside).expect("canonical outside");
+		let (_tx, rx) = watch::channel(false);
+		// Absolute cwd outside the workspace (the engine passes absolute
+		// cwds through as-is): rejected before anything runs.
+		let wrapped = format!("(cd -- '{}' && pwd)", canonical_outside.display());
+		let error = shell
+			.exec(&wrapped, None, rx.clone())
+			.await
+			.expect_err("abs escape");
+		assert_eq!(error.code, ErrorCode::InvalidRequest, "abs escape: {error:?}");
+		assert_eq!(error.message, "path escapes the workspace");
+		// Relative cwd escaping via `..` gets the lexical rejection.
+		let error = shell
+			.exec("(cd -- '../outside' && pwd)", None, rx.clone())
+			.await
+			.expect_err("rel escape");
+		assert_eq!(error.code, ErrorCode::InvalidRequest, "rel escape: {error:?}");
+		assert_eq!(error.message, "path must stay inside the workspace");
+		// The helper mirrors the same decisions for direct callers.
+		assert!(shell.resolve_cwd("sub").is_ok());
+		assert!(
+			shell
+				.resolve_cwd(&canonical_outside.to_string_lossy())
+				.is_err()
+		);
+		// Nothing ran: the session never left the workspace root.
+		let after = shell
+			.exec("pwd", None, rx)
+			.await
+			.expect("pwd after rejects");
+		let canonical = std::fs::canonicalize(&workspace).expect("canonical");
+		assert_eq!(after.stdout.trim(), &*canonical.to_string_lossy(), "session cwd unchanged");
+		let _ = std::fs::remove_dir_all(workspace);
+		let _ = std::fs::remove_dir_all(outside);
+	}
+
+	#[test]
+	fn parse_wrapped_cwd_only_matches_engine_form() {
+		assert_eq!(parse_wrapped_cwd("(cd -- '/ws/sub' && pwd\n)"), Some("/ws/sub".to_string()));
+		assert_eq!(parse_wrapped_cwd("(cd -- 'a'\\''b' && pwd)"), Some("a'b".to_string()));
+		assert_eq!(parse_wrapped_cwd("cd /ws && pwd"), None);
+		assert_eq!(parse_wrapped_cwd("(cd -- /ws && pwd)"), None);
+		assert_eq!(parse_wrapped_cwd("(cd -- '/ws' pwd)"), None);
 	}
 
 	#[tokio::test]
@@ -489,10 +599,16 @@ mod tests {
 		let first = shell.exec("pwd", None, rx.clone()).await.expect("pwd");
 		assert_eq!(first.stdout.trim(), expected);
 
-		let timed_out = shell.exec("sleep 30", None, rx.clone()).await.expect("timeout");
+		let timed_out = shell
+			.exec("sleep 30", None, rx.clone())
+			.await
+			.expect("timeout");
 		assert!(timed_out.timed_out);
 
-		let after = shell.exec("pwd", None, rx).await.expect("pwd after timeout");
+		let after = shell
+			.exec("pwd", None, rx)
+			.await
+			.expect("pwd after timeout");
 		assert_eq!(after.stdout.trim(), expected);
 		let _ = std::fs::remove_dir_all(workspace);
 	}
@@ -507,15 +623,14 @@ mod tests {
 		bounded.push("abc");
 		assert_eq!(bounded.dropped, 3);
 		assert_eq!(bounded.len, 10);
-		assert_eq!(
-			bounded.finish(),
-			"[output truncated: 13 earlier bytes dropped; showing tail]\n"
-		);
+		assert_eq!(bounded.finish(), "[output truncated: 13 earlier bytes dropped; showing tail]\n");
 
 		// With room for the marker, marker + tail fits `cap` exactly and
 		// the tail end survives (engine head-truncation cannot eat it).
 		let mut bounded = BoundedText::new(128);
-		let input: String = (0..200).map(|index| char::from(b'a' + (index % 26) as u8)).collect();
+		let input: String = (0..200)
+			.map(|index| char::from(b'a' + (index % 26) as u8))
+			.collect();
 		bounded.push(&input);
 		let finished = bounded.finish();
 		assert!(finished.len() <= 128, "marker + tail within cap: {}", finished.len());
@@ -542,10 +657,7 @@ mod tests {
 		bounded.push("x");
 		assert_eq!(bounded.dropped, 4);
 		assert_eq!(bounded.len, 9);
-		assert_eq!(
-			bounded.finish(),
-			"[output truncated: 13 earlier bytes dropped; showing tail]\n"
-		);
+		assert_eq!(bounded.finish(), "[output truncated: 13 earlier bytes dropped; showing tail]\n");
 
 		// Marker reservation drops on char boundaries too: the finished
 		// text is valid UTF-8 (String) within cap, tail intact.
