@@ -1304,7 +1304,7 @@ internal fun DiffFullViewDialog(
                             imageVector = AragentIcons.Outlined.SwapHorizontal,
                             contentDescription = stringResource(R.string.diff_wrap_toggle),
                             tint = if (wrap) {
-                                MaterialTheme.colorScheme.primary
+                                LocalStatusColors.current.warning
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },

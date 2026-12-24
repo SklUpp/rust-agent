@@ -189,7 +189,7 @@ fun UserMessageBubble(
                         Text(
                             text = message.role.replaceFirstChar { it.uppercase() },
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -274,11 +274,7 @@ fun AssistantMessageCard(
     // only ThinkingBlock stays collapsible.
     val compact = menuActions != null
     val isAdvisor = message.customType == "advisor"
-    val accent = if (isAdvisor) {
-        MaterialTheme.colorScheme.tertiary
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
+    val accent = MaterialTheme.colorScheme.onSurfaceVariant
     val hasStatus = message.streaming ||
         message.stopReason == "length" ||
         message.errorMessage != null ||

@@ -497,7 +497,7 @@ internal fun AskCard(
                     Text(
                         text = question.header,
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = LocalStatusColors.current.warning,
                     )
                 }
                 Text(
@@ -935,7 +935,7 @@ internal fun SessionsSheet(
                             Text(
                                 text = stringResource(headerRes),
                                 style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         items(groupSessions, key = { "session-${it.id}" }) { session ->
@@ -1074,7 +1074,7 @@ private fun SessionRow(
                                 text = "›",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = LocalStatusColors.current.warning,
                             )
                         }
                     }
@@ -1107,7 +1107,7 @@ private fun SessionRow(
                         Text(
                             text = stringResource(R.string.sessions_current),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = LocalStatusColors.current.warning,
                             maxLines = 1,
                         )
                     }
@@ -1480,7 +1480,7 @@ private fun SheetSection(
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainer,

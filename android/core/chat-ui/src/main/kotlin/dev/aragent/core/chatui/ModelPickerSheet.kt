@@ -389,7 +389,7 @@ private fun ModelPickerRow(
                         Icon(
                             imageVector = Icons.Outlined.CheckCircle,
                             contentDescription = stringResource(R.string.active),
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = LocalStatusColors.current.success,
                         )
                     }
                     IconButton(
@@ -402,7 +402,7 @@ private fun ModelPickerRow(
                             imageVector = if (favorite) Icons.Filled.Star else Icons.Outlined.Star,
                             contentDescription = favoriteDescription,
                             tint = if (favorite) {
-                                MaterialTheme.colorScheme.primary
+                                LocalStatusColors.current.warning
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
