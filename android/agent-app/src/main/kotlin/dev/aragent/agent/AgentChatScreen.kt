@@ -520,6 +520,7 @@ private fun ChatContent(
                 isLastItemFullyVisible = lastFullyVisible,
                 distanceFromBottomPx = lastDistance,
                 viewportHeightPx = info.viewportEndOffset - info.viewportStartOffset,
+                isScrollInProgress = listState.isScrollInProgress,
             )
         }.collect { (stickTriple, jumpSnapshot) ->
             val (total, isLastVisible, distance) = stickTriple
@@ -527,12 +528,12 @@ private fun ChatContent(
             val atContentEnd = total > 0 && !listState.canScrollForward
             if (nearBottom || atContentEnd) {
                 stickToBottom = true
-            } else if (total > 0 && listState.isScrollInProgress) {
+            } else if (total > 0 && jumpSnapshot.isScrollInProgress) {
                 stickToBottom = false
             } else if (total > 0 && isLastVisible && distance > stickExitPx) {
                 stickToBottom = false
             }
-            if (stickToBottom && jumpSnapshot.isLastItemVisible && !listState.isScrollInProgress) {
+            if (stickToBottom && jumpSnapshot.isLastItemVisible && !jumpSnapshot.isScrollInProgress) {
                 listState.scrollToItem(total - 1, Int.MAX_VALUE)
             }
             showJumpToLatest = shouldShowJumpToLatest(
@@ -541,7 +542,7 @@ private fun ChatContent(
                 distanceFromBottomPx = jumpSnapshot.distanceFromBottomPx,
                 viewportHeightPx = jumpSnapshot.viewportHeightPx,
                 totalItemsCount = total,
-                isScrollInProgress = listState.isScrollInProgress,
+                isScrollInProgress = jumpSnapshot.isScrollInProgress,
                 previouslyShown = showJumpToLatest,
             )
         }
@@ -1456,6 +1457,7 @@ private data class JumpSnapshot(
     val isLastItemFullyVisible: Boolean,
     val distanceFromBottomPx: Int,
     val viewportHeightPx: Int,
+    val isScrollInProgress: Boolean = false,
 )
 
 /**
