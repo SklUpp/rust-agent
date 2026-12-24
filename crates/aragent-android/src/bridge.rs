@@ -31,10 +31,27 @@ impl EventSink for ChannelSink {
 	}
 }
 
-/// Maximum summed JSON payload bytes (`String::len` of each encoded event)
-/// returned by one [`Bridge::events`] batch. Sized well under the ~1 MiB
-/// Binder transaction limit so a batch crosses AIDL as one `String` safely.
-pub const MAX_EVENT_BATCH_BYTES: usize = 256 * 1024;
+/// Maximum estimated Binder parcel bytes of one [`Bridge::events`] batch.
+/// The envelope re-serializes each event as a JSON string (escaping
+/// `"`/`\`/controls a second time) and Java `String`s cross Binder as
+/// UTF-16, so the cap is accounted in parcel bytes (see `parcel_cost`),
+/// not raw event `String::len`. Sized well under the ~1 MiB shared
+/// per-process Binder buffer, which concurrent `request()` calls also use.
+pub const MAX_EVENT_BATCH_PARCEL_BYTES: usize = 512 * 1024;
+
+/// Approximate Binder parcel cost of one event inside the drain envelope:
+/// 2 bytes per UTF-16 unit of its JSON-escaped form, plus quotes/comma.
+fn parcel_cost(event: &str) -> usize {
+	let units: usize = event
+		.chars()
+		.map(|c| match c {
+			'"' | '\\' | '\n' | '\r' | '\t' => 2,
+			c if (c as u32) < 0x20 => 6,
+			c => c.len_utf16(),
+		})
+		.sum();
+	units.saturating_mul(2).saturating_add(4)
+}
 
 /// One capped drain of the event channel.
 pub struct EventBatch {
@@ -49,7 +66,7 @@ pub struct EventBatch {
 struct EventDrain {
 	receiver: mpsc::Receiver<String>,
 	pending: Option<String>,
-	cap_bytes: usize,
+	cap_parcel_bytes: usize,
 }
 
 impl EventDrain {
@@ -73,22 +90,22 @@ impl EventDrain {
 		}
 	}
 
-	/// Pop events in order until the next one would push the summed payload
-	/// past `cap_bytes`. A single event larger than the cap is returned alone
-	/// (never split mid-JSON); see the residual-risk note on
+	/// Pop events in order until the next one would push the summed parcel
+	/// cost past `cap_parcel_bytes`. A single event larger than the cap is
+	/// returned alone (never split mid-JSON); see the residual-risk note on
 	/// [`Bridge::events`].
 	fn drain_batch(&mut self) -> EventBatch {
 		let mut events = Vec::new();
-		let mut bytes = 0_usize;
+		let mut parcel_bytes = 0_usize;
 		while let Some(event) = self.next_event() {
-			let len = event.len();
-			if !events.is_empty() && bytes.saturating_add(len) > self.cap_bytes {
+			let cost = parcel_cost(&event);
+			if !events.is_empty() && parcel_bytes.saturating_add(cost) > self.cap_parcel_bytes {
 				self.pending = Some(event);
 				break;
 			}
-			bytes = bytes.saturating_add(len);
+			parcel_bytes = parcel_bytes.saturating_add(cost);
 			events.push(event);
-			if bytes >= self.cap_bytes {
+			if parcel_bytes >= self.cap_parcel_bytes {
 				break;
 			}
 		}
@@ -99,7 +116,7 @@ impl EventDrain {
 
 #[cfg(test)]
 mod event_batch_tests {
-	use super::{EventBatch, EventDrain, MAX_EVENT_BATCH_BYTES};
+	use super::{EventBatch, EventDrain, MAX_EVENT_BATCH_PARCEL_BYTES};
 	use std::sync::mpsc;
 
 	fn drain_with(payloads: Vec<String>, cap: usize) -> (mpsc::Sender<String>, EventDrain) {
@@ -107,7 +124,7 @@ mod event_batch_tests {
 		for payload in &payloads {
 			sender.send(payload.clone()).expect("send fixture event");
 		}
-		(sender, EventDrain { receiver, pending: None, cap_bytes: cap })
+		(sender, EventDrain { receiver, pending: None, cap_parcel_bytes: cap })
 	}
 
 	fn contents(batch: &EventBatch) -> Vec<&str> {
@@ -117,7 +134,7 @@ mod event_batch_tests {
 	#[test]
 	fn splits_past_cap_preserving_order_and_content() {
 		let payloads = vec!["a".repeat(10), "b".repeat(10), "c".repeat(10), "d".repeat(10)];
-		let (_sender, mut drain) = drain_with(payloads, 25);
+		let (_sender, mut drain) = drain_with(payloads, 48);
 
 		let first = drain.drain_batch();
 		assert_eq!(contents(&first), vec!["a".repeat(10).as_str(), "b".repeat(10).as_str()]);
@@ -130,7 +147,7 @@ mod event_batch_tests {
 
 	#[test]
 	fn exact_cap_fit_is_single_batch_without_more() {
-		let (_sender, mut drain) = drain_with(vec!["x".repeat(10), "y".repeat(15)], 25);
+		let (_sender, mut drain) = drain_with(vec!["x".repeat(10), "y".repeat(15)], 58);
 
 		let batch = drain.drain_batch();
 
@@ -140,9 +157,9 @@ mod event_batch_tests {
 
 	#[test]
 	fn oversized_single_event_returned_alone_unsplit() {
-		let big = "z".repeat(MAX_EVENT_BATCH_BYTES + 1);
+		let big = "z".repeat(MAX_EVENT_BATCH_PARCEL_BYTES + 1);
 		let (_sender, mut drain) =
-			drain_with(vec![big.clone(), "after".to_string()], MAX_EVENT_BATCH_BYTES);
+			drain_with(vec![big.clone(), "after".to_string()], MAX_EVENT_BATCH_PARCEL_BYTES);
 
 		let first = drain.drain_batch();
 		assert_eq!(first.events.len(), 1);
@@ -156,7 +173,7 @@ mod event_batch_tests {
 
 	#[test]
 	fn empty_channel_is_empty_batch_without_more() {
-		let (_sender, mut drain) = drain_with(Vec::new(), MAX_EVENT_BATCH_BYTES);
+		let (_sender, mut drain) = drain_with(Vec::new(), MAX_EVENT_BATCH_PARCEL_BYTES);
 
 		let batch = drain.drain_batch();
 
@@ -190,9 +207,10 @@ impl Bridge {
 		// sessions dir's parent (Kotlin passes `configDir/sessions`, see
 		// AgentConnection.kt:195-196), never a hardcoded home path.
 		let user_context_dir = PathBuf::from(&sessions_dir).parent().map(Path::to_path_buf);
-		let workspace: Arc<dyn Workspace> = Arc::new(
-			AppPrivateWorkspace::with_user_context_dir(PathBuf::from(&workspace_dir), user_context_dir)?,
-		);
+		let workspace: Arc<dyn Workspace> = Arc::new(AppPrivateWorkspace::with_user_context_dir(
+			PathBuf::from(&workspace_dir),
+			user_context_dir,
+		)?);
 		let shell: Arc<dyn Shell> = Arc::new(PiShellAdapter::new(
 			PathBuf::from(&workspace_dir),
 			300_000,
@@ -241,7 +259,7 @@ impl Bridge {
 			events: Mutex::new(EventDrain {
 				receiver,
 				pending: None,
-				cap_bytes: MAX_EVENT_BATCH_BYTES,
+				cap_parcel_bytes: MAX_EVENT_BATCH_PARCEL_BYTES,
 			}),
 		})
 	}
@@ -264,19 +282,24 @@ impl Bridge {
 	}
 
 	/// Returns the next capped batch of queued events (see
-	/// [`MAX_EVENT_BATCH_BYTES`]) in emission order. `has_more` is true
+	/// [`MAX_EVENT_BATCH_PARCEL_BYTES`]) in emission order. `has_more` is true
 	/// whenever the channel still holds events after this batch.
 	///
-	/// Residual risk: a single event larger than the cap is returned alone,
-	/// unsplit (truncating it would corrupt its JSON). Such an event can
-	/// still exceed the Binder/AIDL limit in the pathological case.
-	/// In practice event payloads are bounded upstream: the engine default
+	/// Residual risk: a single event whose parcel cost exceeds the cap is
+	/// returned alone, unsplit (truncating it would corrupt its JSON), and
+	/// can still exceed the Binder limit in the pathological case; the
+	/// Kotlin side logs `TransactionTooLarge` and returns an empty batch,
+	/// losing that one event until a future resync-on-TTL lands. In
+	/// practice event payloads are bounded upstream: the engine default
 	/// `max_output_bytes` is 256 KiB (tool results, the dominant payload,
 	/// are capped to it), though e.g. assistant text is bounded by the
 	/// separate 1 MiB `max_text_bytes`.
 	#[must_use]
 	pub fn events(&self) -> EventBatch {
-		let mut drain = self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let mut drain = self
+			.events
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		drain.drain_batch()
 	}
 

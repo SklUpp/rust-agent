@@ -490,10 +490,10 @@ fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier) {
 }
 /** Header content toggle: [androidx.compose.material3.IconButton] with
  *  the small expand/collapse glyph, so its tap is consumed here and never
- *  reaches the card header tap that toggles the block. [contentShown]
- *  is true only while the block is expanded and its content row is
- *  visible (glyph up = tap hides); otherwise the glyph points down
- *  (tap reveals: expands the block, or re-shows the content row). */
+ *  reaches the card header tap that toggles the block. Rendered only
+ *  while the block is expanded and the header is truncated or its
+ *  content row is hidden; the tap toggles the content row (glyph up =
+ *  full header shown, tap hides; glyph down = tap re-shows). */
 @Composable
 internal fun HeaderExpandIconButton(contentShown: Boolean, onClick: () -> Unit) {
     val description = stringResource(
@@ -758,7 +758,7 @@ fun ToolExecutionCard(
                     pillLabel?.let { TimePill(label = it) }
                     if (expanded && (fullShown || headerHasOverflow || !contentVisible)) {
                         HeaderExpandIconButton(contentShown = fullShown) {
-                            if (expanded) contentVisible = !contentVisible else expanded = true
+                            contentVisible = !contentVisible
                         }
                     }
                     if (isBashTool && tool.running && onStopTurn != null) {

@@ -140,7 +140,6 @@ data class UiSessionStats(
     val totalTokens: Long? = null,
     val cost: Double? = null,
     val premiumRequests: Long? = null,
-    val ttftMs: Long? = null,
     val durationMs: Long? = null,
 )
 
@@ -154,7 +153,6 @@ data class UiTurnSummary(
     val tokensOut: Long? = null,
     val cacheReadTokens: Long? = null,
     val cacheWriteTokens: Long? = null,
-    val ttftMs: Long? = null,
     val durationMs: Long? = null,
     val cost: Double? = null,
     val premiumRequests: Long? = null,
@@ -978,7 +976,6 @@ class AgentChatViewModel(
                         totalTokens = stats.longOrNull("total_tokens"),
                         cost = stats.doubleOrNull("cost"),
                         premiumRequests = stats.longOrNull("premium_requests"),
-                        ttftMs = stats.longOrNull("ttft_ms"),
                         durationMs = stats.longOrNull("duration_ms"),
                     )
                 },
@@ -994,7 +991,6 @@ class AgentChatViewModel(
                         tokensOut = usage?.longOrNull("output_tokens"),
                         cacheReadTokens = usage?.longOrNull("cache_read_tokens"),
                         cacheWriteTokens = usage?.longOrNull("cache_write_tokens"),
-                        ttftMs = usage?.longOrNull("ttft_ms"),
                         durationMs = usage?.longOrNull("duration_ms"),
                         cost = usage?.doubleOrNull("cost"),
                         premiumRequests = usage?.longOrNull("premium_requests"),
