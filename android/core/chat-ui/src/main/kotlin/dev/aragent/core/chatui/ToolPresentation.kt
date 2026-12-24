@@ -904,8 +904,9 @@ internal fun todoLineTitle(line: String): String {
         val glyph = text.firstOrNull()
         if (glyph != null && glyph in "✓●!—○") text = text.drop(1).trim()
     }
-    TODO_CHECKBOX_REGEX.find(text)?.let { match ->
-        text = text.substring(match.range.last + 1).trim()
+    val checkboxMatch = TODO_CHECKBOX_REGEX.find(text)
+    if (checkboxMatch != null) {
+        text = text.substring(checkboxMatch.range.last + 1).trim()
     } else if (text.startsWith("- ")) {
         text = text.drop(2).trim()
     }
