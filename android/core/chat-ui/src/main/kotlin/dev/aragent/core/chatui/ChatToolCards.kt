@@ -1272,6 +1272,13 @@ private fun VerbatimSection(
 
 private val diffHunkHeaderRegex = Regex("""@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@""")
 
+private val diffHunkHeaderLineRegex = Regex("""^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*$""")
+
+/** True hunk headers carry no embedded engine number; numbered content rows
+ *  whose text merely starts with `@@` (e.g. editing patch files) are data. */
+internal fun isDiffHunkHeader(line: DiffLine): Boolean =
+    line.number == null && diffHunkHeaderLineRegex.matches(line.text)
+
 /** Line number per diff row aligned with [lines]: tracks `@@ -old,n +new,n @@`
  *  headers — added/context rows take the new-side counter, removed rows the
  *  old-side counter. Rows with an embedded engine number keep it (counters
@@ -1281,7 +1288,7 @@ internal fun diffLineNumbers(lines: List<DiffLine>): List<String?> {
     var oldLine: Int? = null
     var newLine: Int? = null
     for (line in lines) {
-        if (line.text.startsWith("@@")) {
+        if (isDiffHunkHeader(line)) {
             val match = diffHunkHeaderRegex.find(line.text)
             oldLine = match?.groupValues?.get(1)?.toIntOrNull()
             newLine = match?.groupValues?.get(2)?.toIntOrNull()
@@ -1353,7 +1360,7 @@ private fun DiffLinesView(
                 is DiffDisplayRow.Line -> {
                     val line = row.line
                     val displayNumber = lineNumbers?.getOrNull(rowIndex) ?: line.number
-                    val gutter = if (line.text.startsWith("@@")) {
+                    val gutter = if (isDiffHunkHeader(line)) {
                         ""
                     } else {
                         when (line.kind) {

@@ -791,5 +791,15 @@ class ToolPresentationTest {
             listOf(null, null, "20", "11", "21", null, "40", "30", "41", "99", "43"),
             diffLineNumbers(lines),
         )
+        // Numbered content rows starting with @@ are data, not headers:
+        // embedded number kept, counters untouched by header reset.
+        val patchEdit = listOf(
+            DiffLine("@@ -1,2 +3,4 @@", DiffKind.Context),
+            DiffLine("@@ not a header", DiffKind.Added, number = "7"),
+            DiffLine("next", DiffKind.Added),
+        )
+        assertEquals(listOf(null, "7", "4"), diffLineNumbers(patchEdit))
+        assertFalse(isDiffHunkHeader(DiffLine("@@ -1 +2 @@", DiffKind.Added, number = "5")))
+        assertTrue(isDiffHunkHeader(DiffLine("@@ -1 +2 @@", DiffKind.Context)))
     }
 }
