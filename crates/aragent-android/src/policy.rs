@@ -185,6 +185,14 @@ fn is_expression_ending(tok: &Tok) -> bool {
 	// Number literals tokenize as `Ident`, so they are covered here.
 	// Hard keywords other than the `True`/`False`/`None` constants are
 	// not callable expressions, so a `(` after one is grouping.
+	// `match` is a soft keyword: at statement start it introduces a
+	// match statement, so a following `(` is the subject grouping,
+	// not a call on a user function named `match`. Treating `match`
+	// as not expression-ending may false-prompt `match(x)` calls on
+	// a user function named `match` — conservative and accepted.
+	// `case` and `type` are also soft keywords but are not added:
+	// `case` patterns and `type` alias names cannot be calls, so a
+	// `(` there is not a callable subject an attacker can execute.
 	match tok {
 		Tok::Ident(s) => {
 			!matches!(
@@ -201,7 +209,7 @@ fn is_expression_ending(tok: &Tok) -> bool {
 					| "global" | "if"
 					| "import" | "in"
 					| "is" | "lambda"
-					| "nonlocal"
+					| "match" | "nonlocal"
 					| "not" | "or"
 					| "pass" | "raise"
 					| "return" | "try"
@@ -217,12 +225,22 @@ fn is_expression_ending(tok: &Tok) -> bool {
 	}
 }
 
-fn scan_string(chars: &[char], start: usize, raw: bool) -> (String, usize, bool) {
+fn scan_string(
+	chars: &[char],
+	start: usize,
+	raw: bool,
+	format_string: bool,
+) -> (String, usize, bool) {
 	let quote = chars[start];
 	let triple = start + 2 < chars.len() && chars[start + 1] == quote && chars[start + 2] == quote;
 	let mut i = start + if triple { 3 } else { 1 };
 	let mut value = String::new();
 	let mut resolved = true;
+	// Replacement-field brace depth for `f`/`t` strings (PEP 701):
+	// `{` increments, `}` decrements, `{{`/`}}` at literal depth are
+	// escaped braces. Only the depth==0 newline rule uses it; field
+	// interiors stay literal text in `value` by design.
+	let mut brace_depth = 0usize;
 	while i < chars.len() {
 		let ch = chars[i];
 		if !raw && ch == '\\' {
@@ -343,6 +361,78 @@ fn scan_string(chars: &[char], start: usize, raw: bool) -> (String, usize, bool)
 			i += 2;
 			continue;
 		}
+		if format_string {
+			if brace_depth > 0 && (ch == '"' || ch == '\'') {
+				// Nested string inside a replacement field: scan it
+				// opaquely to its closing quote (triple-quoted nested
+				// strings allowed, no newline break), so quotes and
+				// braces inside it never affect the field depth.
+				let nested_quote = ch;
+				let nested_triple =
+					i + 2 < chars.len() && chars[i + 1] == nested_quote && chars[i + 2] == nested_quote;
+				value.push(ch);
+				i += 1;
+				if nested_triple {
+					value.push(ch);
+					value.push(ch);
+					i += 2;
+				}
+				while i < chars.len() {
+					let nc = chars[i];
+					if nc == '\\' && i + 1 < chars.len() {
+						value.push(nc);
+						value.push(chars[i + 1]);
+						i += 2;
+						continue;
+					}
+					if nested_triple {
+						if nc == nested_quote
+							&& i + 2 < chars.len()
+							&& chars[i + 1] == nested_quote
+							&& chars[i + 2] == nested_quote
+						{
+							value.push(nc);
+							value.push(nc);
+							value.push(nc);
+							i += 3;
+							break;
+						}
+					} else if nc == nested_quote {
+						value.push(nc);
+						i += 1;
+						break;
+					}
+					value.push(nc);
+					i += 1;
+				}
+				continue;
+			}
+			if ch == '{' {
+				// `{{` at literal depth is an escaped brace, not a field.
+				if brace_depth == 0 && i + 1 < chars.len() && chars[i + 1] == '{' {
+					value.push('{');
+					value.push('{');
+					i += 2;
+					continue;
+				}
+				brace_depth += 1;
+				value.push(ch);
+				i += 1;
+				continue;
+			}
+			if ch == '}' {
+				if brace_depth == 0 && i + 1 < chars.len() && chars[i + 1] == '}' {
+					value.push('}');
+					value.push('}');
+					i += 2;
+					continue;
+				}
+				brace_depth = brace_depth.saturating_sub(1);
+				value.push(ch);
+				i += 1;
+				continue;
+			}
+		}
 		if triple {
 			if ch == quote && i + 2 < chars.len() && chars[i + 1] == quote && chars[i + 2] == quote {
 				return (value, i + 3, resolved);
@@ -351,7 +441,10 @@ fn scan_string(chars: &[char], start: usize, raw: bool) -> (String, usize, bool)
 			if ch == quote {
 				return (value, i + 1, resolved);
 			}
-			if ch == '\n' {
+			// PEP 701: a newline inside a replacement field does not
+			// terminate a single-line format string; at literal
+			// depth it is the usual unterminated-string recovery.
+			if ch == '\n' && !(format_string && brace_depth > 0) {
 				break;
 			}
 		}
@@ -419,10 +512,13 @@ fn tokenize(code: &str) -> Vec<Tok> {
 				&& word.len() <= 2
 				&& word
 					.bytes()
-					.all(|b| matches!(b.to_ascii_lowercase(), b'r' | b'b' | b'f' | b'u'));
+					.all(|b| matches!(b.to_ascii_lowercase(), b'r' | b'b' | b'f' | b't' | b'u'));
 			if is_prefix && i < chars.len() && (chars[i] == '"' || chars[i] == '\'') {
 				let raw = word.bytes().any(|b| b.eq_ignore_ascii_case(&b'r'));
-				let (value, next, resolved) = scan_string(&chars, i, raw);
+				let format_string = word
+					.bytes()
+					.any(|b| matches!(b.to_ascii_lowercase(), b'f' | b't'));
+				let (value, next, resolved) = scan_string(&chars, i, raw, format_string);
 				toks.push(if resolved {
 					Tok::Str(value)
 				} else {
@@ -435,7 +531,7 @@ fn tokenize(code: &str) -> Vec<Tok> {
 			continue;
 		}
 		if ch == '"' || ch == '\'' {
-			let (value, next, resolved) = scan_string(&chars, i, false);
+			let (value, next, resolved) = scan_string(&chars, i, false, false);
 			toks.push(if resolved {
 				Tok::Str(value)
 			} else {
@@ -1096,6 +1192,36 @@ mod tests {
 			eval("import shutil; shutil.rmtree(\"\\N{latin small letter s}\")"),
 			PolicyAction::Allow
 		);
+	}
+
+	#[test]
+	fn eval_tokenizer_match_subject_grouping() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// `match` is a soft keyword: a `(` after it is the subject
+		// grouping, so parenthesized callees normalize like at
+		// statement start.
+		assert_eq!(eval("match (os.system)(\"id\"):"), PolicyAction::Ask);
+		assert_eq!(eval("match (shutil.rmtree)(\"/\"):"), PolicyAction::Deny);
+		assert_eq!(eval("match (os).system(\"id\"):"), PolicyAction::Ask);
+		assert_eq!(eval("match (eval)(x):"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_multiline_format_field_does_not_swallow_trailing_code() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// PEP 701: newlines inside a replacement field do not end a
+		// single-line f-string, so trailing code still scans.
+		assert_eq!(eval("x = f\"{(\n1+1\n)}\"; os.system(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("x = f\"{(\n1+1\n)}\"; shutil.rmtree(\"/\")"), PolicyAction::Deny);
+		assert_eq!(eval("x = f\"{1 +\n2}\""), PolicyAction::Allow);
+		// A nested string in the field is opaque: its `}` is not the
+		// field close.
+		assert_eq!(eval("x = f\"{('}' +\n'!')}\"; os.system(\"id\")"), PolicyAction::Ask);
+		// `t` strings are recognized prefixes, treated like `f`.
+		assert_eq!(eval("t\"{x}\"; os.system(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("x = t\"{(\n1+1\n)}\"; os.system(\"id\")"), PolicyAction::Ask);
 	}
 
 	#[test]
