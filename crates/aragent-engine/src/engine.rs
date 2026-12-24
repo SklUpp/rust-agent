@@ -2371,7 +2371,6 @@ impl AppHost {
 		});
 		let snapshot = SessionSnapshot {
 			header,
-			events,
 			interrupted_calls,
 			interrupted_turns,
 			context,
@@ -5946,9 +5945,9 @@ mod tests {
 		);
 		assert_eq!(forked["session"]["header"]["forked_from_seq"], 1);
 		assert_eq!(
-			forked["session"]["events"]
+			forked["session"]["timeline"]
 				.as_array()
-				.expect("events")
+				.expect("timeline")
 				.len(),
 			1
 		);
@@ -5973,9 +5972,9 @@ mod tests {
 			.expect("fork all");
 		assert_eq!(forked_all["session"]["header"]["forked_from_seq"], 3);
 		assert_eq!(
-			forked_all["session"]["events"]
+			forked_all["session"]["timeline"]
 				.as_array()
-				.expect("events")
+				.expect("timeline")
 				.len(),
 			3
 		);
@@ -6074,7 +6073,7 @@ mod tests {
 			.execute("session.open", json!({"session_id": session_id}))
 			.await
 			.expect("reopen after rewind");
-		assert_eq!(opened["session"]["events"].as_array().expect("events").len(), 0);
+		assert!(opened["session"].get("events").is_none(), "snapshot must not duplicate the journal events");
 		assert_eq!(opened["session"]["timeline"].as_array().expect("timeline").len(), 0);
 
 		host.execute(

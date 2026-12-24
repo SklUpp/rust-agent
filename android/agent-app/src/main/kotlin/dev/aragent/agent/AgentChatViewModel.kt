@@ -914,7 +914,6 @@ class AgentChatViewModel(
             _state.update { it.copy(error = "session.open returned no session") }
             return
         }
-        val events = (session["events"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
         val interrupted = (session["interrupted_calls"] as? JsonArray)?.mapNotNull {
             (it as? JsonPrimitive)?.contentOrNull
         }.orEmpty()
@@ -923,8 +922,8 @@ class AgentChatViewModel(
         }.orEmpty()
         val timelineItems = (session["timeline"] as? JsonArray)
             ?.mapNotNull { it as? JsonObject }
-        val replay = timelineItems?.let { mapTimelineItems(it, interruptedTurns, events) }
-            ?: replayTimeline(events, interrupted, interruptedTurns)
+        val replay = timelineItems?.let { mapTimelineItems(it, interruptedTurns) }
+            ?: replayTimeline(emptyList(), interrupted, interruptedTurns)
         saveCurrentDraft()
         pendingPartialArgs.clear()
         runtime.setLastOpenedSessionId(header.id)
@@ -1505,21 +1504,21 @@ class AgentChatViewModel(
     private fun mapTimelineItems(
         items: List<JsonObject>,
         interruptedTurns: List<String>,
-        events: List<JsonObject>,
     ): ReplayTimelineResult {
+        // Watermark/epoch derive from the timeline rows themselves: every
+        // watermark-gated durable kind (user/assistant/tool-result/
+        // turn-finished/compacted) projects a timeline item carrying its
+        // seq+ts, so the snapshot needs no second `events` copy.
         var maxSeq = -1L
         var lastEventTs: Long? = null
-        events.forEach { event ->
-            val eventSeq = event.longOrNull("seq")
-            if (eventSeq != null && eventSeq > maxSeq) maxSeq = eventSeq
-            eventTimestamp(event)?.let { lastEventTs = it }
-        }
         messageSeqById.clear()
         var entries: List<ChatTimelineItem> = emptyList()
         items.forEachIndexed { index, item ->
             val seqValue = item.longOrNull("seq")
             val seq = seqValue?.toString() ?: index.toString()
             val ts = item.longOrNull("ts")
+            if (seqValue != null && seqValue > maxSeq) maxSeq = seqValue
+            ts?.let { lastEventTs = it }
             when (item.stringOrNull("kind")) {
                 "message" -> {
                     val role = item.stringOrNull("role").orEmpty()

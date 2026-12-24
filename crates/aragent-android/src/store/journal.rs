@@ -13,8 +13,8 @@ use tokio::io::{AsyncWriteExt, BufReader as TokioBufReader};
 
 use super::meta::{SessionMeta, meta_from_events, write_meta};
 use super::{
-	MAX_HEADER_BYTES, MAX_JOURNAL_BYTES, file_modified_ms, io_error, serialize_error, set_file_mode,
-	sync_dir,
+	BlobStore, MAX_HEADER_BYTES, MAX_JOURNAL_BYTES, file_modified_ms, io_error, serialize_error,
+	set_file_mode, sync_dir,
 };
 /// Outcome of one capped line read: `consumed` counts every byte taken
 /// from the reader (including a discarded over-cap tail), `terminated`
@@ -188,6 +188,7 @@ pub(crate) struct JsonlSessionWriter {
 	pub(crate) meta_path: PathBuf,
 	pub(crate) path: PathBuf,
 	pub(crate) meta: SessionMeta,
+	pub(crate) blobs: BlobStore,
 }
 
 impl JsonlSessionWriter {
@@ -221,7 +222,17 @@ impl SessionWriter for JsonlSessionWriter {
 		}
 		let event =
 			JournalEvent { seq: self.next_seq, event_id: unique_id("ev"), ts: now_ms(), kind };
-		let mut line = serde_json::to_string(&event).map_err(serialize_error)?;
+		// Persistence intercept: the returned event keeps inline payloads,
+		// but the journal line extracts large attachments to the CAS blob
+		// store and is truncate-bounded to MAX_EVENT_LINE_BYTES, so a
+		// session can never append a line its own reader would reject.
+		let mut value = serde_json::to_value(&event).map_err(serialize_error)?;
+		self.blobs.extract_value(&mut value)?;
+		let mut line = serde_json::to_string(&value).map_err(serialize_error)?;
+		if line.len() > MAX_EVENT_LINE_BYTES {
+			truncate_value_to_fit(&mut value, MAX_EVENT_LINE_BYTES);
+			line = serde_json::to_string(&value).map_err(serialize_error)?;
+		}
 		line.push('\n');
 		let line_len = line.len() as u64;
 		if self.size.saturating_add(line_len) > MAX_JOURNAL_BYTES {
@@ -388,6 +399,85 @@ impl SessionWriter for JsonlSessionWriter {
 		let _ = write_meta(&self.meta_path, &self.meta);
 		Ok(RewoundJournal { events: prefix, text, prompt_id })
 	}
+}
+
+/// Suffix stamped on any string cut by the persistence truncate guard.
+const TRUNCATED_MARKER: &str = "...[truncated for persistence]";
+/// Per-string hard cap (bytes) applied first by the truncate guard,
+/// mirroring OMP `truncateForPersistence` (500k chars per string field).
+const PER_STRING_CAP_BYTES: usize = 500_000;
+/// Iteratively bounds a serialized event value to `max_bytes`: first
+/// caps every over-long string at [`PER_STRING_CAP_BYTES`], then halves
+/// the longest remaining string value (values only; schema keys are
+/// short and fixed) until the line fits. Bounded iterations; the
+/// returned event in memory is never mutated — only the journal line.
+fn truncate_value_to_fit(value: &mut serde_json::Value, max_bytes: usize) {
+	cap_long_strings(value, PER_STRING_CAP_BYTES);
+	for _ in 0..64 {
+		let line_len = serde_json::to_string(value).map_or(usize::MAX, |line| line.len());
+		if line_len <= max_bytes {
+			return;
+		}
+		if !halve_longest_string(value) {
+			return;
+		}
+	}
+}
+
+fn cap_long_strings(value: &mut serde_json::Value, cap: usize) {
+	match value {
+		serde_json::Value::String(text) => truncate_string(text, cap),
+		serde_json::Value::Array(items) => {
+			for item in items {
+				cap_long_strings(item, cap);
+			}
+		},
+		serde_json::Value::Object(map) => {
+			for (_, child) in map.iter_mut() {
+				cap_long_strings(child, cap);
+			}
+		},
+		_ => {},
+	}
+}
+
+fn halve_longest_string(value: &mut serde_json::Value) -> bool {
+	fn longest_mut(value: &mut serde_json::Value) -> Option<&mut String> {
+		match value {
+			serde_json::Value::String(text) => Some(text),
+			serde_json::Value::Array(items) => items
+				.iter_mut()
+				.filter_map(longest_mut)
+				.max_by_key(|text| text.len()),
+			serde_json::Value::Object(map) => map
+				.values_mut()
+				.filter_map(longest_mut)
+				.max_by_key(|text| text.len()),
+			_ => None,
+		}
+	}
+	let Some(text) = longest_mut(value) else {
+		return false;
+	};
+	if text.len() <= 64 {
+		// Marker would not shrink it; emptying always makes progress.
+		text.clear();
+	} else {
+		truncate_string(text, text.len() / 2);
+	}
+	true
+}
+
+fn truncate_string(text: &mut String, max_bytes: usize) {
+	if text.len() <= max_bytes {
+		return;
+	}
+	let mut end = max_bytes;
+	while end > 0 && !text.is_char_boundary(end) {
+		end -= 1;
+	}
+	text.truncate(end);
+	text.push_str(TRUNCATED_MARKER);
 }
 /// Writer handed out for corrupt journals: holds the session lock so no
 /// concurrent writer can open it, rejects every append.
@@ -672,4 +762,41 @@ fn parse_journal<R: BufRead>(reader: &mut R, session_id: &str) -> Result<ParsedJ
 		recover_len: body.recover_len,
 		corrupt: body.corrupt,
 	})
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn truncate_value_to_fit_bounds_line_and_stamps_marker() {
+		let mut value = serde_json::json!({
+			"text": "x".repeat(700_000),
+			"details": {"output": "y".repeat(700_000), "note": "keep me"},
+			"seq": 3,
+		});
+		truncate_value_to_fit(&mut value, 10_000);
+		let line = serde_json::to_string(&value).expect("value json");
+		assert!(line.len() <= 10_000, "bounded line: {} bytes", line.len());
+		assert!(line.contains(TRUNCATED_MARKER), "marker stamped: {line}");
+		assert!(line.contains("keep me"), "small strings untouched: {line}");
+		assert_eq!(value["seq"], 3, "non-string fields untouched");
+	}
+
+	#[test]
+	fn truncate_value_to_fit_leaves_fitting_value_unchanged() {
+		let mut value = serde_json::json!({"text": "hello", "seq": 1});
+		let before = serde_json::to_string(&value).expect("before");
+		truncate_value_to_fit(&mut value, MAX_EVENT_LINE_BYTES);
+		assert_eq!(serde_json::to_string(&value).expect("after"), before);
+	}
+
+	#[test]
+	fn truncate_string_respects_char_boundaries() {
+		let mut text = "héllo wörld".repeat(100);
+		truncate_string(&mut text, 10);
+		assert!(text.is_char_boundary(text.len() - TRUNCATED_MARKER.len()));
+		assert!(text.ends_with(TRUNCATED_MARKER));
+		assert!(std::str::from_utf8(text.as_bytes()).is_ok());
+	}
 }

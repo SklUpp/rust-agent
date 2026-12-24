@@ -600,7 +600,6 @@ pub struct SessionSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
 	pub header: SessionHeader,
-	pub events: Vec<JournalEvent>,
 	pub interrupted_calls: Vec<String>,
 	#[serde(default)]
 	pub interrupted_turns: Vec<TurnId>,

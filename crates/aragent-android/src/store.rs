@@ -16,12 +16,15 @@ use async_trait::async_trait;
 
 pub(crate) use aragent_engine::{EventKind, SessionWriter, unique_id};
 
+mod blob;
 mod journal;
 mod meta;
 
 pub(crate) use journal::{
 	JsonlSessionWriter, ReadOnlyWriter, heal_header_file, read_journal, salvage_journal,
 };
+
+pub(crate) use blob::BlobStore;
 pub(crate) use meta::{
 	SessionMeta, corrupt_summary, load_meta_parts, meta_from_events, meta_path_for, read_meta,
 	write_meta,
@@ -29,8 +32,10 @@ pub(crate) use meta::{
 
 // Journal size ceiling. 256 MiB defers (does not eliminate) the brick risk:
 // compaction is logical-only and never reclaims bytes, so an unbounded
-// session eventually hits this cap on append/read/fork alike. The real fix
-// is a CAS blob store for large payloads, already deferred in §14.
+// session eventually hits this cap on append/read/fork alike. Large
+// attachment payloads are extracted to the CAS blob store on append
+// (store/blob.rs); text payloads remain inline under the per-line cap
+// enforced by the truncate guard in store/journal.rs.
 pub(crate) const MAX_JOURNAL_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) const MAX_HEADER_BYTES: u64 = 64 * 1024;
 const FILE_MODE: u32 = 0o600;
@@ -133,16 +138,19 @@ impl JsonlSessionStore {
 			return Err(ApiError::new(ErrorCode::NotFound, "session not found"));
 		}
 		let lock = self.acquire_lock(session_id)?;
-		let (header, events, recover_len) = match read_journal(&path, session_id) {
+		let blobs = BlobStore::new(self.sessions_dir.join("blobs"))?;
+		let (header, mut events, recover_len) = match read_journal(&path, session_id) {
 			Ok(parsed) if !parsed.corrupt => (parsed.header, parsed.events, parsed.recover_len),
 			Ok(parsed) => {
 				// Degraded read-only open: valid prefix only, no truncation,
 				// no append handle; the writer rejects every append and the
 				// journal bytes are never touched.
 				let writer = ReadOnlyWriter { _lock: lock };
+				let mut events = parsed.events;
+				blobs.resolve_events(&mut events);
 				return Ok(OpenedSession {
 					header: parsed.header,
-					events: parsed.events,
+					events,
 					writer: Box::new(writer),
 					corrupt: true,
 				});
@@ -178,9 +186,11 @@ impl JsonlSessionStore {
 							Ok(healed_header) => (healed_header, salvaged.events, None),
 							Err(_) => {
 								let writer = ReadOnlyWriter { _lock: lock };
+								let mut salvaged_events = salvaged.events;
+								blobs.resolve_events(&mut salvaged_events);
 								return Ok(OpenedSession {
 									header: salvaged.header,
-									events: salvaged.events,
+									events: salvaged_events,
 									writer: Box::new(writer),
 									corrupt: true,
 								});
@@ -189,9 +199,11 @@ impl JsonlSessionStore {
 					},
 					Some(salvaged) => {
 						let writer = ReadOnlyWriter { _lock: lock };
+						let mut salvaged_events = salvaged.events;
+						blobs.resolve_events(&mut salvaged_events);
 						return Ok(OpenedSession {
 							header: salvaged.header,
-							events: salvaged.events,
+							events: salvaged_events,
 							writer: Box::new(writer),
 							corrupt: true,
 						});
@@ -209,6 +221,7 @@ impl JsonlSessionStore {
 			},
 			Err(error) => return Err(error),
 		};
+		blobs.resolve_events(&mut events);
 		if let Some(valid_len) = recover_len {
 			let file = OpenOptions::new()
 				.write(true)
@@ -235,6 +248,7 @@ impl JsonlSessionStore {
 			poisoned: None,
 			meta_path: meta_path.clone(),
 			meta,
+			blobs,
 		};
 		let _ = write_meta(&meta_path, &writer.meta);
 		Ok(OpenedSession { header, events, writer: Box::new(writer), corrupt: false })
@@ -498,13 +512,8 @@ mod tests {
 		let store = JsonlSessionStore::new(dir.clone()).expect("store");
 		let path = dir.join("bad.jsonl");
 		let event_line = |seq: u64, ts: u64, kind: EventKind| {
-			serde_json::to_string(&JournalEvent {
-				seq,
-				event_id: format!("ev-{seq}"),
-				ts,
-				kind,
-			})
-			.expect("event json")
+			serde_json::to_string(&JournalEvent { seq, event_id: format!("ev-{seq}"), ts, kind })
+				.expect("event json")
 		};
 		let mut journal = String::from(
 			"{\"type\":\"session.header\",\"v\":2,\"session_id\":\"bad\",\"created_at\":7,\"workspace\":\"default\"}\n",
@@ -528,7 +537,11 @@ mod tests {
 		assert_eq!(opened.header.workspace, "default");
 		assert_eq!(opened.header.v, 1);
 		assert_eq!(opened.header.created_at, 7);
-		let appended = opened.writer.append(user("after heal")).await.expect("append after heal");
+		let appended = opened
+			.writer
+			.append(user("after heal"))
+			.await
+			.expect("append after heal");
 		assert_eq!(appended.seq, 3);
 		drop(opened);
 		let reopened = store.open_writer("bad").await.expect("reopen healed");
@@ -563,7 +576,11 @@ mod tests {
 		assert!(!opened.corrupt);
 		assert!(opened.events.is_empty());
 		assert_eq!(fs::metadata(&path).expect("meta").len(), header_len);
-		let appended = opened.writer.append(user("x")).await.expect("append after torn truncation");
+		let appended = opened
+			.writer
+			.append(user("x"))
+			.await
+			.expect("append after torn truncation");
 		assert_eq!(appended.seq, 1);
 		drop(opened);
 		let reopened = store.open_writer("s-one").await.expect("reopen");
@@ -608,10 +625,17 @@ mod tests {
 		{
 			let mut opened = store.open_writer("s-one").await.expect("open");
 			opened.writer.append(user("first")).await.expect("append 1");
-			opened.writer.append(user("second")).await.expect("append 2");
+			opened
+				.writer
+				.append(user("second"))
+				.await
+				.expect("append 2");
 		}
 		let path = dir.join("s-one.jsonl");
-		let mut file = OpenOptions::new().append(true).open(&path).expect("append open");
+		let mut file = OpenOptions::new()
+			.append(true)
+			.open(&path)
+			.expect("append open");
 		file.write_all(b"{broken}\n").expect("bad line");
 		drop(file);
 		// The bad line is final: torn-tail recovery truncates it and the
@@ -621,7 +645,11 @@ mod tests {
 		assert_eq!(opened.events.len(), 2);
 		assert_eq!(opened.events[0].seq, 1);
 		assert_eq!(opened.events[1].seq, 2);
-		let appended = opened.writer.append(user("third")).await.expect("append after torn");
+		let appended = opened
+			.writer
+			.append(user("third"))
+			.await
+			.expect("append after torn");
 		assert_eq!(appended.seq, 3);
 		drop(opened);
 		let bytes = fs::read(&path).expect("read");
@@ -649,9 +677,16 @@ mod tests {
 		// Healthy session plus the unparseable-header file, listed corrupt.
 		assert_eq!(sessions.len(), 2);
 		assert!(
-			!sessions.iter().find(|s| s.id == "s-one").expect("healthy").corrupt
+			!sessions
+				.iter()
+				.find(|s| s.id == "s-one")
+				.expect("healthy")
+				.corrupt
 		);
-		let bad = sessions.iter().find(|s| s.id == "bad").expect("corrupt listed");
+		let bad = sessions
+			.iter()
+			.find(|s| s.id == "bad")
+			.expect("corrupt listed");
 		assert!(bad.corrupt);
 		assert_eq!(bad.file_size_bytes, Some(8_192));
 		assert_eq!(fs::read(&path).expect("read"), partial_before);
@@ -666,16 +701,19 @@ mod tests {
 		let path = dir.join("junk.jsonl");
 		fs::write(&path, b"this is not json\n{\"seq\":1}\n").expect("write");
 		let sessions = store.list().await.expect("list");
-		let junk = sessions.iter().find(|s| s.id == "junk").expect("corrupt listed");
+		let junk = sessions
+			.iter()
+			.find(|s| s.id == "junk")
+			.expect("corrupt listed");
 		assert!(junk.corrupt);
 		assert!(junk.created_at > 0, "created_at falls back to file mtime");
-		let error = store.open_writer("junk").await.err().expect("unsalvageable open");
+		let error = store
+			.open_writer("junk")
+			.await
+			.err()
+			.expect("unsalvageable open");
 		assert_eq!(error.code, ErrorCode::Corrupt);
-		assert!(
-			error.message.contains("cannot be recovered"),
-			"clear message: {}",
-			error.message
-		);
+		assert!(error.message.contains("cannot be recovered"), "clear message: {}", error.message);
 		store.delete("junk").await.expect("delete corrupt");
 		assert!(!path.exists());
 		assert!(store.list().await.expect("list").is_empty());
@@ -699,7 +737,11 @@ mod tests {
 	fn user(text: &str) -> EventKind {
 		EventKind::UserMessage {
 			turn_id: "t-1".to_string(),
-			data: aragent_engine::UserMessageData { text: text.to_string(), prompt_id: None, attachments: Vec::new() },
+			data: aragent_engine::UserMessageData {
+				text: text.to_string(),
+				prompt_id: None,
+				attachments: Vec::new(),
+			},
 		}
 	}
 
@@ -839,11 +881,16 @@ mod tests {
 			.append(true)
 			.open(dir.join("s-gap.jsonl"))
 			.expect("open raw");
-		file.write_all(format!("{gap_line}\n").as_bytes()).expect("append gap");
+		file
+			.write_all(format!("{gap_line}\n").as_bytes())
+			.expect("append gap");
 		drop(file);
 		fs::remove_file(meta_path_for(&dir, "s-gap")).expect("remove sidecar");
 		let sessions = store.list().await.expect("list");
-		let gap = sessions.iter().find(|s| s.id == "s-gap").expect("gap listed");
+		let gap = sessions
+			.iter()
+			.find(|s| s.id == "s-gap")
+			.expect("gap listed");
 		assert!(gap.corrupt, "seq gap (1 then 3) must list corrupt");
 		let _ = fs::remove_dir_all(&dir);
 	}
@@ -857,10 +904,15 @@ mod tests {
 			.write(true)
 			.open(dir.join("s-huge.jsonl"))
 			.expect("open raw");
-		file.set_len(MAX_JOURNAL_BYTES + 1).expect("extend past cap");
+		file
+			.set_len(MAX_JOURNAL_BYTES + 1)
+			.expect("extend past cap");
 		drop(file);
 		let sessions = store.list().await.expect("list");
-		let huge = sessions.iter().find(|s| s.id == "s-huge").expect("huge listed");
+		let huge = sessions
+			.iter()
+			.find(|s| s.id == "s-huge")
+			.expect("huge listed");
 		assert!(huge.corrupt, "over-cap journal must list corrupt");
 		let _ = fs::remove_dir_all(&dir);
 	}
@@ -883,11 +935,8 @@ mod tests {
 			kind: user("active"),
 		})
 		.expect("event");
-		fs::write(
-			dir.join("s-active.jsonl"),
-			format!("{}{active_event}\n", header("s-active", 50)),
-		)
-		.expect("active");
+		fs::write(dir.join("s-active.jsonl"), format!("{}{active_event}\n", header("s-active", 50)))
+			.expect("active");
 		let sessions = store.list().await.expect("list");
 		let order: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
 		// Empty sessions order by created_at (200, then activity 150,
@@ -1050,14 +1099,26 @@ mod tests {
 		store.create("s-rewind", "default").await.expect("create");
 		let mut opened = store.open_writer("s-rewind").await.expect("open");
 		opened.writer.append(user("first")).await.expect("user 1");
-		opened.writer.append(assistant("answer one", Some("m"))).await.expect("assistant 1");
+		opened
+			.writer
+			.append(assistant("answer one", Some("m")))
+			.await
+			.expect("assistant 1");
 		opened.writer.append(user("second")).await.expect("user 2");
-		opened.writer.append(assistant("answer two", Some("m"))).await.expect("assistant 2");
+		opened
+			.writer
+			.append(assistant("answer two", Some("m")))
+			.await
+			.expect("assistant 2");
 		// Writer stays open (active-session path): truncate before seq 3.
 		let rewound = opened.writer.truncate_before(3).await.expect("truncate");
 		assert_eq!(rewound.text, "second");
 		assert_eq!(rewound.events.len(), 2);
-		let appended = opened.writer.append(user("second retry")).await.expect("append after rewind");
+		let appended = opened
+			.writer
+			.append(user("second retry"))
+			.await
+			.expect("append after rewind");
 		assert_eq!(appended.seq, 3, "seq resumes from the kept prefix");
 		drop(opened);
 
@@ -1084,22 +1145,37 @@ mod tests {
 		store.create("s-rewind", "default").await.expect("create");
 		let mut opened = store.open_writer("s-rewind").await.expect("open");
 		opened.writer.append(user("first")).await.expect("user");
-		opened.writer.append(assistant("answer", None)).await.expect("assistant");
+		opened
+			.writer
+			.append(assistant("answer", None))
+			.await
+			.expect("assistant");
 		drop(opened);
 		let path = dir.join("s-rewind.jsonl");
 		let before = fs::read(&path).expect("read");
 		for seq in [99u64, 2, 0] {
-			let error = store.rewind("s-rewind", seq).await.expect_err("bad rewind target");
+			let error = store
+				.rewind("s-rewind", seq)
+				.await
+				.expect_err("bad rewind target");
 			assert_eq!(error.code, ErrorCode::InvalidRequest, "seq {seq}");
 			assert_eq!(fs::read(&path).expect("read"), before, "seq {seq} left bytes intact");
 		}
 
 		// Corrupt middle line: read-only open, rewind rejected as Corrupt.
-		let mut file = OpenOptions::new().append(true).open(&path).expect("append open");
-		file.write_all(b"{broken}\n{also broken}\n").expect("malformed lines");
+		let mut file = OpenOptions::new()
+			.append(true)
+			.open(&path)
+			.expect("append open");
+		file
+			.write_all(b"{broken}\n{also broken}\n")
+			.expect("malformed lines");
 		drop(file);
 		let corrupt_before = fs::read(&path).expect("read");
-		let error = store.rewind("s-rewind", 1).await.expect_err("corrupt rewind");
+		let error = store
+			.rewind("s-rewind", 1)
+			.await
+			.expect_err("corrupt rewind");
 		assert_eq!(error.code, ErrorCode::Corrupt);
 		assert_eq!(fs::read(&path).expect("read"), corrupt_before, "corrupt bytes untouched");
 		let _ = fs::remove_dir_all(&dir);
@@ -1160,6 +1236,89 @@ mod tests {
 		let rewritten = read_meta(&meta_path).expect("meta rewritten by heal");
 		assert_eq!(rewritten.journal_len, file_len);
 		assert_eq!(rewritten.message_count, 2);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn large_attachment_extracts_to_blob_on_append_and_resolves_on_load() {
+		use super::blob::encode_base64;
+		let dir = temp_dir("aragent-store-blob");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-blob", "default").await.expect("create");
+		let payload: Vec<u8> = (0u16..3000).map(|n| (n % 251) as u8).collect();
+		let encoded = encode_base64(&payload);
+		assert!(encoded.len() >= super::blob::BLOB_THRESHOLD_BYTES);
+		let mut opened = store.open_writer("s-blob").await.expect("open");
+		opened
+			.writer
+			.append(EventKind::UserMessage {
+				turn_id: "t-blob".to_string(),
+				data: aragent_engine::UserMessageData {
+					text: "with attachment".to_string(),
+					prompt_id: None,
+					attachments: vec![aragent_engine::Attachment {
+						kind: "image".to_string(),
+						mime: "image/png".to_string(),
+						name: None,
+						data_base64: encoded.clone(),
+					}],
+				},
+			})
+			.await
+			.expect("append with attachment");
+		drop(opened);
+		let raw = fs::read_to_string(dir.join("s-blob.jsonl")).expect("journal bytes");
+		assert!(raw.contains("blob:"), "journal carries blob marker: {raw}");
+		assert!(!raw.contains(&encoded), "inline payload not in journal");
+		let reopened = store.open_writer("s-blob").await.expect("reopen");
+		match &reopened.events[0].kind {
+			EventKind::UserMessage { data, .. } => {
+				assert_eq!(data.attachments.len(), 1);
+				assert_eq!(data.attachments[0].data_base64, encoded, "payload resolved on load");
+				assert_eq!(data.attachments[0].mime, "image/png", "sibling fields kept");
+			},
+			other => panic!("expected user message, got {other:?}"),
+		}
+		drop(reopened);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn oversized_event_truncates_instead_of_corrupting_journal() {
+		let dir = temp_dir("aragent-store-truncate");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-big", "default").await.expect("create");
+		let mut opened = store.open_writer("s-big").await.expect("open");
+		let big = "x".repeat(super::journal::MAX_EVENT_LINE_BYTES + 1024 * 1024);
+		let appended = opened
+			.writer
+			.append(user(&big))
+			.await
+			.expect("append oversized");
+		assert_eq!(appended.seq, 1);
+		drop(opened);
+		let raw = fs::read(&dir.join("s-big.jsonl")).expect("journal bytes");
+		let event_line_len = raw
+			.split(|byte| *byte == b'\n')
+			.nth(1)
+			.expect("event line")
+			.len();
+		assert!(
+			event_line_len <= super::journal::MAX_EVENT_LINE_BYTES,
+			"persisted line bounded: {event_line_len}"
+		);
+		// Reopen must succeed: the session never self-poisons to corrupt.
+		let reopened = store.open_writer("s-big").await.expect("reopen oversized");
+		assert!(!reopened.corrupt);
+		assert_eq!(reopened.events.len(), 1);
+		match &reopened.events[0].kind {
+			EventKind::UserMessage { data, .. } => {
+				assert!(data.text.contains("truncated for persistence"), "marker persisted");
+				assert!(data.text.len() < big.len(), "text actually cut");
+			},
+			other => panic!("expected user message, got {other:?}"),
+		}
+		drop(reopened);
 		let _ = fs::remove_dir_all(&dir);
 	}
 }
