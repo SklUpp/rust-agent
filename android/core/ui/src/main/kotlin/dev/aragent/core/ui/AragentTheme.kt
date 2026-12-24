@@ -96,23 +96,23 @@ private val LightStatusColors = StatusColors(
 
 private val DarkExtended = AragentExtendedColors(
     userMessageBg = Color(0xFF4A4458),
-    userMessageText = Color(0xFFE6E0E9),
-    selectionBg = Color(0xFF36343B),
+    userMessageText = Color(0xFFF2F2F2),
+    selectionBg = Color(0xFF232323),
     toolPendingBg = Color(0xFF1D2129),
     toolSuccessBg = Color(0xFF161A1F),
     toolErrorBg = Color(0xFF291D1D),
-    toolOutput = Color(0xFFB9BEC8),
-    dim = Color(0xFF5F6673),
-    thinkingText = Color(0xFF9AA0AB),
+    toolOutput = Color(0xFFB3B3B3),
+    dim = Color(0xFF737373),
+    thinkingText = Color(0xFFA3A3A3),
     mdHeading = Color(0xFFFEBC38),
     mdLink = Color(0xFF6BB4FF),
     mdInlineCode = Color(0xFFE5C1FF),
     mdCodeBlock = Color(0xFF9CDCFE),
-    mdCodeBlockBorder = Color(0xFF3D424A),
-    mdQuoteBorder = Color(0xFF3D424A),
+    mdCodeBlockBorder = Color(0xFF3A3A3A),
+    mdQuoteBorder = Color(0xFF3A3A3A),
     diffAdded = Color(0xFF89D281),
     diffRemoved = Color(0xFFFC3A4B),
-    diffContext = Color(0xFF8A909B),
+    diffContext = Color(0xFF8A8A8A),
     statusLineBg = Color(0xFF121212),
     statusLineSep = Color(0xFF8A8A8A),
     statusLineModel = Color(0xFFD787AF),
@@ -189,9 +189,9 @@ object AragentMono {
  * wallpaper colours on Android 12+ instead of replacing the brand by default.
  */
 private val BrandDarkColors = darkColorScheme(
-    // Hybrid adoption (user-picked from mockup v16 variant C): calm M3
-    // baseline neutral ramp over the existing brand structure. Light scheme
-    // and extended status colours stay brand-owned.
+    // AMOLED (user-picked): pure-black/grey neutral ramp (R=G=B, no
+    // purple/blue tint) over the existing brand structure. Light scheme,
+    // brand/semantic hues and extended status colours stay brand-owned.
     primary = Color(0xFFD0BCFF),
     onPrimary = Color(0xFF381E72),
     primaryContainer = Color(0xFF4F378B),
@@ -208,22 +208,23 @@ private val BrandDarkColors = darkColorScheme(
     onError = Color(0xFF601410),
     errorContainer = Color(0xFF8C1D18),
     onErrorContainer = Color(0xFFF9DEDC),
-    background = Color(0xFF141218),
-    onBackground = Color(0xFFE6E0E9),
-    surface = Color(0xFF141218),
-    onSurface = Color(0xFFE6E0E9),
-    surfaceVariant = Color(0xFF49454F),
-    onSurfaceVariant = Color(0xFFCAC4D0),
-    surfaceContainerLowest = Color(0xFF0F0D13),
-    surfaceContainerLow = Color(0xFF1D1B20),
-    surfaceContainer = Color(0xFF211F26),
-    surfaceContainerHigh = Color(0xFF2B2930),
-    surfaceContainerHighest = Color(0xFF36343B),
-    outline = Color(0xFF938F99),
-    outlineVariant = Color(0xFF49454F),
-    inverseSurface = Color(0xFFE6E0E9),
-    inverseOnSurface = Color(0xFF322F35),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFF2F2F2),
+    surface = Color(0xFF000000),
+    onSurface = Color(0xFFF2F2F2),
+    surfaceVariant = Color(0xFF232323),
+    onSurfaceVariant = Color(0xFFA3A3A3),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF0A0A0A),
+    surfaceContainer = Color(0xFF121212),
+    surfaceContainerHigh = Color(0xFF1A1A1A),
+    surfaceContainerHighest = Color(0xFF232323),
+    outline = Color(0xFF3A3A3A),
+    outlineVariant = Color(0xFF262626),
+    inverseSurface = Color(0xFFF2F2F2),
+    inverseOnSurface = Color(0xFF121212),
     inversePrimary = Color(0xFF665D96),
+    scrim = Color(0xFF000000),
 )
 
 private val BrandLightColors = lightColorScheme(
