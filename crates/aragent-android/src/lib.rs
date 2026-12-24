@@ -16,3 +16,10 @@ pub mod workspace;
 mod jni;
 
 pub use bridge::Bridge;
+
+/// Shared `io::Error` -> `ApiError` mapping for the shell, store, and
+/// workspace adapters (previously three copies differing only in the
+/// message prefix: "shell error" / "storage error" / "workspace error").
+pub(crate) fn io_error(error: std::io::Error) -> aragent_engine::ApiError {
+	aragent_engine::ApiError::internal(format!("io error: {error}"))
+}

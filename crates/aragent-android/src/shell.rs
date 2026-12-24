@@ -12,6 +12,7 @@ use aragent_engine::{
 	is_cancelled, wait_cancelled,
 };
 use async_trait::async_trait;
+use crate::io_error;
 use pi_shell::{
 	ShellOptions, ShellRunOptions,
 	cancel::{AbortReason, CancelToken},
@@ -182,10 +183,6 @@ impl Shell for PiShellAdapter {
 			timed_out: result.timed_out,
 		})
 	}
-}
-
-fn io_error(error: std::io::Error) -> ApiError {
-	ApiError::internal(format!("shell error: {error}"))
 }
 
 const BOUNDED_TEXT_CHUNK_BYTES: usize = 8 * 1024;

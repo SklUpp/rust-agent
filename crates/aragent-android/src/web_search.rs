@@ -30,6 +30,14 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_BODY_CHARS: usize = 500;
 const SNIPPET_MAX_CHARS: usize = 240;
 
+fn redact_text(api_key: &str, text: &str) -> String {
+	if api_key.is_empty() {
+		return text.to_string();
+	}
+	text.replace(api_key, "[redacted]")
+		.replace(&format!("Bearer {api_key}"), "[redacted]")
+}
+
 pub struct GatewayWebSearch {
 	base_url: String,
 	api_key: String,
@@ -68,7 +76,12 @@ impl GatewayWebSearch {
 			.no_proxy()
 			.redirect(reqwest::redirect::Policy::none())
 			.build()
-			.map_err(|error| ApiError::internal(format!("HTTP client build failed: {error}")))?;
+			.map_err(|error| {
+				ApiError::internal(redact_text(
+					&api_key,
+					&format!("HTTP client build failed: {error}"),
+				))
+			})?;
 		Ok(Self { base_url: base, api_key, client })
 	}
 
@@ -77,11 +90,7 @@ impl GatewayWebSearch {
 	}
 
 	fn redact(&self, text: &str) -> String {
-		if self.api_key.is_empty() {
-			return text.to_string();
-		}
-		text.replace(&self.api_key, "[redacted]")
-			.replace(&format!("Bearer {}", self.api_key), "[redacted]")
+		redact_text(&self.api_key, text)
 	}
 }
 
@@ -109,7 +118,7 @@ impl WebSearchPort for GatewayWebSearch {
 		let send = async {
 			let response = builder.send().await.map_err(|error| self.transport_error(error))?;
 			let status = response.status();
-			let body = read_bounded_body(response).await?;
+			let body = read_bounded_body(response, &self.api_key).await?;
 			Ok::<_, ApiError>((status, body))
 		};
 		let mut cancel = cancel;
@@ -128,7 +137,9 @@ impl WebSearchPort for GatewayWebSearch {
 			return Err(self.status_error(status, &body));
 		}
 		let payload: Value = serde_json::from_str(&body).map_err(|error| {
-			ApiError::internal(format!("search gateway response was not valid JSON: {error}"))
+			ApiError::internal(
+				self.redact(&format!("search gateway response was not valid JSON: {error}")),
+			)
 		})?;
 		map_and_format(&payload, request.limit, &self.api_key)
 	}
@@ -173,12 +184,17 @@ impl GatewayWebSearch {
 	}
 }
 
-async fn read_bounded_body(mut response: reqwest::Response) -> Result<String> {
+async fn read_bounded_body(mut response: reqwest::Response, api_key: &str) -> Result<String> {
 	let mut buf: Vec<u8> = Vec::new();
 	while let Some(chunk) = response
 		.chunk()
 		.await
-		.map_err(|error| ApiError::new(ErrorCode::Network, format!("web search response read failed: {error}")))?
+		.map_err(|error| {
+			ApiError::new(
+				ErrorCode::Network,
+				redact_text(api_key, &format!("web search response read failed: {error}")),
+			)
+		})?
 	{
 		if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
 			return Err(ApiError::internal(format!(

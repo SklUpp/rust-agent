@@ -2,7 +2,7 @@
 
 use std::{
 	panic::{AssertUnwindSafe, catch_unwind},
-	sync::{Arc, Mutex},
+	sync::{Arc, Mutex, Once},
 };
 
 use jni::{
@@ -19,6 +19,55 @@ static BRIDGE: Mutex<Option<Arc<Bridge>>> = Mutex::new(None);
 /// Empty drain payload in the current wire format (see
 /// [`crate::bridge::EventBatch`]); also the panic/no-bridge fallback.
 const EMPTY_EVENT_BATCH_JSON: &str = r#"{"events":[],"hasMore":false}"#;
+
+/// Installs (once) a panic hook that mirrors every panic to logcat via
+/// [`log_error`], chaining the previously installed hook. Runtime init
+/// may run more than once, hence the [`Once`] guard.
+static PANIC_HOOK: Once = Once::new();
+
+fn install_panic_hook() {
+	PANIC_HOOK.call_once(|| {
+		let previous = std::panic::take_hook();
+		std::panic::set_hook(Box::new(move |info| {
+			log_error(&format!("[aragent-android] panic: {info}"));
+			previous(info);
+		}));
+	});
+}
+
+/// Log one error line: Android logcat (`__android_log_write`, tag
+/// `aragent`, `ANDROID_LOG_ERROR`) on Android, stderr elsewhere. Mirrors
+/// the `emit_platform` shim in `aragent-jni`'s logcat module.
+#[cfg(target_os = "android")]
+fn log_error(message: &str) {
+	use std::ffi::{CString, c_char, c_int};
+
+	#[link(name = "log")]
+	unsafe extern "C" {
+		// SAFETY: `__android_log_write` is part of Android NDK `liblog`
+		// (API >= 3) and takes valid NUL-terminated C strings.
+		fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+	}
+
+	let safe_text = message.replace('\0', "?");
+	let Ok(tag) = CString::new("aragent") else {
+		return;
+	};
+	let Ok(text) = CString::new(safe_text) else {
+		return;
+	};
+	// SAFETY: `tag` and `text` are valid NUL-terminated `CString`s alive
+	// across the synchronous `__android_log_write` call. Priority 6 is
+	// `ANDROID_LOG_ERROR`.
+	unsafe {
+		let _ = __android_log_write(6, tag.as_ptr(), text.as_ptr());
+	}
+}
+
+#[cfg(not(target_os = "android"))]
+fn log_error(message: &str) {
+	eprintln!("[aragent-android] {message}");
+}
 
 fn error_json(message: &str) -> String {
 	json!({"ok": false, "error": message}).to_string()
@@ -61,15 +110,18 @@ fn respond_void(unowned: &mut EnvUnowned<'_>, run: impl FnOnce()) {
 	unowned
 		.with_env(|_env| -> JniResult<()> {
 			if let Err(payload) = catch_unwind(AssertUnwindSafe(run)) {
-				// A panic must not cross the JNI boundary. There is no
-				// logger in this crate yet (CI builds `--locked`), so the
-				// payload goes to stderr, which the host bridges to logcat.
+				// A panic must not cross the JNI boundary. The panic hook
+				// installed at runtime init already mirrored it to logcat;
+				// log the swallowed payload here too (covers panics before
+				// init, where no hook is installed yet).
 				let detail = payload
 					.downcast_ref::<&str>()
 					.map(|text| (*text).to_string())
 					.or_else(|| payload.downcast_ref::<String>().cloned())
 					.unwrap_or_else(|| "unknown panic payload".to_string());
-				eprintln!("[aragent-android] panic in void JNI operation swallowed: {detail}");
+				log_error(&format!(
+					"[aragent-android] panic in void JNI operation swallowed: {detail}"
+				));
 			}
 			Ok(())
 		})
@@ -92,6 +144,7 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeInitRuntime<'loc
 	router_url: JString<'local>,
 	api_key: JString<'local>,
 ) -> JString<'local> {
+	install_panic_hook();
 	respond(&mut env, error_json("internal panic"), |env| {
 		let (Ok(sessions_dir), Ok(workspace_dir), Ok(router_url), Ok(api_key)) = (
 			string_arg(env, &sessions_dir),

@@ -11,6 +11,7 @@ use std::{
 
 use aragent_engine::{ApiError, ErrorCode, Result, Workspace};
 use async_trait::async_trait;
+use crate::io_error;
 
 const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
 const FILE_MODE: u32 = 0o600;
@@ -748,10 +749,6 @@ async fn write_atomic_with_mode(
 
 async fn write_atomic(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
 	write_atomic_with_mode(root, target, bytes).await
-}
-
-fn io_error(error: std::io::Error) -> ApiError {
-	ApiError::internal(format!("workspace error: {error}"))
 }
 
 fn blocking_error(error: tokio::task::JoinError) -> ApiError {

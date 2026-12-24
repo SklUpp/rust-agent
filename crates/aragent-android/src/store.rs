@@ -15,6 +15,7 @@ use aragent_engine::{
 use async_trait::async_trait;
 
 pub(crate) use aragent_engine::{EventKind, SessionWriter, unique_id};
+pub(crate) use crate::io_error;
 
 mod blob;
 mod journal;
@@ -430,10 +431,6 @@ pub(crate) fn file_modified_ms(path: &Path) -> u64 {
 		.ok()
 		.and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
 		.map_or(0, |duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
-}
-
-pub(crate) fn io_error(error: std::io::Error) -> ApiError {
-	ApiError::internal(format!("storage error: {error}"))
 }
 
 fn blocking_error(error: tokio::task::JoinError) -> ApiError {
