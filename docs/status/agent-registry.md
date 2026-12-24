@@ -158,6 +158,7 @@ domain: core
 | UiFeedA | UI wave 3: scroll pill hysteresis+End, todo bar in flow, message copy removed, footer tokens to details, model prefix strip, table full-view, haptics |
 | MockupElabA-6 | Mockup v16 three-variant comparison (his Calm / ours v15 / hybrid); user picked hybrid |
 | MockupElabA-7 | Mockup v17: hybrid rolled into full current mockup |
+| ThinkStartupA | Startup availability gate removed (fire-and-forget router start); thinking opens from start, tinted block, think header italic |
 | StreamDockA | Streaming dock at bottom + stick state machine; RCA-proven scroll-yank chain |
 
 ## Ревьюеры (по областям)
