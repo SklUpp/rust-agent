@@ -113,53 +113,72 @@ enum Tok {
 	/// trusted as a static literal (never rootish, always dynamic).
 	StrUnresolved(String),
 	Punct(char),
+	/// Logical-line break at bracket depth 0 (consecutive breaks
+	/// collapsed). Newlines inside brackets are skipped by the
+	/// tokenizer, so a `Newline` never appears inside a bracketed
+	/// expression. It breaks dotted-chain adjacency and resets the
+	/// parenthesized-callee guard to statement start.
+	Newline,
 }
 
 fn named_escape(name: &str) -> Option<char> {
-	match name {
-		"SOLIDUS" => Some('/'),
-		"REVERSE SOLIDUS" => Some('\\'),
-		"SPACE" => Some(' '),
-		"FULL STOP" => Some('.'),
-		"LOW LINE" => Some('_'),
-		"HYPHEN-MINUS" => Some('-'),
-		_ => {
-			if let Some(rest) = name.strip_prefix("LATIN CAPITAL LETTER ") {
-				let mut cs = rest.chars();
-				if let (Some(c), None) = (cs.next(), cs.next()) {
-					if c.is_ascii_uppercase() {
-						return Some(c);
-					}
-				}
-				return None;
-			}
-			if let Some(rest) = name.strip_prefix("LATIN SMALL LETTER ") {
-				let mut cs = rest.chars();
-				if let (Some(c), None) = (cs.next(), cs.next()) {
-					if c.is_ascii_lowercase() {
-						return Some(c);
-					}
-				}
-				return None;
-			}
-			if let Some(rest) = name.strip_prefix("DIGIT ") {
-				return match rest {
-					"ZERO" => Some('0'),
-					"ONE" => Some('1'),
-					"TWO" => Some('2'),
-					"THREE" => Some('3'),
-					"FOUR" => Some('4'),
-					"FIVE" => Some('5'),
-					"SIX" => Some('6'),
-					"SEVEN" => Some('7'),
-					"EIGHT" => Some('8'),
-					"NINE" => Some('9'),
-					_ => None,
-				};
-			}
-			None
-		},
+	/// Case-insensitive prefix strip on the original-case name, so
+	/// `\N{latin small letter s}` reaches the small-letter branch
+	/// with its lowercase char intact.
+	fn strip_prefix_ci<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
+		let head = name.get(..prefix.len())?;
+		head
+			.eq_ignore_ascii_case(prefix)
+			.then(|| &name[prefix.len()..])
 	}
+	for (candidate, ch) in [
+		("SOLIDUS", '/'),
+		("REVERSE SOLIDUS", '\\'),
+		("SPACE", ' '),
+		("FULL STOP", '.'),
+		("LOW LINE", '_'),
+		("HYPHEN-MINUS", '-'),
+	] {
+		if name.eq_ignore_ascii_case(candidate) {
+			return Some(ch);
+		}
+	}
+	if let Some(rest) = strip_prefix_ci(name, "LATIN CAPITAL LETTER ") {
+		let mut cs = rest.chars();
+		if let (Some(c), None) = (cs.next(), cs.next()) {
+			if c.is_ascii_alphabetic() {
+				return Some(c.to_ascii_uppercase());
+			}
+		}
+		return None;
+	}
+	if let Some(rest) = strip_prefix_ci(name, "LATIN SMALL LETTER ") {
+		let mut cs = rest.chars();
+		if let (Some(c), None) = (cs.next(), cs.next()) {
+			if c.is_ascii_alphabetic() {
+				return Some(c.to_ascii_lowercase());
+			}
+		}
+		return None;
+	}
+	if let Some(rest) = strip_prefix_ci(name, "DIGIT ") {
+		return [
+			("ZERO", '0'),
+			("ONE", '1'),
+			("TWO", '2'),
+			("THREE", '3'),
+			("FOUR", '4'),
+			("FIVE", '5'),
+			("SIX", '6'),
+			("SEVEN", '7'),
+			("EIGHT", '8'),
+			("NINE", '9'),
+		]
+		.iter()
+		.find(|(word, _)| rest.eq_ignore_ascii_case(word))
+		.map(|(_, ch)| *ch);
+	}
+	None
 }
 
 fn is_expression_ending(tok: &Tok) -> bool {
@@ -191,6 +210,9 @@ fn is_expression_ending(tok: &Tok) -> bool {
 			)
 		},
 		Tok::Str(_) | Tok::StrUnresolved(_) | Tok::Punct(')' | ']') => true,
+		// A logical-line break is statement start, never an
+		// expression ending: a `(` after it is grouping.
+		Tok::Newline => false,
 		_ => false,
 	}
 }
@@ -230,7 +252,7 @@ fn scan_string(chars: &[char], start: usize, raw: bool) -> (String, usize, bool)
 					}
 					if j < chars.len() {
 						let name: String = chars[i + 3..j].iter().collect();
-						match named_escape(&name.to_ascii_uppercase()) {
+						match named_escape(&name) {
 							Some(c) => value.push(c),
 							None => {
 								resolved = false;
@@ -342,15 +364,30 @@ fn scan_string(chars: &[char], start: usize, raw: bool) -> (String, usize, bool)
 fn tokenize(code: &str) -> Vec<Tok> {
 	let chars: Vec<char> = code.chars().collect();
 	let mut toks = Vec::new();
+	// Bracket depth: newlines emit `Tok::Newline` only at depth 0;
+	// inside brackets they are skipped (the logical line continues).
+	// Strings and comments are opaque and never affect depth.
+	let mut depth = 0usize;
 	let mut i = 0;
 	while i < chars.len() {
 		let ch = chars[i];
+		if ch == '\n' || ch == '\r' {
+			i += if ch == '\r' && i + 1 < chars.len() && chars[i + 1] == '\n' {
+				2
+			} else {
+				1
+			};
+			if depth == 0 && !matches!(toks.last(), Some(Tok::Newline)) {
+				toks.push(Tok::Newline);
+			}
+			continue;
+		}
 		if ch.is_whitespace() {
 			i += 1;
 			continue;
 		}
 		if ch == '#' {
-			while i < chars.len() && chars[i] != '\n' {
+			while i < chars.len() && chars[i] != '\n' && chars[i] != '\r' {
 				i += 1;
 			}
 			continue;
@@ -417,6 +454,11 @@ fn tokenize(code: &str) -> Vec<Tok> {
 			continue;
 		}
 		toks.push(Tok::Punct(ch));
+		match ch {
+			'(' | '[' | '{' => depth += 1,
+			')' | ']' | '}' => depth = depth.saturating_sub(1),
+			_ => {},
+		}
 		i += 1;
 	}
 	toks
@@ -428,6 +470,9 @@ fn tokenize(code: &str) -> Vec<Tok> {
 /// `(os).system("id")` and `((os.system)("id"))` scan like plain calls.
 /// A `(` directly after an expression-ending token is a call paren,
 /// never a grouping wrapper, so `os.system((cmd))(0)` keeps its call.
+/// The guard does not reach across a `Tok::Newline`: at statement
+/// start (after a newline or at the start) `(` is grouping, so
+/// `import os\n(os.system)("id")` still normalizes.
 fn normalize_paren_callees(mut toks: Vec<Tok>) -> Vec<Tok> {
 	loop {
 		let mut collapsed: Option<(usize, usize, Vec<Tok>)> = None;
@@ -437,7 +482,7 @@ fn normalize_paren_callees(mut toks: Vec<Tok>) -> Vec<Tok> {
 				i += 1;
 				continue;
 			}
-			if i > 0 && is_expression_ending(&toks[i - 1]) {
+			if i > 0 && toks[i - 1] != Tok::Newline && is_expression_ending(&toks[i - 1]) {
 				i += 1;
 				continue;
 			}
@@ -501,6 +546,29 @@ fn tok_punct(toks: &[Tok], idx: usize, ch: char) -> bool {
 	matches!(toks.get(idx), Some(Tok::Punct(c)) if *c == ch)
 }
 
+/// Index of the next non-`Newline` token at or after `idx`.
+fn next_non_newline(toks: &[Tok], mut idx: usize) -> Option<usize> {
+	while idx < toks.len() {
+		if toks[idx] != Tok::Newline {
+			return Some(idx);
+		}
+		idx += 1;
+	}
+	None
+}
+
+/// Index of the previous non-`Newline` token strictly before `idx`.
+fn prev_non_newline(toks: &[Tok], idx: usize) -> Option<usize> {
+	let mut i = idx;
+	while i > 0 {
+		i -= 1;
+		if toks[i] != Tok::Newline {
+			return Some(i);
+		}
+	}
+	None
+}
+
 /// Value of the first argument of the call whose `(` is at `lparen`
 /// when that argument (up to the top-level `,` or closing `)`) is
 /// exactly one string token, optionally wrapped in parens. `None`
@@ -526,7 +594,15 @@ fn single_str_first_arg(toks: &[Tok], lparen: usize) -> Option<String> {
 		}
 		end += 1;
 	}
-	let mut slice = &toks[start..end];
+	// `Newline` tokens are whitespace here: a bracketed first arg
+	// never contains one (the tokenizer skips them at depth > 0),
+	// but tolerate them so an unbalanced scan cannot hide a literal.
+	let filtered: Vec<Tok> = toks[start..end]
+		.iter()
+		.filter(|t| **t != Tok::Newline)
+		.cloned()
+		.collect();
+	let mut slice: &[Tok] = &filtered;
 	while slice.len() >= 2
 		&& slice[0] == Tok::Punct('(')
 		&& slice[slice.len() - 1] == Tok::Punct(')')
@@ -570,17 +646,24 @@ fn shell_rm_rf_rootish(toks: &[Tok]) -> bool {
 		let mut flags = has_r && has_f;
 		let mut j = i + 1;
 		while j < toks.len() && j <= i + 10 {
+			// `Newline` is whitespace for this scan (no chain here).
+			if toks[j] == Tok::Newline {
+				j += 1;
+				continue;
+			}
 			if tok_punct(toks, j, '-') {
-				if let Some(f) = tok_ident(toks, j + 1) {
-					if f.contains('r') {
-						has_r = true;
+				if let Some(k) = next_non_newline(toks, j + 1) {
+					if let Some(f) = tok_ident(toks, k) {
+						if f.contains('r') {
+							has_r = true;
+						}
+						if f.contains('f') {
+							has_f = true;
+						}
+						flags = has_r && has_f;
+						j = k + 1;
+						continue;
 					}
-					if f.contains('f') {
-						has_f = true;
-					}
-					flags = has_r && has_f;
-					j += 2;
-					continue;
 				}
 				j += 1;
 				continue;
@@ -592,7 +675,12 @@ fn shell_rm_rf_rootish(toks: &[Tok]) -> bool {
 				Tok::Str(s) if is_rootish_literal(s) => return true,
 				Tok::Punct('/') => return true,
 				Tok::Punct('~') => return true,
-				Tok::Punct('$') if tok_ident(toks, j + 1) == Some("HOME") => return true,
+				Tok::Punct('$')
+					if next_non_newline(toks, j + 1).and_then(|k| tok_ident(toks, k))
+						== Some("HOME") =>
+				{
+					return true;
+				},
 				_ => break,
 			}
 		}
@@ -637,16 +725,30 @@ fn scan_eval_tokens(toks: &[Tok]) -> (bool, bool) {
 			prompt = true;
 		}
 		// Calls: `(` at i with a callee ident just before it.
+		// The callee lookup skips `Tok::Newline` as whitespace, but
+		// the dotted-chain matchers above and the `dotted`/receiver
+		// checks below use immediate offsets, so a `Newline` breaks
+		// chain adjacency (valid Python chains cannot span logical
+		// lines at depth 0 anyway).
 		if !tok_punct(toks, i, '(') || i == 0 {
 			continue;
 		}
-		let Some(callee) = tok_ident(toks, i - 1) else {
+		let Some(callee_idx) = prev_non_newline(toks, i) else {
 			continue;
 		};
-		let dotted = i >= 2 && tok_punct(toks, i - 2, '.');
+		let Some(callee) = tok_ident(toks, callee_idx) else {
+			continue;
+		};
+		let dotted = callee_idx >= 1 && tok_punct(toks, callee_idx - 1, '.');
+		// Receiver chain is exactly `[builtins]`/`[__builtins__]`:
+		// the ident before the `.`, with no `.` before it.
+		let builtins_receiver = dotted
+			&& callee_idx >= 2
+			&& matches!(tok_ident(toks, callee_idx - 2), Some("builtins" | "__builtins__"))
+			&& !(callee_idx >= 3 && tok_punct(toks, callee_idx - 3, '.'));
 		let is_deletion = match callee {
 			"rmtree" => true,
-			"remove" => dotted && i >= 3 && tok_ident(toks, i - 3) == Some("os"),
+			"remove" => dotted && callee_idx >= 2 && tok_ident(toks, callee_idx - 2) == Some("os"),
 			"unlink" => dotted,
 			_ => false,
 		};
@@ -657,7 +759,12 @@ fn scan_eval_tokens(toks: &[Tok]) -> (bool, bool) {
 				None => prompt = true,
 			}
 		}
-		if callee == "__import__" || (!dotted && matches!(callee, "eval" | "exec" | "compile")) {
+		// `__import__` prompts however dotted; `eval`/`exec`/
+		// `compile` prompt bare or via an exact `builtins`/
+		// `__builtins__` receiver (`re.compile`/`obj.eval` do not).
+		if callee == "__import__"
+			|| (matches!(callee, "eval" | "exec" | "compile") && (!dotted || builtins_receiver))
+		{
 			if single_str_first_arg(toks, i).is_none() {
 				prompt = true;
 			}
@@ -941,6 +1048,54 @@ mod tests {
 		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
 		assert_eq!(eval("os.posix_spawn('/bin/true', [], {})"), PolicyAction::Ask);
 		assert_eq!(eval("os.posix_spawnp('true', [], {})"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_newline_resets_paren_callee_guard() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// Statement-start `(` after a logical-line break is grouping,
+		// not a call paren on the previous statement's last token.
+		assert_eq!(eval("import os\n(os.system)(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("import shutil\n(shutil.rmtree)(\"/\")"), PolicyAction::Deny);
+		assert_eq!(eval("print(\"x\")\n(os).system(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("x=1\n(eval)(x)"), PolicyAction::Ask);
+		assert_eq!(eval("import os\n\n(os.system)(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("import os\r\n(os.system)(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("import os\r(os.system)(\"id\")"), PolicyAction::Ask);
+		// Newlines inside brackets are skipped: the call still scans.
+		assert_eq!(eval("os.system(\n\"id\")"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_builtins_receiver_dynamic_exec() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		assert_eq!(eval("builtins.eval(x)"), PolicyAction::Ask);
+		assert_eq!(eval("builtins.exec(x)"), PolicyAction::Ask);
+		assert_eq!(eval("__builtins__.compile(x, \"\", \"eval\")"), PolicyAction::Ask);
+		assert_eq!(eval("builtins.eval(\"1 + 1\")"), PolicyAction::Allow);
+		// Non-`builtins` receivers are not the dynamic-exec builtins.
+		assert_eq!(eval("re.compile(\"x\")"), PolicyAction::Allow);
+		assert_eq!(eval("re.compile(pat)"), PolicyAction::Allow);
+		assert_eq!(eval("obj.eval(x)"), PolicyAction::Allow);
+		assert_eq!(eval("a.builtins.eval(x)"), PolicyAction::Allow);
+	}
+
+	#[test]
+	fn named_escape_small_letter_resolves_lowercase() {
+		assert_eq!(named_escape("latin small letter s"), Some('s'));
+		assert_eq!(named_escape("LATIN SMALL LETTER S"), Some('s'));
+		assert_eq!(named_escape("LATIN CAPITAL LETTER S"), Some('S'));
+		assert_eq!(named_escape("latin capital letter s"), Some('S'));
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// Resolved to the static literal "s": allow, not dynamic Ask.
+		assert_eq!(eval("eval(\"\\N{latin small letter s}\")"), PolicyAction::Allow);
+		assert_eq!(
+			eval("import shutil; shutil.rmtree(\"\\N{latin small letter s}\")"),
+			PolicyAction::Allow
+		);
 	}
 
 	#[test]
