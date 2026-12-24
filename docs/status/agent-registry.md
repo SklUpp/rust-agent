@@ -180,6 +180,9 @@ domain: core
 | FixRound3A | ReviewerRound3A fix round: P0 compile+stripe layout, P2 logic (pending accent reachable, grep split, glob sentinel, todo op=done, RU plurals), P3 (name-span accent, dead helpers deleted), generated names removed from tool headers |
 | FixTodoDoneA | F1 fix: todo args fallback gated on phases-array absence (re-done task renders DoneBefore, not DoneJustNow) + missing-key test |
 | MonoSweepA | Remaining FontFamily.Monospace sites in core/ui + router-ui tokenized to AragentMono (feature/* legacy excluded) |
+| UiQaShellB | Bubble standard (min48 centered), transparent composer dock, scrim 48dp away-from-bottom gradient, picker contour-only 2dp + no section labels |
+| UiQaCardsB | Pills to header (children fixed), bash/grep formats (+skipped from engine trailer), AstEdit=Edit diff, thinking dividers no body stripes, Ask/Todo blank headers + todo counter/indent, header untruncate fix, footer spaces, feed spacing |
+| PerfSelectA | Selection per-block containers (whole-turn lag fix), inline code neutral AragentMono spans |
 
 ## Ревьюеры (по областям)
 
