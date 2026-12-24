@@ -551,6 +551,7 @@ fn shrink_long_strings_once(value: &mut serde_json::Value) -> bool {
 /// instead of re-serializing every container per pass, and only a
 /// candidate estimated larger than the marker is replaced.
 fn replace_largest_container(value: &mut serde_json::Value) -> bool {
+	#[derive(Clone)]
 	enum Seg {
 		Key(String),
 		Idx(usize),
@@ -637,10 +638,10 @@ fn replace_largest_container(value: &mut serde_json::Value) -> bool {
 			},
 		}
 	}
-	fn at_path_mut(
-		value: &mut serde_json::Value,
+	fn at_path_mut<'v>(
+		value: &'v mut serde_json::Value,
 		path: &[Seg],
-	) -> Option<&mut serde_json::Value> {
+	) -> Option<&'v mut serde_json::Value> {
 		let mut current = value;
 		for seg in path {
 			current = match (current, seg) {

@@ -574,8 +574,8 @@ mod tests {
 			.await
 			.expect_err("search");
 		assert_eq!(
-			(read_error.code, &read_error.message),
-			(search_error.code, &search_error.message),
+			(&read_error.code, &read_error.message),
+			(&search_error.code, &search_error.message),
 			"parent escape parity: {read_error:?} vs {search_error:?}"
 		);
 
@@ -627,8 +627,8 @@ mod tests {
 			.await
 			.expect_err("search");
 		assert_eq!(
-			(read_error.code, &read_error.message),
-			(search_error.code, &search_error.message),
+			(&read_error.code, &read_error.message),
+			(&search_error.code, &search_error.message),
 			"symlink escape parity: {read_error:?} vs {search_error:?}"
 		);
 		assert_eq!(read_error.message, "path escapes the workspace");
