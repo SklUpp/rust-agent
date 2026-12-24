@@ -153,6 +153,9 @@ domain: core
 | DigestFlatA / HeaderDiffEndA | Плоский digest без группировки/автораскрытия; diff-stats в конец заголовка |
 | QaFollowA | QA followup: copy/chevron removal, todo header dedupe, gathered-context rename removed, completed file segments, composer flattened |
 | FixRoundB | Fix wave: todo failure-target, grouped todo labels, TalkBack stateDescription, eval title-only naming, realtime running elapsed |
+| UiAskA | UI wave 1: Ask pinned buttons, clearFocus, markdown-strip options, ask haptic |
+| UiCardsA | UI wave 2: ast_edit single diff + Proposed, todo progress rows hidden, elapsed<1s omitted, diff icon in header, inner borders off |
+| UiFeedA | UI wave 3: scroll pill hysteresis+End, todo bar in flow, message copy removed, footer tokens to details, model prefix strip, table full-view, haptics |
 
 ## Ревьюеры (по областям)
 
