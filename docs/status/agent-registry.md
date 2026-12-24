@@ -178,6 +178,7 @@ domain: core
 | HeaderExpandA | Header-content expander button: only at header, only block-expanded && truncated; wraps full header pushing body; EN/RU strings |
 | TodoBarBtnA | Floating todo bar expand/collapse button: two-stroke chevron, summary <-> full list in bar, saveable state, visible only with >1 items |
 | FixRound3A | ReviewerRound3A fix round: P0 compile+stripe layout, P2 logic (pending accent reachable, grep split, glob sentinel, todo op=done, RU plurals), P3 (name-span accent, dead helpers deleted), generated names removed from tool headers |
+| FixTodoDoneA | F1 fix: todo args fallback gated on phases-array absence (re-done task renders DoneBefore, not DoneJustNow) + missing-key test |
 
 ## Ревьюеры (по областям)
 
@@ -201,3 +202,4 @@ domain: core
 | ReviewerAdoptB | Ревью research adoption `82cd2ae..193ce5a`: REQUEST-CHANGES (2 лишние скобки ChatToolCards, Target-clipped, scroll picker) → фиксы следом |
 | ReviewerCloseA | Ревью requirements closure `258c831..0834716`: REQUEST-CHANGES (eval-facts тест, receipt resets) → фиксы → APPROVE |
 | ReviewerQaA | Ревью QA-батча+AMOLED `e80d3d1..41efaaf`: REQUEST-CHANGES (P0 скобка футера, P1 дубль первого тула дайджеста, P2 primary/обводки, P3 док/SelectionContainer) → фиксы `658c2b2..f09f5a3` → APPROVE |
+| ReviewerRound3A | Round-3 range `f09f5a3..5cf6a98`: REQUEST-CHANGES (P0×5 compile/layout, P2×5, P3×8) → fixes `937a9e2`/`3dbe5f4` → delta re-review APPROVE-WITH-NITS (N1–N3 doc nits closed locally) |
