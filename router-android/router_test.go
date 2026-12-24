@@ -1173,6 +1173,44 @@ func TestStartStopStartKeepsLocalAuth(t *testing.T) {
 	stopRouterPayload()
 }
 
+// Regression: changing only openCodeKey while running must restart the
+// instance with the new key (envelope identity ignores the key field), and
+// a rejected start must not mutate the process env.
+func TestStartRouterKeyChangeWhileRunningRestarts(t *testing.T) {
+	setOpenCodeGoGateEnv(t, nil, "")
+	origBinary := opencodePluginBinary
+	opencodePluginBinary = []byte("fake-so")
+	defer func() { opencodePluginBinary = origBinary }()
+
+	stateDir := t.TempDir()
+	port := strconv.Itoa(freePort(t))
+	env1 := `{"stateDir":"` + stateDir + `","port":` + port + `,"openCodeKey":"key-one","config":{"host":"127.0.0.1","port":` + port + `,"api-keys":["loopkey"],"remote-management":{"secret-key":"mgmt-secret","allow-remote":false,"disable-auto-update-panel":true}}}`
+	if out := startRouterPayload(env1); !strings.Contains(out, `"running"`) {
+		t.Fatalf("first start not running: %s", out)
+	}
+	if got := os.Getenv(envOpenCodeGoAPIKey); got != "key-one" {
+		t.Fatalf("env after first start = %q, want key-one", got)
+	}
+
+	env2 := strings.Replace(env1, `"key-one"`, `"key-two"`, 1)
+	if out := startRouterPayload(env2); !strings.Contains(out, `"running"`) {
+		t.Fatalf("key-only change must restart, got: %s", out)
+	}
+	if got := os.Getenv(envOpenCodeGoAPIKey); got != "key-two" {
+		t.Fatalf("env after key change = %q, want key-two", got)
+	}
+
+	// A rejected start (different config while running) must restore env.
+	env3 := strings.Replace(strings.Replace(env2, `"key-two"`, `"key-three"`, 1), `"loopkey"`, `"otherkey"`, 1)
+	if out := startRouterPayload(env3); !strings.Contains(out, "different configuration") {
+		t.Fatalf("expected different-configuration error, got: %s", out)
+	}
+	if got := os.Getenv(envOpenCodeGoAPIKey); got != "key-two" {
+		t.Fatalf("env after rejected start = %q, want restored key-two", got)
+	}
+	stopRouterPayload()
+}
+
 func TestMergeExistingConfigPreservesPluginsEnabled(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

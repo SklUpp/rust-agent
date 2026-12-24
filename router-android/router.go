@@ -104,6 +104,26 @@ func applyOpenCodeGoKey(key string) {
 	}
 }
 
+// envelopeConfigIdentity is rawConfig with the openCodeKey field removed, so
+// a key-only change compares equal to the running instance's stored input
+// and the stale-key restart path in startRouterPayload can engage.
+// Non-JSON inputs and envelopes without the field compare verbatim.
+func envelopeConfigIdentity(raw string) string {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+		return raw
+	}
+	if _, ok := obj["openCodeKey"]; !ok {
+		return raw
+	}
+	delete(obj, "openCodeKey")
+	normalized, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return string(normalized)
+}
+
 type certPoolStatus struct {
 	Loaded   int  `json:"loaded"`
 	Fallback bool `json:"fallback"`
@@ -215,14 +235,30 @@ func openCodeKeyFingerprint() string {
 // only need to copy a string.
 func startRouterPayload(rawConfig string) string {
 	installRouterLogcat()
+	identity := envelopeConfigIdentity(rawConfig)
+	prevKey, prevKeyPresent := os.LookupEnv(envOpenCodeGoAPIKey)
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		// A failed or rejected start must not mutate the process env: a
+		// later plain start would otherwise inherit this start's key.
+		if prevKeyPresent {
+			_ = os.Setenv(envOpenCodeGoAPIKey, prevKey)
+		} else {
+			_ = os.Unsetenv(envOpenCodeGoAPIKey)
+		}
+	}()
 	applyEnvelopeOpenCodeKey(rawConfig)
 	currentFp := openCodeKeyFingerprint()
 	routerInfo("startRouterPayload requested (bytes=%d, opencodeKeyFp=%q)", len(rawConfig), currentFp)
 	router.mu.Lock()
 	switch router.state {
 	case stateRunning:
-		if router.rawInput == rawConfig {
+		if router.rawInput == identity {
 			if router.openCodeKeyFp == currentFp {
+				committed = true
 				payload := router.statusLocked()
 				router.mu.Unlock()
 				return payload
@@ -234,6 +270,7 @@ func startRouterPayload(rawConfig string) string {
 			runningFp := router.openCodeKeyFp
 			router.mu.Unlock()
 			routerInfo("router running with stale opencode key (fp=%q), restarting for fp=%q", runningFp, currentFp)
+			committed = true
 			stopRouterPayload()
 			return startRouterPayload(rawConfig)
 		}
@@ -253,7 +290,7 @@ func startRouterPayload(rawConfig string) string {
 	router.generation++
 	generation := router.generation
 	router.state = stateStarting
-	router.rawInput = rawConfig
+	router.rawInput = identity
 	router.lastErr = ""
 	router.mu.Unlock()
 
@@ -374,6 +411,7 @@ func startRouterPayload(rawConfig string) string {
 		router.finishAbortedStart(generation)
 		return errorPayload(fmt.Errorf("router start aborted"))
 	}
+	committed = true
 	router.state = stateRunning
 	router.fwd = forwarders
 	router.cbStatus = cbStatus
