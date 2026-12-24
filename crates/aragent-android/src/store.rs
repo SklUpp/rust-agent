@@ -1295,6 +1295,10 @@ mod tests {
 			.append(assistant("answer", Some("m-heal")))
 			.await
 			.expect("assistant");
+		// tokio fs File writes land on the blocking pool; flush
+		// (sync_data) serializes after them, so the metadata
+		// snapshot below observes the full journal deterministically.
+		opened.writer.flush().await.expect("flush before snapshot");
 		drop(opened);
 		let stale = read_meta(&meta_path).expect("meta still readable");
 		let file_len = fs::metadata(&journal_path).expect("journal meta").len();
