@@ -94,50 +94,55 @@ impl BlobStore {
 
 	/// Persistence intercept over a serialized event line: a large
 	/// `data_base64` on an attachment-shaped object sitting directly in
-	/// an `attachments` array is decoded, put into the CAS, and replaced
-	/// in place by `blob:<sha256>`. The in-memory event keeps its inline
-	/// payload; only the journal line carries the marker. Undecodable
-	/// values stay inline (the truncate guard still bounds the line).
+	/// the typed `data.attachments` array of a `user.message` event is
+	/// decoded, put into the CAS, and replaced in place by
+	/// `blob:<sha256>`. The in-memory event keeps its inline payload;
+	/// only the journal line carries the marker. Undecodable values
+	/// stay inline (the truncate guard still bounds the line).
 	///
-	/// Extraction is deliberately scoped to exactly the shape the
-	/// load path resolves ([`BlobStore::resolve_events`]: user-message
-	/// attachment `data_base64`s): a `data_base64` key anywhere else —
-	/// tool-call arguments, `ToolResultData.details`, … — is caller
-	/// payload, not an attachment, and must roundtrip byte-identical.
-	/// Generic anywhere-extraction paired with attachment-only resolve
-	/// silently corrupted such payloads into unresolved markers.
+	/// Extraction is anchored to exactly the shape the load path
+	/// resolves ([`BlobStore::resolve_events`]: user-message
+	/// attachment `data_base64`s): root `type` is `user.message`
+	/// (the `#[serde(tag = "type")]` discriminant on `EventKind`),
+	/// then `data` → `attachments` → array items. A `data_base64`
+	/// key anywhere else — tool-call arguments, `ToolResultData`
+	/// details, or an `attachments` key nested inside such caller
+	/// payload at any depth — is not an attachment and must
+	/// roundtrip byte-identical; a generic key-name heuristic minted
+	/// markers there that resolve never rewrote, silently corrupting
+	/// the payload. The attachment-shape check is kept as
+	/// belt-and-suspenders for malformed/hand-built values that
+	/// reach this path without going through the typed event.
 	pub(crate) fn extract_value(&self, value: &mut serde_json::Value) -> Result<()> {
-		self.extract_inner(value, false)
-	}
-
-	fn extract_inner(&self, value: &mut serde_json::Value, in_attachments: bool) -> Result<()> {
-		match value {
-			serde_json::Value::Object(map) => {
-				if in_attachments && is_attachment_shaped(map) {
-					if let Some(serde_json::Value::String(payload)) = map.get_mut("data_base64") {
-						if payload.len() >= BLOB_THRESHOLD_BYTES
-							&& !payload.starts_with(BLOB_MARKER_PREFIX)
-						{
-							if let Ok(bytes) = decode_base64(payload) {
-								let sha256 = self.put(&bytes)?;
-								*payload = format!("{BLOB_MARKER_PREFIX}{sha256}");
-							}
-						}
+		let serde_json::Value::Object(root) = value else {
+			return Ok(());
+		};
+		if root.get("type").and_then(serde_json::Value::as_str) != Some("user.message") {
+			return Ok(());
+		}
+		let Some(serde_json::Value::Object(data)) = root.get_mut("data") else {
+			return Ok(());
+		};
+		let Some(serde_json::Value::Array(attachments)) = data.get_mut("attachments") else {
+			return Ok(());
+		};
+		for item in attachments {
+			let serde_json::Value::Object(map) = item else {
+				continue;
+			};
+			if !is_attachment_shaped(map) {
+				continue;
+			}
+			if let Some(serde_json::Value::String(payload)) = map.get_mut("data_base64") {
+				if payload.len() >= BLOB_THRESHOLD_BYTES && !payload.starts_with(BLOB_MARKER_PREFIX) {
+					if let Ok(bytes) = decode_base64(payload) {
+						let sha256 = self.put(&bytes)?;
+						*payload = format!("{BLOB_MARKER_PREFIX}{sha256}");
 					}
 				}
-				for (key, child) in map.iter_mut() {
-					self.extract_inner(child, key == "attachments")?;
-				}
-				Ok(())
-			},
-			serde_json::Value::Array(items) => {
-				for child in items {
-					self.extract_inner(child, in_attachments)?;
-				}
-				Ok(())
-			},
-			_ => Ok(()),
+			}
 		}
+		Ok(())
 	}
 
 	/// Load-path inverse of [`BlobStore::extract_value`]: `blob:<sha256>`
@@ -177,9 +182,9 @@ fn is_sha256_hex(value: &str) -> bool {
 }
 
 /// Attachment shape (`aragent_engine::Attachment`): a string `kind` of
-/// `image`/`file` beside a string `mime` sibling. Both gates together
-/// (shape + `attachments` parent) keep tool payloads that merely carry
-/// a `data_base64` key out of the CAS.
+/// `image`/`file` beside a string `mime` sibling. Extraction is
+/// already anchored to the typed `data.attachments` path; this shape
+/// gate is belt-and-suspenders for malformed/hand-built values.
 fn is_attachment_shaped(map: &serde_json::Map<String, serde_json::Value>) -> bool {
 	let kind_is_attachment =
 		matches!(map.get("kind").and_then(serde_json::Value::as_str), Some("image" | "file"));
@@ -270,16 +275,17 @@ mod tests {
 		let large = encode_base64(&vec![42u8; 2048]);
 		let small = encode_base64(b"tiny");
 		let mut value = serde_json::json!({
-			"kind": {"UserMessage": {"data": {"attachments": [
+			"seq": 1, "event_id": "ev-1", "ts": 0, "type": "user.message", "turn_id": "t-1",
+			"data": {"text": "hi", "attachments": [
 				{"kind": "image", "mime": "image/png", "data_base64": large},
 				{"kind": "file", "mime": "text/plain", "data_base64": small},
-			]}}}
+			]},
 		});
 		store.extract_value(&mut value).expect("extract");
 		let text = value.to_string();
 		assert!(text.contains("blob:"), "large payload extracted: {text}");
 		assert!(!text.contains(&encode_base64(&vec![42u8; 2048])), "inline payload gone");
-		assert!(text.contains("tiny"), "small payload stays inline");
+		assert!(text.contains(&encode_base64(b"tiny")), "small payload stays inline");
 		// No temp litter left behind by put.
 		let leftovers: Vec<_> = fs::read_dir(dir.join("blobs"))
 			.expect("blobs dir")
@@ -300,15 +306,51 @@ mod tests {
 		// payload: resolve never rewrites them, so extraction must not
 		// either — otherwise the marker silently corrupts the value.
 		let mut value = serde_json::json!({
-			"kind": {"AssistantMessage": {"data": {"tool_calls": [
+			"seq": 1, "event_id": "ev-1", "ts": 0, "type": "assistant.message", "turn_id": "t-1",
+			"data": {"text": "", "tool_calls": [
 				{"id": "c1", "name": "inspect", "arguments": {"data_base64": large, "kind": "image", "mime": "image/png"}},
-			]}}},
-			"details": {"data_base64": large},
+			]},
 		});
 		let before = value.clone();
 		store.extract_value(&mut value).expect("extract");
 		assert_eq!(value, before, "non-attachment payloads roundtrip untouched");
 		assert!(!value.to_string().contains(BLOB_MARKER_PREFIX), "no marker minted");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn extract_leaves_attachments_nested_in_caller_payload_inline() {
+		let dir = temp_root("aragent-blob-nested-attachments");
+		let store = BlobStore::new(dir.join("blobs")).expect("blob store");
+		let large = encode_base64(&vec![42u8; 2048]);
+		assert!(large.len() >= BLOB_THRESHOLD_BYTES);
+		// An `attachments` array of attachment-shaped objects nested
+		// inside tool-call arguments is caller payload, not the typed
+		// user-message `data.attachments`: extraction must not touch
+		// it, or the minted marker is never resolved on load.
+		let mut value = serde_json::json!({
+			"seq": 1, "event_id": "ev-1", "ts": 0, "type": "assistant.message", "turn_id": "t-1",
+			"data": {"text": "", "tool_calls": [
+				{"id": "c1", "name": "inspect", "arguments": {"attachments": [
+					{"kind": "image", "mime": "image/png", "data_base64": large},
+				]}},
+			]},
+		});
+		let before = value.clone();
+		store.extract_value(&mut value).expect("extract arguments");
+		assert_eq!(value, before, "tool-call argument attachments roundtrip untouched");
+		assert!(!value.to_string().contains(BLOB_MARKER_PREFIX), "no marker minted");
+		// Same for a tool-result `details` payload.
+		let mut result = serde_json::json!({
+			"seq": 2, "event_id": "ev-2", "ts": 0, "type": "tool.result", "turn_id": "t-1",
+			"data": {"call_id": "c1", "ok": true, "details": {"attachments": [
+				{"kind": "image", "mime": "image/png", "data_base64": large},
+			]}},
+		});
+		let before = result.clone();
+		store.extract_value(&mut result).expect("extract details");
+		assert_eq!(result, before, "tool-result details attachments roundtrip untouched");
+		assert!(!result.to_string().contains(BLOB_MARKER_PREFIX), "no marker minted");
 		let _ = fs::remove_dir_all(&dir);
 	}
 }

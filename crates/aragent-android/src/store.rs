@@ -1473,6 +1473,7 @@ mod tests {
 		match &reopened.events[0].kind {
 			EventKind::ToolResult { data, .. } => {
 				let details = data.details.clone().expect("details kept");
+				assert_eq!(data.call_id, "call-1", "typed data intact on reopen");
 				assert!(
 					details.to_string().contains("truncated for persistence"),
 					"oversized subtree replaced by marker: {details}"
@@ -1480,6 +1481,145 @@ mod tests {
 			},
 			other => panic!("expected tool result, got {other:?}"),
 		}
+		drop(reopened);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn tool_call_nested_attachments_argument_roundtrips_byte_identical() {
+		use super::blob::encode_base64;
+		let dir = temp_dir("aragent-store-nested-attachments");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store
+			.create("s-nested-att", "default")
+			.await
+			.expect("create");
+		let large = encode_base64(&vec![42u8; 2048]);
+		assert!(large.len() >= super::blob::BLOB_THRESHOLD_BYTES);
+		// An attachment-shaped array under an `attachments` key inside
+		// tool-call arguments is caller payload: no blob marker may be
+		// minted for it (resolve only rewrites user-message
+		// attachments), and it must roundtrip byte-identical.
+		let arguments = serde_json::json!({
+			"attachments": [
+				{"kind": "image", "mime": "image/png", "data_base64": large},
+			],
+		});
+		let mut opened = store.open_writer("s-nested-att").await.expect("open");
+		opened
+			.writer
+			.append(EventKind::AssistantMessage {
+				turn_id: "t-1".to_string(),
+				data: aragent_engine::AssistantMessageData {
+					text: String::new(),
+					tool_calls: vec![aragent_engine::ToolCall {
+						id: "call-1".to_string(),
+						name: "inspect".to_string(),
+						arguments: arguments.clone(),
+					}],
+					reasoning: String::new(),
+					usage: None,
+					model: Some("m".to_string()),
+					synthetic: false,
+				},
+			})
+			.await
+			.expect("append tool call");
+		drop(opened);
+		let raw = fs::read_to_string(dir.join("s-nested-att.jsonl")).expect("journal bytes");
+		assert!(raw.contains(&large), "nested attachment payload stays inline in the journal");
+		assert!(!raw.contains("blob:"), "no blob marker minted for a tool payload: {raw}");
+		let reopened = store.open_writer("s-nested-att").await.expect("reopen");
+		match &reopened.events[0].kind {
+			EventKind::AssistantMessage { data, .. } => {
+				assert_eq!(data.tool_calls.len(), 1);
+				assert_eq!(
+					serde_json::to_string(&data.tool_calls[0].arguments).expect("arguments json"),
+					serde_json::to_string(&arguments).expect("before json"),
+					"nested-attachments argument roundtrips byte-identical"
+				);
+			},
+			other => panic!("expected assistant message, got {other:?}"),
+		}
+		drop(reopened);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn typed_container_overflow_append_rejects_and_journal_unchanged() {
+		let dir = temp_dir("aragent-store-typed-overflow");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store
+			.create("s-typed-overflow", "default")
+			.await
+			.expect("create");
+		let mut opened = store.open_writer("s-typed-overflow").await.expect("open");
+		opened
+			.writer
+			.append(EventKind::UserMessage {
+				turn_id: "t-1".to_string(),
+				data: aragent_engine::UserMessageData {
+					text: "first".to_string(),
+					prompt_id: None,
+					attachments: Vec::new(),
+				},
+			})
+			.await
+			.expect("append first");
+		let journal_path = dir.join("s-typed-overflow.jsonl");
+		let before = fs::read(&journal_path).expect("journal before");
+		// Overflow carried only by the typed `tool_calls` container
+		// (1M entries with empty-string id/name and empty `arguments`
+		// `Value` slots, ~35 MiB serialized): no `Value`-slot subtree
+		// is large enough to replace, so the append must reject
+		// instead of writing an over-bound or unparsable line.
+		let tool_calls = vec![
+			aragent_engine::ToolCall {
+				id: String::new(),
+				name: String::new(),
+				arguments: serde_json::json!({}),
+			};
+			1_000_000
+		];
+		let rejected = opened
+			.writer
+			.append(EventKind::AssistantMessage {
+				turn_id: "t-1".to_string(),
+				data: aragent_engine::AssistantMessageData {
+					text: String::new(),
+					tool_calls,
+					reasoning: String::new(),
+					usage: None,
+					model: None,
+					synthetic: false,
+				},
+			})
+			.await;
+		let error = rejected.expect_err("typed-container overflow must reject");
+		assert_eq!(error.message, "event is too large to persist within the journal line limit");
+		assert_eq!(
+			fs::read(&journal_path).expect("journal after"),
+			before,
+			"rejected append leaves the journal unchanged"
+		);
+		// The writer is still usable and the rejected append took no seq.
+		let appended = opened
+			.writer
+			.append(EventKind::UserMessage {
+				turn_id: "t-1".to_string(),
+				data: aragent_engine::UserMessageData {
+					text: "second".to_string(),
+					prompt_id: None,
+					attachments: Vec::new(),
+				},
+			})
+			.await
+			.expect("append after rejection");
+		assert_eq!(appended.seq, 2, "rejected append consumed no seq");
+		drop(opened);
+		let reopened = store.open_writer("s-typed-overflow").await.expect("reopen");
+		assert!(!reopened.corrupt, "rejected overflow must not poison the journal");
+		assert_eq!(reopened.events.len(), 2);
 		drop(reopened);
 		let _ = fs::remove_dir_all(&dir);
 	}

@@ -457,7 +457,8 @@ const PER_STRING_CAP_BYTES: usize = 500_000;
 /// bounded loop degenerates — many strings, or the overflow lives in
 /// numbers/containers rather than strings — a deterministic final
 /// phase shrinks every long string per pass and replaces the largest
-/// remaining container subtree with the marker until the bound holds
+/// remaining container subtree under a `details`/`arguments`
+/// arbitrary-`Value` slot with the marker until the bound holds
 /// or nothing shrinkable remains. Short (schema-skeleton) strings are
 /// never touched by the final phase, so a fitted line still parses
 /// back as its event kind. The returned event in memory is never
@@ -482,8 +483,9 @@ fn serialized_len(value: &serde_json::Value) -> usize {
 
 /// Deterministic convergence phase (see [`truncate_value_to_fit`]):
 /// every pass either halves all strings over 128 bytes or replaces the
-/// largest container subtree with [`TRUNCATED_MARKER`], so each pass
-/// strictly shrinks the serialized line and the loop terminates —
+/// largest `Value`-slot container subtree with [`TRUNCATED_MARKER`]
+/// (removing that container from candidacy), so each pass strictly
+/// shrinks or structurally reduces the line and the loop terminates —
 /// with the bound met, or with `false` when nothing shrinkable is
 /// left (the caller then rejects the append; an over-bound line is
 /// never written).
@@ -535,61 +537,129 @@ fn shrink_long_strings_once(value: &mut serde_json::Value) -> bool {
 	changed
 }
 
-/// Replaces the largest non-root container subtree (by serialized
-/// length) with the marker string. Returns whether a replacement
-/// strictly shrank the line.
+/// Replaces the largest container subtree beneath an
+/// arbitrary-`Value` slot with the marker string. Eligible slots are
+/// exactly the `details` and `arguments` keys (`ToolResultData` /
+/// `ApiError.details` and `ToolCall.arguments`, all
+/// `serde_json::Value` in the schema) and every subtree under them;
+/// typed containers — the root, `data`, `tool_calls`, `attachments`,
+/// `usage`, `error` itself — are never candidates, so replacing a
+/// candidate can never turn a typed field into a string and make the
+/// line reopen as an unparsable event. Candidates are ranked by a
+/// single-pass lower-bound size estimate (raw string lengths plus
+/// punctuation; JSON escaping only makes the true size larger)
+/// instead of re-serializing every container per pass, and only a
+/// candidate estimated larger than the marker is replaced.
 fn replace_largest_container(value: &mut serde_json::Value) -> bool {
-	#[derive(Clone)]
-	enum Seg {
-		Key(String),
+	enum Seg<'a> {
+		Key(&'a str),
 		Idx(usize),
 	}
-	fn collect(value: &serde_json::Value, path: &mut Vec<Seg>, out: &mut Vec<(Vec<Seg>, usize)>) {
+	fn digit_count(mut value: u64) -> usize {
+		let mut len = 1;
+		while value >= 10 {
+			value /= 10;
+			len += 1;
+		}
+		len
+	}
+	fn number_len(number: &serde_json::Number) -> usize {
+		if let Some(unsigned) = number.as_u64() {
+			digit_count(unsigned)
+		} else if let Some(signed) = number.as_i64() {
+			digit_count(signed.unsigned_abs()) + usize::from(signed < 0)
+		} else {
+			// Floats are rare in journal payloads; exact length here
+			// keeps the estimate a lower bound everywhere else.
+			number.to_string().len()
+		}
+	}
+	fn visit<'a>(
+		value: &'a serde_json::Value,
+		path: &mut Vec<Seg<'a>>,
+		in_value_slot: bool,
+		best: &mut Option<(Vec<Seg<'a>>, usize)>,
+	) -> usize {
 		match value {
-			serde_json::Value::Object(map) => {
-				for (key, child) in map {
-					path.push(Seg::Key(key.clone()));
-					if child.is_array() || child.is_object() {
-						out.push((path.clone(), serialized_len(child)));
-					}
-					collect(child, path, out);
-					path.pop();
+			serde_json::Value::Null => 4,
+			serde_json::Value::Bool(flag) => {
+				if *flag {
+					4
+				} else {
+					5
 				}
 			},
+			serde_json::Value::Number(number) => number_len(number),
+			serde_json::Value::String(text) => text.len().saturating_add(2),
 			serde_json::Value::Array(items) => {
-				for (index, child) in items.iter().enumerate() {
+				let mut est = 2usize;
+				for (index, item) in items.iter().enumerate() {
 					path.push(Seg::Idx(index));
-					if child.is_array() || child.is_object() {
-						out.push((path.clone(), serialized_len(child)));
+					let child_est = visit(item, path, in_value_slot, best);
+					if in_value_slot
+						&& (item.is_array() || item.is_object())
+						&& best
+							.as_ref()
+							.map_or(true, |(_, best_est)| child_est > *best_est)
+					{
+						*best = Some((path.clone(), child_est));
 					}
-					collect(child, path, out);
+					est = est.saturating_add(child_est);
 					path.pop();
 				}
+				if items.len() > 1 {
+					est = est.saturating_add(items.len() - 1);
+				}
+				est
 			},
-			_ => {},
+			serde_json::Value::Object(map) => {
+				let mut est = 2usize;
+				for (key, child) in map {
+					let child_in_value_slot = in_value_slot || key == "details" || key == "arguments";
+					path.push(Seg::Key(key.as_str()));
+					let child_est = visit(child, path, child_in_value_slot, best);
+					if child_in_value_slot
+						&& (child.is_array() || child.is_object())
+						&& best
+							.as_ref()
+							.map_or(true, |(_, best_est)| child_est > *best_est)
+					{
+						*best = Some((path.clone(), child_est));
+					}
+					// Key quotes + colon, plus the child estimate.
+					est = est.saturating_add(key.len() + 3).saturating_add(child_est);
+					path.pop();
+				}
+				if map.len() > 1 {
+					est = est.saturating_add(map.len() - 1);
+				}
+				est
+			},
 		}
 	}
 	fn at_path_mut<'a>(
 		value: &'a mut serde_json::Value,
-		path: &[Seg],
+		path: &[Seg<'_>],
 	) -> Option<&'a mut serde_json::Value> {
 		let mut current = value;
 		for seg in path {
 			current = match (current, seg) {
-				(serde_json::Value::Object(map), Seg::Key(key)) => map.get_mut(key)?,
+				(serde_json::Value::Object(map), Seg::Key(key)) => map.get_mut(*key)?,
 				(serde_json::Value::Array(items), Seg::Idx(index)) => items.get_mut(*index)?,
 				_ => return None,
 			};
 		}
 		Some(current)
 	}
-	let mut candidates: Vec<(Vec<Seg>, usize)> = Vec::new();
-	collect(value, &mut Vec::new(), &mut candidates);
-	let Some((path, len)) = candidates.into_iter().max_by_key(|(_, len)| *len) else {
+	let mut best: Option<(Vec<Seg<'_>>, usize)> = None;
+	visit(value, &mut Vec::new(), false, &mut best);
+	let Some((path, est)) = best else {
 		return false;
 	};
 	// The marker (plus its JSON quotes) must actually shrink the line.
-	if len <= TRUNCATED_MARKER.len() + 2 {
+	// The estimate is a lower bound on the true serialized length, so
+	// exceeding the marker here guarantees a strict shrink.
+	if est <= TRUNCATED_MARKER.len() + 2 {
 		return false;
 	}
 	let Some(slot) = at_path_mut(value, &path) else {
@@ -1012,6 +1082,75 @@ mod tests {
 		assert_eq!(value["type"], "tool.result", "schema skeleton strings kept");
 		assert_eq!(value["seq"], 7);
 		assert!(line.contains(TRUNCATED_MARKER), "oversized subtree replaced: {line}");
+	}
+
+	#[test]
+	fn truncate_replaces_details_not_typed_data() {
+		use aragent_engine::ToolResultData;
+		// Real serialized shape: overflow under `data.details` (a
+		// `Value` slot). The `data` object itself is the largest typed
+		// container on the line; replacing it (the old behavior) would
+		// make the line reopen as unparsable. Only the `details`
+		// subtree may be replaced, leaving `data` intact.
+		let numbers: Vec<serde_json::Value> = (0..200_000).map(|n| serde_json::json!(n)).collect();
+		let mut value = serde_json::json!({
+			"type": "tool.result",
+			"seq": 7,
+			"turn_id": "t-1",
+			"data": {"call_id": "call-1", "ok": true, "details": {"readings": numbers}},
+		});
+		assert!(serde_json::to_string(&value).expect("before").len() > 10_000);
+		assert!(truncate_value_to_fit(&mut value, 10_000), "overflow converged");
+		let line = serde_json::to_string(&value).expect("value json");
+		assert!(line.len() <= 10_000, "bounded line: {} bytes", line.len());
+		assert!(value["data"].is_object(), "typed data container intact: {line}");
+		assert_eq!(
+			value["data"]["details"],
+			serde_json::json!(TRUNCATED_MARKER),
+			"Value slot replaced by marker: {line}"
+		);
+		let data: ToolResultData =
+			serde_json::from_value(value["data"].clone()).expect("data reopens as ToolResultData");
+		assert_eq!(data.call_id, "call-1");
+		assert_eq!(data.details, Some(serde_json::json!(TRUNCATED_MARKER)));
+	}
+
+	#[test]
+	fn truncate_reports_false_when_overflow_lives_only_in_typed_containers() {
+		// Many typed `tool_calls` entries, each with an empty
+		// `arguments` (the only `Value` slot present, far below
+		// marker size) and short schema strings: nothing may be
+		// replaced, so the bound is reported unmet (`false`) and the
+		// value is left structurally intact for the caller to reject.
+		let tool_calls: Vec<serde_json::Value> = (0..5_000)
+			.map(|_| serde_json::json!({"id": "c1", "name": "probe", "arguments": {}}))
+			.collect();
+		let mut value = serde_json::json!({
+			"type": "assistant.message",
+			"seq": 9,
+			"turn_id": "t-1",
+			"data": {"text": "hi", "tool_calls": tool_calls},
+		});
+		assert!(serde_json::to_string(&value).expect("before").len() > 10_000);
+		assert!(
+			!truncate_value_to_fit(&mut value, 10_000),
+			"typed-container overflow must report false"
+		);
+		assert_eq!(
+			value["data"]["tool_calls"]
+				.as_array()
+				.expect("tool_calls array")
+				.len(),
+			5_000,
+			"typed tool_calls container untouched"
+		);
+		assert_eq!(value["data"]["text"], "hi");
+		assert!(
+			!serde_json::to_string(&value)
+				.expect("after")
+				.contains(TRUNCATED_MARKER),
+			"no marker stamped into typed containers"
+		);
 	}
 
 	#[test]
