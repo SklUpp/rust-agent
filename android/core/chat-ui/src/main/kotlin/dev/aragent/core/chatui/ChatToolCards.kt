@@ -1588,8 +1588,7 @@ fun ApprovalArgsPreview(
                     ) {
                         Text(
                             text = args,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
+                            style = AragentMono.body,
                         )
                     }
                 }

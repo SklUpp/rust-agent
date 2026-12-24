@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -63,7 +65,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
+import dev.aragent.core.ui.AragentMono
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -349,9 +351,8 @@ internal fun ApprovalCard(
                 if (detailsExpanded) {
                     Text(
                         text = stringResource(R.string.approval_call_id_label) + ": " + approval.callId,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = AragentMono.label,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -521,18 +522,19 @@ internal fun AskCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = {
-                                    val current = selections[question.id].orEmpty()
-                                    selections = selections + (
-                                        question.id to if (question.multi) {
-                                            if (selected) current - option.label else current + option.label
-                                        } else {
-                                            listOf(option.label)
-                                        }
-                                        )
-                                },
-                            ),
+                            .selectable(
+                                selected = selected,
+                                role = if (question.multi) Role.Checkbox else Role.RadioButton,
+                            ) {
+                                val current = selections[question.id].orEmpty()
+                                selections = selections + (
+                                    question.id to if (question.multi) {
+                                        if (selected) current - option.label else current + option.label
+                                    } else {
+                                        listOf(option.label)
+                                    }
+                                    )
+                            },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (question.multi) {
@@ -556,8 +558,7 @@ internal fun AskCard(
                             if (option.preview.isNotBlank()) {
                                 Text(
                                     text = option.preview,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
+                                    style = AragentMono.body,
                                 )
                             }
                         }
@@ -1137,8 +1138,7 @@ private fun SessionRow(
                 }
                 Text(
                     text = path,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
+                    style = AragentMono.body,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1566,8 +1566,7 @@ private fun CopyableInfoRow(
             SelectionContainer {
                 Text(
                     text = value,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                    style = if (monospace) AragentMono.body else MaterialTheme.typography.bodySmall,
                 )
             }
         }
