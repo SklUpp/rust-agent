@@ -613,6 +613,16 @@ pub struct SessionSnapshot {
 	pub timeline: Vec<TimelineItem>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub last_model: Option<String>,
+	/// Replay watermark folded from the raw journal events
+	/// (pre-projection max `seq`/`ts`): timeline rows alone undercount
+	/// both — a merged tool row keeps its call-site `seq`/`ts`
+	/// (`finished_at` aside) and synthetic assistant rows project no
+	/// row at all — so clients seeding replay dedup from the timeline
+	/// could double-apply the tail. `None` on an empty journal.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub last_seq: Option<u64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub last_event_ts: Option<u64>,
 	#[serde(default)]
 	pub corrupt: bool,
 }

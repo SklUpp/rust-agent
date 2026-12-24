@@ -280,7 +280,6 @@ impl SessionLog for JsonlSessionStore {
 			.map_err(blocking_error)?
 	}
 
-
 	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
 		let path = self.session_path(session_id)?;
 		let header = SessionHeader::new(session_id, workspace);
@@ -305,7 +304,6 @@ impl SessionLog for JsonlSessionStore {
 		let _ = write_meta(&meta_path, &SessionMeta::empty(line.len() as u64));
 		Ok(header)
 	}
-
 
 	async fn delete(&self, session_id: &str) -> Result<()> {
 		let path = self.session_path(session_id)?;
@@ -1301,8 +1299,8 @@ mod tests {
 			.expect("event line")
 			.len();
 		assert!(
-			event_line_len <= super::journal::MAX_EVENT_LINE_BYTES,
-			"persisted line bounded: {event_line_len}"
+			event_line_len <= super::journal::MAX_EVENT_LINE_BYTES - 1,
+			"persisted line bounded to reader-accepted content: {event_line_len}"
 		);
 		// Reopen must succeed: the session never self-poisons to corrupt.
 		let reopened = store.open_writer("s-big").await.expect("reopen oversized");
@@ -1314,6 +1312,173 @@ mod tests {
 				assert!(data.text.len() < big.len(), "text actually cut");
 			},
 			other => panic!("expected user message, got {other:?}"),
+		}
+		drop(reopened);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn rewind_prefix_resolves_blobbed_attachments() {
+		use super::blob::encode_base64;
+		let dir = temp_dir("aragent-store-rewind-blob");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store
+			.create("s-rewind-blob", "default")
+			.await
+			.expect("create");
+		let payload: Vec<u8> = (0u16..3000).map(|n| (n % 251) as u8).collect();
+		let encoded = encode_base64(&payload);
+		let mut opened = store.open_writer("s-rewind-blob").await.expect("open");
+		opened
+			.writer
+			.append(EventKind::UserMessage {
+				turn_id: "t-blob".to_string(),
+				data: aragent_engine::UserMessageData {
+					text: "first with attachment".to_string(),
+					prompt_id: Some("p-1".to_string()),
+					attachments: vec![aragent_engine::Attachment {
+						kind: "image".to_string(),
+						mime: "image/png".to_string(),
+						name: None,
+						data_base64: encoded.clone(),
+					}],
+				},
+			})
+			.await
+			.expect("user with attachment");
+		opened
+			.writer
+			.append(assistant("answer", Some("m")))
+			.await
+			.expect("assistant");
+		opened
+			.writer
+			.append(user("second"))
+			.await
+			.expect("rewind target");
+		// Active-session rewind: the returned prefix feeds live history,
+		// so its attachment must come back resolved, not as `blob:<sha>`.
+		let rewound = opened.writer.truncate_before(3).await.expect("truncate");
+		assert_eq!(rewound.events.len(), 2);
+		match &rewound.events[0].kind {
+			EventKind::UserMessage { data, .. } => {
+				assert_eq!(
+					data.attachments[0].data_base64, encoded,
+					"prefix attachment restored inline by rewind"
+				);
+			},
+			other => panic!("expected user message, got {other:?}"),
+		}
+		drop(opened);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn tool_call_data_base64_argument_roundtrips_byte_identical() {
+		use super::blob::encode_base64;
+		let dir = temp_dir("aragent-store-toolarg");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-toolarg", "default").await.expect("create");
+		let large = encode_base64(&vec![42u8; 2048]);
+		assert!(large.len() >= super::blob::BLOB_THRESHOLD_BYTES);
+		let arguments = serde_json::json!({
+			"data_base64": large,
+			"nested": {"data_base64": large, "kind": "image", "mime": "image/png"},
+		});
+		let mut opened = store.open_writer("s-toolarg").await.expect("open");
+		opened
+			.writer
+			.append(EventKind::AssistantMessage {
+				turn_id: "t-1".to_string(),
+				data: aragent_engine::AssistantMessageData {
+					text: String::new(),
+					tool_calls: vec![aragent_engine::ToolCall {
+						id: "call-1".to_string(),
+						name: "inspect".to_string(),
+						arguments: arguments.clone(),
+					}],
+					reasoning: String::new(),
+					usage: None,
+					model: Some("m".to_string()),
+					synthetic: false,
+				},
+			})
+			.await
+			.expect("append tool call");
+		drop(opened);
+		let raw = fs::read_to_string(dir.join("s-toolarg.jsonl")).expect("journal bytes");
+		assert!(raw.contains(&large), "tool argument stays inline in the journal");
+		assert!(!raw.contains("blob:"), "no blob marker minted for a tool payload: {raw}");
+		let reopened = store.open_writer("s-toolarg").await.expect("reopen");
+		match &reopened.events[0].kind {
+			EventKind::AssistantMessage { data, .. } => {
+				assert_eq!(data.tool_calls.len(), 1);
+				assert_eq!(
+					serde_json::to_string(&data.tool_calls[0].arguments).expect("arguments json"),
+					serde_json::to_string(&arguments).expect("before json"),
+					"tool-call argument roundtrips byte-identical"
+				);
+			},
+			other => panic!("expected assistant message, got {other:?}"),
+		}
+		drop(reopened);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn numeric_heavy_overflow_event_reopens_non_corrupt() {
+		let dir = temp_dir("aragent-store-numeric");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-numeric", "default").await.expect("create");
+		let mut opened = store.open_writer("s-numeric").await.expect("open");
+		// ~40 MiB of numbers, no long strings: line-halving cannot fix
+		// this; the deterministic container replacement must bound it.
+		let readings: Vec<serde_json::Value> = vec![serde_json::json!(123_456_789u64); 4_200_000];
+		let appended = opened
+			.writer
+			.append(EventKind::ToolResult {
+				turn_id: "t-1".to_string(),
+				data: aragent_engine::ToolResultData {
+					call_id: "call-1".to_string(),
+					name: Some("probe".to_string()),
+					ok: true,
+					content: None,
+					error: None,
+					truncated: false,
+					edit_context_before: None,
+					edit_context_after: None,
+					details: Some(serde_json::json!({"readings": readings})),
+				},
+			})
+			.await
+			.expect("append numeric-heavy");
+		assert_eq!(appended.seq, 1);
+		drop(opened);
+		let raw = fs::read(&dir.join("s-numeric.jsonl")).expect("journal bytes");
+		let event_line_len = raw
+			.split(|byte| *byte == b'\n')
+			.nth(1)
+			.expect("event line")
+			.len();
+		assert!(
+			event_line_len <= super::journal::MAX_EVENT_LINE_BYTES - 1,
+			"persisted line bounded to reader-accepted content: {event_line_len}"
+		);
+		let reopened = store
+			.open_writer("s-numeric")
+			.await
+			.expect("reopen numeric-heavy");
+		assert!(!reopened.corrupt, "numeric-heavy overflow must not self-poison");
+		assert_eq!(reopened.events.len(), 1);
+		match &reopened.events[0].kind {
+			EventKind::ToolResult { data, .. } => {
+				let details = data.details.clone().expect("details kept");
+				assert!(
+					details.to_string().contains("truncated for persistence"),
+					"oversized subtree replaced by marker: {details}"
+				);
+			},
+			other => panic!("expected tool result, got {other:?}"),
 		}
 		drop(reopened);
 		let _ = fs::remove_dir_all(&dir);

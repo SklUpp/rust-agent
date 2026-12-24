@@ -229,9 +229,21 @@ impl SessionWriter for JsonlSessionWriter {
 		let mut value = serde_json::to_value(&event).map_err(serialize_error)?;
 		self.blobs.extract_value(&mut value)?;
 		let mut line = serde_json::to_string(&value).map_err(serialize_error)?;
-		if line.len() > MAX_EVENT_LINE_BYTES {
-			truncate_value_to_fit(&mut value, MAX_EVENT_LINE_BYTES);
+		// The reader's cap counts content + `\n`, so a line the reader
+		// accepts has content <= MAX_EVENT_LINE_BYTES - 1. Bound to
+		// that, and never write a line still over it: after the
+		// truncate guard, reject rather than self-poison the journal
+		// into a corrupt reopen.
+		let bound = MAX_EVENT_LINE_BYTES - 1;
+		if line.len() > bound {
+			truncate_value_to_fit(&mut value, bound);
 			line = serde_json::to_string(&value).map_err(serialize_error)?;
+			if line.len() > bound {
+				return Err(ApiError::new(
+					ErrorCode::InvalidRequest,
+					"event is too large to persist within the journal line limit",
+				));
+			}
 		}
 		line.push('\n');
 		let line_len = line.len() as u64;
@@ -397,6 +409,13 @@ impl SessionWriter for JsonlSessionWriter {
 		self.next_seq = prefix.last().map_or(1, |kept| kept.seq + 1);
 		self.meta = meta_from_events(&prefix, self.size);
 		let _ = write_meta(&self.meta_path, &self.meta);
+		// The kept prefix was parsed straight off the journal lines, so
+		// attachment payloads still carry `blob:<sha256>` markers. The
+		// engine folds this prefix into live history (image data URIs,
+		// decode checks), so resolve exactly like the open path does —
+		// an unresolved marker would reach the provider as invalid
+		// image data.
+		self.blobs.resolve_events(&mut prefix);
 		Ok(RewoundJournal { events: prefix, text, prompt_id })
 	}
 }
@@ -406,22 +425,153 @@ const TRUNCATED_MARKER: &str = "...[truncated for persistence]";
 /// Per-string hard cap (bytes) applied first by the truncate guard,
 /// mirroring OMP `truncateForPersistence` (500k chars per string field).
 const PER_STRING_CAP_BYTES: usize = 500_000;
-/// Iteratively bounds a serialized event value to `max_bytes`: first
-/// caps every over-long string at [`PER_STRING_CAP_BYTES`], then halves
-/// the longest remaining string value (values only; schema keys are
-/// short and fixed) until the line fits. Bounded iterations; the
-/// returned event in memory is never mutated — only the journal line.
-fn truncate_value_to_fit(value: &mut serde_json::Value, max_bytes: usize) {
+/// Iteratively bounds a serialized event value to `max_bytes` and
+/// reports whether it now fits. First caps every over-long string at
+/// [`PER_STRING_CAP_BYTES`], then halves the longest remaining string
+/// value (values only; schema keys are short and fixed). If that
+/// bounded loop degenerates — many strings, or the overflow lives in
+/// numbers/containers rather than strings — a deterministic final
+/// phase shrinks every long string per pass and replaces the largest
+/// remaining container subtree with the marker until the bound holds
+/// or nothing shrinkable remains. Short (schema-skeleton) strings are
+/// never touched by the final phase, so a fitted line still parses
+/// back as its event kind. The returned event in memory is never
+/// mutated — only the journal line; `false` means the caller must
+/// reject the append instead of writing an over-bound line.
+fn truncate_value_to_fit(value: &mut serde_json::Value, max_bytes: usize) -> bool {
 	cap_long_strings(value, PER_STRING_CAP_BYTES);
 	for _ in 0..64 {
-		let line_len = serde_json::to_string(value).map_or(usize::MAX, |line| line.len());
-		if line_len <= max_bytes {
-			return;
+		if serialized_len(value) <= max_bytes {
+			return true;
 		}
 		if !halve_longest_string(value) {
-			return;
+			break;
 		}
 	}
+	force_fit(value, max_bytes)
+}
+
+fn serialized_len(value: &serde_json::Value) -> usize {
+	serde_json::to_string(value).map_or(usize::MAX, |line| line.len())
+}
+
+/// Deterministic convergence phase (see [`truncate_value_to_fit`]):
+/// every pass either halves all strings over 128 bytes or replaces the
+/// largest container subtree with [`TRUNCATED_MARKER`], so each pass
+/// strictly shrinks the serialized line and the loop terminates —
+/// with the bound met, or with `false` when nothing shrinkable is
+/// left (the caller then rejects the append; an over-bound line is
+/// never written).
+fn force_fit(value: &mut serde_json::Value, max_bytes: usize) -> bool {
+	for _ in 0..256 {
+		if serialized_len(value) <= max_bytes {
+			return true;
+		}
+		if shrink_long_strings_once(value) {
+			continue;
+		}
+		if replace_largest_container(value) {
+			continue;
+		}
+		return false;
+	}
+	serialized_len(value) <= max_bytes
+}
+
+/// Halves every string over 128 bytes (the truncate guard's lossy
+/// payload strings); shorter strings — schema skeleton like the
+/// event `type`, ids — stay untouched so the fitted line still
+/// deserializes as the intended event. Returns whether anything shrank.
+fn shrink_long_strings_once(value: &mut serde_json::Value) -> bool {
+	fn visit(value: &mut serde_json::Value, changed: &mut bool) {
+		match value {
+			serde_json::Value::String(text) => {
+				if text.len() > 128 {
+					let half = text.len() / 2;
+					truncate_string(text, half);
+					*changed = true;
+				}
+			},
+			serde_json::Value::Array(items) => {
+				for item in items {
+					visit(item, changed);
+				}
+			},
+			serde_json::Value::Object(map) => {
+				for (_, child) in map.iter_mut() {
+					visit(child, changed);
+				}
+			},
+			_ => {},
+		}
+	}
+	let mut changed = false;
+	visit(value, &mut changed);
+	changed
+}
+
+/// Replaces the largest non-root container subtree (by serialized
+/// length) with the marker string. Returns whether a replacement
+/// strictly shrank the line.
+fn replace_largest_container(value: &mut serde_json::Value) -> bool {
+	#[derive(Clone)]
+	enum Seg {
+		Key(String),
+		Idx(usize),
+	}
+	fn collect(value: &serde_json::Value, path: &mut Vec<Seg>, out: &mut Vec<(Vec<Seg>, usize)>) {
+		match value {
+			serde_json::Value::Object(map) => {
+				for (key, child) in map {
+					path.push(Seg::Key(key.clone()));
+					if child.is_array() || child.is_object() {
+						out.push((path.clone(), serialized_len(child)));
+					}
+					collect(child, path, out);
+					path.pop();
+				}
+			},
+			serde_json::Value::Array(items) => {
+				for (index, child) in items.iter().enumerate() {
+					path.push(Seg::Idx(index));
+					if child.is_array() || child.is_object() {
+						out.push((path.clone(), serialized_len(child)));
+					}
+					collect(child, path, out);
+					path.pop();
+				}
+			},
+			_ => {},
+		}
+	}
+	fn at_path_mut<'a>(
+		value: &'a mut serde_json::Value,
+		path: &[Seg],
+	) -> Option<&'a mut serde_json::Value> {
+		let mut current = value;
+		for seg in path {
+			current = match (current, seg) {
+				(serde_json::Value::Object(map), Seg::Key(key)) => map.get_mut(key)?,
+				(serde_json::Value::Array(items), Seg::Idx(index)) => items.get_mut(*index)?,
+				_ => return None,
+			};
+		}
+		Some(current)
+	}
+	let mut candidates: Vec<(Vec<Seg>, usize)> = Vec::new();
+	collect(value, &mut Vec::new(), &mut candidates);
+	let Some((path, len)) = candidates.into_iter().max_by_key(|(_, len)| *len) else {
+		return false;
+	};
+	// The marker (plus its JSON quotes) must actually shrink the line.
+	if len <= TRUNCATED_MARKER.len() + 2 {
+		return false;
+	}
+	let Some(slot) = at_path_mut(value, &path) else {
+		return false;
+	};
+	*slot = serde_json::Value::String(TRUNCATED_MARKER.to_string());
+	true
 }
 
 fn cap_long_strings(value: &mut serde_json::Value, cap: usize) {
@@ -460,11 +610,12 @@ fn halve_longest_string(value: &mut serde_json::Value) -> bool {
 		return false;
 	};
 	if text.len() <= 64 {
-		// Marker would not shrink it; emptying always makes progress.
-		text.clear();
-	} else {
-		truncate_string(text, text.len() / 2);
+		// No string worth cutting remains; the force phase takes over
+		// (clearing short strings here could erase schema skeleton).
+		return false;
 	}
+	let half = text.len() / 2;
+	truncate_string(text, half);
 	true
 }
 
@@ -798,5 +949,52 @@ mod tests {
 		assert!(text.is_char_boundary(text.len() - TRUNCATED_MARKER.len()));
 		assert!(text.ends_with(TRUNCATED_MARKER));
 		assert!(std::str::from_utf8(text.as_bytes()).is_ok());
+	}
+
+	#[test]
+	fn reader_accepts_exact_cap_line_and_rejects_one_over() {
+		// The reader cap counts content + `\n`: content of cap-1 fits
+		// exactly, content of cap is TooLong. The writer bounds content
+		// to MAX_EVENT_LINE_BYTES - 1 to match.
+		let cap = 16usize;
+		let mut out = Vec::new();
+		let mut exact = std::io::Cursor::new(vec![b'x'; cap - 1]);
+		exact.get_mut().push(b'\n');
+		let line = read_line_into(&mut exact, cap, &mut out).expect("line");
+		assert!(line.terminated() && !line.too_long(), "cap-1 content + newline accepted");
+		assert_eq!(out.len(), cap);
+		let mut over = std::io::Cursor::new(vec![b'x'; cap]);
+		over.get_mut().push(b'\n');
+		let line = read_line_into(&mut over, cap, &mut out).expect("line");
+		assert!(line.too_long(), "cap content + newline exceeds the reader cap");
+	}
+
+	#[test]
+	fn truncate_value_to_fit_bounds_non_string_heavy_overflow() {
+		// Overflow carried by numbers (no long strings to halve): the
+		// deterministic phase must still converge by replacing the
+		// oversized container, keeping short schema strings intact.
+		let numbers: Vec<serde_json::Value> = (0..200_000).map(|n| serde_json::json!(n)).collect();
+		let mut value = serde_json::json!({
+			"type": "tool.result",
+			"seq": 7,
+			"details": {"readings": numbers},
+		});
+		assert!(serde_json::to_string(&value).expect("before").len() > 10_000);
+		assert!(truncate_value_to_fit(&mut value, 10_000), "overflow converged");
+		let line = serde_json::to_string(&value).expect("value json");
+		assert!(line.len() <= 10_000, "bounded line: {} bytes", line.len());
+		assert_eq!(value["type"], "tool.result", "schema skeleton strings kept");
+		assert_eq!(value["seq"], 7);
+		assert!(line.contains(TRUNCATED_MARKER), "oversized subtree replaced: {line}");
+	}
+
+	#[test]
+	fn truncate_value_to_fit_reports_hopeless_bound() {
+		// A bound smaller than the schema skeleton itself cannot be
+		// met without destroying the event shape: report `false` so
+		// the caller rejects instead of writing an over-bound line.
+		let mut value = serde_json::json!({"type": "user.message", "seq": 1});
+		assert!(!truncate_value_to_fit(&mut value, 4));
 	}
 }

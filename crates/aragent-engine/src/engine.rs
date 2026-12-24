@@ -2369,6 +2369,10 @@ impl AppHost {
 			},
 			_ => None,
 		});
+		// Replay watermark from the raw events, pre-projection: the
+		// timeline undercounts (merged tool rows keep call-site
+		// seq/ts), so clients must not re-derive it from `timeline`.
+		let (last_seq, last_event_ts) = crate::ports::journal_watermark(&events);
 		let snapshot = SessionSnapshot {
 			header,
 			interrupted_calls,
@@ -2378,6 +2382,8 @@ impl AppHost {
 			stats: Some(stats),
 			timeline,
 			last_model,
+			last_seq,
+			last_event_ts,
 			corrupt,
 		};
 		if corrupt {

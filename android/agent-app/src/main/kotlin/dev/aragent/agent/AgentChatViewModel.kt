@@ -928,7 +928,14 @@ class AgentChatViewModel(
         }.orEmpty()
         val timelineItems = (session["timeline"] as? JsonArray)
             ?.mapNotNull { it as? JsonObject }
-        val replay = timelineItems?.let { mapTimelineItems(it, interruptedTurns) }
+        val replay = timelineItems?.let {
+            mapTimelineItems(
+                it,
+                interruptedTurns,
+                session.longOrNull("last_seq"),
+                session.longOrNull("last_event_ts"),
+            )
+        }
             ?: replayTimeline(emptyList(), interrupted, interruptedTurns)
         saveCurrentDraft()
         pendingPartialArgs.clear()
@@ -1508,11 +1515,17 @@ class AgentChatViewModel(
     private fun mapTimelineItems(
         items: List<JsonObject>,
         interruptedTurns: List<String>,
+        snapshotLastSeq: Long? = null,
+        snapshotLastEventTs: Long? = null,
     ): ReplayTimelineResult {
-        // Watermark/epoch derive from the timeline rows themselves: every
-        // watermark-gated durable kind (user/assistant/tool-result/
-        // turn-finished/compacted) projects a timeline item carrying its
-        // seq+ts, so the snapshot needs no second `events` copy.
+        // Watermark prefers the engine snapshot scalars (`last_seq` /
+        // `last_event_ts`, folded pre-projection over the raw journal
+        // events): timeline rows alone undercount — a merged tool row
+        // keeps its call-site seq/ts (the result's seq appears in no
+        // row) and synthetic assistant rows project nothing, so a
+        // timeline-derived cursor would let replay double-apply the
+        // tail. The timeline-derived values remain only as the
+        // fallback for older engines that send no scalars.
         var maxSeq = -1L
         var lastEventTs: Long? = null
         messageSeqById.clear()
@@ -1639,12 +1652,12 @@ class AgentChatViewModel(
                         id = "interrupted-$turnId",
                         role = "cancel",
                         text = "interrupted turn $turnId (no turn.finished)",
-                        createdAt = lastEventTs ?: nowMs(),
+                        createdAt = snapshotLastEventTs ?: lastEventTs ?: nowMs(),
                     ),
                 )
             }
         }
-        return ReplayTimelineResult(entries, maxSeq)
+        return ReplayTimelineResult(entries, snapshotLastSeq ?: maxSeq)
     }
 
     private fun resetReplayWatermark(sessionId: String? = null, maxSeq: Long = -1L) {

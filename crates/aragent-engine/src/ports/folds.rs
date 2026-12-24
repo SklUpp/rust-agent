@@ -248,6 +248,20 @@ pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
 	stats
 }
 
+/// Replay watermark over the raw journal events, computed
+/// pre-projection: `(max seq, max ts)`, each `None` for an empty
+/// journal. Timeline rows cannot substitute: a merged tool row keeps
+/// its call-site `seq`/`ts` (the result's instant rides only in
+/// `finished_at`, its seq nowhere), unfinished/synthetic rows project
+/// nothing, and a trailing durable event with no row of its own would
+/// leave a timeline-derived watermark short — replay would then
+/// accept (double-apply) events already folded into the snapshot.
+/// Clients seed their dedup cursor from these scalars instead.
+#[must_use]
+pub fn journal_watermark(events: &[JournalEvent]) -> (Option<u64>, Option<u64>) {
+	(events.iter().map(|event| event.seq).max(), events.iter().map(|event| event.ts).max())
+}
+
 /// Timeline projection folded from durable journal events in journal order:
 /// messages and turn notices in event order, tool rows at their call site
 /// merged in place with the matching result (`finished` marks resolution).
@@ -436,3 +450,101 @@ pub fn project_timeline_forked(events: &[JournalEvent], boundary: u64) -> Vec<Ti
 	items
 }
 
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::domain::{AssistantMessageData, ToolCall, ToolResultData, UserMessageData};
+
+	fn event(seq: u64, ts: u64, kind: EventKind) -> JournalEvent {
+		JournalEvent { seq, event_id: format!("ev-{seq}"), ts, kind }
+	}
+
+	fn row_seq_ts(item: &TimelineItem) -> (u64, u64) {
+		match item {
+			TimelineItem::Message { seq, ts, .. }
+			| TimelineItem::Tool { seq, ts, .. }
+			| TimelineItem::Notice { seq, ts, .. }
+			| TimelineItem::Compaction { seq, ts, .. } => (*seq, *ts),
+		}
+	}
+
+	#[test]
+	fn watermark_covers_merged_tool_result_and_synthetic_tail() {
+		let events = vec![
+			event(
+				1,
+				100,
+				EventKind::UserMessage {
+					turn_id: "t1".to_string(),
+					data: UserMessageData {
+						text: "hi".to_string(),
+						prompt_id: None,
+						attachments: Vec::new(),
+					},
+				},
+			),
+			event(
+				2,
+				200,
+				EventKind::AssistantMessage {
+					turn_id: "t1".to_string(),
+					data: AssistantMessageData {
+						text: String::new(),
+						tool_calls: vec![ToolCall {
+							id: "call-1".to_string(),
+							name: "probe".to_string(),
+							arguments: Value::Null,
+						}],
+						reasoning: String::new(),
+						usage: None,
+						model: Some("m".to_string()),
+						synthetic: false,
+					},
+				},
+			),
+			event(
+				3,
+				300,
+				EventKind::ToolResult {
+					turn_id: "t1".to_string(),
+					data: ToolResultData {
+						call_id: "call-1".to_string(),
+						name: Some("probe".to_string()),
+						ok: true,
+						content: Some("done".to_string()),
+						error: None,
+						truncated: false,
+						edit_context_before: None,
+						edit_context_after: None,
+						details: None,
+					},
+				},
+			),
+			event(
+				4,
+				400,
+				EventKind::AssistantMessage {
+					turn_id: "t1".to_string(),
+					data: AssistantMessageData {
+						text: String::new(),
+						tool_calls: Vec::new(),
+						reasoning: String::new(),
+						usage: None,
+						model: None,
+						synthetic: true,
+					},
+				},
+			),
+		];
+		// The timeline alone undercounts: the merged tool row keeps
+		// call-site seq/ts (2/200, result only in `finished_at`) and
+		// the synthetic tail projects no row.
+		let timeline = project_timeline(&events);
+		let timeline_max_seq = timeline.iter().map(|item| row_seq_ts(item).0).max();
+		let timeline_last_ts = timeline.iter().last().map(|item| row_seq_ts(item).1);
+		assert_eq!(timeline_max_seq, Some(2), "timeline undercounts seq");
+		assert_eq!(timeline_last_ts, Some(200), "timeline undercounts ts");
+		assert_eq!(journal_watermark(&events), (Some(4), Some(400)));
+		assert_eq!(journal_watermark(&[]), (None, None));
+	}
+}

@@ -19,8 +19,8 @@ mod sanitize;
 
 pub(crate) use folds::add_usage;
 pub use folds::{
-	interrupted_tool_calls, interrupted_turns, project_timeline, project_timeline_forked,
-	session_stats, turn_summaries, turn_summaries_forked,
+	interrupted_tool_calls, interrupted_turns, journal_watermark, project_timeline,
+	project_timeline_forked, session_stats, turn_summaries, turn_summaries_forked,
 };
 pub use history::{
 	COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_UNAVAILABLE, HistorySnapshot, MAX_PROMPT_RECORDS,
