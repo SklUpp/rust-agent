@@ -43,39 +43,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - name: Cache Rust toolchain
-        uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
-            ~/.rustup/settings.toml
-            ~/.rustup/update-hashes
-          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-x86_64-v1
-      - name: Install pinned Rust toolchain
-        run: |
-          set -euo pipefail
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
-              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
-            . "$HOME/.cargo/env"
-          fi
-          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
-            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
-          fi
-          rustup default "$RUST_TOOLCHAIN"
-          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
-          echo "$toolchain_bin" >> "$GITHUB_PATH"
-          echo "Using Rust toolchain: $(rustc +"$RUST_TOOLCHAIN" --version)"
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: standalone-runtime-host-default
-          cache-on-failure: true
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          rustup-cache-suffix: x86_64
+          cargo-cache-key: standalone-runtime-host-default
+          with-nextest: "true"
       - name: Refresh patch-level security crates in Cargo.lock (manual dispatch only)
         if: github.event_name == 'workflow_dispatch' && inputs.refresh_patch_lock
         run: |
@@ -127,39 +102,14 @@ jobs:
             install_nextest: true
             cmd: cargo nextest run --locked -p aragent --features test-support --test mcp_filesystem_smoke
     steps:
-      - uses: actions/checkout@v4
-      - name: Cache Rust toolchain
-        uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
-            ~/.rustup/settings.toml
-            ~/.rustup/update-hashes
-          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-x86_64-v1
-      - name: Install pinned Rust toolchain
-        run: |
-          set -euo pipefail
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
-              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
-            . "$HOME/.cargo/env"
-          fi
-          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
-            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
-          fi
-          rustup default "$RUST_TOOLCHAIN"
-          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
-          echo "$toolchain_bin" >> "$GITHUB_PATH"
-      - name: Install cargo-nextest
-        if: matrix.install_nextest
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: standalone-runtime-feat-${{ matrix.name }}
-          cache-on-failure: true
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          rustup-cache-suffix: x86_64
+          cargo-cache-key: standalone-runtime-feat-${{ matrix.name }}
+          with-nextest: ${{ matrix.install_nextest }}
       - name: Run ${{ matrix.name }}
         run: ${{ matrix.cmd }}
 
@@ -168,44 +118,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
-      - name: Cache Rust toolchain with Android target
-        uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - name: Setup Rust toolchain
+        id: setup-rust
+        uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
-            ~/.rustup/settings.toml
-            ~/.rustup/update-hashes
-          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-android-v1
-      - name: Install pinned Rust toolchain with Android target
-        run: |
-          set -euo pipefail
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
-              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
-            . "$HOME/.cargo/env"
-          fi
-          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
-            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
-          fi
-          rustup default "$RUST_TOOLCHAIN"
-          if ! rustup target list --toolchain "$RUST_TOOLCHAIN" --installed \
-            | grep -qx aarch64-linux-android; then
-            rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
-          fi
-          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
-          echo "$toolchain_bin" >> "$GITHUB_PATH"
-          echo "Using Rust toolchain: $(rustc +"$RUST_TOOLCHAIN" --version)"
-      - name: Install NDK ${{ env.NDK_VERSION }}
-        uses: nttld/setup-ndk@v1
-        id: setup-ndk
-        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          target: aarch64-linux-android
+          rustup-cache-suffix: android
+          cargo-cache-key: standalone-runtime-android-release
           ndk-version: ${{ env.NDK_VERSION }}
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: standalone-runtime-android-release
-          cache-on-failure: true
       - name: Refresh patch-level security crates in Cargo.lock (manual dispatch only)
         if: github.event_name == 'workflow_dispatch' && inputs.refresh_patch_lock
         run: |
@@ -213,7 +135,7 @@ jobs:
           cargo update --ignore-rust-version -p url -p form_urlencoded
       - name: Build arag for aarch64-linux-android
         env:
-          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          NDK_HOME: ${{ steps.setup-rust.outputs.ndk-path }}
         run: |
           set -euo pipefail
           API="$ANDROID_API"
@@ -252,46 +174,19 @@ jobs:
       matrix:
         feature: [local-embeddings, direct-providers]
     steps:
-      - uses: actions/checkout@v4
-      - name: Cache Rust toolchain with Android target
-        uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - name: Setup Rust toolchain
+        id: setup-rust
+        uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.rustup/toolchains/${{ env.RUST_TOOLCHAIN }}-x86_64-unknown-linux-gnu
-            ~/.rustup/settings.toml
-            ~/.rustup/update-hashes
-          key: ${{ runner.os }}-rustup-${{ env.RUST_TOOLCHAIN }}-android-v1
-      - name: Install pinned Rust toolchain with Android target
-        run: |
-          set -euo pipefail
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
-              | sh -s -- -y --default-toolchain "$RUST_TOOLCHAIN" --profile minimal
-            . "$HOME/.cargo/env"
-          fi
-          if ! rustc +"$RUST_TOOLCHAIN" --version >/dev/null 2>&1; then
-            rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
-          fi
-          rustup default "$RUST_TOOLCHAIN"
-          if ! rustup target list --toolchain "$RUST_TOOLCHAIN" --installed \
-            | grep -qx aarch64-linux-android; then
-            rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
-          fi
-          toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$RUST_TOOLCHAIN")")"
-          echo "$toolchain_bin" >> "$GITHUB_PATH"
-      - name: Install NDK ${{ env.NDK_VERSION }}
-        uses: nttld/setup-ndk@v1
-        id: setup-ndk
-        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          target: aarch64-linux-android
+          rustup-cache-suffix: android
+          cargo-cache-key: standalone-runtime-android-feat-${{ matrix.feature }}
           ndk-version: ${{ env.NDK_VERSION }}
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: standalone-runtime-android-feat-${{ matrix.feature }}
-          cache-on-failure: true
       - name: Check arag for aarch64-linux-android (--features ${{ matrix.feature }})
         env:
-          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          NDK_HOME: ${{ steps.setup-rust.outputs.ndk-path }}
         run: |
           set -euo pipefail
           API="$ANDROID_API"

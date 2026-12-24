@@ -1,0 +1,98 @@
+name: Setup Rust
+description: >-
+  Cache and install the pinned rustup toolchain (with an optional target),
+  optionally install cargo-nextest and the Android NDK, and cache cargo.
+
+inputs:
+  toolchain:
+    required: true
+    description: Rust toolchain name (for example nightly-2026-08-08)
+  target:
+    required: false
+    default: ""
+    description: Optional rustup target triple to install
+  rustup-cache-suffix:
+    required: true
+    description: Rustup cache key suffix (x86_64 or android)
+  cargo-cache-key:
+    required: true
+    description: Key for the Swatinem/rust-cache cargo cache
+  cache-workspace-crates:
+    required: false
+    default: "false"
+    description: Pass cache-workspace-crates to Swatinem/rust-cache
+  with-nextest:
+    required: false
+    default: "false"
+    description: Install cargo-nextest when "true"
+  ndk-version:
+    required: false
+    default: ""
+    description: Android NDK version to install (empty skips the NDK)
+  with-ndk-cache:
+    required: false
+    default: "false"
+    description: Cache the Android NDK before installing it when "true"
+
+outputs:
+  ndk-path:
+    description: Path to the installed Android NDK
+    value: ${{ steps.setup-ndk.outputs.ndk-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Cache Rust toolchain
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.rustup/toolchains/${{ inputs.toolchain }}-x86_64-unknown-linux-gnu
+          ~/.rustup/settings.toml
+          ~/.rustup/update-hashes
+        key: ${{ runner.os }}-rustup-${{ inputs.toolchain }}-${{ inputs.rustup-cache-suffix }}-v1
+    - name: Install pinned Rust toolchain
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain "$TOOLCHAIN" --profile minimal
+          . "$HOME/.cargo/env"
+        fi
+        if ! rustc +"$TOOLCHAIN" --version >/dev/null 2>&1; then
+          rustup toolchain install "$TOOLCHAIN" --profile minimal --no-self-update
+        fi
+        rustup default "$TOOLCHAIN"
+        if [ -n "$TARGET" ] && ! rustup target list --toolchain "$TOOLCHAIN" --installed \
+          | grep -qx "$TARGET"; then
+          rustup target add --toolchain "$TOOLCHAIN" "$TARGET"
+        fi
+        toolchain_bin="$(dirname "$(rustup which cargo --toolchain "$TOOLCHAIN")")"
+        echo "$toolchain_bin" >> "$GITHUB_PATH"
+        echo "Using Rust toolchain: $(rustc +"$TOOLCHAIN" --version)"
+    - name: Install cargo-nextest
+      if: inputs.with-nextest == 'true'
+      uses: taiki-e/install-action@v2.91.5
+      with:
+        tool: cargo-nextest
+    - name: Cache Android NDK ${{ inputs.ndk-version }}
+      if: inputs.with-ndk-cache == 'true'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.tool_cache }}/ndk/${{ inputs.ndk-version }}
+        key: ${{ runner.os }}-ndk-${{ inputs.ndk-version }}-v1
+    - name: Install NDK ${{ inputs.ndk-version }}
+      if: inputs.ndk-version != ''
+      uses: nttld/setup-ndk@v1.6.0
+      id: setup-ndk
+      with:
+        ndk-version: ${{ inputs.ndk-version }}
+    - name: Cache cargo
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ inputs.cargo-cache-key }}
+        cache-workspace-crates: ${{ inputs.cache-workspace-crates == 'true' }}
+        cache-on-failure: true
