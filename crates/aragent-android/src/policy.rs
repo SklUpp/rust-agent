@@ -109,14 +109,98 @@ fn is_rootish_literal(value: &str) -> bool {
 enum Tok {
 	Ident(String),
 	Str(String),
+	/// String with an unresolved `\N{...}` escape: its value is not
+	/// trusted as a static literal (never rootish, always dynamic).
+	StrUnresolved(String),
 	Punct(char),
 }
 
-fn scan_string(chars: &[char], start: usize, raw: bool) -> (String, usize) {
+fn named_escape(name: &str) -> Option<char> {
+	match name {
+		"SOLIDUS" => Some('/'),
+		"REVERSE SOLIDUS" => Some('\\'),
+		"SPACE" => Some(' '),
+		"FULL STOP" => Some('.'),
+		"LOW LINE" => Some('_'),
+		"HYPHEN-MINUS" => Some('-'),
+		_ => {
+			if let Some(rest) = name.strip_prefix("LATIN CAPITAL LETTER ") {
+				let mut cs = rest.chars();
+				if let (Some(c), None) = (cs.next(), cs.next()) {
+					if c.is_ascii_uppercase() {
+						return Some(c);
+					}
+				}
+				return None;
+			}
+			if let Some(rest) = name.strip_prefix("LATIN SMALL LETTER ") {
+				let mut cs = rest.chars();
+				if let (Some(c), None) = (cs.next(), cs.next()) {
+					if c.is_ascii_lowercase() {
+						return Some(c);
+					}
+				}
+				return None;
+			}
+			if let Some(rest) = name.strip_prefix("DIGIT ") {
+				return match rest {
+					"ZERO" => Some('0'),
+					"ONE" => Some('1'),
+					"TWO" => Some('2'),
+					"THREE" => Some('3'),
+					"FOUR" => Some('4'),
+					"FIVE" => Some('5'),
+					"SIX" => Some('6'),
+					"SEVEN" => Some('7'),
+					"EIGHT" => Some('8'),
+					"NINE" => Some('9'),
+					_ => None,
+				};
+			}
+			None
+		},
+	}
+}
+
+fn is_expression_ending(tok: &Tok) -> bool {
+	// Number literals tokenize as `Ident`, so they are covered here.
+	// Hard keywords other than the `True`/`False`/`None` constants are
+	// not callable expressions, so a `(` after one is grouping.
+	match tok {
+		Tok::Ident(s) => {
+			!matches!(
+				s.as_str(),
+				"and"
+					| "as" | "assert"
+					| "async" | "await"
+					| "break" | "class"
+					| "continue"
+					| "def" | "del"
+					| "elif" | "else"
+					| "except" | "finally"
+					| "for" | "from"
+					| "global" | "if"
+					| "import" | "in"
+					| "is" | "lambda"
+					| "nonlocal"
+					| "not" | "or"
+					| "pass" | "raise"
+					| "return" | "try"
+					| "while" | "with"
+					| "yield"
+			)
+		},
+		Tok::Str(_) | Tok::StrUnresolved(_) | Tok::Punct(')' | ']') => true,
+		_ => false,
+	}
+}
+
+fn scan_string(chars: &[char], start: usize, raw: bool) -> (String, usize, bool) {
 	let quote = chars[start];
 	let triple = start + 2 < chars.len() && chars[start + 1] == quote && chars[start + 2] == quote;
 	let mut i = start + if triple { 3 } else { 1 };
 	let mut value = String::new();
+	let mut resolved = true;
 	while i < chars.len() {
 		let ch = chars[i];
 		if !raw && ch == '\\' {
@@ -136,6 +220,30 @@ fn scan_string(chars: &[char], start: usize, raw: bool) -> (String, usize) {
 				} else {
 					2
 				};
+				continue;
+			}
+			if esc == 'N' {
+				if i + 2 < chars.len() && chars[i + 2] == '{' {
+					let mut j = i + 3;
+					while j < chars.len() && chars[j] != '}' {
+						j += 1;
+					}
+					if j < chars.len() {
+						let name: String = chars[i + 3..j].iter().collect();
+						match named_escape(&name.to_ascii_uppercase()) {
+							Some(c) => value.push(c),
+							None => {
+								resolved = false;
+								value.push_str(&name);
+							},
+						}
+						i = j + 1;
+						continue;
+					}
+				}
+				resolved = false;
+				value.push(esc);
+				i += 2;
 				continue;
 			}
 			match esc {
@@ -206,19 +314,20 @@ fn scan_string(chars: &[char], start: usize, raw: bool) -> (String, usize) {
 			}
 			continue;
 		}
-		if raw && ch == '\\' && i + 1 < chars.len() && chars[i + 1] == quote {
+		if raw && ch == '\\' && i + 1 < chars.len() && (chars[i + 1] == '\\' || chars[i + 1] == quote)
+		{
 			value.push('\\');
-			value.push(quote);
+			value.push(chars[i + 1]);
 			i += 2;
 			continue;
 		}
 		if triple {
 			if ch == quote && i + 2 < chars.len() && chars[i + 1] == quote && chars[i + 2] == quote {
-				return (value, i + 3);
+				return (value, i + 3, resolved);
 			}
 		} else {
 			if ch == quote {
-				return (value, i + 1);
+				return (value, i + 1, resolved);
 			}
 			if ch == '\n' {
 				break;
@@ -227,7 +336,7 @@ fn scan_string(chars: &[char], start: usize, raw: bool) -> (String, usize) {
 		value.push(ch);
 		i += 1;
 	}
-	(value, i)
+	(value, i, resolved)
 }
 
 fn tokenize(code: &str) -> Vec<Tok> {
@@ -255,6 +364,10 @@ fn tokenize(code: &str) -> Vec<Tok> {
 				i += 3;
 				continue;
 			}
+			if i + 1 < chars.len() && chars[i + 1] == '\r' {
+				i += 2;
+				continue;
+			}
 			toks.push(Tok::Punct('\\'));
 			i += 1;
 			continue;
@@ -272,8 +385,12 @@ fn tokenize(code: &str) -> Vec<Tok> {
 					.all(|b| matches!(b.to_ascii_lowercase(), b'r' | b'b' | b'f' | b'u'));
 			if is_prefix && i < chars.len() && (chars[i] == '"' || chars[i] == '\'') {
 				let raw = word.bytes().any(|b| b.eq_ignore_ascii_case(&b'r'));
-				let (value, next) = scan_string(&chars, i, raw);
-				toks.push(Tok::Str(value));
+				let (value, next, resolved) = scan_string(&chars, i, raw);
+				toks.push(if resolved {
+					Tok::Str(value)
+				} else {
+					Tok::StrUnresolved(value)
+				});
 				i = next;
 				continue;
 			}
@@ -281,8 +398,12 @@ fn tokenize(code: &str) -> Vec<Tok> {
 			continue;
 		}
 		if ch == '"' || ch == '\'' {
-			let (value, next) = scan_string(&chars, i, false);
-			toks.push(Tok::Str(value));
+			let (value, next, resolved) = scan_string(&chars, i, false);
+			toks.push(if resolved {
+				Tok::Str(value)
+			} else {
+				Tok::StrUnresolved(value)
+			});
 			i = next;
 			continue;
 		}
@@ -301,15 +422,22 @@ fn tokenize(code: &str) -> Vec<Tok> {
 	toks
 }
 
-/// Collapse `(dotted.chain)(` (any number of wrapping parens) to the
-/// chain, so parenthesized callees like `(os.system)("id")` and
-/// `((os.popen))("id")` scan like plain calls.
+/// Collapse grouping parens around a pure dotted chain/ident when the
+/// next token is `.` or `(` (any number of wrapping parens), so
+/// parenthesized callees like `(os.system)("id")`, `((os.popen))("id")`,
+/// `(os).system("id")` and `((os.system)("id"))` scan like plain calls.
+/// A `(` directly after an expression-ending token is a call paren,
+/// never a grouping wrapper, so `os.system((cmd))(0)` keeps its call.
 fn normalize_paren_callees(mut toks: Vec<Tok>) -> Vec<Tok> {
 	loop {
 		let mut collapsed: Option<(usize, usize, Vec<Tok>)> = None;
 		let mut i = 0;
 		while i < toks.len() {
 			if toks[i] != Tok::Punct('(') {
+				i += 1;
+				continue;
+			}
+			if i > 0 && is_expression_ending(&toks[i - 1]) {
 				i += 1;
 				continue;
 			}
@@ -345,7 +473,10 @@ fn normalize_paren_callees(mut toks: Vec<Tok>) -> Vec<Tok> {
 			}
 			let opening = j - i;
 			let closing = l - chain_end;
-			if closing >= opening && l < toks.len() && toks[l] == Tok::Punct('(') {
+			if closing >= opening
+				&& l < toks.len()
+				&& (toks[l] == Tok::Punct('(') || toks[l] == Tok::Punct('.'))
+			{
 				collapsed = Some((i, l, toks[chain_start..chain_end].to_vec()));
 				break;
 			}
@@ -375,6 +506,8 @@ fn tok_punct(toks: &[Tok], idx: usize, ch: char) -> bool {
 /// exactly one string token, optionally wrapped in parens. `None`
 /// means the argument is dynamic (empty, a name/expression such as
 /// `"1" + x` or `"" + "/"`, or several tokens).
+/// An unresolved `\N{...}` string token is not a `Str`, so it yields
+/// `None` (dynamic), never a static/rootish literal.
 fn single_str_first_arg(toks: &[Tok], lparen: usize) -> Option<String> {
 	let start = lparen + 1;
 	let mut depth = 0usize;
@@ -524,7 +657,7 @@ fn scan_eval_tokens(toks: &[Tok]) -> (bool, bool) {
 				None => prompt = true,
 			}
 		}
-		if !dotted && matches!(callee, "eval" | "exec" | "compile" | "__import__") {
+		if callee == "__import__" || (!dotted && matches!(callee, "eval" | "exec" | "compile")) {
 			if single_str_first_arg(toks, i).is_none() {
 				prompt = true;
 			}
@@ -733,6 +866,64 @@ mod tests {
 		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
 		assert_eq!(eval("(os.system)(\"id\")"), PolicyAction::Ask);
 		assert_eq!(eval("((os.popen))(\"id\")"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_raw_string_backslash_parity() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// `\\` in a raw string is two content chars, not an escaped quote.
+		assert_eq!(eval(r##"r"\\"; os.system("id")"##), PolicyAction::Ask);
+		assert_eq!(eval(r##"r"\\"; shutil.rmtree("/")"##), PolicyAction::Deny);
+		assert_eq!(eval(r##"r"""\\"""; os.system("id")"##), PolicyAction::Ask);
+		// A lone backslash before the quote still escapes it.
+		assert_eq!(eval(r##"r"\""; os.system("id")"##), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_call_paren_is_not_grouping() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		assert_eq!(eval("os.system((cmd))(0)"), PolicyAction::Ask);
+		assert_eq!(eval("eval((x))(y)"), PolicyAction::Ask);
+		assert_eq!(eval("shutil.rmtree((path))()"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_parenthesized_chain_links() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		assert_eq!(eval("(os).system(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("((os)).system(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("((os.system)(\"id\"))"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_lone_cr_continuation() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		assert_eq!(eval("import os; os.\\\rsystem(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("import os; os.\\\r\nsystem(\"id\")"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_named_escapes() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		assert_eq!(eval("import shutil; shutil.rmtree(\"\\N{SOLIDUS}\")"), PolicyAction::Deny);
+		assert_eq!(eval("import shutil; shutil.rmtree(\"\\N{FULL STOP}\")"), PolicyAction::Deny);
+		assert_eq!(eval("import shutil; shutil.rmtree(\"\\N{UNKNOWN}\")"), PolicyAction::Ask);
+		assert_eq!(eval("eval(\"\\N{UNKNOWN}\")"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_dotted_import_is_dynamic() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		assert_eq!(eval("builtins.__import__(name)"), PolicyAction::Ask);
+		assert_eq!(eval("mod.__import__(name)"), PolicyAction::Ask);
+		assert_eq!(eval("builtins.__import__(\"os\")"), PolicyAction::Allow);
+		assert_eq!(eval("re.compile(\"x\")"), PolicyAction::Allow);
 	}
 
 	#[test]
