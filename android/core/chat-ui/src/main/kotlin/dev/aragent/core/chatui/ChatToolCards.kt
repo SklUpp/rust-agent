@@ -329,7 +329,7 @@ val LocalTickerMs: ProvidableCompositionLocal<MutableState<Long>> =
 internal fun rememberTickerNowMsState(): State<Long> {
     val ticker = LocalTickerMs.current
     var fallbackNow by remember { mutableStateOf(System.currentTimeMillis()) }
-    val hostProvided = ticker.value > 0L
+    val hostProvided by remember(ticker) { derivedStateOf { ticker.value > 0L } }
     LaunchedEffect(hostProvided) {
         if (!hostProvided) {
             while (true) {
