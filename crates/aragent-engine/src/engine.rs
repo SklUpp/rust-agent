@@ -31,9 +31,8 @@ use crate::{
 		StagedAstEditFile, ToolConcurrency, ToolContext, ToolExecution, ToolInvoker, ToolProgress,
 		ToolProgressBuffer, UnavailableAskPort, UnavailableWebSearchPort, WebSearchPort,
 		WebSearchRequest, Workspace, MAX_NESTED_DEPTH, apply_history_event,
-		ensure_known_tool, evict_oldest_prompt_records, history_snapshot_from_events,
-		interrupted_tool_calls, interrupted_turns, is_cancelled, sanitize_history_with_seqs,
-		stable_text_hash, todo_phases_from_events, wait_cancelled,
+		ensure_known_tool, evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
+		sanitize_history_with_seqs, stable_text_hash, todo_phases_from_events, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, QueueDropParams, QueueListParams,
@@ -2283,55 +2282,31 @@ impl AppHost {
 	async fn open_session(&self, session_id: &str) -> Result<SessionSnapshot> {
 		let opened = self.store.open_writer(session_id).await?;
 		let OpenedSession { header, events, writer, corrupt } = opened;
-		let folded = history_snapshot_from_events(&events);
+		// Single forward pass over the journal: history, interrupted
+		// markers (suppressed at/below the fork boundary, where the cut
+		// turn/call was unfinished by construction), turn summaries,
+		// timeline, stats, todo phases, last model/usage/compaction,
+		// and the replay watermark (pre-projection: the timeline
+		// undercounts merged/synthetic rows).
+		let crate::ports::OpenSessionFold {
+			history: folded_history,
+			interrupted_calls,
+			interrupted_turns,
+			turns,
+			timeline,
+			stats,
+			todo_phases: todo_values,
+			last_model,
+			journal_watermark: (last_seq, last_event_ts),
+			last_usage,
+			last_compaction,
+		} = crate::ports::fold_open_session(&events, header.forked_from_seq);
 		let crate::ports::HistorySnapshot { messages: history, history_seqs, prompt_records } =
-			folded;
-		let interrupted_calls = interrupted_tool_calls(&events);
-		let interrupted_turns = interrupted_turns(&events);
-		// A fork prefix cut at `forked_from_seq` leaves its last turn/tool
-		// call unfinished by construction, not by interruption. Suppress those
-		// markers in forked sessions (initiating event seq <= boundary);
-		// genuinely interrupted markers in non-forked sessions are unchanged.
-		let (interrupted_calls, interrupted_turns) = match header.forked_from_seq {
-			Some(boundary) => {
-				let mut turn_seq: HashMap<&str, u64> = HashMap::new();
-				let mut call_seq: HashMap<&str, u64> = HashMap::new();
-				for event in &events {
-					match &event.kind {
-						EventKind::UserMessage { turn_id, .. } => {
-							turn_seq.entry(turn_id.as_str()).or_insert(event.seq);
-						},
-						EventKind::AssistantMessage { data, .. } => {
-							for call in &data.tool_calls {
-								call_seq.entry(call.id.as_str()).or_insert(event.seq);
-							}
-						},
-						_ => {},
-					}
-				}
-				(
-					interrupted_calls
-						.into_iter()
-						.filter(|id| call_seq.get(id.as_str()).is_none_or(|seq| *seq > boundary))
-						.collect(),
-					interrupted_turns
-						.into_iter()
-						.filter(|id| turn_seq.get(id.as_str()).is_none_or(|seq| *seq > boundary))
-						.collect(),
-				)
-			},
-			None => (interrupted_calls, interrupted_turns),
-		};
+			folded_history;
+		let last_usage_seq = last_usage.as_ref().map(|(_, _, seq)| *seq);
 		self.sync_model_windows_from_gateway();
-		let mut context = match events.iter().rev().find_map(|event| match &event.kind {
-			EventKind::AssistantMessage { data, .. } if !data.synthetic => data
-				.usage
-				.as_ref()
-				.filter(|usage| usage.has_token_counts())
-				.map(|usage| (usage.clone(), data.model.clone())),
-			_ => None,
-		}) {
-			Some((usage, model_id)) => {
+		let mut context = match last_usage {
+			Some((usage, model_id, _seq)) => {
 				let window = model_id
 					.as_deref()
 					.filter(|id| !id.is_empty())
@@ -2350,23 +2325,6 @@ impl AppHost {
 		// is the current context load: snapshot percent (and the actor's
 		// restored trigger input) reflect summary+tail, not the stale
 		// pre-compaction usage.
-		let last_compaction = events.iter().rev().find_map(|event| match &event.kind {
-			EventKind::ContextCompacted { tokens_after, model, .. } => {
-				Some((event.seq, *tokens_after, model.clone()))
-			},
-			_ => None,
-		});
-		let last_usage_seq = events.iter().rev().find_map(|event| match &event.kind {
-			EventKind::AssistantMessage { data, .. } if !data.synthetic
-				&& data
-					.usage
-					.as_ref()
-					.is_some_and(|usage| usage.has_token_counts()) =>
-			{
-				Some(event.seq)
-			},
-			_ => None,
-		});
 		if let Some((cseq, tokens_after, cmodel)) = last_compaction {
 			if last_usage_seq.is_none_or(|useq| cseq > useq) {
 				let window = cmodel
@@ -2386,36 +2344,10 @@ impl AppHost {
 			}
 		}
 		let actor_context = context.clone();
-		// Fork-boundary projection: the turn/tool cut at `forked_from_seq`
-		// is unfinished by construction, so summaries/timeline get the
-		// boundary-aware folds (open boundary turn → interrupted; boundary
-		// tool row → finished error row) matching the suppressed
-		// interrupted markers above instead of a perpetually-running turn.
-		let (turns, timeline) = match header.forked_from_seq {
-			Some(boundary) => (
-				crate::ports::turn_summaries_forked(&events, boundary),
-				crate::ports::project_timeline_forked(&events, boundary),
-			),
-			None => (
-				crate::ports::turn_summaries(&events),
-				crate::ports::project_timeline(&events),
-			),
-		};
-		let stats = crate::ports::session_stats(&events);
-		let todo_phases: Vec<TodoPhase> = crate::ports::todo_phases_from_events(&events)
+		let todo_phases: Vec<TodoPhase> = todo_values
 			.into_iter()
 			.filter_map(|value| serde_json::from_value(value).ok())
 			.collect();
-		let last_model = events.iter().rev().find_map(|event| match &event.kind {
-			EventKind::AssistantMessage { data, .. } => {
-				data.model.clone().filter(|model| !model.is_empty())
-			},
-			_ => None,
-		});
-		// Replay watermark from the raw events, pre-projection: the
-		// timeline undercounts (merged tool rows keep call-site
-		// seq/ts), so clients must not re-derive it from `timeline`.
-		let (last_seq, last_event_ts) = crate::ports::journal_watermark(&events);
 		let mut snapshot = SessionSnapshot {
 			header,
 			interrupted_calls,

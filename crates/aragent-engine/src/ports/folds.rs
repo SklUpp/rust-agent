@@ -2,53 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
+use super::history::{HistorySnapshot, apply_history_event};
 use crate::domain::{
 	EventKind, JournalEvent, ModelUsage, SessionStats, TimelineItem, TurnStatus, TurnSummary,
 };
-
-/// Finds user-initiated turns that never reached a durable `turn.finished`.
-#[must_use]
-pub fn interrupted_turns(events: &[JournalEvent]) -> Vec<String> {
-	let mut finished = std::collections::HashSet::new();
-	for event in events {
-		if let EventKind::TurnFinished { turn_id, .. } = &event.kind {
-			finished.insert(turn_id.clone());
-		}
-	}
-	let mut interrupted = Vec::new();
-	let mut seen = std::collections::HashSet::new();
-	for event in events {
-		if let EventKind::UserMessage { turn_id, .. } = &event.kind
-			&& !finished.contains(turn_id)
-			&& seen.insert(turn_id.clone())
-		{
-			interrupted.push(turn_id.clone());
-		}
-	}
-	interrupted
-}
-
-/// Finds assistant tool calls that have no matching durable tool result.
-#[must_use]
-pub fn interrupted_tool_calls(events: &[JournalEvent]) -> Vec<String> {
-	let mut results = std::collections::HashSet::new();
-	for event in events {
-		if let EventKind::ToolResult { data, .. } = &event.kind {
-			results.insert(data.call_id.clone());
-		}
-	}
-	let mut interrupted = Vec::new();
-	for event in events {
-		if let EventKind::AssistantMessage { data, .. } = &event.kind {
-			for call in &data.tool_calls {
-				if !results.contains(&call.id) && !interrupted.contains(&call.id) {
-					interrupted.push(call.id.clone());
-				}
-			}
-		}
-	}
-	interrupted
-}
 
 pub(crate) fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 	if usage.input_tokens.is_none()
@@ -89,135 +46,399 @@ pub(crate) fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 	add(&mut slot.premium_requests, usage.premium_requests);
 }
 
-/// Per-turn rollups folded from durable journal events in journal order.
-/// A turn with no `turn.finished` is `interrupted` when its user message
-/// never finished (see [`interrupted_turns`]), else `open`.
-#[must_use]
-pub fn turn_summaries(events: &[JournalEvent]) -> Vec<TurnSummary> {
-	let interrupted: std::collections::HashSet<String> = interrupted_turns(events)
-		.into_iter()
-		.collect();
-	let mut turns: Vec<TurnSummary> = Vec::new();
-	let mut index_by_id: HashMap<String, usize> = HashMap::new();
-	for event in events {
-		if let EventKind::ContextCompacted { usage, model, .. } = &event.kind {
-			// Compaction carries no turn_id: its summarization call was
-			// made on behalf of the most recent (in-flight) turn, so
-			// fold its billed usage there; with no prior turn it counts
-			// only in `session_stats`.
-			if let Some(usage) = usage
-				&& let Some(summary) = turns.last_mut()
-			{
-				add_usage(&mut summary.usage, usage);
-				if model.is_some() {
-					summary.model = model.clone();
-				}
-			}
-			continue;
-		}
-		let turn_id = match &event.kind {
-			EventKind::UserMessage { turn_id, .. }
-			| EventKind::AssistantMessage { turn_id, .. }
-			| EventKind::ToolResult { turn_id, .. }
-			| EventKind::TurnFinished { turn_id, .. } => turn_id,
-			EventKind::SessionRenamed { .. } => continue,
-			EventKind::ContextCompacted { .. } => continue,
-		};
-		let index = match index_by_id.get(turn_id) {
-			Some(&index) => index,
-			None => {
-				index_by_id.insert(turn_id.clone(), turns.len());
-				turns.push(TurnSummary {
-					turn_id: turn_id.clone(),
-					started_at: event.ts,
-					finished_at: None,
-					status: "open".to_string(),
-					usage: None,
-					seq_start: event.seq,
-					seq_end: None,
-					tool_calls: 0,
-					tool_errors: 0,
-					model: None,
-				});
-				turns.len() - 1
-			},
-		};
-		let summary = &mut turns[index];
-		summary.seq_end = Some(event.seq);
-		match &event.kind {
-			EventKind::AssistantMessage { data, .. } => {
-				if let Some(usage) = &data.usage {
-					add_usage(&mut summary.usage, usage);
-				}
-				if data.model.is_some() {
-					summary.model = data.model.clone();
-				}
-				summary.tool_calls += data.tool_calls.len() as u64;
-			},
-			EventKind::ToolResult { data, .. } => {
-				if !data.ok {
-					summary.tool_errors += 1;
-				}
-			},
-			EventKind::TurnFinished { data, .. } => {
-				summary.finished_at = Some(event.ts);
-				summary.status = match data.status {
-					TurnStatus::Completed => "completed",
-					TurnStatus::Cancelled => "cancelled",
-					TurnStatus::Failed => "failed",
-				}
-				.to_string();
-			},
-			_ => {},
-		}
+fn insert_seen(seen: &mut HashSet<String>, id: &str) -> bool {
+	if seen.contains(id) {
+		return false;
 	}
-	for summary in &mut turns {
-		if summary.status == "open" && interrupted.contains(summary.turn_id.as_str()) {
-			summary.status = "interrupted".to_string();
-		}
-	}
-	turns
+	seen.insert(id.to_string());
+	true
 }
 
-/// Whole-session counters folded from durable journal events.
+fn turn_index(
+	turns: &mut Vec<TurnSummary>,
+	index_by_id: &mut HashMap<String, usize>,
+	turn_id: &str,
+	event: &JournalEvent,
+) -> usize {
+	match index_by_id.get(turn_id) {
+		Some(&index) => index,
+		None => {
+			index_by_id.insert(turn_id.to_string(), turns.len());
+			turns.push(TurnSummary {
+				turn_id: turn_id.to_string(),
+				started_at: event.ts,
+				finished_at: None,
+				status: "open".to_string(),
+				usage: None,
+				seq_start: event.seq,
+				seq_end: None,
+				tool_calls: 0,
+				tool_errors: 0,
+				model: None,
+			});
+			turns.len() - 1
+		},
+	}
+}
+
+/// Every `session.open` readout from one journal, folded in a single
+/// forward pass. Derivations that the former multi-pass folds built from
+/// whole-journal sets (`interrupted_turns`, `interrupted_tool_calls`,
+/// the `interrupted` turn marking, fork-boundary suppression) are
+/// end-state readouts over the accumulated sets/orders below, so their
+/// semantics — a result/finish anywhere in the journal suppresses its
+/// marker, first-seen order wins — are unchanged.
+#[derive(Debug, Clone, Default)]
+pub struct OpenSessionFold {
+	pub history: HistorySnapshot,
+	pub interrupted_calls: Vec<String>,
+	pub interrupted_turns: Vec<String>,
+	pub turns: Vec<TurnSummary>,
+	pub timeline: Vec<TimelineItem>,
+	pub stats: SessionStats,
+	/// Raw `phases` arrays from the last successful todo tool result
+	/// (see `history::todo_phases_from_events`); the engine deserializes.
+	pub todo_phases: Vec<Value>,
+	pub last_model: Option<String>,
+	/// `(max seq, max ts)` over the raw events (see [`journal_watermark`]).
+	pub journal_watermark: (Option<u64>, Option<u64>),
+	/// Last non-synthetic assistant usage with token counts:
+	/// `(usage, model, seq)`.
+	pub last_usage: Option<(ModelUsage, Option<String>, u64)>,
+	/// Last compaction: `(seq, tokens_after, model)`.
+	pub last_compaction: Option<(u64, u64, Option<String>)>,
+}
+
+/// Single-pass open fold. `fork_boundary` is the session header's
+/// `forked_from_seq`: at/below it, unfinished turns/calls were cut by
+/// construction, so their interrupted markers are suppressed, their
+/// turn summary folds to `interrupted`, and their timeline tool row
+/// folds to a finished error row (the former `_forked` variants).
 #[must_use]
-pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
+pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) -> OpenSessionFold {
+	let mut history = HistorySnapshot::default();
+	let mut finished_turns: HashSet<String> = HashSet::new();
+	let mut seen_user_turns: HashSet<String> = HashSet::new();
+	let mut user_turn_order: Vec<String> = Vec::new();
+	let mut user_seq: HashMap<String, u64> = HashMap::new();
+	let mut result_call_ids: HashSet<String> = HashSet::new();
+	let mut seen_call_ids: HashSet<String> = HashSet::new();
+	let mut call_order: Vec<String> = Vec::new();
+	let mut call_seq: HashMap<String, u64> = HashMap::new();
+	let mut turns: Vec<TurnSummary> = Vec::new();
+	let mut index_by_id: HashMap<String, usize> = HashMap::new();
 	let mut stats = SessionStats::default();
-	let mut seen_turns = std::collections::HashSet::new();
+	let mut seen_turns: HashSet<String> = HashSet::new();
 	let mut usage_total: Option<ModelUsage> = None;
+	let mut timeline: Vec<TimelineItem> = Vec::new();
+	let mut tool_index: HashMap<String, usize> = HashMap::new();
+	let mut todo_phases: Vec<Value> = Vec::new();
+	let mut last_model: Option<String> = None;
+	let mut last_usage: Option<(ModelUsage, Option<String>, u64)> = None;
+	let mut last_compaction: Option<(u64, u64, Option<String>)> = None;
+	let mut watermark_seq: Option<u64> = None;
+	let mut watermark_ts: Option<u64> = None;
+
 	for event in events {
+		watermark_seq = Some(match watermark_seq {
+			Some(seq) => seq.max(event.seq),
+			None => event.seq,
+		});
+		watermark_ts = Some(match watermark_ts {
+			Some(ts) => ts.max(event.ts),
+			None => event.ts,
+		});
+		apply_history_event(
+			&mut history.messages,
+			&mut history.history_seqs,
+			&mut history.prompt_records,
+			event,
+		);
 		match &event.kind {
-			EventKind::UserMessage { turn_id, .. } => {
-				seen_turns.insert(turn_id.clone());
+			EventKind::UserMessage { turn_id, data } => {
+				if insert_seen(&mut seen_user_turns, turn_id) {
+					user_turn_order.push(turn_id.clone());
+				}
+				if !user_seq.contains_key(turn_id.as_str()) {
+					user_seq.insert(turn_id.clone(), event.seq);
+				}
+				insert_seen(&mut seen_turns, turn_id);
 				stats.user_messages += 1;
+				let index = turn_index(&mut turns, &mut index_by_id, turn_id, event);
+				turns[index].seq_end = Some(event.seq);
+				timeline.push(TimelineItem::Message {
+					seq: event.seq,
+					ts: event.ts,
+					turn_id: turn_id.clone(),
+					role: "user".to_string(),
+					text: data.text.clone(),
+					thinking: String::new(),
+					tool_calls: Vec::new(),
+					usage: None,
+					model: None,
+					attachments: data.attachments.clone(),
+				});
 			},
-			EventKind::AssistantMessage { turn_id, data, .. } => {
-				seen_turns.insert(turn_id.clone());
+			EventKind::AssistantMessage { turn_id, data } => {
+				for call in &data.tool_calls {
+					if !call_seq.contains_key(call.id.as_str()) {
+						call_seq.insert(call.id.clone(), event.seq);
+					}
+					if insert_seen(&mut seen_call_ids, &call.id) {
+						call_order.push(call.id.clone());
+					}
+				}
+				insert_seen(&mut seen_turns, turn_id);
 				stats.assistant_messages += 1;
 				stats.tool_calls += data.tool_calls.len() as u64;
 				if let Some(usage) = &data.usage {
 					add_usage(&mut usage_total, usage);
 				}
+				let index = turn_index(&mut turns, &mut index_by_id, turn_id, event);
+				{
+					let summary = &mut turns[index];
+					summary.seq_end = Some(event.seq);
+					if let Some(usage) = &data.usage {
+						add_usage(&mut summary.usage, usage);
+					}
+					if data.model.is_some() {
+						summary.model = data.model.clone();
+					}
+					summary.tool_calls += data.tool_calls.len() as u64;
+				}
+				// Synthetic rows are accounting-only: skipping them here
+				// keeps empty/reasoning-only bubbles out of the reopened
+				// timeline (folds read the journal directly and are
+				// unaffected); they also project no tool rows/index.
+				if !data.synthetic {
+					timeline.push(TimelineItem::Message {
+						seq: event.seq,
+						ts: event.ts,
+						turn_id: turn_id.clone(),
+						role: "assistant".to_string(),
+						text: data.text.clone(),
+						thinking: data.reasoning.clone(),
+						tool_calls: data.tool_calls.clone(),
+						usage: data.usage.clone(),
+						model: data.model.clone(),
+						attachments: Vec::new(),
+					});
+					for call in &data.tool_calls {
+						tool_index.insert(call.id.clone(), timeline.len());
+						timeline.push(TimelineItem::Tool {
+							seq: event.seq,
+							ts: event.ts,
+							turn_id: turn_id.clone(),
+							call_id: call.id.clone(),
+							name: call.name.clone(),
+							arguments: call.arguments.clone(),
+							content: None,
+							error: None,
+							ok: true,
+							truncated: false,
+							details: None,
+							edit_context_before: None,
+							edit_context_after: None,
+							finished: false,
+							finished_at: None,
+						});
+					}
+					if let Some(usage) = &data.usage
+						&& usage.has_token_counts()
+					{
+						last_usage = Some((usage.clone(), data.model.clone(), event.seq));
+					}
+				}
+				if let Some(model) = &data.model
+					&& !model.is_empty()
+				{
+					last_model = Some(model.clone());
+				}
 			},
-			EventKind::ToolResult { turn_id, data, .. } => {
-				seen_turns.insert(turn_id.clone());
+			EventKind::ToolResult { turn_id, data } => {
+				insert_seen(&mut result_call_ids, &data.call_id);
+				insert_seen(&mut seen_turns, turn_id);
 				stats.tool_results += 1;
 				if !data.ok {
 					stats.tool_errors += 1;
 				}
+				let index = turn_index(&mut turns, &mut index_by_id, turn_id, event);
+				turns[index].seq_end = Some(event.seq);
+				if !data.ok {
+					turns[index].tool_errors += 1;
+				}
+				match tool_index.get(&data.call_id).copied() {
+					Some(index) => {
+						if let TimelineItem::Tool {
+							content,
+							error,
+							ok,
+							truncated,
+							details,
+							edit_context_before,
+							edit_context_after,
+							finished,
+							finished_at,
+							..
+						} = &mut timeline[index]
+						{
+							*content = data.content.clone();
+							*error = data.error.clone();
+							*ok = data.ok;
+							*truncated = data.truncated;
+							*details = data.details.clone();
+							*edit_context_before = data.edit_context_before.clone();
+							*edit_context_after = data.edit_context_after.clone();
+							*finished = true;
+							*finished_at = Some(event.ts);
+						}
+					},
+					None => {
+						tool_index.insert(data.call_id.clone(), timeline.len());
+						timeline.push(TimelineItem::Tool {
+							seq: event.seq,
+							ts: event.ts,
+							turn_id: turn_id.clone(),
+							call_id: data.call_id.clone(),
+							name: String::new(),
+							arguments: Value::Null,
+							content: data.content.clone(),
+							error: data.error.clone(),
+							ok: data.ok,
+							truncated: data.truncated,
+							details: data.details.clone(),
+							edit_context_before: data.edit_context_before.clone(),
+							edit_context_after: data.edit_context_after.clone(),
+							finished: true,
+							finished_at: Some(event.ts),
+						});
+					},
+				}
+				if data.ok {
+					let is_todo = data.name.as_deref() == Some("todo")
+						|| (data.name.is_none()
+							&& data.details.as_ref().is_some_and(|details| {
+								details.get("phases").is_some() && details.get("op").is_some()
+							}));
+					if is_todo
+						&& let Some(array) = data
+							.details
+							.as_ref()
+							.and_then(|details| details.get("phases"))
+							.and_then(Value::as_array)
+					{
+						todo_phases = array.clone();
+					}
+				}
 			},
-			EventKind::TurnFinished { turn_id, .. } => {
-				seen_turns.insert(turn_id.clone());
+			EventKind::TurnFinished { turn_id, data } => {
+				insert_seen(&mut finished_turns, turn_id);
+				insert_seen(&mut seen_turns, turn_id);
+				let index = turn_index(&mut turns, &mut index_by_id, turn_id, event);
+				{
+					let summary = &mut turns[index];
+					summary.seq_end = Some(event.seq);
+					summary.finished_at = Some(event.ts);
+					summary.status = match data.status {
+						TurnStatus::Completed => "completed",
+						TurnStatus::Cancelled => "cancelled",
+						TurnStatus::Failed => "failed",
+					}
+					.to_string();
+				}
+				timeline.push(TimelineItem::Notice {
+					seq: event.seq,
+					ts: event.ts,
+					turn_id: turn_id.clone(),
+					status: match data.status {
+						TurnStatus::Completed => "completed",
+						TurnStatus::Cancelled => "cancelled",
+						TurnStatus::Failed => "failed",
+					}
+					.to_string(),
+					error: data.error.clone(),
+					reason: data.reason.clone(),
+				});
 			},
-			EventKind::ContextCompacted { usage, .. } => {
+			EventKind::ContextCompacted {
+				summary,
+				tokens_before,
+				tokens_after,
+				model,
+				usage,
+				..
+			} => {
+				// Compaction carries no turn_id: its summarization call was
+				// made on behalf of the most recent (in-flight) turn, so
+				// fold its billed usage there; with no prior turn it counts
+				// only in `session_stats`.
 				stats.compactions += 1;
 				if let Some(usage) = usage {
 					add_usage(&mut usage_total, usage);
+					if let Some(summary) = turns.last_mut() {
+						add_usage(&mut summary.usage, usage);
+						if model.is_some() {
+							summary.model = model.clone();
+						}
+					}
 				}
+				timeline.push(TimelineItem::Compaction {
+					seq: event.seq,
+					ts: event.ts,
+					summary: summary.clone(),
+					tokens_before: *tokens_before,
+					tokens_after: *tokens_after,
+				});
+				last_compaction = Some((event.seq, *tokens_after, model.clone()));
 			},
 			EventKind::SessionRenamed { .. } => {},
 		}
 	}
+
+	// End-state readouts: `finished`/`results` were pre-built sets in the
+	// former passes, so a finish/result anywhere suppresses its marker.
+	let mut interrupted_turns: Vec<String> = user_turn_order
+		.iter()
+		.filter(|turn_id| !finished_turns.contains(turn_id.as_str()))
+		.cloned()
+		.collect();
+	let mut interrupted_calls: Vec<String> = call_order
+		.iter()
+		.filter(|call_id| !result_call_ids.contains(call_id.as_str()))
+		.cloned()
+		.collect();
+	for summary in &mut turns {
+		if summary.status == "open"
+			&& seen_user_turns.contains(summary.turn_id.as_str())
+			&& !finished_turns.contains(summary.turn_id.as_str())
+		{
+			summary.status = "interrupted".to_string();
+		}
+	}
+	if let Some(boundary) = fork_boundary {
+		interrupted_calls
+			.retain(|id| call_seq.get(id.as_str()).is_none_or(|seq| *seq > boundary));
+		interrupted_turns
+			.retain(|id| user_seq.get(id.as_str()).is_none_or(|seq| *seq > boundary));
+		for summary in &mut turns {
+			if summary.status == "open"
+				&& user_seq.get(summary.turn_id.as_str()).is_none_or(|seq| *seq <= boundary)
+			{
+				summary.status = "interrupted".to_string();
+			}
+		}
+		for item in &mut timeline {
+			if let TimelineItem::Tool { seq, ts, ok, finished, finished_at, .. } = item
+				&& *seq <= boundary
+				&& !*finished
+			{
+				*finished = true;
+				*ok = false;
+				*finished_at = Some(*ts);
+			}
+		}
+	}
+
 	stats.turns = seen_turns.len() as u64;
 	if let Some(total) = usage_total {
 		stats.tokens_in = total.input_tokens;
@@ -245,7 +466,46 @@ pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
 		stats.ttft_ms = total.ttft_ms;
 		stats.duration_ms = total.duration_ms;
 	}
-	stats
+
+	OpenSessionFold {
+		history,
+		interrupted_calls,
+		interrupted_turns,
+		turns,
+		timeline,
+		stats,
+		todo_phases,
+		last_model,
+		journal_watermark: (watermark_seq, watermark_ts),
+		last_usage,
+		last_compaction,
+	}
+}
+
+/// Finds user-initiated turns that never reached a durable `turn.finished`.
+#[must_use]
+pub fn interrupted_turns(events: &[JournalEvent]) -> Vec<String> {
+	fold_open_session(events, None).interrupted_turns
+}
+
+/// Finds assistant tool calls that have no matching durable tool result.
+#[must_use]
+pub fn interrupted_tool_calls(events: &[JournalEvent]) -> Vec<String> {
+	fold_open_session(events, None).interrupted_calls
+}
+
+/// Per-turn rollups folded from durable journal events in journal order.
+/// A turn with no `turn.finished` is `interrupted` when its user message
+/// never finished (see [`interrupted_turns`]), else `open`.
+#[must_use]
+pub fn turn_summaries(events: &[JournalEvent]) -> Vec<TurnSummary> {
+	fold_open_session(events, None).turns
+}
+
+/// Whole-session counters folded from durable journal events.
+#[must_use]
+pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
+	fold_open_session(events, None).stats
 }
 
 /// Replay watermark over the raw journal events, computed
@@ -259,7 +519,18 @@ pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
 /// Clients seed their dedup cursor from these scalars instead.
 #[must_use]
 pub fn journal_watermark(events: &[JournalEvent]) -> (Option<u64>, Option<u64>) {
-	(events.iter().map(|event| event.seq).max(), events.iter().map(|event| event.ts).max())
+	let mut watermark = (None, None);
+	for event in events {
+		watermark.0 = Some(match watermark.0 {
+			Some(seq) => seq.max(event.seq),
+			None => event.seq,
+		});
+		watermark.1 = Some(match watermark.1 {
+			Some(ts) => ts.max(event.ts),
+			None => event.ts,
+		});
+	}
+	watermark
 }
 
 /// Timeline projection folded from durable journal events in journal order:
@@ -269,138 +540,7 @@ pub fn journal_watermark(events: &[JournalEvent]) -> (Option<u64>, Option<u64>) 
 /// interrupted placeholders. `SessionRenamed` produces no row.
 #[must_use]
 pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
-	let mut items: Vec<TimelineItem> = Vec::new();
-	let mut tool_index: HashMap<String, usize> = HashMap::new();
-	for event in events {
-		match &event.kind {
-			EventKind::UserMessage { turn_id, data } => {
-				items.push(TimelineItem::Message {
-					seq: event.seq,
-					ts: event.ts,
-					turn_id: turn_id.clone(),
-					role: "user".to_string(),
-					text: data.text.clone(),
-					thinking: String::new(),
-					tool_calls: Vec::new(),
-					usage: None,
-					model: None,
-					attachments: data.attachments.clone(),
-				});
-			},
-			// Synthetic rows are accounting-only: skipping them here
-			// keeps empty/reasoning-only bubbles out of the reopened
-			// timeline (folds read the journal directly and are
-			// unaffected).
-			EventKind::AssistantMessage { data, .. } if data.synthetic => {},
-			EventKind::AssistantMessage { turn_id, data } => {
-				items.push(TimelineItem::Message {
-					seq: event.seq,
-					ts: event.ts,
-					turn_id: turn_id.clone(),
-					role: "assistant".to_string(),
-					text: data.text.clone(),
-					thinking: data.reasoning.clone(),
-					tool_calls: data.tool_calls.clone(),
-					usage: data.usage.clone(),
-					model: data.model.clone(),
-					attachments: Vec::new(),
-				});
-				for call in &data.tool_calls {
-					tool_index.insert(call.id.clone(), items.len());
-					items.push(TimelineItem::Tool {
-						seq: event.seq,
-						ts: event.ts,
-						turn_id: turn_id.clone(),
-						call_id: call.id.clone(),
-						name: call.name.clone(),
-						arguments: call.arguments.clone(),
-						content: None,
-						error: None,
-						ok: true,
-						truncated: false,
-						details: None,
-						edit_context_before: None,
-						edit_context_after: None,
-						finished: false,
-						finished_at: None,
-					});
-				}
-			},
-			EventKind::ToolResult { turn_id, data } => match tool_index.get(&data.call_id).copied() {
-				Some(index) => {
-					if let TimelineItem::Tool {
-						content,
-						error,
-						ok,
-						truncated,
-						details,
-						edit_context_before,
-						edit_context_after,
-						finished,
-						finished_at,
-						..
-					} = &mut items[index]
-					{
-						*content = data.content.clone();
-						*error = data.error.clone();
-						*ok = data.ok;
-						*truncated = data.truncated;
-						*details = data.details.clone();
-						*edit_context_before = data.edit_context_before.clone();
-						*edit_context_after = data.edit_context_after.clone();
-						*finished = true;
-						*finished_at = Some(event.ts);
-					}
-				},
-				None => {
-					tool_index.insert(data.call_id.clone(), items.len());
-					items.push(TimelineItem::Tool {
-						seq: event.seq,
-						ts: event.ts,
-						turn_id: turn_id.clone(),
-						call_id: data.call_id.clone(),
-						name: String::new(),
-						arguments: Value::Null,
-						content: data.content.clone(),
-						error: data.error.clone(),
-						ok: data.ok,
-						truncated: data.truncated,
-						details: data.details.clone(),
-						edit_context_before: data.edit_context_before.clone(),
-						edit_context_after: data.edit_context_after.clone(),
-						finished: true,
-						finished_at: Some(event.ts),
-					});
-				},
-			},
-			EventKind::TurnFinished { turn_id, data } => {
-				items.push(TimelineItem::Notice {
-					seq: event.seq,
-					ts: event.ts,
-					turn_id: turn_id.clone(),
-					status: match data.status {
-						TurnStatus::Completed => "completed",
-						TurnStatus::Cancelled => "cancelled",
-						TurnStatus::Failed => "failed",
-					}
-					.to_string(),
-					error: data.error.clone(),
-					reason: data.reason.clone(),
-				});
-			},
-			EventKind::ContextCompacted { summary, tokens_before, tokens_after, .. } => {
-				items.push(TimelineItem::Compaction {
-					seq: event.seq,
-					ts: event.ts,
-					summary: summary.clone(),
-					tokens_before: *tokens_before,
-					tokens_after: *tokens_after,
-				});
-			},
-			EventKind::SessionRenamed { .. } => {},
-		}
-	}
-	items
+	fold_open_session(events, None).timeline
 }
 
 /// Fork-boundary turn summaries: a fork prefix cut at `boundary` leaves
@@ -412,21 +552,7 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 /// genuinely interrupted post-boundary turns already fold that way).
 #[must_use]
 pub fn turn_summaries_forked(events: &[JournalEvent], boundary: u64) -> Vec<TurnSummary> {
-	let mut user_seq: HashMap<&str, u64> = HashMap::new();
-	for event in events {
-		if let EventKind::UserMessage { turn_id, .. } = &event.kind {
-			user_seq.entry(turn_id.as_str()).or_insert(event.seq);
-		}
-	}
-	let mut turns = turn_summaries(events);
-	for summary in &mut turns {
-		if summary.status == "open"
-			&& user_seq.get(summary.turn_id.as_str()).is_none_or(|seq| *seq <= boundary)
-		{
-			summary.status = "interrupted".to_string();
-		}
-	}
-	turns
+	fold_open_session(events, Some(boundary)).turns
 }
 
 /// Fork-boundary timeline: a tool call at/below the fork `boundary` with
@@ -437,23 +563,303 @@ pub fn turn_summaries_forked(events: &[JournalEvent], boundary: u64) -> Vec<Turn
 /// Resolved rows and post-boundary calls are untouched.
 #[must_use]
 pub fn project_timeline_forked(events: &[JournalEvent], boundary: u64) -> Vec<TimelineItem> {
-	let mut items = project_timeline(events);
-	for item in &mut items {
-		if let TimelineItem::Tool { seq, ts, ok, finished, finished_at, .. } = item {
-			if *seq <= boundary && !*finished {
-				*finished = true;
-				*ok = false;
-				*finished_at = Some(*ts);
-			}
-		}
-	}
-	items
+	fold_open_session(events, Some(boundary)).timeline
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::domain::{AssistantMessageData, ToolCall, ToolResultData, UserMessageData};
+	use crate::domain::{
+		AssistantMessageData, MessageRole, ToolCall, ToolResultData, TurnFinishedData,
+		TurnStatus, UserMessageData,
+	};
+
+	fn usage(input: u64) -> ModelUsage {
+		ModelUsage { input_tokens: Some(input), ..ModelUsage::default() }
+	}
+
+	fn user(seq: u64, turn_id: &str) -> JournalEvent {
+		event(
+			seq,
+			seq * 100,
+			EventKind::UserMessage {
+				turn_id: turn_id.to_string(),
+				data: UserMessageData {
+					text: format!("u{seq}"),
+					prompt_id: None,
+					attachments: Vec::new(),
+				},
+			},
+		)
+	}
+
+	fn assistant(
+		seq: u64,
+		turn_id: &str,
+		model: &str,
+		input: u64,
+		calls: &[&str],
+		synthetic: bool,
+	) -> JournalEvent {
+		event(
+			seq,
+			seq * 100,
+			EventKind::AssistantMessage {
+				turn_id: turn_id.to_string(),
+				data: AssistantMessageData {
+					text: format!("a{seq}"),
+					tool_calls: calls
+						.iter()
+						.map(|id| ToolCall {
+							id: (*id).to_string(),
+							name: "probe".to_string(),
+							arguments: Value::Null,
+						})
+						.collect(),
+					reasoning: String::new(),
+					usage: (input > 0).then(|| usage(input)),
+					model: (!model.is_empty()).then(|| model.to_string()),
+					synthetic,
+				},
+			},
+		)
+	}
+
+	fn tool_result(
+		seq: u64,
+		turn_id: &str,
+		call_id: &str,
+		name: Option<&str>,
+		details: Option<Value>,
+	) -> JournalEvent {
+		event(
+			seq,
+			seq * 100,
+			EventKind::ToolResult {
+				turn_id: turn_id.to_string(),
+				data: ToolResultData {
+					call_id: call_id.to_string(),
+					name: name.map(str::to_string),
+					ok: true,
+					content: Some("done".to_string()),
+					error: None,
+					truncated: false,
+					edit_context_before: None,
+					edit_context_after: None,
+					details,
+				},
+			},
+		)
+	}
+
+	fn finished(seq: u64, turn_id: &str) -> JournalEvent {
+		event(
+			seq,
+			seq * 100,
+			EventKind::TurnFinished {
+				turn_id: turn_id.to_string(),
+				data: TurnFinishedData {
+					status: TurnStatus::Completed,
+					error: None,
+					reason: None,
+				},
+			},
+		)
+	}
+
+	fn timeline_kinds(fold: &OpenSessionFold) -> Vec<String> {
+		fold.timeline
+			.iter()
+			.map(|item| match item {
+				TimelineItem::Message { role, .. } => format!("message:{role}"),
+				TimelineItem::Tool { call_id, finished, .. } => {
+					format!("tool:{call_id}:{finished}")
+				},
+				TimelineItem::Notice { status, .. } => format!("notice:{status}"),
+				TimelineItem::Compaction { summary, .. } => format!("compaction:{summary}"),
+			})
+			.collect()
+	}
+
+	#[test]
+	fn open_fold_empty_journal_is_empty() {
+		let fold = fold_open_session(&[], None);
+		assert!(fold.history.messages.is_empty());
+		assert!(fold.history.history_seqs.is_empty());
+		assert!(fold.history.prompt_records.is_empty());
+		assert!(fold.interrupted_calls.is_empty());
+		assert!(fold.interrupted_turns.is_empty());
+		assert!(fold.turns.is_empty());
+		assert!(fold.timeline.is_empty());
+		assert!(fold.todo_phases.is_empty());
+		assert_eq!(fold.stats.turns, 0);
+		assert_eq!(fold.stats.user_messages, 0);
+		assert_eq!(fold.stats.tokens_in, None);
+		assert_eq!(fold.last_model, None);
+		assert_eq!(fold.last_usage, None);
+		assert_eq!(fold.last_compaction, None);
+		assert_eq!(fold.journal_watermark, (None, None));
+	}
+
+	#[test]
+	fn open_fold_mid_turn_interruption_tool_merge_and_synthetic() {
+		let events = vec![
+			user(1, "t1"),
+			assistant(2, "t1", "m1", 10, &["c1"], false),
+			tool_result(3, "t1", "c1", Some("probe"), None),
+			assistant(4, "t1", "m1", 20, &[], false),
+			finished(5, "t1"),
+			user(6, "t2"),
+			assistant(7, "t2", "m2", 30, &["c2"], false),
+			// Synthetic tail: billed (stats/turn/last_model) but projects
+			// no history or timeline row and is not a usage candidate.
+			assistant(8, "t2", "m-synth", 99, &[], true),
+		];
+		let fold = fold_open_session(&events, None);
+		assert_eq!(fold.history.history_seqs, vec![1, 2, 3, 4, 6, 7]);
+		assert_eq!(fold.history.messages.len(), 6);
+		assert_eq!(fold.history.messages[2].role, MessageRole::Tool);
+		assert_eq!(fold.history.messages[2].text, "done");
+		assert_eq!(fold.interrupted_turns, vec!["t2".to_string()]);
+		assert_eq!(fold.interrupted_calls, vec!["c2".to_string()]);
+		assert_eq!(fold.turns.len(), 2);
+		assert_eq!(fold.turns[0].status, "completed");
+		assert_eq!(fold.turns[0].seq_start, 1);
+		assert_eq!(fold.turns[0].seq_end, Some(5));
+		assert_eq!(fold.turns[0].tool_calls, 1);
+		assert_eq!(fold.turns[0].usage.as_ref().and_then(|u| u.input_tokens), Some(30));
+		assert_eq!(fold.turns[1].status, "interrupted");
+		assert_eq!(fold.turns[1].seq_start, 6);
+		assert_eq!(fold.turns[1].seq_end, Some(8));
+		assert_eq!(fold.turns[1].model.as_deref(), Some("m-synth"));
+		assert_eq!(fold.turns[1].usage.as_ref().and_then(|u| u.input_tokens), Some(129));
+		assert_eq!(
+			timeline_kinds(&fold),
+			vec![
+				"message:user",
+				"message:assistant",
+				"tool:c1:true",
+				"message:assistant",
+				"notice:completed",
+				"message:user",
+				"message:assistant",
+				"tool:c2:false",
+			]
+		);
+		// Merged tool row keeps its call-site seq/ts.
+		assert_eq!(row_seq_ts(&fold.timeline[2]), (2, 200));
+		assert_eq!(fold.stats.turns, 2);
+		assert_eq!(fold.stats.user_messages, 2);
+		assert_eq!(fold.stats.assistant_messages, 4);
+		assert_eq!(fold.stats.tool_calls, 2);
+		assert_eq!(fold.stats.tool_results, 1);
+		assert_eq!(fold.stats.tokens_in, Some(159));
+		assert_eq!(fold.stats.total_tokens, Some(159));
+		assert_eq!(fold.stats.compactions, 0);
+		assert_eq!(fold.last_model.as_deref(), Some("m-synth"));
+		assert_eq!(
+			fold.last_usage.as_ref().map(|(_, model, seq)| (model.as_deref(), *seq)),
+			Some((Some("m2"), 7))
+		);
+		assert_eq!(fold.last_usage.as_ref().and_then(|(u, _, _)| u.input_tokens), Some(30));
+		assert_eq!(fold.last_compaction, None);
+		assert_eq!(fold.journal_watermark, (Some(8), Some(800)));
+	}
+
+	#[test]
+	fn open_fold_fork_boundary_suppresses_cut_turn_and_call() {
+		let events = vec![
+			assistant(1, "t0", "m", 0, &["c0"], false),
+			user(2, "t1"),
+			assistant(3, "t1", "m", 0, &["c1"], false),
+			user(4, "t2"),
+			assistant(5, "t2", "m", 0, &["c2"], false),
+		];
+		let fold = fold_open_session(&events, Some(3));
+		assert_eq!(fold.interrupted_turns, vec!["t2".to_string()]);
+		assert_eq!(fold.interrupted_calls, vec!["c2".to_string()]);
+		// t0 has no user event: still `open` without a boundary, folded
+		// to `interrupted` by the fork rule (missing user seq).
+		assert_eq!(
+			fold.turns.iter().map(|turn| turn.status.as_str()).collect::<Vec<_>>(),
+			vec!["interrupted", "interrupted", "interrupted"]
+		);
+		let tools: Vec<(String, bool, bool, Option<u64>)> = fold
+			.timeline
+			.iter()
+			.filter_map(|item| match item {
+				TimelineItem::Tool { call_id, finished, ok, finished_at, .. } => {
+					Some((call_id.clone(), *finished, *ok, *finished_at))
+				},
+				_ => None,
+			})
+			.collect();
+		assert_eq!(
+			tools,
+			vec![
+				("c0".to_string(), true, false, Some(100)),
+				("c1".to_string(), true, false, Some(300)),
+				("c2".to_string(), false, true, None),
+			]
+		);
+		let plain = fold_open_session(&events, None);
+		assert_eq!(plain.turns[0].status, "open");
+		assert_eq!(plain.interrupted_turns, vec!["t1".to_string(), "t2".to_string()]);
+		assert_eq!(plain.interrupted_calls, vec!["c0".to_string(), "c1".to_string(), "c2".to_string()]);
+	}
+
+	#[test]
+	fn open_fold_compaction_folds_usage_history_and_todo() {
+		let events = vec![
+			user(1, "t1"),
+			assistant(2, "t1", "m1", 10, &["c9"], false),
+			tool_result(
+				3,
+				"t1",
+				"c9",
+				Some("todo"),
+				Some(serde_json::json!({"op": "init", "phases": [{"name": "P", "items": []}]})),
+			),
+			event(
+				4,
+				400,
+				EventKind::ContextCompacted {
+					summary: "sum".to_string(),
+					compacted_until_seq: 1,
+					tokens_before: 50,
+					tokens_after: 7,
+					model: Some("m-compact".to_string()),
+					usage: Some(usage(5)),
+				},
+			),
+		];
+		let fold = fold_open_session(&events, None);
+		// Summary heads the kept tail; seqs are no longer ascending.
+		assert_eq!(fold.history.history_seqs, vec![4, 2, 3]);
+		assert_eq!(fold.history.messages.len(), 3);
+		assert_eq!(fold.history.messages[0].role, MessageRole::User);
+		assert!(fold.history.messages[0].text.contains("<summary>\nsum\n</summary>"));
+		assert_eq!(fold.turns.len(), 1);
+		assert_eq!(fold.turns[0].status, "interrupted");
+		assert_eq!(fold.turns[0].seq_end, Some(3), "compaction does not extend the turn");
+		assert_eq!(fold.turns[0].usage.as_ref().and_then(|u| u.input_tokens), Some(15));
+		assert_eq!(fold.turns[0].model.as_deref(), Some("m-compact"));
+		assert_eq!(
+			timeline_kinds(&fold),
+			vec!["message:user", "message:assistant", "tool:c9:true", "compaction:sum"]
+		);
+		assert_eq!(fold.stats.compactions, 1);
+		assert_eq!(fold.stats.tokens_in, Some(15));
+		assert_eq!(fold.todo_phases, vec![serde_json::json!({"name": "P", "items": []})]);
+		assert_eq!(fold.interrupted_calls, Vec::<String>::new());
+		assert_eq!(fold.interrupted_turns, vec!["t1".to_string()]);
+		// Compaction is newer than the last usage-bearing reply: the
+		// engine's context override branch keys off exactly this gap.
+		assert_eq!(fold.last_compaction, Some((4, 7, Some("m-compact".to_string()))));
+		assert_eq!(fold.last_usage.map(|(_, _, seq)| seq), Some(2));
+		assert_eq!(fold.last_model.as_deref(), Some("m1"));
+		assert_eq!(fold.journal_watermark, (Some(4), Some(400)));
+	}
 
 	fn event(seq: u64, ts: u64, kind: EventKind) -> JournalEvent {
 		JournalEvent { seq, event_id: format!("ev-{seq}"), ts, kind }
