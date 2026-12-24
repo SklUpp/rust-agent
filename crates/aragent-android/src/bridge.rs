@@ -21,12 +21,29 @@ use crate::{
 	workspace::AppPrivateWorkspace,
 };
 
+/// Number of events buffered between engine producers and the
+/// [`Bridge::events`] drain. The channel is bounded (see
+/// [`EVENT_CHANNEL_CAP`]) so a client that stops draining cannot grow
+/// process RAM without limit.
+pub const EVENT_CHANNEL_CAP: usize = 1024;
+
+fn event_channel() -> (mpsc::SyncSender<String>, mpsc::Receiver<String>) {
+	mpsc::sync_channel(EVENT_CHANNEL_CAP)
+}
+
 struct ChannelSink {
-	sender: mpsc::Sender<String>,
+	sender: mpsc::SyncSender<String>,
 }
 
 impl EventSink for ChannelSink {
 	fn emit(&self, event: AgentEvent) {
+		// Blocking send is deliberate: the drain runs on the JNI/Kotlin
+		// polling thread (`Bridge::events`), independent of the tokio
+		// workers that emit. A full channel therefore backpressures
+		// producers (an emit stalls) instead of buffering unboundedly.
+		// If the client never drains, emission stalls rather than OOM —
+		// accepted trade-off. A dropped receiver errors immediately
+		// instead of blocking.
 		let _ = self.sender.send(encode_event(&event));
 	}
 }
@@ -116,7 +133,9 @@ impl EventDrain {
 
 #[cfg(test)]
 mod event_batch_tests {
-	use super::{EventBatch, EventDrain, MAX_EVENT_BATCH_PARCEL_BYTES};
+	use super::{
+		EVENT_CHANNEL_CAP, EventBatch, EventDrain, MAX_EVENT_BATCH_PARCEL_BYTES, event_channel,
+	};
 	use std::sync::mpsc;
 
 	fn drain_with(payloads: Vec<String>, cap: usize) -> (mpsc::Sender<String>, EventDrain) {
@@ -193,6 +212,21 @@ mod event_batch_tests {
 	}
 }
 
+	#[test]
+	fn bounded_event_channel_holds_cap_then_accepts_after_drain() {
+		assert_eq!(EVENT_CHANNEL_CAP, 1024);
+		let (sender, receiver) = event_channel();
+		for index in 0..EVENT_CHANNEL_CAP {
+			sender.try_send(index.to_string()).expect("within cap");
+		}
+		assert!(
+			matches!(sender.try_send("overflow".to_string()), Err(mpsc::TrySendError::Full(_))),
+			"channel must be full at cap"
+		);
+		assert!(receiver.recv().is_ok(), "drain one event");
+		sender.try_send("after drain".to_string()).expect("space freed by drain");
+	}
+
 /// Testable host boundary with no Android dependencies.
 pub struct Bridge {
 	runtime: tokio::runtime::Runtime,
@@ -210,7 +244,7 @@ impl Bridge {
 		router_api_key: String,
 	) -> Result<Self> {
 		let config = EngineConfig::default();
-		let (sender, receiver) = mpsc::channel();
+		let (sender, receiver) = event_channel();
 		let sink: Arc<dyn EventSink> = Arc::new(ChannelSink { sender });
 		let store: Arc<dyn SessionLog> =
 			Arc::new(JsonlSessionStore::new(PathBuf::from(&sessions_dir))?);

@@ -113,6 +113,11 @@ const TOOL_UPDATE_MIN_INTERVAL: Duration = Duration::from_millis(100);
 const TOOL_UPDATE_CAP: usize = 64 * 1024;
 
 
+/// Max not-yet-journaled steers/follow-ups queued behind the running
+/// (or just-finished) turn in `pending_followups`. Beyond the cap the
+/// newest submission is rejected (queued ones are kept, FIFO intact).
+pub(crate) const MAX_PENDING_FOLLOWUPS: usize = 8;
+
 /// Max consecutive read-only tool calls from one assistant step executed
 /// concurrently (bounded in-flight window in
 /// `execute_read_only_run_concurrent`).
@@ -185,6 +190,32 @@ fn drop_queued(queue: &Mutex<std::collections::VecDeque<QueuedPrompt>>, prompt_i
 	};
 	locked.remove(position);
 	true
+}
+
+/// Enqueues a newly submitted steer/follow-up unless the queue is at
+/// [`MAX_PENDING_FOLLOWUPS`]. Returns `false` when the newest prompt
+/// must be dropped; the caller then rejects it and records no
+/// idempotency record, so its `prompt_id` stays retryable (mirrors
+/// `drop_queued` semantics). `absorb_steers`' `push_front` requeue is
+/// restoration of already-accepted prompts (drained batch ≤ cap, plus
+/// arrivals during the drain ≤ cap), not a new submission, and is
+/// intentionally not routed through this cap.
+fn try_enqueue_followup(
+	queue: &Mutex<std::collections::VecDeque<QueuedPrompt>>,
+	queued: QueuedPrompt,
+) -> bool {
+	let mut locked = queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+	if locked.len() >= MAX_PENDING_FOLLOWUPS {
+		return false;
+	}
+	locked.push_back(queued);
+	true
+}
+
+fn followup_queue_full_error() -> ApiError {
+	ApiError::invalid_request(format!(
+		"pending follow-up queue is full (max {MAX_PENDING_FOLLOWUPS}); prompt not queued, retry later"
+	))
 }
 
 fn drop_seq_none_record(records: &Mutex<HashMap<String, PromptRecord>>, prompt_id: &str) {
@@ -477,19 +508,25 @@ impl SessionActor {
 					{
 						// Follow-ups are already queued: keep FIFO order.
 						let queued_turn_id = unique_id("t");
+						let prompt_id = input.prompt_id.clone();
+						let text = input.text.clone();
+						let attachments = input.attachments.clone();
+						if !try_enqueue_followup(
+							&self.pending_followups,
+							QueuedPrompt { input, turn_id: queued_turn_id.clone() },
+						) {
+							let _ = reply.send(Err(followup_queue_full_error()));
+							continue;
+						}
 						self.prompt_records.insert(
-							input.prompt_id.clone(),
+							prompt_id,
 							PromptRecord {
-								text: input.text.clone(),
+								text,
 								turn_id: queued_turn_id.clone(),
-								attachments: input.attachments.clone(),
+								attachments,
 								seq: None,
 							},
 						);
-						self.pending_followups
-							.lock()
-							.unwrap_or_else(std::sync::PoisonError::into_inner)
-							.push_back(QueuedPrompt { input, turn_id: queued_turn_id.clone() });
 						let _ = reply.send(Ok((queued_turn_id, None)));
 						continue;
 					}
@@ -753,22 +790,28 @@ impl SessionActor {
 							// shutdown drops it. Absorbed steers keep the
 							// running turn's model; their own model is dropped.
 							let queued_turn_id = unique_id("t");
+							let prompt_id = input.prompt_id.clone();
+							let text = input.text.clone();
+							let attachments = input.attachments.clone();
+							if !try_enqueue_followup(
+								&followups,
+								QueuedPrompt { input, turn_id: queued_turn_id },
+							) {
+								let _ = reply.send(Err(followup_queue_full_error()));
+								continue;
+							}
 							records
 								.lock()
 								.unwrap_or_else(std::sync::PoisonError::into_inner)
 								.insert(
-									input.prompt_id.clone(),
+									prompt_id,
 									PromptRecord {
-										text: input.text.clone(),
+										text,
 										turn_id: turn_id.to_string(),
-										attachments: input.attachments.clone(),
+										attachments,
 										seq: None,
 									},
 								);
-							followups
-								.lock()
-								.unwrap_or_else(std::sync::PoisonError::into_inner)
-								.push_back(QueuedPrompt { input, turn_id: queued_turn_id });
 							let _ = reply.send(Ok((turn_id.to_string(), None)));
 						},
 						Some(ActorCommand::QueueList { reply }) => {
@@ -2524,6 +2567,32 @@ mod tests {
 
 	use super::*;
 
+
+	#[test]
+	fn followup_queue_cap_drops_newest_beyond_eight() {
+		assert_eq!(MAX_PENDING_FOLLOWUPS, 8);
+		let queue = Mutex::new(std::collections::VecDeque::new());
+		let accepted: Vec<bool> = (0..10)
+			.map(|index| {
+				try_enqueue_followup(
+					&queue,
+					QueuedPrompt {
+						input: TurnPromptInput {
+							prompt_id: format!("p{index}"),
+							text: format!("text {index}"),
+							model: "m".to_string(),
+							attachments: Vec::new(),
+						},
+						turn_id: format!("t{index}"),
+					},
+				)
+			})
+			.collect();
+		assert_eq!(accepted, vec![true, true, true, true, true, true, true, true, false, false]);
+		let locked = queue.lock().expect("queue lock");
+		let ids: Vec<&str> = locked.iter().map(|queued| queued.input.prompt_id.as_str()).collect();
+		assert_eq!(ids, vec!["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7"]);
+	}
 	#[test]
 	fn tool_argument_validation_rejects_unknown_and_malformed_args() {
 		let config = EngineConfig::default();
