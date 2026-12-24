@@ -453,7 +453,6 @@ class ChatUiMachinesTest {
             tokensIn = 100L,
             tokensOut = 50L,
             cacheRead = 2_048L,
-            ttftMs = 120L,
             requestDurationMs = 2_000L,
             cost = 0.5,
             premiumRequests = 3L,

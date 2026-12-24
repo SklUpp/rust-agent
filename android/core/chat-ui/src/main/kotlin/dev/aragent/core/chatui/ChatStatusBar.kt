@@ -120,16 +120,24 @@ fun ChatStatusBar(
     val separatorColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
 
     val working = statusKind == ChatStatusKind.Working
-    val waveTransition = rememberInfiniteTransition(label = "status-wave-phase")
-    val wavePhase by waveTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1650, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "status-wave-phase",
-    )
+    // The infinite phase loop runs only while Working; settled states
+    // freeze at phase 0f (the collapse animation still eases the dots
+    // into the single idle dot).
+    val wavePhase: Float = if (working) {
+        val waveTransition = rememberInfiniteTransition(label = "status-wave-phase")
+        val phase by waveTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1650, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "status-wave-phase",
+        )
+        phase
+    } else {
+        0f
+    }
     val waveCollapse by animateFloatAsState(
         targetValue = if (working) 0f else 1f,
         animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),

@@ -59,8 +59,6 @@ data class ChatTurnSummary(
     val tokensOut: Long? = null,
     val cacheRead: Long? = null,
     val cacheWrite: Long? = null,
-    /** First measured TTFT (ms) of the turn's requests; shown only when measured. */
-    val ttftMs: Long? = null,
     /** Sum of per-request stream durations (ms) in this turn. */
     val requestDurationMs: Long? = null,
     /** Provider-reported cost summed over requests that reported one. */

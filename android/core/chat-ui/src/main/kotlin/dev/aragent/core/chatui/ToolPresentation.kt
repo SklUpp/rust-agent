@@ -274,14 +274,17 @@ private fun embeddedDiffLine(line: String): Triple<DiffKind, String?, String>? {
  *  unnumbered rendering), so a diff carried in both the tool output
  *  and `details.diff` (ast_edit staging) renders once, last, from
  *  [diffLines]. Non-diff lines (preamble, file headers, trailers)
- *  survive; [text] is returned unchanged when nothing matches. */
+ *  survive; [text] is returned unchanged when nothing matches. Lines of
+ *  a `Parse issues:` section (error lines starting `- <error>`) are never stripped: they are diagnostics, not diff rows. */
 internal fun stripEmbeddedDiffLines(text: String, diffLines: List<DiffLine>): String {
     if (text.isEmpty() || diffLines.isEmpty()) return text
     val keys = diffLines.mapTo(HashSet()) { Triple(it.kind, it.number, it.text) }
     val kept = ArrayList<String>()
     var droppedAny = false
+    var inParseIssues = false
     for (line in splitVerbatimLines(text)) {
-        if (embeddedDiffLine(line) in keys) {
+        if (line.trim().startsWith("Parse issues:", ignoreCase = true)) inParseIssues = true
+        if (!inParseIssues && embeddedDiffLine(line) in keys) {
             droppedAny = true
         } else {
             kept += line
@@ -688,13 +691,14 @@ internal fun headerPartsPresentation(
 /** Skipped count shown in the grep header, derived from available data
  *  only: the engine grep tool ships no details totals (its result is
  *  plain text), so the count comes from trailer lines — `[N file(s)
- *  skipped: unreadable]` and `Skipped missing paths: a, b`. A truncated
+ *  skipped: unreadable]`, the pi-agent parenthetical `No matches found
+ *  (N file(s) skipped: …)`, and `Skipped missing paths: a, b`. A truncated
  *  match window (`[Search limit reached…]`) carries no numeric total,
  *  so it contributes nothing; 0 = segment omitted. */
 internal fun grepSkippedCount(outputText: String): Int {
     var skipped = 0
     for (line in grepGroupsOf(outputText).trailer) {
-        val filesMatch = Regex("""\[(\d+) file\(s\) skipped""").find(line)
+        val filesMatch = Regex("""[\[(](\d+) file\(s\) skipped""").find(line)
         if (filesMatch != null) {
             skipped += filesMatch.groupValues[1].toIntOrNull() ?: 0
             continue
@@ -713,13 +717,21 @@ internal fun grepSkippedCount(outputText: String): Int {
 /** Visual diff for an `ast_edit` card: the embedded `-N:text`/`+N:text`
  *  engine model lines from the output first (so
  *  [stripEmbeddedDiffLines] can dedupe them verbatim), else structured
- *  `details.changes` before/after pairs keyed by `startLine`. Null when
- *  neither source carries a diff line. */
+ *  neither source carries a diff line. Only numbered embedded lines
+ *  count: a `Parse issues:` section's `- <error>` lines (and any other
+ *  unnumbered `-/+` line) are diagnostics, never Removed/Added rows. */
 internal fun astEditDiffLines(detailsJson: String, outputText: String): List<DiffLine>? {
     val fromOutput = ArrayList<DiffLine>()
+    var inParseIssues = false
     for (line in splitVerbatimLines(outputText)) {
+        if (line.trim().startsWith("Parse issues:", ignoreCase = true)) {
+            inParseIssues = true
+            continue
+        }
+        if (inParseIssues) continue
         if (line.firstOrNull() != '+' && line.firstOrNull() != '-') continue
         val parsed = embeddedDiffLine(line) ?: continue
+        if (parsed.second == null) continue
         fromOutput += DiffLine(text = parsed.third, kind = parsed.first, number = parsed.second)
     }
     if (fromOutput.isNotEmpty()) return fromOutput
@@ -1016,6 +1028,44 @@ internal fun todoFailureTarget(tool: ToolRun): String {
 private data class TodoTaskView(val content: String, val status: String, val blocker: String?)
 private data class TodoPhaseView(val name: String, val tasks: List<TodoTaskView>)
 
+/** Header of the raw-engine `Remaining items (7):` summary section. */
+private val TODO_REMAINING_ITEMS_HEADER_REGEX = Regex("""^\s*Remaining items(\s*\(\d+\))?\s*:.*$""")
+
+/** [text] without the `Remaining items …:` section that precedes the
+ *  phase list in raw engine todo output: its item rows duplicate the
+ *  phase rows below, so counting/rendering both sets double-counts
+ *  every remaining task. The section runs from its header until the
+ *  first blank or non-item line (a progress/phase header). Used when
+ *  `details.phases` is absent (see [todoCountsOf]). */
+internal fun withoutTodoRemainingItemsSection(text: String): String {
+    if (text.isEmpty()) return text
+    val kept = ArrayList<String>()
+    var inRemaining = false
+    var droppedAny = false
+    for (line in splitVerbatimLines(text)) {
+        if (TODO_REMAINING_ITEMS_HEADER_REGEX.matches(line)) {
+            inRemaining = true
+            droppedAny = true
+            continue
+        }
+        if (inRemaining) {
+            val trimmed = line.trim()
+            val isItemRow = trimmed.isNotEmpty() && (
+                todoLineState(line, emptySet()) != TodoLineState.Normal ||
+                    trimmed.startsWith("- ") || trimmed.startsWith("-\t") ||
+                    trimmed.startsWith("├─") || trimmed.startsWith("└─")
+                )
+            if (isItemRow) {
+                droppedAny = true
+                continue
+            }
+            inRemaining = false
+        }
+        kept += line
+    }
+    return if (droppedAny) kept.joinToString("\n") else text
+}
+
 /** Whole-line patterns of todo rows that only repeat progress
  *  counters (`Overall: 1/8 done…`, `Active phase 1/2 … (1/8)`,
  *  `Remaining items (7):`, a bare `Todo 1/8` / `1/8` line). The
@@ -1024,17 +1074,20 @@ private data class TodoPhaseView(val name: String, val tasks: List<TodoTaskView>
 private val TODO_PROGRESS_ONLY_LINE_REGEXES = listOf(
     Regex("""^\s*Overall:\s*\d+/\d+\b.*$"""),
     Regex("""^\s*Active phase\s+\d+/\d+\b.*$"""),
-    Regex("""^\s*Remaining items(\s*\(\d+\))?\s*:.*$"""),
+    TODO_REMAINING_ITEMS_HEADER_REGEX,
     Regex("""^\s*(Todo\s+)?\d+/\d+(\s+(done|completed))?\.?\s*$""", RegexOption.IGNORE_CASE),
 )
 
 /** [text] without progress-only todo rows (see
- *  [TODO_PROGRESS_ONLY_LINE_REGEXES]); unchanged when none match. */
+ *  [TODO_PROGRESS_ONLY_LINE_REGEXES]) and without the duplicate
+ *  `Remaining items` section rows (see
+ *  [withoutTodoRemainingItemsSection]); unchanged when none match. */
 internal fun withoutTodoProgressOnlyLines(text: String): String {
     if (text.isEmpty()) return text
+    val source = withoutTodoRemainingItemsSection(text)
     val kept = ArrayList<String>()
-    var droppedAny = false
-    for (line in splitVerbatimLines(text)) {
+    var droppedAny = source != text
+    for (line in splitVerbatimLines(source)) {
         if (TODO_PROGRESS_ONLY_LINE_REGEXES.any { it.matches(line) }) {
             droppedAny = true
         } else {
@@ -1151,7 +1204,9 @@ internal fun dedentTodoLines(text: String): String {
 internal data class TodoCounts(val active: Int, val upcoming: Int, val done: Int)
 
 /** [TodoCounts] for the todo body counter line: `details.phases`
- *  statuses when countable, else body-line states via [todoLineState].
+ *  statuses when countable, else body-line states via [todoLineState]
+ *  over ONE source only — the `Remaining items` summary section rows
+ *  are ignored (they duplicate the phase rows below).
  *  Null when nothing is countable. */
 internal fun todoCountsOf(
     detailsJson: String,
@@ -1184,7 +1239,7 @@ internal fun todoCountsOf(
     var active = 0
     var upcoming = 0
     var done = 0
-    for (line in splitVerbatimLines(bodyText)) {
+    for (line in splitVerbatimLines(withoutTodoRemainingItemsSection(bodyText))) {
         when (todoLineState(line, beforeDoneTitles)) {
             TodoLineState.InProgress -> active++
             TodoLineState.Pending -> upcoming++
@@ -1825,13 +1880,7 @@ internal fun readBodyLineOf(
     val range = when {
         offset != null || limit != null -> {
             val start = (offset ?: 1).coerceAtLeast(1)
-            val available = (lineCount - (start - 1)).coerceAtLeast(0)
-            val count = when {
-                limit != null && available > 0 -> minOf(limit, available)
-                limit != null -> limit
-                available > 0 -> available
-                else -> 0
-            }
+            val count = if (lineCount <= 0) 0 else minOf(limit ?: lineCount, lineCount)
             if (count > 0) "$start-${start + count - 1}" else null
         }
         else -> {

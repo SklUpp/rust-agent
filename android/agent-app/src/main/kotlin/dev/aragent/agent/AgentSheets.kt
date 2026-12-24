@@ -136,7 +136,7 @@ private fun PromptCardShell(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = MaterialTheme.shapes.small
+    val shape = stripeAwareShape(active = showStripe)
     val statusColors = LocalStatusColors.current
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1052,7 +1052,7 @@ private fun SessionRow(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+                    .padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.md + LocalAragentDimensTokens.current.touchTarget, top = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.sm),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             ) {
                 Row(
@@ -1114,16 +1114,6 @@ private fun SessionRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 150.dp).semantics { contentDescription = meta },
                     )
-                    IconButton(
-                        onClick = { menuOpen = true },
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = stringResource(R.string.sessions_actions_label),
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
-                        )
-                    }
                 }
                 Text(
                     text = path,
@@ -1133,40 +1123,49 @@ private fun SessionRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
-            ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.sessions_action_open), maxLines = 1) },
-                    enabled = canOpen,
-                    onClick = {
-                        menuOpen = false
-                        onOpen()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.sessions_rename_title), maxLines = 1) },
-                    enabled = canRename,
-                    onClick = {
-                        menuOpen = false
-                        onRename()
-                    },
-                )
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = stringResource(R.string.sessions_delete_confirm),
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 1,
-                        )
-                    },
-                    enabled = canDelete,
-                    onClick = {
-                        menuOpen = false
-                        onDelete()
-                    },
-                )
+            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = stringResource(R.string.sessions_actions_label),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.sessions_action_open), maxLines = 1) },
+                        enabled = canOpen,
+                        onClick = {
+                            menuOpen = false
+                            onOpen()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.sessions_rename_title), maxLines = 1) },
+                        enabled = canRename,
+                        onClick = {
+                            menuOpen = false
+                            onRename()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.sessions_delete_confirm),
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                            )
+                        },
+                        enabled = canDelete,
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        },
+                    )
+                }
             }
         }
     }

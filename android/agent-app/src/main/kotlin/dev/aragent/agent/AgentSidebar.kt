@@ -130,7 +130,7 @@ private fun SidebarMenuItem(
             imageVector = icon,
             contentDescription = null,
             tint = contentColor,
-            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
+            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
         )
         Text(
             text = label,

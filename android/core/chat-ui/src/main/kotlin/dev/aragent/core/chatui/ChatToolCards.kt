@@ -756,7 +756,7 @@ fun ToolExecutionCard(
                         )
                     }
                     pillLabel?.let { TimePill(label = it) }
-                    if (fullShown || headerHasOverflow) {
+                    if (expanded && (fullShown || headerHasOverflow || !contentVisible)) {
                         HeaderExpandIconButton(contentShown = fullShown) {
                             if (expanded) contentVisible = !contentVisible else expanded = true
                         }
@@ -1054,7 +1054,7 @@ private fun ExpandedToolPreview(
             if (!showAllLines && totalMatches > EXPANDED_LINE_CAP) {
                 ShowAllLinesRow(total = totalMatches) { showAllLines = true }
             }
-        } else if (toolName.equals("read", ignoreCase = true)) {
+        } else if (toolName.equals("read", ignoreCase = true) && !isError && presentation.readBodyLine.isNotBlank()) {
             ReadBodyView(presentation = presentation, toolId = toolId, color = outputColor)
         } else if (presentation.primaryText.isNotEmpty()) {
             if (showPayload) {
@@ -1212,7 +1212,7 @@ private fun TodoBodyView(
     val spacing = LocalAragentSpacingTokens.current
     val dimmedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val successColor = LocalStatusColors.current.success
-    val allLines = remember(presentation.primaryText) { splitVerbatimLines(presentation.primaryText) }
+    val allLines = remember(presentation.primaryText) { splitVerbatimLines(withoutTodoRemainingItemsSection(presentation.primaryText)) }
     val visibleLines = visibleVerbatimLines(allLines, showAll, keepTail = false, cap = EXPANDED_LINE_CAP)
     Column(modifier = Modifier.fillMaxWidth()) {
         presentation.todoCounts?.let { counts ->

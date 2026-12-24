@@ -660,6 +660,7 @@ class ToolPresentationTest {
         // A skipped-shaped match content line is not a trailer: no count.
         assertEquals(0, grepSkippedCount("src/A.kt:1: [3 file(s) skipped: unreadable]"))
         assertEquals(2, grepSkippedCount("src/A.kt:1: hit\n[2 file(s) skipped: unreadable]"))
+        assertEquals(2, grepSkippedCount("No matches found (2 file(s) skipped: unreadable)"))
         assertEquals(2, grepSkippedCount("Skipped missing paths: a.kt, b.kt"))
         assertEquals(0, grepSkippedCount("[Search limit reached, more matches available]"))
     }
@@ -712,6 +713,26 @@ class ToolPresentationTest {
         // The embedded plain diff lines are stripped from the body text
         // so the visual diff renders once, last.
         assertEquals("preview", p.primaryText)
+    }
+
+    @Test
+    fun astEditParseIssueLinesAreNotDiffRowsAndStayInBody() {
+        val p = presentation(
+            "ast_edit",
+            """{"paths":["src/Foo.kt"]}""",
+            output = "preview\n-3:old line\n+3:new line\nParse issues:\n- Unexpected token at 3:5",
+        )
+        assertEquals("AstEdit: src/Foo.kt [+1/−1]", p.header)
+        assertEquals(
+            listOf(
+                DiffLine("old line", DiffKind.Removed, "3"),
+                DiffLine("new line", DiffKind.Added, "3"),
+            ),
+            p.diffLines,
+        )
+        assertTrue(p.primaryText.contains("Parse issues:"))
+        assertTrue(p.primaryText.contains("- Unexpected token at 3:5"))
+        assertTrue(p.primaryText.contains("preview"))
     }
 
     @Test
@@ -950,6 +971,8 @@ class ToolPresentationTest {
         assertFalse(p.primaryText.contains("Remaining items"))
         assertFalse(p.primaryText.contains("Todo 1/3"))
         assertTrue(p.primaryText.contains("ship it"))
+        assertFalse(p.primaryText.contains("[in_progress]"))
+        assertEquals(TodoCounts(active = 0, upcoming = 1, done = 0), p.todoCounts)
     }
 
     @Test

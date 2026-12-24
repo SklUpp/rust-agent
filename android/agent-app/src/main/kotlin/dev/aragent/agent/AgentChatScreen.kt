@@ -1960,7 +1960,6 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
     var tokensOut: Long? = null
     var cacheRead: Long? = null
     var cacheWrite: Long? = null
-    var ttftMs: Long? = null
     var requestDurationMs: Long? = null
     var cost: Double? = null
     var premiumRequests: Long? = null
@@ -1994,7 +1993,6 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
                         message.tokensOut?.let { tokensOut = (tokensOut ?: 0L) + it }
                         message.cacheRead?.let { cacheRead = (cacheRead ?: 0L) + it }
                         message.cacheWrite?.let { cacheWrite = (cacheWrite ?: 0L) + it }
-                        message.ttftMs?.let { if (ttftMs == null) ttftMs = it }
                         message.durationMs?.let { requestDurationMs = (requestDurationMs ?: 0L) + it }
                         message.cost?.let { cost = (cost ?: 0.0) + it }
                         message.premiumRequests?.let { premiumRequests = (premiumRequests ?: 0L) + it }
@@ -2031,7 +2029,6 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
         tokensOut = backend?.tokensOut ?: tokensOut,
         cacheRead = backend?.cacheReadTokens ?: cacheRead,
         cacheWrite = backend?.cacheWriteTokens ?: cacheWrite,
-        ttftMs = backend?.ttftMs ?: ttftMs,
         requestDurationMs = backend?.durationMs ?: requestDurationMs,
         cost = backend?.cost ?: cost,
         premiumRequests = backend?.premiumRequests ?: premiumRequests,

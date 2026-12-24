@@ -754,7 +754,7 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
         message.cacheRead?.let { parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(it)) }
     }
     if (isAssistant) {
-        // Duration/ttft deliberately omitted: the turn footer carries
+        // Duration deliberately omitted: the turn footer carries
         // the single turn time (details behind its tap); per-message
         // clocks only confused the feed with three different times.
         message.tokensPerSecond?.takeIf { it > 0.0 }?.let { parts += "${formatRate(it)} tok/s" }
