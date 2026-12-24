@@ -8,7 +8,6 @@ use crate::domain::{
 	ModelResponse, Result, SessionHeader, SessionSummary,
 };
 
-#[cfg(test)]
 use std::collections::HashMap;
 
 #[cfg(test)]
@@ -734,6 +733,16 @@ pub trait ModelGateway: Send + Sync {
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse>;
 	async fn list_models(&self) -> Result<Vec<ModelInfo>>;
+	/// Context windows learned from any successful models fetch the
+	/// gateway already performed (e.g. image-capability resolution
+	/// during `stream`), keyed by model id. The engine merges these
+	/// into its shared window cache so auto-compaction works when a
+	/// turn streams before any explicit `models.list` RPC populated
+	/// the engine-side cache. Default: the gateway learned nothing
+	/// (the engine then relies on `models.list` alone).
+	fn known_model_windows(&self) -> HashMap<String, u64> {
+		HashMap::new()
+	}
 }
 
 #[derive(Debug, Clone)]

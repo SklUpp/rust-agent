@@ -949,6 +949,26 @@ impl SessionActor {
 	}
 
 	fn cached_window(&self, model_id: &str) -> Option<u64> {
+		if let Ok(cache) = self.model_windows.read()
+			&& let Some(window) = cache.get(model_id).copied()
+		{
+			return Some(window);
+		}
+		// Warmup path: a turn may stream (and the gateway may fetch
+		// its model list for image capability) before any
+		// `models.list` RPC populated the shared cache. Merge what
+		// the gateway has learned so far, then re-check.
+		let known = self.model.known_model_windows();
+		if known.is_empty() {
+			return None;
+		}
+		if let Ok(mut cache) = self.model_windows.write() {
+			for (id, window) in known {
+				if window > 0 {
+					cache.entry(id).or_insert(window);
+				}
+			}
+		}
 		self.model_windows.read().ok()?.get(model_id).copied()
 	}
 
@@ -1580,7 +1600,10 @@ impl SessionActor {
 		ctx.parent_call_id = ctx.call_id.clone();
 		ctx.cancel_slot = Some(Arc::clone(&self.cancel_slot));
 		ctx.max_text_bytes = self.config.max_text_bytes;
-		ctx.invoker = Arc::new(ActorToolInvoker);
+		ctx.invoker = Arc::new(ActorToolInvoker {
+			policy: Arc::clone(&self.policy),
+			approval: Arc::clone(&self.approval),
+		});
 		if let Some(id) = &ctx.call_id {
 			let (callback, buffer) = self.tool_progress_callback(id);
 			ctx.progress = ToolProgress::from_callback(callback);
@@ -1628,13 +1651,31 @@ impl SessionActor {
 
 /// Engine-side `ToolInvoker` for `xd://` dispatch: the passed context
 /// already carries the actor's ports/state `Arc`s (built by
-/// `make_tool_context`), so the invoker only adds the registry
-/// lookup, argument validation, and the depth guard. Policy and
-/// approval ran once on the outer (depth-0) call in `execute_call`;
-/// nested calls execute directly with `outer_approved` recorded on
-/// the child context (OMP `xdevApproved` parity), and the outer
-/// call id is reused as the nested call's id.
-struct ActorToolInvoker;
+/// `make_tool_context`). Beyond the registry lookup, argument
+/// validation, and the depth guard, every nested target re-runs the
+/// same policy/approval gate as a depth-0 call in `execute_call`
+/// (on the validated args, so tiers see the real invocation): the
+/// outer call's approval of e.g. `write` must not silently authorize
+/// a nested `bash`. The sole exemption is the staged-preview
+/// resolution routed back as `ast_edit` with `op=resolve|reject`
+/// (the `xd://resolve`/`xd://reject` devices): applying/discarding
+/// an already-staged preview is the outer `write` call's own work,
+/// and the staged preview itself ran the gate when first created.
+struct ActorToolInvoker {
+	policy: Arc<dyn Policy>,
+	approval: Arc<dyn ApprovalPort>,
+}
+
+/// Whether `invoke(name, args)` is the internal staged-preview
+/// resolution (`write xd://resolve|reject` → `ast_edit` `op` args),
+/// exempt from the nested policy/approval gate.
+fn is_staged_preview_resolution(name: &str, args: &Value) -> bool {
+	name == "ast_edit"
+		&& matches!(
+			args.get("op").and_then(Value::as_str),
+			Some("resolve" | "reject")
+		)
+}
 
 impl ToolInvoker for ActorToolInvoker {
 	fn invoke<'a>(
@@ -1656,6 +1697,36 @@ impl ToolInvoker for ActorToolInvoker {
 				ApiError::invalid_request(format!("unknown tool: {name}"))
 			})?;
 			tool.validate(&args, ctx.max_text_bytes)?;
+			if !is_staged_preview_resolution(name, &args) {
+				match self.policy.evaluate(name, &args) {
+					PolicyAction::Deny => {
+						return Err(ApiError::new(ErrorCode::Denied, "tool denied by policy"));
+					},
+					PolicyAction::Ask => {
+						let prompt = ApprovalPrompt {
+							session_id: ctx.session_id.clone(),
+							call_id: ctx
+								.call_id
+								.clone()
+								.or_else(|| ctx.parent_call_id.clone())
+								.unwrap_or_default(),
+							tool: name.to_string(),
+							summary: approval_prompt_text(name, &args),
+							arguments: args.clone(),
+						};
+						match self.approval.request(prompt, ctx.cancel.clone()).await {
+							ApprovalDecision::Allow => {},
+							ApprovalDecision::Deny => {
+								return Err(ApiError::new(ErrorCode::Denied, "approval denied"));
+							},
+							ApprovalDecision::Cancelled => {
+								return Err(ApiError::cancelled());
+							},
+						}
+					},
+					PolicyAction::Allow => {},
+				}
+			}
 			let mut child = ctx.clone();
 			child.depth = ctx.depth + 1;
 			child.parent_call_id = ctx.call_id.clone().or_else(|| ctx.parent_call_id.clone());
@@ -1959,6 +2030,24 @@ impl AppHost {
 		self.close_active().await;
 	}
 
+	/// Merge context windows the gateway learned from its own models
+	/// fetches (e.g. during `stream`) into the shared cache. Used at
+	/// session open so the restored context percent/compaction input
+	/// is correct even when no `models.list` RPC ran yet.
+	fn sync_model_windows_from_gateway(&self) {
+		let known = self.model.known_model_windows();
+		if known.is_empty() {
+			return;
+		}
+		if let Ok(mut cache) = self.model_windows.write() {
+			for (id, window) in known {
+				if window > 0 {
+					cache.entry(id).or_insert(window);
+				}
+			}
+		}
+	}
+
 	async fn prompt(&self, params: TurnPromptParams) -> Result<(String, Option<u64>)> {
 		let _gate = self.prompt_gate.lock().await;
 		let tx = {
@@ -2190,6 +2279,7 @@ impl AppHost {
 			},
 			None => (interrupted_calls, interrupted_turns),
 		};
+		self.sync_model_windows_from_gateway();
 		let mut context = match events.iter().rev().find_map(|event| match &event.kind {
 			EventKind::AssistantMessage { data, .. } if !data.synthetic => data
 				.usage
@@ -3266,6 +3356,205 @@ mod tests {
 			Arc::new(AtomicBool::new(false)),
 			Arc::new(Mutex::new(None)),
 		)
+	}
+
+	/// Session-scoped policy keyed by tool name, for xd:// gate tests.
+	struct NamedPolicy(&'static str, PolicyAction);
+
+	impl Policy for NamedPolicy {
+		fn evaluate(&self, tool: &str, _args: &Value) -> PolicyAction {
+			if tool == self.0 { self.1 } else { PolicyAction::Allow }
+		}
+	}
+
+	/// Approval port that records every prompt and answers from a
+	/// shared, test-switchable decision.
+	struct RecordingApproval {
+		prompts: Arc<Mutex<Vec<ApprovalPrompt>>>,
+		decision: Arc<Mutex<ApprovalDecision>>,
+	}
+
+	#[async_trait::async_trait]
+	impl ApprovalPort for RecordingApproval {
+		async fn request(&self, prompt: ApprovalPrompt, _cancel: CancelSignal) -> ApprovalDecision {
+			let decision = *self.decision.lock().expect("decision");
+			self.prompts.lock().expect("prompts").push(prompt);
+			decision
+		}
+
+		fn respond(&self, _request_id: &str, _allow: bool) -> Result<()> {
+			Ok(())
+		}
+
+		fn set_foreground(&self, _active: bool) {}
+	}
+
+	fn xd_actor(policy: Arc<dyn Policy>, approval: Arc<dyn ApprovalPort>) -> SessionActor {
+		let initial: HashMap<String, String> =
+			[("a.txt".to_string(), "foo".to_string())].into_iter().collect();
+		let mut actor = batch_a_actor(
+			Arc::new(MemoryWorkspace {
+				files: Mutex::new(initial.clone()),
+				external: Vec::new(),
+				write_failures: Arc::new(Mutex::new(std::collections::HashSet::new())),
+			}),
+			Arc::new(MemoryShell),
+			Arc::new(MemoryFileSearch { files: Mutex::new(initial) }),
+		);
+		actor.policy = policy;
+		actor.approval = approval;
+		actor
+	}
+
+	#[tokio::test]
+	async fn xd_dispatch_denied_bash_is_blocked_before_execution() {
+		let mut actor = xd_actor(
+			Arc::new(NamedPolicy("bash", PolicyAction::Deny)),
+			Arc::new(AllowApproval),
+		);
+		let (_tx, cancel) = watch::channel(false);
+		let error = actor
+			.execute_tool_inner(
+				"write",
+				&json!({"path": "xd://bash", "content": "{\"command\": \"echo hi\"}"}),
+				&cancel,
+				"",
+			)
+			.await
+			.expect_err("policy-denied nested bash must fail");
+		assert_eq!(error.code, ErrorCode::Denied, "denied nested bash: {error:?}");
+	}
+
+	#[tokio::test]
+	async fn xd_dispatch_ask_requires_approval_and_allow_passes() {
+		let prompts = Arc::new(Mutex::new(Vec::new()));
+		let decision = Arc::new(Mutex::new(ApprovalDecision::Allow));
+		let mut actor = xd_actor(
+			Arc::new(NamedPolicy("bash", PolicyAction::Ask)),
+			Arc::new(RecordingApproval {
+				prompts: Arc::clone(&prompts),
+				decision: Arc::clone(&decision),
+			}),
+		);
+		let (_tx, cancel) = watch::channel(false);
+		let call = json!({"path": "xd://bash", "content": "{\"command\": \"echo hi\"}"});
+		// Validate runs before the gate, so an invalid nested call
+		// never reaches the approval port.
+		let invalid = actor
+			.execute_tool_inner(
+				"write",
+				&json!({"path": "xd://bash", "content": "{\"bogus\": 1}"}),
+				&cancel,
+				"",
+			)
+			.await;
+		assert!(invalid.is_err(), "invalid nested bash args rejected: {invalid:?}");
+		assert!(prompts.lock().expect("prompts").is_empty(), "no approval for invalid args");
+		// Approval allowed: the nested bash executes and the port saw
+		// exactly the nested (bash) prompt, not the outer write.
+		let allowed = actor.execute_tool_inner("write", &call, &cancel, "").await.expect("ask+allow");
+		assert!(allowed.ok, "approved nested bash runs: {allowed:?}");
+		{
+			let seen = prompts.lock().expect("prompts");
+			assert_eq!(seen.len(), 1, "one approval prompt: {seen:?}");
+			assert_eq!(seen[0].tool, "bash");
+		}
+		// Approval denied: the nested call is blocked.
+		*decision.lock().expect("decision") = ApprovalDecision::Deny;
+		let error = actor
+			.execute_tool_inner("write", &call, &cancel, "")
+			.await
+			.expect_err("approval-denied nested bash must fail");
+		assert_eq!(error.code, ErrorCode::Denied, "approval denied: {error:?}");
+		assert_eq!(prompts.lock().expect("prompts").len(), 2);
+	}
+
+	#[tokio::test]
+	async fn xd_dispatch_allow_passes_and_resolve_is_exempt() {
+		// Allow: nested bash executes under AllowPolicy.
+		let mut actor = xd_actor(Arc::new(AllowPolicy), Arc::new(AllowApproval));
+		let (_tx, cancel) = watch::channel(false);
+		let allowed = actor
+			.execute_tool_inner(
+				"write",
+				&json!({"path": "xd://bash", "content": "{\"command\": \"echo hi\"}"}),
+				&cancel,
+				"",
+			)
+			.await
+			.expect("allowed nested bash");
+		assert!(allowed.ok, "allowed nested bash runs: {allowed:?}");
+		// Exemption: a deny-everything policy still cannot block
+		// xd://resolve for an already-staged preview.
+		struct DenyAll;
+		impl Policy for DenyAll {
+			fn evaluate(&self, _tool: &str, _args: &Value) -> PolicyAction {
+				PolicyAction::Deny
+			}
+		}
+		// Stage directly (execute_tool_inner has no gate; staging is
+		// the depth-0 ast_edit call the gate would have vetted).
+		actor
+			.execute_tool_inner(
+				"ast_edit",
+				&json!({"ops": [{"pat": "foo", "out": "bar"}], "paths": ["a.txt"]}),
+				&cancel,
+				"",
+			)
+			.await
+			.expect("stage preview");
+		actor.policy = Arc::new(DenyAll);
+		let resolved = actor
+			.execute_tool_inner(
+				"write",
+				&json!({"path": "xd://resolve", "content": "why"}),
+				&cancel,
+				"",
+			)
+			.await
+			.expect("resolve exempt from nested gate");
+		assert!(resolved.ok, "resolve succeeds despite deny-all: {resolved:?}");
+	}
+
+	#[tokio::test]
+	async fn context_window_warms_up_from_gateway_without_models_list() {
+		struct WindowModel;
+		#[async_trait::async_trait]
+		impl ModelGateway for WindowModel {
+			async fn stream(
+				&self,
+				_request: ModelRequest<'_>,
+				_cancel: CancelSignal,
+				_on_delta: DeltaCallback,
+			) -> Result<ModelResponse> {
+				Ok(ModelResponse {
+					text: String::new(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					finish_reason: None,
+				})
+			}
+
+			async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+				Ok(Vec::new())
+			}
+
+			fn known_model_windows(&self) -> HashMap<String, u64> {
+				[("warmed".to_string(), 1000)].into_iter().collect()
+			}
+		}
+		let mut actor = xd_actor(Arc::new(AllowPolicy), Arc::new(AllowApproval));
+		actor.model = Arc::new(WindowModel);
+		// No models.list RPC populated the shared cache; the window
+		// comes solely from the gateway's warmed-up knowledge.
+		assert!(actor.model_windows.read().expect("windows").is_empty());
+		let usage = ModelUsage { input_tokens: Some(500), ..ModelUsage::default() };
+		let context = actor
+			.context_for_usage(&usage, Some("warmed"))
+			.expect("context with warmed window");
+		assert_eq!(context.window, Some(1000));
+		assert_eq!(context.percent, Some(50));
 	}
 
 	#[tokio::test]

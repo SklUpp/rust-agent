@@ -88,9 +88,14 @@ pub struct RouterModelGateway {
 	client: reqwest::Client,
 	/// Resolved image support per model id (`true` only when the
 	/// declared input modalities include `image`). Resolved once per
-	/// model — absent models and failed lookups cache `false`
-	/// (placeholder path) instead of refetching on every step.
+	/// model from a *successful* models fetch; failed/timed-out
+	/// fetches cache nothing, so a transient outage does not poison
+	/// the model as text-only for the process lifetime.
 	image_cache: RwLock<HashMap<String, bool>>,
+	/// Context windows learned from successful models fetches,
+	/// exposed to the engine via `known_model_windows` so
+	/// auto-compaction works before any explicit `models.list` RPC.
+	model_windows: RwLock<HashMap<String, u64>>,
 }
 
 impl RouterModelGateway {
@@ -102,7 +107,12 @@ impl RouterModelGateway {
 			.connect_timeout(CONNECT_TIMEOUT)
 			.build()
 			.map_err(|error| ApiError::internal(format!("HTTP client build failed: {error}")))?;
-		Ok(Self { config, client, image_cache: RwLock::new(HashMap::new()) })
+		Ok(Self {
+			config,
+			client,
+			image_cache: RwLock::new(HashMap::new()),
+			model_windows: RwLock::new(HashMap::new()),
+		})
 	}
 
 	fn endpoint(&self, path: &str) -> String {
@@ -176,6 +186,7 @@ impl RouterModelGateway {
 		cancel: CancelSignal,
 		on_delta: DeltaCallback,
 	) -> Result<ModelResponse> {
+		self.warm_model_windows(&request.model, &cancel).await;
 		let supports_images = self.resolve_supports_images(&request, &cancel).await;
 		let body = chat_request_body(&request, supports_images)?;
 		let request_builder = self
@@ -234,16 +245,71 @@ impl RouterModelGateway {
 		self.consume_stream_chunks(chunks, &cancel, &on_delta).await
 	}
 
+	/// Record one successful models fetch: image support for every
+	/// listed model plus its positive context window, when declared.
+	/// Callers invoke this only on the `Ok(models)` path — failures
+	/// must not be recorded as negative knowledge.
+	fn record_models(&self, models: &[ModelInfo]) {
+		if let Ok(mut cache) = self.image_cache.write() {
+			for model in models {
+				cache.insert(model.id.clone(), declares_image_support(model));
+			}
+		}
+		if let Ok(mut windows) = self.model_windows.write() {
+			for model in models {
+				if let Some(window) = model.context_window.filter(|w| *w > 0) {
+					windows.insert(model.id.clone(), window);
+				}
+			}
+		}
+	}
+
+	/// Best-effort context-window warmup on the stream path: when the
+	/// requested model has no recorded window (and no resolved image
+	/// entry, which implies a successful fetch already happened),
+	/// fetch the model list once so the engine's auto-compaction has
+	/// a window even if no `models.list` RPC ran first. Success is
+	/// recorded via `record_models` (which also serves the image
+	/// gate); any failure/timeout/cancel records nothing and is
+	/// retried on a later stream. The fetch races the caller's
+	/// cancel token, like the image-gate fetch.
+	async fn warm_model_windows(&self, model: &str, cancel: &CancelSignal) {
+		let known = self.model_windows.read().is_ok_and(|cache| cache.contains_key(model))
+			|| self.image_cache.read().is_ok_and(|cache| cache.contains_key(model));
+		if known {
+			return;
+		}
+		let mut cancel_watch = cancel.clone();
+		let fetched = tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut cancel_watch) => return,
+			result = tokio::time::timeout(LIST_MODELS_TIMEOUT, self.list_models_inner()) => result,
+		};
+		if let Ok(Ok(models)) = fetched {
+			self.record_models(&models);
+			// Successful list without this model is still negative
+			// knowledge: cache unsupported so we do not refetch per
+			// stream for a model the router does not list at all.
+			if !models.iter().any(|listed| listed.id == model) {
+				if let Ok(mut cache) = self.image_cache.write() {
+					cache.insert(model.to_string(), false);
+				}
+			}
+		}
+	}
+
 	/// Image capability for one request (OMP TS `model.input` gate,
 	/// `session/session-provider-boundary.ts:233`): declared input
 	/// modalities decide. The resolution is fetched once per model
-	/// (via the models list) and cached per model in `image_cache`;
-	/// a model absent from the list, one declaring no modalities, or
-	/// a failed/timed-out fetch resolves to unsupported (placeholder
-	/// path) and is cached — never refetched per step, and never
-	/// attempted with `image_url` parts on a guess. The fetch races
-	/// the caller's cancel token so cancelling during the models
-	/// fetch is honored immediately; a cancelled fetch caches nothing.
+	/// (via the models list) and cached per model in `image_cache`
+	/// only on a successful fetch; a model absent from a successful
+	/// list, or one declaring no modalities, caches unsupported. A
+	/// failed/timed-out fetch resolves to unsupported for this
+	/// request but caches nothing, so a later request can retry
+	/// once the router is reachable again (never attempted with
+	/// `image_url` parts on a guess). The fetch races the caller's
+	/// cancel token so cancelling during the models fetch is honored
+	/// immediately; a cancelled fetch caches nothing.
 	async fn resolve_supports_images(
 		&self,
 		request: &ModelRequest<'_>,
@@ -268,15 +334,22 @@ impl RouterModelGateway {
 			result = tokio::time::timeout(LIST_MODELS_TIMEOUT, self.list_models_inner()) => result,
 		};
 		let supports = match fetched {
-			Ok(Ok(models)) => models
-				.iter()
-				.find(|model| model.id == request.model)
-				.is_some_and(declares_image_support),
+			Ok(Ok(models)) => {
+				let found = models.iter().find(|model| model.id == request.model);
+				let supports = found.is_some_and(declares_image_support);
+				self.record_models(&models);
+				if found.is_none() {
+					// Successful list without this model: negative
+					// knowledge for this model only (failures above
+					// cache nothing).
+					if let Ok(mut cache) = self.image_cache.write() {
+						cache.insert(request.model.clone(), false);
+					}
+				}
+				supports
+			},
 			_ => false,
 		};
-		if let Ok(mut cache) = self.image_cache.write() {
-			cache.insert(request.model.clone(), supports);
-		}
 		supports
 	}
 
@@ -409,12 +482,12 @@ impl ModelGateway for RouterModelGateway {
 			.await
 			.unwrap_or_else(|_| Err(ApiError::new(ErrorCode::Timeout, "router model list timed out")));
 		let models = result.map_err(|error| self.redact_error(error))?;
-		if let Ok(mut cache) = self.image_cache.write() {
-			for model in &models {
-				cache.insert(model.id.clone(), declares_image_support(model));
-			}
-		}
+		self.record_models(&models);
 		Ok(models)
+	}
+
+	fn known_model_windows(&self) -> HashMap<String, u64> {
+		self.model_windows.read().map(|cache| cache.clone()).unwrap_or_default()
 	}
 
 
@@ -1569,19 +1642,22 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn image_gate_caches_failure_and_honors_cancel_without_caching() {
+	async fn image_gate_failed_fetch_is_not_cached_and_honors_cancel_without_caching() {
 		let gateway = RouterModelGateway::new(
 			RouterConfig::new("http://127.0.0.1:9", "key").expect("config"),
 		)
 		.expect("gateway");
 		// Failed fetch (nothing listens on the discard port) resolves
-		// unsupported and is cached, so later steps never refetch.
+		// unsupported for this request but must NOT cache `false`:
+		// a transient outage would otherwise poison the model as
+		// text-only for the process lifetime and never retry.
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		assert!(!gateway.resolve_supports_images(&image_request("ghost"), &cancel).await);
-		assert_eq!(
-			gateway.image_cache.read().expect("cache").get("ghost").copied(),
-			Some(false)
+		assert!(
+			gateway.image_cache.read().expect("cache").get("ghost").is_none(),
+			"failed fetch must not be cached"
 		);
+		assert!(gateway.known_model_windows().is_empty(), "failed fetch records no windows");
 		// A cancelled fetch returns promptly and caches nothing.
 		let (tx, cancelled) = tokio::sync::watch::channel(true);
 		drop(tx);
@@ -1590,6 +1666,25 @@ mod tests {
 			gateway.image_cache.read().expect("cache").get("other").is_none(),
 			"cancelled resolution must not be cached"
 		);
+	}
+
+	#[test]
+	fn successful_models_fetch_records_windows_for_engine_warmup() {
+		let gateway = RouterModelGateway::new(
+			RouterConfig::new("http://127.0.0.1:9", "key").expect("config"),
+		)
+		.expect("gateway");
+		let models = parse_models(
+			br#"{"data":[{"id":"vision","context_window":128000,"input":["text","image"]},{"id":"plain"}]}"#,
+		)
+		.expect("models parse");
+		// The exact hook every successful fetch path (list_models,
+		// image resolution, stream warmup) funnels through.
+		gateway.record_models(&models);
+		assert_eq!(gateway.known_model_windows().get("vision"), Some(&128_000));
+		assert!(!gateway.known_model_windows().contains_key("plain"));
+		assert_eq!(gateway.image_cache.read().expect("cache").get("vision"), Some(&true));
+		assert_eq!(gateway.image_cache.read().expect("cache").get("plain"), Some(&false));
 	}
 
 	#[tokio::test]
