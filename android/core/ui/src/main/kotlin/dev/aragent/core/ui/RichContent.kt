@@ -262,7 +262,7 @@ private fun TableFullViewDialog(
                     )
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(LocalAragentSpacingTokens.current.touchTarget),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
