@@ -59,10 +59,19 @@ impl BlobStore {
 			// `gc_unreferenced` must also cover a concurrent writer
 			// re-putting an aged blob before its journal append lands.
 			// Best-effort; a failed touch just leaves the old mtime.
-			if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
-				let _ = file.set_modified(SystemTime::now());
+			// If GC renamed the blob away underneath us (its trash
+			// protocol), the path is gone: fall through and store
+			// fresh instead of returning a dangling digest.
+			let opened = fs::OpenOptions::new()
+				.write(true)
+				.open(&path)
+				.map(|file| {
+					let _ = file.set_modified(SystemTime::now());
+				})
+				.is_ok();
+			if opened && path.exists() {
+				return Ok(sha256);
 			}
-			return Ok(sha256);
 		}
 		let tmp = self
 			.root
@@ -132,19 +141,43 @@ impl BlobStore {
 			if !is_sha256_hex(name) || referenced.contains(name) {
 				continue;
 			}
-			let aged = entry.metadata().is_ok_and(|meta| {
-				meta.is_file()
-					&& meta
-						.modified()
-						.ok()
-						.and_then(|modified| now.duration_since(modified).ok())
-						.is_some_and(|age| age >= GC_GRACE)
+			let observed = entry.metadata().ok().and_then(|meta| {
+				if meta.is_file() {
+					meta.modified().ok()
+				} else {
+					None
+				}
 			});
-			if !aged {
+			let Some(observed) = observed else { continue };
+			let Some(age) = now.duration_since(observed).ok() else { continue };
+			if age < GC_GRACE {
 				continue;
 			}
-			if fs::remove_file(entry.path()).is_ok() {
-				deleted += 1;
+			// Unlink-vs-touch race guard: atomic rename to a trash
+			// name first. A concurrent dedupe `put` either touched
+			// before the rename (mtime changed, we restore) or finds
+			// the path missing afterwards and re-stores fresh at the
+			// real path (the trash copy is then redundant).
+			let trash = self.root.join(format!(".gc-{name}-{}", unique_id("blobgc")));
+			if fs::rename(entry.path(), &trash).is_err() {
+				continue;
+			}
+			let current = fs::metadata(&trash).ok().and_then(|meta| meta.modified().ok());
+			if current == Some(observed) {
+				// Still aged: restore first, then re-check. A put
+				// that found the path missing stores a fresh copy
+				// at the real path; restoring must not clobber it,
+				// and the put-side existence re-check guards the
+				// digest it returns.
+				let _ = fs::rename(&trash, entry.path());
+				let recheck = fs::metadata(entry.path())
+					.ok()
+					.and_then(|meta| meta.modified().ok());
+				if recheck == Some(observed) && fs::remove_file(entry.path()).is_ok() {
+					deleted += 1;
+				}
+			} else {
+				let _ = fs::rename(&trash, entry.path());
 			}
 		}
 		if deleted > 0 {

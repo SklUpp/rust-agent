@@ -264,6 +264,7 @@ impl JsonlSessionStore {
 /// read: an unreadable journal might still reference blobs whose
 /// deletion would dangle a marker on next load.
 fn referenced_blob_shas(sessions_dir: &Path) -> Option<HashSet<String>> {
+	use std::io::Read as _;
 	let entries = fs::read_dir(sessions_dir).ok()?;
 	let mut referenced = HashSet::new();
 	for entry in entries {
@@ -274,15 +275,36 @@ fn referenced_blob_shas(sessions_dir: &Path) -> Option<HashSet<String>> {
 		if validate_session_id(session_id).is_err() {
 			continue;
 		}
-		let bytes = fs::read(entry.path()).ok()?;
-		let text = String::from_utf8_lossy(&bytes);
-		for (start, _) in text.match_indices(blob::BLOB_MARKER_PREFIX) {
-			let sha_start = start + blob::BLOB_MARKER_PREFIX.len();
-			if let Some(candidate) = text.get(sha_start..sha_start + 64) {
-				if blob::is_sha256_hex(candidate) {
-					referenced.insert(candidate.to_owned());
+		// Bounded streaming scan: journals reach 256 MiB; the marker
+		// search carries a 64-byte carry so a sha straddling a chunk
+		// boundary is still found. Lossy-decode per chunk like the
+		// previous whole-file read.
+		let mut file = fs::File::open(entry.path()).ok()?;
+		let mut buffer = vec![0u8; 64 * 1024];
+		let mut carry = String::new();
+		loop {
+			let read = file.read(&mut buffer).ok()?;
+			if read == 0 {
+				break;
+			}
+			let mut text = std::mem::take(&mut carry);
+			text.push_str(&String::from_utf8_lossy(&buffer[..read]));
+			for (start, _) in text.match_indices(blob::BLOB_MARKER_PREFIX) {
+				let sha_start = start + blob::BLOB_MARKER_PREFIX.len();
+				if let Some(candidate) = text.get(sha_start..sha_start + 64) {
+					if blob::is_sha256_hex(candidate) {
+						referenced.insert(candidate.to_owned());
+					}
 				}
 			}
+			// Keep a tail longer than prefix+64 so boundary-straddling
+			// markers match on the next chunk.
+			let keep = blob::BLOB_MARKER_PREFIX.len() + 64;
+			carry = if text.len() > keep {
+				text[text.len() - keep..].to_owned()
+			} else {
+				text
+			};
 		}
 	}
 	Some(referenced)
@@ -366,13 +388,19 @@ impl SessionLog for JsonlSessionStore {
 		// failed sweep (or an unreadable journal aborting it) must not
 		// fail the delete. The deleted session's lock is still held;
 		// other sessions' in-flight puts are grace-protected.
+		// The scan+unlink sweep runs off the async runtime: journals
+		// are big and the lifecycle gate must not stall on them.
 		let blobs_root = self.sessions_dir.join("blobs");
 		if blobs_root.exists() {
-			if let Some(referenced) = referenced_blob_shas(&self.sessions_dir) {
-				if let Ok(blobs) = BlobStore::new(blobs_root) {
-					let _ = blobs.gc_unreferenced(&referenced);
+			let sessions_dir = self.sessions_dir.clone();
+			let _ = tokio::task::spawn_blocking(move || {
+				if let Some(referenced) = referenced_blob_shas(&sessions_dir) {
+					if let Ok(blobs) = BlobStore::new(blobs_root) {
+						let _ = blobs.gc_unreferenced(&referenced);
+					}
 				}
-			}
+			})
+			.await;
 		}
 		Ok(())
 	}
@@ -1753,6 +1781,29 @@ mod tests {
 		age_blob(&dir, &sha);
 		store.delete("s-solo").await.expect("delete");
 		assert!(!blob_path.exists(), "sole-referenced blob collected on delete");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn referenced_blob_shas_survives_chunk_boundaries() {
+		let dir = temp_dir("aragent-store-refscan");
+		fs::create_dir_all(&dir).expect("dir");
+		let sha = "a".repeat(64);
+		// Marker straddles the 64 KiB read boundary.
+		let mut content = "x".repeat(64 * 1024 - 3);
+		content.push_str(blob::BLOB_MARKER_PREFIX);
+		content.push_str(&sha);
+		content.push_str("\"}\n");
+		// Second marker near the end of the same chunk carry zone.
+		let sha2 = "0123456789abcdef".repeat(4);
+		content.push_str(&"y".repeat(100));
+		content.push_str(blob::BLOB_MARKER_PREFIX);
+		content.push_str(&sha2);
+		fs::write(dir.join("s-refscan.jsonl"), content).expect("journal");
+		let referenced = referenced_blob_shas(&dir).expect("scan");
+		assert!(referenced.contains(&sha), "boundary marker found: {referenced:?}");
+		assert!(referenced.contains(&sha2), "inline marker found: {referenced:?}");
+		assert_eq!(referenced.len(), 2);
 		let _ = fs::remove_dir_all(&dir);
 	}
 }

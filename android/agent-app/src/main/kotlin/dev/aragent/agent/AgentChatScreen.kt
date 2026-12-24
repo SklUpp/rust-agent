@@ -1854,9 +1854,15 @@ private fun mergeThinkingMessages(messages: List<ChatMessage>): ChatMessage {
         }
         return acc
     }
-    return first.copy(
+    // Identity follows the streaming message when one is present:
+    // the feed filters the merged row out by streamingMessage id
+    // (streaming dock contract), so a merged row carrying a
+    // finalized first id would render live in the feed.
+    val identity = messages.lastOrNull { it.streaming } ?: first
+    return identity.copy(
         text = "",
         thinking = messages.joinToString("\n\n") { it.thinking },
+        id = identity.id,
         streaming = messages.any { it.streaming },
         tokensIn = sumLong { it.tokensIn },
         tokensOut = sumLong { it.tokensOut },
