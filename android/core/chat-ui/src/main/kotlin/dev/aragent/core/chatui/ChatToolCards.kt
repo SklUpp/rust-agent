@@ -1270,6 +1270,40 @@ private fun VerbatimSection(
     }
 }
 
+private val diffHunkHeaderRegex = Regex("""@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@""")
+
+/** Line number per diff row aligned with [lines]: tracks `@@ -old,n +new,n @@`
+ *  headers — added/context rows take the new-side counter, removed rows the
+ *  old-side counter. Rows with an embedded engine number keep it (counters
+ *  still advance); header rows and rows before any header map to null. */
+internal fun diffLineNumbers(lines: List<DiffLine>): List<String?> {
+    val out = ArrayList<String?>(lines.size)
+    var oldLine: Int? = null
+    var newLine: Int? = null
+    for (line in lines) {
+        if (line.text.startsWith("@@")) {
+            val match = diffHunkHeaderRegex.find(line.text)
+            oldLine = match?.groupValues?.get(1)?.toIntOrNull()
+            newLine = match?.groupValues?.get(2)?.toIntOrNull()
+            out += null
+            continue
+        }
+        out += line.number ?: when (line.kind) {
+            DiffKind.Removed -> oldLine?.toString()
+            DiffKind.Added, DiffKind.Context -> newLine?.toString()
+        }
+        when (line.kind) {
+            DiffKind.Removed -> oldLine?.let { oldLine = it + 1 }
+            DiffKind.Added -> newLine?.let { newLine = it + 1 }
+            DiffKind.Context -> {
+                oldLine?.let { oldLine = it + 1 }
+                newLine?.let { newLine = it + 1 }
+            }
+        }
+    }
+    return out
+}
+
 @Composable
 private fun DiffLinesView(
     lines: List<DiffLine>,
@@ -1277,10 +1311,12 @@ private fun DiffLinesView(
     foldContext: Boolean = true,
     gapExpanded: Map<Int, Int> = emptyMap(),
     onGapExpanded: ((Int) -> Unit)? = null,
+    softWrap: Boolean = true,
+    lineNumbers: List<String?>? = null,
 ) {
     if (lines.isEmpty()) return
     val statusColors = LocalStatusColors.current
-    val numbered = lines.any { it.number != null }
+    val numbered = lines.any { it.number != null } || lineNumbers?.any { it != null } == true
     // Callers (expanded preview) may hoist gap state; otherwise keep it
     // here keyed by the diff lines (approval preview).
     val internalGaps = remember(lines) { mutableStateMapOf<Int, Int>() }
@@ -1296,8 +1332,8 @@ private fun DiffLinesView(
             internalGaps[index] = (internalGaps[index] ?: 0) + DIFF_GAP_EXPAND_STEP
         }
     }
-    Column(modifier = modifier.fillMaxWidth()) {
-        rows.forEach { row ->
+    Column(modifier = if (softWrap) modifier.fillMaxWidth() else modifier) {
+        rows.forEachIndexed { rowIndex, row ->
             when (row) {
                 is DiffDisplayRow.Gap -> {
                     Row(
@@ -1316,11 +1352,16 @@ private fun DiffLinesView(
                 }
                 is DiffDisplayRow.Line -> {
                     val line = row.line
-                    val gutter = when (line.kind) {
-                        DiffKind.Added -> "+"
-                        DiffKind.Removed -> "-"
-                        DiffKind.Context -> " "
-                    } + (line.number?.let { "$it|" } ?: "")
+                    val displayNumber = lineNumbers?.getOrNull(rowIndex) ?: line.number
+                    val gutter = if (line.text.startsWith("@@")) {
+                        ""
+                    } else {
+                        when (line.kind) {
+                            DiffKind.Added -> "+"
+                            DiffKind.Removed -> "-"
+                            DiffKind.Context -> " "
+                        } + (displayNumber?.let { "$it|" } ?: "")
+                    }
                     val semanticColor = when (line.kind) {
                         DiffKind.Added -> statusColors.success
                         DiffKind.Removed -> MaterialTheme.colorScheme.error
@@ -1331,7 +1372,11 @@ private fun DiffLinesView(
                         DiffKind.Removed -> MaterialTheme.colorScheme.error.copy(alpha = 0.10f)
                         DiffKind.Context -> Color.Transparent
                     }
-                    Row(modifier = Modifier.fillMaxWidth().background(rowBackground)) {
+                    Row(
+                        modifier = Modifier
+                            .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
+                            .background(rowBackground),
+                    ) {
                         Text(
                             text = gutter,
                             style = AragentMono.label,
@@ -1343,8 +1388,8 @@ private fun DiffLinesView(
                             text = line.text.ifEmpty { " " },
                             style = AragentMono.label,
                             color = MaterialTheme.colorScheme.onSurface,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f),
+                            softWrap = softWrap,
+                            modifier = if (softWrap) Modifier.weight(1f) else Modifier,
                         )
                     }
                 }
@@ -1364,6 +1409,8 @@ internal fun DiffFullViewDialog(
     onDismiss: () -> Unit,
 ) {
     val stats = diffStatsOf(lines)
+    var wrap by remember { mutableStateOf(true) }
+    val lineNumbers = remember(lines) { diffLineNumbers(lines) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1393,6 +1440,21 @@ internal fun DiffFullViewDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     IconButton(
+                        onClick = { wrap = !wrap },
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.SwapHorizontal,
+                            contentDescription = stringResource(R.string.diff_wrap_toggle),
+                            tint = if (wrap) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                    IconButton(
                         onClick = onDismiss,
                         modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                     ) {
@@ -1405,12 +1467,18 @@ internal fun DiffFullViewDialog(
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
-                Column(
+                Box(
                     modifier = Modifier.weight(1f).fillMaxWidth()
                         .verticalScroll(rememberScrollState())
                         .padding(LocalAragentSpacingTokens.current.md),
                 ) {
-                    DiffLinesView(lines = lines, foldContext = false)
+                    if (wrap) {
+                        DiffLinesView(lines = lines, foldContext = false, softWrap = true, lineNumbers = lineNumbers)
+                    } else {
+                        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            DiffLinesView(lines = lines, foldContext = false, softWrap = false, lineNumbers = lineNumbers)
+                        }
+                    }
                 }
             }
         }

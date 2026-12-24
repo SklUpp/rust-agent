@@ -771,4 +771,25 @@ class ToolPresentationTest {
         assertFalse(p.primaryText.contains("Todo 1/3"))
         assertTrue(p.primaryText.contains("ship it"))
     }
+
+    @Test
+    fun diffLineNumbersTrackHunkHeaders() {
+        val lines = listOf(
+            DiffLine("preamble", DiffKind.Context),
+            DiffLine("@@ -10,3 +20,4 @@ fun f()", DiffKind.Context),
+            DiffLine("ctx", DiffKind.Context),
+            DiffLine("old", DiffKind.Removed),
+            DiffLine("new", DiffKind.Added),
+            DiffLine("@@ -30 +40 @@", DiffKind.Context),
+            DiffLine("x", DiffKind.Added),
+            DiffLine("y", DiffKind.Removed),
+            DiffLine("z", DiffKind.Context),
+            DiffLine("keep", DiffKind.Added, number = "99"),
+            DiffLine("after", DiffKind.Added),
+        )
+        assertEquals(
+            listOf(null, null, "20", "11", "21", null, "40", "30", "41", "99", "43"),
+            diffLineNumbers(lines),
+        )
+    }
 }

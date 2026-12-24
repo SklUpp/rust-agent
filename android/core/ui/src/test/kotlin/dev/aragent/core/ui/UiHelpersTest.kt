@@ -248,4 +248,13 @@ class UiHelpersTest {
         )
         assertEquals("Name | Score\nalpha | 1\n  | ok", tablePlainText(table))
     }
+
+    @Test
+    fun formatCompactCountUsesTokenScale() {
+        assertEquals("0", formatCompactCount(0))
+        assertEquals("999", formatCompactCount(999))
+        assertEquals("52.9k", formatCompactCount(52_900))
+        assertEquals("1.5M", formatCompactCount(1_500_000))
+        assertEquals("0", formatCompactCount(-5))
+    }
 }

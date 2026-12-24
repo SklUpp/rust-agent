@@ -11,6 +11,10 @@ fun formatTokens(count: Long): String = when {
     else -> String.format(Locale.US, "%.1fB", count / 1_000_000_000.0)
 }
 
+/** Compact count for session/info surfaces: same scale as [formatTokens]
+ *  (`52900` -> `52.9k`, counts under 1000 pass through unchanged). */
+fun formatCompactCount(count: Long): String = formatTokens(count)
+
 /** Display name for a provider-prefixed model id: the substring after the
  *  FIRST `/` (`openai/gpt-5` -> `gpt-5`, `a/b/c` -> `b/c`); ids without a
  *  prefix pass through unchanged. Display only — never feed back as an id. */

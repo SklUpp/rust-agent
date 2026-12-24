@@ -903,11 +903,21 @@ private fun ChatContent(
         }
         // Bottom streaming dock: list -> dock -> approval/ask -> composer.
         // Feed pinned logic is independent; dock never scrolls the feed.
+        val hasRunningToolInFeed = remember(turnRows) {
+            turnRows.any { row ->
+                when (row) {
+                    is TimelineRow.Entry -> (row.entry as? ChatTimelineItem.Tool)?.tool?.running == true
+                    is TimelineRow.ToolGroup -> row.tools.any { it.tool.running }
+                    else -> false
+                }
+            }
+        }
         if (state.running) {
             StreamingDock(
                 cancelling = state.cancelling,
                 timeline = state.timeline,
                 streamingText = streamingMessage?.message?.text.orEmpty(),
+                hasRunningTool = hasRunningToolInFeed,
             )
         }
         val approval = state.approval
@@ -1047,6 +1057,7 @@ private fun StreamingDock(
     cancelling: Boolean,
     timeline: List<ChatTimelineItem>,
     streamingText: String,
+    hasRunningTool: Boolean = false,
 ) {
     val runningToolName = remember(timeline) {
         timeline.filterIsInstance<ChatTimelineItem.Tool>()
@@ -1071,17 +1082,17 @@ private fun StreamingDock(
                 )
             }
         }
-        LiveStatusRow(cancelling = cancelling, runningToolName = runningToolName)
+        LiveStatusRow(cancelling = cancelling, runningToolName = runningToolName, hasRunningTool = hasRunningTool)
     }
 }
 
 @Composable
-private fun LiveStatusRow(cancelling: Boolean, runningToolName: String?) {
+private fun LiveStatusRow(cancelling: Boolean, runningToolName: String?, hasRunningTool: Boolean = false) {
     Row(
         modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }.padding(vertical = LocalAragentSpacingTokens.current.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (!cancelling) {
+        if (!cancelling && !(runningToolName != null && hasRunningTool)) {
             Text(
                 text = runningToolName?.let { stringResource(R.string.live_status_running, it) }
                     ?: stringResource(R.string.live_status_thinking),

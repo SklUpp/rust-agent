@@ -111,4 +111,5 @@
     <plurals name="turn_digest_completed_count"><item quantity="one">%1$d action completed</item><item quantity="other">%1$d actions completed</item></plurals>
     <string name="diff_open_full_view">Open diff</string>
     <string name="diff_close">Close diff</string>
+    <string name="diff_wrap_toggle">Toggle line wrap</string>
 </resources>

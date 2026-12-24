@@ -32,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,6 +75,7 @@ import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.LocalStatusColors
+import dev.aragent.core.ui.formatCompactCount
 import dev.aragent.core.ui.formatCost
 import kotlinx.coroutines.delay
 
@@ -401,7 +403,7 @@ internal fun ApprovalCard(
                     ) {
                         Text(stringResource(R.string.approval_deny))
                     }
-                    Button(
+                    FilledTonalButton(
                         onClick = { onRespond(true) },
                         enabled = !submitting,
                         modifier = Modifier
@@ -1035,6 +1037,7 @@ private fun SessionRow(
     val meta = listOfNotNull(age, size, rawModel.takeIf { it.isNotBlank() })
         .joinToString(" | ")
     var menuOpen by remember(session.id) { mutableStateOf(false) }
+    val statusColors = LocalStatusColors.current
     val openDescription = stringResource(R.string.sessions_open_description, title)
     Surface(
         color = if (isCurrent) {
@@ -1100,7 +1103,7 @@ private fun SessionRow(
                         Text(
                             text = stringResource(R.string.sessions_needs_you),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
+                            color = statusColors.warning,
                             maxLines = 1,
                         )
                     }
@@ -1339,7 +1342,7 @@ internal fun SessionInfoSheet(
                     CopyableInfoRow(
                         label = stringResource(R.string.session_info_workspace),
                         value = if (workspace.isNotBlank()) {
-                            workspace
+                            workspaceDisplayName(workspace)
                         } else {
                             stringResource(R.string.session_info_not_recorded)
                         },
@@ -1365,16 +1368,16 @@ internal fun SessionInfoSheet(
                         .firstOrNull { it.id == sessionId }?.messageCount
                     InfoRow(
                         label = stringResource(R.string.session_info_message_count),
-                        value = currentMessageCount?.toString()
+                        value = currentMessageCount?.let { formatCompactCount(it) }
                             ?: stringResource(R.string.session_info_not_recorded),
                     )
                     InfoRow(
                         label = stringResource(R.string.session_info_interrupted_calls),
-                        value = state.sessionInfo.interruptedCalls.toString(),
+                        value = formatCompactCount(state.sessionInfo.interruptedCalls.toLong()),
                     )
                     InfoRow(
                         label = stringResource(R.string.session_info_interrupted_turns),
-                        value = state.sessionInfo.interruptedTurns.toString(),
+                        value = formatCompactCount(state.sessionInfo.interruptedTurns.toLong()),
                     )
                 }
                 val counts = remember(state.timeline) {
@@ -1383,23 +1386,23 @@ internal fun SessionInfoSheet(
                 SheetSection(title = stringResource(R.string.session_info_transcript_section)) {
                     InfoRow(
                         label = stringResource(R.string.session_info_user_messages),
-                        value = counts.userMessages.toString(),
+                        value = formatCompactCount(counts.userMessages.toLong()),
                     )
                     InfoRow(
                         label = stringResource(R.string.session_info_assistant_messages),
-                        value = counts.assistantMessages.toString(),
+                        value = formatCompactCount(counts.assistantMessages.toLong()),
                     )
                     InfoRow(
                         label = stringResource(R.string.session_info_tools),
-                        value = counts.tools.toString(),
+                        value = formatCompactCount(counts.tools.toLong()),
                     )
                     InfoRow(
                         label = stringResource(R.string.session_info_failed_tools),
-                        value = counts.failedTools.toString(),
+                        value = formatCompactCount(counts.failedTools.toLong()),
                     )
                     InfoRow(
                         label = stringResource(R.string.session_info_truncated_tools),
-                        value = counts.truncatedTools.toString(),
+                        value = formatCompactCount(counts.truncatedTools.toLong()),
                     )
                 }
                 val usageStats = state.sessionStats
@@ -1413,45 +1416,45 @@ internal fun SessionInfoSheet(
                         usageStats?.let { stats ->
                             InfoRow(
                                 label = stringResource(R.string.chat_stats_turns),
-                                value = stats.turns.toString(),
+                                value = formatCompactCount(stats.turns),
                             )
                             stats.tokensIn?.let {
-                                InfoRow(label = stringResource(R.string.chat_stats_tokens_in), value = it.toString())
+                                InfoRow(label = stringResource(R.string.chat_stats_tokens_in), value = formatCompactCount(it))
                             }
                             stats.tokensOut?.let {
-                                InfoRow(label = stringResource(R.string.chat_stats_tokens_out), value = it.toString())
+                                InfoRow(label = stringResource(R.string.chat_stats_tokens_out), value = formatCompactCount(it))
                             }
                             stats.totalTokens?.let {
-                                InfoRow(label = stringResource(R.string.chat_stats_total_tokens), value = it.toString())
+                                InfoRow(label = stringResource(R.string.chat_stats_total_tokens), value = formatCompactCount(it))
                             }
                             stats.reasoningTokens?.let {
-                                InfoRow(label = stringResource(R.string.chat_stats_reasoning), value = it.toString())
+                                InfoRow(label = stringResource(R.string.chat_stats_reasoning), value = formatCompactCount(it))
                             }
                             stats.cacheReadTokens?.let {
-                                InfoRow(label = stringResource(R.string.chat_stats_cache_read), value = it.toString())
+                                InfoRow(label = stringResource(R.string.chat_stats_cache_read), value = formatCompactCount(it))
                             }
                             stats.cacheWriteTokens?.let {
-                                InfoRow(label = stringResource(R.string.chat_stats_cache_write), value = it.toString())
+                                InfoRow(label = stringResource(R.string.chat_stats_cache_write), value = formatCompactCount(it))
                             }
                             InfoRow(
                                 label = stringResource(R.string.chat_stats_tool_calls),
-                                value = stats.toolCalls.toString(),
+                                value = formatCompactCount(stats.toolCalls),
                             )
                             stats.cost?.takeIf { it > 0.0 }?.let {
                                 InfoRow(label = stringResource(R.string.chat_stats_cost), value = formatCost(it))
                             }
                             stats.premiumRequests?.takeIf { it > 0L }?.let {
-                                InfoRow(label = stringResource(R.string.chat_stats_premium), value = it.toString())
+                                InfoRow(label = stringResource(R.string.chat_stats_premium), value = formatCompactCount(it))
                             }
                         }
                         if (usageStats == null) {
                             InfoRow(
                                 label = stringResource(R.string.chat_stats_turns),
-                                value = counts.userMessages.toString(),
+                                value = formatCompactCount(counts.userMessages.toLong()),
                             )
                             InfoRow(
                                 label = stringResource(R.string.chat_stats_tool_calls),
-                                value = counts.tools.toString(),
+                                value = formatCompactCount(counts.tools.toLong()),
                             )
                         }
                         currentSessionStats?.fileSizeBytes?.let { bytes ->
