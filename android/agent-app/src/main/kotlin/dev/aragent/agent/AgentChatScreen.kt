@@ -802,8 +802,8 @@ private fun ChatContent(
                         }
                     },
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.sm),
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = LocalAragentSpacingTokens.current.sm),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
