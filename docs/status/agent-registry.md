@@ -156,6 +156,8 @@ domain: core
 | UiAskA | UI wave 1: Ask pinned buttons, clearFocus, markdown-strip options, ask haptic |
 | UiCardsA | UI wave 2: ast_edit single diff + Proposed, todo progress rows hidden, elapsed<1s omitted, diff icon in header, inner borders off |
 | UiFeedA | UI wave 3: scroll pill hysteresis+End, todo bar in flow, message copy removed, footer tokens to details, model prefix strip, table full-view, haptics |
+| MockupElabA-6 | Mockup v16 three-variant comparison (his Calm / ours v15 / hybrid); user picked hybrid |
+| MockupElabA-7 | Mockup v17: hybrid rolled into full current mockup |
 
 ## Ревьюеры (по областям)
 
