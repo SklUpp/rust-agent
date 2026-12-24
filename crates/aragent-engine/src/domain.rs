@@ -660,7 +660,11 @@ impl SessionSnapshot {
 	/// [`ELIDED_ATTACHMENT_DATA`], (b) tool content/details (and edit
 	/// contexts / error payloads) string leaves halved with a head +
 	/// marker, (c) the remaining largest timeline strings the same
-	/// way. Snapshots already under budget are byte-identical.
+	/// way, (d) structural elision: oldest timeline rows, then oldest
+	/// turn summaries, dropped from the front (newest kept) once
+	/// string leaves reach the marker floor — many short rows can
+	/// still bust the budget on count alone. Snapshots already under
+	/// budget are byte-identical.
 	pub fn elide_to_parcel_budget(&mut self) {
 		let Some(mut cost) = snapshot_parcel_cost(self) else {
 			return;
@@ -733,6 +737,52 @@ impl SessionSnapshot {
 			}
 			cost = cost.saturating_sub(removed.saturating_mul(2));
 		}
+		// (d) Structural elision: phases (a)-(c) stop at the marker
+		// floor, so a long session of many short rows still exceeds
+		// the budget on row count alone. Drop oldest timeline rows
+		// first, then oldest turn summaries. Per-row costs are
+		// computed once per bulk pass (never re-serialized per row);
+		// each pass then re-verifies the exact cost, so the loop
+		// exits only at or under budget (or at the floor: one row /
+		// one summary, which with marker-floored strings and the
+		// never-dropped small header/interrupted lists is
+		// structurally far under budget). `last_seq`/`last_event_ts`
+		// and `stats` are folded pre-elision by the engine and are
+		// deliberately NOT recomputed here: clients seed replay
+		// dedup from those scalars, so a timeline starting mid-seq
+		// is safe, and counts keep reporting the full session.
+		if cost > SNAPSHOT_PARCEL_BUDGET_BYTES {
+			while self.timeline.len() > 1 {
+				let Some(exact) = snapshot_parcel_cost(self) else {
+					return;
+				};
+				if exact <= SNAPSHOT_PARCEL_BUDGET_BYTES {
+					break;
+				}
+				let row_costs: Vec<usize> =
+					self.timeline.iter().map(timeline_item_parcel_cost).collect();
+				let drop_count = oldest_drop_count(exact, &row_costs);
+				if drop_count == 0 {
+					break;
+				}
+				self.timeline.drain(..drop_count);
+			}
+			while self.turns.len() > 1 {
+				let Some(exact) = snapshot_parcel_cost(self) else {
+					return;
+				};
+				if exact <= SNAPSHOT_PARCEL_BUDGET_BYTES {
+					break;
+				}
+				let turn_costs: Vec<usize> =
+					self.turns.iter().map(turn_summary_parcel_cost).collect();
+				let drop_count = oldest_drop_count(exact, &turn_costs);
+				if drop_count == 0 {
+					break;
+				}
+				self.turns.drain(..drop_count);
+			}
+		}
 	}
 }
 
@@ -754,6 +804,36 @@ fn json_string_utf16_units(text: &str) -> usize {
 pub(crate) fn snapshot_parcel_cost(snapshot: &SessionSnapshot) -> Option<usize> {
 	let json = serde_json::to_string(snapshot).ok()?;
 	Some(json_string_utf16_units(&json).saturating_mul(2).saturating_add(4))
+}
+
+/// Parcel-cost contribution of one array element serialized
+/// standalone: escaped UTF-16 units x2, plus 2 for the separating
+/// comma its removal also frees (exact while a remainder stays).
+/// Unserializable elements cost 0 and simply never satisfy the
+/// budget on their own — the caller's exact re-check still applies.
+fn timeline_item_parcel_cost(item: &TimelineItem) -> usize {
+	serde_json::to_string(item).map_or(0, |json| {
+		json_string_utf16_units(&json).saturating_mul(2).saturating_add(2)
+	})
+}
+
+fn turn_summary_parcel_cost(summary: &TurnSummary) -> usize {
+	serde_json::to_string(summary).map_or(0, |json| {
+		json_string_utf16_units(&json).saturating_mul(2).saturating_add(2)
+	})
+}
+
+/// How many oldest elements to drop from the front so `cost` falls
+/// to the budget, keeping at least one element. Pure prefix-sum
+/// over precomputed per-element costs — no serialization here.
+fn oldest_drop_count(cost: usize, element_costs: &[usize]) -> usize {
+	let mut drop_count = 0usize;
+	let mut accounted = cost;
+	while accounted > SNAPSHOT_PARCEL_BUDGET_BYTES && drop_count + 1 < element_costs.len() {
+		accounted = accounted.saturating_sub(element_costs[drop_count]);
+		drop_count += 1;
+	}
+	drop_count
 }
 
 /// Halves `text` by chars, keeping the head plus the truncation
@@ -1814,6 +1894,31 @@ mod tests {
 		}
 	}
 
+	fn sequenced_message(seq: u64, text: &str) -> TimelineItem {
+		TimelineItem::Message {
+			seq,
+			ts: seq,
+			turn_id: format!("t-{seq}"),
+			role: "assistant".to_string(),
+			text: text.to_string(),
+			thinking: String::new(),
+			tool_calls: Vec::new(),
+			usage: None,
+			model: None,
+			attachments: Vec::new(),
+		}
+	}
+
+	fn sequenced_turn(index: u64) -> TurnSummary {
+		TurnSummary {
+			turn_id: format!("t-{index}"),
+			started_at: index,
+			status: "completed".to_string(),
+			seq_start: index,
+			..Default::default()
+		}
+	}
+
 	#[test]
 	fn small_snapshot_is_byte_identical_after_elision() {
 		let attachment = Attachment {
@@ -1902,5 +2007,122 @@ mod tests {
 		};
 		assert_eq!(attachments[0].data_base64, ELIDED_ATTACHMENT_DATA);
 		assert_eq!(attachments[1].data_base64, "aGVsbG8=", "small payload untouched");
+	}
+
+	fn message_seq(item: &TimelineItem) -> u64 {
+		match item {
+			TimelineItem::Message { seq, .. } => *seq,
+			TimelineItem::Tool { seq, .. } => *seq,
+			TimelineItem::Notice { seq, .. } => *seq,
+			TimelineItem::Compaction { seq, .. } => *seq,
+		}
+	}
+
+	#[test]
+	fn snapshot_elision_drops_oldest_rows_for_long_sessions() {
+		let mut snapshot = snapshot_with_timeline(
+			(0..3000).map(|seq| sequenced_message(seq, "hi")).collect(),
+		);
+		snapshot.interrupted_calls = vec!["call-x".to_string()];
+		snapshot.last_seq = Some(2999);
+		snapshot.last_event_ts = Some(2999);
+		snapshot.stats = Some(SessionStats { turns: 3000, ..Default::default() });
+		assert!(
+			snapshot_parcel_cost(&snapshot).expect("cost") > SNAPSHOT_PARCEL_BUDGET_BYTES,
+			"synthetic long session must start over budget"
+		);
+		snapshot.elide_to_parcel_budget();
+		let cost = snapshot_parcel_cost(&snapshot).expect("cost");
+		assert!(cost <= SNAPSHOT_PARCEL_BUDGET_BYTES, "cost {cost} over budget");
+		assert!(
+			snapshot.timeline.len() > 1,
+			"bulk drop keeps a newest suffix, got {}",
+			snapshot.timeline.len()
+		);
+		assert!(snapshot.timeline.len() < 3000, "oldest rows dropped");
+		assert!(message_seq(&snapshot.timeline[0]) > 0, "oldest row gone");
+		assert_eq!(
+			message_seq(snapshot.timeline.last().expect("rows kept")),
+			2999,
+			"newest row retained"
+		);
+		let TimelineItem::Message { text, .. } = snapshot.timeline.last().expect("rows kept") else {
+			panic!("message item");
+		};
+		assert_eq!(text, "hi", "short strings untouched by structural elision");
+		assert_eq!(snapshot.last_seq, Some(2999), "watermark scalar untouched");
+		assert_eq!(snapshot.last_event_ts, Some(2999), "watermark ts untouched");
+		assert_eq!(snapshot.stats.as_ref().expect("stats").turns, 3000, "count scalar untouched");
+		assert_eq!(snapshot.interrupted_calls, vec!["call-x".to_string()], "interrupted list kept");
+	}
+
+	#[test]
+	fn snapshot_elision_drops_oldest_turns_when_rows_alone_fit() {
+		let mut snapshot = snapshot_with_timeline(vec![sequenced_message(2999, "hi")]);
+		snapshot.turns = (0..3000).map(sequenced_turn).collect();
+		snapshot.last_seq = Some(2999);
+		snapshot.stats = Some(SessionStats { turns: 3000, ..Default::default() });
+		assert!(
+			snapshot_parcel_cost(&snapshot).expect("cost") > SNAPSHOT_PARCEL_BUDGET_BYTES,
+			"turn summaries alone must start over budget"
+		);
+		snapshot.elide_to_parcel_budget();
+		let cost = snapshot_parcel_cost(&snapshot).expect("cost");
+		assert!(cost <= SNAPSHOT_PARCEL_BUDGET_BYTES, "cost {cost} over budget");
+		assert_eq!(snapshot.timeline.len(), 1, "single timeline row kept");
+		assert!(
+			snapshot.turns.len() > 1 && snapshot.turns.len() < 3000,
+			"turns bulk-dropped to a suffix"
+		);
+		assert!(snapshot.turns[0].seq_start > 0, "oldest turn gone");
+		assert_eq!(
+			snapshot.turns.last().expect("turns kept").turn_id,
+			"t-2999",
+			"newest turn retained"
+		);
+		assert_eq!(snapshot.stats.as_ref().expect("stats").turns, 3000, "count scalar untouched");
+		assert_eq!(snapshot.last_seq, Some(2999), "watermark scalar untouched");
+	}
+
+	#[test]
+	fn snapshot_elision_bounds_combined_rows_and_turns() {
+		let mut snapshot = snapshot_with_timeline(
+			(0..3000).map(|seq| sequenced_message(seq, "hi")).collect(),
+		);
+		snapshot.turns = (0..3000).map(sequenced_turn).collect();
+		snapshot.last_seq = Some(2999);
+		snapshot.stats = Some(SessionStats { turns: 3000, ..Default::default() });
+		assert!(
+			snapshot_parcel_cost(&snapshot).expect("cost") > SNAPSHOT_PARCEL_BUDGET_BYTES,
+			"combined rows+turns must start over budget"
+		);
+		snapshot.elide_to_parcel_budget();
+		let cost = snapshot_parcel_cost(&snapshot).expect("cost");
+		assert!(cost <= SNAPSHOT_PARCEL_BUDGET_BYTES, "cost {cost} over budget");
+		assert!(!snapshot.timeline.is_empty(), "newest row retained at the floor");
+		assert_eq!(message_seq(snapshot.timeline.last().expect("rows kept")), 2999);
+		assert_eq!(
+			snapshot.turns.last().expect("turns kept").turn_id,
+			"t-2999",
+			"newest turn retained"
+		);
+		assert_eq!(snapshot.stats.as_ref().expect("stats").turns, 3000, "count scalar untouched");
+		assert_eq!(snapshot.last_seq, Some(2999), "watermark scalar untouched");
+	}
+
+	#[test]
+	fn moderate_snapshot_is_byte_identical_after_elision() {
+		let mut snapshot =
+			snapshot_with_timeline((0..100).map(|seq| sequenced_message(seq, "hello")).collect());
+		snapshot.turns = (0..100).map(sequenced_turn).collect();
+		snapshot.last_seq = Some(99);
+		snapshot.stats = Some(SessionStats { turns: 100, ..Default::default() });
+		assert!(
+			snapshot_parcel_cost(&snapshot).expect("cost") <= SNAPSHOT_PARCEL_BUDGET_BYTES,
+			"moderate snapshot must start under budget"
+		);
+		let before = serde_json::to_string(&snapshot).expect("encode");
+		snapshot.elide_to_parcel_budget();
+		assert_eq!(serde_json::to_string(&snapshot).expect("encode"), before);
 	}
 }
