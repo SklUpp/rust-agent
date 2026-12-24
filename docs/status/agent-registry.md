@@ -211,6 +211,7 @@ domain: core
 | UiQaFix | Chat QA: single chevron affordance, header insets, pill dedup + createdAt fallback, todo header restored, thinking merge across tool entries |
 | DtoMigrate1A | 12 request-builder sites use generated ProtocolDtos; responses untouched; unit-param DTOs still missing |
 | TypedSseA | Typed chunk envelope primary path in framing.rs; Value fallback retained for leniency divergences |
+| EvalStage2A | Python kernel extracted pi-agent to aragent-android eval_kernel; engine EvalKernelPort (per-call default, ARAGENT_EVAL_SESSION session mode, NotFound fallback to shell path); bridge/host/idle not copied |
 
 ## Ревьюеры (по областям)
 

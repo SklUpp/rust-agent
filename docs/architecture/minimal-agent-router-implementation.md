@@ -2069,15 +2069,18 @@ python3 .github/scripts/check-docs.py
 
 ### Не завершено / не решено (2026-12-25)
 
-- Eval этап 2 в работе: py-kernel вырезается в aragent-android
-  (решение пользователя: extract, не зависимость от pi-agent);
-  session-режим — env ARAGENT_EVAL_SESSION=1 (решение пользователя).
+- Eval этап 2 реализован (9ba9f792): py-kernel вырезан в
+  aragent-android eval_kernel (решение пользователя: extract);
+  per-call по умолчанию, session-режим — env ARAGENT_EVAL_SESSION=1;
+  ревью RevEvalA и CI — pending. Остаток: idle-eviction ядер не
+  перенесён — retained kernels живут до delete/reset/выхода процесса.
 - Response-парсеры не мигрированы на DTO (follow-up после этапа 2).
 - Генератор DTO не эмитит unit-params классы: models.list и
   session.list остались на ручных билдерах {}.
 - SSE Value-fallback: удаление отложено до аудита divergence-кейсов.
 - Ревью диапазонов после 3908fc0f: RevDtoA APPROVE (25a3513e +
-  ac968b73); RevStoreUiA / RevSseA — в работе; push — только после
+  ac968b73); RevSseA APPROVE (896a0235 + 596b3697); RevStoreUiA и
+  RevEvalA (0bca732b..9ba9f792) — в работе; push — только после
   APPROVE каждого диапазона.
 - Все коммиты после 3908fc0f не проверялись локально (cargo/gradle
   запрещены на Termux): первая компиляция — CI. Статус: CI-pending.
