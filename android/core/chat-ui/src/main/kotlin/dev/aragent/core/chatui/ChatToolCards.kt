@@ -249,9 +249,11 @@ internal fun TimePill(label: String, modifier: Modifier = Modifier) {
 }
 
 /** [content] (a block contour with no border drawn) with a [TimePill]
- *  straddling its top edge: a 10dp reserve strip above the content, the
- *  pill aligned top-end so it sits half in the strip, half overlapping
- *  the content's top edge. Renders [content] unwrapped when [label] is
+ *  straddling its bottom-left edge: a 10dp reserve strip below the
+ *  content (half the pill's ~20dp height: labelSmall line height plus
+ *  2dp top/bottom padding), the pill aligned bottom-start and offset
+ *  down 10dp so it sits half in the strip, half overlapping the
+ *  content's bottom edge. Renders [content] unwrapped when [label] is
  *  null. */
 @Composable
 internal fun ContourWithTimePill(
@@ -263,11 +265,12 @@ internal fun ContourWithTimePill(
         content()
         return
     }
-    Box(modifier = modifier) {
-        Box(modifier = Modifier.padding(top = 10.dp)) {
-            content()
-        }
-        TimePill(label = label, modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp))
+    Box(modifier = modifier.padding(bottom = 10.dp)) {
+        content()
+        TimePill(
+            label = label,
+            modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp).offset(y = 10.dp),
+        )
     }
 }
 

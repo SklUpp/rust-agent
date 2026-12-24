@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.unit.dp
@@ -26,6 +25,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -217,12 +218,14 @@ fun TurnDigestRow(
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .padding(horizontal = LocalAragentSpacingTokens.current.md),
     ) {
+        val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                 .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                .clickable { expanded = !expanded },
+                .clickable { expanded = !expanded }
+                .semantics { stateDescription = expandStateDescription },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
@@ -260,23 +263,16 @@ fun TurnDigestRow(
                 overflow = TextOverflow.Ellipsis,
             )
             ToolStatusIndicator(aggregateToolStatusKind(tools))
-            IconButton(
-                onClick = { expanded = !expanded },
-                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-            ) {
-                Icon(
-                    imageVector = if (expanded) {
-                        AragentIcons.Outlined.ExpandLess
-                    } else {
-                        AragentIcons.Outlined.ExpandMore
-                    },
-                    contentDescription = stringResource(
-                        if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details,
-                    ),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                )
-            }
+            Icon(
+                imageVector = if (expanded) {
+                    AragentIcons.Outlined.ExpandLess
+                } else {
+                    AragentIcons.Outlined.ExpandMore
+                },
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+            )
         }
         FoldVisibility(visible = expanded) {
             // One low-tone container groups the turn's flat tool cards;
