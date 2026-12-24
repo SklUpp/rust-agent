@@ -140,6 +140,51 @@ class ChatUiMachinesTest {
         assertEquals(GroupExpansion(true, emptySet()), state)
     }
 
+    // ---- fold alpha: hidden until the block is mostly open ----
+
+    @Test
+    fun foldContentAlphaStaysHiddenUntil55PercentOpen() {
+        assertEquals(0f, foldContentAlpha(0f), 0.0001f)
+        assertEquals(0f, foldContentAlpha(0.54f), 0.0001f)
+        assertEquals(0f, foldContentAlpha(0.55f), 0.0001f)
+        assertEquals(0.5f, foldContentAlpha(0.775f), 0.0001f)
+        assertEquals(1f, foldContentAlpha(1f), 0.0001f)
+        assertEquals(1f, foldContentAlpha(1.2f), 0.0001f)
+        assertEquals(0f, foldContentAlpha(-0.5f), 0.0001f)
+    }
+
+    // ---- tool status indicator kinds and aggregation ----
+
+    @Test
+    fun toolStatusKindMapsRunState() {
+        val base = ToolRun(id = "t", name = "read", args = "{}", running = true)
+        assertEquals(ToolStatusKind.Running, toolStatusKind(base))
+        assertEquals(ToolStatusKind.Succeeded, toolStatusKind(base.copy(running = false)))
+        assertEquals(
+            ToolStatusKind.Failed,
+            toolStatusKind(base.copy(running = false, isError = true)),
+        )
+        // Cancelled/aborted failures are benign skips, not failures.
+        assertEquals(
+            ToolStatusKind.Pending,
+            toolStatusKind(base.copy(running = false, isError = true, errorCode = "cancelled")),
+        )
+    }
+
+    @Test
+    fun aggregateToolStatusKindRunningThenFailedThenDone() {
+        val ok = ToolRun(id = "1", name = "read", args = "{}", running = false)
+        val failed = ok.copy(id = "2", isError = true)
+        val running = ok.copy(id = "3", running = true)
+        val cancelled = ok.copy(id = "4", isError = true, errorCode = "cancelled")
+        assertEquals(ToolStatusKind.Pending, aggregateToolStatusKind(emptyList()))
+        assertEquals(ToolStatusKind.Succeeded, aggregateToolStatusKind(listOf(ok, ok.copy(id = "5"))))
+        assertEquals(ToolStatusKind.Failed, aggregateToolStatusKind(listOf(ok, failed)))
+        assertEquals(ToolStatusKind.Running, aggregateToolStatusKind(listOf(failed, running)))
+        assertEquals(ToolStatusKind.Pending, aggregateToolStatusKind(listOf(cancelled)))
+        assertEquals(ToolStatusKind.Pending, aggregateToolStatusKind(listOf(ok, cancelled)))
+    }
+
     // ---- threshold scroll gate ----
 
     @Test

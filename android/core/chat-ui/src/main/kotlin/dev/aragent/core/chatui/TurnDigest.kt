@@ -1,11 +1,12 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -186,11 +187,13 @@ fun TurnDigestRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                 .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                 .clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
+            ToolStatusIndicator(aggregateToolStatusKind(tools))
             Icon(
                 imageVector = AragentIcons.Outlined.Checklist,
                 contentDescription = null,
@@ -230,12 +233,23 @@ fun TurnDigestRow(
             )
         }
         FoldVisibility(visible = expanded) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.xs),
-                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+            // One low-tone container groups the turn's flat tool cards;
+            // the inner cards keep their own surfaceContainer look.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.xs)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(LocalAragentSpacingTokens.current.sm),
             ) {
-                tools.forEach { tool ->
-                    toolCardsContent(listOf(tool))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                ) {
+                    tools.forEach { tool ->
+                        toolCardsContent(listOf(tool))
+                    }
                 }
             }
         }

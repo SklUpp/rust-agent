@@ -3,15 +3,15 @@ package dev.aragent.core.chatui
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -45,7 +45,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.LaunchedEffect
@@ -69,6 +69,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -139,6 +140,69 @@ internal fun runningElapsedLabel(tool: ToolRun, nowMs: Long): String? {
 /** Whether the realtime elapsed ticker should run for [tool]. */
 internal fun runningElapsedTickEnabled(tool: ToolRun): Boolean =
     tool.running && tool.startedAt != null
+
+/** Execution state shown by [ToolStatusIndicator]. There is no pending or
+ *  cancelled flag on [ToolRun]: a benign skip (cancelled/aborted error,
+ *  see [ToolRun.isBenignSkip]) is the pending/neutral case. */
+internal enum class ToolStatusKind { Running, Succeeded, Failed, Pending }
+
+internal fun toolStatusKind(tool: ToolRun): ToolStatusKind = when {
+    tool.running -> ToolStatusKind.Running
+    tool.isError && !tool.isBenignSkip() -> ToolStatusKind.Failed
+    tool.isError -> ToolStatusKind.Pending
+    else -> ToolStatusKind.Succeeded
+}
+
+/** Aggregate for grouped cards and the turn digest: running wins, then
+ *  any failure, then all-done; anything else (empty, only benign skips,
+ *  or a succeeded/pending mix) stays neutral. */
+internal fun aggregateToolStatusKind(tools: List<ToolRun>): ToolStatusKind = when {
+    tools.any { it.running } -> ToolStatusKind.Running
+    tools.any { toolStatusKind(it) == ToolStatusKind.Failed } -> ToolStatusKind.Failed
+    tools.isNotEmpty() && tools.all { toolStatusKind(it) == ToolStatusKind.Succeeded } ->
+        ToolStatusKind.Succeeded
+    else -> ToolStatusKind.Pending
+}
+
+/** Alpha for folded content synced to the fold spring's [fraction]:
+ *  invisible until the block is 55% open, fully opaque at 100%, so text
+ *  never appears ahead of the height animation in either direction. */
+internal fun foldContentAlpha(fraction: Float): Float =
+    ((fraction - 0.55f) / 0.45f).coerceIn(0f, 1f)
+
+@Composable
+internal fun ToolStatusIndicator(kind: ToolStatusKind, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.size(LocalAragentDimensTokens.current.iconSm),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (kind) {
+            ToolStatusKind.Running -> CircularProgressIndicator(
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            ToolStatusKind.Succeeded -> Icon(
+                imageVector = AragentIcons.Outlined.Check,
+                contentDescription = null,
+                tint = LocalStatusColors.current.success,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+            )
+            ToolStatusKind.Failed -> Icon(
+                imageVector = AragentIcons.Outlined.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+            )
+            ToolStatusKind.Pending -> Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            )
+        }
+    }
+}
 
 /** Wall clock ticking once per second while [ticking]; frozen otherwise
  *  (the loop is cancelled with the effect when ticking stops). */
@@ -392,10 +456,14 @@ fun ToolExecutionCard(
             val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
             val proposedLabel = stringResource(R.string.tool_proposed)
             Row(
-                modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget).semantics { stateDescription = expandStateDescription },
+                modifier = Modifier
+                    .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                    .semantics { stateDescription = expandStateDescription },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
+                ToolStatusIndicator(toolStatusKind(tool))
                 Icon(
                     imageVector = toolIconFor(tool.name),
                     contentDescription = null,
@@ -563,10 +631,14 @@ fun GroupedToolExecutionCard(
         val groupExpandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
         val proposedLabel = stringResource(R.string.tool_proposed)
         Row(
-            modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget).semantics { stateDescription = groupExpandStateDescription },
+            modifier = Modifier
+                .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                .semantics { stateDescription = groupExpandStateDescription },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
+            ToolStatusIndicator(aggregateToolStatusKind(tools))
             Icon(
                 imageVector = toolIconFor(first.name),
                 contentDescription = null,
@@ -612,12 +684,15 @@ fun GroupedToolExecutionCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 20.dp)
+                        .clip(MaterialTheme.shapes.extraSmall)
                         .clickable {
                             expansion = groupExpansionOnChildTap(expansion, tool.id)
                         }
                         .semantics { stateDescription = childStateDescription },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    ToolStatusIndicator(toolStatusKind(tool))
+                    Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.xs))
                     if (!(expanded && childOpen)) {
                         Text(
                             text = "$branch $label" + (toolElapsedLabel(tool) ?: runningElapsedLabel(tool, groupNowMs))?.let { " | $it" }.orEmpty(),
@@ -667,23 +742,30 @@ fun GroupedToolExecutionCard(
     }
 }
 
-/** Shared expand/collapse fold for card bodies: spring height change with
- *  a slim fade; content stays mounted through the exit animation. */
+/** Shared expand/collapse fold for card bodies: spring height change whose
+ *  fraction also drives content alpha (see [foldContentAlpha]), so text
+ *  stays invisible until the block is mostly expanded and is gone before
+ *  a collapse finishes. Content stays mounted through the exit animation. */
 @Composable
 internal fun FoldVisibility(
     visible: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    val fraction by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "fold-fraction",
+    )
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) +
-            fadeIn(animationSpec = tween(durationMillis = 150)),
-        exit = shrinkVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) +
-            fadeOut(animationSpec = tween(durationMillis = 120)),
+        enter = expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+        exit = shrinkVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
     ) {
-        content()
+        Box(modifier = Modifier.alpha(foldContentAlpha(fraction))) {
+            content()
+        }
     }
 }
 

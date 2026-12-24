@@ -455,6 +455,7 @@ private fun ThinkingBlock(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                .clip(MaterialTheme.shapes.small)
                 .clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
         ) {
