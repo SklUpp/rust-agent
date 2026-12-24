@@ -166,6 +166,12 @@ internal fun aggregateToolStatusKind(tools: List<ToolRun>): ToolStatusKind = whe
     else -> ToolStatusKind.Pending
 }
 
+/** Grouped child label dimming: running/pending children render dimmed
+ *  (onSurfaceVariant), succeeded children normal onSurface text, failed
+ *  children keep error styling. */
+internal fun groupedChildLabelDimmed(kind: ToolStatusKind): Boolean =
+    kind == ToolStatusKind.Running || kind == ToolStatusKind.Pending
+
 /** Alpha for folded content synced to the fold spring's [fraction]:
  *  invisible until the block is 55% open, fully opaque at 100%, so text
  *  never appears ahead of the height animation in either direction. */
@@ -465,7 +471,6 @@ fun ToolExecutionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
-                ToolStatusIndicator(toolStatusKind(tool))
                 Icon(
                     imageVector = toolIconFor(tool.name),
                     contentDescription = null,
@@ -528,6 +533,7 @@ fun ToolExecutionCard(
                         )
                     }
                 }
+                ToolStatusIndicator(toolStatusKind(tool))
             }
             FoldVisibility(visible = expanded) {
                 Box(modifier = Modifier.padding(start = 18.dp, bottom = LocalAragentSpacingTokens.current.xs)) {
@@ -640,7 +646,6 @@ fun GroupedToolExecutionCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
-            ToolStatusIndicator(aggregateToolStatusKind(tools))
             Icon(
                 imageVector = toolIconFor(first.name),
                 contentDescription = null,
@@ -671,7 +676,9 @@ fun GroupedToolExecutionCard(
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            ToolStatusIndicator(aggregateToolStatusKind(tools))
         }
         FoldVisibility(visible = expanded) {
         Column(modifier = Modifier.fillMaxWidth().padding(start = 18.dp, bottom = LocalAragentSpacingTokens.current.xs)) {
@@ -682,6 +689,7 @@ fun GroupedToolExecutionCard(
                 val label = if (tool.name.equals("todo", ignoreCase = true)) endTruncate(labelText) else middleTruncate(labelText)
                 val childOpen = tool.id in expandedChildren
                 val childStateDescription = stringResource(if (childOpen) R.string.tool_collapse_details else R.string.tool_expand_details)
+                val childKind = toolStatusKind(tool)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -693,13 +701,15 @@ fun GroupedToolExecutionCard(
                         .semantics { stateDescription = childStateDescription },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ToolStatusIndicator(toolStatusKind(tool))
-                    Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.xs))
                     if (!(expanded && childOpen)) {
                         Text(
                             text = "$branch $label" + (toolElapsedLabel(tool) ?: runningElapsedLabel(tool, groupNowMs))?.let { " | $it" }.orEmpty(),
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = when {
+                                childKind == ToolStatusKind.Failed -> MaterialTheme.colorScheme.error
+                                groupedChildLabelDimmed(childKind) -> MaterialTheme.colorScheme.onSurfaceVariant
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -723,6 +733,7 @@ fun GroupedToolExecutionCard(
                             )
                         }
                     }
+                    ToolStatusIndicator(toolStatusKind(tool))
                 }
                 FoldVisibility(visible = expanded && childOpen) {
                     Box(modifier = Modifier.padding(start = 18.dp, bottom = LocalAragentSpacingTokens.current.xxs)) {
@@ -978,6 +989,9 @@ private fun ExpandedToolPreview(
                 onShowAll = { showAllLines = true },
                 keepTail = isShell,
                 wrap = isError,
+                colorForLine = if (toolName.equals("todo", ignoreCase = true)) { line ->
+                    if (todoLineDimmed(line)) MaterialTheme.colorScheme.onSurfaceVariant else outputColor
+                } else null,
             )
         }
         ToolResultImages(presentation.images)
@@ -1006,10 +1020,11 @@ private fun CappedVerbatimSection(
     wrap: Boolean = false,
     fontStyle: FontStyle = FontStyle.Normal,
     modifier: Modifier = Modifier,
+    colorForLine: ((String) -> Color)? = null,
 ) {
     val allLines = remember(text) { splitVerbatimLines(text) }
     val visibleText = visibleVerbatimLines(allLines, showAll, keepTail, EXPANDED_LINE_CAP).joinToString("\n")
-    VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth(), wrap = wrap, fontStyle = fontStyle)
+    VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth(), wrap = wrap, fontStyle = fontStyle, colorForLine = colorForLine)
     if (!showAll && allLines.size > EXPANDED_LINE_CAP) {
         ShowAllLinesRow(total = allLines.size) { onShowAll() }
     }
@@ -1230,6 +1245,7 @@ private fun VerbatimSection(
     modifier: Modifier = Modifier,
     wrap: Boolean = false,
     fontStyle: FontStyle = FontStyle.Normal,
+    colorForLine: ((String) -> Color)? = null,
 ) {
     Box(modifier = modifier) {
         if (text.isNotEmpty()) {
@@ -1245,7 +1261,7 @@ private fun VerbatimSection(
                         Text(
                             text = line.ifEmpty { " " },
                             style = AragentMono.label.copy(fontStyle = fontStyle),
-                            color = color,
+                            color = colorForLine?.invoke(line) ?: color,
                             softWrap = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -1259,7 +1275,7 @@ private fun VerbatimSection(
                             Text(
                                 text = line.ifEmpty { " " },
                                 style = AragentMono.label.copy(fontStyle = fontStyle),
-                                color = color,
+                                color = colorForLine?.invoke(line) ?: color,
                                 softWrap = false,
                             )
                         }

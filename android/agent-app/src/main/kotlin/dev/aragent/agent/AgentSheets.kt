@@ -252,10 +252,9 @@ internal fun ApprovalCard(
 ) {
     val statusColors = LocalStatusColors.current
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        contentColor = MaterialTheme.colorScheme.onSurface,
+        color = if (receiptMode) statusColors.successContainer else statusColors.warningContainer,
+        contentColor = if (receiptMode) statusColors.onSuccessContainer else statusColors.onWarningContainer,
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense),
@@ -1046,7 +1045,6 @@ private fun SessionRow(
             MaterialTheme.colorScheme.surfaceContainer
         },
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
@@ -1489,7 +1487,6 @@ private fun SheetSection(
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainer,
             shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(

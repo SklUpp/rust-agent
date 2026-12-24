@@ -195,7 +195,6 @@ fun TurnDigestRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
-            ToolStatusIndicator(aggregateToolStatusKind(tools))
             Icon(
                 imageVector = AragentIcons.Outlined.Checklist,
                 contentDescription = null,
@@ -221,6 +220,7 @@ fun TurnDigestRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            ToolStatusIndicator(aggregateToolStatusKind(tools))
             Icon(
                 imageVector = if (expanded) {
                     AragentIcons.Outlined.ExpandLess

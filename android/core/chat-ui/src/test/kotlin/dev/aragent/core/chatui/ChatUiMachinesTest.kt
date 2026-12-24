@@ -185,6 +185,14 @@ class ChatUiMachinesTest {
         assertEquals(ToolStatusKind.Pending, aggregateToolStatusKind(listOf(ok, cancelled)))
     }
 
+    @Test
+    fun groupedChildLabelDimmedOnlyRunningAndPending() {
+        assertTrue(groupedChildLabelDimmed(ToolStatusKind.Running))
+        assertTrue(groupedChildLabelDimmed(ToolStatusKind.Pending))
+        assertFalse(groupedChildLabelDimmed(ToolStatusKind.Succeeded))
+        assertFalse(groupedChildLabelDimmed(ToolStatusKind.Failed))
+    }
+
     // ---- threshold scroll gate ----
 
     @Test

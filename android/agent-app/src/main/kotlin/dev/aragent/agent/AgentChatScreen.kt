@@ -687,6 +687,8 @@ private fun ChatContent(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .clip(MaterialTheme.shapes.small)
+                                        .background(MaterialTheme.colorScheme.surfaceContainer)
                                         .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                                         .clickable { viewModel.openSession(session.id) }
                                         .padding(

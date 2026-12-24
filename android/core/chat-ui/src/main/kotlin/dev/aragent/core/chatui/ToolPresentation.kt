@@ -706,6 +706,32 @@ internal fun withoutTodoProgressOnlyLines(text: String): String {
     return if (droppedAny) kept.joinToString("\n") else text
 }
 
+/** Whether todo expanded-body [line] is an unfinished item (rendered
+ *  dimmed; completed items and non-item lines — phase headers, error
+ *  lines — stay normal). Covers both body shapes: structured lines
+ *  (`├─ ✓ done`, `└─ ○ open`, glyphs ● in-progress / ! blocked /
+ *  — abandoned) from [todoExpandedText]/[structuredTodoText], and raw
+ *  engine lines after [withoutTodoProgressOnlyLines] filtering
+ *  (`- [X] done`, `- [ ] open (in progress)`, dropped items tagged
+ *  `(dropped)` count as done, matching [todoProgressLabel]). The
+ *  `- content [in_progress] (Phase)` bracket-status variant is also
+ *  recognized. */
+internal fun todoLineDimmed(line: String): Boolean {
+    val trimmed = line.trim()
+    if (trimmed.startsWith("├─") || trimmed.startsWith("└─")) {
+        val glyph = trimmed.drop(2).trim().firstOrNull() ?: return false
+        return glyph == '●' || glyph == '!' || glyph == '○'
+    }
+    TODO_CHECKBOX_REGEX.find(trimmed)?.let { match ->
+        return !match.groupValues[1].equals("x", ignoreCase = true) &&
+            !trimmed.contains("(dropped)")
+    }
+    return trimmed.contains("[in_progress]") || trimmed.contains("[pending]") ||
+        trimmed.contains("[blocked]")
+}
+
+private val TODO_CHECKBOX_REGEX = Regex("""-\s*\[([ Xx])\]""")
+
 /**
  * Expanded todo: ONLY the target edit zone of this call fully expanded —
  * every phase header (`IX. Name`, counter suffix omitted — the

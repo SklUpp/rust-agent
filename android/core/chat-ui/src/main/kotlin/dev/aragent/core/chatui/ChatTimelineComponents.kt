@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -149,7 +148,7 @@ fun UserMessageBubble(
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .widthIn(max = 360.dp)
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
                 .background(LocalAragentColors.current.userMessageBg, RoundedCornerShape(20.dp))
                 .combinedClickable(
@@ -162,7 +161,6 @@ fun UserMessageBubble(
                         }
                     },
                 )
-                .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                 .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.xxs),
         ) {
             Column(

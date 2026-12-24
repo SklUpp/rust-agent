@@ -773,6 +773,30 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun todoLineDimmedClassifiesStructuredAndRawItems() {
+        // Structured glyphs: ✓/— done, ●/!/○ unfinished; headers/error normal.
+        assertFalse(todoLineDimmed("├─ ✓ ship it"))
+        assertFalse(todoLineDimmed("└─ — dropped task"))
+        assertTrue(todoLineDimmed("├─ ● ship it"))
+        assertTrue(todoLineDimmed("├─ ! blocked task"))
+        assertTrue(todoLineDimmed("└─ ○ later task"))
+        assertFalse(todoLineDimmed("I. Phase one"))
+        assertFalse(todoLineDimmed("error: boom"))
+        // Raw engine checkboxes (after progress-line filtering).
+        assertFalse(todoLineDimmed("    - [X] done task"))
+        assertFalse(todoLineDimmed("    - [x] done task"))
+        assertTrue(todoLineDimmed("    - [ ] open task"))
+        assertTrue(todoLineDimmed("    - [ ] current task (in progress)"))
+        assertTrue(todoLineDimmed("    - [ ] stuck task (blocked: waiting)"))
+        assertFalse(todoLineDimmed("    - [ ] old task (dropped)"))
+        assertFalse(todoLineDimmed("  P:"))
+        // Bracket-status variant.
+        assertTrue(todoLineDimmed("  - ship it [in_progress] (P)"))
+        assertTrue(todoLineDimmed("  - later task [pending] (P)"))
+        assertFalse(todoLineDimmed("  - done task [completed] (P)"))
+    }
+
+    @Test
     fun diffLineNumbersTrackHunkHeaders() {
         val lines = listOf(
             DiffLine("preamble", DiffKind.Context),
