@@ -208,6 +208,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Check generated protocol DTOs
+        run: python3 scripts/gen-protocol-dto.py --check
       - name: Set up JDK 21
         uses: actions/setup-java@v6
         with:
