@@ -699,6 +699,7 @@ fun GroupedToolExecutionCard(
                             expansion = groupExpansionOnChildTap(expansion, tool.id)
                         }
                         .semantics { stateDescription = childStateDescription },
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (!(expanded && childOpen)) {
@@ -827,6 +828,7 @@ private fun ExpandedToolPreview(
     toolName: String = "",
 ) {
     val outputColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    val dimmedTodoColor = MaterialTheme.colorScheme.onSurfaceVariant
     val diffLines = presentation.diffLines
     var showAllLines by rememberSaveable(toolId, presentation.outputText.length) { mutableStateOf(false) }
     var showAllPayload by rememberSaveable(toolId, presentation.argsText.length) { mutableStateOf(false) }
@@ -990,7 +992,7 @@ private fun ExpandedToolPreview(
                 keepTail = isShell,
                 wrap = isError,
                 colorForLine = if (toolName.equals("todo", ignoreCase = true)) { line ->
-                    if (todoLineDimmed(line)) MaterialTheme.colorScheme.onSurfaceVariant else outputColor
+                    if (todoLineDimmed(line)) dimmedTodoColor else outputColor
                 } else null,
             )
         }
