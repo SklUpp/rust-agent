@@ -1602,7 +1602,8 @@ internal fun nextStickToBottom(
 /** Last [maxLines] logical lines of [text], joined with `\n` (dock tail). */
 internal fun streamingTailLines(text: String, maxLines: Int = 12): String {
     if (text.isEmpty() || maxLines <= 0) return ""
-    return text.lineSequence().takeLast(maxLines).joinToString("\n")
+    val lines = text.lines().let { if (it.lastOrNull() == "") it.dropLast(1) else it }
+    return lines.takeLast(maxLines).joinToString("\n")
 }
 
 /** True when a working->idle transition after a long turn (>=30s) should

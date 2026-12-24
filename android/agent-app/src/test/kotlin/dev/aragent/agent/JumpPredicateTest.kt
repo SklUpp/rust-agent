@@ -168,6 +168,13 @@ class JumpPredicateTest {
     }
 
     @Test
+    fun streamingTailTrailingNewline() {
+        assertEquals("b\nc", streamingTailLines("a\nb\nc\n", maxLines = 2))
+        val many = (1..20).joinToString("\n") { "line$it" }
+        assertEquals((9..20).joinToString("\n") { "line$it" }, streamingTailLines(many + "\n"))
+    }
+
+    @Test
     fun stickEmptyListIsFalse() {
         assertFalse(
             nextStickToBottom(
