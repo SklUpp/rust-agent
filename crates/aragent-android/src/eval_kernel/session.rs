@@ -49,13 +49,61 @@ struct Slot {
 	key: KernelKey,
 	generation: AtomicU64,
 	kernel: AsyncMutex<Option<Arc<Kernel>>>,
-	/// Last acquire/execute instant; idle eviction reads it.
-	/// Stamped at slot creation, so a fresh slot is never stale.
-	last_used: AsyncMutex<std::time::Instant>,
-	/// In-flight executions + an in-progress acquire/boot. Idle
-	/// eviction never touches a busy slot.
+	/// Last acquire/execute instant as unix-millis (0 = never).
+	/// Sync atomic so lease Drop can stamp without awaiting and
+	/// eviction can read under the registry lock. Stamped at slot
+	/// creation, so a fresh slot is never stale.
+	last_used_ms: AtomicU64,
+	/// In-flight acquisitions + executions. Held via [`BusyLease`]
+	/// (RAII): dropping the future that owns the lease releases it,
+	/// so a cancelled turn can never leak the counter.
 	busy: AtomicU64,
 }
+
+/// RAII busy lease on one slot. Created by
+/// [`SessionRegistry::lease`]; Drop decrements the counter and
+/// stamps last-used. Sync-only (no awaits), safe to drop from any
+/// future state, including a dropped turn future.
+pub struct BusyLease {
+	slot: Arc<Slot>,
+}
+
+impl BusyLease {
+	fn new(slot: Arc<Slot>) -> Self {
+		slot.busy.fetch_add(1, Ordering::SeqCst);
+		slot.stamp_now();
+		Self { slot }
+	}
+
+	/// The leased slot (identity-stable for the lease's lifetime).
+	pub fn slot(&self) -> &Arc<Slot> {
+		&self.slot
+	}
+}
+
+impl Drop for BusyLease {
+	fn drop(&mut self) {
+		self.slot.busy.fetch_sub(1, Ordering::SeqCst);
+		self.slot.stamp_now();
+	}
+}
+
+impl Slot {
+	fn stamp_now(&self) {
+		self.last_used_ms.store(unix_millis_now(), Ordering::SeqCst);
+	}
+
+	fn last_used_ms(&self) -> u64 {
+		self.last_used_ms.load(Ordering::SeqCst)
+	}
+}
+
+fn unix_millis_now() -> u64 {
+	use std::time::{SystemTime, UNIX_EPOCH};
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.map_or(0, |elapsed| elapsed.as_millis() as u64)
+	}
 
 /// Owned kernel registry.
 #[derive(Default)]
@@ -76,10 +124,18 @@ impl SessionRegistry {
 				key: key.clone(),
 				generation: AtomicU64::new(0),
 				kernel: AsyncMutex::new(None),
-				last_used: AsyncMutex::new(std::time::Instant::now()),
+				last_used_ms: AtomicU64::new(unix_millis_now()),
 				busy: AtomicU64::new(0),
 			})
 		}))
+	}
+
+	/// Create a busy lease on the slot for `key` (creating the slot
+	/// if needed). The lease must outlive the acquire/execute span
+	/// it protects; Drop releases it even when the owning future is
+	/// dropped mid-flight.
+	pub fn lease(&self, key: &KernelKey) -> BusyLease {
+		BusyLease::new(self.slot(key))
 	}
 
 	/// Store an already-started kernel (readiness proven by its own handshake).
@@ -107,8 +163,11 @@ impl SessionRegistry {
 	/// Acquire (or replace) the kernel for `key`.
 	///
 	/// `reset` destroys the current kernel first. A dead retained kernel is
-	/// replaced and the caller retries once at the tool layer.
+	/// replaced and the caller retries once at the tool layer. The
+	/// busy lease spans the whole boot so idle eviction cannot
+	/// orphan a starting kernel.
 	pub async fn acquire(
+		&self,
 		staging_dir: &Path,
 		key: KernelKey,
 		runtime: InterpreterRuntime,
@@ -116,11 +175,9 @@ impl SessionRegistry {
 		reset: bool,
 		cancellation: CancellationToken,
 	) -> Result<Arc<Kernel>, EvalError> {
+		let _lease = self.lease(&key);
 		let slot = self.slot(&key);
-		slot.busy.fetch_add(1, Ordering::SeqCst);
-		let acquired = self.acquire_inner(&slot, staging_dir, &key, runtime, extra_env, reset, cancellation).await;
-		slot.busy.fetch_sub(1, Ordering::SeqCst);
-		acquired
+		self.acquire_inner(&slot, staging_dir, &key, runtime, extra_env, reset, cancellation).await
 	}
 
 	async fn acquire_inner(
@@ -145,7 +202,7 @@ impl SessionRegistry {
 		{
 			let kernel = Arc::clone(kernel);
 			drop(guard);
-			*slot.last_used.lock().await = std::time::Instant::now();
+			slot.stamp_now();
 			return Ok(kernel);
 		}
 		if let Some(dead) = guard.take() {
@@ -162,26 +219,15 @@ impl SessionRegistry {
 		let kernel = Arc::new(Kernel::start(spawn, cancellation).await?);
 		*guard = Some(Arc::clone(&kernel));
 		drop(guard);
-		*slot.last_used.lock().await = std::time::Instant::now();
+		slot.stamp_now();
 		Ok(kernel)
 	}
 
-	/// Mark execution start on a retained kernel (busy lease +
-	/// last-used stamp). Returns an RAII-free counter the caller
-	/// releases with [`Self::execution_done`].
-	pub async fn execution_started(&self, key: &KernelKey) {
-		if let Some(slot) = self.find_slot(key) {
-			slot.busy.fetch_add(1, Ordering::SeqCst);
-			*slot.last_used.lock().await = std::time::Instant::now();
-		}
-	}
-
-	/// Release the busy lease from [`Self::execution_started`].
-	pub async fn execution_done(&self, key: &KernelKey) {
-		if let Some(slot) = self.find_slot(key) {
-			slot.busy.fetch_sub(1, Ordering::SeqCst);
-			*slot.last_used.lock().await = std::time::Instant::now();
-		}
+	/// Lease for one execution on the retained kernel of `key`.
+	/// Hold across `execute_on` (whole cell span); Drop releases
+	/// even if the turn future is dropped mid-cell.
+	pub fn execution_lease(&self, key: &KernelKey) -> BusyLease {
+		self.lease(key)
 	}
 
 	fn find_slot(&self, key: &KernelKey) -> Option<Arc<Slot>> {
@@ -257,38 +303,43 @@ impl SessionRegistry {
 	}
 
 	/// Evict kernels idle for at least `idle`: shut down and drop
-	/// every slot whose last use is older than the window. Busy
-	/// slots (acquire in flight or executing) and slots whose
-	/// last-used lock is contended are skipped, never evicted.
+	/// every slot idle longer than the window. Selection and
+	/// removal happen under ONE registry lock with exact slot
+	/// identity validation (busy == 0 AND still stale at removal
+	/// time), so a slot acquired between scan and removal — or a
+	/// newer slot under the same key — is never evicted by mistake.
+	/// Leases are bound to the Slot Arc, never to a key lookup.
 	/// Returns the number of kernels shut down.
 	pub async fn evict_idle(&self, idle: std::time::Duration) -> usize {
-		let now = std::time::Instant::now();
-		let mut stale: Vec<String> = Vec::new();
-		{
-			let slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
-			for (storage, slot) in slots.iter() {
-				if slot.busy.load(Ordering::SeqCst) > 0 {
-					continue;
-				}
-				let Ok(last) = slot.last_used.try_lock() else { continue };
-				if now.checked_duration_since(*last).is_some_and(|age| age >= idle) {
-					stale.push(storage.clone());
-				}
-			}
-		}
+		let idle_ms = idle.as_millis() as u64;
+		let now_ms = unix_millis_now();
 		let removed: Vec<Arc<Slot>> = {
 			let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
-			stale.into_iter().filter_map(|key| slots.remove(&key)).collect()
+			let stale: Vec<String> = slots
+				.iter()
+				.filter(|(_, slot)| {
+					slot.busy.load(Ordering::SeqCst) == 0
+						&& now_ms.saturating_sub(slot.last_used_ms()) >= idle_ms
+				})
+				.map(|(storage, _)| storage.clone())
+				.collect();
+			let mut removed = Vec::new();
+			for storage in stale {
+				// Re-validate under this same lock before removal.
+				let still_stale = slots.get(&storage).is_some_and(|slot| {
+					slot.busy.load(Ordering::SeqCst) == 0
+						&& now_ms.saturating_sub(slot.last_used_ms()) >= idle_ms
+				});
+				if still_stale
+					&& let Some(slot) = slots.remove(&storage)
+				{
+					removed.push(slot);
+				}
+			}
+			removed
 		};
 		let mut evicted = 0usize;
 		for slot in removed {
-			// Re-check busy: a slot may have become busy between the
-			// scan and removal; restoring keeps it registered.
-			if slot.busy.load(Ordering::SeqCst) > 0 {
-				let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
-				slots.entry(slot.key.storage_key()).or_insert(slot);
-				continue;
-			}
 			if let Some(kernel) = slot.kernel.lock().await.take() {
 				kernel.shutdown().await;
 				evicted += 1;
@@ -298,9 +349,9 @@ impl SessionRegistry {
 	}
 
 	/// Stamp a slot as just-used.
-	pub async fn touch(&self, key: &KernelKey) {
+	pub fn touch(&self, key: &KernelKey) {
 		if let Some(slot) = self.find_slot(key) {
-			*slot.last_used.lock().await = std::time::Instant::now();
+			slot.stamp_now();
 		}
 	}
 

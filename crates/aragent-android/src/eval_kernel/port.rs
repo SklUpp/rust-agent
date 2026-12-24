@@ -355,13 +355,12 @@ impl AndroidEvalKernel {
 				return Err(map_eval_error(error));
 			},
 		};
-		// Busy lease for the whole execution: idle eviction must
-		// never shut down a kernel mid-cell (including cells with
-		// no deadline).
-		self.registry.execution_started(&key).await;
-		let outcome = execute_on(&kernel, request, cwd, token, timed_out, true).await;
-		self.registry.execution_done(&key).await;
-		outcome
+		// RAII busy lease for the whole execution: idle eviction
+		// must never shut down a kernel mid-cell, and dropping this
+		// future (turn cancelled past grace) releases the lease via
+		// Drop instead of leaking the counter.
+		let _lease = self.registry.execution_lease(&key);
+		execute_on(&kernel, request, cwd, token, timed_out, true).await
 	}
 }
 
@@ -588,21 +587,30 @@ mod tests {
 		let Some(python) = crate::shell::resolve_python3() else { return };
 		let workspace = temp_workspace();
 		let port = AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), false);
-		let (request, cancel_tx) = test_request(
-			"import time\nprint('CELL_STARTED', flush=True)\ntime.sleep(30)",
-			"s1",
-			false,
-			0,
-			workspace,
+		// The cell proves it started by writing a marker file, then
+		// sleeps. Cancellation flips only after the marker appears,
+		// so the Cancelled assertion cannot pass on a boot-time
+		// cancel (port maps boot cancel to Cancelled too).
+		let marker = workspace.join("cell-started.marker");
+		let code = format!(
+			"import time\nopen({marker:?}, 'w').write('started')\ntime.sleep(30)",
+			marker = marker.display().to_string(),
 		);
-		// Generous flip budget: cold kernel boot (init+prelude) must
-		// finish and the cell must start before cancellation lands.
+		let (request, cancel_tx) =
+			test_request(&code, "s1", false, 0, workspace.clone());
 		let flip = tokio::spawn(async move {
-			tokio::time::sleep(Duration::from_secs(10)).await;
+			let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+			while tokio::time::Instant::now() < deadline {
+				if marker.exists() {
+					break;
+				}
+				tokio::time::sleep(Duration::from_millis(50)).await;
+			}
 			let _ = cancel_tx.send(true);
 		});
 		let error = port.eval_python(request).await.expect_err("cancelled cell");
 		assert_eq!(error.code, ErrorCode::Cancelled);
+		assert!(marker.exists(), "cell started before cancellation");
 		flip.abort();
 	}
 
