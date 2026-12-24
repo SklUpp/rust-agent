@@ -131,11 +131,26 @@ impl SessionRegistry {
 	}
 
 	/// Create a busy lease on the slot for `key` (creating the slot
-	/// if needed). The lease must outlive the acquire/execute span
-	/// it protects; Drop releases it even when the owning future is
-	/// dropped mid-flight.
+	/// if needed). Slot lookup/creation AND the busy increment
+	/// happen under one registry lock, so idle eviction (same lock)
+	/// can never remove the slot between lookup and increment.
+	/// The lease must outlive the acquire/execute span it protects;
+	/// Drop releases it even when the owning future is dropped
+	/// mid-flight.
 	pub fn lease(&self, key: &KernelKey) -> BusyLease {
-		BusyLease::new(self.slot(key))
+		let storage = key.storage_key();
+		let mut slots = self.slots.lock().unwrap_or_else(|poison| poison.into_inner());
+		let slot = Arc::clone(slots.entry(storage).or_insert_with(|| {
+			Arc::new(Slot {
+				key: key.clone(),
+				generation: AtomicU64::new(0),
+				kernel: AsyncMutex::new(None),
+				last_used_ms: AtomicU64::new(unix_millis_now()),
+				busy: AtomicU64::new(0),
+			})
+		}));
+		drop(slots);
+		BusyLease::new(slot)
 	}
 
 	/// Store an already-started kernel (readiness proven by its own handshake).
@@ -174,10 +189,17 @@ impl SessionRegistry {
 		extra_env: HashMap<String, String>,
 		reset: bool,
 		cancellation: CancellationToken,
-	) -> Result<Arc<Kernel>, EvalError> {
-		let _lease = self.lease(&key);
-		let slot = self.slot(&key);
-		self.acquire_inner(&slot, staging_dir, &key, runtime, extra_env, reset, cancellation).await
+	) -> Result<(Arc<Kernel>, BusyLease), EvalError> {
+		// One lease spans boot AND the caller's execution: the
+		// returned lease is bound to the exact slot the kernel was
+		// stored in, so eviction can neither orphan the boot nor
+		// shut the kernel down mid-cell.
+		let lease = self.lease(&key);
+		let slot = Arc::clone(lease.slot());
+		let kernel = self
+			.acquire_inner(&slot, staging_dir, &key, runtime, extra_env, reset, cancellation)
+			.await?;
+		Ok((kernel, lease))
 	}
 
 	async fn acquire_inner(
@@ -224,8 +246,10 @@ impl SessionRegistry {
 	}
 
 	/// Lease for one execution on the retained kernel of `key`.
-	/// Hold across `execute_on` (whole cell span); Drop releases
-	/// even if the turn future is dropped mid-cell.
+	/// Prefer the lease returned by [`Self::acquire`] (bound to the
+	/// acquired kernel's exact slot); this key-based variant exists
+	/// for callers that already hold a kernel. Hold across the
+	/// whole execute span; Drop releases even if the future drops.
 	pub fn execution_lease(&self, key: &KernelKey) -> BusyLease {
 		self.lease(key)
 	}

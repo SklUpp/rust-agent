@@ -342,12 +342,17 @@ impl AndroidEvalKernel {
 			interpreter: Some(runtime.program.display().to_string()),
 		};
 		self.ensure_sweeper();
-		let kernel = match self
+		// One RAII lease spans boot and execution, bound to the
+		// exact slot the kernel lives in: idle eviction can neither
+		// orphan the boot nor shut the kernel down mid-cell, and
+		// dropping this future (turn cancelled past grace) releases
+		// the lease via Drop instead of leaking the counter.
+		let (kernel, _lease) = match self
 			.registry
-			.acquire(&self.tmp_dir, key.clone(), runtime, HashMap::new(), request.reset, token.clone())
+			.acquire(&self.tmp_dir, key, runtime, HashMap::new(), request.reset, token.clone())
 			.await
 		{
-			Ok(kernel) => kernel,
+			Ok(pair) => pair,
 			Err(error) => {
 				if timed_out.load(Ordering::SeqCst) {
 					return Ok(timeout_outcome(String::new(), true, false));
@@ -355,11 +360,6 @@ impl AndroidEvalKernel {
 				return Err(map_eval_error(error));
 			},
 		};
-		// RAII busy lease for the whole execution: idle eviction
-		// must never shut down a kernel mid-cell, and dropping this
-		// future (turn cancelled past grace) releases the lease via
-		// Drop instead of leaking the counter.
-		let _lease = self.registry.execution_lease(&key);
 		execute_on(&kernel, request, cwd, token, timed_out, true).await
 	}
 }
@@ -598,10 +598,11 @@ mod tests {
 		);
 		let (request, cancel_tx) =
 			test_request(&code, "s1", false, 0, workspace.clone());
+		let marker_for_flip = marker.clone();
 		let flip = tokio::spawn(async move {
 			let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
 			while tokio::time::Instant::now() < deadline {
-				if marker.exists() {
+				if marker_for_flip.exists() {
 					break;
 				}
 				tokio::time::sleep(Duration::from_millis(50)).await;
