@@ -120,6 +120,8 @@ import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ErrorStateCard
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun AgentChatScreen(viewModel: AgentChatViewModel) {
@@ -470,10 +472,25 @@ private fun ChatContent(
             }
         }
     }
-    val turnRows = remember(state.timeline, state.running, state.turnSummaries) {
-        buildTimelineRows(state.timeline, state.running, state.turnSummaries)
+    // In-progress assistant tail (ChatMessage.streaming, set/cleared by the
+    // VM on delta/finish) renders in the bottom dock, not the feed, while
+    // running — feed heights stay stable during streaming.
+    val streamingMessage = remember(state.timeline, state.running) {
+        if (state.running) {
+            state.timeline.filterIsInstance<ChatTimelineItem.Message>()
+                .lastOrNull { it.message.streaming }
+        } else {
+            null
+        }
     }
-    val lastRowKey = turnRows.lastOrNull()?.key
+    val turnRows = remember(state.timeline, state.running, state.turnSummaries, streamingMessage) {
+        val streamingId = streamingMessage?.message?.id
+        buildTimelineRows(state.timeline, state.running, state.turnSummaries)
+            .filterNot { row ->
+                streamingId != null && row is TimelineRow.Entry &&
+                    (row.entry as? ChatTimelineItem.Message)?.message?.id == streamingId
+            }
+    }
     val density = LocalDensity.current
     val stickEnterPx = remember(density) { with(density) { 160.dp.roundToPx() } }
     val stickExitPx = remember(density) { with(density) { 320.dp.roundToPx() } }
@@ -523,17 +540,21 @@ private fun ChatContent(
                 isScrollInProgress = listState.isScrollInProgress,
             )
         }.collect { (stickTriple, jumpSnapshot) ->
-            val (total, isLastVisible, distance) = stickTriple
-            val nearBottom = total > 0 && isLastVisible && distance <= stickEnterPx
-            val atContentEnd = total > 0 && !listState.canScrollForward
-            if (nearBottom || atContentEnd) {
-                stickToBottom = true
-            } else if (total > 0 && jumpSnapshot.isScrollInProgress) {
-                stickToBottom = false
-            } else if (total > 0 && isLastVisible && distance > stickExitPx) {
-                stickToBottom = false
-            }
-            if (stickToBottom && jumpSnapshot.isLastItemVisible && !jumpSnapshot.isScrollInProgress) {
+            val (total, isLastVisible, _) = stickTriple
+            // Deterministic pinned machine on EVERY emission (incl. the
+            // missing clear: last item below fold -> unpinned). The old
+            // branches never cleared stick in that state, so a later row
+            // insert animated a sharp yank to the end.
+            stickToBottom = nextStickToBottom(
+                prev = stickToBottom,
+                distancePx = jumpSnapshot.distanceFromBottomPx,
+                atContentEnd = total > 0 && !listState.canScrollForward,
+                hasItems = total > 0,
+                isLastItemVisible = jumpSnapshot.isLastItemVisible,
+                stickEnterPx = stickEnterPx,
+                stickExitPx = stickExitPx,
+            )
+            if (stickToBottom && isLastVisible && !jumpSnapshot.isScrollInProgress) {
                 listState.scrollToItem(total - 1, Int.MAX_VALUE)
             }
             showJumpToLatest = shouldShowJumpToLatest(
@@ -547,11 +568,9 @@ private fun ChatContent(
             )
         }
     }
-    LaunchedEffect(state.sessionId, turnRows.size, lastRowKey) {
-        if (stickToBottom && turnRows.isNotEmpty()) {
-            listState.animateScrollToItem(turnRows.lastIndex, Int.MAX_VALUE)
-        }
-    }
+    // No animate-on-row-change effect: it fired on every streaming insert
+    // (thinking/tool/digest) while stick was stale-true. Pinned follow is
+    // the instant scrollToItem above; animated scroll is jump-pill/send only.
     val emptyLabel = stringResource(R.string.chat_empty_state)
     val connectionLostTitle = stringResource(R.string.connection_lost_title)
     val serverUnreachable = stringResource(R.string.server_unreachable)
@@ -736,31 +755,6 @@ private fun ChatContent(
                         )
                     }
                 }
-                if (state.running) {
-                    item(key = "live-status", contentType = "live-status") {
-                        val runningToolName = remember(state.timeline) {
-                            state.timeline.filterIsInstance<ChatTimelineItem.Tool>()
-                                .lastOrNull { it.tool.running }?.tool?.name
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }.padding(vertical = LocalAragentSpacingTokens.current.xs),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (!state.cancelling) {
-                            Text(
-                                text = runningToolName?.let { stringResource(R.string.live_status_running, it) }
-                                    ?: stringResource(R.string.live_status_thinking),
-                                style = if (runningToolName == null) {
-                                    MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic)
-                                } else {
-                                    MaterialTheme.typography.labelMedium
-                                },
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            }
-                        }
-                    }
-                }
             }
             }
             if (showJumpToLatest && turnRows.isNotEmpty()) {
@@ -904,6 +898,15 @@ private fun ChatContent(
                 }
             }
         }
+        // Bottom streaming dock: list -> dock -> approval/ask -> composer.
+        // Feed pinned logic is independent; dock never scrolls the feed.
+        if (state.running) {
+            StreamingDock(
+                cancelling = state.cancelling,
+                timeline = state.timeline,
+                streamingText = streamingMessage?.message?.text.orEmpty(),
+            )
+        }
         val approval = state.approval
         val approvalReceipt = state.approvalReceipt
         val ask = state.ask
@@ -991,7 +994,24 @@ private fun ChatContent(
             sendEnabled = state.model.isNotBlank() && !state.sessionInfo.corrupt && !state.sessionBusy,
             placeholder = placeholder,
             onDraftChange = viewModel::updateInput,
-            onSend = viewModel::sendMessage,
+            onSend = {
+                // Own-message send relied on the deleted row-change animate
+                // effect (VM sendMessage only mutates state): pin explicitly
+                // and animate once the optimistic row lands in layout.
+                stickToBottom = true
+                val sendBaseline = turnRows.size
+                val animateOnSend = !state.running
+                viewModel.sendMessage()
+                if (animateOnSend) {
+                    attachScope.launch {
+                        val total = withTimeoutOrNull(2_000L) {
+                            snapshotFlow { listState.layoutInfo.totalItemsCount }
+                                .first { it > sendBaseline }
+                        } ?: return@launch
+                        listState.animateScrollToItem(total - 1, Int.MAX_VALUE)
+                    }
+                }
+            },
             onAbort = viewModel::cancelTurn,
             aborting = state.cancelling,
             applyImePadding = false,
@@ -1009,6 +1029,65 @@ private fun ChatContent(
             },
         )
         statusBar()
+    }
+}
+
+/**
+ * Bottom streaming dock (pinned between feed and approval/composer):
+ * the in-progress assistant tail as plain last-lines text above the live
+ * status line, so streaming growth never churns LazyColumn heights.
+ * Final full markdown renders in the feed once the turn finishes
+ * (streaming flag clears and the row re-enters turnRows).
+ */
+@Composable
+private fun StreamingDock(
+    cancelling: Boolean,
+    timeline: List<ChatTimelineItem>,
+    streamingText: String,
+) {
+    val runningToolName = remember(timeline) {
+        timeline.filterIsInstance<ChatTimelineItem.Tool>()
+            .lastOrNull { it.tool.running }?.tool?.name
+    }
+    val tailText = remember(streamingText) { streamingTailLines(streamingText) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+    ) {
+        if (tailText.isNotBlank()) {
+            Box(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                contentAlignment = Alignment.BottomStart,
+            ) {
+                Text(
+                    text = tailText,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+        LiveStatusRow(cancelling = cancelling, runningToolName = runningToolName)
+    }
+}
+
+@Composable
+private fun LiveStatusRow(cancelling: Boolean, runningToolName: String?) {
+    Row(
+        modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }.padding(vertical = LocalAragentSpacingTokens.current.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!cancelling) {
+            Text(
+                text = runningToolName?.let { stringResource(R.string.live_status_running, it) }
+                    ?: stringResource(R.string.live_status_thinking),
+                style = if (runningToolName == null) {
+                    MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic)
+                } else {
+                    MaterialTheme.typography.labelMedium
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -1484,6 +1563,39 @@ internal fun shouldShowJumpToLatest(
     val distance = distanceFromBottomPx.coerceAtLeast(0)
     val showThresholdPx = if (previouslyShown) viewportHeightPx / 4 else viewportHeightPx
     return !isLastItemVisible || distance > showThresholdPx
+}
+
+/**
+ * Stick-to-bottom pinned machine, evaluated on every scroll snapshot.
+ * The old inline branches never cleared stick when the last item was
+ * below the fold and no scroll was in progress (only clear paths
+ * required isLastVisible / isScrollInProgress), leaving stick stale-true
+ * for the row-change animate effect to yank on. Rules: empty -> false;
+ * at content end -> true; last item not visible -> false;
+ * distance <= enter -> true; distance > exit -> false; dead zone
+ * between enter and exit keeps [prev].
+ */
+internal fun nextStickToBottom(
+    prev: Boolean,
+    distancePx: Int,
+    atContentEnd: Boolean,
+    hasItems: Boolean,
+    isLastItemVisible: Boolean = true,
+    stickEnterPx: Int,
+    stickExitPx: Int,
+): Boolean {
+    if (!hasItems) return false
+    if (atContentEnd) return true
+    if (!isLastItemVisible) return false
+    if (distancePx <= stickEnterPx) return true
+    if (distancePx > stickExitPx) return false
+    return prev
+}
+
+/** Last [maxLines] logical lines of [text], joined with `\n` (dock tail). */
+internal fun streamingTailLines(text: String, maxLines: Int = 12): String {
+    if (text.isEmpty() || maxLines <= 0) return ""
+    return text.lineSequence().takeLast(maxLines).joinToString("\n")
 }
 
 /** True when a working->idle transition after a long turn (>=30s) should

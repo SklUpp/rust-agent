@@ -1,5 +1,6 @@
 package dev.aragent.agent
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -79,5 +80,90 @@ class JumpPredicateTest {
         assertTrue(shouldPlayCompletionHaptic(workingStartedAtMs = 0L, nowMs = 45_000L))
         assertFalse(shouldPlayCompletionHaptic(workingStartedAtMs = 0L, nowMs = 29_999L))
         assertFalse(shouldPlayCompletionHaptic(workingStartedAtMs = null, nowMs = 60_000L))
+    }
+
+    @Test
+    fun stickClearsWhenScrolledUpAndStopped() {
+        // Regression: last item below fold, no scroll in progress — old
+        // branches never cleared stale-true stick in this state.
+        assertFalse(
+            nextStickToBottom(
+                prev = true, distancePx = Int.MAX_VALUE, atContentEnd = false,
+                hasItems = true, isLastItemVisible = false,
+                stickEnterPx = 160, stickExitPx = 320,
+            ),
+        )
+        // Last item visible but beyond exit distance also clears.
+        assertFalse(
+            nextStickToBottom(
+                prev = true, distancePx = 321, atContentEnd = false,
+                hasItems = true, isLastItemVisible = true,
+                stickEnterPx = 160, stickExitPx = 320,
+            ),
+        )
+    }
+
+    @Test
+    fun stickPinsNearBottomAndAtContentEnd() {
+        assertTrue(
+            nextStickToBottom(
+                prev = false, distancePx = 100, atContentEnd = false,
+                hasItems = true, isLastItemVisible = true,
+                stickEnterPx = 160, stickExitPx = 320,
+            ),
+        )
+        assertTrue(
+            nextStickToBottom(
+                prev = false, distancePx = -50, atContentEnd = false,
+                hasItems = true, isLastItemVisible = true,
+                stickEnterPx = 160, stickExitPx = 320,
+            ),
+        )
+        assertTrue(
+            nextStickToBottom(
+                prev = false, distancePx = 0, atContentEnd = true,
+                hasItems = true, isLastItemVisible = true,
+                stickEnterPx = 160, stickExitPx = 320,
+            ),
+        )
+    }
+
+    @Test
+    fun stickDeadZoneKeepsPreviousBothWays() {
+        assertTrue(
+            nextStickToBottom(
+                prev = true, distancePx = 200, atContentEnd = false,
+                hasItems = true, isLastItemVisible = true,
+                stickEnterPx = 160, stickExitPx = 320,
+            ),
+        )
+        assertFalse(
+            nextStickToBottom(
+                prev = false, distancePx = 200, atContentEnd = false,
+                hasItems = true, isLastItemVisible = true,
+                stickEnterPx = 160, stickExitPx = 320,
+            ),
+        )
+    }
+
+    @Test
+    fun stickEmptyListIsFalse() {
+        assertFalse(
+            nextStickToBottom(
+                prev = true, distancePx = 0, atContentEnd = true,
+                hasItems = false, isLastItemVisible = false,
+                stickEnterPx = 160, stickExitPx = 320,
+            ),
+        )
+    }
+
+    @Test
+    fun streamingTailKeepsLastLines() {
+        assertEquals("", streamingTailLines(""))
+        assertEquals("a\nb", streamingTailLines("a\nb"))
+        assertEquals("b\nc", streamingTailLines("a\nb\nc", maxLines = 2))
+        val many = (1..20).joinToString("\n") { "line$it" }
+        assertEquals((9..20).joinToString("\n") { "line$it" }, streamingTailLines(many))
+        assertEquals("", streamingTailLines("a\nb", maxLines = 0))
     }
 }
