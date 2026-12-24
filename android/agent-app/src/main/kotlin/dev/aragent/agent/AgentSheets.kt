@@ -84,6 +84,7 @@ import kotlinx.coroutines.delay
 
 import dev.aragent.core.chatui.ApprovalArgsPreview
 import dev.aragent.core.chatui.LeftStripe
+import dev.aragent.core.chatui.stripeAwareShape
 
 /**
  * Ticking waiting-age tag for a pending approval/ask: `waiting Ns` below a
@@ -257,7 +258,7 @@ internal fun ApprovalCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = MaterialTheme.shapes.small,
+        shape = stripeAwareShape(active = true),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense),
@@ -270,7 +271,7 @@ internal fun ApprovalCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+                .padding(horizontal = LocalAragentSpacingTokens.current.xs, vertical = LocalAragentSpacingTokens.current.sm),
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
         ) {
         // Scrollable body (capped); Deny/Allow row below stays pinned.
@@ -1052,7 +1053,7 @@ private fun SessionRow(
         } else {
             MaterialTheme.colorScheme.surfaceContainer
         },
-        shape = MaterialTheme.shapes.small,
+        shape = stripeAwareShape(active = isCurrent),
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(

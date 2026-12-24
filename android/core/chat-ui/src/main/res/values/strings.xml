@@ -121,4 +121,6 @@
     <string name="diff_open_full_view">Open diff</string>
     <string name="diff_close">Close diff</string>
     <string name="diff_wrap_toggle">Toggle line wrap</string>
+    <string name="view_file">View file</string>
+    <string name="read_close">Close file view</string>
 </resources>

@@ -10,4 +10,6 @@
     <string name="tool_todo_done_count" formatted="false">%1$d готово</string>
     <string name="tool_collapse_header">Свернуть заголовок</string>
     <string name="tool_expand_header">Развернуть заголовок</string>
+    <string name="view_file">Просмотр файла</string>
+    <string name="read_close">Закрыть просмотр файла</string>
 </resources>

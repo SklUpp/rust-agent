@@ -22,7 +22,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -217,9 +216,6 @@ fun TurnDigestRow(
         summarizeTurnDigest(tools)
     }
     var expanded by rememberSaveable(turnKey) { mutableStateOf(false) }
-    var headerExpanded by rememberSaveable(turnKey) { mutableStateOf(false) }
-    var headerHasOverflow by rememberSaveable(turnKey) { mutableStateOf(false) }
-    LaunchedEffect(expanded) { if (!expanded) headerExpanded = false }
     val runningNowMs = rememberRunningElapsedNow(aggregateElapsedTickEnabled(tools))
     val pillLabel = aggregatePillLabel(tools, runningNowMs)
     // Turn duration pill (footer turn-time stays textual): same pill
@@ -286,16 +282,11 @@ fun TurnDigestRow(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
-                maxLines = if (headerExpanded) Int.MAX_VALUE else 1,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                onTextLayout = { layout -> if (!headerExpanded) headerHasOverflow = layout.hasVisualOverflow },
             )
             pillLabel?.let { TimePill(label = it) }
             turnPillLabel?.let { TimePill(label = it) }
-            if (expanded && (headerHasOverflow || headerExpanded)) {
-                HeaderExpandIconButton(headerExpanded) { headerExpanded = !headerExpanded }
-            }
-            ToolStatusIndicator(aggregateToolStatusKind(tools))
             ChevronGlyph(expanded = expanded)
         }
         FoldVisibility(visible = expanded) {

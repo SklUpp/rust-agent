@@ -117,6 +117,7 @@ import dev.aragent.core.chatui.ToolExecutionCard
 import dev.aragent.core.chatui.UserMessageBubble
 import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.chatui.LeftStripe
+import dev.aragent.core.chatui.stripeAwareShape
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.routerui.RouterScreen
 import dev.aragent.core.ui.LocalAragentDimensTokens
@@ -861,7 +862,7 @@ private fun ChatContent(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                shape = MaterialTheme.shapes.small,
+                shape = stripeAwareShape(active = true),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(
@@ -925,7 +926,7 @@ private fun ChatContent(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                shape = MaterialTheme.shapes.small,
+                shape = stripeAwareShape(active = true),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(
@@ -1376,7 +1377,7 @@ private fun TimelineNotice(message: ChatMessage) {
     Surface(
         color = containerColor,
         contentColor = contentColor,
-        shape = MaterialTheme.shapes.small,
+        shape = stripeAwareShape(active = !neutral),
         modifier = Modifier
             .fillMaxWidth()
             .semantics { contentDescription = noticeDescription },
@@ -1533,7 +1534,7 @@ private fun CorruptBanner(state: AgentChatUiState) {
     if (state.sessionInfo.corrupt) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = MaterialTheme.shapes.small,
+            shape = stripeAwareShape(active = true),
             modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs).fillMaxWidth(),
         ) {
         Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {

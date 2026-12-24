@@ -548,6 +548,51 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun fullCommandBashIsRawVerbatimMultiline() {
+        val p = presentation("bash", """{"command":"ls  -la\n&& echo  hi"}""")
+        assertEquals("ls  -la\n&& echo  hi", p.fullCommand)
+        // Collapsed line stays whitespace-collapsed (distinct source).
+        assertEquals("ls -la && echo hi", p.collapsedInput)
+    }
+
+    @Test
+    fun fullCommandEvalPrefersCodeThenCommandArg() {
+        assertEquals(
+            "x = 1\nprint(x)",
+            presentation("eval", """{"language":"py","code":"x = 1\nprint(x)"}""").fullCommand,
+        )
+        assertEquals(
+            "y = 2",
+            presentation("eval", """{"language":"py","command":"y = 2"}""").fullCommand,
+        )
+        assertEquals("", presentation("read", """{"path":"x.kt"}""").fullCommand)
+    }
+
+    @Test
+    fun readBodyLineFromOffsetAndLimit() {
+        val output = (1..105).joinToString("\n") { "line $it" }
+        val p = presentation("read", """{"path":"src/Foo.kt","offset":1239,"limit":105}""", output = output)
+        assertEquals("src/Foo.kt:1239-1343", p.readBodyLine)
+    }
+
+    @Test
+    fun readBodyLineClampsLimitToActualLinesAndOffsetOnlyUsesCount() {
+        val clamped = presentation(
+            "read", """{"path":"x.kt","offset":5,"limit":10}""", output = "a\nb\nc",
+        )
+        assertEquals("x.kt:5-7", clamped.readBodyLine)
+        val offsetOnly = presentation("read", """{"path":"x.kt","offset":5}""", output = "a\nb\nc")
+        assertEquals("x.kt:5-7", offsetOnly.readBodyLine)
+    }
+
+    @Test
+    fun readBodyLineOmitsRangeWhenUnknown() {
+        val p = presentation("read", """{"path":"src/Foo.kt"}""", output = "one\ntwo")
+        assertEquals("src/Foo.kt", p.readBodyLine)
+        assertEquals("", presentation("bash", """{"command":"ls"}""").readBodyLine)
+    }
+
+    @Test
     fun payloadApplyPatchOnlyWhenNoDiffSynthesized() {
         val noDiff = presentation("apply_patch", """{"input":"*** Begin Patch\n*** End Patch"}""", output = "ok")
         assertEquals("*** Begin Patch\n*** End Patch", noDiff.argsText)

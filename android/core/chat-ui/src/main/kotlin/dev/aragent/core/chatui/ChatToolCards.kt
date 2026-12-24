@@ -3,10 +3,10 @@ package dev.aragent.core.chatui
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Spring
@@ -42,7 +42,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.IconButton
@@ -72,6 +71,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -89,6 +89,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.aragent.core.ui.AragentAlpha
@@ -146,6 +147,25 @@ fun LeftStripe(color: Color, modifier: Modifier = Modifier) {
                 .background(color),
         )
     }
+}
+
+/** Container shape for a block carrying a leading [LeftStripe]: while
+ *  the stripe is [active] the start corners square off (0dp) so the
+ *  stripe meets a flush wall, and the end corners keep [radius]; when
+ *  inactive every corner is [radius]. The start corner animates
+ *  between the two so toggling the stripe (e.g. a session row becoming
+ *  current) squares/rounds smoothly. Apply at container [Surface]/
+ *  clip sites whose content has a real leading stripe; inset stripe
+ *  bars inside a row (diff rows, thinking header) have no container
+ *  shape and do not use this. */
+@Composable
+fun stripeAwareShape(active: Boolean, radius: Dp = 14.dp): Shape {
+    val start by animateDpAsState(
+        targetValue = if (active) 0.dp else radius,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "stripe-corner",
+    )
+    return RoundedCornerShape(topStart = start, bottomStart = start, topEnd = radius, bottomEnd = radius)
 }
 
 /** Header title style for a tool card: the `think` tool renders italic
@@ -248,9 +268,10 @@ internal fun TimePill(label: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** Execution state shown by [ToolStatusIndicator]. There is no pending or
- *  cancelled flag on [ToolRun]: a benign skip (cancelled/aborted error,
- *  see [ToolRun.isBenignSkip]) is the pending/neutral case. */
+/** Execution state of a tool (accent/pill styling; no icon indicator).
+ *  There is no pending or cancelled flag on [ToolRun]: a benign skip
+ *  (cancelled/aborted error, see [ToolRun.isBenignSkip]) is the
+ *  pending/neutral case. */
 internal enum class ToolStatusKind { Running, Succeeded, Failed, Pending }
 
 internal fun toolStatusKind(tool: ToolRun): ToolStatusKind = when {
@@ -283,39 +304,6 @@ internal fun groupedChildLabelDimmed(kind: ToolStatusKind): Boolean =
 internal fun foldContentAlpha(fraction: Float): Float =
     ((fraction - 0.55f) / 0.45f).coerceIn(0f, 1f)
 
-@Composable
-internal fun ToolStatusIndicator(kind: ToolStatusKind, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier.size(LocalAragentDimensTokens.current.iconSm),
-        contentAlignment = Alignment.Center,
-    ) {
-        when (kind) {
-            ToolStatusKind.Running -> CircularProgressIndicator(
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                strokeWidth = 2.dp,
-                color = LocalStatusColors.current.warning,
-            )
-            ToolStatusKind.Succeeded -> Icon(
-                imageVector = AragentIcons.Outlined.Check,
-                contentDescription = null,
-                tint = LocalStatusColors.current.success,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-            )
-            ToolStatusKind.Failed -> Icon(
-                imageVector = AragentIcons.Outlined.ErrorOutline,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-            )
-            ToolStatusKind.Pending -> Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            )
-        }
-    }
-}
 
 /** Wall clock ticking once per second while [ticking]; frozen otherwise
  *  (the loop is cancelled with the effect when ticking stops). */
@@ -500,20 +488,23 @@ fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier) {
         drawLine(color, apex, right, stroke, StrokeCap.Round)
     }
 }
-/** Header un-truncate toggle: [androidx.compose.material3.IconButton] with
+/** Header content toggle: [androidx.compose.material3.IconButton] with
  *  the small expand/collapse glyph, so its tap is consumed here and never
- *  reaches the card/digest header tap that toggles the block. */
+ *  reaches the card header tap that toggles the block. [contentShown]
+ *  is true only while the block is expanded and its content row is
+ *  visible (glyph up = tap hides); otherwise the glyph points down
+ *  (tap reveals: expands the block, or re-shows the content row). */
 @Composable
-internal fun HeaderExpandIconButton(headerExpanded: Boolean, onClick: () -> Unit) {
+internal fun HeaderExpandIconButton(contentShown: Boolean, onClick: () -> Unit) {
     val description = stringResource(
-        if (headerExpanded) R.string.tool_collapse_header else R.string.tool_expand_header,
+        if (contentShown) R.string.tool_collapse_header else R.string.tool_expand_header,
     )
     IconButton(
         onClick = onClick,
         modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
     ) {
         ChevronGlyph(
-            expanded = headerExpanded,
+            expanded = contentShown,
             modifier = Modifier.semantics { contentDescription = description },
         )
     }
@@ -552,9 +543,9 @@ fun ToolExecutionCard(
 ) {
     var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var menuExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
-    var headerExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
+    var contentVisible by rememberSaveable(tool.id) { mutableStateOf(true) }
     var headerHasOverflow by rememberSaveable(tool.id) { mutableStateOf(false) }
-    LaunchedEffect(expanded) { if (!expanded) headerExpanded = false }
+    LaunchedEffect(expanded) { if (!expanded) contentVisible = true }
     val benign = tool.isBenignSkip()
     val failed = tool.isError && !benign
     val resources = LocalContext.current.resources
@@ -613,13 +604,28 @@ fun ToolExecutionCard(
         ) {
             val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
             val proposedLabel = stringResource(R.string.tool_proposed)
+            val diffStats = diffStatsOf(presentation.diffLines)
+            val showsProposed = showsProposedDiffSegment(tool, presentation.diffLines)
+            val isBashTool = tool.name.equals("bash", ignoreCase = true) ||
+                tool.name.equals("shell", ignoreCase = true)
+            val isEvalTool = tool.name.equals("eval", ignoreCase = true)
+            val useFullCommand = (isBashTool || isEvalTool) && presentation.fullCommand.isNotBlank()
+            val fullShown = expanded && contentVisible && !blankHeader
+            val headerNameText = presentation.headerName.ifBlank { presentation.header }
+            val namePrefix = if (useFullCommand && !presentation.headerName.endsWith(":")) {
+                headerNameText + ": "
+            } else if (presentation.headerSegments.isEmpty()) {
+                headerNameText
+            } else {
+                headerNameText + presentation.headerFirstJoiner
+            }
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                     .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                     .padding(horizontal = LocalAragentSpacingTokens.current.xs)
                     .semantics { stateDescription = expandStateDescription },
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = if (fullShown) Alignment.Top else Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
                 if (!blankHeader) {
@@ -629,69 +635,133 @@ fun ToolExecutionCard(
                         tint = titleColor,
                         modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                     )
-                    val diffStats = diffStatsOf(presentation.diffLines)
-                    Text(
-                        text = buildAnnotatedString {
-                            withStyle(
-                                SpanStyle(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontStyle = if (tool.name.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
-                                    color = accent,
+                    // Expanded+visible: Row(prefix bold, content box) —
+                    // content never wraps; it sits in ONE commonly
+                    // horizontally-scrollable container (softWrap=false,
+                    // internal newlines preserved for bash/eval), its
+                    // lines aligned at the content start after the
+                    // prefix. Collapsed / expanded+hidden keeps the
+                    // one-line truncated single Text. Bash/eval full
+                    // content is the raw command/code in mono.
+                    if (fullShown) {
+                        Row(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = namePrefix,
+                                style = toolTitleStyle(
+                                    MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    tool.name,
                                 ),
+                                color = accent,
+                                softWrap = false,
+                            )
+                            Box(
+                                modifier = Modifier.weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
                             ) {
-                                append(presentation.headerName.ifBlank { presentation.header })
-                            }
-                            val workspaceRoot = LocalWorkspaceRoot.current
-                            presentation.headerSegments.forEachIndexed { index, segment ->
-                                append(if (index == 0) presentation.headerFirstJoiner else " | ")
-                                val stripped = if (segment.startsWith("$ ")) {
-                                    "$ " + segment.removePrefix("$ ").withoutWorkspaceRoot(workspaceRoot)
+                                if (useFullCommand) {
+                                    Text(
+                                        text = presentation.fullCommand,
+                                        style = AragentMono.label,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        softWrap = false,
+                                    )
                                 } else {
-                                    segment.withoutWorkspaceRoot(workspaceRoot)
+                                    Text(
+                                        text = buildAnnotatedString {
+                                            val workspaceRoot = LocalWorkspaceRoot.current
+                                            presentation.headerSegments.forEachIndexed { index, segment ->
+                                                if (index > 0) append(" | ")
+                                                val stripped = if (segment.startsWith("$ ")) {
+                                                    "$ " + segment.removePrefix("$ ").withoutWorkspaceRoot(workspaceRoot)
+                                                } else {
+                                                    segment.withoutWorkspaceRoot(workspaceRoot)
+                                                }
+                                                append(stripped)
+                                            }
+                                            presentation.factsLines.forEach { fact ->
+                                                append(" | ")
+                                                append(fact)
+                                            }
+                                            if (showsProposed) {
+                                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                                    append(" | ")
+                                                    append(proposedLabel)
+                                                }
+                                            } else {
+                                                appendDiffStats(
+                                                    stats = diffStats,
+                                                    addedColor = statusColors.success,
+                                                    removedColor = MaterialTheme.colorScheme.error,
+                                                )
+                                            }
+                                        },
+                                        style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        softWrap = false,
+                                    )
                                 }
-                                // headerExpanded unwraps fully: no segment
-                                // pre-truncation may survive into the expanded
-                                // header (maxLines alone cannot restore text
-                                // already cut to 52 chars).
-                                append(
-                                    when {
-                                        headerExpanded -> stripped
-                                        tool.name.equals("todo", ignoreCase = true) -> endTruncate(stripped)
-                                        else -> middleTruncate(stripped)
-                                    },
-                                )
                             }
-                            presentation.factsLines.forEach { fact ->
-                                append(" | ")
-                                append(fact)
-                            }
-                            if (showsProposedDiffSegment(tool, presentation.diffLines)) {
-                                withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                        }
+                    } else {
+                        Text(
+                            text = buildAnnotatedString {
+                                withStyle(
+                                    SpanStyle(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontStyle = if (tool.name.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
+                                        color = accent,
+                                    ),
+                                ) {
+                                    append(headerNameText)
+                                }
+                                val workspaceRoot = LocalWorkspaceRoot.current
+                                presentation.headerSegments.forEachIndexed { index, segment ->
+                                    append(if (index == 0) presentation.headerFirstJoiner else " | ")
+                                    val stripped = if (segment.startsWith("$ ")) {
+                                        "$ " + segment.removePrefix("$ ").withoutWorkspaceRoot(workspaceRoot)
+                                    } else {
+                                        segment.withoutWorkspaceRoot(workspaceRoot)
+                                    }
+                                    append(
+                                        if (tool.name.equals("todo", ignoreCase = true)) {
+                                            endTruncate(stripped)
+                                        } else {
+                                            middleTruncate(stripped)
+                                        },
+                                    )
+                                }
+                                presentation.factsLines.forEach { fact ->
                                     append(" | ")
-                                    append(proposedLabel)
+                                    append(fact)
                                 }
-                            } else {
-                                appendDiffStats(
-                                    stats = diffStats,
-                                    addedColor = statusColors.success,
-                                    removedColor = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                        },
-                        style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = if (headerExpanded) Int.MAX_VALUE else 1,
-                        overflow = TextOverflow.Ellipsis,
-                        onTextLayout = { layout -> if (!headerExpanded) headerHasOverflow = layout.hasVisualOverflow },
-                        modifier = Modifier.weight(1f),
-                    )
-                    pillLabel?.let { TimePill(label = it) }
-                    if (expanded && (headerHasOverflow || headerExpanded)) {
-                        HeaderExpandIconButton(headerExpanded) { headerExpanded = !headerExpanded }
+                                if (showsProposed) {
+                                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                        append(" | ")
+                                        append(proposedLabel)
+                                    }
+                                } else {
+                                    appendDiffStats(
+                                        stats = diffStats,
+                                        addedColor = statusColors.success,
+                                        removedColor = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            },
+                            style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal), tool.name),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { layout -> headerHasOverflow = layout.hasVisualOverflow },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
-                    val isBash = tool.name.equals("bash", ignoreCase = true) ||
-                        tool.name.equals("shell", ignoreCase = true)
-                    if (isBash && tool.running && onStopTurn != null) {
+                    pillLabel?.let { TimePill(label = it) }
+                    if (fullShown || headerHasOverflow) {
+                        HeaderExpandIconButton(contentShown = fullShown) {
+                            if (expanded) contentVisible = !contentVisible else expanded = true
+                        }
+                    }
+                    if (isBashTool && tool.running && onStopTurn != null) {
                         IconButton(
                             onClick = onStopTurn,
                             modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
@@ -831,6 +901,10 @@ private fun ExpandedToolPreview(
     var showDiffFullView by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
     val showTarget = shouldShowExpandedTarget(presentation, isShell, toolName)
     val hasHeaderSection = showTarget
+    // Eval code already shows in the flowing full header; the body
+    // keeps only eval output (no duplicated code section).
+    val showPayload = presentation.argsText.isNotBlank() &&
+        !(toolName.equals("eval", ignoreCase = true) && presentation.fullCommand.isNotBlank())
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.md), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
         if (showTarget) {
             val root = LocalWorkspaceRoot.current
@@ -849,7 +923,7 @@ private fun ExpandedToolPreview(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (presentation.argsText.isNotBlank()) {
+        if (showPayload) {
             if (hasHeaderSection) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
             }
@@ -980,8 +1054,10 @@ private fun ExpandedToolPreview(
             if (!showAllLines && totalMatches > EXPANDED_LINE_CAP) {
                 ShowAllLinesRow(total = totalMatches) { showAllLines = true }
             }
+        } else if (toolName.equals("read", ignoreCase = true)) {
+            ReadBodyView(presentation = presentation, toolId = toolId, color = outputColor)
         } else if (presentation.primaryText.isNotEmpty()) {
-            if (presentation.argsText.isNotBlank()) {
+            if (showPayload) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
             }
             if (toolName.equals("todo", ignoreCase = true)) {
@@ -1010,6 +1086,113 @@ private fun ExpandedToolPreview(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xxs),
             )
+        }
+    }
+}
+
+/** Read expanded body: one `<path>:<start>-<end>` line (workspace root
+ *  stripped, wrapping) with a view button opening the full content in a
+ *  full-screen dialog. Nothing renders when no path resolves. */
+@Composable
+private fun ReadBodyView(
+    presentation: ToolPresentation,
+    toolId: String?,
+    color: Color,
+) {
+    val line = presentation.readBodyLine
+    if (line.isBlank()) return
+    var showFull by rememberSaveable(toolId) { mutableStateOf(false) }
+    val display = line.withoutWorkspaceRoot(LocalWorkspaceRoot.current)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = display,
+            style = AragentMono.label,
+            color = color,
+            softWrap = true,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(
+            onClick = { showFull = true },
+            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+        ) {
+            Icon(
+                imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                contentDescription = stringResource(R.string.view_file),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+    if (showFull) {
+        ReadFullViewDialog(
+            title = display,
+            content = presentation.primaryText,
+            onDismiss = { showFull = false },
+        )
+    }
+}
+
+/** Full-screen read viewer (diff-viewer pattern): title line + close
+ *  over the scrollable full content (snapshot-stripped output text). */
+@Composable
+private fun ReadFullViewDialog(
+    title: String,
+    content: String,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.xxs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.read_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(LocalAragentSpacingTokens.current.md),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = content.ifEmpty { " " },
+                            style = AragentMono.body,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            softWrap = true,
+                        )
+                    }
+                }
+            }
         }
     }
 }

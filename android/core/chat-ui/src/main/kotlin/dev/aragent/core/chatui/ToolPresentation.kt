@@ -306,6 +306,13 @@ internal data class ToolPresentation(
      *  `$ ` copy-text prefix; ast_edit joins its `paths` (see
      *  [targetLinePresentation]). */
     val targetLine: String = "",
+    /** Full raw command/code for the expanded header content row (bash/
+     *  shell `command`, eval `code` then `command`); "" for other tools
+     *  and when no command parses. Multi-line text stays verbatim. */
+    val fullCommand: String = "",
+    /** Read body line: `<path>:<start>-<end>` (range omitted when
+     *  unknown); "" for non-read tools or when no path resolves. */
+    val readBodyLine: String = "",
     /** Scalar non-default metadata facts shown as header segments after
      *  the collapsed input (`key: value` segments); empty = none. */
     val factsLines: List<String> = emptyList(),
@@ -412,6 +419,19 @@ internal fun buildToolPresentation(
     )
     val readPathHint = detailsPath
         ?: verbatimStringArg(args, "path", "file_path", "file", "filename")
+    // Expanded header content row source: raw command/code verbatim
+    // (never the whitespace-collapsed [collapsedInput]).
+    val fullCommand = when (toolName) {
+        "bash", "shell" -> verbatimStringArg(args, "command")
+            ?: partialStringField(tool.args, "command")
+            ?: partialStringField(tool.argsPreview, "command")
+            ?: ""
+        "eval" -> verbatimStringArg(args, "code", "command")
+            ?: partialStringField(tool.args, "code", "command")
+            ?: partialStringField(tool.argsPreview, "code", "command")
+            ?: ""
+        else -> ""
+    }
     val primaryText = when {
         todoText != null -> todoText
         toolName == "todo" -> withoutTodoProgressOnlyLines(outputText)
@@ -462,6 +482,11 @@ internal fun buildToolPresentation(
     } else {
         stripEmbeddedDiffLines(dedupedPrimaryText, allDiffLines)
     }
+    val readBodyLine = if (toolName == "read") {
+        readBodyLineOf(args, readPathHint, collapsedInput, outputText, singleDiffPrimaryText)
+    } else {
+        ""
+    }
     val factsLines = factsPresentation(
         toolName = toolName,
         args = args,
@@ -504,6 +529,8 @@ internal fun buildToolPresentation(
         collapsedInput = collapsedInput,
         argsText = argsText,
         targetLine = targetLine,
+        fullCommand = fullCommand,
+        readBodyLine = readBodyLine,
         factsLines = factsLines,
         headerName = headerParts.name,
         headerSegments = headerParts.segments,
@@ -1764,6 +1791,65 @@ internal fun stripReadSnapshotHeader(text: String, pathHint: String?): String {
     var rest = lines.drop(1)
     if (rest.firstOrNull()?.isBlank() == true) rest = rest.drop(1)
     return rest.joinToString("\n")
+}
+
+private fun scalarIntArg(args: Map<String, JsonValue>?, key: String): Int? = when (val value = args?.get(key)) {
+    is JsonValue.Scalar -> value.value.trim().toIntOrNull()
+    is JsonValue.Str -> value.value.trim().toIntOrNull()
+    else -> null
+}
+
+private val READ_LINE_NUMBER_REGEX = Regex("""^\s*(\d+)[\t|:]""")
+
+/** Read body line `<path>:<start>-<end>`: path from args/details, else the
+ *  collapsed input, else the `[path#tag]` snapshot header. Range from
+ *  args `offset` (1-based, 0 ≡ 1) + `limit`, clamped to the lines actually
+ *  present in the stripped [strippedText]; else from sequential leading
+ *  line numbers on every non-blank output line; else omitted. */
+internal fun readBodyLineOf(
+    args: Map<String, JsonValue>?,
+    pathHint: String?,
+    collapsedInput: String,
+    outputText: String,
+    strippedText: String,
+): String {
+    val snapshotPath = READ_SNAPSHOT_HEADER_REGEX.matchEntire(outputText.lineSequence().firstOrNull()?.trim().orEmpty())
+        ?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+    val path = pathHint?.trim()?.takeIf { it.isNotEmpty() }
+        ?: collapsedInput.trim().takeIf { it.isNotEmpty() }
+        ?: snapshotPath
+        ?: return ""
+    val offset = scalarIntArg(args, "offset")
+    val limit = scalarIntArg(args, "limit")
+    val lineCount = splitVerbatimLines(strippedText).size
+    val range = when {
+        offset != null || limit != null -> {
+            val start = (offset ?: 1).coerceAtLeast(1)
+            val available = (lineCount - (start - 1)).coerceAtLeast(0)
+            val count = when {
+                limit != null && available > 0 -> minOf(limit, available)
+                limit != null -> limit
+                available > 0 -> available
+                else -> 0
+            }
+            if (count > 0) "$start-${start + count - 1}" else null
+        }
+        else -> {
+            val numbers = splitVerbatimLines(strippedText)
+                .filter { it.isNotBlank() }
+                .map { READ_LINE_NUMBER_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+            val first = numbers.firstOrNull()
+            val last = numbers.lastOrNull()
+            if (first != null && last != null && numbers.all { it != null } &&
+                last - first == numbers.size - 1 && numbers.size > 1
+            ) {
+                "$first-$last"
+            } else {
+                null
+            }
+        }
+    }
+    return if (range != null) "$path:$range" else path
 }
 
 private fun inlineValue(value: JsonValue, multiline: Boolean = false): String = when (value) {
