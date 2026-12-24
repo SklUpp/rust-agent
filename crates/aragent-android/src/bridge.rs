@@ -354,6 +354,19 @@ impl Bridge {
 	}
 
 	pub fn shutdown(&self) {
+		// Drop the live receiver first: producers blocked in
+		// `SyncSender::send` on a full bounded channel then fail
+		// immediately instead of hanging shutdown forever when the
+		// client stopped draining. Events after this point are moot.
+		{
+			let mut drain = self
+				.events
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			let (sender, receiver) = mpsc::channel();
+			drain.receiver = receiver;
+			drop(sender);
+		}
 		self.runtime.block_on(self.host.shutdown());
 	}
 }
