@@ -153,10 +153,12 @@ fun ChatComposerCore(
                             Modifier
                         },
                     ),
+                // Circular stop/cancelling button: no left wall possible,
+                // so neutral fill with the semantic color on the icon.
                 colors = if (cancelling || showStop) {
                     IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.error,
                         disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

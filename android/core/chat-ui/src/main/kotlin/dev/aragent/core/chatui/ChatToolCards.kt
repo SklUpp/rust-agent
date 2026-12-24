@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -116,6 +118,32 @@ internal fun toolElapsedLabel(tool: ToolRun): String? {
     val elapsedMs = finish - start
     if (elapsedMs < 0L) return null
     return formatDuration(elapsedMs)
+}
+
+/**
+ * Leading semantic stripe for a highlighted block: 3dp rounded bar at
+ * the block's left wall, inset 4dp top/bottom. The block itself uses a
+ * neutral (black-shade) fill; this stripe carries the semantic color
+ * (success/warning/error). Callers in a [Row] give the row
+ * `height(IntrinsicSize.Max)` so [fillMaxHeight] spans it; in a [Box]
+ * align it `CenterStart` over already-padded content. Pass
+ * [Color.Transparent] for neutral rows to keep alignment.
+ */
+@Composable
+fun LeftStripe(color: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .width(3.dp)
+            .fillMaxHeight()
+            .padding(vertical = 4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(999.dp))
+                .background(color),
+        )
+    }
 }
 
 /** Header title style for a tool card: the `think` tool renders italic
@@ -1031,9 +1059,10 @@ private fun GrepGroupsView(
     color: Color,
     showAll: Boolean,
 ) {
+    // Inline span has no left wall: warning text on a neutral shade.
     val highlightStyle = SpanStyle(
-        background = LocalStatusColors.current.warningContainer,
-        color = LocalStatusColors.current.onWarningContainer,
+        background = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = LocalStatusColors.current.warning,
     )
     var renderedMatches = 0
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1357,16 +1386,18 @@ private fun DiffLinesView(
                         DiffKind.Removed -> MaterialTheme.colorScheme.error
                         DiffKind.Context -> MaterialTheme.colorScheme.onSurface
                     }
-                    val rowBackground = when (line.kind) {
-                        DiffKind.Added -> statusColors.success.copy(alpha = 0.10f)
-                        DiffKind.Removed -> MaterialTheme.colorScheme.error.copy(alpha = 0.10f)
+                    val stripeColor = when (line.kind) {
+                        DiffKind.Added -> statusColors.success
+                        DiffKind.Removed -> MaterialTheme.colorScheme.error
                         DiffKind.Context -> Color.Transparent
                     }
                     Row(
                         modifier = Modifier
                             .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
-                            .background(rowBackground),
+                            .height(IntrinsicSize.Max),
                     ) {
+                        LeftStripe(color = stripeColor)
+                        Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.xs))
                         Text(
                             text = gutter,
                             style = AragentMono.label,

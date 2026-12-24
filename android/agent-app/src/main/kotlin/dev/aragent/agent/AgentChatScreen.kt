@@ -113,6 +113,8 @@ import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.ToolExecutionCard
 import dev.aragent.core.chatui.UserMessageBubble
 import dev.aragent.core.chatui.R as SharedR
+import dev.aragent.core.chatui.LeftStripe
+import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.routerui.RouterScreen
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
@@ -830,8 +832,8 @@ private fun ChatContent(
         val contextPercent = state.contextPercent
         if (contextPercent != null && contextPercent >= 90) {
             Surface(
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 shape = MaterialTheme.shapes.small,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -840,6 +842,11 @@ private fun ChatContent(
                         vertical = LocalAragentSpacingTokens.current.xs,
                     ),
             ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    LeftStripe(
+                        color = LocalStatusColors.current.warning,
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
                 Row(
                     modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.dense),
                     verticalAlignment = Alignment.CenterVertically,
@@ -848,6 +855,7 @@ private fun ChatContent(
                     Icon(
                         imageVector = AragentIcons.Outlined.Warning,
                         contentDescription = null,
+                        tint = LocalStatusColors.current.warning,
                         modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                     )
                     Text(
@@ -865,6 +873,7 @@ private fun ChatContent(
                             modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                         )
                     }
+                }
                 }
             }
         }
@@ -887,8 +896,8 @@ private fun ChatContent(
                 }
             }
             Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 shape = MaterialTheme.shapes.small,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -897,6 +906,11 @@ private fun ChatContent(
                         vertical = LocalAragentSpacingTokens.current.xs,
                     ),
             ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    LeftStripe(
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
                 Row(
                     modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.dense),
                     verticalAlignment = Alignment.CenterVertically,
@@ -927,6 +941,7 @@ private fun ChatContent(
                             modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                         )
                     }
+                }
                 }
             }
         }
@@ -1318,15 +1333,11 @@ private fun TimelineNotice(message: ChatMessage) {
         }
         return
     }
-    val containerColor = if (neutral) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        MaterialTheme.colorScheme.errorContainer
-    }
+    val containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val contentColor = if (neutral) {
         MaterialTheme.colorScheme.onSurfaceVariant
     } else {
-        MaterialTheme.colorScheme.onErrorContainer
+        MaterialTheme.colorScheme.onSurface
     }
     Surface(
         color = containerColor,
@@ -1336,6 +1347,11 @@ private fun TimelineNotice(message: ChatMessage) {
             .fillMaxWidth()
             .semantics { contentDescription = noticeDescription },
     ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            LeftStripe(
+                color = if (neutral) Color.Transparent else MaterialTheme.colorScheme.error,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
         Row(
             modifier = Modifier.padding(
                 horizontal = 10.dp,
@@ -1351,7 +1367,8 @@ private fun TimelineNotice(message: ChatMessage) {
                     else -> AragentIcons.Outlined.ErrorOutline
                 },
                 contentDescription = null,
-                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
+                tint = if (neutral) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.lg),
             )
             Text(
                 text = label,
@@ -1364,6 +1381,7 @@ private fun TimelineNotice(message: ChatMessage) {
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
+        }
         }
     }
 }
@@ -1480,16 +1498,22 @@ private fun InterruptedBanner(state: AgentChatUiState) {
 private fun CorruptBanner(state: AgentChatUiState) {
     if (state.sessionInfo.corrupt) {
         Surface(
-            color = MaterialTheme.colorScheme.errorContainer,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = MaterialTheme.shapes.small,
             modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs).fillMaxWidth(),
         ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            LeftStripe(
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
             Text(
                 text = stringResource(R.string.chat_corrupt_readonly),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
             )
+        }
         }
     }
 }

@@ -79,6 +79,7 @@ import dev.aragent.core.ui.formatCost
 import kotlinx.coroutines.delay
 
 import dev.aragent.core.chatui.ApprovalArgsPreview
+import dev.aragent.core.chatui.LeftStripe
 
 /**
  * Ticking waiting-age tag for a pending approval/ask: `waiting Ns` below a
@@ -250,13 +251,18 @@ internal fun ApprovalCard(
 ) {
     val statusColors = LocalStatusColors.current
     Surface(
-        color = if (receiptMode) statusColors.successContainer else statusColors.warningContainer,
-        contentColor = if (receiptMode) statusColors.onSuccessContainer else statusColors.onWarningContainer,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = MaterialTheme.shapes.small,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.dense),
     ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            LeftStripe(
+                color = if (receiptMode) statusColors.success else statusColors.warning,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -411,6 +417,7 @@ internal fun ApprovalCard(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -1038,7 +1045,7 @@ private fun SessionRow(
     val openDescription = stringResource(R.string.sessions_open_description, title)
     Surface(
         color = if (isCurrent) {
-            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = AragentAlpha.alpha50)
+            MaterialTheme.colorScheme.surfaceContainerHigh
         } else {
             MaterialTheme.colorScheme.surfaceContainer
         },
@@ -1054,6 +1061,12 @@ private fun SessionRow(
             ),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
+            if (isCurrent) {
+                LeftStripe(
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
