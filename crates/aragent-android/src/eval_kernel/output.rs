@@ -192,7 +192,7 @@ mod tests {
 		bundle.insert(
 			"application/x-omp-status".to_string(),
 			json!({"op": "read", "path": "a.txt"}),
-		});
+		);
 		let rendered = render_display_bundle(&bundle);
 		assert_eq!(rendered.text, "");
 		assert_eq!(rendered.outputs.len(), 1);
