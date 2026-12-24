@@ -9,31 +9,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material3.IconButton
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -225,7 +213,28 @@ private fun TableBlock(
         }
     }
     if (showFullView) {
-        TableFullViewDialog(table = table) { showFullView = false }
+        val plainText = remember(table) { tablePlainText(table) }
+        FullScreenDialog(
+            title = stringResource(R.string.table_expand_details),
+            closeDescription = stringResource(R.string.table_close),
+            onDismiss = { showFullView = false },
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(LocalAragentSpacingTokens.current.md),
+            ) {
+                Text(
+                    text = plainText,
+                    style = AragentMono.body,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    softWrap = false,
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                )
+            }
+        }
     }
 }
 
@@ -236,70 +245,6 @@ internal fun tablePlainText(table: MarkdownBlock.Table): String =
         row.joinToString(" | ") { cell -> cell.ifBlank { " " } }
     }
 
-/** Full-screen table viewer (mirrors the diff full-view pattern): header
- *  with close affordance over the complete table as scrollable mono text. */
-@Composable
-private fun TableFullViewDialog(
-    table: MarkdownBlock.Table,
-    onDismiss: () -> Unit,
-) {
-    val plainText = remember(table) { tablePlainText(table) }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.background,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.xxs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                ) {
-                    Text(
-                        text = stringResource(R.string.table_expand_details),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = stringResource(R.string.table_close),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(LocalAragentSpacingTokens.current.md),
-                ) {
-                    Text(
-                        text = plainText,
-                        style = AragentMono.body,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        softWrap = false,
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    )
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun MarkdownTableRow(
@@ -446,10 +391,6 @@ fun CodeBlockCard(
     language: String = "",
     modifier: Modifier = Modifier,
 ) {
-    var copied by remember(code) { mutableStateOf(false) }
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
-
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         shape = MaterialTheme.shapes.small,
@@ -468,23 +409,12 @@ fun CodeBlockCard(
                     style = AragentMono.label,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TextButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(code))
-                        copied = true
-                    },
-                ) {
-                    Icon(
-                        imageVector = if (copied) Icons.Outlined.Check else AragentIcons.Outlined.ContentCopy,
-                        contentDescription = "Copy code",
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                    )
-                    Spacer(Modifier.width(LocalAragentSpacingTokens.current.xs))
-                    Text(
-                        text = if (copied) "Copied" else "Copy",
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
+                AragentCopyButton(
+                    text = code,
+                    variant = AragentCopyButtonVariant.Text,
+                    contentDescription = stringResource(R.string.copy_code),
+                    labelStyle = MaterialTheme.typography.labelSmall,
+                )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
             SelectionContainer {

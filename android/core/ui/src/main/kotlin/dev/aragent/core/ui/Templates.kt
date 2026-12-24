@@ -1,0 +1,244 @@
+package dev.aragent.core.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
+
+/** Full-screen dialog shell: title row (weight-1 title, optional subtitle,
+ *  [headerActions], close) over a divider, with [content] filling the rest
+ *  of the column (it gets [ColumnScope], so it can `Modifier.weight(1f)`). */
+@Composable
+fun FullScreenDialog(
+    title: String,
+    closeDescription: String,
+    onDismiss: () -> Unit,
+    subtitle: String? = null,
+    headerActions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = LocalAragentSpacingTokens.current.md,
+                            vertical = LocalAragentSpacingTokens.current.xxs,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (subtitle != null) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    headerActions()
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = closeDescription,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                }
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
+                )
+                content()
+            }
+        }
+    }
+}
+
+/** Ephemeral "just copied" feedback state for [rememberCopiedState]:
+ *  [markCopied] shows the feedback and restarts the reset timer, so a
+ *  re-click extends it instead of letting the first timer clear it. */
+class CopiedState internal constructor(
+    internal val resetDelayMs: Long,
+) {
+    var copied by mutableStateOf(false)
+        private set
+
+    internal var generation by mutableIntStateOf(0)
+        private set
+
+    fun markCopied() {
+        copied = true
+        generation++
+    }
+
+    internal fun resetIfCurrent(gen: Int) {
+        if (generation == gen) copied = false
+    }
+}
+
+/** Remembered copied-feedback, reset after [resetDelayMs] (2000ms default)
+ *  and reset when [text] changes. Drive it with [CopiedState.markCopied]. */
+@Composable
+fun rememberCopiedState(
+    text: String? = null,
+    resetDelayMs: Long = 2_000L,
+): CopiedState {
+    val state = remember(text, resetDelayMs) { CopiedState(resetDelayMs) }
+    LaunchedEffect(state, state.generation) {
+        if (state.copied && state.resetDelayMs > 0) {
+            val gen = state.generation
+            delay(state.resetDelayMs)
+            state.resetIfCurrent(gen)
+        }
+    }
+    return state
+}
+
+enum class AragentCopyButtonVariant { Icon, Text }
+
+/** The one copy button: copies [text] and swaps the copy glyph/label for a
+ *  check/"Copied" for [resetDelayMs] (see [rememberCopiedState]).
+ *  [AragentCopyButtonVariant.Icon] is an icon-only [IconButton] (touch
+ *  target, descriptions default to the copy/copied strings);
+ *  [AragentCopyButtonVariant.Text] is a [TextButton] with icon + label,
+ *  where the icon description defaults to null (the label carries it)
+ *  unless [contentDescription] is given. Empty [text] still renders —
+ *  callers that must hide on empty guard at the call site. */
+@Composable
+fun AragentCopyButton(
+    text: String,
+    modifier: Modifier = Modifier,
+    variant: AragentCopyButtonVariant = AragentCopyButtonVariant.Icon,
+    contentDescription: String? = null,
+    copiedDescription: String? = null,
+    enabled: Boolean = true,
+    tint: Color? = null,
+    contentColor: Color? = null,
+    labelStyle: TextStyle? = null,
+    resetDelayMs: Long = 2_000L,
+) {
+    val copiedState = rememberCopiedState(text, resetDelayMs)
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val copyDescription = contentDescription ?: stringResource(R.string.copy)
+    val copiedDesc = copiedDescription ?: stringResource(R.string.copied)
+    val onCopy = {
+        clipboard.setText(AnnotatedString(text))
+        copiedState.markCopied()
+    }
+    when (variant) {
+        AragentCopyButtonVariant.Icon -> IconButton(
+            onClick = onCopy,
+            enabled = enabled,
+            modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget),
+        ) {
+            Icon(
+                imageVector = if (copiedState.copied) {
+                    AragentIcons.Outlined.Check
+                } else {
+                    AragentIcons.Outlined.ContentCopy
+                },
+                contentDescription = if (copiedState.copied) copiedDesc else copyDescription,
+                // Unspecified while disabled so IconButton's disabled
+                // content color still dims the glyph.
+                tint = when {
+                    tint != null -> tint
+                    enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> Color.Unspecified
+                },
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+            )
+        }
+        AragentCopyButtonVariant.Text -> TextButton(
+            onClick = onCopy,
+            enabled = enabled,
+            colors = if (contentColor != null) {
+                ButtonDefaults.textButtonColors(contentColor = contentColor)
+            } else {
+                ButtonDefaults.textButtonColors()
+            },
+            modifier = modifier,
+        ) {
+            Icon(
+                imageVector = if (copiedState.copied) {
+                    AragentIcons.Outlined.Check
+                } else {
+                    AragentIcons.Outlined.ContentCopy
+                },
+                contentDescription = if (copiedState.copied) {
+                    copiedDescription
+                } else {
+                    contentDescription
+                },
+                tint = tint ?: Color.Unspecified,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+            )
+            Spacer(Modifier.width(LocalAragentSpacingTokens.current.xs))
+            Text(
+                text = if (copiedState.copied) {
+                    stringResource(R.string.copied)
+                } else {
+                    stringResource(R.string.copy)
+                },
+                style = labelStyle ?: MaterialTheme.typography.labelLarge,
+            )
+        }
+    }
+}

@@ -43,8 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -163,9 +161,6 @@ fun ErrorBannerCard(
 ) {
     val parsed = remember(errorText) { summarizeError(errorText) }
     var expanded by rememberSaveable(errorText) { mutableStateOf(false) }
-    var copied by remember(errorText) { mutableStateOf(false) }
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
 
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
@@ -253,23 +248,11 @@ fun ErrorBannerCard(
                         Text(if (expanded) "Hide details" else "Details")
                     }
                 }
-                TextButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(errorText))
-                        copied = true
-                    },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                    )
-            Spacer(Modifier.width(LocalAragentSpacingTokens.current.xs))
-                    Text(if (copied) "Copied" else "Copy")
-                }
+                AragentCopyButton(
+                    text = errorText,
+                    variant = AragentCopyButtonVariant.Text,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                )
                 Spacer(Modifier.weight(1f))
                 if (actionLabel != null && onAction != null) {
                     FilledTonalButton(onClick = onAction) {

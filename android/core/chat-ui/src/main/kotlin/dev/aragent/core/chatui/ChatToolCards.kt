@@ -40,7 +40,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.Canvas
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -96,14 +95,14 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.AragentCopyButton
+import dev.aragent.core.ui.FullScreenDialog
 import dev.aragent.core.ui.formatDuration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -474,47 +473,6 @@ internal fun groupExpansionSaver() = listSaver<GroupExpansion, Any>(
     },
 )
 
-/** Icon-only copy button (OpenCode pattern): copies [text] and morphs
- *  Copy -> Check for 2s as feedback. Empty text renders nothing. */
-@Composable
-internal fun CopyIconButton(
-    text: String,
-    modifier: Modifier = Modifier,
-    contentDescription: String = stringResource(R.string.copy_button),
-) {
-    if (text.isEmpty()) return
-    var copied by rememberSaveable(text) { mutableStateOf(false) }
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
-    LaunchedEffect(copied) {
-        if (copied) {
-            kotlinx.coroutines.delay(2_000L)
-            copied = false
-        }
-    }
-    IconButton(
-        onClick = {
-            clipboard.setText(AnnotatedString(text))
-            copied = true
-        },
-        modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget),
-    ) {
-        Icon(
-            imageVector = if (copied) {
-                AragentIcons.Outlined.Check
-            } else {
-                AragentIcons.Outlined.ContentCopy
-            },
-            contentDescription = if (copied) {
-                stringResource(R.string.copied_button)
-            } else {
-                contentDescription
-            },
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-        )
-    }
-}
 /** Two-stroke angle glyph: two adjacent sides, no third side; apex down
  *  when collapsed, up when expanded (user rule, 2026-12-24). */
 @Composable
@@ -941,6 +899,7 @@ private fun ExpandedToolPreview(
     var showAllDiff by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
     var diffGapExpanded by remember(toolId, presentation.diffLines) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     var showDiffFullView by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
+    var diffWrap by rememberSaveable(toolId) { mutableStateOf(true) }
     val showTarget = shouldShowExpandedTarget(presentation, isShell, toolName)
     val hasHeaderSection = showTarget
     // Eval code already shows in the flowing full header; the body
@@ -1041,11 +1000,44 @@ private fun ExpandedToolPreview(
                 val root = LocalWorkspaceRoot.current
                 val dialogTitle = presentation.targetLine.ifBlank { presentation.collapsedInput }
                     .removePrefix("$ ").withoutWorkspaceRoot(root)
-                DiffFullViewDialog(
-                    lines = diffLines,
+                val lineNumbers = remember(diffLines) { diffLineNumbers(diffLines) }
+                FullScreenDialog(
                     title = dialogTitle,
+                    closeDescription = stringResource(R.string.diff_close),
                     onDismiss = { showDiffFullView = false },
-                )
+                    subtitle = formatDiffStatsSuffix(diffStatsOf(diffLines)).trim(),
+                    headerActions = {
+                        IconButton(
+                            onClick = { diffWrap = !diffWrap },
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                        ) {
+                            Icon(
+                                imageVector = AragentIcons.Outlined.SwapHorizontal,
+                                contentDescription = stringResource(R.string.diff_wrap_toggle),
+                                tint = if (diffWrap) {
+                                    LocalStatusColors.current.warning
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                            )
+                        }
+                    },
+                ) {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(LocalAragentSpacingTokens.current.md),
+                    ) {
+                        if (diffWrap) {
+                            DiffLinesView(lines = diffLines, foldContext = false, softWrap = true, lineNumbers = lineNumbers)
+                        } else {
+                            Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                DiffLinesView(lines = diffLines, foldContext = false, softWrap = false, lineNumbers = lineNumbers)
+                            }
+                        }
+                    }
+                }
             }
             DiffLinesView(
                 lines = if (showAllDiff || diffLines.size <= EXPANDED_LINE_CAP) diffLines else diffLines.take(EXPANDED_LINE_CAP),
@@ -1169,70 +1161,23 @@ private fun ReadBodyView(
         }
     }
     if (showFull) {
-        ReadFullViewDialog(
+        FullScreenDialog(
             title = display,
-            content = presentation.primaryText,
+            closeDescription = stringResource(R.string.read_close),
             onDismiss = { showFull = false },
-        )
-    }
-}
-
-/** Full-screen read viewer (diff-viewer pattern): title line + close
- *  over the scrollable full content (snapshot-stripped output text). */
-@Composable
-private fun ReadFullViewDialog(
-    title: String,
-    content: String,
-    onDismiss: () -> Unit,
-) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.background,
-            modifier = Modifier.fillMaxSize(),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.xxs),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(LocalAragentSpacingTokens.current.md),
+            ) {
+                SelectionContainer {
                     Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        text = presentation.primaryText.ifEmpty { " " },
+                        style = AragentMono.body,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        softWrap = true,
                     )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = stringResource(R.string.read_close),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(LocalAragentSpacingTokens.current.md),
-                ) {
-                    SelectionContainer {
-                        Text(
-                            text = content.ifEmpty { " " },
-                            style = AragentMono.body,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            softWrap = true,
-                        )
-                    }
                 }
             }
         }
@@ -1770,93 +1715,6 @@ private fun DiffLinesView(
     }
 }
 
-/** Full-screen diff viewer: header (title, +N/−M counts, close) over the
- *  unfolded diff in a scrolling column. [DiffLinesView] renders a plain
- *  Column of rows, so the caller provides the scroll here. Very long
- *  diffs compose every row — acceptable for a user-invoked full view. */
-@Composable
-internal fun DiffFullViewDialog(
-    lines: List<DiffLine>,
-    title: String,
-    onDismiss: () -> Unit,
-) {
-    val stats = diffStatsOf(lines)
-    var wrap by rememberSaveable { mutableStateOf(true) }
-    val lineNumbers = remember(lines) { diffLineNumbers(lines) }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.background,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.xxs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = formatDiffStatsSuffix(stats).trim(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    IconButton(
-                        onClick = { wrap = !wrap },
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = AragentIcons.Outlined.SwapHorizontal,
-                            contentDescription = stringResource(R.string.diff_wrap_toggle),
-                            tint = if (wrap) {
-                                LocalStatusColors.current.warning
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = stringResource(R.string.diff_close),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50))
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(LocalAragentSpacingTokens.current.md),
-                ) {
-                    if (wrap) {
-                        DiffLinesView(lines = lines, foldContext = false, softWrap = true, lineNumbers = lineNumbers)
-                    } else {
-                        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                            DiffLinesView(lines = lines, foldContext = false, softWrap = false, lineNumbers = lineNumbers)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /** Diff-first preview body for a pending tool call (approval card):
  *  synthesized diff when the args describe an edit, else the raw args
  *  in a bounded scroll box under an Arguments label with copy action. */
@@ -1887,10 +1745,12 @@ fun ApprovalArgsPreview(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                CopyIconButton(
-                    text = args,
-                    contentDescription = copyDescription,
-                )
+                if (args.isNotEmpty()) {
+                    AragentCopyButton(
+                        text = args,
+                        contentDescription = copyDescription,
+                    )
+                }
             }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,

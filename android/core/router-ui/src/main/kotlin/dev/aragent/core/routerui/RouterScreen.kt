@@ -85,7 +85,7 @@ import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ErrorStateCard
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.StatusDot
-import kotlinx.coroutines.delay
+import dev.aragent.core.ui.rememberCopiedState
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -113,18 +113,12 @@ fun RouterScreen(
     var canGoBack by remember { mutableStateOf(false) }
     var panelFailure by remember(panelUrl) { mutableStateOf<RouterPanelFailure?>(null) }
     var renderEpoch by remember(panelUrl) { mutableIntStateOf(0) }
-    var copiedUrl by remember(state.baseUrl) { mutableStateOf(false) }
+    val copiedUrl = rememberCopiedState(state.baseUrl)
     var menuOpen by remember { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
     LaunchedEffect(panelUrl) { canGoBack = false }
-    LaunchedEffect(copiedUrl) {
-        if (copiedUrl) {
-            delay(COPIED_URL_FEEDBACK_MS)
-            copiedUrl = false
-        }
-    }
 
     BackHandler(enabled = panelUrl != null && canGoBack) {
         webViewRef?.goBack()
@@ -318,7 +312,7 @@ fun RouterScreen(
                                     text = {
                                         Text(
                                             text = stringResource(
-                                                if (copiedUrl) {
+                                                if (copiedUrl.copied) {
                                                     R.string.router_action_copied_url
                                                 } else {
                                                     R.string.router_action_copy_url
@@ -329,7 +323,7 @@ fun RouterScreen(
                                     },
                                     onClick = {
                                         clipboard.setText(AnnotatedString(url))
-                                        copiedUrl = true
+                                        copiedUrl.markCopied()
                                         menuOpen = false
                                     },
                                     modifier = Modifier.heightIn(min = dimens.touchTarget),
@@ -889,7 +883,6 @@ private fun panelThemeAlignmentJs(appDark: Boolean): String {
 }
 
 private const val MANAGED_LOOPBACK_HOST = "127.0.0.1"
-private const val COPIED_URL_FEEDBACK_MS = 2_000L
 
 // Submits the management panel's key prompt with a non-secret placeholder; the
 // local router swaps the HttpOnly session cookie back to the real key in

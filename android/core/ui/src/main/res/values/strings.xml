@@ -2,4 +2,7 @@
 <resources>
     <string name="table_expand_details">Open table full screen</string>
     <string name="table_close">Close table</string>
+    <string name="copy">Copy</string>
+    <string name="copied">Copied</string>
+    <string name="copy_code">Copy code</string>
 </resources>

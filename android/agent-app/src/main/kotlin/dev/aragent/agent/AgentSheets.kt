@@ -68,9 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import dev.aragent.core.ui.AragentMono
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +82,7 @@ import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.SearchField
 import dev.aragent.core.ui.SheetSectionHeader
 import dev.aragent.core.ui.ErrorBannerCard
+import dev.aragent.core.ui.AragentCopyButton
 import dev.aragent.core.ui.LoadingRow
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.formatCompactCount
@@ -1361,7 +1360,6 @@ internal fun SessionInfoSheet(
                         value = sessionId,
                         copyValue = sessionId,
                         copyDescription = stringResource(R.string.session_info_copy_id),
-                        stateKey = "session-info-id",
                         monospace = true,
                     )
                     val workspace = state.sessionInfo.workspace
@@ -1374,7 +1372,6 @@ internal fun SessionInfoSheet(
                         },
                         copyValue = workspace.takeIf { it.isNotBlank() },
                         copyDescription = stringResource(R.string.session_info_copy_workspace),
-                        stateKey = "session-info-workspace",
                         monospace = true,
                     )
                     InfoRow(
@@ -1557,7 +1554,6 @@ private fun CopyableInfoRow(
     value: String,
     copyValue: String?,
     copyDescription: String,
-    stateKey: String,
     monospace: Boolean = false,
 ) {
     Row(
@@ -1581,42 +1577,11 @@ private fun CopyableInfoRow(
                 )
             }
         }
-        CopyIconButton(
+        AragentCopyButton(
             text = copyValue.orEmpty(),
-            description = copyDescription,
-            stateKey = stateKey,
+            contentDescription = copyDescription,
+            copiedDescription = stringResource(R.string.copied),
             enabled = copyValue != null,
-        )
-    }
-}
-
-@Composable
-private fun CopyIconButton(
-    text: String,
-    description: String,
-    stateKey: String,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-) {
-    var copied by rememberSaveable(stateKey) { mutableStateOf(false) }
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
-    IconButton(
-        onClick = {
-            clipboard.setText(AnnotatedString(text))
-            copied = true
-        },
-        enabled = enabled,
-        modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget),
-    ) {
-        Icon(
-            imageVector = if (copied) Icons.Outlined.Check else AragentIcons.Outlined.ContentCopy,
-            contentDescription = if (copied) {
-                stringResource(R.string.copied)
-            } else {
-                description
-            },
-            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
         )
     }
 }
