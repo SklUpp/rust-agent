@@ -95,7 +95,7 @@ private val LightStatusColors = StatusColors(
 )
 
 private val DarkExtended = AragentExtendedColors(
-    userMessageBg = Color(0xFF4A4458),
+    userMessageBg = Color(0xFF262626),
     userMessageText = Color(0xFFF2F2F2),
     selectionBg = Color(0xFF232323),
     toolPendingBg = Color(0xFF1D2129),

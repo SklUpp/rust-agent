@@ -225,7 +225,7 @@ private fun TurnMetricsRow(
             null,
             "↑ " + formatTokens(prompt),
             stringResource(R.string.chat_metrics_in, formatTokens(prompt)),
-        )
+            key = "in",
         segments += TurnMetricSegment(
             null,
             "↓ " + (summary.tokensOut?.let { formatTokens(it) } ?: placeholder),

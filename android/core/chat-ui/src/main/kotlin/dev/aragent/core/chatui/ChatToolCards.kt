@@ -187,7 +187,7 @@ internal fun ToolStatusIndicator(kind: ToolStatusKind, modifier: Modifier = Modi
             ToolStatusKind.Running -> CircularProgressIndicator(
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                 strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.primary,
+                color = LocalStatusColors.current.warning,
             )
             ToolStatusKind.Succeeded -> Icon(
                 imageVector = AragentIcons.Outlined.Check,

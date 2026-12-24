@@ -4,7 +4,7 @@
     <string name="cancelled">Cancelled</string>
     <string name="cancelling_turn">Cancelling turn…</string>
     <string name="chat_metrics_cache">cache %1$s</string>
-    <string name="chat_metrics_cache_read">cache r %1$s</string>
+    <string name="chat_metrics_cache_read">cache %1$s</string>
     <string name="chat_metrics_cache_write">cache w %1$s</string>
     <string name="chat_metrics_ttft">ttft %1$s</string>
     <string name="chat_metrics_cost">$%1$s</string>
