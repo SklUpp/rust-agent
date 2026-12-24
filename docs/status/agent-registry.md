@@ -176,6 +176,8 @@ domain: core
 | ColorStripesA | Colored highlight bgs → black-shade fills + 3dp left stripes in semantic color (diff rows, grep span exception, approval receipt, error/context banners, composer stop); shared LeftStripe component |
 | PillBottomA | Time pill to bottom-left contour (10dp straddle); digest header block-expand button removed, tap-to-toggle + chevron indicator |
 | HeaderExpandA | Header-content expander button: only at header, only block-expanded && truncated; wraps full header pushing body; EN/RU strings |
+| TodoBarBtnA | Floating todo bar expand/collapse button: two-stroke chevron, summary <-> full list in bar, saveable state, visible only with >1 items |
+| FixRound3A | ReviewerRound3A fix round: P0 compile+stripe layout, P2 logic (pending accent reachable, grep split, glob sentinel, todo op=done, RU plurals), P3 (name-span accent, dead helpers deleted), generated names removed from tool headers |
 
 ## Ревьюеры (по областям)
 
