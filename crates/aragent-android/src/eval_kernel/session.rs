@@ -83,8 +83,11 @@ impl BusyLease {
 
 impl Drop for BusyLease {
 	fn drop(&mut self) {
-		self.slot.busy.fetch_sub(1, Ordering::SeqCst);
+		// Stamp BEFORE decrementing: a long-running cell finishing
+		// at the idle boundary must refresh last_used while busy is
+		// still >0, so evict_idle cannot select the slot in the gap.
 		self.slot.stamp_now();
+		self.slot.busy.fetch_sub(1, Ordering::SeqCst);
 	}
 }
 
@@ -149,8 +152,12 @@ impl SessionRegistry {
 				busy: AtomicU64::new(0),
 			})
 		}));
+		// Increment + stamp while still holding the registry lock:
+		// evict_idle selects/removes under the same lock, so it can
+		// never observe this slot with busy==0 after lookup.
+		let lease = BusyLease::new(Arc::clone(&slot));
 		drop(slots);
-		BusyLease::new(slot)
+		lease
 	}
 
 	/// Store an already-started kernel (readiness proven by its own handshake).
