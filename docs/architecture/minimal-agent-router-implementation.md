@@ -1829,6 +1829,19 @@ python3 .github/scripts/check-docs.py
   заголовка, без имени сегмент отсутствует полностью (fallback на язык
   убран); realtime elapsed в заголовках выполняющихся карточек — тик 1с от
   `startedAt`, по завершении статичный elapsed как раньше. Мокап v14.
+- Router auth fix (2026-12-24): после stop/start роутер не аутентифицировался
+  в OpenCode Go. Корень: Kotlin `Os.setenv` в `:router`-процессе после старта
+  Go-рантайма невидим для Go `os.Getenv` (Go читает собственный снапшот
+  environ на старте процесса) — плагин `cpa-opencode-go` оставался выключен,
+  fingerprint ключа всегда пустой. Эмпирически подтверждено: тест
+  C.setenv→Go `os.Getenv` пуст; полный цикл
+  parse→merge→persist→CPA-save→merge при этом невиновен (`api-keys` с
+  `${OPENCODE_GO_API_KEY}` сохраняется). Фикс: ключ едет полем `openCodeKey`
+  в envelope стартового конфига, Go применяет/снимает его своим
+  `os.Setenv`/`Unsetenv` до fingerprint и инжекта плагина; IPC-параметр
+  ключа и `Os.setenv` удалены. Регрессия —
+  `TestParseStartInputEnvelopeOpenCodeKey` (присутствующий пустой ключ
+  очищает ранее применённый).
 
 Связанные документы:
 [минимальный агент](minimal-agent-router.md),
