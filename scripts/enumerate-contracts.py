@@ -14,8 +14,7 @@ Ground truth (from Rust source, declaration order preserved):
 
 Documented names are extracted from ``docs/contracts/*.md`` mentions in
 inline code spans (backticks) and in table rows.  Extraction judgment
-calls (tuned against the current corpus, which contains no method/tool
-enumeration at all):
+calls (tuned against the current corpus):
 
 * Methods: dotted ``namespace.name`` tokens in code spans or table
   rows.  File names (``cap.rs``, ``mcp.rs`` ...) and journal/live

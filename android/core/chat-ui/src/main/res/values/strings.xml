@@ -47,8 +47,6 @@
     <string name="message_menu_edit_resend">Edit (rewind)</string>
     <string name="message_menu_branch">Branch from here</string>
     <string name="message_menu_share">Share</string>
-    <string name="copy_button">Copy</string>
-    <string name="copied_button">Copied</string>
     <string name="stop_command">Stop command</string>
     <string name="tool_show_all_lines">Show all %1$d lines</string>
     <string name="jump_to_latest">Jump to latest</string>
