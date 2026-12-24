@@ -160,6 +160,7 @@ domain: core
 | MockupElabA-7 | Mockup v17: hybrid rolled into full current mockup |
 | UiPolishA | Polish: block-shaped ripple clips, fold fade sync, per-tool+aggregate status indicators, blended composer, digest list container tone |
 | RevertPackA | Reversals: footer tokens restored, tool ms elapsed restored, thinking bg removed, user bubble extended bg + 48dp min height |
+| ApprovalFixA | Agent-feedback fixes: tonal Allow, live-row dedupe, needs-you warning, SessionInfo compact, diff line numbers + wrap toggle (approval one-at-a-time and steer-clear verified OK in code) |
 | ThinkStartupA | Startup availability gate removed (fire-and-forget router start); thinking opens from start, tinted block, think header italic |
 | StreamDockA | Streaming dock at bottom + stick state machine; RCA-proven scroll-yank chain |
 
