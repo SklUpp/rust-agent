@@ -842,6 +842,24 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun todoDoneWithPhasesButNoCompletedTasksRendersDoneBefore() {
+        // `phases` present = authoritative snapshot; engines omit
+        // `completedTasks` when no transition happened (re-done of an
+        // already-completed task), so the args target must not enter
+        // justNow: the line renders DoneBefore, not DoneJustNow.
+        val p = presentation(
+            "todo",
+            """{"op":"done","task":"ship it"}""",
+            detailsJson = """{"phases":[{"name":"P","tasks":[{"content":"ship it","status":"completed"}]}]}""",
+        )
+        assertEquals(setOf("ship it"), p.todoBeforeDoneTitles)
+        assertEquals(
+            TodoLineState.DoneBefore,
+            todoLineState("└─ ✓ ship it", p.todoBeforeDoneTitles),
+        )
+    }
+
+    @Test
     fun todoLineStateClassifiesStructuredAndRawItems() {
         // Empty before snapshot: completed lines are just-now, not dimmed.
         // In-progress ●/! and bracket active states; headers/error normal.

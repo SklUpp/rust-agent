@@ -989,12 +989,19 @@ internal fun dedentTodoLines(text: String): String {
 }
 
 /** Titles completed by THIS todo call: engine `details.completedTasks`
- *  contents, plus the `task`/`item` target of a `done` op. */
+ *  contents, plus the `task`/`item` target of a `done` op — but only
+ *  when neither `completedTasks` nor a `phases` snapshot is present.
+ *  A `phases` array is an authoritative post-state snapshot: just-now
+ *  derives solely from `completedTasks` transitions (engines omit the
+ *  key when the transition list is empty, e.g. re-done of an already
+ *  completed task), so the args target must not fall back in. */
 private fun todoJustCompletedTitles(tool: ToolRun, args: Map<String, JsonValue>?): Set<String> {
     val titles = HashSet<String>()
     var hasCompletedTasks = false
+    var hasPhases = false
     if (tool.detailsJson.isNotBlank()) {
         val root = ToolJsonParser(tool.detailsJson).parse() as? JsonValue.Obj
+        hasPhases = root?.entries?.get("phases") is JsonValue.Arr
         val completedTasks = root?.entries?.get("completedTasks") as? JsonValue.Arr
         if (completedTasks != null) {
             hasCompletedTasks = true
@@ -1005,7 +1012,7 @@ private fun todoJustCompletedTitles(tool: ToolRun, args: Map<String, JsonValue>?
         }
     }
     val op = verbatimStringArg(args, "op") ?: partialStringField(tool.args, "op")
-    if (!hasCompletedTasks && op.equals("done", ignoreCase = true)) {
+    if (!hasCompletedTasks && !hasPhases && op.equals("done", ignoreCase = true)) {
         verbatimStringArg(args, "task", "item")?.let { titles += normalizeTodoTitle(it) }
     }
     return titles
