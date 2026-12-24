@@ -406,9 +406,14 @@ class ToolPresentationTest {
 
     @Test
     fun factsGlobAndAstGrepShowNonDefaultsOnlyPathLivesInTarget() {
+        // `hidden` is suppressed entirely (jargon to users), true or false.
         assertEquals(
-            listOf("5", "hidden"),
+            listOf("5"),
             presentation("glob", """{"pattern":"*.kt","path":"src","hidden":true,"limit":5}""").factsLines,
+        )
+        assertEquals(
+            listOf("5"),
+            presentation("glob", """{"pattern":"*.kt","hidden":false,"limit":5}""").factsLines,
         )
         assertEquals(
             listOf("!gitignore"),

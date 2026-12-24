@@ -1104,11 +1104,12 @@ private fun factsPresentation(
         is JsonValue.Scalar -> value.value
         else -> null
     }
-    // Flag keys render bare (`hidden`) / negated (`!gitignore`); every
+    // Flag keys render bare / negated (`!gitignore`); every
     // other key renders its bare value — string values that happen to
     // read "true"/"false" (a title, a cwd named `true`) must not be
-    // mistaken for toggles. Timeouts gain an `s` suffix.
-    val flagKeys = setOf("hidden", "pty", "async", "reset", "multiline", "case", "gitignore", "multi")
+    // mistaken for toggles. Timeouts gain an `s` suffix. The `hidden`
+    // key is suppressed entirely (jargon to users) for every tool.
+    val flagKeys = setOf("pty", "async", "reset", "multiline", "case", "gitignore", "multi")
     fun fact(key: String): String? {
         val raw = scalarText(key)?.takeIf { it.isNotBlank() } ?: return null
         val normalized = raw.trim().lowercase()
@@ -1136,7 +1137,6 @@ private fun factsPresentation(
         )
         "glob" -> listOfNotNull(
             fact("limit"),
-            factIf("hidden") { it == "true" },
             factIf("gitignore") { it == "false" },
         )
         "ast_grep" -> listOfNotNull(
@@ -1175,7 +1175,7 @@ private fun factsPresentation(
         else -> {
             val declared = headerDeclaredArgKeys(toolName, args, collapsedInput)
             args.entries
-                .filter { it.key !in declared }
+                .filter { it.key !in declared && it.key != "hidden" }
                 .mapNotNull { (_, value) -> inlineValue(value).takeIf { it.isNotBlank() } }
         }
     }

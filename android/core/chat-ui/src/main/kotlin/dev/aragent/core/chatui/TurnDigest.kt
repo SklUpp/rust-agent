@@ -3,7 +3,6 @@ package dev.aragent.core.chatui
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
@@ -56,7 +55,30 @@ internal data class TurnDigest(
     /** Ids of failures later matched by a same-target success (the
      *  "errors fixed" category targets); empty when nothing fixed. */
     val fixedErrorIds: Set<String> = emptySet(),
+    /** Live header state: true while any tool in the turn is running. */
+    val isRunning: Boolean = false,
+    /** Display name of the current (last running, else last) tool; ""
+     *  for an empty turn. Drives the one-word running digest header. */
+    val currentToolName: String = "",
 )
+
+/**
+ * Digest header text from already-pluralized resource segments:
+ * while running, the single current-tool display name ([TurnDigest.currentToolName]);
+ * after completion, "N actions" plus the files-changed segment only when
+ * [filesChangedLabel] is non-null (i.e. filesChanged > 0).
+ */
+internal fun turnDigestHeaderText(
+    digest: TurnDigest,
+    actionsLabel: String,
+    filesChangedLabel: String?,
+): String =
+    if (digest.isRunning && digest.currentToolName.isNotBlank()) {
+        digest.currentToolName
+    } else {
+        listOfNotNull(actionsLabel.takeIf { it.isNotBlank() }, filesChangedLabel)
+            .joinToString(" | ")
+    }
 
 private val DIGEST_CHANGED_NAMES = setOf("edit", "write", "apply_patch", "ast_edit")
 
@@ -154,6 +176,9 @@ internal fun summarizeTurnDigest(tools: List<ToolRun>, durationMs: Long? = null)
         codeFailed = codeFail,
         errorsFixed = errorsFixed,
         fixedErrorIds = fixedErrorIds,
+        isRunning = tools.any { it.running },
+        currentToolName = (tools.lastOrNull { it.running } ?: tools.lastOrNull())
+            ?.let { toolDisplayName(it.name) }.orEmpty(),
     )
 }
 
@@ -182,8 +207,7 @@ fun TurnDigestRow(
             .animateContentSize()
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .padding(horizontal = LocalAragentSpacingTokens.current.md),
     ) {
         Row(
@@ -195,25 +219,29 @@ fun TurnDigestRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
-            Icon(
-                imageVector = AragentIcons.Outlined.Checklist,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-            )
-            val summarySegments = buildList {
-                if (digest.toolCount > 0) {
-                    add(pluralStringResource(R.plurals.turn_digest_completed_count, digest.toolCount, digest.toolCount))
-                }
-                if (digest.changedFiles.isNotEmpty()) {
-                    add(pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size))
-                }
-                if (digest.studiedFiles.isNotEmpty()) {
-                    add(pluralStringResource(R.plurals.turn_digest_files_studied, digest.studiedFiles.size, digest.studiedFiles.size))
-                }
+            if (!digest.isRunning) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.Checklist,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                )
             }
+            val headerText = turnDigestHeaderText(
+                digest = digest,
+                actionsLabel = if (digest.isRunning) {
+                    ""
+                } else {
+                    pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount)
+                },
+                filesChangedLabel = if (digest.isRunning || digest.changedFiles.isEmpty()) {
+                    null
+                } else {
+                    pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size)
+                },
+            )
             Text(
-                text = summarySegments.joinToString(" | "),
+                text = headerText,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),

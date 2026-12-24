@@ -21,7 +21,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -452,7 +451,6 @@ fun ToolExecutionCard(
                 .animateContentSize()
                 .clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainer)
-                .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
                 .combinedClickable(
                     onClick = { expanded = !expanded },
                     onLongClick = { menuExpanded = true },
@@ -630,7 +628,6 @@ fun GroupedToolExecutionCard(
             .animateContentSize()
             .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceContainer)
-                .border(LocalAragentSpacingTokens.current.hairline, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
             .clickable { expansion = groupExpansionOnParentTap(expansion) }
             .heightIn(min = 20.dp)
             .padding(horizontal = LocalAragentSpacingTokens.current.md),
@@ -837,7 +834,7 @@ private fun ExpandedToolPreview(
     var showDiffFullView by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
     val showTarget = shouldShowExpandedTarget(presentation, isShell, toolName)
     val hasHeaderSection = showTarget
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(end = LocalAragentSpacingTokens.current.xs), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
         if (showTarget) {
             val root = LocalWorkspaceRoot.current
             val displayTarget = if (presentation.targetLine.startsWith("$ ")) {
@@ -1074,8 +1071,8 @@ private fun GrepGroupsView(
     showAll: Boolean,
 ) {
     val highlightStyle = SpanStyle(
-        background = MaterialTheme.colorScheme.tertiaryContainer,
-        color = MaterialTheme.colorScheme.onTertiaryContainer,
+        background = LocalStatusColors.current.warningContainer,
+        color = LocalStatusColors.current.onWarningContainer,
     )
     var renderedMatches = 0
     Column(modifier = Modifier.fillMaxWidth()) {

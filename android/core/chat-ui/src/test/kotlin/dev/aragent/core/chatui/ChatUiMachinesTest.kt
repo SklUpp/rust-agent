@@ -351,4 +351,80 @@ class ChatUiMachinesTest {
         assertEquals("3ms", toolElapsedLabel(finished.copy(finishedAt = 1_003L)))
     }
 
+    // ---- turn digest live header ----
+
+    @Test
+    fun digestLiveHeaderShowsLastRunningToolName() {
+        fun run(id: String, name: String, running: Boolean) =
+            ToolRun(id = id, name = name, args = "{}", running = running)
+        val live = summarizeTurnDigest(
+            listOf(run("1", "read", false), run("2", "glob", true), run("3", "edit", true)),
+        )
+        assertTrue(live.isRunning)
+        assertEquals("Edit", live.currentToolName)
+        assertEquals(
+            "Edit",
+            turnDigestHeaderText(live, actionsLabel = "3 actions", filesChangedLabel = "1 file changed"),
+        )
+        val done = summarizeTurnDigest(listOf(run("1", "read", false), run("2", "glob", false)))
+        assertFalse(done.isRunning)
+        assertEquals("Glob", done.currentToolName)
+    }
+
+    @Test
+    fun digestFinalHeaderCountsActionsAndChangedFilesOnly() {
+        fun done(id: String, name: String, args: String = "{}") =
+            ToolRun(id = id, name = name, args = args, running = false)
+        val noFiles = summarizeTurnDigest(listOf(done("1", "read"), done("2", "bash")))
+        assertEquals(2, noFiles.toolCount)
+        assertTrue(noFiles.changedFiles.isEmpty())
+        assertEquals("2 actions", turnDigestHeaderText(noFiles, actionsLabel = "2 actions", filesChangedLabel = null))
+        val withFiles = summarizeTurnDigest(
+            listOf(
+                done("1", "edit", """{"path":"src/Foo.kt","oldText":"a","newText":"b"}"""),
+                done("2", "read"),
+            ),
+        )
+        assertEquals(listOf("src/Foo.kt"), withFiles.changedFiles)
+        assertEquals(
+            "2 actions | 1 file changed",
+            turnDigestHeaderText(withFiles, actionsLabel = "2 actions", filesChangedLabel = "1 file changed"),
+        )
+    }
+
+    // ---- turn footer collapsed segments: cache always inline ----
+
+    @Test
+    fun footerCollapsedKeysAlwaysIncludeCacheWhenUsageKnown() {
+        val base = ChatTurnSummary(
+            hasAssistant = true, tokensIn = 100L, tokensOut = 50L, cacheRead = null, cacheWrite = 25L,
+        )
+        assertEquals(listOf("in", "out", "cache", "duration"), turnFooterCollapsedSegmentKeys(base, 1_000L))
+        assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 0L), null))
+        assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(base.copy(cacheRead = 2_048L), 0L))
+        // No usage known -> no token segments (duration still collapses).
+        assertEquals(listOf("duration"), turnFooterCollapsedSegmentKeys(base.copy(tokensIn = null), 1_000L))
+        assertEquals(emptyList<String>(), turnFooterCollapsedSegmentKeys(base.copy(hasAssistant = false), 1_000L))
+    }
+
+    @Test
+    fun footerDetailKeysExcludeCacheNoDuplication() {
+        val summary = ChatTurnSummary(
+            hasAssistant = true,
+            tokensIn = 100L,
+            tokensOut = 50L,
+            cacheRead = 2_048L,
+            ttftMs = 120L,
+            requestDurationMs = 2_000L,
+            cost = 0.5,
+            premiumRequests = 3L,
+        )
+        val collapsed = turnFooterCollapsedSegmentKeys(summary, 1_000L)
+        val detail = turnFooterDetailSegmentKeys(summary)
+        assertEquals(listOf("ttft", "rate", "cost", "premium"), detail)
+        assertFalse("cache" in detail)
+        assertEquals(1, collapsed.count { it == "cache" })
+        assertTrue(collapsed.intersect(detail.toSet()).isEmpty())
+    }
+
 }

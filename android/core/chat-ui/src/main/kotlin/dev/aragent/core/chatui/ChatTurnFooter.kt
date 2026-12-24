@@ -70,6 +70,38 @@ data class ChatTurnSummary(
 )
 
 /**
+ * Pure collapsed-footer segment keys: in/out + cache (always, once usage
+ * is known) plus duration when positive. No token segments when
+ * [ChatTurnSummary.tokensIn] is null (no usage known) or no assistant.
+ */
+internal fun turnFooterCollapsedSegmentKeys(
+    summary: ChatTurnSummary,
+    durationMs: Long?,
+): List<String> {
+    if (!summary.hasAssistant) return emptyList()
+    return buildList {
+        if (summary.tokensIn != null) {
+            add("in")
+            add("out")
+            add("cache")
+        }
+        if (durationMs != null && durationMs > 0L) add("duration")
+    }
+}
+
+/** Pure expanded-detail segment keys (everything not collapsed). */
+internal fun turnFooterDetailSegmentKeys(summary: ChatTurnSummary): List<String> = buildList {
+    if ((summary.ttftMs ?: 0L) > 0L) add("ttft")
+    val requestDurationMs = summary.requestDurationMs
+    val tokensOut = summary.tokensOut
+    if (requestDurationMs != null && requestDurationMs > 100L && tokensOut != null && tokensOut > 0L) {
+        add("rate")
+    }
+    if ((summary.cost ?: 0.0) > 0.0) add("cost")
+    if ((summary.premiumRequests ?: 0L) > 0L) add("premium")
+}
+
+/**
  * Compact turn-level footer: local start time and wall-clock duration on the
  * left; collapsed metrics show token usage (in/out) alongside duration, with
  * the remaining aggregated metrics behind the footer tap. Message cards
@@ -168,6 +200,7 @@ private data class TurnMetricSegment(
     val icon: ImageVector?,
     val text: String,
     val description: String = text,
+    val key: String = "",
 )
 
 @Composable
@@ -183,24 +216,26 @@ private fun TurnMetricsRow(
     // OMP footer shape (usage-row.ts:35-72): in+cacheW out cacheRead ttft
     // duration rate. cacheWrite is folded into the in segment only (OMP
     // usage-row semantics) — no separate segment, so displayed parts never
-    // double-count. In/out use text arrows (↑/↓); cache/clock/bolt are vectors.
+    // double-count. In/out use text arrows (↑/↓); cache is a labeled text
+    // segment; clock/bolt are vectors. Token segments (in/out/cache)
+    // render only when usage is known (tokensIn != null).
     val promptTokens = summary.tokensIn?.let { it + (summary.cacheWrite ?: 0L) }
-    segments += TurnMetricSegment(
-        null,
-        "↑ " + (promptTokens?.let { formatTokens(it) } ?: placeholder),
-        stringResource(R.string.chat_metrics_in, promptTokens?.let { formatTokens(it) } ?: placeholder),
-    )
-    segments += TurnMetricSegment(
-        null,
-        "↓ " + (summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
-        stringResource(R.string.chat_metrics_out, summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
-    )
-    summary.cacheRead?.takeIf { it > 0L }?.let { cacheRead ->
-        val cacheText = formatTokens(cacheRead)
+    promptTokens?.let { prompt ->
         segments += TurnMetricSegment(
-            AragentIcons.Outlined.FloppyDisk,
-            cacheText,
-            stringResource(R.string.chat_metrics_cache_read, cacheText),
+            null,
+            "↑ " + formatTokens(prompt),
+            stringResource(R.string.chat_metrics_in, formatTokens(prompt)),
+        )
+        segments += TurnMetricSegment(
+            null,
+            "↓ " + (summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
+            stringResource(R.string.chat_metrics_out, summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
+            key = "out",
+        )
+        segments += TurnMetricSegment(
+            null,
+            stringResource(R.string.chat_metrics_cache_read, formatTokens(summary.cacheRead ?: 0L)),
+            key = "cache",
         )
     }
     // Collapsed footer shows the token segments (in/out, above) alongside
@@ -212,12 +247,14 @@ private fun TurnMetricsRow(
             AragentIcons.Outlined.Clock,
             elapsedText,
             stringResource(R.string.chat_metrics_duration, elapsedText),
+            key = "duration",
         )
     }
     summary.ttftMs?.takeIf { it > 0L }?.let { ttft ->
         segments += TurnMetricSegment(
             null,
             stringResource(R.string.chat_metrics_ttft, formatDuration(ttft)),
+            key = "ttft",
         )
     }
     // Throughput over summed per-request durations (OMP usage-row.ts:64-69:
@@ -233,30 +270,36 @@ private fun TurnMetricsRow(
             AragentIcons.Outlined.Bolt,
             stringResource(R.string.chat_metrics_throughput, rateText),
             stringResource(R.string.chat_metrics_rate, rateText),
+            key = "rate",
         )
     }
     summary.cost?.takeIf { it > 0.0 }?.let { cost ->
         segments += TurnMetricSegment(
             null,
             stringResource(R.string.chat_metrics_cost, formatCost(cost, withSymbol = false)),
+            key = "cost",
         )
     }
     summary.premiumRequests?.takeIf { it > 0L }?.let { premium ->
         segments += TurnMetricSegment(
             null,
             stringResource(R.string.chat_metrics_premium, formatTokens(premium)),
+            key = "premium",
         )
     }
     // One Text with inline icon placeholders: single-line end ellipsis is
     // guaranteed by the text layout (segment Rows could measure later
     // segments to zero width instead), and one semantics node carries
     // labeled descriptions (in/out/cache/duration/rate) for TalkBack.
-    // Collapsed shows in/out tokens plus duration; cacheRead/ttft/rate/
-    // cost/premium are details behind the footer tap.
+    // Collapsed shows in/out/cache tokens plus duration; ttft/rate/
+    // cost/premium are details behind the footer tap (cache appears
+    // once, in the collapsed line only).
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
     val iconSize = with(LocalDensity.current) { LocalAragentDimensTokens.current.iconSm.toSp() }
-    val collapsedSegments = segments.take(2) + listOfNotNull(durationSegment)
-    val detailSegments = segments.drop(2)
+    val collapsedKeys = turnFooterCollapsedSegmentKeys(summary, durationMs)
+    val detailKeys = turnFooterDetailSegmentKeys(summary)
+    val collapsedSegments = segments.filter { it.key in collapsedKeys } + listOfNotNull(durationSegment)
+    val detailSegments = segments.filter { it.key in detailKeys }
     val inlineContent = collapsedSegments.mapIndexedNotNull { index, segment ->
         segment.icon?.let { icon ->
             "icon-$index" to InlineTextContent(
