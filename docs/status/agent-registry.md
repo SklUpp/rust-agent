@@ -196,7 +196,7 @@ domain: core
 | FsyncPolicyA | Journal sync_data only on TurnFinished/ContextCompacted (OMP no-fsync contract + rollback retained); meta writes keep syncs |
 | ContainedRootA | paths.rs ContainedRoot: AbsPath Reject/StripLeadingSlash × Missing Fail/Ok with canonical recheck; workspace, file_search, bash-cwd clamp migrated |
 | CiDecisionsA | dependabot.yml, .github/versions.env single-source for toolchain/NDK/API, gradle version properties, cargo-deny job in agent-ci |
-| CodegenContractA | scripts/gen-protocol-dto.py generates ProtocolDtos.kt (@Serializable, plugin applied) + CI --check drift gate; call-site migration is follow-up |
+| CodegenContractA | scripts/gen-protocol-dto.py generates ProtocolDtos.kt (@Serializable, plugin applied) + CI --check drift gate; call-site migration is follow-up (superseded: DtoMigrate1A migrated request builders) |
 | BridgeBoundedA | Event channel sync_channel(1024) with blocking emit; steer pending-followups cap 8 (drop-newest, retryable error) |
 | FixStoreBlockA/B | Rewind prefix resolve, attachment-path-only blob extraction, convergent truncate guard (Value-slot force_fit), snapshot watermark scalars, owned Seg keys |
 | FixSecurityA/B | Snapshot parcel budget 384KiB: attachment sentinel elision, string halving, oldest-row/turn drop, Tool.arguments covered; blob hash verify on get; logcat control-char sanitize |

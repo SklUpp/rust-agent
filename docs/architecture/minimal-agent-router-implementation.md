@@ -1341,6 +1341,8 @@ python3 .github/scripts/check-docs.py
   (молча не срезается), файлы — fenced text; пикер картинок в Android,
   миниатюры в композере/пузырях/replay. Inline base64 в журнале (≤~10.7MiB
   на промпт) — blob-store (CAS как в omp2) осознанно отложен.
+  (Superseded 2026-12-25: CAS BlobStore внедрён в batch 3;
+  вложения хранятся ссылками на блобы, осиротевшие блобы сбираются GC.)
 - Rewind: `session.rewind {seq}` усекает журнал перед целевым user-
   сообщением (running-ход отменяется сначала, abort-drop очереди),
   текст возвращается в черновик; VM — действие в меню сообщения +
@@ -1402,6 +1404,8 @@ python3 .github/scripts/check-docs.py
   Исправлено батч C: кап журнала 32 MiB → 256 MiB (единая константа
   для append/read/fork; «кирпич» при экстремальных сессиях отложен,
   не устранён — настоящий фикс CAS blob-store, отложен ранее),
+  (Superseded 2026-12-25: CAS BlobStore внедрён; кап журнала
+  остаётся как защита, основной путь экстремальных сессий — блобы.)
   `MAX_EVENT_LINE_BYTES` 1 MiB → 16 MiB (meta-список больше не
   пропускает большие строки молча в норме), убрана перезапись meta
   на каждый append (heal-on-size-mismatch покрывает список),
@@ -2054,8 +2058,7 @@ python3 .github/scripts/check-docs.py
 - Legacy-стек отделён от сборки по умолчанию (Cargo default-members,
   Gradle -PincludeLegacy), код сохранён.
 - Контракт: ProtocolDtos.kt генерится из protocol.rs (CI --check);
-  миграция точек вызова на DTO — follow-up.
-- Миграция request-билдеров на DTO выполнена (12 точек);
+  миграция request-билдеров на DTO выполнена (12 точек, DtoMigrate1A);
   response-парсеры пока на JsonObject (follow-up).
 - Blob GC: при удалении сессии удаляются осиротевшие блобы
   (referenced-set по остающимся сессиям, grace 60с).
@@ -2073,10 +2076,15 @@ python3 .github/scripts/check-docs.py
 - Генератор DTO не эмитит unit-params классы: models.list и
   session.list остались на ручных билдерах {}.
 - SSE Value-fallback: удаление отложено до аудита divergence-кейсов.
-- Ревью диапазонов после 3908fc0f: RevStoreUiA / RevDtoA / RevSseA
-  запущены параллельно; push — только после APPROVE каждого диапазона.
+- Ревью диапазонов после 3908fc0f: RevDtoA APPROVE (25a3513e +
+  ac968b73); RevStoreUiA / RevSseA — в работе; push — только после
+  APPROVE каждого диапазона.
 - Все коммиты после 3908fc0f не проверялись локально (cargo/gradle
   запрещены на Termux): первая компиляция — CI. Статус: CI-pending.
+- Датированные residual-записи «on-device smoke pending» в журналах
+  выше superseded QA-раундами пользователя (APK до agent-3908fc0f
+  проверялись на устройстве); актуальный остаток — CI-pending
+  компиляция коммитов после 3908fc0f.
 - Принятые, но не начатые: нет. Parked-решения (approval tiers,
   /v1/search в Go, followUpMode, skills wiring, cost table,
   manual /compact) не трогать без явной команды пользователя.
