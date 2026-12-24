@@ -191,6 +191,25 @@ pub(crate) struct JsonlSessionWriter {
 	pub(crate) blobs: BlobStore,
 }
 
+/// Fsync policy A (OMP TS parity, `session-storage.ts:17-38`): appends are
+/// synchronous writes into the page cache with no per-append fsync, so a
+/// software crash still sees every acknowledged entry, while power loss
+/// may still drop the last page — events since the last sync below (or an
+/// explicit `flush`) are lost. Only critical kinds sync on append:
+/// `turn.finished` is the terminal turn boundary a completed turn is
+/// acknowledged on (its `sync_data` also flushes the whole turn's earlier
+/// page-cache events), and `session.compacted` is a structural checkpoint
+/// that replaces all history up to `compacted_until_seq` — losing it while
+/// later events survive would silently resurrect the pre-compaction
+/// history. Both are rare (once per turn / per compaction), so the cost is
+/// one sync per turn instead of one per event. Mid-turn kinds and
+/// `session.renamed` (cosmetic, re-appliable) do not sync; loss is bounded
+/// to the in-progress turn. The rollback path keeps its own `sync_data`
+/// so a truncated failed append cannot resurrect after power loss.
+fn append_requires_sync(kind: &EventKind) -> bool {
+	matches!(kind, EventKind::TurnFinished { .. } | EventKind::ContextCompacted { .. })
+}
+
 impl JsonlSessionWriter {
 	async fn rollback_failed_append(&mut self, error: std::io::Error) -> ApiError {
 		let size = self.size;
@@ -256,8 +275,14 @@ impl SessionWriter for JsonlSessionWriter {
 		if let Err(error) = self.file.write_all(line.as_bytes()).await {
 			return Err(self.rollback_failed_append(error).await);
 		}
-		if let Err(error) = self.file.sync_data().await {
-			return Err(self.rollback_failed_append(error).await);
+		// Fsync policy A: only critical kinds sync here (see
+		// `append_requires_sync`); other appends are durable against a
+		// software crash via the synchronous page-cache write above and
+		// are flushed by the next critical append or explicit `flush`.
+		if append_requires_sync(&event.kind) {
+			if let Err(error) = self.file.sync_data().await {
+				return Err(self.rollback_failed_append(error).await);
+			}
 		}
 		self.size = self.size.saturating_add(line_len);
 		self.next_seq += 1;
@@ -996,5 +1021,96 @@ mod tests {
 		// the caller rejects instead of writing an over-bound line.
 		let mut value = serde_json::json!({"type": "user.message", "seq": 1});
 		assert!(!truncate_value_to_fit(&mut value, 4));
+	}
+
+	#[test]
+	fn append_syncs_only_on_critical_kinds() {
+		use aragent_engine::{
+			AssistantMessageData, ToolResultData, TurnFinishedData, TurnStatus, UserMessageData,
+		};
+		let non_critical = [
+			EventKind::UserMessage {
+				turn_id: "t-1".to_string(),
+				data: UserMessageData {
+					text: "hi".to_string(),
+					prompt_id: None,
+					attachments: Vec::new(),
+				},
+			},
+			EventKind::AssistantMessage {
+				turn_id: "t-1".to_string(),
+				data: AssistantMessageData {
+					text: "hello".to_string(),
+					tool_calls: Vec::new(),
+					reasoning: String::new(),
+					usage: None,
+					model: None,
+					synthetic: false,
+				},
+			},
+			EventKind::ToolResult {
+				turn_id: "t-1".to_string(),
+				data: ToolResultData {
+					call_id: "c-1".to_string(),
+					name: None,
+					ok: true,
+					content: None,
+					error: None,
+					truncated: false,
+					edit_context_before: None,
+					edit_context_after: None,
+					details: None,
+				},
+			},
+			EventKind::SessionRenamed { title: "t".to_string() },
+		];
+		for kind in &non_critical {
+			assert!(!append_requires_sync(kind), "non-critical kind must not sync: {kind:?}");
+		}
+		assert!(append_requires_sync(&EventKind::TurnFinished {
+			turn_id: "t-1".to_string(),
+			data: TurnFinishedData { status: TurnStatus::Completed, error: None, reason: None },
+		}));
+		assert!(append_requires_sync(&EventKind::ContextCompacted {
+			summary: "s".to_string(),
+			compacted_until_seq: 1,
+			tokens_before: 0,
+			tokens_after: 0,
+			model: None,
+			usage: None,
+		}));
+	}
+
+	#[tokio::test]
+	async fn non_critical_append_visible_on_reopen_without_flush() {
+		use super::super::JsonlSessionStore;
+		use aragent_engine::{SessionLog, UserMessageData};
+		let dir = std::env::temp_dir().join(format!("aragent-journal-sync-{}", unique_id("test")));
+		fs::create_dir_all(&dir).expect("temp dir");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-sync", "default").await.expect("create");
+		let mut opened = store.open_writer("s-sync").await.expect("open");
+		// Non-critical append: returns after the synchronous page-cache
+		// write with no fsync and no flush; dropping the writer (as a
+		// software crash / close would) must still leave the event
+		// readable on reopen.
+		opened
+			.writer
+			.append(EventKind::UserMessage {
+				turn_id: "t-1".to_string(),
+				data: UserMessageData {
+					text: "durable-enough".to_string(),
+					prompt_id: None,
+					attachments: Vec::new(),
+				},
+			})
+			.await
+			.expect("append");
+		drop(opened);
+		let reopened = store.open_writer("s-sync").await.expect("reopen");
+		assert_eq!(reopened.events.len(), 1, "page-cache append survives reopen without flush");
+		assert_eq!(reopened.events[0].seq, 1);
+		drop(reopened);
+		let _ = fs::remove_dir_all(&dir);
 	}
 }

@@ -95,7 +95,18 @@ pub fn rewind_target(events: &[JournalEvent], seq: u64) -> Result<(usize, String
 
 #[async_trait]
 pub trait SessionWriter: Send {
+	/// Append one event to the journal.
+	///
+	/// Durability contract (fsync policy A, mirroring OMP TS
+	/// `session-storage.ts:17-38`): durable implementations perform a
+	/// synchronous write into the page cache but do NOT fsync per append,
+	/// except on critical kinds (`turn.finished`, `session.compacted`).
+	/// A software crash therefore still sees every acknowledged entry,
+	/// while power loss may drop the last page — events appended since
+	/// the last critical-kind sync or [`flush`](SessionWriter::flush)
+	/// may be lost. `flush` forces all prior appends to stable storage.
 	async fn append(&mut self, kind: EventKind) -> Result<JournalEvent>;
+	/// Sync all previously appended events to stable storage.
 	async fn flush(&mut self) -> Result<()>;
 	/// Truncate the journal in place, dropping the user message at `seq`
 	/// and everything after it. Validation happens before any byte is
