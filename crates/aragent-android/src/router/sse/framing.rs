@@ -568,12 +568,20 @@ where
 		error_message: Option<String>,
 		/// True once any non-empty SSE transcript line has been seen.
 		seen_line: bool,
-		/// Buffered non-SSE JSON body after detecting a `{`/`[` first line.
-		json: Option<Vec<u8>>,
-		/// `data:` payloads of the event currently being framed; joined
-		/// with `\n` and dispatched on the blank line (OMP
-		/// `utils/stream.ts:340-365`).
-		event_data: Vec<String>,
+		/// In non-SSE JSON mode `buf` itself accumulates the body, so
+		/// the first-line detection adopts the buffer in place
+		/// instead of copying it into a second `Vec`.
+		json_mode: bool,
+		/// Joined `data:` payloads of the event currently being
+		/// framed (successive lines joined with `\n`, dispatched on
+		/// the blank line — OMP `utils/stream.ts:340-365`). Reusable:
+		/// cleared (capacity retained) after each dispatch.
+		event_data: String,
+		/// True once any `data:` line has been appended to the
+		/// current event; distinguishes an empty-payload event
+		/// (`data:` alone) from no event, which the former
+		/// `Vec<String>` emptiness check encoded.
+		event_started: bool,
 	}
 
 	/// Remember the terminal reason a parsed chunk carried.
@@ -613,22 +621,63 @@ where
 		}
 	}
 
-	/// Payload of one `data:` line (one optional leading space is
-	/// framing, not payload), or `None` for any other field line.
-	fn data_value(line: &str) -> Option<String> {
+	/// Byte range of one `data:` line's payload within the line
+	/// (one optional leading space is framing, not payload), or
+	/// `None` for any other field line. A range (not an owned
+	/// `String`) so callers slice the reusable buffer in place.
+	/// The value is always a suffix of `line` (every step that
+	/// produced it — `trim_start`, `strip_prefix` — yields a
+	/// suffix), hence the offset arithmetic.
+	fn data_value_range(line: &str) -> Option<std::ops::Range<usize>> {
 		let rest = line.trim_start().strip_prefix("data:")?;
-		Some(rest.strip_prefix(' ').unwrap_or(rest).to_string())
+		let value = rest.strip_prefix(' ').unwrap_or(rest);
+		let start = line.len() - value.len();
+		Some(start..start + value.len())
 	}
 
-	/// Join the framed `data:` lines of one event with `\n` and parse
-	/// the dispatched payload (OMP `utils/stream.ts:340-365`).
-	fn dispatch_event(event_data: &mut Vec<String>) -> Option<Result<StreamChunk>> {
-		if event_data.is_empty() {
+	/// Append one `data:` payload to the reusable event buffer,
+	/// joining successive payloads with `\n` in place (the former
+	/// per-line `String` push plus per-event `join` allocations).
+	fn push_event_data(event_data: &mut String, event_started: &mut bool, value: &str) {
+		if *event_started {
+			event_data.push('\n');
+		}
+		event_data.push_str(value);
+		*event_started = true;
+	}
+
+	/// Parse the framed `data:` lines of one event (OMP
+	/// `utils/stream.ts:340-365`), then clear the reusable buffer
+	/// for the next event.
+	fn dispatch_event(
+		event_data: &mut String,
+		event_started: &mut bool,
+	) -> Option<Result<StreamChunk>> {
+		if !*event_started {
 			return None;
 		}
-		let data = event_data.join("\n");
+		*event_started = false;
+		let result = parse_sse_data(event_data);
 		event_data.clear();
-		parse_sse_data(&data)
+		result
+	}
+
+	/// What one complete buffered line does, computed from a slice
+	/// of the buffer before any mutation so no line copy is needed.
+	enum LineAction {
+		Blank,
+		Data(std::ops::Range<usize>),
+		Ignore,
+		InvalidUtf8,
+	}
+
+	/// What the unterminated EOF tail does; owned outcomes only
+	/// escape the borrow of the tail slice.
+	enum TailAction {
+		Ignore,
+		InvalidUtf8,
+		Data(std::ops::Range<usize>),
+		Json(Result<StreamChunk>),
 	}
 
 	futures::stream::unfold(
@@ -642,8 +691,9 @@ where
 			finish_reason: None,
 			error_message: None,
 			seen_line: false,
-			json: None,
-			event_data: Vec::new(),
+			json_mode: false,
+			event_data: String::new(),
+			event_started: false,
 		},
 		|mut st| async move {
 			loop {
@@ -657,12 +707,11 @@ where
 					return None;
 				}
 
-				if st.json.is_some() {
+				if st.json_mode {
 					match st.body.next().await {
 						Some(Ok(bytes)) => {
 							let bytes = bytes.as_ref();
-							let buffered = st.json.as_ref().map_or(0, |json| json.len());
-							if buffered.saturating_add(bytes.len()) > MAX_SSE_ACCUMULATED_BYTES {
+							if st.buf.len().saturating_add(bytes.len()) > MAX_SSE_ACCUMULATED_BYTES {
 								st.done = true;
 								return Some((
 									Err(ApiError::new(
@@ -674,9 +723,7 @@ where
 									st,
 								));
 							}
-							if let Some(json) = st.json.as_mut() {
-								json.extend_from_slice(bytes);
-							}
+							st.buf.extend_from_slice(bytes);
 							continue;
 						},
 						Some(Err(err)) => {
@@ -684,8 +731,7 @@ where
 							return Some((Err(err), st));
 						},
 						None => {
-							let json = st.json.take().expect("json mode");
-							match parse_completion_json(&json) {
+							match parse_completion_json(&st.buf) {
 								Ok(chunk) => {
 									record_terminal(
 										&chunk,
@@ -693,11 +739,12 @@ where
 										&mut st.finish_reason,
 										&mut st.error_message,
 									);
+									st.buf.clear();
 									st.pending.push_back(chunk);
 								},
 								Err(err) => {
 									st.done = true;
-									return Some((Err(with_json_body_detail(err, &json)), st));
+									return Some((Err(with_json_body_detail(err, &st.buf)), st));
 								},
 							}
 							continue;
@@ -709,8 +756,10 @@ where
 					let line_start = st.start;
 					let line_end = line_start + relative;
 					if !st.seen_line && line_looks_like_json(&st.buf[line_start..=line_end]) {
-						let json = st.buf[line_start..].to_vec();
-						if json.len() > MAX_SSE_ACCUMULATED_BYTES {
+						// Adopt the reusable buffer as the JSON body in
+						// place: drop only the consumed prefix before it,
+						// no copy of the body.
+						if st.buf.len() - line_start > MAX_SSE_ACCUMULATED_BYTES {
 							st.done = true;
 							return Some((
 								Err(ApiError::new(
@@ -722,27 +771,50 @@ where
 								st,
 							));
 						}
-						st.buf.clear();
+						st.buf.drain(..line_start);
 						st.start = 0;
 						st.seen_line = true;
-						st.json = Some(json);
+						st.json_mode = true;
 						continue;
 					}
-					let line_bytes = st.buf[line_start..line_end].to_vec();
-					let line_text = match std::str::from_utf8(&line_bytes) {
-						Ok(text) => text.to_string(),
-						Err(_) => {
-							st.done = true;
-							return Some((
-								Err(ApiError::new(
-									ErrorCode::Protocol,
-									"router SSE line is not UTF-8",
-								)),
-								st,
-							));
-						},
+					// Slice the line in place (no per-line copy). UTF-8 is
+					// validated only once the terminating `\n` (ASCII)
+					// has arrived, so a multi-byte character split across
+					// transport chunks is reassembled in `buf` first;
+					// invalid UTF-8 stays a protocol error, as before
+					// (never lossy).
+					let (action, non_whitespace) = {
+						let line_bytes = &st.buf[line_start..line_end];
+						let non_whitespace =
+							line_bytes.iter().any(|byte| !byte.is_ascii_whitespace());
+						let action = match std::str::from_utf8(line_bytes) {
+							Err(_) => LineAction::InvalidUtf8,
+							Ok(text) => {
+								let content = text.strip_suffix('\r').unwrap_or(text);
+								if content.trim().is_empty() {
+									LineAction::Blank
+								} else if let Some(range) = data_value_range(content) {
+									LineAction::Data(
+										line_start + range.start..line_start + range.end,
+									)
+								} else {
+									LineAction::Ignore
+								}
+							},
+						};
+						(action, non_whitespace)
 					};
-					if line_bytes.iter().any(|byte| !byte.is_ascii_whitespace()) {
+					if matches!(action, LineAction::InvalidUtf8) {
+						st.done = true;
+						return Some((
+							Err(ApiError::new(
+								ErrorCode::Protocol,
+								"router SSE line is not UTF-8",
+							)),
+							st,
+						));
+					}
+					if non_whitespace {
 						st.seen_line = true;
 					}
 					st.start = line_end + 1;
@@ -750,27 +822,34 @@ where
 						st.buf.clear();
 						st.start = 0;
 					}
-					let content = line_text.strip_suffix('\r').unwrap_or(&line_text);
-					if content.trim().is_empty() {
-						// Blank line dispatches the framed event.
-						match dispatch_event(&mut st.event_data) {
-							None => {},
-							Some(Ok(chunk)) => {
-								record_terminal(
-									&chunk,
-									&mut st.stop_reason,
-									&mut st.finish_reason,
-									&mut st.error_message,
-								);
-								st.pending.push_back(chunk);
-							},
-							Some(Err(err)) => {
-								st.done = true;
-								return Some((Err(err), st));
-							},
-						}
-					} else if let Some(value) = data_value(content) {
-						st.event_data.push(value);
+					match action {
+						LineAction::Blank => {
+							match dispatch_event(&mut st.event_data, &mut st.event_started) {
+								None => {},
+								Some(Ok(chunk)) => {
+									record_terminal(
+										&chunk,
+										&mut st.stop_reason,
+										&mut st.finish_reason,
+										&mut st.error_message,
+									);
+									st.pending.push_back(chunk);
+								},
+								Some(Err(err)) => {
+									st.done = true;
+									return Some((Err(err), st));
+								},
+							}
+						},
+						LineAction::Data(range) => {
+							// `range` lies inside the line validated above,
+							// at char boundaries derived from `&str`
+							// suffixes, so re-slicing cannot fail.
+							let value = std::str::from_utf8(&st.buf[range])
+								.expect("data range validated above");
+							push_event_data(&mut st.event_data, &mut st.event_started, value);
+						},
+						LineAction::Ignore | LineAction::InvalidUtf8 => {},
 					}
 					// Any other field line (`event:`/`id:`/`retry:`/unknown)
 					// is framing metadata and is ignored.
@@ -816,49 +895,67 @@ where
 						// reason or trailing usage trailer.
 						let mut tail_done = false;
 						if st.start < st.buf.len() {
-							let tail = st.buf[st.start..].to_vec();
-							if !st.seen_line && line_looks_like_json(&tail) {
-								match parse_completion_json(&tail) {
-									Ok(chunk) => {
-										record_terminal(
-											&chunk,
-											&mut st.stop_reason,
-											&mut st.finish_reason,
-											&mut st.error_message,
-										);
-										tail_done = chunk.is_done;
-										st.pending.push_back(chunk);
-									},
-									Err(err) => {
-										let error = with_json_body_detail(err, &tail);
-										return Some((Err(error), st));
-									},
+							// Slice the tail in place (no copy); only owned
+							// outcomes escape its borrow. UTF-8 validation
+							// stays a strict protocol error, as before.
+							let tail_start = st.start;
+							let tail_action = {
+								let tail = &st.buf[tail_start..];
+								if !st.seen_line && line_looks_like_json(tail) {
+									TailAction::Json(match parse_completion_json(tail) {
+										Ok(chunk) => Ok(chunk),
+										Err(err) => Err(with_json_body_detail(err, tail)),
+									})
+								} else {
+									match std::str::from_utf8(tail) {
+										Err(_) => TailAction::InvalidUtf8,
+										Ok(text) => {
+											let content = text.strip_suffix('\r').unwrap_or(text);
+											match data_value_range(content) {
+												Some(range) => TailAction::Data(
+													tail_start + range.start
+														..tail_start + range.end,
+												),
+												None => TailAction::Ignore,
+											}
+										},
+									}
 								}
-							} else {
-								match std::str::from_utf8(&tail) {
-									Err(_) => {
-										return Some((
-											Err(ApiError::new(
-												ErrorCode::Protocol,
-												"router SSE line is not UTF-8",
-											)),
-											st,
-										));
-									},
-									Ok(text) => {
-										let content = text.strip_suffix('\r').unwrap_or(text);
-										if let Some(value) = data_value(content) {
-											st.event_data.push(value);
-										}
-									},
-								}
+							};
+							match tail_action {
+								TailAction::Json(Ok(chunk)) => {
+									record_terminal(
+										&chunk,
+										&mut st.stop_reason,
+										&mut st.finish_reason,
+										&mut st.error_message,
+									);
+									tail_done = chunk.is_done;
+									st.pending.push_back(chunk);
+								},
+								TailAction::Json(Err(error)) => return Some((Err(error), st)),
+								TailAction::Data(range) => {
+									let value = std::str::from_utf8(&st.buf[range])
+										.expect("data range validated above");
+									push_event_data(&mut st.event_data, &mut st.event_started, value);
+								},
+								TailAction::InvalidUtf8 => {
+									return Some((
+										Err(ApiError::new(
+											ErrorCode::Protocol,
+											"router SSE line is not UTF-8",
+										)),
+										st,
+									));
+								},
+								TailAction::Ignore => {},
 							}
 							st.buf.clear();
 							st.start = 0;
 						}
 						// Dispatch any event still framed at EOF (the stream
 						// ended without its blank line).
-						match dispatch_event(&mut st.event_data) {
+						match dispatch_event(&mut st.event_data, &mut st.event_started) {
 							None => {},
 							Some(Ok(chunk)) => {
 								record_terminal(

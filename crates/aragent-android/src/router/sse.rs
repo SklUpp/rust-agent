@@ -354,6 +354,43 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn sse_stream_split_mid_line_and_mid_utf8_char_matches_unsplit() {
+		// `é` is 2 bytes and `→` is 3 bytes in UTF-8; split the
+		// transport chunks inside both characters (and thus also
+		// mid-line). The reassembled buffer must yield events
+		// identical to the unsplit stream.
+		let record = "data: {\"choices\":[{\"delta\":{\"content\":\"héllo→\"}}]}\n\ndata: [DONE]\n\n";
+		let bytes = record.as_bytes();
+		let mid_e = bytes.iter().position(|byte| *byte == 0xC3).expect("é lead byte") + 1;
+		let mid_arrow =
+			bytes.iter().position(|byte| *byte == 0xE2).expect("→ lead byte") + 1;
+		let split_chunks = vec![
+			Ok::<_, ApiError>(bytes[..mid_e].to_vec()),
+			Ok(bytes[mid_e..mid_arrow].to_vec()),
+			Ok(bytes[mid_arrow..].to_vec()),
+		];
+		let unsplit_chunks = vec![Ok::<_, ApiError>(bytes.to_vec())];
+
+		async fn contents(chunks: Vec<Result<Vec<u8>>>) -> Vec<(Option<String>, bool)> {
+			let mut stream = sse_stream(futures::stream::iter(chunks));
+			let mut events = Vec::new();
+			while let Some(chunk) = stream.next().await {
+				let chunk = chunk.expect("parsed");
+				events.push((chunk.content, chunk.is_done));
+			}
+			events
+		}
+
+		let split = contents(split_chunks).await;
+		let unsplit = contents(unsplit_chunks).await;
+		assert_eq!(split, unsplit, "split feeds must yield identical events");
+		assert_eq!(
+			split,
+			vec![(Some("héllo→".to_string()), false), (None, true)]
+		);
+	}
+
+	#[tokio::test]
 	async fn sse_stream_flushes_eof_tail_and_synthesizes_done_after_finish_reason() {
 		let chunks = vec![Ok::<_, ApiError>(
 			br#"data: {"choices":[{"delta":{"content":"tail"},"finish_reason":"stop"}]}"#.to_vec(),
