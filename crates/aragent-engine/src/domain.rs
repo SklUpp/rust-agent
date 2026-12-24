@@ -916,6 +916,7 @@ fn api_error_truncate_largest(error: &mut ApiError, target: usize) -> usize {
 
 fn tool_timeline_max_len(item: &TimelineItem) -> usize {
 	let TimelineItem::Tool {
+		arguments,
 		content,
 		details,
 		edit_context_before,
@@ -926,7 +927,8 @@ fn tool_timeline_max_len(item: &TimelineItem) -> usize {
 	else {
 		return 0;
 	};
-	let mut max = content.as_ref().map_or(0, String::len);
+	let mut max = value_string_max_len(arguments);
+	max = max.max(content.as_ref().map_or(0, String::len));
 	max = max.max(details.as_ref().map_or(0, value_string_max_len));
 	max = max.max(edit_context_before.as_ref().map_or(0, String::len));
 	max = max.max(edit_context_after.as_ref().map_or(0, String::len));
@@ -938,6 +940,7 @@ fn tool_timeline_max_len(item: &TimelineItem) -> usize {
 
 fn tool_timeline_truncate_largest(item: &mut TimelineItem, target: usize) -> usize {
 	let TimelineItem::Tool {
+		arguments,
 		content,
 		details,
 		edit_context_before,
@@ -948,6 +951,10 @@ fn tool_timeline_truncate_largest(item: &mut TimelineItem, target: usize) -> usi
 	else {
 		return 0;
 	};
+	let removed = value_truncate_largest(arguments, target);
+	if removed > 0 {
+		return removed;
+	}
 	if let Some(content) = content {
 		let removed = truncate_if_matches(content, target);
 		if removed > 0 {
@@ -2108,6 +2115,45 @@ mod tests {
 		);
 		assert_eq!(snapshot.stats.as_ref().expect("stats").turns, 3000, "count scalar untouched");
 		assert_eq!(snapshot.last_seq, Some(2999), "watermark scalar untouched");
+	}
+
+	#[test]
+	fn snapshot_elision_bounds_single_oversized_tool_arguments_row() {
+		let row = TimelineItem::Tool {
+			seq: 7,
+			ts: 70,
+			turn_id: "t-7".to_string(),
+			call_id: "c-7".to_string(),
+			name: "write".to_string(),
+			arguments: serde_json::json!({"path": "f.txt", "content": "x".repeat(600_000)}),
+			content: None,
+			error: None,
+			ok: false,
+			truncated: false,
+			details: None,
+			edit_context_before: None,
+			edit_context_after: None,
+			finished: false,
+			finished_at: None,
+		};
+		let mut snapshot = snapshot_with_timeline(vec![row]);
+		assert!(
+			snapshot_parcel_cost(&snapshot).expect("cost") > SNAPSHOT_PARCEL_BUDGET_BYTES,
+			"oversized arguments must start over budget"
+		);
+		snapshot.elide_to_parcel_budget();
+		let cost = snapshot_parcel_cost(&snapshot).expect("cost");
+		assert!(cost <= SNAPSHOT_PARCEL_BUDGET_BYTES, "cost {cost} over budget");
+		assert_eq!(snapshot.timeline.len(), 1, "single newest row retained");
+		match &snapshot.timeline[0] {
+			TimelineItem::Tool { arguments, .. } => {
+				assert!(
+					arguments.to_string().contains("truncated for snapshot budget"),
+					"arguments elided in place"
+				);
+			},
+			_ => panic!("expected tool row"),
+		}
 	}
 
 	#[test]
