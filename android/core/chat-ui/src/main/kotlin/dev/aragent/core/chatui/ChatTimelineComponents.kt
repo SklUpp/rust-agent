@@ -177,6 +177,7 @@ fun UserMessageBubble(
                     },
                 )
                 .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+            contentAlignment = Alignment.CenterStart,
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),

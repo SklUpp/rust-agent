@@ -261,12 +261,14 @@ fun ModelPickerSheet(
                 )
             } else {
                 val pickerListState = rememberLazyListState()
+                // Grouping/order only (favorites, recents, rest): no
+                // standalone section-label rows in the picker.
                 val groupedSections = listOfNotNull(
-                    groups.favorites.takeIf { it.isNotEmpty() }?.let { R.string.model_picker_favorites to it },
-                    groups.recents.takeIf { it.isNotEmpty() }?.let { R.string.model_picker_recent to it },
-                    groups.all.takeIf { it.isNotEmpty() }?.let { R.string.model_picker_all to it },
+                    groups.favorites.takeIf { it.isNotEmpty() },
+                    groups.recents.takeIf { it.isNotEmpty() },
+                    groups.all.takeIf { it.isNotEmpty() },
                 )
-                val pickerSections = if (searching) listOf(rankedModels) else groupedSections.map { it.second }
+                val pickerSections = if (searching) listOf(rankedModels) else groupedSections
                 LaunchedEffect(currentModel, query, models) {
                     val selectedIndex = filteredModels.indexOfFirst {
                         it.modelId == currentModel || it.label == currentModel
@@ -275,7 +277,6 @@ fun ModelPickerSheet(
                         var remaining = selectedIndex
                         var lazyIndex = 0
                         for (section in pickerSections) {
-                            if (!searching) lazyIndex++
                             if (remaining < section.size) {
                                 lazyIndex += remaining
                                 break
@@ -306,20 +307,7 @@ fun ModelPickerSheet(
                             )
                         }
                     } else {
-                        groupedSections.forEachIndexed { sectionIndex, (headerRes, section) ->
-                            stickyHeader(key = "model-header-$sectionIndex-$headerRes") {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        text = stringResource(headerRes),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.xs, vertical = LocalAragentSpacingTokens.current.xs),
-                                    )
-                                }
-                            }
+                        groupedSections.forEachIndexed { sectionIndex, section ->
                             itemsIndexed(
                                 items = section,
                                 key = { index, model -> "$sectionIndex\u0000${model.provider}\u0000${model.modelId}\u0000$index" },
@@ -350,15 +338,12 @@ private fun ModelPickerRow(
     onToggleFavorite: () -> Unit,
 ) {
     Surface(
-        // User rule: model list rows keep fill backgrounds; the only
-        // contour in the picker is on the active/selected row.
-        color = if (selected) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
+        // User rule: model list rows keep fill backgrounds; selected
+        // rows use the SAME fill as unselected — the only contour in
+        // the picker is the stronger outline on the selected row.
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = if (selected) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            BorderStroke(2.dp, MaterialTheme.colorScheme.outline)
         } else {
             null
         },

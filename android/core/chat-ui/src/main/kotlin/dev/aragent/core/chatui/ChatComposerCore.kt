@@ -60,8 +60,11 @@ fun ChatComposerCore(
     val canSend = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments)
     val cancellingDescription = stringResource(R.string.cancelling_turn)
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
+        // Blended/transparent dock: no common filled rectangle behind
+        // the field pill and buttons; the pill keeps its own 28dp
+        // shape and focus-only outline.
+        color = androidx.compose.ui.graphics.Color.Transparent,
+        tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
             .then(if (applyImePadding) Modifier.imePadding() else Modifier),

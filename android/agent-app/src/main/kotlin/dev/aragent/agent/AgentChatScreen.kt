@@ -66,6 +66,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -500,6 +501,7 @@ private fun ChatContent(
     val stickExitPx = remember(density) { with(density) { 320.dp.roundToPx() } }
     val scrimFadePx = remember(density) { with(density) { 15.dp.roundToPx() } }
     var scrimAlpha by remember(state.sessionId) { mutableFloatStateOf(0f) }
+    var scrolledAwayFromBottom by remember(state.sessionId) { mutableStateOf(false) }
     var stickToBottom by rememberSaveable(state.sessionId) { mutableStateOf(true) }
     var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
     val hapticFeedback = LocalHapticFeedback.current
@@ -575,7 +577,10 @@ private fun ChatContent(
             )
             // Same snapshot flow: thin 4dp scrim above the composer, alpha
             // fades in over the last 15dp from the feed bottom (see
-            // scrimAlphaFor). No gradient.
+            // scrimAlphaFor). When scrolled away from the bottom
+            // (canScrollForward), the taller gradient scrim at the render
+            // site takes over instead.
+            scrolledAwayFromBottom = total > 0 && listState.canScrollForward
             scrimAlpha = scrimAlphaFor(
                 distancePx = jumpSnapshot.distanceFromBottomPx,
                 fadePx = scrimFadePx,
@@ -780,11 +785,31 @@ private fun ChatContent(
                 }
             }
             }
-            // Thin solid scrim strip (4dp) directly above the composer
-            // dock: alpha 0 at the feed bottom, smoothstep to 1 by 15dp
-            // from bottom (see scrimAlphaFor). No gradient. Overlay only:
-            // no layout shift, no pointer handling.
-            if (scrimAlpha > 0f) {
+            // Scrim anchored at the bottom of the feed box (the edge
+            // directly above the composer dock). Pinned to the bottom:
+            // subtle 4dp strip, alpha 0 at the feed bottom ramping to 1
+            // by 15dp from bottom (see scrimAlphaFor). Scrolled away
+            // from the bottom (canScrollForward): a 48dp gradient from
+            // transparent to solid surfaceContainerHigh at the composer
+            // edge, so the fade stays visible instead of a near-black
+            // strip on the dark background. Overlay only: no layout
+            // shift, no pointer handling.
+            if (scrolledAwayFromBottom) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = scrimAlpha),
+                                ),
+                            ),
+                        ),
+                )
+            } else if (scrimAlpha > 0f) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
