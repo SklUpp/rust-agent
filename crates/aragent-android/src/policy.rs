@@ -42,27 +42,11 @@ impl BashAwarePolicy {
 			}
 		}
 		let inner = self.inner.evaluate("eval", args);
-		let stripped = strip_string_literals(code);
-		let squashed: String = stripped.chars().filter(|ch| !ch.is_whitespace()).collect();
-		let deny = ["rm-rf/", "rm-rf/*", "rm-rf~", "rm-rf$HOME", "rm-fr/", "rm-fr/*"]
-			.iter()
-			.any(|pattern| squashed.contains(pattern))
-			|| rootish_literal_arg(code, &["rmtree(", "os.remove(", "os.unlink(", ".unlink("]);
+		let toks = normalize_paren_callees(tokenize(code));
+		let (deny, prompt) = scan_eval_tokens(&toks);
 		if deny {
 			return PolicyAction::Deny;
 		}
-		let prompt = squashed.contains("os.system(")
-			|| squashed.contains("os.popen(")
-			|| squashed.contains("os.exec")
-			|| squashed.contains("os.spawn")
-			|| squashed.contains("subprocess.")
-			|| squashed.contains("pty.spawn(")
-			|| ["eval(", "exec(", "compile(", "__import__("]
-				.iter()
-				.any(|name| dynamic_call_arg(&squashed, name))
-			|| ["rmtree(", "os.remove(", "os.unlink(", ".unlink("]
-				.iter()
-				.any(|name| dynamic_call_arg(&squashed, name));
 		if prompt {
 			return if inner == PolicyAction::Deny {
 				PolicyAction::Deny
@@ -113,93 +97,440 @@ fn is_rootish_literal(value: &str) -> bool {
 	) || value.starts_with("~/")
 }
 
-/// Replace every string literal (quotes included) with `""` and blank
-/// comments, so pattern scans see code shape only. Heuristic limits:
-/// f-string `{...}` expressions are stripped with their literal,
-/// adjacent-literal concatenation (`"rm" "tree"`) and
+/// Small Python tokenizer for the eval vet. Strings become single
+/// `Str` tokens (value = decoded contents, approximately) and comments
+/// are dropped, so pattern scans never see string/comment interiors.
+/// Line continuations (backslash-newline outside strings) are removed.
+/// Known limits: f-string `{...}` expressions are treated as literal
+/// text, adjacent-literal concatenation (`"rm" "tree"`) and
 /// `getattr(os, "system")`-style indirection are not reconstructed —
 /// the dynamic-`eval`/`exec` prompt tier is the backstop for those.
-fn strip_string_literals(code: &str) -> String {
-	let chars: Vec<char> = code.chars().collect();
-	let mut out = String::with_capacity(code.len());
-	let mut index = 0;
-	while index < chars.len() {
-		let ch = chars[index];
-		if ch == '#' {
-			while index < chars.len() && chars[index] != '\n' {
-				out.push(' ');
-				index += 1;
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+	Ident(String),
+	Str(String),
+	Punct(char),
+}
+
+fn scan_string(chars: &[char], start: usize, raw: bool) -> (String, usize) {
+	let quote = chars[start];
+	let triple = start + 2 < chars.len() && chars[start + 1] == quote && chars[start + 2] == quote;
+	let mut i = start + if triple { 3 } else { 1 };
+	let mut value = String::new();
+	while i < chars.len() {
+		let ch = chars[i];
+		if !raw && ch == '\\' {
+			if i + 1 >= chars.len() {
+				value.push('\\');
+				i += 1;
+				break;
 			}
+			let esc = chars[i + 1];
+			if esc == '\n' {
+				i += 2;
+				continue;
+			}
+			if esc == '\r' {
+				i += if i + 2 < chars.len() && chars[i + 2] == '\n' {
+					3
+				} else {
+					2
+				};
+				continue;
+			}
+			match esc {
+				'x' | 'u' | 'U' => {
+					let n = match esc {
+						'x' => 2,
+						'u' => 4,
+						_ => 8,
+					};
+					let mut val: u32 = 0;
+					let mut ok = true;
+					let mut j = 0;
+					while j < n {
+						match chars.get(i + 2 + j).and_then(|c| c.to_digit(16)) {
+							Some(d) => {
+								val = val * 16 + d;
+								j += 1;
+							},
+							None => {
+								ok = false;
+								break;
+							},
+						}
+					}
+					if ok {
+						if let Some(c) = char::from_u32(val) {
+							value.push(c);
+						}
+						i += 2 + n;
+					} else {
+						value.push(esc);
+						i += 2;
+					}
+				},
+				'n' => {
+					value.push('\n');
+					i += 2;
+				},
+				't' => {
+					value.push('\t');
+					i += 2;
+				},
+				'r' => {
+					value.push('\r');
+					i += 2;
+				},
+				'0'..='7' => {
+					let mut val: u32 = 0;
+					let mut j = 0;
+					while j < 3 {
+						match chars.get(i + 1 + j).and_then(|c| c.to_digit(8)) {
+							Some(d) => {
+								val = val * 8 + d;
+								j += 1;
+							},
+							None => break,
+						}
+					}
+					if let Some(c) = char::from_u32(val) {
+						value.push(c);
+					}
+					i += 1 + j;
+				},
+				_ => {
+					value.push(esc);
+					i += 2;
+				},
+			}
+			continue;
+		}
+		if raw && ch == '\\' && i + 1 < chars.len() && chars[i + 1] == quote {
+			value.push('\\');
+			value.push(quote);
+			i += 2;
+			continue;
+		}
+		if triple {
+			if ch == quote && i + 2 < chars.len() && chars[i + 1] == quote && chars[i + 2] == quote {
+				return (value, i + 3);
+			}
+		} else {
+			if ch == quote {
+				return (value, i + 1);
+			}
+			if ch == '\n' {
+				break;
+			}
+		}
+		value.push(ch);
+		i += 1;
+	}
+	(value, i)
+}
+
+fn tokenize(code: &str) -> Vec<Tok> {
+	let chars: Vec<char> = code.chars().collect();
+	let mut toks = Vec::new();
+	let mut i = 0;
+	while i < chars.len() {
+		let ch = chars[i];
+		if ch.is_whitespace() {
+			i += 1;
+			continue;
+		}
+		if ch == '#' {
+			while i < chars.len() && chars[i] != '\n' {
+				i += 1;
+			}
+			continue;
+		}
+		if ch == '\\' {
+			if i + 1 < chars.len() && chars[i + 1] == '\n' {
+				i += 2;
+				continue;
+			}
+			if i + 2 < chars.len() && chars[i + 1] == '\r' && chars[i + 2] == '\n' {
+				i += 3;
+				continue;
+			}
+			toks.push(Tok::Punct('\\'));
+			i += 1;
+			continue;
+		}
+		if ch.is_alphabetic() || ch == '_' {
+			let start = i;
+			while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+				i += 1;
+			}
+			let word: String = chars[start..i].iter().collect();
+			let is_prefix = !word.is_empty()
+				&& word.len() <= 2
+				&& word
+					.bytes()
+					.all(|b| matches!(b.to_ascii_lowercase(), b'r' | b'b' | b'f' | b'u'));
+			if is_prefix && i < chars.len() && (chars[i] == '"' || chars[i] == '\'') {
+				let raw = word.bytes().any(|b| b.eq_ignore_ascii_case(&b'r'));
+				let (value, next) = scan_string(&chars, i, raw);
+				toks.push(Tok::Str(value));
+				i = next;
+				continue;
+			}
+			toks.push(Tok::Ident(word));
 			continue;
 		}
 		if ch == '"' || ch == '\'' {
-			out.push_str("\"\"");
-			let triple = index + 2 < chars.len() && chars[index + 1] == ch && chars[index + 2] == ch;
-			index += if triple { 3 } else { 1 };
-			while index < chars.len() {
-				if chars[index] == '\\' {
-					index += 2;
-					continue;
-				}
-				if triple {
-					if chars[index] == ch
-						&& index + 2 < chars.len()
-						&& chars[index + 1] == ch
-						&& chars[index + 2] == ch
-					{
-						index += 3;
-						break;
-					}
-				} else if chars[index] == ch {
-					index += 1;
-					break;
-				} else if chars[index] == '\n' {
-					break;
-				}
-				index += 1;
-			}
+			let (value, next) = scan_string(&chars, i, false);
+			toks.push(Tok::Str(value));
+			i = next;
 			continue;
 		}
-		out.push(ch);
-		index += 1;
+		if ch.is_ascii_digit() {
+			let start = i;
+			while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '.')
+			{
+				i += 1;
+			}
+			toks.push(Tok::Ident(chars[start..i].iter().collect()));
+			continue;
+		}
+		toks.push(Tok::Punct(ch));
+		i += 1;
 	}
-	out
+	toks
 }
 
-/// True when any `name(` call takes a root-ish string-literal first
-/// argument in the original code.
-fn rootish_literal_arg(code: &str, names: &[&str]) -> bool {
-	for name in names {
-		let mut rest = code;
-		while let Some(at) = rest.find(name) {
-			let arg = rest[at + name.len()..].trim_start();
-			if let Some(quote) = arg.chars().next().filter(|c| *c == '"' || *c == '\'') {
-				let body = &arg[quote.len_utf8()..];
-				if let Some(end) = body.find(quote)
-					&& is_rootish_literal(&body[..end])
-				{
-					return true;
+/// Collapse `(dotted.chain)(` (any number of wrapping parens) to the
+/// chain, so parenthesized callees like `(os.system)("id")` and
+/// `((os.popen))("id")` scan like plain calls.
+fn normalize_paren_callees(mut toks: Vec<Tok>) -> Vec<Tok> {
+	loop {
+		let mut collapsed: Option<(usize, usize, Vec<Tok>)> = None;
+		let mut i = 0;
+		while i < toks.len() {
+			if toks[i] != Tok::Punct('(') {
+				i += 1;
+				continue;
+			}
+			let mut j = i;
+			while j < toks.len() && toks[j] == Tok::Punct('(') {
+				j += 1;
+			}
+			let chain_start = j;
+			let mut k = j;
+			let mut ok = false;
+			if k < toks.len() {
+				if let Tok::Ident(_) = toks[k] {
+					ok = true;
+					k += 1;
+					while k + 1 < toks.len() && toks[k] == Tok::Punct('.') {
+						if let Tok::Ident(_) = toks[k + 1] {
+							k += 2;
+						} else {
+							ok = false;
+							break;
+						}
+					}
 				}
 			}
-			rest = &rest[at + name.len()..];
+			if !ok {
+				i += 1;
+				continue;
+			}
+			let chain_end = k;
+			let mut l = k;
+			while l < toks.len() && toks[l] == Tok::Punct(')') {
+				l += 1;
+			}
+			let opening = j - i;
+			let closing = l - chain_end;
+			if closing >= opening && l < toks.len() && toks[l] == Tok::Punct('(') {
+				collapsed = Some((i, l, toks[chain_start..chain_end].to_vec()));
+				break;
+			}
+			i += 1;
+		}
+		let Some((start, end, chain)) = collapsed else {
+			break;
+		};
+		for _ in toks.splice(start..end, chain) {}
+	}
+	toks
+}
+
+fn tok_ident<'a>(toks: &'a [Tok], idx: usize) -> Option<&'a str> {
+	match toks.get(idx) {
+		Some(Tok::Ident(s)) => Some(s),
+		_ => None,
+	}
+}
+
+fn tok_punct(toks: &[Tok], idx: usize, ch: char) -> bool {
+	matches!(toks.get(idx), Some(Tok::Punct(c)) if *c == ch)
+}
+
+/// Value of the first argument of the call whose `(` is at `lparen`
+/// when that argument (up to the top-level `,` or closing `)`) is
+/// exactly one string token, optionally wrapped in parens. `None`
+/// means the argument is dynamic (empty, a name/expression such as
+/// `"1" + x` or `"" + "/"`, or several tokens).
+fn single_str_first_arg(toks: &[Tok], lparen: usize) -> Option<String> {
+	let start = lparen + 1;
+	let mut depth = 0usize;
+	let mut end = start;
+	while end < toks.len() {
+		match &toks[end] {
+			Tok::Punct('(' | '[' | '{') => depth += 1,
+			Tok::Punct(')' | ']' | '}') => {
+				if depth == 0 {
+					break;
+				}
+				depth -= 1;
+			},
+			Tok::Punct(',') if depth == 0 => break,
+			_ => {},
+		}
+		end += 1;
+	}
+	let mut slice = &toks[start..end];
+	while slice.len() >= 2
+		&& slice[0] == Tok::Punct('(')
+		&& slice[slice.len() - 1] == Tok::Punct(')')
+	{
+		let mut d = 0usize;
+		let mut wraps = true;
+		for (pos, tok) in slice.iter().enumerate() {
+			match tok {
+				Tok::Punct('(') => d += 1,
+				Tok::Punct(')') => {
+					d -= 1;
+					if d == 0 && pos + 1 != slice.len() {
+						wraps = false;
+						break;
+					}
+				},
+				_ => {},
+			}
+		}
+		if !wraps || d != 0 {
+			break;
+		}
+		slice = &slice[1..slice.len() - 1];
+	}
+	match slice {
+		[Tok::Str(s)] => Some(s.clone()),
+		_ => None,
+	}
+}
+
+/// `rm -rf <rootish>` outside string literals/comments, adapted to
+/// tokens: `rm`, `-` plus a flag ident containing `r` and `f` (in
+/// either order/combination), then a rootish target.
+fn shell_rm_rf_rootish(toks: &[Tok]) -> bool {
+	for i in 0..toks.len() {
+		if tok_ident(toks, i) != Some("rm") {
+			continue;
+		}
+		let mut has_r = false;
+		let mut has_f = false;
+		let mut flags = has_r && has_f;
+		let mut j = i + 1;
+		while j < toks.len() && j <= i + 10 {
+			if tok_punct(toks, j, '-') {
+				if let Some(f) = tok_ident(toks, j + 1) {
+					if f.contains('r') {
+						has_r = true;
+					}
+					if f.contains('f') {
+						has_f = true;
+					}
+					flags = has_r && has_f;
+					j += 2;
+					continue;
+				}
+				j += 1;
+				continue;
+			}
+			if !flags {
+				break;
+			}
+			match &toks[j] {
+				Tok::Str(s) if is_rootish_literal(s) => return true,
+				Tok::Punct('/') => return true,
+				Tok::Punct('~') => return true,
+				Tok::Punct('$') if tok_ident(toks, j + 1) == Some("HOME") => return true,
+				_ => break,
+			}
 		}
 	}
 	false
 }
 
-/// True when a `name(` call in whitespace-squashed, literal-stripped
-/// code takes a non-literal (dynamic) first argument: after stripping,
-/// a literal argument starts with `""`, anything else is a name/expr.
-fn dynamic_call_arg(squashed: &str, name: &str) -> bool {
-	let mut rest = squashed;
-	while let Some(at) = rest.find(name) {
-		let arg = &rest[at + name.len()..];
-		if !arg.starts_with('"') {
-			return true;
+/// Scan the token stream once: (deny, prompt). Deny = root-ish
+/// literal deletion (`rmtree`/`os.remove`/`os.unlink`/`.unlink` with a
+/// single root-ish string arg, complete first arg only) or shell
+/// `rm -rf` of a root-ish target. Prompt = subprocess spawning chains
+/// and dynamic-argument `eval`/`exec`/`compile`/`__import__`/deletion
+/// calls. A deletion with a single non-rootish literal is neither.
+fn scan_eval_tokens(toks: &[Tok]) -> (bool, bool) {
+	let mut deny = shell_rm_rf_rootish(toks);
+	let mut prompt = false;
+	for i in 0..toks.len() {
+		// Dotted dangerous chains.
+		if tok_ident(toks, i) == Some("os") && tok_punct(toks, i + 1, '.') {
+			if let Some(attr) = tok_ident(toks, i + 2) {
+				if (attr == "system" || attr == "popen") && tok_punct(toks, i + 3, '(') {
+					prompt = true;
+				} else if attr.starts_with("exec")
+					|| attr.starts_with("spawn")
+					|| attr.starts_with("posix_spawn")
+				{
+					prompt = true;
+				}
+			}
 		}
-		rest = &rest[at + name.len()..];
+		if tok_ident(toks, i) == Some("subprocess")
+			&& tok_punct(toks, i + 1, '.')
+			&& tok_ident(toks, i + 2).is_some()
+		{
+			prompt = true;
+		}
+		if tok_ident(toks, i) == Some("pty")
+			&& tok_punct(toks, i + 1, '.')
+			&& tok_ident(toks, i + 2) == Some("spawn")
+			&& tok_punct(toks, i + 3, '(')
+		{
+			prompt = true;
+		}
+		// Calls: `(` at i with a callee ident just before it.
+		if !tok_punct(toks, i, '(') || i == 0 {
+			continue;
+		}
+		let Some(callee) = tok_ident(toks, i - 1) else {
+			continue;
+		};
+		let dotted = i >= 2 && tok_punct(toks, i - 2, '.');
+		let is_deletion = match callee {
+			"rmtree" => true,
+			"remove" => dotted && i >= 3 && tok_ident(toks, i - 3) == Some("os"),
+			"unlink" => dotted,
+			_ => false,
+		};
+		if is_deletion {
+			match single_str_first_arg(toks, i) {
+				Some(v) if is_rootish_literal(&v) => deny = true,
+				Some(_) => {},
+				None => prompt = true,
+			}
+		}
+		if !dotted && matches!(callee, "eval" | "exec" | "compile" | "__import__") {
+			if single_str_first_arg(toks, i).is_none() {
+				prompt = true;
+			}
+		}
 	}
-	false
+	(deny, prompt)
 }
 
 #[cfg(test)]
@@ -372,6 +703,53 @@ mod tests {
 		assert_eq!(eval("import os; os.remove(\"/\")"), PolicyAction::Deny);
 		// Project-local literal deletion is not in the deny tier.
 		assert_eq!(eval("import shutil; shutil.rmtree(\"build\")"), PolicyAction::Allow);
+	}
+
+	#[test]
+	fn eval_tokenizer_triple_quote_and_continuation_bypasses() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// Triple-quoted root-ish literals are single string tokens.
+		assert_eq!(eval(r##"import shutil; shutil.rmtree("""/""")"##), PolicyAction::Deny);
+		assert_eq!(eval("import shutil; shutil.rmtree('''/''')"), PolicyAction::Deny);
+		// Backslash-newline continuation outside strings is removed.
+		assert_eq!(eval("import os; os.\\\nsystem(cmd)"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_dynamic_arg_completeness() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// First arg is static only when it is exactly one string token.
+		assert_eq!(eval("eval(\"1\" + x)"), PolicyAction::Ask);
+		assert_eq!(eval("eval(\"1+1\")"), PolicyAction::Allow);
+		// Concatenated root-ish parts are dynamic: prompt, not deny.
+		assert_eq!(eval("shutil.rmtree(\"\" + \"/\")"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_parenthesized_callees() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		assert_eq!(eval("(os.system)(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("((os.popen))(\"id\")"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_never_scans_string_or_comment_interiors() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		assert_eq!(eval("print(\"shutil.rmtree('/')\")"), PolicyAction::Allow);
+		assert_eq!(eval("# shutil.rmtree(\"/\")\nprint(1)"), PolicyAction::Allow);
+		assert_eq!(eval("# os.system(\"id\")\nprint(1)"), PolicyAction::Allow);
+	}
+
+	#[test]
+	fn eval_posix_spawn_prompts() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		assert_eq!(eval("os.posix_spawn('/bin/true', [], {})"), PolicyAction::Ask);
+		assert_eq!(eval("os.posix_spawnp('true', [], {})"), PolicyAction::Ask);
 	}
 
 	#[test]
