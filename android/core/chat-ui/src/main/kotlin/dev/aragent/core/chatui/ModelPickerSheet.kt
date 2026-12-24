@@ -3,6 +3,7 @@ package dev.aragent.core.chatui
 import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -349,10 +350,17 @@ private fun ModelPickerRow(
     onToggleFavorite: () -> Unit,
 ) {
     Surface(
+        // User rule: model list rows keep fill backgrounds; the only
+        // contour in the picker is on the active/selected row.
         color = if (selected) {
-            MaterialTheme.colorScheme.secondaryContainer
+            MaterialTheme.colorScheme.surfaceContainerHigh
         } else {
             MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = if (selected) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        } else {
+            null
         },
         shape = MaterialTheme.shapes.small,
         modifier = Modifier
