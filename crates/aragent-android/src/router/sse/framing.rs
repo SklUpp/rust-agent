@@ -368,6 +368,11 @@ impl<'de> Deserialize<'de> for ChoicesWire {
 			Some(Value::Array(items)) => items
 				.into_iter()
 				.map(|item| {
+					if !matches!(item, Value::Object(_)) {
+						return Err(<D::Error as serde::de::Error>::custom(
+							"router choice must be a JSON object",
+						));
+					}
 					serde_json::from_value::<ChoiceWire>(item)
 						.map_err(|error| <D::Error as serde::de::Error>::custom(error.to_string()))
 				})
@@ -424,6 +429,11 @@ impl<'de> Deserialize<'de> for ToolCallsWire {
 			Some(Value::Array(items)) => items
 				.into_iter()
 				.map(|item| {
+					if !matches!(item, Value::Object(_)) {
+						return Err(<D::Error as serde::de::Error>::custom(
+							"router tool call must be a JSON object",
+						));
+					}
 					serde_json::from_value::<ToolCallWire>(item)
 						.map_err(|error| <D::Error as serde::de::Error>::custom(error.to_string()))
 				})
@@ -892,6 +902,12 @@ fn parse_sse_data(data: &str) -> Option<Result<StreamChunk>> {
 	if data == "[DONE]" {
 		return Some(Ok(empty_chunk(true)));
 	}
+	// serde_json accepts JSON arrays as positional structs
+	// (visit_seq); the typed path is object-only, anything else
+	// takes the legacy Value path with its exact outcomes.
+	if !data.starts_with('{') {
+		return parse_sse_data_value(data);
+	}
 	match serde_json::from_str::<ChunkEnvelope>(data) {
 		Ok(envelope) => envelope.into_streaming_chunk(),
 		Err(_) => parse_sse_data_value(data),
@@ -979,6 +995,12 @@ pub(crate) fn parse_sse_line(line: &str) -> Option<Result<StreamChunk>> {
 pub(crate) fn parse_completion_json(body: &[u8]) -> Result<StreamChunk> {
 	if body.iter().all(|byte| byte.is_ascii_whitespace()) {
 		return Err(ApiError::new(ErrorCode::Protocol, "router returned an empty response body"));
+	}
+	let first = body
+		.iter()
+		.find(|byte| !byte.is_ascii_whitespace());
+	if first != Some(&b'{') {
+		return parse_completion_json_value(body);
 	}
 	match serde_json::from_slice::<ChunkEnvelope>(body) {
 		Ok(envelope) => envelope.into_completion_chunk(),
