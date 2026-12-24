@@ -1739,7 +1739,7 @@ internal fun DiffFullViewDialog(
     onDismiss: () -> Unit,
 ) {
     val stats = diffStatsOf(lines)
-    var wrap by remember { mutableStateOf(true) }
+    var wrap by rememberSaveable { mutableStateOf(true) }
     val lineNumbers = remember(lines) { diffLineNumbers(lines) }
     Dialog(
         onDismissRequest = onDismiss,

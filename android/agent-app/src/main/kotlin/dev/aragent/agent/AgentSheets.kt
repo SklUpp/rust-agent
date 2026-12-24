@@ -58,6 +58,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clip
@@ -446,6 +447,25 @@ internal fun ApprovalCard(
     }
 }
 
+private fun askSelectionsSaver() = listSaver<Map<String, List<String>>, Any>(
+    save = { value -> value.flatMap { (id, chosen) -> listOf<Any>(id, chosen) } },
+    restore = { saved ->
+        @Suppress("UNCHECKED_CAST")
+        saved.chunked(2)
+            .filter { it.size == 2 }
+            .associate { (id, chosen) -> (id as String) to (chosen as List<String>) }
+    },
+)
+
+private fun askCustomsSaver() = listSaver<Map<String, String>, Any>(
+    save = { value -> value.flatMap { (id, text) -> listOf<Any>(id, text) } },
+    restore = { saved ->
+        saved.chunked(2)
+            .filter { it.size == 2 }
+            .associate { (id, text) -> (id as String) to (text as String) }
+    },
+)
+
 /**
  * Interactive `ask` prompt card (engine `ask.requested`): one selectable
  * option set per question (radio, or checkbox when `multi`) plus a free-text
@@ -458,8 +478,14 @@ internal fun AskCard(
     submitting: Boolean,
     onRespond: (List<UiAskAnswer>, Boolean) -> Unit,
 ) {
-    var selections by remember(ask.requestId) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
-    var customs by remember(ask.requestId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var selections by rememberSaveable(
+        ask.requestId,
+        saver = askSelectionsSaver(),
+    ) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var customs by rememberSaveable(
+        ask.requestId,
+        saver = askCustomsSaver(),
+    ) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var expanded by rememberSaveable(ask.requestId) { mutableStateOf(true) }
     val recommendedSuffix = stringResource(R.string.ask_recommended_suffix)
     val allAnswered = ask.questions.all { question ->
@@ -729,8 +755,8 @@ internal fun SessionsSheet(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var currentFolderOnly by rememberSaveable { mutableStateOf(false) }
-    var deleteTarget by remember { mutableStateOf<UiSession?>(null) }
-    var renameTarget by remember { mutableStateOf<UiSession?>(null) }
+    var deleteTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val canMutate = state.connected &&
         !state.connecting &&
@@ -942,8 +968,8 @@ internal fun SessionsSheet(
                                             viewModel.openSession(session.id)
                                         }
                                     },
-                                    onRename = { renameTarget = session },
-                                    onDelete = { deleteTarget = session },
+                                    onRename = { renameTargetId = session.id },
+                                    onDelete = { deleteTargetId = session.id },
                                 )
                                 if (isCurrent && pendingApprovalHead != null) {
                                     InlineApprovalRow(
@@ -964,19 +990,19 @@ internal fun SessionsSheet(
             }
         }
     }
-    val target = deleteTarget
+    val target = state.sessions.firstOrNull { it.id == deleteTargetId }
     if (target != null) {
         DeleteSessionDialog(
             session = target,
             canDelete = canMutate,
             onConfirm = {
-                deleteTarget = null
+                deleteTargetId = null
                 viewModel.deleteSession(target.id)
             },
-            onDismiss = { deleteTarget = null },
+            onDismiss = { deleteTargetId = null },
         )
     }
-    val rename = renameTarget
+    val rename = state.sessions.firstOrNull { it.id == renameTargetId }
     if (rename != null) {
         val initialTitle = rename.title.trim().ifBlank {
             workspaceDisplayName(rename.workspace).ifBlank { shortSessionId(rename.id) }
@@ -985,10 +1011,10 @@ internal fun SessionsSheet(
             session = rename,
             initialTitle = initialTitle,
             onConfirm = { newTitle ->
-                renameTarget = null
+                renameTargetId = null
                 viewModel.renameSession(rename.id, newTitle)
             },
-            onDismiss = { renameTarget = null },
+            onDismiss = { renameTargetId = null },
         )
     }
 }
