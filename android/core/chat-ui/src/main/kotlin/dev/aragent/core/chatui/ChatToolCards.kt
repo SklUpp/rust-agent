@@ -26,6 +26,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
@@ -112,6 +114,15 @@ internal fun toolElapsedLabel(tool: ToolRun): String? {
     if (elapsedMs < 1_000L) return null
     return formatDuration(elapsedMs)
 }
+
+/** Header title style for a tool card: the `think` tool renders italic
+ *  (mirroring the inline thinking block); every other tool keeps [base]. */
+internal fun toolTitleStyle(base: TextStyle, toolName: String): TextStyle =
+    if (toolName.equals("think", ignoreCase = true)) {
+        base.copy(fontStyle = FontStyle.Italic)
+    } else {
+        base
+    }
 
 /** Ticking elapsed label for a still-running tool, same [formatDuration]
  *  scale as the finished [toolElapsedLabel]; null when not running, when
@@ -426,7 +437,7 @@ fun ToolExecutionCard(
                             )
                         }
                     },
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), tool.name),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -582,7 +593,7 @@ fun GroupedToolExecutionCard(
                         )
                     }
                 },
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = toolTitleStyle(MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), first.name),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

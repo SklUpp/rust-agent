@@ -440,14 +440,15 @@ private fun ThinkingBlock(
     val scrollGate = remember(density) {
         ThresholdScrollGate(with(density) { THINKING_SCROLL_PARENT_THRESHOLD.toPx() })
     }
-    LaunchedEffect(scrollState.maxValue, message.thinking, expanded) {
+    LaunchedEffect(expanded) {
         if (expanded) {
-            scrollState.scrollTo(scrollState.maxValue)
+            scrollState.scrollTo(0)
         }
     }
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.small)
             .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.xxs),
     ) {
         Row(

@@ -10,6 +10,10 @@ import dev.aragent.core.nativebridge.NativeLog
 import dev.aragent.core.nativebridge.RouterClient
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -45,6 +49,12 @@ internal class AndroidAgentRuntime(
     private val stateMutex = Mutex()
     private var routerClient: RouterClient? = null
     private var routerLifecycle = 0L
+
+    // Router start runs fire-and-forget on this scope: startup must not
+    // block on router availability verification (the native start waits
+    // for readiness internally). Guarded by stateMutex.
+    private val routerStartScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var routerStartJob: Job? = null
 
     private val sessionPrefs by lazy {
         appContext.getSharedPreferences(PREFS_LAST_SESSION, Context.MODE_PRIVATE)
@@ -89,23 +99,22 @@ internal class AndroidAgentRuntime(
                 client = newClient
                 newClient.bind()
                 val stateDir = File(appContext.filesDir, "router").apply { mkdirs() }
-                val fallbackBaseUrl = RouterConfig.defaultBaseUrl()
-                val baseUrl = try {
-                    val status = newClient.start(
-                        RouterConfig.build(stateDir, apiKey, managementSecret, openCodeKey = credentials.openCodeKey),
-                    )
-                    val startedBaseUrl = RouterConfig.baseUrl(status)
-                    if (startedBaseUrl != null) {
-                        startedBaseUrl
-                    } else {
-                        NativeLog.w("router start failed: running loopback URL unavailable; using loopback fallback")
-                        fallbackBaseUrl
+                val baseUrl = RouterConfig.defaultBaseUrl()
+                // Fire-and-forget: do not block startup on the router
+                // becoming available/ready. The native start still runs
+                // (and internally waits for readiness), but connect()
+                // proceeds to bind/init the engine with the loopback
+                // base URL right away; router status polling and the
+                // provider sheet surface later failures.
+                routerStartJob = routerStartScope.launch {
+                    runCatching {
+                        newClient.start(
+                            RouterConfig.build(stateDir, apiKey, managementSecret, openCodeKey = credentials.openCodeKey),
+                        )
+                    }.onFailure { failure ->
+                        if (failure is CancellationException) throw failure
+                        NativeLog.w("router start failed: ${failure.message}")
                     }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Throwable) {
-                    NativeLog.w("router start failed; using loopback fallback")
-                    fallbackBaseUrl
                 }
                 currentCoroutineContext().ensureActive()
 
@@ -177,6 +186,8 @@ internal class AndroidAgentRuntime(
                 _disconnected.value = false
                 Result.success(Unit)
             } catch (error: Throwable) {
+                routerStartJob?.cancel()
+                routerStartJob = null
                 runCatching { proxy?.shutdown() }
                 if (bound) conn?.let { runCatching { appContext.unbindService(it) } }
                 runCatching { client?.stop() }
@@ -368,6 +379,8 @@ internal class AndroidAgentRuntime(
 
     private fun cleanupLocked() {
         routerLifecycle++
+        routerStartJob?.cancel()
+        routerStartJob = null
         val proxy = service
         service = null
         runCatching { proxy?.shutdown() }

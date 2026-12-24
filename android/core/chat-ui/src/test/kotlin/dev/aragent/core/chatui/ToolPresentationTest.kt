@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import org.junit.Test
 
 class ToolPresentationTest {
@@ -677,6 +679,18 @@ class ToolPresentationTest {
         assertNull(runningElapsedLabel(running, nowMs = 1_999L))
         assertEquals("1s", runningElapsedLabel(running, nowMs = 2_000L))
         assertEquals("1.5s", runningElapsedLabel(running, nowMs = 2_500L))
+    }
+
+    // ---- think tool header renders italic; other tools unchanged ----
+
+    @Test
+    fun toolTitleStyleItalicOnlyForThink() {
+        val base = TextStyle(fontSize = androidx.compose.ui.unit.TextUnit.Unspecified)
+        assertEquals(FontStyle.Italic, toolTitleStyle(base, "think").fontStyle)
+        assertEquals(FontStyle.Italic, toolTitleStyle(base, "THINK").fontStyle)
+        assertEquals(base, toolTitleStyle(base, "read"))
+        assertEquals(base, toolTitleStyle(base, "thinking"))
+        assertEquals(base, toolTitleStyle(base, ""))
     }
 
     // ---- ast_edit: single diff + Proposed segment gating ----
