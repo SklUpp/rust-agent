@@ -84,7 +84,7 @@ impl<'de> Deserialize<'de> for EvalBackendId {
 				formatter.write_str("an eval backend id (python or py)")
 			}
 
-			fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self, E> {
+			fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
 				EvalLanguage::from_wire(value).map(EvalBackendId).ok_or_else(|| {
 					E::custom(format!("unknown eval backend id `{value}`"))
 				})

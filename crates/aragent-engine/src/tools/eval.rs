@@ -344,7 +344,7 @@ mod tests {
 			});
 			match &self.respond {
 				Ok(outcome) => Ok(outcome.clone()),
-				Err((code, message)) => Err(ApiError::new(*code, message.clone())),
+				Err((code, message)) => Err(ApiError::new(code.clone(), message.clone())),
 			}
 		}
 	}
