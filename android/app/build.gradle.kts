@@ -8,6 +8,9 @@ if (providers.gradleProperty("baselineProfile").orNull == "true") {
     apply(plugin = "androidx.baselineprofile")
 }
 
+val appVersionCode = providers.gradleProperty("aragent.versionCode").get().toInt()
+val appVersionName = providers.gradleProperty("aragent.versionName").get()
+
 android {
     namespace = "dev.aragent.app"
     compileSdk = 37
@@ -17,8 +20,8 @@ android {
         applicationId = "dev.aragent.app"
         minSdk = 26
         targetSdk = 28
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         ndk {
             abiFilters += "arm64-v8a"

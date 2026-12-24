@@ -3,6 +3,9 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val appVersionCode = providers.gradleProperty("aragent.versionCode").get().toInt()
+val appVersionName = providers.gradleProperty("aragent.versionName").get()
+
 android {
     namespace = "dev.aragent.agent"
     compileSdk = 37
@@ -12,8 +15,8 @@ android {
         applicationId = "dev.aragent.agent"
         minSdk = 26
         targetSdk = 28
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         ndk {
             abiFilters += "arm64-v8a"

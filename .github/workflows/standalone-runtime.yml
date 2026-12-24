@@ -33,9 +33,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_TOOLCHAIN: nightly-2026-08-08
-  NDK_VERSION: r27c
-  ANDROID_API: "24"
 
 jobs:
   test-host:
@@ -44,6 +41,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
       - name: Setup Rust toolchain
         uses: ./.github/actions/setup-rust
         with:
@@ -103,6 +109,15 @@ jobs:
             cmd: cargo nextest run --locked -p aragent --features test-support --test mcp_filesystem_smoke
     steps:
       - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
       - name: Setup Rust toolchain
         uses: ./.github/actions/setup-rust
         with:
@@ -119,6 +134,15 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
       - name: Setup Rust toolchain
         id: setup-rust
         uses: ./.github/actions/setup-rust
@@ -175,6 +199,15 @@ jobs:
         feature: [local-embeddings, direct-providers]
     steps:
       - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
       - name: Setup Rust toolchain
         id: setup-rust
         uses: ./.github/actions/setup-rust

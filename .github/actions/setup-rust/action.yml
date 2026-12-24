@@ -6,7 +6,7 @@ description: >-
 inputs:
   toolchain:
     required: true
-    description: Rust toolchain name (for example nightly-2026-08-08)
+    description: Rust toolchain name (from .github/versions.env via workflow env)
   target:
     required: false
     default: ""
@@ -33,6 +33,10 @@ inputs:
     required: false
     default: "false"
     description: Cache the Android NDK before installing it when "true"
+  versions-file:
+    required: false
+    default: ".github/versions.env"
+    description: KEY=VALUE file loaded into GITHUB_ENV before any other step (empty skips)
 
 outputs:
   ndk-path:
@@ -42,6 +46,20 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Load shared toolchain versions
+      if: inputs.versions-file != ''
+      shell: bash
+      env:
+        VERSIONS_FILE: ${{ inputs.versions-file }}
+      run: |
+        set -euo pipefail
+        test -f "$VERSIONS_FILE"
+        while IFS='=' read -r key value || [ -n "$key" ]; do
+          case "$key" in ''|'#'*) continue ;; esac
+          value="${value%$'\r'}"
+          value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+          printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+        done < "$VERSIONS_FILE"
     - name: Cache Rust toolchain
       uses: actions/cache@v6
       with:

@@ -3,8 +3,8 @@ name: Android APK
 # Standalone Android APK agent: Rust host tests, Go router tests, 16 KB-aligned
 # native libs (libaragent.so + librouter.so), PEP 738 CPython and QuickJS-ng
 # eval runtimes (libaragent_py.so/libaragent_qjs.so + python314.zip), D83
-# license audit, and the debug APK built by Gradle. Mirrors
-# standalone-runtime.yml toolchain/NDK pins. Go is pinned to 1.26.10 matching
+# license audit, and the debug APK built by Gradle. Toolchain/NDK/Go pins live
+# in .github/versions.env (loaded per job after checkout). Go matches
 # CLIProxyAPI v8.1.17; Android builds pass -checklinkname=0 because
 # wlynxg/anet uses //go:linkname for net.zoneCache.
 on:
@@ -29,10 +29,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_TOOLCHAIN: nightly-2026-08-08
-  NDK_VERSION: r27c
-  ANDROID_API: "24"
-  GO_VERSION: "1.26.10"
 
 jobs:
   rust-host-tests:
@@ -41,6 +37,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
       - name: Setup Rust toolchain
         uses: ./.github/actions/setup-rust
         with:
@@ -60,6 +65,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
       - name: Setup Rust toolchain
         uses: ./.github/actions/setup-rust
         with:
@@ -78,6 +92,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
       - name: Install Go
         uses: actions/setup-go@v5
         with:
@@ -142,6 +165,15 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
       - name: Setup Rust toolchain
         id: setup-rust
         uses: ./.github/actions/setup-rust
@@ -206,6 +238,15 @@ jobs:
       QUICKJS_NG_URL: "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz"
     steps:
       - uses: actions/checkout@v4
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
       - name: Install NDK ${{ env.NDK_VERSION }}
         uses: nttld/setup-ndk@v1
         id: setup-ndk
@@ -405,6 +446,15 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v4
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
       - name: Install cargo-deny and cargo-about
         uses: taiki-e/install-action@v2
         with:
@@ -786,6 +836,15 @@ jobs:
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
