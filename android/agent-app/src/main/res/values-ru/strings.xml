@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_todo_expand">Показать список задач</string>
+    <string name="chat_todo_collapse">Скрыть список задач</string>
+</resources>

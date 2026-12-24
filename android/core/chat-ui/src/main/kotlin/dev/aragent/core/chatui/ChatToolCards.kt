@@ -520,7 +520,7 @@ internal fun CopyIconButton(
 /** Two-stroke angle glyph: two adjacent sides, no third side; apex down
  *  when collapsed, up when expanded (user rule, 2026-12-24). */
 @Composable
-internal fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier) {
+fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier) {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier = modifier.size(LocalAragentDimensTokens.current.iconSm)) {
         val stroke = 1.5.dp.toPx()

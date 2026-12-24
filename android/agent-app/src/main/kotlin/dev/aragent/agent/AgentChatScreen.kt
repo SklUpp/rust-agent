@@ -97,6 +97,7 @@ import java.util.Locale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aragent.core.chatui.AssistantMessageCard
+import dev.aragent.core.chatui.ChevronGlyph
 import dev.aragent.core.chatui.ChatComposerCore
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
@@ -1520,9 +1521,12 @@ private fun CorruptBanner(state: AgentChatUiState) {
 
 @Composable
 private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifier) {
-    // Compact only: the source todo card in the timeline owns the full
-    // per-phase list (items are derived from that card, see
-    // latestTodoItems), so an expandable duplicate list here is dropped.
+    // Collapsed: summary row (current item + done/total). Expanded:
+    // the full per-item list from the source todo card (see
+    // latestTodoItems) inside this same bar. The button only exists
+    // when there is more than the summary shows (items.size > 1).
+    var listExpanded by rememberSaveable { mutableStateOf(false) }
+    val canExpand = items.size > 1
     val current = items.firstOrNull { it.status == "in_progress" }
         ?: items.firstOrNull { it.status == "blocked" }
         ?: items.firstOrNull { it.status == "pending" }
@@ -1532,25 +1536,94 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, modifier: Modifier = Modifi
         shape = MaterialTheme.shapes.small,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
-        ) {
-            Text(
-                text = current?.content ?: stringResource(R.string.chat_todo_done),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = "$doneCount/${items.size}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+            ) {
+                Text(
+                    text = current?.content ?: stringResource(R.string.chat_todo_done),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "$doneCount/${items.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                if (canExpand) {
+                    IconButton(
+                        onClick = { listExpanded = !listExpanded },
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        ChevronGlyph(
+                            expanded = listExpanded,
+                            modifier = Modifier.semantics {
+                                contentDescription = stringResource(
+                                    if (listExpanded) R.string.chat_todo_collapse else R.string.chat_todo_expand,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+            if (listExpanded && canExpand) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 248.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = LocalAragentSpacingTokens.current.sm),
+                ) {
+                    items.forEach { item ->
+                        // Summary-surface states: done dimmed, pending
+                        // dimmer, in_progress bright, blocked bright
+                        // with an error glyph (no strikethrough here —
+                        // the timeline todo card owns that treatment).
+                        val itemColor = when (item.status) {
+                            "in_progress", "blocked" -> MaterialTheme.colorScheme.onSurface
+                            "completed", "abandoned" -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                        ) {
+                            Text(
+                                text = when (item.status) {
+                                    "completed" -> "✓"
+                                    "in_progress" -> "●"
+                                    "blocked" -> "!"
+                                    "abandoned" -> "—"
+                                    else -> "○"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (item.status == "blocked") {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    itemColor
+                                },
+                            )
+                            Text(
+                                text = if (item.blocker.isNotBlank()) "${item.content} — ${item.blocker}" else item.content,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = itemColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
