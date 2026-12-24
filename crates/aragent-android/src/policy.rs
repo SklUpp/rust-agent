@@ -1441,10 +1441,18 @@ mod tests {
 		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
 		// N13: a nested same-quote format string inside a field is
 		// scanned recursively, not opaquely to the next same quote.
-		let code = r#"x = f"{f"{ "{" }"}"}"; os.system("id")"#;
+		let code = concat!(
+			"x = f\"", "{", "f\"", "{", " \"{\" ", "}", "\"", "}", "\"", "; os.system(\"id\")"
+		);
 		assert_eq!(eval(code), PolicyAction::Ask, "tokens: {:?}", tokenize(code));
-		assert_eq!(eval(r#"x = f"{f"{ "{" }"}"}"; shutil.rmtree("/")"#), PolicyAction::Deny);
-		assert_eq!(eval(r#"x = f"{rf"{ "{" }"}"}"; os.system("id")"#), PolicyAction::Ask);
+		let deny_code = concat!(
+			"x = f\"", "{", "f\"", "{", " \"{\" ", "}", "\"", "}", "\"", "; shutil.rmtree(\"/\")"
+		);
+		assert_eq!(eval(deny_code), PolicyAction::Deny);
+		let rf_code = concat!(
+			"x = f\"", "{", "rf\"", "{", " \"{\" ", "}", "\"", "}", "\"", "; os.system(\"id\")"
+		);
+		assert_eq!(eval(rf_code), PolicyAction::Ask);
 		// Regression: a nested plain string in the field stays opaque.
 		assert_eq!(eval("x = f\"{'{'}\"; os.system(\"id\")"), PolicyAction::Ask);
 		assert_eq!(eval("x = f\"{'{'}\"; shutil.rmtree(\"/\")"), PolicyAction::Deny);
