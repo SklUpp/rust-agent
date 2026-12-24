@@ -236,11 +236,22 @@ fn scan_string(
 	let mut i = start + if triple { 3 } else { 1 };
 	let mut value = String::new();
 	let mut resolved = true;
-	// Replacement-field brace depth for `f`/`t` strings (PEP 701):
-	// `{` increments, `}` decrements, `{{`/`}}` at literal depth are
-	// escaped braces. Only the depth==0 newline rule uses it; field
-	// interiors stay literal text in `value` by design.
-	let mut brace_depth = 0usize;
+	// Replacement-field state stack for `f`/`t` strings (PEP 701):
+	// `{` pushes a field, the matching `}` pops it, `{{`/`}}` at
+	// literal depth are escaped braces. Only a non-empty stack
+	// affects the depth==0 newline rule; field interiors stay
+	// literal text in `value` by design. Each field tracks whether
+	// its format-spec (`:`) has started and its bracket/brace depth,
+	// so a `:` inside brackets, a nested string, or a dict literal
+	// does not start the spec, and quotes inside the spec (literal
+	// text) are not misread as nested strings. Fields nested in a
+	// spec (`{x:{width}}`) get a fresh expr state.
+	struct FieldState {
+		in_spec: bool,
+		bracket_depth: usize,
+		inner_braces: usize,
+	}
+	let mut field_stack: Vec<FieldState> = Vec::new();
 	while i < chars.len() {
 		let ch = chars[i];
 		if !raw && ch == '\\' {
@@ -260,6 +271,17 @@ fn scan_string(
 				} else {
 					2
 				};
+				continue;
+			}
+			// N10: `\{`/`\}` in a non-raw format string must not
+			// swallow the brace as an escape payload — that would
+			// desync the field depth and a newline inside the field
+			// would break out of the string. Emit the backslash and
+			// advance one char so brace handling sees the brace next
+			// iteration. Even runs (`\\{`) already pair-consume.
+			if format_string && (esc == '{' || esc == '}') {
+				value.push('\\');
+				i += 1;
 				continue;
 			}
 			if esc == 'N' {
@@ -362,11 +384,13 @@ fn scan_string(
 			continue;
 		}
 		if format_string {
-			if brace_depth > 0 && (ch == '"' || ch == '\'') {
-				// Nested string inside a replacement field: scan it
-				// opaquely to its closing quote (triple-quoted nested
+			let top_in_spec = field_stack.last().map_or(false, |f| f.in_spec);
+			if !top_in_spec && !field_stack.is_empty() && (ch == '"' || ch == '\'') {
+				// Nested string inside a replacement field expr: scan
+				// it opaquely to its closing quote (triple-quoted nested
 				// strings allowed, no newline break), so quotes and
-				// braces inside it never affect the field depth.
+				// braces inside it never affect the field state. Not in
+				// spec mode: there quotes are literal text (N11).
 				let nested_quote = ch;
 				let nested_triple =
 					i + 2 < chars.len() && chars[i + 1] == nested_quote && chars[i + 2] == nested_quote;
@@ -407,30 +431,62 @@ fn scan_string(
 				}
 				continue;
 			}
+			if top_in_spec && (ch == '"' || ch == '\'') {
+				// N11: a quote in a format spec is literal text, never
+				// a nested string (nor the outer closing quote).
+				value.push(ch);
+				i += 1;
+				continue;
+			}
 			if ch == '{' {
-				// `{{` at literal depth is an escaped brace, not a field.
-				if brace_depth == 0 && i + 1 < chars.len() && chars[i + 1] == '{' {
-					value.push('{');
-					value.push('{');
-					i += 2;
-					continue;
+				if field_stack.is_empty() {
+					// `{{` at literal depth is an escaped brace, not a field.
+					if i + 1 < chars.len() && chars[i + 1] == '{' {
+						value.push('{');
+						value.push('{');
+						i += 2;
+						continue;
+					}
+					field_stack.push(FieldState { in_spec: false, bracket_depth: 0, inner_braces: 0 });
+				} else if top_in_spec {
+					// Nested replacement field in a spec: fresh expr state.
+					field_stack.push(FieldState { in_spec: false, bracket_depth: 0, inner_braces: 0 });
+				} else if let Some(top) = field_stack.last_mut() {
+					// Dict/set brace inside the expr, not a field.
+					top.inner_braces += 1;
 				}
-				brace_depth += 1;
 				value.push(ch);
 				i += 1;
 				continue;
 			}
 			if ch == '}' {
-				if brace_depth == 0 && i + 1 < chars.len() && chars[i + 1] == '}' {
-					value.push('}');
-					value.push('}');
-					i += 2;
-					continue;
+				if field_stack.is_empty() {
+					if i + 1 < chars.len() && chars[i + 1] == '}' {
+						value.push('}');
+						value.push('}');
+						i += 2;
+						continue;
+					}
+				} else if field_stack.last().map_or(0, |f| f.inner_braces) > 0 {
+					if let Some(top) = field_stack.last_mut() {
+						top.inner_braces -= 1;
+					}
+				} else {
+					field_stack.pop();
 				}
-				brace_depth = brace_depth.saturating_sub(1);
 				value.push(ch);
 				i += 1;
 				continue;
+			}
+			if let Some(top) = field_stack.last_mut() {
+				if !top.in_spec {
+					match ch {
+						'(' | '[' => top.bracket_depth += 1,
+						')' | ']' => top.bracket_depth = top.bracket_depth.saturating_sub(1),
+						':' if top.bracket_depth == 0 && top.inner_braces == 0 => top.in_spec = true,
+						_ => {},
+					}
+				}
 			}
 		}
 		if triple {
@@ -444,7 +500,7 @@ fn scan_string(
 			// PEP 701: a newline inside a replacement field does not
 			// terminate a single-line format string; at literal
 			// depth it is the usual unterminated-string recovery.
-			if ch == '\n' && !(format_string && brace_depth > 0) {
+			if ch == '\n' && !(format_string && !field_stack.is_empty()) {
 				break;
 			}
 		}
@@ -1222,6 +1278,56 @@ mod tests {
 		// `t` strings are recognized prefixes, treated like `f`.
 		assert_eq!(eval("t\"{x}\"; os.system(\"id\")"), PolicyAction::Ask);
 		assert_eq!(eval("x = t\"{(\n1+1\n)}\"; os.system(\"id\")"), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn eval_tokenizer_escaped_brace_in_format_field_does_not_swallow_trailing_code() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// N10: `\{` must not swallow the brace as an escape payload;
+		// the field still opens, so newlines inside it do not break
+		// out of the string and trailing code still scans.
+		assert_eq!(
+			eval(
+				r#"x = f"\{(
+1+1
+)}"; os.system("id")"#
+			),
+			PolicyAction::Ask
+		);
+		assert_eq!(
+			eval(
+				r#"x = f"\{(
+1+1
+)}"; shutil.rmtree("/")"#
+			),
+			PolicyAction::Deny
+		);
+		assert_eq!(
+			eval(
+				r#"x = f"\{(
+1+1
+)\}"; os.system("id")"#
+			),
+			PolicyAction::Ask
+		);
+	}
+
+	#[test]
+	fn eval_tokenizer_format_spec_quote_does_not_swallow_trailing_code() {
+		let policy = eval_policy(PolicyAction::Allow);
+		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
+		// N11: a quote inside a format spec is literal text, not a
+		// nested string, so it cannot consume the rest of the line.
+		assert_eq!(eval("x = f\"{1:'>5}\"; os.system(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval(r#"x = f"""{1:'>5}"""; shutil.rmtree("/")"#), PolicyAction::Deny);
+		// A nested field inside the spec gets a fresh expr state.
+		assert_eq!(eval("x = f\"{x:{width}}\"; os.system(\"id\")"), PolicyAction::Ask);
+		// Symmetric quotes: double quote in the spec of a single-quoted string.
+		assert_eq!(eval("x = f'{1:\">5\"}'; os.system(\"id\")"), PolicyAction::Ask);
+		// Regression: a nested string in the expr part stays opaque.
+		assert_eq!(eval("x = f\"{'}'}\"; os.system(\"id\")"), PolicyAction::Ask);
+		assert_eq!(eval("x = f\"{1:>5}\""), PolicyAction::Allow);
 	}
 
 	#[test]
