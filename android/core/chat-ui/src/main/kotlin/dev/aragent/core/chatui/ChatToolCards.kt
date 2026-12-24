@@ -768,6 +768,7 @@ private fun ExpandedToolPreview(
                 showAll = showAllPayload,
                 onShowAll = { showAllPayload = true },
                 wrap = toolName.equals("write", ignoreCase = true),
+                fontStyle = if (toolName.equals("think", ignoreCase = true)) FontStyle.Italic else FontStyle.Normal,
             )
         }
         if (!diffLines.isNullOrEmpty()) {
@@ -919,11 +920,12 @@ private fun CappedVerbatimSection(
     onShowAll: () -> Unit,
     keepTail: Boolean = false,
     wrap: Boolean = false,
+    fontStyle: FontStyle = FontStyle.Normal,
     modifier: Modifier = Modifier,
 ) {
     val allLines = remember(text) { splitVerbatimLines(text) }
     val visibleText = visibleVerbatimLines(allLines, showAll, keepTail, EXPANDED_LINE_CAP).joinToString("\n")
-    VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth(), wrap = wrap)
+    VerbatimSection(text = visibleText, color = color, modifier = modifier.fillMaxWidth(), wrap = wrap, fontStyle = fontStyle)
     if (!showAll && allLines.size > EXPANDED_LINE_CAP) {
         ShowAllLinesRow(total = allLines.size) { onShowAll() }
     }
@@ -1143,6 +1145,7 @@ private fun VerbatimSection(
     color: Color,
     modifier: Modifier = Modifier,
     wrap: Boolean = false,
+    fontStyle: FontStyle = FontStyle.Normal,
 ) {
     Box(modifier = modifier) {
         if (text.isNotEmpty()) {
@@ -1157,7 +1160,7 @@ private fun VerbatimSection(
                     lines.forEach { line ->
                         Text(
                             text = line.ifEmpty { " " },
-                            style = AragentMono.label,
+                            style = AragentMono.label.copy(fontStyle = fontStyle),
                             color = color,
                             softWrap = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -1171,7 +1174,7 @@ private fun VerbatimSection(
                         lines.forEach { line ->
                             Text(
                                 text = line.ifEmpty { " " },
-                                style = AragentMono.label,
+                                style = AragentMono.label.copy(fontStyle = fontStyle),
                                 color = color,
                                 softWrap = false,
                             )

@@ -461,7 +461,7 @@ private fun ThinkingBlock(
             Text(
                 text = thinkingDurationLabel(null)?.let { stringResource(R.string.thought_for_duration, it) }
                     ?: stringResource(R.string.thinking_label),
-                style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
+                style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
@@ -506,7 +506,7 @@ private fun ThinkingBlock(
 private fun ThinkingText(message: ChatMessage) {
     Text(
         text = message.thinking,
-        style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
+        style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
         // AragentAlpha tops out at alpha60; ~75% requested, literal here.
         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
         modifier = Modifier.fillMaxWidth(),
