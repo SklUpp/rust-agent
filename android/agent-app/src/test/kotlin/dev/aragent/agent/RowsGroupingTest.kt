@@ -15,37 +15,50 @@ class RowsGroupingTest {
     private fun assistant(id: String) =
         ChatTimelineItem.Message(ChatMessage(id = id, role = "assistant", text = "done"))
 
-    private fun tool(id: String, name: String) =
-        ChatTimelineItem.Tool(ToolRun(id = id, name = name, args = "{}", running = false))
+    private fun thinkingOnly(id: String, thinking: String, streaming: Boolean = false) =
+        ChatTimelineItem.Message(
+            ChatMessage(id = id, role = "assistant", text = "", thinking = thinking, streaming = streaming),
+        )
 
-    private fun groupsOf(rows: List<TimelineRow>): List<TimelineRow.ToolGroup> =
-        rows.filterIsInstance<TimelineRow.ToolGroup>()
+    private fun tool(id: String, name: String, running: Boolean = false) =
+        ChatTimelineItem.Tool(ToolRun(id = id, name = name, args = "{}", running = running))
+
+    private fun digestsOf(rows: List<TimelineRow>): List<TimelineRow.TurnDigest> =
+        rows.filterIsInstance<TimelineRow.TurnDigest>()
+
+    private fun toolEntriesOf(rows: List<TimelineRow>): List<TimelineRow.Entry> =
+        rows.filterIsInstance<TimelineRow.Entry>().filter { it.entry is ChatTimelineItem.Tool }
 
     @Test
-    fun consecutiveContextToolsMergeIntoOneGroup() {
+    fun consecutiveToolsFormOneDigestAtRunPosition() {
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), tool("t2", "grep"), assistant("a1")),
             running = true,
         )
-        val groups = groupsOf(rows)
-        assertEquals(1, groups.size)
-        assertEquals(listOf("t1", "t2"), groups[0].tools.map { it.tool.id })
+        val digests = digestsOf(rows)
+        assertEquals(1, digests.size)
+        assertEquals(listOf("t1", "t2"), digests[0].tools.map { it.id })
+        assertEquals("turn-digest-t1", digests[0].key)
+        assertTrue(toolEntriesOf(rows).isEmpty())
+        val digestIndex = rows.indexOfFirst { it is TimelineRow.TurnDigest }
+        val answerIndex = rows.indexOfFirst {
+            it is TimelineRow.Entry && (it.entry as? ChatTimelineItem.Message)?.message?.role == "assistant"
+        }
+        assertTrue(digestIndex >= 0 && answerIndex > digestIndex)
     }
 
     @Test
-    fun singleContextToolStaysSingleEntry() {
+    fun singleToolStaysSingleEntryNoDigest() {
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), assistant("a1")),
             running = true,
         )
-        assertTrue(groupsOf(rows).isEmpty())
-        assertTrue(
-            rows.any { it is TimelineRow.Entry && it.entry is ChatTimelineItem.Tool },
-        )
+        assertTrue(digestsOf(rows).isEmpty())
+        assertEquals(1, toolEntriesOf(rows).size)
     }
 
     @Test
-    fun contextRunBreaksAtNonContextTool() {
+    fun mixedNameRunIsStillOneDigest() {
         val rows = buildTimelineRows(
             listOf(
                 user("u1"), tool("t1", "read"), tool("t2", "grep"),
@@ -53,45 +66,139 @@ class RowsGroupingTest {
             ),
             running = true,
         )
-        val groups = groupsOf(rows)
-        assertEquals(1, groups.size)
-        assertEquals(listOf("t1", "t2"), groups[0].tools.map { it.tool.id })
+        val digests = digestsOf(rows)
+        assertEquals(1, digests.size)
+        assertEquals(listOf("t1", "t2", "t3", "t4"), digests[0].tools.map { it.id })
     }
 
     @Test
-    fun sameNameNonContextRunStillGroups() {
+    fun runningToolsAppearLiveInDigest() {
         val rows = buildTimelineRows(
-            listOf(user("u1"), tool("t1", "bash"), tool("t2", "bash"), assistant("a1")),
+            listOf(user("u1"), tool("t1", "read", running = true), tool("t2", "bash", running = true)),
             running = true,
         )
-        val groups = groupsOf(rows)
-        assertEquals(1, groups.size)
-        assertEquals(listOf("t1", "t2"), groups[0].tools.map { it.tool.id })
+        val digests = digestsOf(rows)
+        assertEquals(1, digests.size)
+        assertEquals(listOf("t1", "t2"), digests[0].tools.map { it.id })
+        assertTrue(digests[0].tools.all { it.running })
     }
 
     @Test
-    fun runBreaksAtMessage() {
+    fun assistantTextSplitsRunsIntoSeparateDigests() {
+        val rows = buildTimelineRows(
+            listOf(
+                user("u1"),
+                tool("t1", "read"), tool("t2", "grep"),
+                assistant("a1"),
+                tool("t3", "bash"), tool("t4", "bash"),
+                assistant("a2"),
+            ),
+            running = false,
+        )
+        val digests = digestsOf(rows)
+        assertEquals(2, digests.size)
+        assertEquals(listOf("t1", "t2"), digests[0].tools.map { it.id })
+        assertEquals(listOf("t3", "t4"), digests[1].tools.map { it.id })
+        assertTrue(toolEntriesOf(rows).isEmpty())
+    }
+
+    @Test
+    fun assistantTextSplitsSingleToolsIntoPlainCards() {
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), assistant("a1"), tool("t2", "grep")),
             running = true,
         )
-        assertTrue(groupsOf(rows).isEmpty())
+        assertTrue(digestsOf(rows).isEmpty())
+        assertEquals(listOf("t1", "t2"), toolEntriesOf(rows).map { it.entry.key.removePrefix("tool-") })
     }
 
     @Test
-    fun completedTurnHidesToolCardsBehindDigestAboveAnswer() {
+    fun thinkingBetweenToolsKeepsSameRun() {
+        val rows = buildTimelineRows(
+            listOf(
+                user("u1"), tool("t1", "read"),
+                thinkingOnly("th1", "weighing options"),
+                tool("t2", "grep"), assistant("a1"),
+            ),
+            running = true,
+        )
+        val digests = digestsOf(rows)
+        assertEquals(1, digests.size)
+        assertEquals(listOf("t1", "t2"), digests[0].tools.map { it.id })
+    }
+
+    @Test
+    fun completedTurnDigestAboveAnswerHidesToolCards() {
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), tool("t2", "grep"), assistant("a1")),
             running = false,
         )
-        assertTrue(groupsOf(rows).isEmpty())
-        assertTrue(rows.none { it is TimelineRow.Entry && it.entry is ChatTimelineItem.Tool })
+        assertTrue(toolEntriesOf(rows).isEmpty())
         val digestIndex = rows.indexOfFirst { it is TimelineRow.TurnDigest }
         val answerIndex = rows.indexOfFirst {
             it is TimelineRow.Entry && (it.entry as? ChatTimelineItem.Message)?.message?.role == "assistant"
         }
         assertTrue(digestIndex >= 0 && answerIndex > digestIndex)
-        val digest = rows.filterIsInstance<TimelineRow.TurnDigest>().single()
+        val digest = digestsOf(rows).single()
         assertEquals(listOf("t1", "t2"), digest.tools.map { it.id })
+    }
+
+    @Test
+    fun consecutiveThinkingMergesIntoOneEntryWithParts() {
+        val segments = mergeConsecutiveThinking(
+            listOf(
+                thinkingOnly("th1", "first part"),
+                thinkingOnly("th2", "second part", streaming = true),
+            ),
+        )
+        assertEquals(1, segments.size)
+        assertEquals(listOf("first part", "second part"), segments[0].thinkingParts)
+        val message = (segments[0].entry as ChatTimelineItem.Message).message
+        assertEquals("th1", message.id)
+        assertEquals("first part\n\nsecond part", message.thinking)
+        assertTrue(message.streaming)
+    }
+
+    @Test
+    fun thinkingMergeBreaksAtAssistantText() {
+        val segments = mergeConsecutiveThinking(
+            listOf(
+                thinkingOnly("th1", "first part"),
+                assistant("a1"),
+                thinkingOnly("th2", "second part"),
+            ),
+        )
+        assertEquals(3, segments.size)
+        assertEquals(listOf("first part"), segments[0].thinkingParts)
+        assertEquals(listOf("second part"), segments[2].thinkingParts)
+    }
+
+    @Test
+    fun mergedThinkingRendersAsSingleRowWithParts() {
+        val rows = buildTimelineRows(
+            listOf(
+                user("u1"),
+                thinkingOnly("th1", "first part"),
+                thinkingOnly("th2", "second part"),
+                assistant("a1"),
+            ),
+            running = false,
+        )
+        val thinkingRows = rows.filterIsInstance<TimelineRow.Entry>()
+            .filter { it.thinkingParts.isNotEmpty() }
+        assertEquals(1, thinkingRows.size)
+        assertEquals(listOf("first part", "second part"), thinkingRows[0].thinkingParts)
+    }
+
+    @Test
+    fun toolRunIndicesSkipsThinkingOnlyEntries() {
+        val entries = listOf(
+            user("u1"), tool("t1", "read"),
+            thinkingOnly("th1", "hmm"),
+            tool("t2", "grep"),
+            assistant("a1"),
+            tool("t3", "bash"),
+        )
+        assertEquals(listOf(listOf(1, 3), listOf(5)), toolRunIndices(entries))
     }
 }

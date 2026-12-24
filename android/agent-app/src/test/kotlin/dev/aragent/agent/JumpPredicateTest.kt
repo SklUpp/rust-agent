@@ -194,4 +194,15 @@ class JumpPredicateTest {
         assertEquals((9..20).joinToString("\n") { "line$it" }, streamingTailLines(many))
         assertEquals("", streamingTailLines("a\nb", maxLines = 0))
     }
+
+    @Test
+    fun scrimAlphaDeadzoneRampAndFull() {
+        // deadzone 24px, full 96px (the 24dp/96dp dp thresholds at 1x density)
+        assertEquals(0f, scrimAlphaFor(distancePx = -40, deadzonePx = 24, fullPx = 96, hasItems = true), 0.001f)
+        assertEquals(0f, scrimAlphaFor(distancePx = 24, deadzonePx = 24, fullPx = 96, hasItems = true), 0.001f)
+        assertEquals(0.5f, scrimAlphaFor(distancePx = 60, deadzonePx = 24, fullPx = 96, hasItems = true), 0.001f)
+        assertEquals(1f, scrimAlphaFor(distancePx = 96, deadzonePx = 24, fullPx = 96, hasItems = true), 0.001f)
+        assertEquals(1f, scrimAlphaFor(distancePx = 400, deadzonePx = 24, fullPx = 96, hasItems = true), 0.001f)
+        assertEquals(0f, scrimAlphaFor(distancePx = 400, deadzonePx = 24, fullPx = 96, hasItems = false), 0.001f)
+    }
 }

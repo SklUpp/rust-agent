@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -107,7 +106,7 @@ fun ChatStatusBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
+            .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xxs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
     ) {
@@ -128,7 +127,8 @@ fun ChatStatusBar(
         if (model.isNotBlank()) {
             Box(
                 modifier = Modifier
-                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                // No 48dp touch-target floor here (accepted exception for
+                // this dense one-line bar); segment stays clickable.
                     .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
                     .semantics { contentDescription = modelDescription },
                 contentAlignment = Alignment.Center,
@@ -147,7 +147,8 @@ fun ChatStatusBar(
         }
         Box(
             modifier = Modifier
-                .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                // No 48dp touch-target floor here (accepted exception for
+                // this dense one-line bar); segment stays clickable.
                 .clickable(enabled = onSessionInfoClick != null) { onSessionInfoClick?.invoke() }
                 .semantics {
                     if (onSessionInfoClick != null) {

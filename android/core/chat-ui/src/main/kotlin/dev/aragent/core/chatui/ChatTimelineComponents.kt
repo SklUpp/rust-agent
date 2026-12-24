@@ -24,7 +24,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.width
+import dev.aragent.core.ui.LocalStatusColors
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.graphics.Color
+import dev.aragent.core.ui.AragentAlpha
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.DropdownMenu
@@ -144,11 +154,16 @@ fun UserMessageBubble(
     var textExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     var textOverflow by remember(message.id) { mutableStateOf(false) }
     val compact = menuActions != null
-    Box(modifier = Modifier.fillMaxWidth()) {
+    // Width by text, right-aligned, capped at 85% of the row width
+    // (fillMaxWidth(0.85f) would force 85% even for one word; a
+    // widthIn cap on the wrap-content bubble keeps short texts short).
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val maxBubbleWidth = maxWidth * 0.85f
         Box(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .fillMaxWidth()
+                .widthIn(max = maxBubbleWidth)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(LocalAragentColors.current.userMessageBg, RoundedCornerShape(20.dp))
                 .combinedClickable(
@@ -161,7 +176,7 @@ fun UserMessageBubble(
                         }
                     },
                 )
-                .padding(horizontal = LocalAragentSpacingTokens.current.dense, vertical = LocalAragentSpacingTokens.current.xxs),
+                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
@@ -196,7 +211,7 @@ fun UserMessageBubble(
                     if (compact) {
                         Text(
                             text = message.text,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.labelLarge,
                             maxLines = if (textExpanded) Int.MAX_VALUE else 4,
                             onTextLayout = { if (!textExpanded) textOverflow = it.hasVisualOverflow },
                         )
@@ -215,7 +230,7 @@ fun UserMessageBubble(
                         SelectionContainer {
                             Text(
                                 text = message.text,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.labelLarge,
                             )
                         }
                     }
@@ -246,6 +261,13 @@ fun AssistantMessageCard(
     showTurnMeta: Boolean = false,
     /** Current session model name for the meta line; blank hides it. */
     modelName: String? = null,
+    /** Merged consecutive-thinking parts (one stripe segment each in the
+     *  expanded body); null falls back to the single [ChatMessage.thinking]. */
+    thinkingParts: List<String>? = null,
+    /** Bright/active thinking rendering while any part streams; callers
+     *  with a merged group pass `parts.any { streaming }` via the merged
+     *  message's streaming flag (default derivation here). */
+    thinkingActive: Boolean = message.streaming,
 ) {
     var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     // Assistant text and error bodies are always fully expanded (variant A);
@@ -349,7 +371,12 @@ fun AssistantMessageCard(
                 }
 
                 if (message.thinking.isNotEmpty()) {
-                    ThinkingBlock(message = message, selectable = !compact)
+                    ThinkingBlock(
+                        message = message,
+                        selectable = !compact,
+                        parts = thinkingParts ?: listOf(message.thinking),
+                        active = thinkingActive,
+                    )
                 }
 
                 if (message.text.isNotEmpty()) {
@@ -428,10 +455,35 @@ private fun AssistantStatusPill(message: ChatMessage) {
 internal fun thinkingDurationLabel(durationMs: Long?): String? =
     durationMs?.takeIf { it > 0L }?.let { formatDuration(it) }
 
+/**
+ * Leading thinking stripe: 3dp rounded bar filling its row's height
+ * minus a 4dp inset top and bottom ("part of the contour", no border
+ * around the block). [color] is warning yellow while streaming, dim
+ * grey otherwise.
+ */
+@Composable
+private fun ThinkingStripe(color: Color) {
+    Box(
+        modifier = Modifier
+            .width(3.dp)
+            .fillMaxHeight()
+            .padding(vertical = 4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(999.dp))
+                .background(color),
+        )
+    }
+}
+
 @Composable
 private fun ThinkingBlock(
     message: ChatMessage,
     selectable: Boolean = true,
+    parts: List<String> = listOf(message.thinking),
+    active: Boolean = message.streaming,
 ) {
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
     val scrollState = rememberScrollState()
@@ -444,6 +496,18 @@ private fun ThinkingBlock(
             scrollState.scrollTo(0)
         }
     }
+    val headerColor = if (active) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    // Saturated color only on the streaming work element (the bar);
+    // header/text stay neutral, inactive bar is dim grey.
+    val barColor = if (active) {
+        LocalStatusColors.current.warning
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -452,32 +516,41 @@ private fun ThinkingBlock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                .clip(MaterialTheme.shapes.small)
-                .clickable { expanded = !expanded },
+                .height(IntrinsicSize.Max),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = thinkingDurationLabel(null)?.let { stringResource(R.string.thought_for_duration, it) }
-                    ?: stringResource(R.string.thinking_label),
-                style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Icon(
-                imageVector = if (expanded) {
-                    AragentIcons.Outlined.ExpandLess
-                } else {
-                    AragentIcons.Outlined.ExpandMore
-                },
-                contentDescription = stringResource(
-                    if (expanded) R.string.chat_thinking_collapse else R.string.chat_thinking_expand,
-                ),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-            )
+            ThinkingStripe(color = barColor)
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = thinkingDurationLabel(null)?.let { stringResource(R.string.thought_for_duration, it) }
+                        ?: stringResource(R.string.thinking_label),
+                    style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
+                    color = headerColor,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = if (expanded) {
+                        AragentIcons.Outlined.ExpandLess
+                    } else {
+                        AragentIcons.Outlined.ExpandMore
+                    },
+                    contentDescription = stringResource(
+                        if (expanded) R.string.chat_thinking_collapse else R.string.chat_thinking_expand,
+                    ),
+                    tint = headerColor,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                )
+            }
         }
         if (expanded) {
             val bodyModifier = Modifier
@@ -485,30 +558,51 @@ private fun ThinkingBlock(
                 .heightIn(max = LocalAragentDimensTokens.current.thinkingMaxHeight)
                 .nestedScroll(rememberThresholdScrollConnection(scrollGate))
                 .verticalScroll(scrollState)
-        .padding(start = LocalAragentSpacingTokens.current.xxs, end = LocalAragentSpacingTokens.current.xxs, bottom = LocalAragentSpacingTokens.current.xxs)
-            if (selectable) {
-                SelectionContainer {
-                    Box(modifier = bodyModifier) {
-                        ThinkingText(message = message)
+                .padding(end = LocalAragentSpacingTokens.current.xxs, bottom = LocalAragentSpacingTokens.current.xxs)
+            val body: @Composable () -> Unit = {
+                Column {
+                    parts.forEachIndexed { index, part ->
+                        if (index > 0) {
+                            // Blank separator line between merged parts:
+                            // no stripe here, the bar is interrupted.
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
+                        ) {
+                            ThinkingStripe(color = barColor)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            ThinkingText(text = part, active = active, modifier = Modifier.weight(1f))
+                        }
                     }
                 }
-            } else {
-                Box(modifier = bodyModifier) {
-                    ThinkingText(message = message)
+            }
+            if (selectable) {
+                SelectionContainer {
+                    Box(modifier = bodyModifier) { body() }
                 }
+            } else {
+                Box(modifier = bodyModifier) { body() }
             }
         }
     }
 }
 
 @Composable
-private fun ThinkingText(message: ChatMessage) {
+private fun ThinkingText(text: String, active: Boolean, modifier: Modifier = Modifier) {
     Text(
-        text = message.thinking,
+        text = text,
         style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
         // AragentAlpha tops out at alpha60; ~75% requested, literal here.
-        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-        modifier = Modifier.fillMaxWidth(),
+        // Active (streaming) text renders bright onSurface instead.
+        color = if (active) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+        },
+        modifier = modifier,
     )
 }
 

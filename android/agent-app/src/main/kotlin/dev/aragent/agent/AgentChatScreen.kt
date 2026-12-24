@@ -64,6 +64,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -78,8 +81,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
@@ -112,7 +113,6 @@ import dev.aragent.core.chatui.ChatTurnSummary
 import dev.aragent.core.chatui.MessageMenuActions
 import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.ToolExecutionCard
-import dev.aragent.core.chatui.GroupedToolExecutionCard
 import dev.aragent.core.chatui.UserMessageBubble
 import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.routerui.RouterScreen
@@ -496,6 +496,9 @@ private fun ChatContent(
     val density = LocalDensity.current
     val stickEnterPx = remember(density) { with(density) { 160.dp.roundToPx() } }
     val stickExitPx = remember(density) { with(density) { 320.dp.roundToPx() } }
+    val scrimDeadzonePx = remember(density) { with(density) { 24.dp.roundToPx() } }
+    val scrimFullPx = remember(density) { with(density) { 96.dp.roundToPx() } }
+    var scrimAlpha by remember(state.sessionId) { mutableFloatStateOf(0f) }
     var stickToBottom by rememberSaveable(state.sessionId) { mutableStateOf(true) }
     var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
     val hapticFeedback = LocalHapticFeedback.current
@@ -569,6 +572,14 @@ private fun ChatContent(
                 isScrollInProgress = jumpSnapshot.isScrollInProgress,
                 previouslyShown = showJumpToLatest,
             )
+            // Same snapshot flow: composer scrim fades in as the feed
+            // leaves the bottom (0 within 24dp, full by 96dp).
+            scrimAlpha = scrimAlphaFor(
+                distancePx = jumpSnapshot.distanceFromBottomPx,
+                deadzonePx = scrimDeadzonePx,
+                fullPx = scrimFullPx,
+                hasItems = total > 0,
+            )
         }
     }
     // No animate-on-row-change effect: it fired on every streaming insert
@@ -609,6 +620,9 @@ private fun ChatContent(
         }
         InterruptedBanner(state)
         CorruptBanner(state)
+        val topBarTitle = state.sessions.firstOrNull { it.id == state.sessionId }?.title?.trim().orEmpty()
+            .ifBlank { workspaceDisplayName(state.sessionInfo.workspace) }
+            .ifBlank { context.applicationInfo.loadLabel(context.packageManager).toString() }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -622,6 +636,13 @@ private fun ChatContent(
                     contentDescription = stringResource(R.string.open_menu),
                 )
             }
+            Text(
+                text = topBarTitle,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
         }
         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val todoItems = remember(state.timeline) { latestTodoItems(state.timeline) }
@@ -723,7 +744,6 @@ private fun ChatContent(
                             is TimelineRow.Entry -> "entry"
                             is TimelineRow.TurnDigest -> "digest"
                             is TimelineRow.TurnFooter -> "footer"
-                            is TimelineRow.ToolGroup -> "toolgroup"
                         }
                     },
                 ) { row ->
@@ -734,6 +754,7 @@ private fun ChatContent(
                                 menuActions = menuActions,
                                 showTurnMeta = row.isLastAssistantText,
                                 modelName = entry.message.model,
+                                thinkingParts = row.thinkingParts,
                             )
                             is ChatTimelineItem.Tool -> ToolExecutionCard(
                                 tool = entry.tool,
@@ -754,13 +775,30 @@ private fun ChatContent(
                             },
                         )
                         is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)
-                        is TimelineRow.ToolGroup -> GroupedToolExecutionCard(
-                            tools = row.tools.map { it.tool },
-                            onStopTurn = { viewModel.cancelTurn() },
-                        )
                     }
                 }
             }
+            }
+            // Soft gradient scrim over the feed's bottom edge, directly
+            // above the composer dock: alpha 0 in the 24dp deadzone,
+            // full by 96dp from bottom (see scrimAlphaFor). Overlay only:
+            // no layout shift, no pointer handling.
+            if (scrimAlpha > 0f) {
+                val scrimColor = MaterialTheme.colorScheme.background
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    scrimColor.copy(alpha = 0f),
+                                    scrimColor.copy(alpha = scrimAlpha),
+                                ),
+                            ),
+                        ),
+                )
             }
             if (showJumpToLatest && turnRows.isNotEmpty()) {
                 val unseenBelow = (turnRows.lastIndex -
@@ -905,21 +943,9 @@ private fun ChatContent(
         }
         // Bottom streaming dock: list -> dock -> approval/ask -> composer.
         // Feed pinned logic is independent; dock never scrolls the feed.
-        val hasRunningToolInFeed = remember(turnRows) {
-            turnRows.any { row ->
-                when (row) {
-                    is TimelineRow.Entry -> (row.entry as? ChatTimelineItem.Tool)?.tool?.running == true
-                    is TimelineRow.ToolGroup -> row.tools.any { it.tool.running }
-                    else -> false
-                }
-            }
-        }
         if (state.running) {
             StreamingDock(
-                cancelling = state.cancelling,
-                timeline = state.timeline,
                 streamingText = streamingMessage?.message?.text.orEmpty(),
-                hasRunningTool = hasRunningToolInFeed,
             )
         }
         val approval = state.approval
@@ -1049,61 +1075,30 @@ private fun ChatContent(
 
 /**
  * Bottom streaming dock (pinned between feed and approval/composer):
- * the in-progress assistant tail as plain last-lines text above the live
- * status line, so streaming growth never churns LazyColumn heights.
- * Final full markdown renders in the feed once the turn finishes
- * (streaming flag clears and the row re-enters turnRows).
+ * the in-progress assistant tail as plain last-lines text, so streaming
+ * growth never churns LazyColumn heights. Final full markdown renders
+ * in the feed once the turn finishes (streaming flag clears and the
+ * row re-enters turnRows). No status words here: work indication lives
+ * inside the feed blocks and the bottom status bar.
  */
 @Composable
 private fun StreamingDock(
-    cancelling: Boolean,
-    timeline: List<ChatTimelineItem>,
     streamingText: String,
-    hasRunningTool: Boolean = false,
 ) {
-    val runningToolName = remember(timeline) {
-        timeline.filterIsInstance<ChatTimelineItem.Tool>()
-            .lastOrNull { it.tool.running }?.tool?.name
-    }
     val tailText = remember(streamingText) { streamingTailLines(streamingText) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
-    ) {
-        if (tailText.isNotBlank()) {
-            val tailScroll = rememberScrollState()
-            LaunchedEffect(tailText) { tailScroll.scrollTo(tailScroll.maxValue) }
-            Box(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-            ) {
-                Text(
-                    text = tailText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.verticalScroll(tailScroll),
-                )
-            }
-        }
-        LiveStatusRow(cancelling = cancelling, runningToolName = runningToolName, hasRunningTool = hasRunningTool)
-    }
-}
-
-@Composable
-private fun LiveStatusRow(cancelling: Boolean, runningToolName: String?, hasRunningTool: Boolean = false) {
-    Row(
-        modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }.padding(vertical = LocalAragentSpacingTokens.current.xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (!cancelling && !(runningToolName != null && hasRunningTool)) {
+    if (tailText.isNotBlank()) {
+        val tailScroll = rememberScrollState()
+        LaunchedEffect(tailText) { tailScroll.scrollTo(tailScroll.maxValue) }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp)
+                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+        ) {
             Text(
-                text = runningToolName?.let { stringResource(R.string.live_status_running, it) }
-                    ?: stringResource(R.string.live_status_thinking),
-                style = if (runningToolName == null) {
-                    MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic)
-                } else {
-                    MaterialTheme.typography.labelMedium
-                },
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = tailText,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.verticalScroll(tailScroll),
             )
         }
     }
@@ -1254,6 +1249,7 @@ private fun TimelineMessage(
     menuActions: MessageMenuActions,
     showTurnMeta: Boolean = false,
     modelName: String? = null,
+    thinkingParts: List<String> = emptyList(),
 ) {
     when (message.role) {
         "user" -> UserMessageBubble(
@@ -1265,6 +1261,7 @@ private fun TimelineMessage(
             menuActions = menuActions,
             showTurnMeta = showTurnMeta,
             modelName = modelName,
+            thinkingParts = thinkingParts.ifEmpty { null },
         )
         "status", "cancel", "compaction" -> TimelineNotice(message)
         else -> AssistantMessageCard(
@@ -1272,6 +1269,7 @@ private fun TimelineMessage(
             menuActions = menuActions,
             showTurnMeta = showTurnMeta,
             modelName = modelName,
+            thinkingParts = thinkingParts.ifEmpty { null },
         )
     }
 }
@@ -1388,6 +1386,9 @@ internal sealed interface TimelineRow {
     data class Entry(
         val entry: ChatTimelineItem,
         val isLastAssistantText: Boolean = false,
+        /** Consecutive merged thinking parts for this entry (empty unless
+         *  the entry carries thinking); one stripe segment per part. */
+        val thinkingParts: List<String> = emptyList(),
     ) : TimelineRow {
         override val key: String get() = entry.key
     }
@@ -1400,8 +1401,9 @@ internal sealed interface TimelineRow {
         override val key: String get() = "turn-meta-$lastEntryKey"
     }
 
-    /** Completed-turn digest placed before the final assistant text;
-     *  its expanded categories render the turn's tool cards. */
+    /** Actions digest for one run of >=2 consecutive tools, placed at the
+     *  run's position in the feed (live from the first tool). Its expanded
+     *  categories render the run's tool cards. */
     data class TurnDigest(
         val turnKey: String,
         val summary: ChatTurnSummary,
@@ -1410,10 +1412,6 @@ internal sealed interface TimelineRow {
         override val key: String get() = "turn-digest-$turnKey"
     }
 
-    /** Consecutive same-name tool calls merged into one `Name (N)` row. */
-    data class ToolGroup(val tools: List<ChatTimelineItem.Tool>) : TimelineRow {
-        override val key: String get() = "toolgroup-${tools.first().key}"
-    }
 }
 
 private data class TodoUiItem(val content: String, val status: String, val phase: String = "", val phaseIndex: Int = 0, val blocker: String = "")
@@ -1625,6 +1623,121 @@ internal fun shouldPlayCompletionHaptic(workingStartedAtMs: Long?, nowMs: Long):
     val startedAtMs = workingStartedAtMs ?: return false
     return nowMs - startedAtMs >= 30_000L
 }
+
+/** Composer scrim alpha: 0 within the [deadzonePx] deadzone from the
+ *  feed bottom, smoothstep ramp to 1 by [fullPx]. Empty feed -> 0. */
+internal fun scrimAlphaFor(distancePx: Int, deadzonePx: Int, fullPx: Int, hasItems: Boolean): Float {
+    if (!hasItems) return 0f
+    if (fullPx <= deadzonePx) return if (distancePx > deadzonePx) 1f else 0f
+    val t = ((distancePx.coerceAtLeast(0) - deadzonePx).toFloat() / (fullPx - deadzonePx).toFloat())
+        .coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/** One timeline entry after consecutive-thinking merging, with the
+ *  thinking parts (one stripe segment each) it carries. */
+internal data class ThinkingSegment(
+    val entry: ChatTimelineItem,
+    val thinkingParts: List<String> = emptyList(),
+)
+
+private fun ChatTimelineItem.isThinkingOnlyEntry(): Boolean {
+    val message = (this as? ChatTimelineItem.Message)?.message ?: return false
+    return message.role == "assistant" && message.thinking.isNotBlank() && message.text.isBlank()
+}
+
+/**
+ * Tool-run grouping: maximal runs of consecutive tool entries. Thinking-only
+ * entries are skipped (non-breaking, not part of a run); any other entry
+ * (assistant text included) breaks the run. Returns entry indices per run.
+ */
+internal fun toolRunIndices(entries: List<ChatTimelineItem>): List<List<Int>> {
+    val runs = ArrayList<List<Int>>()
+    val current = ArrayList<Int>()
+    fun flush() {
+        if (current.isNotEmpty()) {
+            runs += current.toList()
+            current.clear()
+        }
+    }
+    entries.forEachIndexed { index, entry ->
+        when {
+            entry is ChatTimelineItem.Tool -> current += index
+            entry.isThinkingOnlyEntry() -> Unit
+            else -> flush()
+        }
+    }
+    flush()
+    return runs
+}
+
+/**
+ * Merges consecutive thinking-only assistant messages into one entry whose
+ * [ChatMessage.thinking] joins the parts with a blank line; the parts list
+ * is preserved per segment for per-part rendering (stripes). Non-thinking
+ * entries keep their own single thinking part (if any) on their segment.
+ */
+internal fun mergeConsecutiveThinking(entries: List<ChatTimelineItem>): List<ThinkingSegment> {
+    val out = ArrayList<ThinkingSegment>(entries.size)
+    val pending = ArrayList<ChatMessage>()
+    fun flush() {
+        if (pending.isEmpty()) return
+        val parts = pending.map { it.thinking }
+        out += ThinkingSegment(ChatTimelineItem.Message(mergeThinkingMessages(pending)), parts)
+        pending.clear()
+    }
+    for (entry in entries) {
+        if (entry.isThinkingOnlyEntry()) {
+            pending += (entry as ChatTimelineItem.Message).message
+        } else {
+            flush()
+            val thinking = (entry as? ChatTimelineItem.Message)?.message?.thinking
+            out += ThinkingSegment(entry, if (!thinking.isNullOrBlank()) listOf(thinking) else emptyList())
+        }
+    }
+    flush()
+    return out
+}
+
+private fun mergeThinkingMessages(messages: List<ChatMessage>): ChatMessage {
+    if (messages.size == 1) return messages.first()
+    val first = messages.first()
+    fun sumLong(select: (ChatMessage) -> Long?): Long? {
+        var acc: Long? = null
+        for (message in messages) {
+            val value = select(message)
+            if (value != null) acc = (acc ?: 0L) + value
+        }
+        return acc
+    }
+    fun sumDouble(select: (ChatMessage) -> Double?): Double? {
+        var acc: Double? = null
+        for (message in messages) {
+            val value = select(message)
+            if (value != null) acc = (acc ?: 0.0) + value
+        }
+        return acc
+    }
+    return first.copy(
+        text = "",
+        thinking = messages.joinToString("\n\n") { it.thinking },
+        streaming = messages.any { it.streaming },
+        tokensIn = sumLong { it.tokensIn },
+        tokensOut = sumLong { it.tokensOut },
+        cacheRead = sumLong { it.cacheRead },
+        cacheWrite = sumLong { it.cacheWrite },
+        durationMs = sumLong { it.durationMs },
+        tokensPerSecond = null,
+        ttftMs = messages.firstNotNullOfOrNull { it.ttftMs },
+        cost = sumDouble { it.cost },
+        premiumRequests = sumLong { it.premiumRequests },
+        stopReason = messages.lastOrNull { it.stopReason != null }?.stopReason,
+        errorMessage = messages.lastOrNull { it.errorMessage != null }?.errorMessage,
+        turnId = messages.firstOrNull { it.turnId.isNotBlank() }?.turnId.orEmpty(),
+        model = messages.firstNotNullOfOrNull { it.model?.takeIf { model -> model.isNotBlank() } },
+        attachments = messages.flatMap { it.attachments },
+    )
+}
 /**
  * Splits a flat timeline into turns beginning at each user message. A turn's
  * metadata footer is emitted after its last entry once the turn is inactive.
@@ -1665,11 +1778,13 @@ internal fun buildTimelineRows(
     val rows = ArrayList<TimelineRow>(timeline.size + turns.size)
     turns.forEachIndexed { index, turn ->
         val active = running && index == turns.lastIndex
+        val merged = mergeConsecutiveThinking(turn)
+        val entries = merged.map { it.entry }
         val lastAssistantTextIndex = if (active) {
             -1
         } else {
-            turn.indices.lastOrNull { turnIndex ->
-                val candidate = turn[turnIndex] as? ChatTimelineItem.Message ?: return@lastOrNull false
+            entries.indices.lastOrNull { entryIndex ->
+                val candidate = entries[entryIndex] as? ChatTimelineItem.Message ?: return@lastOrNull false
                 candidate.message.isAssistantTurnMessage() &&
                     candidate.message.text.isNotBlank() &&
                     !candidate.message.streaming
@@ -1682,62 +1797,33 @@ internal fun buildTimelineRows(
             ?.let { tid -> summaries.firstOrNull { it.turnId == tid } }
         val segmentSummary = if (active) null else summarizeTurn(turn, backend)
         val segmentTools = turn.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool }
-        // Completed turns: tool cards move inside the digest row above
-        // the final answer instead of duplicating as loose feed cards.
-        // Running turns keep live cards; non-completed outcomes keep
-        // their cards + outcome footer visible.
-        val hideToolCards = !active && segmentSummary != null &&
-            segmentSummary.outcome == ChatTurnOutcome.Completed && segmentTools.isNotEmpty()
-        var digestEmitted = false
-        var i = 0
-        while (i < turn.size) {
-            val entry = turn[i]
-            if (entry is ChatTimelineItem.Tool) {
-                val contextRun = dev.aragent.core.chatui.isContextToolName(entry.tool.name)
-                var j = i + 1
-                while (j < turn.size) {
-                    val next = turn[j] as? ChatTimelineItem.Tool ?: break
-                    val continues = if (contextRun) {
-                        dev.aragent.core.chatui.isContextToolName(next.tool.name)
-                    } else {
-                        next.tool.name.equals(entry.tool.name, ignoreCase = true)
-                    }
-                    if (!continues) break
-                    j++
+        // Actions runs: consecutive tools (thinking-only entries do not
+        // break a run; assistant text does). Size >= 2 collapses to one
+        // digest row at the run's position — live from the first tool,
+        // running tools included; size == 1 stays a plain tool card.
+        val runs = toolRunIndices(entries).filter { it.size >= 2 }
+        val digestByFirst = runs.associateBy { run -> run.first() }
+        val swallowed = runs.flatten().toSet() - runs.map { run -> run.first() }.toSet()
+        entries.forEachIndexed { i, entry ->
+            digestByFirst[i]?.let { runIndices ->
+                val tools = runIndices.map { runIndex ->
+                    (entries[runIndex] as ChatTimelineItem.Tool).tool
                 }
-                // Accepted morph: a lone expanded context tool collapses
-                // when the 2nd run member lands (single-card saveable slot
-                // differs from the group slot). Stable after grouping.
-                if (hideToolCards) {
-                    i = j
-                } else if (j - i >= 2) {
-                    rows += TimelineRow.ToolGroup(turn.subList(i, j).filterIsInstance<ChatTimelineItem.Tool>())
-                    i = j
-                } else {
-                    rows += TimelineRow.Entry(entry, isLastAssistantText = i == lastAssistantTextIndex)
-                    i++
-                }
-            } else {
-                if (hideToolCards && !digestEmitted && lastAssistantTextIndex >= 0 && i == lastAssistantTextIndex) {
-                    rows += TimelineRow.TurnDigest(
-                        turnKey = turn.last().key,
-                        summary = segmentSummary!!,
-                        tools = segmentTools,
-                    )
-                    digestEmitted = true
-                }
-                rows += TimelineRow.Entry(entry, isLastAssistantText = i == lastAssistantTextIndex)
-                i++
+                rows += TimelineRow.TurnDigest(
+                    turnKey = tools.first().id,
+                    summary = segmentSummary ?: ChatTurnSummary(),
+                    tools = tools,
+                )
+            }
+            if (i !in swallowed) {
+                rows += TimelineRow.Entry(
+                    entry,
+                    isLastAssistantText = i == lastAssistantTextIndex,
+                    thinkingParts = merged[i].thinkingParts,
+                )
             }
         }
         if (!active) {
-            if (hideToolCards && !digestEmitted) {
-                rows += TimelineRow.TurnDigest(
-                    turnKey = turn.last().key,
-                    summary = segmentSummary!!,
-                    tools = segmentTools,
-                )
-            }
             segmentSummary?.let { summary ->
                 rows += TimelineRow.TurnFooter(
                     turn.last().key,
