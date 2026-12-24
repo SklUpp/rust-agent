@@ -1,5 +1,14 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -7,19 +16,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -32,6 +44,8 @@ import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.modelDisplayName
+import kotlin.math.PI
+import kotlin.math.sin
 
 /** Status indicator shown instead of a status text label. */
 enum class ChatStatusKind {
@@ -45,7 +59,9 @@ enum class ChatStatusKind {
 /**
  * One-line under-composer status bar.
  *
- * One compact line: status icon, clickable model, workspace (or session
+ * One compact line: status wave-dot indicator (a wave while Working that
+ * collapses to a single dimmed dot when Ready; Paused/Stopped/Unreachable
+ * keep their distinct icons), clickable model, workspace (or session
  * fallback), context percentage when the backend exposes a context
  * window (hidden while unknown). No activity text segment: the live
  * turn state is shown by the timeline's live row instead.
@@ -103,6 +119,23 @@ fun ChatStatusBar(
     val sessionInfoDescription = stringResource(R.string.chat_status_session_info_description, topLabel)
     val separatorColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
 
+    val working = statusKind == ChatStatusKind.Working
+    val waveTransition = rememberInfiniteTransition(label = "status-wave-phase")
+    val wavePhase by waveTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1650, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "status-wave-phase",
+    )
+    val waveCollapse by animateFloatAsState(
+        targetValue = if (working) 0f else 1f,
+        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        label = "status-wave-collapse",
+    )
+
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -110,11 +143,11 @@ fun ChatStatusBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
     ) {
-        if (statusKind == ChatStatusKind.Working) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(LocalAragentSpacingTokens.current.lg),
-                color = statusTint,
-                strokeWidth = 2.dp,
+        if (working || statusKind == ChatStatusKind.Ready) {
+            StatusWaveDotIndicator(
+                collapse = waveCollapse,
+                phase = wavePhase,
+                modifier = Modifier.semantics { contentDescription = statusDescription },
             )
         } else {
             Icon(
@@ -188,4 +221,50 @@ private fun StatusSeparator(color: androidx.compose.ui.graphics.Color) {
         color = color,
         maxLines = 1,
     )
+}
+
+/**
+ * Monochrome wave-to-dot indicator for the Working/Ready states.
+ *
+ * [collapse] 0 spreads three dots along a sine wave driven by [phase]
+ * (radians); 1 merges them into the single centered dot, dimmed to
+ * alpha 0.45 via the center dot's `1 - 0.55 * collapse`. Side dots fade
+ * out and travel to the center as collapse grows; every dot eases its
+ * wave offset and a subtle scale pulse with the same spread factor, so
+ * the idle dot sits still at rest.
+ *
+ * Geometry: dotSize comes from the spacing `sm` token (8.dp) and step
+ * from the dimens `iconSm` token (14.dp); amplitude is a 2.5.dp literal
+ * because no token carries that value (`xxs` is 2.dp). The fixed
+ * container (dotSize + 2*step wide, dotSize + 2*amplitude = 13.dp tall)
+ * keeps the bar's layout stable across the collapse.
+ */
+@Composable
+private fun StatusWaveDotIndicator(
+    collapse: Float,
+    phase: Float,
+    modifier: Modifier = Modifier,
+) {
+    val dotSize = LocalAragentSpacingTokens.current.sm
+    val step = LocalAragentDimensTokens.current.iconSm
+    val amplitude = 2.5.dp
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    val clampedCollapse = collapse.coerceIn(0f, 1f)
+    val spread = 1f - clampedCollapse
+    Box(
+        modifier = modifier.size(width = dotSize + step * 2, height = dotSize + amplitude * 2),
+    ) {
+        for (index in -1..1) {
+            val wave = sin(phase + index * (PI.toFloat() / 2f))
+            val alpha = if (index == 0) 1f - 0.55f * clampedCollapse else spread
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(x = step * index * spread, y = amplitude * wave * spread)
+                    .scale(1f + 0.18f * wave * spread)
+                    .size(dotSize)
+                    .background(color.copy(alpha = alpha), CircleShape),
+            )
+        }
+    }
 }
