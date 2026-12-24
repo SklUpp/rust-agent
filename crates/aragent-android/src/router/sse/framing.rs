@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 
 use aragent_engine::{ApiError, ErrorCode, Result};
 use futures::{Stream, StreamExt};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -304,6 +305,475 @@ fn parse_tool_call_deltas(value: Option<&Value>, streaming: bool) -> Result<Vec<
 	}
 	Ok(deltas)
 }
+// ---- Typed wire envelope (primary path) ----
+//
+// `ChunkEnvelope` and friends are the typed shape of one SSE frame's
+// choices/delta/tool_calls subtree. Field leniency mirrors the legacy
+// `Value` navigation in `parse_sse_data_value` exactly (see the
+// `de_*` helpers: `as_str`/`as_u64`/`nonempty_string`/`extract_content`
+// semantics, never strict `String`/`usize` fields), so a frame the
+// typed parse accepts folds to the same `StreamChunk` the `Value`
+// path produced. Where eager typed validation could still diverge —
+// e.g. a non-object choice *after* the primary (`index: 0`) choice,
+// which the `Value` path never inspects, or a non-object `delta` on a
+// non-primary choice — the typed parse fails and the entry points
+// fall back to the retained `Value` path, which reproduces the exact
+// legacy outcome (including error messages). `usage` stays
+// `serde_json::Value` and is handed to `parse_usage` unchanged.
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ChunkEnvelope {
+	#[serde(deserialize_with = "de_choices")]
+	choices: ChoicesWire,
+	usage: Option<Value>,
+	// Error-frame fields, kept so `embedded_error` can run over a
+	// reconstructed object map exactly as it ran over the whole frame.
+	error: Option<Value>,
+	message: Option<Value>,
+	detail: Option<Value>,
+	#[serde(rename = "type")]
+	error_type: Option<Value>,
+	code: Option<Value>,
+	kind: Option<Value>,
+	status: Option<Value>,
+	status_code: Option<Value>,
+	retry_after_ms: Option<Value>,
+	#[serde(rename = "retryAfterMs")]
+	retry_after_ms_camel: Option<Value>,
+	retry_after: Option<Value>,
+	#[serde(rename = "retryAfter")]
+	retry_after_camel: Option<Value>,
+}
+
+/// `choices` presence matters: the streaming path treats missing and
+/// `null` alike (empty), but recognition (`contains_key`) and the
+/// non-streaming body path (present-but-non-array is a protocol
+/// error) distinguish all three.
+#[derive(Debug, Default)]
+enum ChoicesWire {
+	#[default]
+	Missing,
+	Null,
+	Array(Vec<ChoiceWire>),
+}
+
+impl<'de> Deserialize<'de> for ChoicesWire {
+	fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+	where
+		D: Deserializer<'de>,
+	{
+		match Option::<Value>::deserialize(deserializer)? {
+			None => Ok(Self::Null),
+			Some(Value::Array(items)) => items
+				.into_iter()
+				.map(|item| {
+					serde_json::from_value::<ChoiceWire>(item)
+						.map_err(|error| <D::Error as serde::de::Error>::custom(error.to_string()))
+				})
+				.collect::<std::result::Result<Vec<_>, _>>()
+				.map(Self::Array),
+			Some(_) => {
+				Err(<D::Error as serde::de::Error>::custom("router SSE choices must be an array"))
+			},
+		}
+	}
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ChoiceWire {
+	#[serde(deserialize_with = "de_lenient_u64")]
+	index: Option<u64>,
+	#[serde(deserialize_with = "de_delta")]
+	delta: Option<PayloadWire>,
+	#[serde(deserialize_with = "de_message")]
+	message: Option<PayloadWire>,
+	#[serde(deserialize_with = "de_lenient_string")]
+	finish_reason: Option<String>,
+	usage: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct PayloadWire {
+	#[serde(deserialize_with = "de_content")]
+	content: Option<String>,
+	#[serde(deserialize_with = "de_reasoning")]
+	reasoning_content: Option<String>,
+	#[serde(deserialize_with = "de_reasoning")]
+	reasoning: Option<String>,
+	#[serde(deserialize_with = "de_reasoning")]
+	reasoning_text: Option<String>,
+	#[serde(deserialize_with = "de_refusal")]
+	refusal: Option<String>,
+	#[serde(deserialize_with = "de_tool_calls")]
+	tool_calls: ToolCallsWire,
+}
+
+#[derive(Debug, Default)]
+struct ToolCallsWire(Vec<ToolCallWire>);
+
+impl<'de> Deserialize<'de> for ToolCallsWire {
+	fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+	where
+		D: Deserializer<'de>,
+	{
+		match Option::<Value>::deserialize(deserializer)? {
+			None => Ok(Self(Vec::new())),
+			Some(Value::Array(items)) => items
+				.into_iter()
+				.map(|item| {
+					serde_json::from_value::<ToolCallWire>(item)
+						.map_err(|error| <D::Error as serde::de::Error>::custom(error.to_string()))
+				})
+				.collect::<std::result::Result<Vec<_>, _>>()
+				.map(Self),
+			Some(_) => {
+				Err(<D::Error as serde::de::Error>::custom("router tool_calls must be an array"))
+			},
+		}
+	}
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ToolCallWire {
+	#[serde(deserialize_with = "de_lenient_usize")]
+	index: Option<usize>,
+	#[serde(deserialize_with = "de_nonempty_string")]
+	id: Option<String>,
+	#[serde(deserialize_with = "de_nonempty_string")]
+	name: Option<String>,
+	#[serde(deserialize_with = "de_function")]
+	function: Option<FunctionWire>,
+	arguments: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct FunctionWire {
+	#[serde(deserialize_with = "de_nonempty_string")]
+	name: Option<String>,
+	arguments: Option<Value>,
+}
+
+fn de_lenient_u64<'de, D>(deserializer: D) -> std::result::Result<Option<u64>, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	Ok(Option::<Value>::deserialize(deserializer)?.and_then(|value| value.as_u64()))
+}
+
+fn de_lenient_usize<'de, D>(deserializer: D) -> std::result::Result<Option<usize>, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	Ok(Option::<Value>::deserialize(deserializer)?
+		.and_then(|value| value.as_u64())
+		.and_then(|index| usize::try_from(index).ok()))
+}
+
+/// `finish_reason`: `as_str` only, untrimmed, empty kept — a strict
+/// `Option<String>` field would reject numeric reasons the `Value`
+/// path folds to `None`, and a trimming one would change the
+/// unknown-reason error text for `" stop"`.
+fn de_lenient_string<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	Ok(Option::<Value>::deserialize(deserializer)?
+		.and_then(|value| value.as_str().map(str::to_string)))
+}
+
+fn de_nonempty_string<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	Ok(nonempty_string(Option::<Value>::deserialize(deserializer)?.as_ref()))
+}
+
+fn de_content<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	Ok(extract_content(Option::<Value>::deserialize(deserializer)?.as_ref()))
+}
+
+fn de_reasoning<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	let value = Option::<Value>::deserialize(deserializer)?;
+	Ok(extract_content(value.as_ref()).or_else(|| nonempty_string(value.as_ref())))
+}
+
+fn de_refusal<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	Ok(extract_refusal(Option::<Value>::deserialize(deserializer)?.as_ref()))
+}
+
+fn payload_from_value<E>(
+	value: Option<Value>,
+	message: &'static str,
+) -> std::result::Result<Option<PayloadWire>, E>
+where
+	E: serde::de::Error,
+{
+	match value {
+		None => Ok(None),
+		Some(Value::Object(map)) => serde_json::from_value::<PayloadWire>(Value::Object(map))
+			.map(Some)
+			.map_err(|error| E::custom(error.to_string())),
+		Some(_) => Err(E::custom(message)),
+	}
+}
+
+fn de_delta<'de, D>(deserializer: D) -> std::result::Result<Option<PayloadWire>, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	payload_from_value(
+		Option::<Value>::deserialize(deserializer)?,
+		"router choice delta must be a JSON object",
+	)
+}
+
+fn de_message<'de, D>(deserializer: D) -> std::result::Result<Option<PayloadWire>, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	payload_from_value(
+		Option::<Value>::deserialize(deserializer)?,
+		"router choice message must be a JSON object",
+	)
+}
+
+fn de_function<'de, D>(deserializer: D) -> std::result::Result<Option<FunctionWire>, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	match Option::<Value>::deserialize(deserializer)? {
+		None => Ok(None),
+		Some(Value::Object(map)) => serde_json::from_value::<FunctionWire>(Value::Object(map))
+			.map(Some)
+			.map_err(|error| <D::Error as serde::de::Error>::custom(error.to_string())),
+		Some(_) => Err(<D::Error as serde::de::Error>::custom(
+			"router tool call function must be a JSON object",
+		)),
+	}
+}
+
+fn de_choices<'de, D>(deserializer: D) -> std::result::Result<ChoicesWire, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	ChoicesWire::deserialize(deserializer)
+}
+
+fn de_tool_calls<'de, D>(deserializer: D) -> std::result::Result<ToolCallsWire, D::Error>
+where
+	D: Deserializer<'de>,
+{
+	ToolCallsWire::deserialize(deserializer)
+}
+
+impl ChunkEnvelope {
+	/// Run the unchanged `embedded_error` over just the fields it
+	/// reads, reconstructed into the map shape it expects. The
+	/// `choices` marker preserves its `contains_key("choices")`
+	/// suppression of the `type: "error"` branch.
+	fn embedded_error(&self) -> Option<ApiError> {
+		let has_error = self.error.as_ref().is_some_and(|value| !value.is_null());
+		let error_type = self
+			.error_type
+			.as_ref()
+			.and_then(Value::as_str)
+			.is_some_and(|kind| kind.eq_ignore_ascii_case("error"));
+		if !has_error && !error_type {
+			return None;
+		}
+		let mut object = Map::new();
+		for (key, field) in [
+			("error", &self.error),
+			("message", &self.message),
+			("type", &self.error_type),
+			("code", &self.code),
+			("kind", &self.kind),
+			("status", &self.status),
+			("status_code", &self.status_code),
+			("retry_after_ms", &self.retry_after_ms),
+			("retryAfterMs", &self.retry_after_ms_camel),
+			("retry_after", &self.retry_after),
+			("retryAfter", &self.retry_after_camel),
+		] {
+			if let Some(value) = field {
+				object.insert(key.to_string(), value.clone());
+			}
+		}
+		if !matches!(self.choices, ChoicesWire::Missing) {
+			object.insert("choices".to_string(), Value::Array(Vec::new()));
+		}
+		embedded_error(&object)
+	}
+
+	fn choices_vec(self) -> (Vec<ChoiceWire>, Option<Value>, Option<ApiError>) {
+		let embedded = self.embedded_error();
+		let usage = self.usage;
+		let choices = match self.choices {
+			ChoicesWire::Array(choices) => choices,
+			ChoicesWire::Missing | ChoicesWire::Null => Vec::new(),
+		};
+		(choices, usage, embedded)
+	}
+
+	/// Streaming-frame conversion, mirroring `parse_sse_data_value`:
+	/// unrecognized frames skip (or surface a pure embedded error),
+	/// recognized frames fold the primary choice plus usage.
+	fn into_streaming_chunk(self) -> Option<Result<StreamChunk>> {
+		let recognized = !matches!(self.choices, ChoicesWire::Missing)
+			|| self.usage.as_ref().is_some_and(Value::is_object);
+		if !recognized {
+			return match self.embedded_error() {
+				Some(error) => Some(Err(error)),
+				None => None,
+			};
+		}
+		let (choices, usage, embedded) = self.choices_vec();
+		let mut chunk = match primary_choice_wire(&choices) {
+			Some(choice) => {
+				let mut chunk = choice_chunk(choice, true);
+				chunk.usage =
+					parse_usage(usage.as_ref()).or_else(|| parse_usage(choice.usage.as_ref()));
+				chunk
+			},
+			None => {
+				let mut chunk = empty_chunk(false);
+				chunk.usage = parse_usage(usage.as_ref());
+				chunk
+			},
+		};
+		chunk.embedded_error = embedded;
+		Some(Ok(chunk))
+	}
+
+	/// Non-streaming-body conversion, mirroring
+	/// `parse_completion_json_value` (missing `choices` is the
+	/// provider-error branch, present-but-non-array was already
+	/// rejected by the typed parse and reaches the fallback there;
+	/// `null` is reclassified here to the same protocol error).
+	fn into_completion_chunk(self) -> Result<StreamChunk> {
+		if matches!(self.choices, ChoicesWire::Missing) {
+			if let Some(error) = self.embedded_error() {
+				return Err(error);
+			}
+			if let Some(message) = [&self.message, &self.detail]
+				.into_iter()
+				.find_map(|field| nonempty_string(field.as_ref()))
+			{
+				return Err(ApiError::new(ErrorCode::Protocol, format!("provider error: {message}")));
+			}
+			return Err(ApiError::new(ErrorCode::Protocol, "router JSON response has no choices"));
+		}
+		if matches!(self.choices, ChoicesWire::Null) {
+			return Err(ApiError::new(ErrorCode::Protocol, "router choices must be an array"));
+		}
+		let (choices, usage, embedded) = self.choices_vec();
+		let choice = primary_choice_wire(&choices).ok_or_else(|| {
+			ApiError::new(ErrorCode::Protocol, "router returned a completion without choices")
+		})?;
+		let mut chunk = choice_chunk(choice, false);
+		chunk.is_done = true;
+		chunk.usage = parse_usage(usage.as_ref()).or_else(|| parse_usage(choice.usage.as_ref()));
+		chunk.embedded_error = embedded;
+		Ok(chunk)
+	}
+}
+
+fn primary_choice_wire(choices: &[ChoiceWire]) -> Option<&ChoiceWire> {
+	choices
+		.iter()
+		.find(|choice| choice.index == Some(0))
+		.or_else(|| choices.first())
+}
+
+fn tool_call_deltas_wire(calls: &[ToolCallWire], streaming: bool) -> Vec<ToolCallDelta> {
+	let batch_len = calls.len();
+	calls
+		.iter()
+		.enumerate()
+		.map(|(position, call)| {
+			let (index, fallback_index) = if streaming {
+				match call.index {
+					Some(index) => (Some(index), None),
+					None if batch_len > 1 => (None, Some(position)),
+					None => (None, None),
+				}
+			} else {
+				(call.index.or(Some(position)), None)
+			};
+			let function = call.function.as_ref();
+			let name = function
+				.and_then(|function| function.name.clone())
+				.or_else(|| call.name.clone());
+			let (arguments_delta, arguments_object) = match function
+				.and_then(|function| function.arguments.as_ref())
+				.map(|value| arguments_fragment(Some(value)))
+				.filter(|(text, object)| text.is_some() || object.is_some())
+			{
+				Some(parts) => parts,
+				None => arguments_fragment(call.arguments.as_ref()),
+			};
+			ToolCallDelta {
+				index,
+				fallback_index,
+				id: call.id.clone(),
+				name,
+				arguments_delta,
+				arguments_object,
+			}
+		})
+		.collect()
+}
+
+fn choice_chunk(choice: &ChoiceWire, streaming: bool) -> StreamChunk {
+	let payload = choice.delta.as_ref().or(choice.message.as_ref());
+	let (content, reasoning, refusal, tool_call_deltas) = match payload {
+		Some(payload) => (
+			payload.content.clone(),
+			payload
+				.reasoning_content
+				.clone()
+				.or_else(|| payload.reasoning.clone())
+				.or_else(|| payload.reasoning_text.clone()),
+			payload.refusal.clone(),
+			tool_call_deltas_wire(&payload.tool_calls.0, streaming),
+		),
+		None => (None, None, None, Vec::new()),
+	};
+	let finish_reason = choice.finish_reason.clone();
+	let (stop_reason, error_message) = match finish_reason.as_deref() {
+		Some(reason) => {
+			let (mapped, message) = map_openai_finish_reason(reason);
+			(Some(mapped), message)
+		},
+		None => (None, None),
+	};
+	StreamChunk {
+		content,
+		reasoning,
+		refusal,
+		tool_call_deltas,
+		usage: None,
+		is_done: false,
+		stop_reason,
+		finish_reason,
+		error_message,
+		embedded_error: None,
+	}
+}
 
 struct ParsedMessageFields {
 	content: Option<String>,
@@ -414,7 +884,21 @@ fn map_openai_finish_reason(reason: &str) -> (StopReason, Option<String>) {
 /// chunk with `embedded_error` set so the accumulator can apply its
 /// content/usage before raising; a pure error frame errors directly.
 /// Malformed JSON and non-object frames stay protocol errors.
+/// Typed-envelope entry point; frames the typed parse rejects (see
+/// the envelope notes above) fall back to the `Value` path, which
+/// reproduces the legacy outcome and error messages exactly.
 fn parse_sse_data(data: &str) -> Option<Result<StreamChunk>> {
+	let data = data.trim();
+	if data == "[DONE]" {
+		return Some(Ok(empty_chunk(true)));
+	}
+	match serde_json::from_str::<ChunkEnvelope>(data) {
+		Ok(envelope) => envelope.into_streaming_chunk(),
+		Err(_) => parse_sse_data_value(data),
+	}
+}
+
+fn parse_sse_data_value(data: &str) -> Option<Result<StreamChunk>> {
 	let data = data.trim();
 	if data == "[DONE]" {
 		return Some(Ok(empty_chunk(true)));
@@ -493,6 +977,16 @@ pub(crate) fn parse_sse_line(line: &str) -> Option<Result<StreamChunk>> {
 /// parser itself adds no body snippet, while the non-SSE fallback in
 /// [`sse_stream`] and the router attach a bounded raw body snippet on errors.
 pub(crate) fn parse_completion_json(body: &[u8]) -> Result<StreamChunk> {
+	if body.iter().all(|byte| byte.is_ascii_whitespace()) {
+		return Err(ApiError::new(ErrorCode::Protocol, "router returned an empty response body"));
+	}
+	match serde_json::from_slice::<ChunkEnvelope>(body) {
+		Ok(envelope) => envelope.into_completion_chunk(),
+		Err(_) => parse_completion_json_value(body),
+	}
+}
+
+fn parse_completion_json_value(body: &[u8]) -> Result<StreamChunk> {
 	if body.iter().all(|byte| byte.is_ascii_whitespace()) {
 		return Err(ApiError::new(ErrorCode::Protocol, "router returned an empty response body"));
 	}
@@ -994,4 +1488,136 @@ where
 		},
 	)
 	.boxed()
+}
+
+#[cfg(test)]
+mod envelope_equivalence_tests {
+	use super::*;
+
+	fn outcome(data: &str) -> String {
+		match parse_sse_data(data) {
+			None => "skip".to_string(),
+			Some(Ok(chunk)) => format!("ok:{chunk:?}"),
+			Some(Err(error)) => format!("err:{:?}:{}:{:?}", error.code, error.message, error.details),
+		}
+	}
+
+	fn value_outcome(data: &str) -> String {
+		match parse_sse_data_value(data) {
+			None => "skip".to_string(),
+			Some(Ok(chunk)) => format!("ok:{chunk:?}"),
+			Some(Err(error)) => format!("err:{:?}:{}:{:?}", error.code, error.message, error.details),
+		}
+	}
+
+	/// The typed-envelope entry point must produce exactly the chunk
+	/// (or skip/error) the retained `Value` path produces.
+	fn assert_equivalent(data: &str) {
+		assert_eq!(outcome(data), value_outcome(data), "frame: {data}");
+	}
+
+	#[test]
+	fn content_and_tool_calls_mix() {
+		assert_equivalent(
+			r#"{"choices":[{"delta":{"content":"hi ","reasoning_content":"think","tool_calls":[{"index":0,"id":"call-1","function":{"name":"read","arguments":"{\"path\":"}}]}}]}"#,
+		);
+	}
+
+	#[test]
+	fn object_form_arguments_and_call_level_fallback() {
+		assert_equivalent(
+			r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"write","arguments":{"path":"a","nested":{"x":1}}}},{"index":1,"id":"c2","name":"bash","arguments":{"command":"ls"}}]}}]}"#,
+		);
+		// Empty string-form function arguments fall back to the
+		// call-level `arguments`, exactly as the `Value` path did.
+		assert_equivalent(
+			r#"{"choices":[{"delta":{"tool_calls":[{"id":"c1","function":{"name":"read","arguments":""},"arguments":"{}"}]}}]}"#,
+		);
+	}
+
+	#[test]
+	fn numeric_content_is_dropped_not_an_error() {
+		assert_equivalent(
+			r#"{"choices":[{"delta":{"content":42,"tool_calls":[{"index":0,"id":"c1","function":{"name":"read","arguments":"{}"}}]}}]}"#,
+		);
+		assert_equivalent(r#"{"choices":[{"delta":{"content":{"text":" part "},"reasoning":7}}]}"#);
+		assert_equivalent(
+			r#"{"choices":[{"delta":{"content":[{"type":"text","text":"hi "},{"type":"text","text":"there"}]}}]}"#,
+		);
+	}
+
+	#[test]
+	fn missing_delta_and_finish_reason_chunks() {
+		assert_equivalent(r#"{"choices":[{"finish_reason":"stop"}]}"#);
+		assert_equivalent(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#);
+		assert_equivalent(r#"{"choices":[{"delta":null,"message":null,"finish_reason":"length"}]}"#);
+		// Empty-string and non-string finish reasons fold like `as_str`.
+		assert_equivalent(r#"{"choices":[{"delta":{},"finish_reason":""}]}"#);
+		assert_equivalent(r#"{"choices":[{"delta":{"content":"x"},"finish_reason":3}]}"#);
+	}
+
+	#[test]
+	fn usage_only_null_choices_and_skipped_frames() {
+		assert_equivalent(r#"{"usage":{"prompt_tokens":3,"completion_tokens":2}}"#);
+		assert_equivalent(r#"{"choices":null,"usage":{"total_tokens":3}}"#);
+		assert_equivalent(r#"{}"#);
+		assert_equivalent(r#"{"unexpected":true}"#);
+		assert_equivalent(r#"{"choices":[]}"#);
+	}
+
+	#[test]
+	fn embedded_error_frames_match() {
+		assert_equivalent(r#"{"error":{"message":"boom","type":"server_error"}}"#);
+		assert_equivalent(r#"{"error":{"message":"boom"},"choices":[{"delta":{"content":"hi"}}]}"#);
+		assert_equivalent(r#"{"type":"error","message":"bad","code":500}"#);
+	}
+
+	#[test]
+	fn structural_divergences_fall_back_to_value_path() {
+		// Non-object choice after the primary: never inspected by the
+		// `Value` path, rejected by eager typed validation.
+		assert_equivalent(r#"{"choices":[{"index":0,"delta":{"content":"hi"}},7]}"#);
+		// Non-object delta / tool_calls / function keep legacy messages.
+		assert_equivalent(r#"[{"delta":1}]"#);
+		assert_equivalent(r#"{"choices":[{"delta":1}]}"#);
+		assert_equivalent(r#"{"choices":[{"delta":{"tool_calls":{}}}]}"#);
+		assert_equivalent(r#"{"choices":[{"delta":{"tool_calls":[{"function":1}]}}]}"#);
+		assert_equivalent(r#"{"choices":7}"#);
+		assert_equivalent(r#"[]"#);
+		assert_equivalent(r#"{not json}"#);
+	}
+
+	fn completion_outcome(body: &[u8]) -> String {
+		match parse_completion_json(body) {
+			Ok(chunk) => format!("ok:{chunk:?}"),
+			Err(error) => format!("err:{:?}:{}:{:?}", error.code, error.message, error.details),
+		}
+	}
+
+	fn completion_value_outcome(body: &[u8]) -> String {
+		match parse_completion_json_value(body) {
+			Ok(chunk) => format!("ok:{chunk:?}"),
+			Err(error) => format!("err:{:?}:{}:{:?}", error.code, error.message, error.details),
+		}
+	}
+
+	#[test]
+	fn non_streaming_completion_matches_value_path() {
+		for body in [
+			br#"{"choices":[{"index":0,"message":{"role":"assistant","content":"answer","reasoning_text":"think"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":7}}"#.as_slice(),
+			br#"{"choices":[{"message":{"content":[{"text":"a"}],"tool_calls":[{"id":"c1","function":{"name":"read","arguments":{"p":1}}}]},"finish_reason":"tool_calls"}]}"#.as_slice(),
+			br#"{"choices":null}"#.as_slice(),
+			br#"{"choices":[]}"#.as_slice(),
+			br#"{"message":"upstream error"}"#.as_slice(),
+			br#"{"error":{"message":"boom"}}"#.as_slice(),
+			br#"{"choices":[{"message":{"content":9},"finish_reason":"stop"}]}"#.as_slice(),
+		] {
+			assert_eq!(
+				completion_outcome(body),
+				completion_value_outcome(body),
+				"body: {}",
+				String::from_utf8_lossy(body)
+			);
+		}
+	}
 }
