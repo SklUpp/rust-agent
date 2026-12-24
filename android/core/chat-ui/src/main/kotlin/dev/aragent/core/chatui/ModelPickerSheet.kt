@@ -338,10 +338,11 @@ private fun ModelPickerRow(
     onToggleFavorite: () -> Unit,
 ) {
     Surface(
-        // User rule: model list rows keep fill backgrounds; selected
-        // rows use the SAME fill as unselected — the only contour in
-        // the picker is the stronger outline on the selected row.
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        // M3 tonal hierarchy, stepped against background and sheet:
+        // sheet container is surfaceContainer; every row sits one step
+        // above it (surfaceContainerHigh). Selected differs ONLY by
+        // the 2dp outline frame — same fill as unselected.
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = if (selected) {
             BorderStroke(2.dp, MaterialTheme.colorScheme.outline)
         } else {
