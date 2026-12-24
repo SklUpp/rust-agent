@@ -1299,7 +1299,7 @@ mod tests {
 						kind: "image".to_string(),
 						mime: "image/png".to_string(),
 						name: None,
-						data_base64: encoded.clone(),
+						data_base64: encoded.clone().into(),
 					}],
 				},
 			})
@@ -1314,7 +1314,10 @@ mod tests {
 		match &reopened.events[0].kind {
 			EventKind::UserMessage { data, .. } => {
 				assert_eq!(data.attachments.len(), 1);
-				assert_eq!(data.attachments[0].data_base64, encoded, "payload resolved on load");
+				assert_eq!(
+					data.attachments[0].data_base64.as_ref(), encoded.as_str(),
+					"payload resolved on load"
+				);
 				assert_eq!(data.attachments[0].mime, "image/png", "sibling fields kept");
 			},
 			other => panic!("expected user message, got {other:?}"),
@@ -1385,7 +1388,7 @@ mod tests {
 						kind: "image".to_string(),
 						mime: "image/png".to_string(),
 						name: None,
-						data_base64: encoded.clone(),
+						data_base64: encoded.clone().into(),
 					}],
 				},
 			})
@@ -1408,7 +1411,7 @@ mod tests {
 		match &rewound.events[0].kind {
 			EventKind::UserMessage { data, .. } => {
 				assert_eq!(
-					data.attachments[0].data_base64, encoded,
+					data.attachments[0].data_base64.as_ref(), encoded.as_str(),
 					"prefix attachment restored inline by rewind"
 				);
 			},
@@ -1686,7 +1689,7 @@ mod tests {
 						kind: "image".to_string(),
 						mime: "image/png".to_string(),
 						name: None,
-						data_base64: encoded.to_string(),
+						data_base64: encoded.into(),
 					}],
 				},
 			})

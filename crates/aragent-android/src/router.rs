@@ -1468,13 +1468,13 @@ mod tests {
 			kind: "image".to_string(),
 			mime: "image/png".to_string(),
 			name: Some("cat.png".to_string()),
-			data_base64: "aGVsbG8=".to_string(),
+			data_base64: "aGVsbG8=".into(),
 		};
 		let file = Attachment {
 			kind: "file".to_string(),
 			mime: "text/plain".to_string(),
 			name: Some("notes.txt".to_string()),
-			data_base64: "aGVsbG8=".to_string(),
+			data_base64: "aGVsbG8=".into(),
 		};
 		let mut message = Message::user_with_attachments("look", vec![image.clone(), file]);
 		let capable = wire_message(&message, true);
@@ -1768,7 +1768,7 @@ mod tests {
 					kind: "image".to_string(),
 					mime: "image/png".to_string(),
 					name: None,
-					data_base64: "aGVsbG8=".to_string(),
+					data_base64: "aGVsbG8=".into(),
 				}],
 			)]),
 			first_user_override: None,

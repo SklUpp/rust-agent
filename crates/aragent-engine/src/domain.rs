@@ -149,14 +149,18 @@ pub const MAX_ATTACHMENTS: usize = 4;
 pub const MAX_ATTACHMENT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ATTACHMENT_NAME_CHARS: usize = 255;
 
+fn arc_str_is_empty(s: &Arc<str>) -> bool {
+	s.is_empty()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
 	pub kind: String,
 	pub mime: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
-	#[serde(default, skip_serializing_if = "String::is_empty")]
-	pub data_base64: String,
+	#[serde(default, skip_serializing_if = "arc_str_is_empty")]
+	pub data_base64: Arc<str>,
 }
 
 impl Attachment {
@@ -697,7 +701,7 @@ impl SessionSnapshot {
 			let Some(attachment) = attachments.get_mut(attachment_index) else {
 				continue;
 			};
-			attachment.data_base64 = ELIDED_ATTACHMENT_DATA.to_string();
+			attachment.data_base64 = Arc::from(ELIDED_ATTACHMENT_DATA);
 			cost = cost.saturating_sub(units.saturating_sub(sentinel_units).saturating_mul(2));
 		}
 		// (b) Tool content/details strings, largest first, halved per round.
@@ -1832,7 +1836,7 @@ mod tests {
 			kind: "image".to_string(),
 			mime: "image/png".to_string(),
 			name: Some("cat.png".to_string()),
-			data_base64: "aGVsbG8=".to_string(),
+			data_base64: "aGVsbG8=".into(),
 		};
 		assert!(image.validate().is_ok());
 		assert_eq!(decode_base64("aGVsbG8=").expect("decode"), b"hello");
@@ -1842,19 +1846,19 @@ mod tests {
 		assert!(bad_mime.validate().is_err());
 		let bad_kind = Attachment { kind: "audio".to_string(), ..image.clone() };
 		assert!(bad_kind.validate().is_err());
-		let bad_b64 = Attachment { data_base64: "not*base64".to_string(), ..image.clone() };
+		let bad_b64 = Attachment { data_base64: "not*base64".into(), ..image.clone() };
 		assert!(bad_b64.validate().is_err());
 		let text_file = Attachment {
 			kind: "file".to_string(),
 			mime: "text/plain".to_string(),
 			name: Some("notes.txt".to_string()),
-			data_base64: "aGVsbG8=".to_string(),
+			data_base64: "aGVsbG8=".into(),
 		};
 		assert!(text_file.validate().is_ok());
-		let binary_file = Attachment { data_base64: "/w==".to_string(), ..text_file.clone() };
+		let binary_file = Attachment { data_base64: "/w==".into(), ..text_file.clone() };
 		assert!(binary_file.validate().is_err());
 		let oversize = Attachment {
-			data_base64: "A".repeat(MAX_ATTACHMENT_BYTES / 3 * 4 + 8),
+			data_base64: "A".repeat(MAX_ATTACHMENT_BYTES / 3 * 4 + 8).into(),
 			..image.clone()
 		};
 		assert!(oversize.validate().is_err());
@@ -1932,7 +1936,7 @@ mod tests {
 			kind: "image".to_string(),
 			mime: "image/png".to_string(),
 			name: Some("tiny.png".to_string()),
-			data_base64: "aGVsbG8=".to_string(),
+			data_base64: "aGVsbG8=".into(),
 		};
 		let mut snapshot = snapshot_with_timeline(vec![message_item("hello", vec![attachment])]);
 		let before = serde_json::to_string(&snapshot).expect("encode");
@@ -1946,7 +1950,7 @@ mod tests {
 			kind: "image".to_string(),
 			mime: "image/png".to_string(),
 			name: Some("big.png".to_string()),
-			data_base64: "A".repeat(2 * 1024 * 1024),
+			data_base64: "A".repeat(2 * 1024 * 1024).into(),
 		};
 		let tool_content = "x".repeat(600 * 1024);
 		let mut snapshot = snapshot_with_timeline(vec![
@@ -1975,7 +1979,7 @@ mod tests {
 		let TimelineItem::Message { attachments, .. } = &snapshot.timeline[0] else {
 			panic!("first item is the attachment message");
 		};
-		assert_eq!(attachments[0].data_base64, ELIDED_ATTACHMENT_DATA);
+		assert_eq!(attachments[0].data_base64.as_ref(), ELIDED_ATTACHMENT_DATA);
 		assert_eq!(attachments[0].name.as_deref(), Some("big.png"));
 		assert!(
 			decode_base64(ELIDED_ATTACHMENT_DATA).is_err(),
@@ -1998,13 +2002,13 @@ mod tests {
 			kind: "image".to_string(),
 			mime: "image/png".to_string(),
 			name: None,
-			data_base64: "A".repeat(400 * 1024),
+			data_base64: "A".repeat(400 * 1024).into(),
 		};
 		let small = Attachment {
 			kind: "file".to_string(),
 			mime: "text/plain".to_string(),
 			name: Some("small.txt".to_string()),
-			data_base64: "aGVsbG8=".to_string(),
+			data_base64: "aGVsbG8=".into(),
 		};
 		let mut snapshot = snapshot_with_timeline(vec![message_item("hi", vec![largest, small])]);
 		snapshot.elide_to_parcel_budget();
@@ -2012,8 +2016,8 @@ mod tests {
 		let TimelineItem::Message { attachments, .. } = &snapshot.timeline[0] else {
 			panic!("message item");
 		};
-		assert_eq!(attachments[0].data_base64, ELIDED_ATTACHMENT_DATA);
-		assert_eq!(attachments[1].data_base64, "aGVsbG8=", "small payload untouched");
+		assert_eq!(attachments[0].data_base64.as_ref(), ELIDED_ATTACHMENT_DATA);
+		assert_eq!(attachments[1].data_base64.as_ref(), "aGVsbG8=", "small payload untouched");
 	}
 
 	fn message_seq(item: &TimelineItem) -> u64 {

@@ -222,12 +222,12 @@ impl BlobStore {
 					continue;
 				};
 				match self.get(sha256) {
-					Some(bytes) => attachment.data_base64 = encode_base64(&bytes),
+					Some(bytes) => attachment.data_base64 = encode_base64(&bytes).into(),
 					None => {
 						eprintln!(
 							"[aragent-android] blob {sha256} missing for session attachment; payload dropped on load"
 						);
-						attachment.data_base64.clear();
+						attachment.data_base64 = "".into();
 					},
 				}
 			}

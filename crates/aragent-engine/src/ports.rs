@@ -1588,14 +1588,14 @@ mod tests {
 			kind: "image".to_string(),
 			mime: "image/png".to_string(),
 			name: None,
-			data_base64: "AAAA".to_string(),
+			data_base64: "AAAA".into(),
 		});
 		assert_eq!(estimate_message_tokens(&message), 21 + 1200);
 		message.attachments.push(Attachment {
 			kind: "file".to_string(),
 			mime: "text/plain".to_string(),
 			name: Some("a.txt".to_string()),
-			data_base64: "MDEyMzQ1Njc4OWFiY2RlZg==".to_string(),
+			data_base64: "MDEyMzQ1Njc4OWFiY2RlZg==".into(),
 		});
 		// 16 decoded bytes / 4 = 4 tokens.
 		assert_eq!(estimate_message_tokens(&message), 21 + 1200 + 4);

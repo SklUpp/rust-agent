@@ -6188,7 +6188,7 @@ mod tests {
 							kind: "image".to_string(),
 							mime: "image/png".to_string(),
 							name: Some("big.png".to_string()),
-							data_base64: "A".repeat(2 * 1024 * 1024),
+							data_base64: "A".repeat(2 * 1024 * 1024).into(),
 						}],
 					},
 				},
@@ -6212,7 +6212,7 @@ mod tests {
 			let crate::domain::TimelineItem::Message { attachments, .. } = attachment else {
 				panic!("{method}: first timeline item is the user message");
 			};
-			assert_eq!(attachments[0].data_base64, ELIDED_ATTACHMENT_DATA, "{method}");
+			assert_eq!(attachments[0].data_base64.as_ref(), ELIDED_ATTACHMENT_DATA, "{method}");
 			assert_eq!(attachments[0].name.as_deref(), Some("big.png"), "{method} shell kept");
 		}
 		// The journal itself is untouched: elision is snapshot-only.
