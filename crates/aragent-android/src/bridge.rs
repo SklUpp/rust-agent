@@ -180,6 +180,17 @@ mod event_batch_tests {
 		assert!(batch.events.is_empty());
 		assert!(!batch.has_more);
 	}
+
+	#[test]
+	fn parcel_cost_counts_escaping_and_utf16_units() {
+		// 2 bytes per UTF-16 unit of the JSON-escaped form, +4 overhead.
+		assert_eq!(super::parcel_cost("ab"), 8);
+		assert_eq!(super::parcel_cost("\""), 8);
+		assert_eq!(super::parcel_cost("\\"), 8);
+		assert_eq!(super::parcel_cost("\n"), 8);
+		assert_eq!(super::parcel_cost("\u{1}"), 16);
+		assert_eq!(super::parcel_cost("\u{1F600}"), 8);
+	}
 }
 
 /// Testable host boundary with no Android dependencies.
