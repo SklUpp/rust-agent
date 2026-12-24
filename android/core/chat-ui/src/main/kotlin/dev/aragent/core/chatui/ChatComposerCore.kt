@@ -14,7 +14,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -198,8 +197,7 @@ fun ChatComposerCore(
                         )
                         .then(
                             if (onModelCaptionClick != null) {
-                                Modifier.minimumInteractiveComponentSize()
-                                    .clickable { onModelCaptionClick() }
+                                Modifier.clickable { onModelCaptionClick() }
                             } else {
                                 Modifier
                             },
