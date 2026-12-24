@@ -662,7 +662,7 @@ class AgentChatViewModel(
                 modelsLoading = false,
                 error = when {
                     models.isEmpty() -> NO_MODELS_ERROR
-                    state.error == NO_MODELS_ERROR -> null
+                    state.models.isEmpty() -> null
                     else -> state.error
                 },
             )
