@@ -1,7 +1,9 @@
 use std::{
+	collections::HashSet,
 	fs,
 	io::Write,
 	path::{Path, PathBuf},
+	time::{Duration, SystemTime},
 };
 
 use aragent_engine::{EventKind, JournalEvent, Result, decode_base64};
@@ -25,8 +27,10 @@ pub(crate) const BLOB_MARKER_PREFIX: &str = "blob:";
 /// Content-addressed store: one file per payload under `<root>/<sha256>`,
 /// shared across sessions so fork copies (which carry markers verbatim)
 /// resolve in the forked session too. Blobs are infallible to re-put
-/// (dedupe by hash) and never deleted with a session — a CAS orphan is
-/// harmless, a dangling marker is not.
+/// (dedupe by hash). Orphans are collected on session delete
+/// ([`BlobStore::gc_unreferenced`]): a referenced blob is never removed,
+/// and the grace window protects a blob whose put landed before its
+/// journal append (concurrent writers).
 pub(crate) struct BlobStore {
 	root: PathBuf,
 }
@@ -51,6 +55,13 @@ impl BlobStore {
 		let sha256 = sha256_hex(bytes);
 		let path = self.blob_path(&sha256);
 		if path.exists() {
+			// Refresh mtime on a dedupe hit: the grace window in
+			// `gc_unreferenced` must also cover a concurrent writer
+			// re-putting an aged blob before its journal append lands.
+			// Best-effort; a failed touch just leaves the old mtime.
+			if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
+				let _ = file.set_modified(SystemTime::now());
+			}
 			return Ok(sha256);
 		}
 		let tmp = self
@@ -99,6 +110,47 @@ impl BlobStore {
 
 	pub(crate) fn exists(&self, sha256: &str) -> bool {
 		is_sha256_hex(sha256) && self.blob_path(sha256).exists()
+	}
+
+	/// Deletes aged CAS files no journal references and returns the
+	/// count removed. Only regular files named exactly 64 lowercase hex
+	/// are considered — `.tmp-*` in-flight puts are left in this slice.
+	/// A blob younger than the grace window is kept even when
+	/// unreferenced: `put` completes before the journal append that
+	/// references it, so a concurrent writer's just-stored blob can
+	/// momentarily look orphaned. Files with a missing or future mtime
+	/// are treated as young (kept). Per-file errors are best-effort
+	/// (skipped); an unreadable root is an error.
+	pub(crate) fn gc_unreferenced(&self, referenced: &HashSet<String>) -> Result<usize> {
+		const GC_GRACE: Duration = Duration::from_secs(60);
+		let entries = fs::read_dir(&self.root).map_err(io_error)?;
+		let now = SystemTime::now();
+		let mut deleted = 0usize;
+		for entry in entries.flatten() {
+			let name = entry.file_name();
+			let Some(name) = name.to_str() else { continue };
+			if !is_sha256_hex(name) || referenced.contains(name) {
+				continue;
+			}
+			let aged = entry.metadata().is_ok_and(|meta| {
+				meta.is_file()
+					&& meta
+						.modified()
+						.ok()
+						.and_then(|modified| now.duration_since(modified).ok())
+						.is_some_and(|age| age >= GC_GRACE)
+			});
+			if !aged {
+				continue;
+			}
+			if fs::remove_file(entry.path()).is_ok() {
+				deleted += 1;
+			}
+		}
+		if deleted > 0 {
+			let _ = sync_dir(&self.root);
+		}
+		Ok(deleted)
 	}
 
 	/// Persistence intercept over a serialized event line: a large
@@ -183,7 +235,7 @@ impl BlobStore {
 	}
 }
 
-fn is_sha256_hex(value: &str) -> bool {
+pub(crate) fn is_sha256_hex(value: &str) -> bool {
 	value.len() == 64
 		&& value
 			.bytes()
@@ -373,6 +425,48 @@ mod tests {
 		store.extract_value(&mut result).expect("extract details");
 		assert_eq!(result, before, "tool-result details attachments roundtrip untouched");
 		assert!(!result.to_string().contains(BLOB_MARKER_PREFIX), "no marker minted");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	fn age_file(path: &Path) {
+		let file = fs::OpenOptions::new().write(true).open(path).expect("open to age");
+		file.set_modified(SystemTime::now() - Duration::from_secs(120)).expect("age file");
+	}
+
+	#[test]
+	fn gc_deletes_unreferenced_aged_blob_and_keeps_referenced() {
+		let dir = temp_root("aragent-blob-gc");
+		let store = BlobStore::new(dir.join("blobs")).expect("blob store");
+		let referenced_sha = store.put(&vec![1u8; 2048]).expect("put referenced");
+		let orphan_sha = store.put(&vec![2u8; 2048]).expect("put orphan");
+		age_file(&store.blob_path(&referenced_sha));
+		age_file(&store.blob_path(&orphan_sha));
+		// In-flight puts are outside GC scope even when aged.
+		let tmp = dir.join("blobs").join(".tmp-inflight");
+		fs::write(&tmp, b"x").expect("tmp file");
+		age_file(&tmp);
+		let referenced: HashSet<String> = [referenced_sha.clone()].into_iter().collect();
+		assert_eq!(store.gc_unreferenced(&referenced).expect("gc"), 1);
+		assert!(store.exists(&referenced_sha), "referenced blob kept");
+		assert!(!store.exists(&orphan_sha), "aged orphan collected");
+		assert!(tmp.exists(), "in-flight temp file untouched by GC");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn gc_keeps_young_unreferenced_blob() {
+		let dir = temp_root("aragent-blob-gc-young");
+		let store = BlobStore::new(dir.join("blobs")).expect("blob store");
+		let sha = store.put(&vec![3u8; 2048]).expect("put");
+		// Unreferenced but inside the grace window: a concurrent
+		// writer may have put it before its journal append landed.
+		assert_eq!(store.gc_unreferenced(&HashSet::new()).expect("gc"), 0);
+		// A dedupe re-put of an aged blob also refreshes it into the
+		// grace window (its journal append has not landed yet).
+		age_file(&store.blob_path(&sha));
+		assert_eq!(store.put(&vec![3u8; 2048]).expect("re-put"), sha);
+		assert_eq!(store.gc_unreferenced(&HashSet::new()).expect("gc after re-put"), 0);
+		assert!(store.exists(&sha), "young blob kept by grace window");
 		let _ = fs::remove_dir_all(&dir);
 	}
 }

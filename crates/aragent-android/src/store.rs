@@ -1,4 +1,5 @@
 use std::{
+	collections::HashSet,
 	fs::{self, File, OpenOptions},
 	io::Write,
 	os::unix::io::AsRawFd,
@@ -256,6 +257,37 @@ impl JsonlSessionStore {
 	}
 }
 
+/// Blob shas referenced by any live journal in `sessions_dir`, scanned
+/// as `blob:<64 lowercase hex>` markers over lossy journal text (the
+/// same `.jsonl` enumeration `list_sync` uses). Returns `None` — abort
+/// GC, keep everything — when the directory or any journal cannot be
+/// read: an unreadable journal might still reference blobs whose
+/// deletion would dangle a marker on next load.
+fn referenced_blob_shas(sessions_dir: &Path) -> Option<HashSet<String>> {
+	let entries = fs::read_dir(sessions_dir).ok()?;
+	let mut referenced = HashSet::new();
+	for entry in entries {
+		let entry = entry.ok()?;
+		let file_name = entry.file_name();
+		let Some(name) = file_name.to_str() else { continue };
+		let Some(session_id) = name.strip_suffix(".jsonl") else { continue };
+		if validate_session_id(session_id).is_err() {
+			continue;
+		}
+		let bytes = fs::read(entry.path()).ok()?;
+		let text = String::from_utf8_lossy(&bytes);
+		for (start, _) in text.match_indices(blob::BLOB_MARKER_PREFIX) {
+			let sha_start = start + blob::BLOB_MARKER_PREFIX.len();
+			if let Some(candidate) = text.get(sha_start..sha_start + 64) {
+				if blob::is_sha256_hex(candidate) {
+					referenced.insert(candidate.to_owned());
+				}
+			}
+		}
+	}
+	Some(referenced)
+}
+
 /// Directory-entry durability: syncing the file alone does not persist
 /// its name (create/fork/delete/meta-rename) across power loss.
 /// Best-effort at call sites: some filesystems reject dir sync.
@@ -330,6 +362,18 @@ impl SessionLog for JsonlSessionStore {
 			Err(error) => return Err(io_error(error)),
 		}
 		let _ = sync_dir(&self.sessions_dir);
+		// Best-effort orphan GC: the session is already deleted, so a
+		// failed sweep (or an unreadable journal aborting it) must not
+		// fail the delete. The deleted session's lock is still held;
+		// other sessions' in-flight puts are grace-protected.
+		let blobs_root = self.sessions_dir.join("blobs");
+		if blobs_root.exists() {
+			if let Some(referenced) = referenced_blob_shas(&self.sessions_dir) {
+				if let Ok(blobs) = BlobStore::new(blobs_root) {
+					let _ = blobs.gc_unreferenced(&referenced);
+				}
+			}
+		}
 		Ok(())
 	}
 
@@ -1622,6 +1666,90 @@ mod tests {
 		assert!(!reopened.corrupt, "rejected overflow must not poison the journal");
 		assert_eq!(reopened.events.len(), 2);
 		drop(reopened);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	async fn append_large_attachment(
+		store: &JsonlSessionStore,
+		session_id: &str,
+		encoded: &str,
+	) {
+		let mut opened = store.open_writer(session_id).await.expect("open");
+		opened
+			.writer
+			.append(EventKind::UserMessage {
+				turn_id: "t-blob".to_string(),
+				data: aragent_engine::UserMessageData {
+					text: "with attachment".to_string(),
+					prompt_id: None,
+					attachments: vec![aragent_engine::Attachment {
+						kind: "image".to_string(),
+						mime: "image/png".to_string(),
+						name: None,
+						data_base64: encoded.to_string(),
+					}],
+				},
+			})
+			.await
+			.expect("append with attachment");
+		opened.writer.flush().await.expect("flush");
+		drop(opened);
+	}
+
+	fn blob_sha_in_journal(dir: &Path, session_id: &str) -> String {
+		let raw = fs::read_to_string(dir.join(format!("{session_id}.jsonl"))).expect("journal");
+		let start = raw.find("blob:").expect("blob marker") + "blob:".len();
+		raw[start..start + 64].to_string()
+	}
+
+	fn age_blob(dir: &Path, sha: &str) {
+		let file = OpenOptions::new()
+			.write(true)
+			.open(dir.join("blobs").join(sha))
+			.expect("open blob to age");
+		file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
+			.expect("age blob");
+	}
+
+	#[tokio::test]
+	async fn delete_gc_keeps_blob_shared_with_surviving_session_then_removes_after_last() {
+		use super::blob::encode_base64;
+		let dir = temp_dir("aragent-store-blob-gc-shared");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-one", "default").await.expect("create one");
+		store.create("s-two", "default").await.expect("create two");
+		let payload: Vec<u8> = (0u16..3000).map(|n| (n % 251) as u8).collect();
+		let encoded = encode_base64(&payload);
+		append_large_attachment(&store, "s-one", &encoded).await;
+		append_large_attachment(&store, "s-two", &encoded).await;
+		let sha = blob_sha_in_journal(&dir, "s-one");
+		assert_eq!(sha, blob_sha_in_journal(&dir, "s-two"), "same payload, same blob");
+		let blob_path = dir.join("blobs").join(&sha);
+		assert!(blob_path.exists(), "blob stored");
+		// Aged past grace, referenced by the survivor: must survive.
+		age_blob(&dir, &sha);
+		store.delete("s-one").await.expect("delete one");
+		assert!(blob_path.exists(), "shared blob kept while s-two references it");
+		store.delete("s-two").await.expect("delete two");
+		assert!(!blob_path.exists(), "blob collected after last referencing session");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn delete_gc_removes_blob_only_referenced_by_deleted_session() {
+		use super::blob::encode_base64;
+		let dir = temp_dir("aragent-store-blob-gc-solo");
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		store.create("s-solo", "default").await.expect("create");
+		let payload: Vec<u8> = (0u16..3000).map(|n| (n % 251) as u8).collect();
+		let encoded = encode_base64(&payload);
+		append_large_attachment(&store, "s-solo", &encoded).await;
+		let sha = blob_sha_in_journal(&dir, "s-solo");
+		let blob_path = dir.join("blobs").join(&sha);
+		assert!(blob_path.exists(), "blob stored");
+		age_blob(&dir, &sha);
+		store.delete("s-solo").await.expect("delete");
+		assert!(!blob_path.exists(), "sole-referenced blob collected on delete");
 		let _ = fs::remove_dir_all(&dir);
 	}
 }
