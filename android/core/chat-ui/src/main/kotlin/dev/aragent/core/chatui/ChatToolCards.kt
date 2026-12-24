@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.Canvas
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Close
@@ -76,11 +77,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -514,22 +517,34 @@ internal fun CopyIconButton(
  *  the small expand/collapse glyph, so its tap is consumed here and never
  *  reaches the card/digest header tap that toggles the block. */
 @Composable
+/** Two-stroke angle glyph: two adjacent sides, no third side; apex down
+ *  when collapsed, up when expanded (user rule, 2026-12-24). */
+@Composable
+internal fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(modifier = modifier.size(LocalAragentDimensTokens.current.iconSm)) {
+        val stroke = 1.5.dp.toPx()
+        val apexY = if (expanded) size.height * 0.35f else size.height * 0.65f
+        val armY = if (expanded) size.height * 0.7f else size.height * 0.3f
+        val left = Offset(size.width * 0.15f, armY)
+        val right = Offset(size.width * 0.85f, armY)
+        val apex = Offset(size.width / 2f, apexY)
+        drawLine(color, left, apex, stroke, StrokeCap.Round)
+        drawLine(color, apex, right, stroke, StrokeCap.Round)
+    }
+}
 internal fun HeaderExpandIconButton(headerExpanded: Boolean, onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
         modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
     ) {
-        Icon(
-            imageVector = if (headerExpanded) {
-                AragentIcons.Outlined.ExpandLess
-            } else {
-                AragentIcons.Outlined.ExpandMore
+        ChevronGlyph(
+            expanded = headerExpanded,
+            modifier = Modifier.semantics {
+                contentDescription = stringResource(
+                    if (headerExpanded) R.string.tool_collapse_header else R.string.tool_expand_header,
+                )
             },
-            contentDescription = stringResource(
-                if (headerExpanded) R.string.tool_collapse_header else R.string.tool_expand_header,
-            ),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
         )
     }
 }

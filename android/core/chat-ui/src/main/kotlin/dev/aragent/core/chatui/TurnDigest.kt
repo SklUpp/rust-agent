@@ -269,16 +269,7 @@ fun TurnDigestRow(
                 HeaderExpandIconButton(headerExpanded) { headerExpanded = !headerExpanded }
             }
             ToolStatusIndicator(aggregateToolStatusKind(tools))
-            Icon(
-                imageVector = if (expanded) {
-                    AragentIcons.Outlined.ExpandLess
-                } else {
-                    AragentIcons.Outlined.ExpandMore
-                },
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-            )
+            ChevronGlyph(expanded = expanded)
         }
         FoldVisibility(visible = expanded) {
             // One low-tone container groups the turn's flat tool cards;
