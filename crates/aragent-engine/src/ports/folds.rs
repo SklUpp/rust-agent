@@ -519,7 +519,7 @@ pub fn session_stats(events: &[JournalEvent]) -> SessionStats {
 /// Clients seed their dedup cursor from these scalars instead.
 #[must_use]
 pub fn journal_watermark(events: &[JournalEvent]) -> (Option<u64>, Option<u64>) {
-	let mut watermark = (None, None);
+	let mut watermark: (Option<u64>, Option<u64>) = (None, None);
 	for event in events {
 		watermark.0 = Some(match watermark.0 {
 			Some(seq) => seq.max(event.seq),
