@@ -608,7 +608,7 @@ fun ToolExecutionCard(
                     onLongClick = { menuExpanded = true },
                 )
                 .heightIn(min = 20.dp)
-                .padding(horizontal = LocalAragentSpacingTokens.current.md),
+                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
             val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
@@ -617,6 +617,7 @@ fun ToolExecutionCard(
                 modifier = Modifier
                     .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                     .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                    .padding(horizontal = LocalAragentSpacingTokens.current.xs)
                     .semantics { stateDescription = expandStateDescription },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
@@ -829,7 +830,7 @@ private fun ExpandedToolPreview(
     var showDiffFullView by rememberSaveable(toolId, diffLines?.size ?: 0) { mutableStateOf(false) }
     val showTarget = shouldShowExpandedTarget(presentation, isShell, toolName)
     val hasHeaderSection = showTarget
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.sm), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.md), verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.hairline)) {
         if (showTarget) {
             val root = LocalWorkspaceRoot.current
             val displayTarget = if (presentation.targetLine.startsWith("$ ")) {
@@ -1675,7 +1676,7 @@ fun ApprovalArgsPreview(
                             .fillMaxWidth()
                             .heightIn(max = 96.dp)
                             .verticalScroll(rememberScrollState())
-                            .padding(LocalAragentSpacingTokens.current.sm),
+                            .padding(LocalAragentSpacingTokens.current.md),
                     ) {
                         Text(
                             text = args,

@@ -228,7 +228,7 @@ fun TurnDigestRow(
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(horizontal = LocalAragentSpacingTokens.current.md),
+            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
     ) {
         val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
         Row(
@@ -237,6 +237,7 @@ fun TurnDigestRow(
                 .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                 .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                 .clickable { expanded = !expanded }
+                .padding(horizontal = LocalAragentSpacingTokens.current.xs)
                 .semantics { stateDescription = expandStateDescription },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
@@ -300,7 +301,7 @@ fun TurnDigestRow(
                     .padding(top = LocalAragentSpacingTokens.current.xs, bottom = LocalAragentSpacingTokens.current.xs)
                     .clip(MaterialTheme.shapes.small)
                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                    .padding(LocalAragentSpacingTokens.current.sm),
+                    .padding(horizontal = LocalAragentSpacingTokens.current.xs, vertical = LocalAragentSpacingTokens.current.sm),
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
